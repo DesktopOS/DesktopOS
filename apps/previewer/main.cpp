@@ -276,9 +276,9 @@ std::optional<::PreviewStatus> Shown::openMedia(const char *path, const Asked &a
   if (!file) {
     return std::nullopt;
   }
-  uint8_t head[64] = {};
+  uint8_t head[media::kIdentifiedHead] = {};
   auto size = static_cast<size_t>(std::min<uint64_t>(file->length(), sizeof(head)));
-  if (!file->read(0, head, size) || !media::recognized({head, size})) {
+  if (!file->read(0, head, size) || media::identify({head, size}).empty()) {
     return std::nullopt;
   }
   // Read ahead once it plays, as far as its length and how much of the file that takes say, which

@@ -48,6 +48,9 @@ struct Parsed {
   // Where the next fragment's samples are decoded from, when its fragment does not say.
   int64_t nextDts = 0;
   Defaults defaults;
+  // For PCM, the bytes each of its frames (a sample of every channel) takes: its samples are each a
+  // frame, which are read a chunk at a time instead.
+  uint32_t frameBytes = 0;
 };
 
 // A box's type and where its contents are, within what was read.
@@ -229,6 +232,12 @@ void parseDescriptor(std::span<const uint8_t> contents, Track &track) {
         track.codec = Codec::kAac;
       } else if (objectType == 0x69 || objectType == 0x6b) {
         track.codec = Codec::kMp3;
+      } else if (objectType == 0x20) {
+        track.codec = Codec::kMpeg4Part2;
+      } else if (objectType >= 0x60 && objectType <= 0x65) {
+        track.codec = Codec::kMpeg2Video;
+      } else if (objectType == 0x6a) {
+        track.codec = Codec::kMpeg1Video;
       }
     } else if (tag == 5) {
       auto specific = descriptors.bytes(size);
@@ -256,6 +265,136 @@ void parseColor(std::span<const uint8_t> contents, Track &track) {
   }
 }
 
+// What a visual sample entry's type names, of those carrying nothing more to configure a decoder.
+Codec visualCodecOf(uint32_t type) {
+  switch (type) {
+  case fourcc("s263"):
+  case fourcc("h263"):
+    return Codec::kH263;
+  case fourcc("apch"):
+  case fourcc("apcn"):
+  case fourcc("apcs"):
+  case fourcc("apco"):
+  case fourcc("ap4h"):
+  case fourcc("ap4x"):
+    return Codec::kProRes;
+  case fourcc("jpeg"):
+  case fourcc("mjpa"):
+    return Codec::kMjpeg;
+  case fourcc("AVdn"):
+  case fourcc("AVdh"):
+    return Codec::kDnxhd;
+  case fourcc("dvc "):
+  case fourcc("dvcp"):
+  case fourcc("dvpp"):
+  case fourcc("dv5n"):
+  case fourcc("dv5p"):
+  case fourcc("dvh2"):
+  case fourcc("dvh3"):
+  case fourcc("dvh5"):
+  case fourcc("dvh6"):
+  case fourcc("dvhq"):
+  case fourcc("dvhp"):
+    return Codec::kDv;
+  default:
+    return Codec::kUnknown;
+  }
+}
+
+// What a sound sample entry's type names, of those carrying nothing more to configure a decoder.
+Codec soundCodecOf(uint32_t type) {
+  switch (type) {
+  case fourcc("ac-3"):
+    return Codec::kAc3;
+  case fourcc("ec-3"):
+    return Codec::kEac3;
+  case fourcc("dtsc"):
+  case fourcc("dtsh"):
+  case fourcc("dtsl"):
+  case fourcc("dtse"):
+    return Codec::kDts;
+  case fourcc("mlpa"):
+    return Codec::kTrueHd;
+  case fourcc("samr"):
+    return Codec::kAmrNb;
+  case fourcc("sawb"):
+    return Codec::kAmrWb;
+  case fourcc("sowt"):
+  case fourcc("twos"):
+  case fourcc("in24"):
+  case fourcc("in32"):
+  case fourcc("fl32"):
+  case fourcc("fl64"):
+  case fourcc("raw "):
+  case fourcc("NONE"):
+  case fourcc("lpcm"):
+  case fourcc("ipcm"):
+  case fourcc("fpcm"):
+    return Codec::kPcm;
+  default:
+    return Codec::kUnknown;
+  }
+}
+
+// How a PCM sound's samples are laid out, which QuickTime says by its entry's type, an endianness
+// box and version 2's flags, and ISO/IEC 23003-5 by a PCM configuration box; and the bytes each
+// frame takes.
+void describePcm(uint32_t type, const std::vector<Box> &boxes, uint32_t lpcmFlags,
+                 uint32_t frameBytes, Parsed &parsed) {
+  auto &track = parsed.track;
+  // QuickTime's are big-endian but where an endianness box says otherwise.
+  auto little = false;
+  if (auto endianness = find(boxes, fourcc("enda")); endianness && !endianness->contents.empty()) {
+    little = endianness->contents.back() != 0;
+  }
+  switch (type) {
+  case fourcc("sowt"):
+    little = true;
+    break;
+  case fourcc("in24"):
+    track.bits = 24;
+    break;
+  case fourcc("in32"):
+    track.bits = 32;
+    break;
+  case fourcc("fl32"):
+    track.bits = 32;
+    track.floating = true;
+    break;
+  case fourcc("fl64"):
+    track.bits = 64;
+    track.floating = true;
+    break;
+  case fourcc("raw "):
+    track.bits = 8;
+    break;
+  case fourcc("lpcm"):
+    track.floating = (lpcmFlags & 0x1) != 0;
+    little = (lpcmFlags & 0x2) == 0;
+    break;
+  case fourcc("ipcm"):
+  case fourcc("fpcm"):
+    if (auto configured = find(boxes, fourcc("pcmC")); configured) {
+      Bytes fields(afterVersion(configured->contents));
+      auto flags = fields.u8();
+      auto bits = fields.u8();
+      if (!fields.failed()) {
+        little = (flags & 0x1) != 0;
+        track.bits = bits;
+      }
+    }
+    track.floating = type == fourcc("fpcm");
+    break;
+  default:
+    break;
+  }
+  track.bigEndian = !little;
+  if (frameBytes == 0 && track.bits % 8 == 0) {
+    frameBytes = track.channels * track.bits / 8;
+  }
+  parsed.frameBytes = frameBytes;
+}
+
 void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
   auto entries = boxesIn(afterVersion(contents).size() >= 4 ? afterVersion(contents).subspan(4)
                                                             : std::span<const uint8_t>());
@@ -265,6 +404,7 @@ void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
   auto &entry = entries.front();
   auto &track = parsed.track;
   parsed.sampleEntry = entry.type;
+  track.tag = entry.type;
   Bytes fields(entry.contents);
   if (parsed.handler == fourcc("vide")) {
     track.video = true;
@@ -304,7 +444,13 @@ void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
       track.codec = Codec::kVp9;
       configured(fourcc("vpcC"), Codec::kVp9);
       break;
+    case fourcc("mp4v"):
+      if (auto descriptor = find(boxes, fourcc("esds"))) {
+        parseDescriptor(descriptor->contents, track);
+      }
+      break;
     default:
+      track.codec = visualCodecOf(entry.type);
       break;
     }
     if (auto color = find(boxes, fourcc("colr"))) {
@@ -320,10 +466,17 @@ void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
   auto version = fields.u16();
   fields.skip(2 + 4);
   track.channels = fields.u16();
-  fields.skip(2 + 2 + 2);
+  track.bits = fields.u16();
+  fields.skip(2 + 2);
   track.rate = fields.u32() >> 16;
+  // Version 2's description of linear PCM: its bits, whether floating point and big-endian.
+  uint32_t lpcmFlags = 0;
+  // Version 1's bytes for each frame, which an uncompressed sound's samples are.
+  uint32_t frameBytes = 0;
   if (version == 1) {
-    fields.skip(16);
+    fields.skip(4 + 4);
+    frameBytes = fields.u32();
+    fields.skip(4);
   } else if (version == 2) {
     fields.skip(4);
     auto rate = fields.u64();
@@ -331,7 +484,11 @@ void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
     std::memcpy(&asDouble, &rate, sizeof(asDouble));
     track.rate = asDouble > 0 && asDouble < 1e6 ? static_cast<uint32_t>(asDouble) : 0;
     track.channels = fields.u32();
-    fields.skip(4 + 4 + 4 + 4);
+    fields.skip(4);
+    track.bits = static_cast<uint16_t>(std::min<uint32_t>(fields.u32(), 64));
+    lpcmFlags = fields.u32();
+    frameBytes = fields.u32();
+    fields.skip(4);
   }
   if (fields.failed()) {
     return;
@@ -361,9 +518,85 @@ void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
   case fourcc(".mp3"):
     track.codec = Codec::kMp3;
     break;
+  case fourcc("alac"):
+    // Its configuration is the ALACSpecificConfig in a full box of the same name.
+    track.codec = Codec::kAlac;
+    if (auto specific = find(boxes, fourcc("alac")); specific && specific->contents.size() >= 28) {
+      auto config = specific->contents.subspan(4, 24);
+      track.config.assign(config.begin(), config.end());
+    }
+    break;
   default:
+    track.codec = soundCodecOf(entry.type);
     break;
   }
+  if (track.codec == Codec::kFlac) {
+    // Its metadata blocks, after the marker a FLAC stream begins with.
+    if (auto specific = find(boxes, fourcc("dfLa")); specific && specific->contents.size() > 4) {
+      track.config = {'f', 'L', 'a', 'C'};
+      auto blocks = specific->contents.subspan(4);
+      track.config.insert(track.config.end(), blocks.begin(), blocks.end());
+    }
+  }
+  if (track.codec == Codec::kPcm) {
+    describePcm(entry.type, boxes, lpcmFlags, frameBytes, parsed);
+  }
+}
+
+// A run of chunks holding the same number of samples, from the sample-to-chunk table.
+struct Run {
+  uint32_t firstChunk = 0, samples = 0;
+};
+
+// The samples of an uncompressed sound, one for each chunk of its `count` frames
+// (Parsed::frameBytes), decoded when its first frame is.
+bool chunkSamples(const std::vector<Box> &boxes, const std::vector<uint64_t> &chunks,
+                  const std::vector<Run> &runs, uint32_t count, Parsed &parsed,
+                  uint64_t fileLength) {
+  auto &samples = parsed.samples;
+  // The frame each chunk begins with.
+  std::vector<uint64_t> firsts;
+  uint64_t frame = 0;
+  for (size_t run = 0; run < runs.size() && frame < count; ++run) {
+    if (runs[run].firstChunk == 0 || runs[run].samples == 0) {
+      return false;
+    }
+    auto last = run + 1 < runs.size() ? runs[run + 1].firstChunk - 1 : chunks.size();
+    for (size_t chunk = runs[run].firstChunk - 1;
+         chunk < last && chunk < chunks.size() && frame < count; ++chunk) {
+      auto frames = std::min<uint64_t>(runs[run].samples, count - frame);
+      auto size = frames * parsed.frameBytes;
+      if (chunks[chunk] > fileLength || size > fileLength - chunks[chunk] ||
+          size > std::numeric_limits<uint32_t>::max()) {
+        return false;
+      }
+      samples.push_back({chunks[chunk], static_cast<uint32_t>(size)});
+      firsts.push_back(frame);
+      frame += frames;
+    }
+  }
+  // Each chunk is decoded when its first frame is, from the time-to-sample table.
+  if (auto box = find(boxes, fourcc("stts"))) {
+    Bytes table(afterVersion(box->contents));
+    auto entries = table.u32();
+    size_t chunk = 0;
+    uint64_t at = 0;
+    int64_t dts = 0;
+    for (uint32_t entry = 0; entry < entries && !table.failed(); ++entry) {
+      auto times = table.u32();
+      auto delta = table.u32();
+      for (; chunk < firsts.size() && firsts[chunk] < at + times; ++chunk) {
+        samples[chunk].dts = dts + static_cast<int64_t>((firsts[chunk] - at) * delta);
+      }
+      at += times;
+      dts += static_cast<int64_t>(times) * delta;
+    }
+    for (; chunk < samples.size(); ++chunk) {
+      samples[chunk].dts = dts;
+    }
+    parsed.nextDts = dts;
+  }
+  return true;
 }
 
 // The sample table: where each sample is, its size, when it is decoded and presented, and which
@@ -377,11 +610,15 @@ bool parseSamples(std::span<const uint8_t> contents, Parsed &parsed, uint64_t fi
   std::vector<uint32_t> sizes;
   uint32_t fixedSize = 0;
   uint32_t count = 0;
+  // PCM's samples are its frames, each a sample of every channel, far too many to be packets, so
+  // each chunk of them is one.
+  auto chunked = false;
   if (auto box = find(boxes, fourcc("stsz"))) {
     Bytes table(afterVersion(box->contents));
     fixedSize = table.u32();
     count = table.u32();
-    if (count > kMostSamples) {
+    chunked = parsed.frameBytes != 0 && fixedSize != 0;
+    if (count > kMostSamples && !chunked) {
       return false;
     }
     if (fixedSize == 0) {
@@ -448,9 +685,6 @@ bool parseSamples(std::span<const uint8_t> contents, Parsed &parsed, uint64_t fi
     }
   }
 
-  struct Run {
-    uint32_t firstChunk = 0, samples = 0;
-  };
   std::vector<Run> runs;
   if (auto box = find(boxes, fourcc("stsc"))) {
     Bytes table(afterVersion(box->contents));
@@ -463,6 +697,9 @@ bool parseSamples(std::span<const uint8_t> contents, Parsed &parsed, uint64_t fi
   }
 
   auto &samples = parsed.samples;
+  if (chunked) {
+    return chunkSamples(boxes, chunks, runs, count, parsed, fileLength);
+  }
   samples.resize(count);
   // Each chunk's samples follow each other from where the chunk is.
   size_t sample = 0;

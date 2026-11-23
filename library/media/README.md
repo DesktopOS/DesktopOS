@@ -9,19 +9,32 @@ decoding on the GPU) is in [the proposal](../media-proposal.md).
 
 ## Containers
 
-`media::open` reads a [Source](../../user-include/media/media.h), a file read through its own
+`media::open` reads a [Source](../../user-include/media/streams.h), a file read through its own
 descriptor with `pread` or bytes in memory, into a `Container`: its tracks, each a sound or a
 picture stream with its codec and configuration, its tags, and how long it lasts. A `Cursor` reads
 one track's packets in decoding order, each with its presentation time in microseconds, and seeks
 to the last packet decoding can begin with that is presented no later than a time. A track's
 cursors are independent of each other and of other tracks', so sound and pictures are read on
-different threads; a cursor reads through its container, which outlives it. `media::recognized`
-says whether the start of a file is a container this reads, so that Previewer does not read a film
-whole as it reads a picture.
+different threads; a cursor reads through its container, which outlives it.
+
+`media::identify` names the container the first 4 KiB of a file hold, as a type of the
+[registry](../../services/open.md#file-types): those this reads, and AVI, ASF, Flash video, MPEG
+transport and program streams, Ogg Theora, and AC-3, E-AC-3, DTS, Monkey's Audio, WavPack and AMR
+streams, which a media extension may read. Previewer reads a file it names this way where it is,
+rather than whole as it reads a picture. The types and interfaces a reader and a decoder implement,
+and the codecs and containers the system has names for, are in
+[`<media/streams.h>`](../../user-include/media/streams.h), which media extensions share; the
+engine's own functions are in [`<media/media.h>`](../../user-include/media/media.h).
+
+Readers name a track's codec whether or not the system decodes it, so a film whose sound is AC-3
+says so, and configure it as `streams.h` says MP4 and Matroska do, whichever reader it came from.
+Tracks that Matroska carries as Video for Windows and the Audio Compression Manager carried them
+are named from their BITMAPINFOHEADER's FourCC or WAVEFORMATEX's format tag ([riff.cpp](riff.cpp)).
 
 - **MP4 and QuickTime** ([mp4.cpp](mp4.cpp)), ISO/IEC 14496-12's boxes. The movie box is read
   whole, at most 64 MiB of it, and each track's sample table is built from it: where each sample
-  is, its size, when it is decoded and presented, and which samples begin decoding. A fragmented
+  is, its size, when it is decoded and presented, and which samples begin decoding. PCM's samples,
+  each a frame of every channel, are read a chunk at a time, each chunk a packet. A fragmented
   file's fragments are read as it opens, into the same table. The first edit of a track's edit list
   sets where its presentation starts, and the empty edits before it delay it; a sound's samples
   before the start are its `delay`, as an AAC encoder's priming is. A track header's matrix gives
@@ -46,6 +59,9 @@ whole as it reads a picture.
 [media_test.cpp](media_test.cpp), the `media containers` host test, reads Chromium's test clips
 in [external/chromium](../../external/chromium/README.md): plain and fragmented MP4, a turned
 picture, AV1 with Opus, WebM, a Matroska file without its length, and ADTS, and seeks in them. It
+checks that AC-3, E-AC-3 and QuickTime's PCM are named and PCM read in chunks, that each container
+`identify` knows is told by its first bytes, from clips in each, and that Matroska's Video for
+Windows and Audio Compression Manager tracks are named. It
 also makes two-minute WebM films of 60 clusters with libwebm's muxer, cued, without cues, and
 written as a stream, and checks which 64 KiB stretches opening one and seeking its sound and
 pictures read, and that every packet is read after a seek. The test suite's previews decode and play

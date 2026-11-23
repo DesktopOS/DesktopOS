@@ -8,10 +8,12 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <media/media.h>
 #include <memory>
 #include <mkvmuxer/mkvmuxer.h>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -389,8 +391,186 @@ void adts() {
   // Neither a picture's boxes nor text is taken for a container.
   const uint8_t avif[] = {0, 0, 0, 0x1c, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f', 0, 0, 0, 0};
   const uint8_t text[] = {'h', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd', '\n'};
-  expect(!desktop::media::recognized(avif) && !desktop::media::recognized(text),
+  expect(desktop::media::identify(avif).empty() && desktop::media::identify(text).empty(),
          "a picture or text was taken for a container");
+}
+
+// Every codec the system names has one name in a manifest and is found by it.
+void vocabulary() {
+  using desktop::media::Codec;
+  for (const auto &each : desktop::media::kCodecNames) {
+    expect(desktop::media::codecNamed(each.name) == each.codec &&
+               desktop::media::manifestNameOf(each.codec) == each.name &&
+               std::string_view(desktop::media::nameOf(each.codec)) == each.shown,
+           "a codec's names did not lead back to it");
+  }
+  expect(desktop::media::codecNamed("") == Codec::kUnknown &&
+             desktop::media::codecNamed("H.264") == Codec::kUnknown &&
+             *desktop::media::nameOf(Codec::kUnknown) == 0,
+         "a name that is no codec's was taken for one");
+}
+
+// The first bytes of `name`, as many as identify() looks at.
+std::vector<uint8_t> headOf(const char *name) {
+  std::ifstream file(clip(name), std::ios::binary);
+  std::vector<uint8_t> head(desktop::media::kIdentifiedHead);
+  file.read(reinterpret_cast<char *>(head.data()), static_cast<std::streamsize>(head.size()));
+  head.resize(static_cast<size_t>(file.gcount()));
+  return head;
+}
+
+// Each container is told by its first bytes, whether the engine reads it or leaves it to an
+// extension, and is a type of the system's.
+void identification() {
+  struct Expected {
+    const char *clip;
+    std::string_view type;
+  };
+  const Expected expected[] = {
+      {"bear.mp4", "video/mp4"},
+      {"bear_pcm_s16be.mov", "video/quicktime"},
+      {"bear.webm", "video/webm"},
+      {"testsrc-no-durations-h264.mkv", "video/x-matroska"},
+      {"bear-audio-lc-aac.aac", "audio/aac"},
+      {"bear.avi", "video/x-msvideo"},
+      {"bear.asf", "video/x-ms-asf"},
+      {"bear.flv", "video/x-flv"},
+      {"bear-audio-mp4a.69.ts", "video/mp2t"},
+      {"bear.mpeg", "video/mpeg"},
+      {"bear.ogv", "video/ogg"},
+      {"bear.ac3", "audio/ac3"},
+      {"bear.eac3", "audio/eac3"},
+  };
+  for (const auto &each : expected) {
+    auto head = headOf(each.clip);
+    auto type = desktop::media::identify(head);
+    if (type != each.type) {
+      std::fprintf(stderr, "%s was identified as \"%.*s\"\n", each.clip,
+                   static_cast<int>(type.size()), type.data());
+    }
+    expect(type == each.type && desktop::media::isContainerType(type),
+           "a container was not identified by its first bytes");
+  }
+  // An Ogg stream of sound alone is left to the recordings' own decoders.
+  const uint8_t vorbis[] = {'O', 'g', 'g', 'S', 0, 2,   0,   0,   0,   0,   0,  0,
+                            0,   0,   1,   0,   0, 0,   0,   0,   0,   0,   0,  0,
+                            0,   0,   1,   30,  1, 'v', 'o', 'r', 'b', 'i', 's'};
+  expect(desktop::media::identify(vorbis).empty(), "Ogg Vorbis was taken for a film");
+}
+
+// Codecs the engine names but leaves to extensions, as MP4 and QuickTime carry them.
+void namedCodecs() {
+  using desktop::media::Codec;
+  struct Expected {
+    const char *clip;
+    Codec codec;
+  };
+  for (auto each : {Expected{"bear-ac3-only-frag.mp4", Codec::kAc3},
+                    Expected{"bear-eac3-only-frag.mp4", Codec::kEac3}}) {
+    auto container = opened(each.clip);
+    auto found = container && std::any_of(container->tracks.begin(), container->tracks.end(),
+                                          [&](const auto &track) {
+                                            return !track.video && track.codec == each.codec;
+                                          });
+    if (container) {
+      describe(each.clip, *container);
+    }
+    expect(found, "a sound's codec was not named");
+  }
+
+  // QuickTime's PCM is read a chunk of frames at a time, each frame a sample of every channel.
+  auto movie = opened("bear_pcm_s16be.mov");
+  expect(bool(movie), "bear_pcm_s16be.mov did not open");
+  if (!movie) {
+    return;
+  }
+  describe("bear_pcm_s16be.mov", *movie);
+  for (size_t index = 0; index < movie->tracks.size(); ++index) {
+    const auto &track = movie->tracks[index];
+    if (track.video) {
+      continue;
+    }
+    expect(track.codec == Codec::kPcm && track.bits == 16 && track.bigEndian && !track.floating &&
+               track.channels > 0,
+           "QuickTime's big-endian PCM was not described");
+    auto cursor = movie->cursor(index);
+    desktop::media::Packet packet;
+    size_t packets = 0, bytes = 0;
+    auto previous = std::numeric_limits<desktop::media::Time>::min();
+    auto ordered = true;
+    while (cursor->next(packet)) {
+      ++packets;
+      bytes += packet.data.size();
+      ordered = ordered && packet.pts > previous && packet.data.size() % (2 * track.channels) == 0;
+      previous = packet.pts;
+    }
+    // A second of sound at its rate, as the clip's pictures last, in a few dozen chunks at most.
+    auto seconds = static_cast<double>(bytes) / (2.0 * track.channels * track.rate);
+    expect(packets > 0 && packets < 200 && ordered && seconds > 0.5 && seconds < 3,
+           "QuickTime's PCM was not read in chunks of whole frames");
+  }
+}
+
+// Tracks Matroska carries as Video for Windows and the Audio Compression Manager did, and its own
+// PCM, as mkvmerge writes them.
+void windowsTracks() {
+  using desktop::media::Codec;
+  Written written(true);
+  mkvmuxer::Segment segment;
+  segment.Init(&written);
+  auto video = segment.AddVideoTrack(320, 240, 0);
+  auto dolby = segment.AddAudioTrack(48000, 6, 0);
+  auto pcm = segment.AddAudioTrack(44100, 2, 0);
+  // A BITMAPINFOHEADER naming Xvid, then two bytes the codec is configured with.
+  std::vector<uint8_t> bitmap(42, 0);
+  bitmap[0] = 40;
+  bitmap[4] = 320 & 0xff;
+  bitmap[5] = 320 >> 8;
+  bitmap[8] = 240;
+  bitmap[12] = 1;
+  bitmap[14] = 24;
+  std::memcpy(bitmap.data() + 16, "XVID", 4);
+  bitmap[40] = 0xb0;
+  bitmap[41] = 0x01;
+  auto *videoTrack = segment.GetTrackByNumber(video);
+  videoTrack->set_codec_id("V_MS/VFW/FOURCC");
+  videoTrack->SetCodecPrivate(bitmap.data(), bitmap.size());
+  // A WAVEFORMATEX naming AC-3, with nothing after it.
+  std::vector<uint8_t> wave(18, 0);
+  wave[0] = 0x00;
+  wave[1] = 0x20;
+  wave[2] = 6;
+  wave[4] = 48000 & 0xff;
+  wave[5] = (48000 >> 8) & 0xff;
+  wave[12] = 0x00;
+  wave[13] = 0x06;
+  auto *dolbyTrack = segment.GetTrackByNumber(dolby);
+  dolbyTrack->set_codec_id("A_MS/ACM");
+  dolbyTrack->SetCodecPrivate(wave.data(), wave.size());
+  auto *pcmTrack = static_cast<mkvmuxer::AudioTrack *>(segment.GetTrackByNumber(pcm));
+  pcmTrack->set_codec_id("A_PCM/INT/BIG");
+  pcmTrack->set_bit_depth(24);
+  std::vector<uint8_t> frame(100, 0);
+  segment.AddFrame(frame.data(), frame.size(), video, 0, true);
+  segment.AddFrame(frame.data(), frame.size(), dolby, 0, true);
+  segment.AddFrame(frame.data(), frame.size(), pcm, 0, true);
+  segment.Finalize();
+  auto container = desktop::media::open(desktop::media::fromMemory(std::move(written.bytes)));
+  expect(container && container->tracks.size() == 3, "Windows' tracks in Matroska were not read");
+  if (!container || container->tracks.size() != 3) {
+    return;
+  }
+  const auto &picture = container->tracks[0];
+  expect(picture.video && picture.codec == Codec::kMpeg4Part2 && picture.tag == 0x58564944 &&
+             picture.config == std::vector<uint8_t>{0xb0, 0x01},
+         "a Video for Windows track's FourCC and configuration were not read");
+  const auto &sound = container->tracks[1];
+  expect(!sound.video && sound.codec == Codec::kAc3 && sound.tag == 0x2000 &&
+             sound.blockAlign == 0x600 && sound.config.empty(),
+         "an Audio Compression Manager track's format was not read");
+  const auto &samples = container->tracks[2];
+  expect(samples.codec == Codec::kPcm && samples.bigEndian && samples.bits == 24,
+         "Matroska's big-endian PCM was not described");
 }
 
 // A picture of gray, with a white top left quarter, drawn turned a quarter clockwise: the white
@@ -660,6 +840,10 @@ int main() {
   matroska();
   manyClusters();
   adts();
+  vocabulary();
+  identification();
+  namedCodecs();
+  windowsTracks();
   drawing();
   bandedDrawing();
   copyingSamples();

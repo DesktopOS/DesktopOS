@@ -203,6 +203,40 @@
       "conforms": ["audio/*", "video/x-ms-asf"],
       "extensions": ["wma"]
     },
+    "audio/ac3": {
+      "description": "AC-3 sound",
+      "conforms": ["audio/*"],
+      "extensions": ["ac3"]
+    },
+    "audio/eac3": {
+      "description": "E-AC-3 sound",
+      "conforms": ["audio/*"],
+      "extensions": ["eac3", "ec3"]
+    },
+    "audio/vnd.dts": {
+      "description": "DTS sound",
+      "conforms": ["audio/*"],
+      "extensions": ["dts"],
+      "magic": [{"bytes": "7ffe8001"}]
+    },
+    "audio/x-ape": {
+      "description": "Monkey's Audio sound",
+      "conforms": ["audio/*"],
+      "extensions": ["ape"],
+      "magic": [{"text": "MAC "}]
+    },
+    "audio/x-wavpack": {
+      "description": "WavPack sound",
+      "conforms": ["audio/*"],
+      "extensions": ["wv"],
+      "magic": [{"text": "wvpk"}]
+    },
+    "audio/amr": {
+      "description": "AMR sound",
+      "conforms": ["audio/*"],
+      "extensions": ["amr", "awb"],
+      "magic": [{"text": "#!AMR"}]
+    },
 
     "video/*": {
       "description": "Video",

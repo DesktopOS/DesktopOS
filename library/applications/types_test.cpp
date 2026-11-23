@@ -8,6 +8,7 @@
 #include <applications/types.h>
 
 #include <cstdio>
+#include <media/streams.h>
 #include <span>
 #include <string>
 #include <vector>
@@ -98,6 +99,13 @@ void installed(const Types &types) {
                                                                     "application/octet-stream"},
          "A lineage is nearest first, with each type after those that conform to it.");
   expect(types.lineage("text/unknown").empty(), "An unknown type has no lineage.");
+
+  // The engine names each container it tells apart by a type of the registry's, which is what a
+  // media extension claims to read.
+  for (auto type : desktop::media::kContainerTypes) {
+    expect(!types.lineage(type).empty(),
+           "Every container the media engine identifies is a registered type.");
+  }
 
   expect(types.byExtension("Picture.PNG") == "image/png", "Extensions ignore case.");
   expect(types.byExtension("/Home/archive.tar.gz") == "application/gzip",

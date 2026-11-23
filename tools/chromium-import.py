@@ -159,6 +159,20 @@ PATHS = [
     "media/test/data/bear_rotate_90.mp4",
     "media/test/data/bear-audio-lc-aac.aac",
     "media/test/data/bear-640x360-a_frag.mp4",
+    # Containers and codecs the system names but leaves to media extensions: AC-3 and E-AC-3 in MP4,
+    # PCM in QuickTime, and AVI, ASF, Flash video, a transport stream, a program stream, Ogg
+    # Theora and AC-3 and E-AC-3 alone.
+    "media/test/data/bear-ac3-only-frag.mp4",
+    "media/test/data/bear-eac3-only-frag.mp4",
+    "media/test/data/bear_pcm_s16be.mov",
+    "media/test/data/bear.avi",
+    "media/test/data/bear.asf",
+    "media/test/data/bear.flv",
+    "media/test/data/bear-audio-mp4a.69.ts",
+    "media/test/data/bear.mpeg",
+    "media/test/data/bear.ogv",
+    "media/test/data/bear.ac3",
+    "media/test/data/bear.eac3",
     # Streams the decoders' and parsers' tests read.
     *[
         f"media/test/data/{name}"

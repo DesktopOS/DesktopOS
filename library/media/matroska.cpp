@@ -1,4 +1,6 @@
+#include "bytes.h"
 #include "reader.h"
+#include "riff.h"
 #include <algorithm>
 #include <common/webmids.h>
 #include <mkvparser/mkvparser.h>
@@ -77,7 +79,76 @@ Codec codecOf(std::string_view id) {
   if (id == "A_MPEG/L3") {
     return Codec::kMp3;
   }
+  struct Named {
+    std::string_view id;
+    Codec codec;
+  };
+  // Each identifier, or for those ending in a slash, each beginning with it.
+  static constexpr Named kNamed[] = {
+      {"V_MPEG1", Codec::kMpeg1Video},
+      {"V_MPEG2", Codec::kMpeg2Video},
+      {"V_MPEG4/ISO/", Codec::kMpeg4Part2},
+      {"V_MPEG4/MS/V3", Codec::kMsMpeg4v3},
+      {"V_THEORA", Codec::kTheora},
+      {"V_PRORES", Codec::kProRes},
+      {"V_MJPEG", Codec::kMjpeg},
+      {"V_UNCOMPRESSED", Codec::kRawVideo},
+      {"A_AC3", Codec::kAc3},
+      {"A_AC3/", Codec::kAc3},
+      {"A_EAC3", Codec::kEac3},
+      {"A_DTS", Codec::kDts},
+      {"A_DTS/", Codec::kDts},
+      {"A_TRUEHD", Codec::kTrueHd},
+      {"A_MPEG/L2", Codec::kMp2},
+      {"A_ALAC", Codec::kAlac},
+      {"A_PCM/", Codec::kPcm},
+      {"A_WAVPACK4", Codec::kWavPack},
+  };
+  for (const auto &each : kNamed) {
+    if (each.id.ends_with('/') ? id.starts_with(each.id) : id == each.id) {
+      return each.codec;
+    }
+  }
   return Codec::kUnknown;
+}
+
+// A track's codec and what configures it, from its identifier and private data, which for tracks
+// carried as Video for Windows and the Audio Compression Manager carried them is a
+// BITMAPINFOHEADER or WAVEFORMATEX (riff.h).
+void describe(std::string_view id, std::span<const uint8_t> specific, Track &about) {
+  if (id == "V_MS/VFW/FOURCC") {
+    Track header;
+    if (fromBitmapInfo(specific, header)) {
+      about.codec = header.codec;
+      about.tag = header.tag;
+      about.bits = header.bits;
+      about.config = std::move(header.config);
+    }
+    return;
+  }
+  if (id == "A_MS/ACM") {
+    Track header;
+    if (fromWaveFormat(specific, header)) {
+      about.codec = header.codec;
+      about.tag = header.tag;
+      about.bits = header.bits;
+      about.floating = header.floating;
+      about.blockAlign = header.blockAlign;
+      about.bitRate = header.bitRate;
+      about.config = std::move(header.config);
+    }
+    return;
+  }
+  about.codec = codecOf(id);
+  about.config.assign(specific.begin(), specific.end());
+  if (about.codec == Codec::kPcm) {
+    about.bigEndian = id == "A_PCM/INT/BIG";
+    about.floating = id == "A_PCM/FLOAT/IEEE";
+  }
+  // A ProRes track's private data is the FourCC naming its kind.
+  if (about.codec == Codec::kProRes && specific.size() == 4) {
+    about.tag = fourcc(std::string_view(reinterpret_cast<const char *>(specific.data()), 4));
+  }
 }
 
 // How many cues before the last one at or before a time a seek looks back through, for a track the
@@ -150,12 +221,11 @@ public:
         continue;
       }
       Track about;
-      about.codec = codecOf(track->GetCodecId() ? track->GetCodecId() : "");
       size_t size = 0;
       const auto *specific = track->GetCodecPrivate(size);
-      if (specific && size) {
-        about.config.assign(specific, specific + size);
-      }
+      describe(track->GetCodecId() ? track->GetCodecId() : "",
+               specific ? std::span<const uint8_t>(specific, size) : std::span<const uint8_t>(),
+               about);
       about.duration = duration;
       if (track->GetType() == mkvparser::Track::kVideo) {
         const auto *video = static_cast<const mkvparser::VideoTrack *>(track);
@@ -173,6 +243,9 @@ public:
         const auto *audio = static_cast<const mkvparser::AudioTrack *>(track);
         about.rate = static_cast<uint32_t>(std::max(audio->GetSamplingRate(), 0.0));
         about.channels = static_cast<uint32_t>(std::max<long long>(audio->GetChannels(), 0));
+        if (about.bits == 0) {
+          about.bits = static_cast<uint16_t>(std::clamp<long long>(audio->GetBitDepth(), 0, 64));
+        }
         // The samples the codec says come before the presentation, which Opus's pre-skip says too.
         about.delay = track->GetCodecDelay() * about.rate / 1000000000ull;
       }
