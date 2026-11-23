@@ -24,7 +24,7 @@
 namespace desktop::keys {
 namespace {
 
-// Where the keys are kept, which no file view shows (kHidden in services/vfs/vfs.cpp).
+// Where the keys are kept, which no file view shows (kHidden in user-include/filesystem/view.h).
 constexpr const char *kProgram = "KeyAgent";
 constexpr const char *kStoreFile = "Keys.json";
 
