@@ -125,7 +125,9 @@ An extension is a program of its own, in a process of its own, speaking a protoc
 defines; the system links nothing of it, and it links the system's libraries, which are MIT-licensed
 or, for the C++ library, Apache-2.0 with LLVM's exception. That is what lets an extension use code
 under licenses the system takes none of, such as FFmpeg's LGPL, while the system stays free of it.
-The system does not look at an extension's license.
+The system does not look at an extension's license. The Ports repository's
+[FFmpegMedia](../../../DesktopOS-Ports/ffmpeg-media/README.md) is FFmpeg's LGPL parts, built as shared
+libraries a person can replace.
 
 ## Limitations
 

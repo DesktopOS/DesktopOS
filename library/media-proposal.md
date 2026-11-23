@@ -175,7 +175,7 @@ The system names each of these, and the containers it does not read, so that a
 [media extension](#extensions) can supply them. FFmpeg stays in the Ports repository
 ([ffmpeg](../../DesktopOS-Ports/ffmpeg/README.md)), as the command-line programs, as the reference
 the system's decoders are checked against (as its `vaapi-check.sh` checks VA-API decoding now), and
-as the first extension.
+as the first extension, [FFmpegMedia](../../DesktopOS-Ports/ffmpeg-media/README.md).
 
 ## Hardware decoding
 
