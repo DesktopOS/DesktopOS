@@ -18385,11 +18385,11 @@ static int usePopups() {
   using desktop::window::Window;
   desktop::base::Executor executor;
   Window parent(executor), popup(executor), replacement(executor), dialog(executor),
-      refused(executor), nested(executor), tip(executor);
+      refused(executor), nested(executor), tip(executor), point(executor);
   int failures = 0;
   executor.spawn([](desktop::base::Executor &executor, Window &parent, Window &popup,
                     Window &replacement, Window &dialog, Window &refused, Window &nested,
-                    Window &tip, int &failures) -> desktop::base::Task {
+                    Window &tip, Window &point, int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
         desktop::base::logError("Popups: %s", what);
@@ -18565,6 +18565,14 @@ static int usePopups() {
     check(co_await waitFor(replacement, Input::kClose), "replaced tooltip receives closure");
     for (auto *tip : {&popup, &replacement, &refused}) {
       tip->close();
+    }
+    // A tip in place hangs from an anchor of no height, its top where the anchor is.
+    {
+      PopupArea placed{};
+      check(co_await dialog.openPopup(point, {12, 30, 0, 0}, 100, 18, &placed, true) &&
+                placed.x == 12 && placed.y == 30,
+            "a tooltip at an anchor of no height opens with its top there");
+      point.close();
     }
     // A window host shows a control's overlay in a popup it opens for it: the combo box's list, the
     // color picker's panel and a text field's menu. It claims the overlay before the popup opens,
@@ -18862,13 +18870,13 @@ static int usePopups() {
       host.close();
     }
     executor.stop();
-  }(executor, parent, popup, replacement, dialog, refused, nested, tip, failures));
+  }(executor, parent, popup, replacement, dialog, refused, nested, tip, point, failures));
   executor.run();
-  for (auto *window : {&tip, &nested, &refused, &dialog, &replacement, &popup, &parent}) {
+  for (auto *window : {&point, &tip, &nested, &refused, &dialog, &replacement, &popup, &parent}) {
     window->stop();
   }
   executor.drain();
-  for (auto *window : {&tip, &nested, &refused, &dialog, &replacement, &popup, &parent}) {
+  for (auto *window : {&point, &tip, &nested, &refused, &dialog, &replacement, &popup, &parent}) {
     window->close();
   }
   return failures;

@@ -929,8 +929,9 @@ public:
     auto x = context.params().getX(), y = context.params().getY();
     auto aw = context.params().getAnchorWidth(), ah = context.params().getAnchorHeight();
     auto width = context.params().getWidth(), height = context.params().getHeight();
-    if (!aw || !ah || !width || !height || aw > kMaximumExtent || ah > kMaximumExtent ||
-        width > kMaximumExtent || height > kMaximumExtent) {
+    // An anchor may have no width or height: a line or point to hang the popup from.
+    if (!width || !height || aw > kMaximumExtent || ah > kMaximumExtent || width > kMaximumExtent ||
+        height > kMaximumExtent) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -958,8 +959,9 @@ public:
     auto x = context.params().getX(), y = context.params().getY();
     auto aw = context.params().getAnchorWidth(), ah = context.params().getAnchorHeight();
     auto width = context.params().getWidth(), height = context.params().getHeight();
-    if (!aw || !ah || !width || !height || aw > kMaximumExtent || ah > kMaximumExtent ||
-        width > kMaximumExtent || height > kMaximumExtent) {
+    // An anchor may have no width or height: a line or point to hang the popup from.
+    if (!width || !height || aw > kMaximumExtent || ah > kMaximumExtent || width > kMaximumExtent ||
+        height > kMaximumExtent) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }

@@ -1968,9 +1968,12 @@ the hover delay, text and dismissal policy; see [toolkit tooltips](../library/ui
 
 The RPC reports `kNoCall` for a tooltip, an independently positioned overlay, a HUD surface or the
 trusted window as owner; `kNotReady` for a hidden owner, or one requesting an interactive popup
-that neither has focus nor owns the focused popup; `kInvalid` for zero/oversized dimensions or an
-anchor not intersecting owner content; and `kNoMemory` when channel creation or the overlay limit
-refuses the request. Partially clipped anchors are accepted. The overlay limit includes owned
+that neither has focus nor owns the focused popup; `kInvalid` for a zero or oversized popup size,
+an oversized anchor, or an anchor not intersecting owner content; and `kNoMemory` when channel
+creation or the overlay limit refuses the request. Partially clipped anchors are accepted. An
+anchor may have no width or height, counting as a unit wide or tall for intersecting the owner:
+one of no height puts a popup placed below it with its top on it, as a
+[tip in place](../library/ui/README.md#tooltips) lies over the text it shows whole. The overlay limit includes owned
 popups, hidden ones too.
 
 A popup can move and hide without closing, so a client that shows one surface in several places,

@@ -1015,8 +1015,9 @@ interface Window {
   # revocation, queue ordering and device limitations. kNoCall for panel/overlay; kNotReady
   # if capture cannot be granted. Releasing is idempotent. State arrives through input.
   setRelativePointer @9 (enabled :Bool) -> ();
-  # Opens an undecorated popup anchored to a rectangle in this window's content coordinates.
-  # The requested size is in logical units. `placement` says which side of the anchor it goes on;
+  # Opens an undecorated popup anchored to a rectangle in this window's content coordinates, which
+  # may have no width or height: one of no height puts a popup placed below it with its top there,
+  # as a tip shown in place over text is. The requested size is in logical units. `placement` says which side of the anchor it goes on;
   # where neither side has room, it goes on the larger and is shrunk, and along the other axis it
   # is held inside the output. The reply's rectangle is relative to this window's content. The
   # popup has its own Window channel.

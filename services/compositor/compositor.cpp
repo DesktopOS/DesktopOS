@@ -3032,8 +3032,10 @@ std::optional<Rectangle> Screen::popupAreaFor(uint32_t key, const Rectangle &con
   using desktop::compositor::logicalFor;
   auto cw = logicalFor(content.width, scale_);
   auto ch = logicalFor(content.height, scale_);
-  if (int64_t(request.x) + request.anchorWidth <= 0 ||
-      int64_t(request.y) + request.anchorHeight <= 0 || request.x >= int64_t(cw) ||
+  // An anchor of no width or height counts as a unit wide or tall, so one on the content's top or
+  // left edge is within it.
+  if (int64_t(request.x) + std::max(request.anchorWidth, 1u) <= 0 ||
+      int64_t(request.y) + std::max(request.anchorHeight, 1u) <= 0 || request.x >= int64_t(cw) ||
       request.y >= int64_t(ch)) {
     return std::nullopt;
   }
