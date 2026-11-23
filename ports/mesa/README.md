@@ -130,7 +130,8 @@ the version header the system's libva is built with.
   [stubs](ac_rtld_none.c) that refuse an ELF object, saying so, rather than porting a libelf.
 - radeonsi reaches the GPU through `amdgpu_virtio` and the same [vdrm_desktop.c](vdrm_desktop.c)
   as RADV, with no file descriptor. The pipe loader takes -1 for that GPU, which radeonsi
-  serves, and radeonsi takes it down the path it takes on Linux for `AMD_FORCE_VPIPE`.
+  serves, as a platform device, since it has no DRM device to read a PCI identity from, and
+  radeonsi takes it down the path it takes on Linux for `AMD_FORCE_VPIPE`.
 - The VA frontend makes its screen that way for a display of `VA_DISPLAY_DESKTOP`, which
   [vaGetDisplayDesktop](../libva/va_desktop.c) gives.
 

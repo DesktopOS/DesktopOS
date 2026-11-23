@@ -663,6 +663,15 @@ def patch_radeonsi(
         "#ifdef __managarm__\n   if (fd < 0)\n      return pipe_loader_drm_probe_fd_nodup(dev, fd, zink);\n#endif\n"
         "   if (fd < 0 || (new_fd = os_dupfd_cloexec(fd)) < 0)\n     return false;",
     )
+    # Its PCI identity would be read from the descriptor's DRM device, which -1 has none of, so the
+    # probe could only fail, and log "failed to retrieve device information" for every VA display.
+    # The device stays a platform one, as that failure leaves it.
+    replace_once(
+        loader,
+        "   if (loader_get_pci_id_for_fd(fd, &vendor_id, &chip_id)) {",
+        "#ifdef __managarm__\n   if (fd >= 0 && loader_get_pci_id_for_fd(fd, &vendor_id, &chip_id)) {\n#else\n"
+        "   if (loader_get_pci_id_for_fd(fd, &vendor_id, &chip_id)) {\n#endif",
+    )
     replace_once(
         loader,
         '   if (zink)\n      ddev->base.driver_name = strdup("zink");\n   else\n'
