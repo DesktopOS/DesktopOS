@@ -825,7 +825,7 @@ int interruptsPython() {
     unlink("/tmp/attention-python");
     const char *arguments[] = {"python", "-c", script, nullptr};
     pid_t child = 0;
-    if (posix_spawn(&child, "/Desktop/Apps/python", nullptr, nullptr,
+    if (posix_spawn(&child, "/Desktop/Tools/python", nullptr, nullptr,
                     const_cast<char **>(arguments), environ)) {
       failures += report("starting Python failed");
       continue;

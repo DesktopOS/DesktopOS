@@ -133,8 +133,8 @@ Each entry of `launch` has:
 
 An entry always launches its manifest's own program, so one package cannot list another under its
 name. A program that does not use `windows`, such as `top`, opens in a Terminal through the
-Loader's `terminal` launch, so it needs nothing more than an entry. Settings, Terminal, Python and
-`top` have entries. Programs without a manifest, such as zsh and the toybox commands, have none;
+Loader's `terminal` launch, so it needs nothing more than an entry. Settings, Terminal and
+`top` have entries. Programs without a manifest, such as zsh, Python and the toybox commands, have none;
 giving one an entry means giving it a manifest. Entries a person defines, such as a command with
 fixed arguments, cannot go in a package's manifest, which the sealed system volume holds for system
 programs; they would need a file of their own on the user volume, which nothing reads yet.

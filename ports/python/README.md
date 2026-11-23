@@ -1,8 +1,13 @@
 # CPython port
 
-DesktopOS builds CPython as `/Desktop/Apps/python`, with `/Desktop/Apps/python315.zip`
-and `/Desktop/Apps/python315-modules` beside it on the sealed system volume. The pinned
-upstream source is in `external/cpython`; configuration and build generation are local.
+DesktopOS builds CPython as `/Desktop/Tools/python`, with `python3` a link to it, so
+`/usr/bin/python3` and `#!/usr/bin/env python3` find it, with `/Desktop/Apps/python315.zip`
+and `/Desktop/Apps/python315-modules` on the sealed system volume. The pinned upstream source
+is in `external/cpython`; configuration and build generation are local.
+
+Python has no manifest. Like zsh, it runs whatever it is asked to, so it has the authority of
+whoever starts it ([bounded launches](../../library/loader.md#bounded-launches)), and the
+launcher's Run row opens it in a Terminal as a full-access terminal would run it.
 
 ```sh
 python -c 'print(1 + 1)'
@@ -112,7 +117,7 @@ process or for any of them, collecting each once; group waits are unsupported.
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
 | Sockets | TCP and UDP over IPv4 and IPv6, as [the C library](../../services/network.md#sockets) provides, and `AF_UNIX` with [its limits](../../services/local-sockets.md#limitations): names only under `/tmp`, no named datagram sockets or abstract names, and `send_fds` passing only local sockets. No `getservbyname`, `getprotobyname` or `gethostbyaddr` |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
-| Signals and alarms | Only `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`, `SIGALRM` (from `signal.alarm` and `ITIMER_REAL`) and `SIGCHLD` arrive from outside ([attention](../../kernel/attention.md#the-c-library)); `ITIMER_VIRTUAL` and `ITIMER_PROF` raise `OSError`, and `os.kill` reaches another program only as [ending a chosen program](../../library/loader.md#ending-a-chosen-program) allows, which the manifest's `loader:signal` gives it |
+| Signals and alarms | Only `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`, `SIGALRM` (from `signal.alarm` and `ITIMER_REAL`) and `SIGCHLD` arrive from outside ([attention](../../kernel/attention.md#the-c-library)); `ITIMER_VIRTUAL` and `ITIMER_PROF` raise `OSError`, and `os.kill` reaches another program only as [ending a chosen program](../../library/loader.md#ending-a-chosen-program) allows, which needs `loader:signal`, as full access has |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
 | `pwd`, `grp` | The C library's [one-user database](../../library/README.md#the-c-library): user `user` and group ID 1000, home `/Home` |
 | `pty.fork`, `pty.spawn` and full termios | `os.openpty` and `pty.openpty` work, but there is no `forkpty`; termios has only the documented terminal subset |

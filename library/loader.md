@@ -15,7 +15,7 @@ namespace under three directories, with shared libraries in `/Desktop/Libraries`
   [application catalog](../apps/shell/launcher.md#application-catalog) lists, with the
   Shell;
 - `/Desktop/Tools`, the command-line programs and the helpers the system starts, such as
-  the toybox commands, zsh, curl, Previewer and Sniffer, which `PATH` names first and
+  the toybox commands, zsh, Python, curl, Previewer and Sniffer, which `PATH` names first and
   `/bin` and `/usr/bin` lead to ([POSIX names](../services/files.md#posix-names)); and
 - `/Desktop/Services`, the services and drivers.
 
@@ -103,7 +103,7 @@ System handle, before its first thread starts; see
 [Priority](../kernel/scheduling.md#who-runs-above-normal). A launch asking for a lower
 level (`Loader.launch`'s `priority`) lowers it. A program that
 is both has one manifest for both. Programs that start whatever they are asked to, such
-as zsh and the toybox commands, have none, so that they pass on their launcher's
+as zsh, Python and the toybox commands, have none, so that they pass on their launcher's
 authority.
 
 `application` describes the program to people and the desktop: its launcher entries
@@ -198,8 +198,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   started from a terminal with full access has full access, and a program built under `~/bin`
   can open a socket when its launcher could.
 - **`loader:delegate`** has a program pass on its launcher's authority rather than its
-  own, for interpreters and debuggers that need a manifest of their own, `python` and
-  `lldb-server`, so the programs they start are not limited to their network scopes. The scope
+  own, for a program that starts what it is asked to but needs a manifest of its own, as
+  `lldb-server` does, so the programs it starts are not limited to its network scope. The scope
   is a system grant, so a bundle cannot declare it, and a launcher without it narrows it
   away, with the delegation, from what it starts. Terminal instead asks for each launch of
   its program to be a [profile launch](#profile-launches), and the desktop's launcher

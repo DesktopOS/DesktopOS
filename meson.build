@@ -2272,6 +2272,10 @@ endforeach
 # intends. Scripts written for sh run with `sh script` or `sh -c`; see ports/zsh/README.md#sh.
 desktop_command += ['--symlink', '/Tools/sh', 'zsh']
 
+# python3, the name scripts' `#!/usr/bin/env python3` lines and other programs look for, as upstream
+# installs it beside python. See ports/python/README.md.
+desktop_command += ['--symlink', '/Tools/python3', 'python']
+
 foreach name : service_programs
   desktop_programs += {'/Services/' + name: name}
 endforeach

@@ -10523,7 +10523,7 @@ static int useJq() {
   return failures;
 }
 
-// CPython, run like anything else in /Desktop/Apps.
+// CPython, run like anything else in /Desktop/Tools.
 //
 // The interpreter starts, evaluates, and exits with the requested status. Starting is not a
 // formality: Python/bootstrap_hash.c seeds hash randomization first and gives up if it cannot, so
@@ -10580,6 +10580,10 @@ static int usePython() {
   //
   // It starts, and one arithmetic line exercises the compiler, evaluator and object model.
   expect({"python", "-c", "print(1 + 1)"}, 0, "2");
+
+  // By the POSIX name scripts' interpreter lines use: /usr/bin is /Desktop/Tools, and python3 a
+  // link to python there.
+  expect({"/usr/bin/python3", "-c", "import sys; print(sys.version_info[0])"}, 0, "3");
 
   // An exit status a caller can read, which makes the interpreter usable from a shell.
   expect({"python", "-c", "raise SystemExit(3)"}, 3, nullptr);
@@ -10711,7 +10715,7 @@ static int usePython() {
           // The library reading the file system rather than only itself: os.scandir over the
           // dirent d_type library/base-cpp/files.cpp fills in.
           "import os\n"
-          "print('python' in os.listdir('/Desktop/Apps'))\n"
+          "print('python' in os.listdir('/Desktop/Tools'))\n"
           // Writing, which /Desktop is sealed against and /Home is not. meson.build sets HOME to
           // /Home.
           "p = '/Home/python-test.txt'\n"

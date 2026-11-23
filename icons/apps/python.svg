@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <!-- Two interlocking rounded halves, blue and yellow, after the Python mark, each with an eye. -->
-  <path d="M8 1 C4.5 1 4.5 2.5 4.5 4 V5.5 H8.5 V6.5 H2.5 C1 6.5 1 8 1 9 C1 11 2 12 3.5 12 H5 V10 C5 8.5 6 8 7.5 8 H10.5 C11.5 8 11.5 7 11.5 6 V3.5 C11.5 1.8 10 1 8 1 Z" fill="#3776ab"/>
-  <path d="M8 15 C11.5 15 11.5 13.5 11.5 12 V10.5 H7.5 V9.5 H13.5 C15 9.5 15 8 15 7 C15 5 14 4 12.5 4 H11 V6 C11 7.5 10 8 8.5 8 H5.5 C4.5 8 4.5 9 4.5 10 V12.5 C4.5 14.2 6 15 8 15 Z" fill="#ffd43b"/>
-  <circle cx="6.5" cy="2.8" r="0.8" fill="#ffffff"/>
-  <circle cx="9.5" cy="13.2" r="0.8" fill="#ffffff"/>
-</svg>

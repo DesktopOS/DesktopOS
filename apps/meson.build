@@ -1076,8 +1076,7 @@ python_stdlib = custom_target(
 # later bind against. Nothing else here exports symbols; see meson.build.
 exporting_programs += ['python']
 
-app_programs += ['python']
-package_manifests += files('../ports/python/python.json')
+tool_programs += ['python']
 
 program_sources += {
   'ui-demo': files(
