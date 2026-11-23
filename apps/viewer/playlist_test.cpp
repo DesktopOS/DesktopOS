@@ -117,10 +117,11 @@ void types() {
             shows("audio/flac", conforms) && shows("font/ttf", conforms) &&
             shows("application/pdf", conforms),
         "a folder's pictures, films, recordings, fonts and PDFs are shown");
+  check(shows("video/x-msvideo", conforms) && shows("audio/ac3", conforms),
+        "and films and recordings in containers a media extension may read");
   check(!shows("text/plain", conforms) && !shows("application/zip", conforms) &&
-            !shows("video/x-msvideo", conforms) && !shows("font/woff2", conforms) &&
-            !shows("", conforms),
-        "and not its text, archives, what the system does not play or draw, or what is not known");
+            !shows("font/woff2", conforms) && !shows("", conforms),
+        "and not its text, archives, what the system does not draw, or what is not known");
 }
 } // namespace
 } // namespace desktop::viewer
