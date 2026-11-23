@@ -910,12 +910,18 @@ public:
   // catalog as this request read it (refresh).
   bool single(const std::string &application) { return catalog_.single(application); }
 
+  // The same for a program claiming its instance, from its own manifest as it is now
+  // (Catalog::readSingle) rather than every bundle's: every program that opens a window claims, as
+  // its first window opens.
+  bool declaresSingle(const std::string &application) { return catalog_.readSingle(application); }
+
   // Reads the catalog again, so that what a request finds includes a bundle installed, replaced or
   // removed before it was made; the system's manifests are read once, since the system volume is
   // sealed. Once a request: by the lookup that starts its use of the catalog (installed, rank,
   // rankScheme, giveRelated) or by the request itself, and not by those that follow it in the same
   // request (installedProgram, related, single), so opening a bundle reads every bundle's manifest
-  // once rather than at each step.
+  // once rather than at each step. A claim reads only the claiming application's
+  // (declaresSingle).
   void refresh() { catalog_.read(); }
 
   // Makes the running program `session`, the application `application`, its instance, setting
@@ -1799,8 +1805,7 @@ public:
   // A program claiming its application's instance as it starts, or handing its opening to the one
   // running. See Open.claim and services/open.md#single-instances.
   base::rpc::Handled claim(ClaimContext context) override {
-    broker_.refresh();
-    if (application_.empty() || !broker_.single(application_)) {
+    if (application_.empty() || !broker_.declaresSingle(application_)) {
       // Routine: the window library claims for every program that opens a window.
       base::logDebug("%s claimed a single instance, which it does not declare.",
                      application_.empty() ? "A program" : application_.c_str());

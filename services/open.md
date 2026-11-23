@@ -91,7 +91,10 @@ bundle that does not as running as many times as it is opened, noting why
   one running, its own opening, which may carry its own arguments, is given to that instance, files
   as the claimant sees them, and the claimant ends. A program whose application does not declare a
   single instance is refused with `kInvalid`, and one claiming an instance it holds already, through
-  openings it reads itself, with `kExists`, which leaves them where they are.
+  openings it reads itself, with `kExists`, which leaves them where they are. Whether it declares
+  one is read from its own manifest as it is then, or for a system program the bundle sharing its
+  name (`Catalog::readSingle`), not from every installed bundle's, since every program that opens
+  a window claims.
 - **Opening a window claims it.** A program joins its application's instance, once, as it opens its
   first ordinary window (`window::Window::open`, not the panel, an overlay, a dialog or a popup),
   as Haiku's `BApplication` registers every application, so a program on the window library has

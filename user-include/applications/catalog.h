@@ -147,7 +147,17 @@ public:
   // whose name it shares.
   bool single(std::string_view application) const;
 
+  // What single() would answer after a read(), from only what decides it: the names under
+  // Roots::user, the system's manifests, read once, and the manifest of the bundle that is the
+  // application or shares its name. For a caller asking about one application, as the Open service
+  // is when a program claims its instance, for which reading every bundle would cost far more.
+  // Leaves what the other calls return as the last read() left it.
+  bool readSingle(std::string_view application);
+
 private:
+  // The system's manifests, the first time.
+  void readSystem();
+
   Roots roots_;
   bool systemRead_ = false;
   std::vector<Entry> system_;

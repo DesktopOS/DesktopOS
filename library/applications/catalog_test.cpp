@@ -142,6 +142,12 @@ int run() {
   expect(catalog.entries().size() == 3, "A program that only opens files has no entries.");
   expect(catalog.single("Settings") && catalog.single("settings") && !catalog.single("Terminal"),
          "A system program declaring a single instance is known by its name, ignoring case.");
+  {
+    Catalog unread(roots);
+    expect(unread.readSingle("Settings") && unread.readSingle("settings") &&
+               !unread.readSingle("Terminal") && unread.entries().empty(),
+           "Asking about one application reads the system's manifests, and lists nothing.");
+  }
 
   // Bundles.
   makeDirectory(roots.user);
@@ -191,6 +197,42 @@ int run() {
   expect(!catalog.single(roots.user + "/Lonely/Lonely") &&
              hasProblem(catalog, "declares a single instance but not `open`"),
          "A single instance that could not claim itself, declaring no `open`, runs as many.");
+
+  // Asking about one application answers as single() does after a read, from its own manifest.
+  const std::vector<std::string> asked = {"Settings",
+                                          "settings",
+                                          "Terminal",
+                                          "Viewer",
+                                          "Doom",
+                                          roots.user + "/Doom/Doom",
+                                          roots.user + "/doom/doom",
+                                          roots.user + "/Lonely/Lonely",
+                                          roots.user + "/Plain/Plain",
+                                          roots.user + "/Broken/Broken",
+                                          roots.user + "/Empty/Empty",
+                                          roots.user + "/Absent/Absent",
+                                          roots.system + "/Settings"};
+  {
+    Catalog unread(roots);
+    auto agree = true;
+    for (const auto &application : asked) {
+      if (unread.readSingle(application) != catalog.single(application)) {
+        std::fprintf(stderr, "readSingle(%s) differs from single().\n", application.c_str());
+        agree = false;
+      }
+    }
+    expect(agree, "Asking about one application answers as a read would.");
+  }
+  write(
+      roots.user + "/Doom/Manifest.json",
+      R"({"program":"Doom","uses":["windows","open"],"application":{"launch":[{"name":"Doom"}]}})");
+  expect(!catalog.readSingle(roots.user + "/Doom/Doom") &&
+             catalog.single(roots.user + "/Doom/Doom"),
+         "Asking about one application reads its manifest as it is now, and changes no listing.");
+  makeBundle(
+      roots, "Doom",
+      R"({"program":"Doom","uses":["windows","open"],"application":{"launch":[{"name":"Doom"}],
+                 "opens":{"types":["application/x-doom"]},"instances":"single"}})");
   expect(hasProblem(catalog, "Broken/Manifest.json"), "An invalid section is reported.");
   expect(hasProblem(catalog, "Greedy/Manifest.json"),
          "A manifest the Loader would refuse for a bundle is reported.");

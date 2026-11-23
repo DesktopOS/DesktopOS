@@ -121,6 +121,38 @@ void addHandler(const loader::Application &application, const std::string &progr
   });
 }
 
+// What the manifest of the bundle `name` in `directory` declares. False for one without a
+// manifest, which runs with the baseline and has no entries, and, adding to `problems`, for one
+// whose manifest could not be read or that the Loader would refuse, since it could not be started
+// from the launcher either. A single instance it could not claim is a problem too, and it runs as
+// many times as it is opened.
+bool readBundle(const std::string &directory, const std::string &name,
+                loader::Declaration &declaration, loader::Application &application,
+                std::vector<std::string> &problems) {
+  auto path = directory + '/' + std::string(kBundleManifest);
+  std::string text;
+  bool missing = false;
+  if (!readFile(path, text, missing)) {
+    if (!missing) {
+      problems.push_back(path + " could not be read.");
+    }
+    return false;
+  }
+
+  std::string error;
+  if (!loader::parseManifest(text, declaration, error) ||
+      !loader::checkBundleDeclaration(declaration, name, error) ||
+      !loader::parseApplication(text, application, error)) {
+    problems.push_back(path + " is not a bundle manifest: " + error + ".");
+    return false;
+  }
+  if (!loader::checkInstances(declaration, application, error)) {
+    problems.push_back(path + " " + error + ", so it runs as many times as it is opened.");
+    application.single = false;
+  }
+  return true;
+}
+
 template <typename Named> bool lessByName(const Named &left, const Named &right) {
   auto lower = [](unsigned char character) {
     return ((character >= 'A') && (character <= 'Z')) ? character + ('a' - 'A') : character;
@@ -172,63 +204,96 @@ bool Catalog::single(std::string_view application) const {
   });
 }
 
-bool Catalog::read() {
-  if (!systemRead_) {
-    systemRead_ = true;
-    for (const auto &name : listDirectory(roots_.manifests)) {
-      if (!isJson(name)) {
-        continue;
-      }
+bool Catalog::readSingle(std::string_view application) {
+  readSystem();
 
-      auto path = roots_.manifests + '/' + name;
-      std::string text;
-      bool missing = false;
-      if (!readFile(path, text, missing)) {
-        systemProblems_.push_back(path + " could not be read.");
-        continue;
-      }
+  // The bundle whose answer it is: the one whose program the path names, or for a name, the one
+  // sharing it, which replaces the system program and is known by its path instead, as single()
+  // knows it after a read.
+  auto named = !application.starts_with('/');
+  for (const auto &name : listDirectory(roots_.user)) {
+    auto directory = roots_.user + '/' + name;
+    auto program = directory + '/' + name;
+    if ((named ? !filesystem::sameName(name, application) : (program != application)) ||
+        !isDirectory(directory) || !isFile(program)) {
+      continue;
+    }
+    if (named) {
+      return false;
+    }
 
-      // The build checks every system manifest (library/loader.md#declared-use), so a failure here
-      // is a volume that did not come from the build.
-      loader::Declaration declaration;
-      loader::Application application;
-      std::string error;
-      if (!loader::parseManifest(text, declaration, error) ||
-          !loader::parseApplication(text, application, error)) {
-        systemProblems_.push_back(path + " is not a manifest: " + error + ".");
-        continue;
-      }
-      if (!loader::checkInstances(declaration, application, error)) {
-        systemProblems_.push_back(path + " " + error +
-                                  ", so it runs as many times as it is opened.");
-        application.single = false;
-      }
+    loader::Declaration declaration;
+    loader::Application declared;
+    std::vector<std::string> problems;
+    return readBundle(directory, name, declaration, declared, problems) && declared.single;
+  }
 
-      for (const auto &service : declaration.services) {
-        if (service.starts_with(kBarPrefix)) {
-          barItems_.push_back(service);
-        }
-      }
+  return named && std::ranges::any_of(systemSingle_, [&](const std::string &program) {
+           return filesystem::sameName(program, application);
+         });
+}
 
-      if (application.launch.empty() && application.opens.types.empty() &&
-          application.opens.schemes.empty() && !application.single) {
-        continue;
-      }
+void Catalog::readSystem() {
+  if (systemRead_) {
+    return;
+  }
+  systemRead_ = true;
+  for (const auto &name : listDirectory(roots_.manifests)) {
+    if (!isJson(name)) {
+      continue;
+    }
 
-      auto program = roots_.system + '/' + declaration.program;
-      if (!isFile(program)) {
-        systemProblems_.push_back(path + " describes an application, but " + roots_.system +
-                                  " does not hold " + declaration.program + ".");
-        continue;
-      }
-      addEntries(application, declaration.program, program, {}, system_);
-      addHandler(application, declaration.program, program, {}, systemHandlers_);
-      if (application.single) {
-        systemSingle_.push_back(declaration.program);
+    auto path = roots_.manifests + '/' + name;
+    std::string text;
+    bool missing = false;
+    if (!readFile(path, text, missing)) {
+      systemProblems_.push_back(path + " could not be read.");
+      continue;
+    }
+
+    // The build checks every system manifest (library/loader.md#declared-use), so a failure here
+    // is a volume that did not come from the build.
+    loader::Declaration declaration;
+    loader::Application application;
+    std::string error;
+    if (!loader::parseManifest(text, declaration, error) ||
+        !loader::parseApplication(text, application, error)) {
+      systemProblems_.push_back(path + " is not a manifest: " + error + ".");
+      continue;
+    }
+    if (!loader::checkInstances(declaration, application, error)) {
+      systemProblems_.push_back(path + " " + error + ", so it runs as many times as it is opened.");
+      application.single = false;
+    }
+
+    for (const auto &service : declaration.services) {
+      if (service.starts_with(kBarPrefix)) {
+        barItems_.push_back(service);
       }
     }
-    std::ranges::sort(barItems_);
+
+    if (application.launch.empty() && application.opens.types.empty() &&
+        application.opens.schemes.empty() && !application.single) {
+      continue;
+    }
+
+    auto program = roots_.system + '/' + declaration.program;
+    if (!isFile(program)) {
+      systemProblems_.push_back(path + " describes an application, but " + roots_.system +
+                                " does not hold " + declaration.program + ".");
+      continue;
+    }
+    addEntries(application, declaration.program, program, {}, system_);
+    addHandler(application, declaration.program, program, {}, systemHandlers_);
+    if (application.single) {
+      systemSingle_.push_back(declaration.program);
+    }
   }
+  std::ranges::sort(barItems_);
+}
+
+bool Catalog::read() {
+  readSystem();
 
   std::vector<Entry> entries;
   std::vector<Handler> handlers;
@@ -249,30 +314,10 @@ bool Catalog::read() {
     }
     bundles.push_back(directory);
 
-    auto path = directory + '/' + std::string(kBundleManifest);
-    std::string text;
-    bool missing = false;
-    if (!readFile(path, text, missing)) {
-      // A bundle without a manifest runs with the baseline and has no entries.
-      if (!missing) {
-        problems.push_back(path + " could not be read.");
-      }
-      continue;
-    }
-
-    // One the Loader would refuse could not be started from the launcher either.
     loader::Declaration declaration;
     loader::Application application;
-    std::string error;
-    if (!loader::parseManifest(text, declaration, error) ||
-        !loader::checkBundleDeclaration(declaration, name, error) ||
-        !loader::parseApplication(text, application, error)) {
-      problems.push_back(path + " is not a bundle manifest: " + error + ".");
+    if (!readBundle(directory, name, declaration, application, problems)) {
       continue;
-    }
-    if (!loader::checkInstances(declaration, application, error)) {
-      problems.push_back(path + " " + error + ", so it runs as many times as it is opened.");
-      application.single = false;
     }
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);
