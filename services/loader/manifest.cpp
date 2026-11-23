@@ -690,21 +690,20 @@ Permissions permissionsOf(const Declaration &declaration) {
 bool allows(const Permissions &permissions, std::string_view service,
             std::vector<std::string> &scopes) {
   if (permissions.full) {
-    static const std::vector<std::string> ordinary(std::begin(kFullAccessScopes),
-                                                   std::end(kFullAccessScopes));
-    grantsFrom(ordinary, false, service, scopes);
-    return true;
+    static const std::vector<std::string> person(std::begin(kFullAccess), std::end(kFullAccess));
+    return grantsFrom(person, false, service, scopes);
   }
   return grantsFrom(permissions.uses, !permissions.restricted, service, scopes);
 }
 
 bool covers(const Permissions &permissions, std::string_view entry) {
-  if (permissions.full) {
-    return true;
-  }
-
   auto use = splitUse(entry);
   if (use.wildcard) {
+    // Every wildcard reaches the system's own services, as the Device Manager's driver.* does, so
+    // the person's authority covers none.
+    if (permissions.full) {
+      return false;
+    }
     // Only a wildcard reaches every name under a prefix, so only a wildcard as wide covers one.
     for (const auto &held : permissions.uses) {
       auto own = splitUse(held);
@@ -725,10 +724,15 @@ bool covers(const Permissions &permissions, std::string_view entry) {
 }
 
 Permissions intersect(const Permissions &first, const Permissions &second) {
-  // Full access is about services; what each sees of the files, and its memory, is narrowed
+  // Full access is about services: the other set keeps what of its entries full access covers,
+  // and executable memory if it has it. What each sees of the files, and its memory, is narrowed
   // either way.
   if (first.full || second.full) {
     auto both = first.full ? second : first;
+    if (!both.full) {
+      std::erase_if(both.uses,
+                    [](const std::string &entry) { return !covers(fullAccess(), entry); });
+    }
     both.files = filesystem::view::intersect(first.files, second.files);
     both.memory = lowerCeiling(first.memory, second.memory);
     return both;
@@ -776,7 +780,16 @@ bool checkRestriction(const Permissions &requested, std::string &error) {
 
 bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
             Permissions &result, std::string &error) {
-  auto bound = ceiling ? intersect(declared, *ceiling) : declared;
+  // A program without a declaration has its launcher's authority, whatever that is, and the
+  // person's without a launcher; any other has what of its declaration its launcher's covers.
+  auto bound = declared;
+  if (ceiling && declared.full) {
+    bound = *ceiling;
+    bound.files = filesystem::view::intersect(declared.files, ceiling->files);
+    bound.memory = lowerCeiling(declared.memory, ceiling->memory);
+  } else if (ceiling) {
+    bound = intersect(declared, *ceiling);
+  }
   if (!requested) {
     result = std::move(bound);
     return true;

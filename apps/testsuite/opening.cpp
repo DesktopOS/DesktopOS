@@ -364,6 +364,20 @@ void commands(Checks &checks, const std::string &outside) {
                 "a file an opened program wrote in its /tmp appeared in the shared one");
   checks.expect(command({kProbe, "service", "windows"}), kRefused,
                 "a service its declaration does not give it");
+
+  // Opened, a program has its whole declaration, the system's uses in it included, as volumes is
+  // in AccessProbe's. A command line passes on only the person's: the shell, opened with no
+  // manifest, has full access, which starts AccessProbe with what of its declaration full access
+  // covers. See library/loader.md#bounded-launches.
+  checks.expect(command({kProbe, "service", "volumes"}), kAllowed,
+                "a system use an opened program declares");
+  checks.expect(command({"zsh", "-c", std::string(kProbe) + " service volumes"}), kRefused,
+                "a system use, from a program a command line started");
+  checks.expect(command({"zsh", "-c", std::string(kProbe) + " service stats"}), kAllowed,
+                "a person's use, from a program a command line started");
+  checks.expect(command({"/Desktop/Services/Policy"}),
+                -static_cast<int>(SystemCallError::kAccessDenied),
+                "a service's program started as a program");
   checks.expect(command({"/Desktop/Apps/Nonexistent"}),
                 -static_cast<int>(SystemCallError::kNotFound), "a program that is not there");
   checks.expect(command({"/Desktop/Apps"}), -static_cast<int>(SystemCallError::kNotFound),

@@ -42,7 +42,7 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
 `keys:ssh/github` has that one key, and ssh started from a full-access terminal has them all.
 
 - **Full access** carries `keys:ssh`, `keys:password`, `keys:ntlm`, `keys:manage` and
-  `keys:secret` (`kFullAccessScopes` in [manifest.h](loader/manifest.h)), as any program run by
+  `keys:secret` (`kFullAccess` in [manifest.h](loader/manifest.h)), as any program run by
   the person can use and change what `ssh-agent` or a keychain holds on another system, but not
   `keys:wireless` or `keys:bluetooth`.
 - **Installed bundles** may declare `keys:ssh`, `keys:password` and `keys:secret` and the scopes
@@ -247,8 +247,9 @@ it was started with full access.
 
 - **Not encrypted.** The store is hidden from file views, not encrypted, so a program that sees the
   whole namespace, such as one run from a full-access terminal, can read it, as it could read keys
-  in `~/.ssh`, and with the applications' secrets in it, what they encrypted. Such a program can already start others with any scope, so hiding the store from it
-  would protect nothing; encrypting it under a passphrase asked at the lock screen would.
+  in `~/.ssh`, and with the applications' secrets in it, what they encrypted. Encrypting it under
+  a passphrase asked at the lock screen would keep it from such a program, and from the disk read
+  elsewhere.
 - **Lifetimes end late.** A key given a lifetime is forgotten the next time the agent is asked
   anything after it ends, not at that moment, and is never used after it.
 - **Agent forwarding** (`ssh -A`) has not been tried. Requests forwarded from a remote host would

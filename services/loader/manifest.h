@@ -267,14 +267,24 @@ inline constexpr std::string_view kSignalScope = "signal";
 // The most paths one Loader.share names. See library/loader.md#sharing-files.
 inline constexpr size_t kMaximumShared = 64;
 
-// The scopes full access gives, as `uses` entries: what any program may do on a system without
-// sandboxes, rather than a privilege, so that a program without a manifest started from a terminal
-// with full access reaches the network, uses the person's keys, keeps secrets of its own and ends
-// other programs as it would elsewhere. Every other scope is given only where a declaration names
-// it. See library/loader.md#bounded-launches.
-inline constexpr std::string_view kFullAccessScopes[] = {
-    "network:internet", "network:local", "keys:ssh",    "keys:password",
-    "keys:ntlm",        "keys:manage",   "keys:secret", "loader:signal"};
+// What full access has, as `uses` entries: the person's own authority, what any program they run
+// may do on a system without sandboxes, rather than the system's. It opens the services a person's
+// programs use, reaches the network, uses the person's keys, keeps secrets of its own, reads and
+// sets the log, draws on the GPU and ends other programs as it would elsewhere, and passes on what
+// it was started with (`loader:delegate`, `loader:profile`). A launch from full access gives a
+// program what its declaration and this list both name, so a terminal cannot start a system program
+// with the system's privileges: the partition layer, file systems and drivers, the trusted path,
+// policy, opening programs as themselves, presenting on the display or driving other windows. A
+// service or scope added later is the system's until it is added here. See
+// library/loader.md#bounded-launches.
+inline constexpr std::string_view kFullAccess[] = {
+    "logger",         "vfs",           "loader",        "time",         "audio",
+    "bluetooth",      "crashreporter", "devices",       "keys",         "media",
+    "network",        "open",          "power",         "power.status", "smb",
+    "stats",          "windows",       "wireless",      "devices:gpu",  "keys:manage",
+    "keys:ntlm",      "keys:password", "keys:secret",   "keys:ssh",     "loader:delegate",
+    "loader:profile", "loader:signal", "logger:levels", "logger:read",  "network:internet",
+    "network:local"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
 // after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the
@@ -297,10 +307,9 @@ struct Permissions {
   // Whether it may make executable memory. See library/loader.md#executable-memory.
   bool jit = false;
 
-  // Full access: every service and executable memory, which `uses` and `restricted` then do not
-  // narrow; `files` still does. It covers every entry, so a program with a manifest started under
-  // it has its whole declaration. Its own opens carry only kFullAccessScopes, since any other scope
-  // is a privilege a provider gives only where a manifest names it. See fullAccess.
+  // Full access: the person's authority, the uses kFullAccess lists and executable memory, which
+  // `uses` and `restricted` then do not narrow; `files` still does. A program with a manifest
+  // started under it has what of its declaration kFullAccess names. See fullAccess.
   bool full = false;
 
   // What of the namespace it sees through `vfs`: all of it unless a restricted launch narrowed it.
@@ -318,15 +327,16 @@ struct Permissions {
   bool operator==(const Permissions &) const = default;
 };
 
-// The authority of the Loader's own starts, and so of a program without a manifest started from
-// one: see library/loader.md#bounded-launches.
+// The person's authority: that of a program without a manifest that the Loader starts or opens, as
+// a Terminal's shell is, and of whatever such a program launches. See
+// library/loader.md#bounded-launches.
 Permissions fullAccess();
 
 // The permissions a declaration gives a program started with full access.
 Permissions permissionsOf(const Declaration &declaration);
 
 // grants() for permissions: as above, except that a restricted set has no implicit baseline and
-// full access grants every service, with only the scopes kFullAccessScopes gives it.
+// full access grants what kFullAccess names.
 bool allows(const Permissions &permissions, std::string_view service,
             std::vector<std::string> &scopes);
 
@@ -344,7 +354,9 @@ bool checkRestriction(const Permissions &requested, std::string &error);
 
 // The permissions a program starts with, given those it is `declared` (permissionsOf its
 // declaration, or fullAccess for a program without one), the `requested` restriction its launch
-// carried, if any, and its launcher's authority `ceiling`, null for full access.
+// carried, if any, and its launcher's authority `ceiling`, null for none, which only the Loader's
+// own starts and opened programs have: a program a program launches is always bounded by its
+// launcher, full access included.
 //
 // Without a request, the declaration bounded by the ceiling. With one, exactly what it asks for,
 // which must pass checkRestriction and be within both the declaration and the ceiling, with those
@@ -358,7 +370,8 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
             Permissions &result, std::string &error);
 
 // What bounds the programs launched by a program started with `permissions` under `ceiling`, null
-// for full access. Its permissions, unless they give it `loader:delegate`: then the ceiling, so
+// for none. Its permissions, unless they give it `loader:delegate`: then the ceiling, or full
+// access with none, so
 // that a launcher the desktop or a terminal starts programs through passes on the authority it was
 // started with rather than what it uses itself. See library/loader.md#bounded-launches.
 Permissions authorityOf(const Permissions &permissions, const Permissions *ceiling);

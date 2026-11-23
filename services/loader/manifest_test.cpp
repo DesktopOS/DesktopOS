@@ -570,9 +570,18 @@ int run() {
     loader::Permissions result;
     std::string error;
 
-    if (!loader::covers(full, "devices:block") || !loader::covers(full, "driver.*") ||
-        !loader::allows(full, "devices", scopes) || !scopes.empty() || !full.jit) {
-      std::fprintf(stderr, "Full access did not cover everything, with no scopes of its own.\n");
+    // Full access is the person's authority: the services their programs use and the scopes
+    // kFullAccess names, never the system's own.
+    if (loader::covers(full, "devices:block") || loader::covers(full, "driver.*") ||
+        loader::covers(full, "volumes") || loader::covers(full, "filesystem.desktopfs") ||
+        loader::covers(full, "policy:manage") || loader::covers(full, "windows:trusted") ||
+        loader::covers(full, "windows:automate") || loader::covers(full, "devices:display") ||
+        loader::covers(full, "loader:open") || loader::covers(full, "keys:wireless") ||
+        !loader::covers(full, "windows") || !loader::covers(full, "devices:gpu") ||
+        !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
+        !loader::allows(full, "devices", scopes) || (scopes != std::vector<std::string>{"gpu"}) ||
+        !full.jit) {
+      std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;
     }
     if (!loader::allows(full, "network", scopes) ||
@@ -581,11 +590,12 @@ int run() {
       ++failures;
     }
     if (!loader::allows(full, "keys", scopes) ||
-        (scopes != std::vector<std::string>{"ssh", "password", "ntlm", "manage", "secret"})) {
+        (scopes != std::vector<std::string>{"manage", "ntlm", "password", "secret", "ssh"})) {
       std::fprintf(stderr, "Full access did not use the person's keys and its own secrets.\n");
       ++failures;
     }
-    if (!loader::allows(full, "loader", scopes) || (scopes != std::vector<std::string>{"signal"})) {
+    if (!loader::allows(full, "loader", scopes) ||
+        (scopes != std::vector<std::string>{"delegate", "profile", "signal"})) {
       std::fprintf(stderr, "Full access could not end other programs, or could do more.\n");
       ++failures;
     }
@@ -599,18 +609,25 @@ int run() {
                    error.c_str());
       ++failures;
     }
-    if ((loader::intersect(full, declared) != declared) ||
-        (loader::intersect(declared, full) != declared) ||
+    // Intersected with full access, a set keeps what of it the person's authority covers.
+    const loader::Permissions ordinary = {{"stats"}, false, false};
+    if ((loader::intersect(full, declared) != ordinary) ||
+        (loader::intersect(declared, full) != ordinary) ||
         (loader::intersect(full, full) != full)) {
-      std::fprintf(stderr, "Full access narrowed what it was intersected with.\n");
+      std::fprintf(stderr, "Full access kept the system's uses of what it was intersected with.\n");
       ++failures;
     }
 
-    // A manifest under full access is the whole declaration, scopes included.
+    // A manifest with no ceiling, as the Loader starts and opens programs, is the whole
+    // declaration, scopes included; launched from full access, what of it full access covers.
     if (!loader::narrow(declared, nullptr, nullptr, result, error) || (result != declared) ||
         !loader::allows(result, "devices", scopes) ||
         (scopes != std::vector<std::string>{"block"})) {
-      std::fprintf(stderr, "A declaration under full access was not whole.\n");
+      std::fprintf(stderr, "A declaration with no ceiling was not whole.\n");
+      ++failures;
+    }
+    if (!loader::narrow(declared, nullptr, &full, result, error) || (result != ordinary)) {
+      std::fprintf(stderr, "A declaration launched from full access kept the system's uses.\n");
       ++failures;
     }
 

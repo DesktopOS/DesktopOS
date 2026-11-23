@@ -172,19 +172,29 @@ program has what its declaration and its launcher's **authority** both allow, as
 - **Authority** is what a program may open and whether it may make executable memory,
   and so what bounds what it launches in turn. A program's authority is its own
   permissions, so a program without `network:internet` cannot start `curl` with it.
-- **Full access** is the authority of the Loader's own starts: the initial program,
-  and services, drivers included, started on demand or at boot.
-  It covers every declaration, so each of them has its whole declaration. A program with
-  full access may open every service and make executable memory, and its opens carry only the
-  scopes any program has on a system without sandboxes, `kFullAccessScopes` in
-  [manifest.h](../services/loader/manifest.h): `network:internet`, `network:local`, `keys:ssh`,
-  `keys:password`, `keys:ntlm` and `keys:manage` for the person's keys and passwords,
-  `keys:secret` for its own secrets, and `loader:signal` for ending other programs, as a person's
-  programs may end one another elsewhere. Any other scope is a privilege a provider gives only
-  where a declaration names it.
-- **A program without a declaration** has its launcher's authority, as a program with
-  one bounded only by it would: zsh started from a terminal with full access has full
-  access, and a program built under `~/bin` can open a socket when its launcher could.
+- **No ceiling** bounds the Loader's own starts, the initial program and services, drivers
+  included, started on demand or at boot, nor [opened](#opened-programs) programs: each has its
+  whole declaration. Every launch a program asks for has its launcher's authority as a ceiling.
+- **Full access** is the person's authority: that of a program without a declaration that the
+  Loader starts or opens, as a Terminal's shell is, and so of what that shell starts. It is the
+  uses `kFullAccess` in [manifest.h](../services/loader/manifest.h) lists, which are what a
+  person's programs do on a system without sandboxes, and executable memory: the services they
+  use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
+  `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` for its own secrets, `logger:read`
+  and `logger:levels`, `devices:gpu`, `loader:signal` for ending other programs, and
+  `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
+  a program it starts has what of its declaration that list names, so a command line cannot start
+  a system program with the partition layer, file systems, drivers, the trusted path, policy,
+  opening programs as themselves, presenting on the display or driving other windows. A service or
+  scope added later is the system's until it is added there. A program that needs one, such as
+  [`sysinstall`](../kernel/boot.md#installing-to-a-disk), is run from the launcher's Run row, which
+  opens it as itself, and the Loader's refusal says so.
+- **A service's program** runs only as the service, which the Loader starts: a launch of one in
+  `/Desktop/Services` is refused with `kAccessDenied`, since it would otherwise run with the
+  service's declaration and a launcher holding its process.
+- **A program without a declaration** has its launcher's authority, whatever that is: zsh
+  started from a terminal with full access has full access, and a program built under `~/bin`
+  can open a socket when its launcher could.
 - **`loader:delegate`** has a program pass on its launcher's authority rather than its
   own, for interpreters and debuggers that need a manifest of their own, `python` and
   `lldb-server`, so the programs they start are not limited to their network scopes. The scope
@@ -205,7 +215,11 @@ A program given `loader:profile` may ask a launch to be bounded by the authority
 started with rather than its own: `profile` in `Loader.launch`. Terminal declares it, and launches
 the program it runs this way under its [sandbox profile](#sandbox-profiles), so a Terminal opened
 from the desktop runs its shell with full access, or with what a profile gives within that, while
-the Terminal itself has only what it uses. A profile launch from a program without the scope, such
+the Terminal itself has only what it uses. An opened Terminal had no ceiling, so full access bounds
+its profile launches, and a program its settings name has no more than a command line would give
+it; the Terminal the Loader starts for a program [opened](#opened-programs) from a command line is
+started under that program's declaration instead, as approved for an installed bundle, so the
+program has what its opening gives it. A profile launch from a program without the scope, such
 as a Terminal started by a program that lacks it and so could not pass it on, is bounded by the
 launcher's own authority, as any launch is.
 

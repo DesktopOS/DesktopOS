@@ -746,6 +746,11 @@ what would be formatted and writes nothing. `mkdesktopfs --help` lists the optio
 The partition table is not changed, so the partition keeps its type and name. See
 [mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp).
 
+It writes the partition through the partition layer (`volumes`), which only the system grants, so it
+is run from the launcher's Run row, which opens it as itself with its output in a Terminal; started
+from a shell, it is refused the partition layer, as any program a command line starts is
+([bounded launches](../library/loader.md#bounded-launches)).
+
 It refuses the running system volume, and, without `--force`, a partition that:
 
 - holds a mounted volume, `/User`'s included;

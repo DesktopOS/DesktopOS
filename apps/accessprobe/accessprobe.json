@@ -1,1 +1,1 @@
-{ "program": "AccessProbe", "uses": ["stats", "devices", "open", "network:internet", "network:local", "keys:ssh", "keys:password", "keys:secret"] }
+{ "program": "AccessProbe", "uses": ["stats", "devices", "open", "network:internet", "network:local", "keys:ssh", "keys:password", "keys:secret", "volumes"] }

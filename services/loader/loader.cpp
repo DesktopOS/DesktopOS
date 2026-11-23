@@ -859,8 +859,9 @@ struct StartOptions {
   }
 
   // How the Terminal that a program `declared` as it is runs in is started: under the same
-  // launcher. The Terminal starts the program with a profile launch, so for an approved application
-  // it is started under what was approved, which then bounds the program as its approval would.
+  // launcher. The Terminal starts the program with a profile launch, so for an opened program it is
+  // started under the program's declaration, what was approved of it for an installed application,
+  // which then bounds the program as its opening would.
   StartOptions forTerminal(const loader::Permissions &declared) const {
     StartOptions wrapper;
     wrapper.ceiling = ceiling;
@@ -869,7 +870,7 @@ struct StartOptions {
     wrapper.refusal = refusal;
     wrapper.opened = opened;
     wrapper.ownView = ownView;
-    if (approval) {
+    if (opened) {
       wrapper.startedUnder = declared;
     }
     return wrapper;
@@ -1762,6 +1763,12 @@ public:
         } else if (!loader::allows(asking->declared, name, scopes)) {
           log("%s asked for %s, which its manifest does not declare.", asking->application.c_str(),
               name.c_str());
+        } else if (const auto *launcher = sessionById(asking->launcherSession);
+                   launcher && launcher->authority.full &&
+                   !loader::allows(loader::fullAccess(), name, ignored)) {
+          log("%s asked for %s, which only the system grants, so a command line does not pass it "
+              "on: the launcher's Run row opens %s as itself.",
+              asking->application.c_str(), name.c_str(), asking->name.c_str());
         } else {
           log("%s asked for %s, which its launch by %s did not grant.", asking->application.c_str(),
               name.c_str(), asking->launcher.c_str());
@@ -2083,8 +2090,21 @@ public:
 
     auto bundle = directory;
     auto tool = desktop::filesystem::sameName(directory, kToolsDirectory);
-    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) || tool ||
-                     desktop::filesystem::sameName(directory, kServicesDirectory);
+    auto service = desktop::filesystem::sameName(directory, kServicesDirectory);
+    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) || tool || service;
+
+    // A service's program runs only as the service, which the Loader starts: started as a program
+    // it would have the service's declaration with a launcher holding its process. See
+    // library/loader.md#bounded-launches.
+    if (service && !asService) {
+      desktop::base::logWarning("%s was not started: it is a service's program, which only the "
+                                "Loader starts, as the service.",
+                                path.c_str());
+      if (options.refusal) {
+        *options.refusal = SystemCallError::kAccessDenied;
+      }
+      co_return nullptr;
+    }
     auto bundled = !installed &&
                    desktop::filesystem::sameName(directory.substr(directory.rfind('/') + 1), name);
     if (!installed && !bundled && !path.starts_with(kSystemRoot)) {
@@ -2349,18 +2369,21 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    if (!starter->authority.full) {
-      options.ceiling = starter->authority;
-    }
+    // Every launch a program asks for is bounded by its authority, full access included, which
+    // covers only the person's uses (loader::kFullAccess). Only the Loader's own starts and opened
+    // programs have no ceiling. See library/loader.md#bounded-launches.
+    options.ceiling = starter->authority;
     options.launcher = starter->application;
     options.launcherSession = starter->id;
 
     // A profile launch is bounded by where the launcher was started instead, for a launcher given
-    // loader:profile. One without it, such as a Terminal started by a program that lacks the scope
-    // and so could not pass it on, is bounded by its own authority as any launch is. See
+    // loader:profile: the person's authority for a Terminal the desktop opened, which no ceiling
+    // bounded, so that what a setting or a command line names never starts with the system's. One
+    // without the scope, such as a Terminal started by a program that lacks it and so could not
+    // pass it on, is bounded by its own authority as any launch is. See
     // library/loader.md#profile-launches.
     if (context.params().getProfile() && hasScope(*starter, loader::kProfileScope)) {
-      options.ceiling = starter->startedUnder;
+      options.ceiling = starter->startedUnder.value_or(loader::fullAccess());
       options.ownView = true;
     }
     if (options.restriction && !options.restriction->files.full) {

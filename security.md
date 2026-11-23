@@ -80,6 +80,15 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
   their launcher's authority on.
 - **Every launch is bounded**, so a program without `network:internet` cannot start `curl` with
   it.
+- **Full access is the person's authority, not the system's.** A terminal's shell, and anything
+  without a manifest that the desktop opens, has what a person's programs have on any other
+  system: the services they use, the network, the person's keys, the log and the GPU. What it
+  starts has only that much of its manifest, so a command line cannot start a system program with
+  the system's privileges, such as the partition layer, policy or the trusted path, and drive it
+  with arguments, a debugger or its environment, as no Unix user can borrow a setuid program's by
+  tracing it. Such a program is opened, from the launcher's Run row, and a service's program runs
+  only as the service. **Built**; `kFullAccess` in [manifest.h](services/loader/manifest.h) lists
+  the person's uses.
 - **The desktop [opens](#opening) programs** rather than spawning them, so nothing it starts has the
   Shell's authority. A Terminal runs its shell under a [profile](#terminal-profiles).
 - **An application's own data is the user's data.** A mail client's data directory holds the
@@ -230,7 +239,7 @@ the Bluetooth bonds, which only the bluetooth service may have.
   that sandbox or application may: Allow or Don't Allow, kept for next time and listed on the
   [Privacy page](#revocation), where forgetting the answer makes it ask again. A key added to be
   confirmed (`ssh-add -c`) asks at every use, whoever uses it. Full access is not asked, since it
-  could answer for itself: it can already write what is kept and start programs with any scope.
+  could answer for itself: it can write what is kept.
 - **Application secrets.** An application can have the agent make and keep a secret for it, which
   only that application is given, to encrypt what it keeps: `keys:secret`. Nothing asks, since no
   other program can name it, and only the system's programs and installed bundles, which have an
