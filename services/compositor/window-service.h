@@ -8,6 +8,7 @@
 #include "workspaces.h"
 #include <algorithm>
 #include <base/async.h>
+#include <base/clock.h>
 #include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -16,6 +17,7 @@
 #include <base/rpc/server.h>
 #include <base/trace.h>
 #include <base/vmar.h>
+#include <chrono>
 #include <deque>
 #include <drawing/raster.h>
 #include <filesystem/view.h>
@@ -305,12 +307,7 @@ public:
 
   // Abandons a commit still waiting for its ready fence. Closing the event ends the wait, which
   // then finds no window to report to.
-  ~WindowService() {
-    if (fence_) {
-      fence_->owner = nullptr;
-      fence_->ready.reset();
-    }
-  }
+  ~WindowService() { dropFence(); }
 
   WindowService(const WindowService &) = delete;
   WindowService &operator=(const WindowService &) = delete;
@@ -582,6 +579,29 @@ public:
         committing_, [](const Pending &pending) { return !pending.carried && !pending.held; });
   }
 
+  // A commit that has waited longer than `limit` for its answer, as takeStale reports it.
+  struct Stale {
+    std::chrono::milliseconds waited;
+    // The pass that carried it, or zero for none yet.
+    uint64_t carried;
+    // Waiting for its ready fence; its channel has closed.
+    bool held;
+    bool abandoned;
+  };
+
+  // The oldest commit not yet reported that has waited longer than `limit` at `now`, which is then
+  // reported, so each is reported once.
+  std::optional<Stale> takeStale(desktop::base::Deadline now, std::chrono::nanoseconds limit) {
+    for (auto &pending : committing_) {
+      if (!pending.reported && (now - pending.since > limit)) {
+        pending.reported = true;
+        return Stale{std::chrono::duration_cast<std::chrono::milliseconds>(now - pending.since),
+                     pending.carried, pending.held, pending.abandoned};
+      }
+    }
+    return std::nullopt;
+  }
+
   // Asks the client to close, once. A request, not an order: the window belongs to the client until
   // its channel closes, and nothing forces an unresponsive client. A client that ignores it keeps
   // its window.
@@ -665,14 +685,28 @@ public:
   // A channel from connect, or an embedded surface's, has closed: the calls it left waiting for a
   // configuration, input or an automation channel, which nothing would answer, go now, so its
   // server can become idle (base::rpc::Server::idle) and be reaped; and the buffers it acquired or
-  // attached go now, or once nothing shows them. Its commits are answered by the passes that carry
-  // them, as anyone's are.
+  // attached go now, or once nothing shows them. A commit of its still held for its ready fence
+  // goes too, never shown. One already shown is answered by the pass that carries it, as anyone's
+  // is, which keeps the buffer it replaced until nothing reads it; but it no longer holds back the
+  // window's other channels, so a program that ended mid-commit cannot leave the window refusing
+  // every commit until a pass comes.
   void disconnected(const desktop::base::rpc::Server *channel) {
     auto from = [channel](const auto &context) { return context.replyTarget().server == channel; };
     std::erase_if(configuring_, from);
     std::erase_if(reading_, from);
     if (offering_ && from(*offering_)) {
       offering_.reset();
+    }
+    for (auto pending = committing_.begin(); pending != committing_.end();) {
+      if (!from(pending->context)) {
+        ++pending;
+      } else if (pending->held) {
+        dropFence();
+        pending = committing_.erase(pending);
+      } else {
+        pending->abandoned = true;
+        ++pending;
+      }
     }
     for (auto &buffer : storage_) {
       buffer.orphaned |= buffer.owner == channel;
@@ -1602,12 +1636,15 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    if (!committing_.empty()) {
+    // One at a time, though a commit whose channel has closed holds back no other (disconnected).
+    if (std::ranges::any_of(committing_,
+                            [](const Pending &pending) { return !pending.abandoned; })) {
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
     }
 
     Pending pending{std::move(context), wanted};
+    pending.since = desktop::base::MonotonicClock::now();
 
     // A fence already ready, as one whose producer finished before committing, is no fence.
     if (pending.context.paramHandles.ready.valid()) {
@@ -1644,7 +1681,21 @@ private:
     uint32_t output = 0;
     // Waiting for its ready fence, and not yet shown.
     bool held = false;
+    // Its channel has closed, and it no longer holds back another commit (disconnected).
+    bool abandoned = false;
+    // When it arrived, and whether takeStale has reported it.
+    desktop::base::Deadline since;
+    bool reported = false;
   };
+
+  // Stops waiting for the held commit's fence, as the window does when it goes.
+  void dropFence() {
+    if (fence_) {
+      fence_->owner = nullptr;
+      fence_->ready.reset();
+      fence_.reset();
+    }
+  }
 
   // A commit's ready fence while it is awaited. Shared with the coroutine awaiting it, which can
   // resume after the window is gone; the window clears `owner` and closes `ready` as it goes.

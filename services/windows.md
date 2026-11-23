@@ -140,7 +140,12 @@ reaching the screen frees an image, and wakes a pass that found none.
 
 Nothing is drawn while the display is dark, from a blank request until an unblank is
 answered, since presenting fails then. A blank waits until the queued presents are shown.
-The damage waits, and the unblank wakes a pass.
+The damage waits, and the unblank wakes a pass. Commits are answered meanwhile, on either path,
+as a [hidden tab's](#layout-and-decorations) are: at most about once a second. A client may wait
+for its answer before it draws again, as a Vulkan swapchain waits for an image without end, so a
+program drawing in the dark would otherwise stop until the screen lit. A buffer the display was
+[showing as it is](#showing-a-buffer-as-it-is) can come back to its client a moment before the
+blank takes effect.
 
 A Vulkan failure falls back to the CPU. An image that cannot be acquired or presented, or a
 present that cannot be shown, falls back the output it was for; a window buffer that cannot be
@@ -444,6 +449,14 @@ whatever the list says. A stale generation or zero scale returns `kInvalid` befo
 changing the scene. One commit may be outstanding per window; another returns
 `kNotReady`. The reply identifies replaced buffers that are now safe to reuse, and gives the
 deadline for the next commit; see [Backends](#backends) for when it comes.
+
+A commit outstanding when its channel closes, as when the program drawing through a
+[`connect`](#buffers-drawn-on-a-gpu) channel ends, no longer holds back the window's other
+channels. It is still answered by the pass that carries it, so the buffer it replaced stays
+until nothing reads it; one still held for its [ready fence](#ready-fences) goes with the
+channel. A commit that has waited more than five seconds for its answer is logged once, with
+whether a pass has carried it and whether its output is dark, since its client has most likely
+stopped drawing.
 
 Each input event carries when the input that made it reached the machine, the
 interrupt its driver stamped, and a commit carries the newest such time the window had

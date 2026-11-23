@@ -710,6 +710,11 @@ constexpr uint64_t kHiddenInterval = 1'000'000;
 // How late the wakeup for a hidden tab may fire.
 constexpr uint64_t kHiddenSlack = 10'000;
 
+// How long a commit may wait for its answer before the compositor logs it. A hidden or dark
+// window's is answered within kHiddenInterval, and a client waiting this long for one has most
+// likely stopped drawing: a Vulkan swapchain's acquire waits for it without end.
+constexpr auto kStaleCommit = std::chrono::seconds(5);
+
 // How late the idle timer may fire. Blanking a second late is unnoticeable, and the slack lets the
 // wakeup share an interrupt with other timers.
 constexpr uint64_t kIdleSlack = 1'000'000;
@@ -1769,11 +1774,14 @@ private:
     return menu.barAnchor.empty() ? owner.menuAnchor : menu.barAnchor;
   }
 
-  // Whether a pass carries a window's commits: always for one on screen, and at most once each
-  // kHiddenInterval for one hidden, as a tab behind another or in a workspace not shown, with a
-  // wakeup armed for one held back.
-  bool carries(Entry &entry, uint64_t now);
+  // Whether a pass of `output` carries a window's commits: always for one on screen, and at most
+  // once each kHiddenInterval for one hidden, as a tab behind another or in a workspace not shown,
+  // or on an output that is dark, with a wakeup armed for one held back.
+  bool carries(Entry &entry, const Output &output, uint64_t now);
   desktop::base::Task wakeHidden(uint64_t due);
+
+  // Logs each commit that has waited longer than kStaleCommit for its answer, once.
+  void noteStaleCommits();
 
   Entry *entryFor(uint32_t identifier);
 
@@ -7550,6 +7558,10 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
 }
 
 desktop::base::Task Screen::present(Output &output) {
+  // Said here, since a pass is when commits are answered, and a client left waiting for one is
+  // otherwise silent.
+  noteStaleCommits();
+
   // Repeat for anything committed while a flush was in flight, until a pass finds nothing marked.
   for (auto again = true; again;) {
     again = false;
@@ -7618,10 +7630,14 @@ desktop::base::Task Screen::present(Output &output) {
     }
 
     // A pass carries the commits whose damage it took, of the windows in its scene. One on the GPU
-    // that left damage for later took none of it.
-    if (!gpu || drew || !output.scene.dirty()) {
+    // that left damage for later took none of it, unless the display is dark: the damage then
+    // waits for the display to light, which draws it, but the commits are answered meanwhile, as a
+    // hidden window's are (carries). A client may wait for its answer before it draws again, as a
+    // Vulkan swapchain waits for an image without end, so one drawing in the dark would otherwise
+    // wait until the screen lit.
+    if (!gpu || drew || !output.scene.dirty() || output.dark) {
       for (auto &entry : windows_) {
-        if (entry.placedOn == key && carries(entry, composited)) {
+        if (entry.placedOn == key && carries(entry, output, composited)) {
           services(entry, [&](WindowService &service) { service.carry(key, pass.sequence); });
         }
       }
@@ -7741,11 +7757,11 @@ desktop::base::Task Screen::present(Output &output) {
   }
 }
 
-bool Screen::carries(Entry &entry, uint64_t now) {
+bool Screen::carries(Entry &entry, const Output &output, uint64_t now) {
   auto identifier = entry.service->identifier();
   auto waiting = false;
   services(entry, [&waiting](WindowService &service) { waiting |= service.waiting(); });
-  if (visible(identifier) || !waiting) {
+  if ((visible(identifier) && !output.dark) || !waiting) {
     return true;
   }
 
@@ -7773,6 +7789,33 @@ bool Screen::carries(Entry &entry, uint64_t now) {
     executor_.spawn(wakeHidden(entry.hiddenDue));
   }
   return false;
+}
+
+void Screen::noteStaleCommits() {
+  auto now = desktop::base::MonotonicClock::now();
+  for (auto &entry : windows_) {
+    const auto &output = outputAt(entry.placedOn);
+    services(entry, [&](WindowService &service) {
+      auto stale = service.takeStale(now, kStaleCommit);
+      if (!stale) {
+        return;
+      }
+      std::string state = stale->held      ? "held for its ready fence"
+                          : stale->carried ? "carried by pass " + std::to_string(stale->carried) +
+                                                 ", which has not been answered"
+                                           : "not carried by a pass";
+      if (stale->abandoned) {
+        state += ", its channel closed";
+      }
+      desktop::base::logWarning(
+          "A commit to %s's window %u has waited %lld ms for its answer: %s. The window is %s on "
+          "output %u, which is %s and composes on the %s.",
+          entry.application.empty() ? "a program" : entry.application.c_str(), service.identifier(),
+          static_cast<long long>(stale->waited.count()), state.c_str(),
+          visible(entry.service->identifier()) ? "shown" : "hidden", output.identifier,
+          output.dark ? "dark" : "lit", onGpu(output) ? "GPU" : "CPU");
+    });
+  }
 }
 
 desktop::base::Task Screen::wakeHidden(uint64_t due) {

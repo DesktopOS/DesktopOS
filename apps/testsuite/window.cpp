@@ -336,6 +336,149 @@ base::Task gpuBufferTests(Harness &test) {
   test.executor.stop();
 }
 
+// A commit outstanding as its channel closes no longer holds back the window's other channels: it
+// is answered by the pass that carries it, which keeps the buffer it replaced until then. One held
+// for its ready fence goes with its channel.
+base::Task closedCommitTests(Harness &test) {
+  auto acquire = [](rpc::Window::Client &client) {
+    auto request = client.acquireRequest();
+    request.setWidth(40);
+    request.setHeight(30);
+    return request.send();
+  };
+  auto commit = [&test](rpc::Window::Client &client, uint32_t buffer) {
+    auto request = client.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(test.service.generation());
+    return request.send();
+  };
+  auto fenced = [&test](rpc::Window::Client &client, uint32_t buffer, base::Event ready) {
+    auto request = client.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(test.service.generation());
+    request.handles.ready = std::move(ready);
+    return request.send();
+  };
+  auto release = [&test](uint32_t buffer) {
+    auto request = test.raw.releaseRequest();
+    request.setBuffer(buffer);
+    return request.send();
+  };
+  // A call answered at once, after which the channel's earlier calls have been handled.
+  auto roundTrip = [](rpc::Window::Client &client) {
+    auto request = client.configureRequest();
+    request.setSince(UINT32_MAX);
+    return request.send();
+  };
+
+  auto first = co_await acquire(test.raw);
+  test.check(first.ok(), "the window's own channel allocates");
+  if (!first.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset firstPages{first.handles.pages.release()};
+  auto shownFirst = first.results().getBuffer();
+  test.check((co_await commit(test.raw, shownFirst)).ok(), "the window's own channel commits");
+
+  // Shown, but left unanswered as no pass comes, when its channel closes. Not awaited, so closing
+  // resumes nothing.
+  auto connected = co_await test.raw.connectRequest().send();
+  test.check(connected.ok(), "a window gives another channel to itself");
+  if (!connected.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::rpc::Client transport{test.executor, connected.handles.window.take(),
+                              rpc::Window::kInterfaceId};
+  rpc::Window::Client other{transport};
+  transport.start();
+  auto theirs = co_await acquire(other);
+  test.check(theirs.ok(), "another channel allocates");
+  if (!theirs.ok()) {
+    transport.stop();
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset theirPages{theirs.handles.pages.release()};
+  auto theirBuffer = theirs.results().getBuffer();
+  test.hold = true;
+  (void)commit(other, theirBuffer);
+  (void)co_await roundTrip(other);
+  transport.close();
+  test.service.disconnected(&test.connections.back()->transport());
+  auto protectedFirst = co_await release(shownFirst);
+  test.check(!protectedFirst.ok() && protectedFirst.status() == SystemCallError::kNotReady,
+             "a closed channel's unanswered commit keeps the buffer it replaced");
+
+  test.hold = false;
+  auto second = co_await acquire(test.raw);
+  test.check(second.ok(), "the window's own channel allocates again");
+  if (!second.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset secondPages{second.handles.pages.release()};
+  auto secondBuffer = second.results().getBuffer();
+  auto replaced = co_await commit(test.raw, secondBuffer);
+  test.check(replaced.ok(), "a closed channel's unanswered commit holds back no other channel's");
+  test.check(replaced.ok() && replaced.results().getReleased().size() == 1 &&
+                 replaced.results().getReleased()[0] == theirBuffer,
+             "the next commit replaces the closed channel's buffer");
+  test.check((co_await release(shownFirst)).ok(),
+             "the buffer a closed channel's commit replaced goes once a pass answers it");
+  auto theirsGone = co_await release(theirBuffer);
+  test.check(!theirsGone.ok() && theirsGone.status() == SystemCallError::kNotFound,
+             "a closed channel's buffer goes once replaced and answered");
+
+  // Held for a fence no one will set when its channel closes.
+  auto again = co_await test.raw.connectRequest().send();
+  test.check(again.ok(), "a window gives a third channel to itself");
+  if (!again.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::rpc::Client heldTransport{test.executor, again.handles.window.take(),
+                                  rpc::Window::kInterfaceId};
+  rpc::Window::Client heldClient{heldTransport};
+  heldTransport.start();
+  auto drawing = co_await acquire(heldClient);
+  test.check(drawing.ok(), "the third channel allocates");
+  if (!drawing.ok()) {
+    heldTransport.stop();
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset drawingPages{drawing.handles.pages.release()};
+  auto drawingBuffer = drawing.results().getBuffer();
+  auto ready = base::EventRef::create();
+  (void)fenced(heldClient, drawingBuffer, std::move(ready.second));
+  (void)co_await roundTrip(heldClient);
+  auto commits = test.commits;
+  heldTransport.close();
+  test.service.disconnected(&test.connections.back()->transport());
+
+  auto third = co_await acquire(test.raw);
+  test.check(third.ok(), "the window's own channel allocates a third time");
+  if (!third.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset thirdPages{third.handles.pages.release()};
+  auto afterHeld = co_await commit(test.raw, third.results().getBuffer());
+  test.check(afterHeld.ok() && test.commits == commits + 1,
+             "a closed channel's commit held for its fence goes with it, never shown");
+  test.check(afterHeld.ok() && afterHeld.results().getReleased().size() == 1 &&
+                 afterHeld.results().getReleased()[0] == secondBuffer,
+             "the next commit replaces what was shown before the held one");
+  auto drawingGone = co_await release(drawingBuffer);
+  test.check(!drawingGone.ok() && drawingGone.status() == SystemCallError::kNotFound,
+             "a closed channel's held buffer goes with it");
+  test.executor.stop();
+}
+
 // Window.embed and Window.placeEmbedded: a surface another client draws into, which configures as
 // its area's pixels, takes buffers of any size at any generation, and shows beneath the window's
 // translucent buffer, scaled to fill the area, once the window's commit places it.
@@ -2637,6 +2780,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(gpuBufferTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(closedCommitTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();
