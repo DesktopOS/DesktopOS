@@ -135,6 +135,7 @@ Colors schemeColors(const Value &scheme) {
   color(scheme, "hud.selectionText", c.hud.selectionText);
   percent(scheme, "hud.opacity", c.hud.opacity);
   percent(scheme, "hud.popupOpacity", c.hud.popupOpacity);
+  percent(scheme, "hud.panelOpacity", c.hud.panelOpacity);
   c = accented(c);
   color(scheme, "selection", c.selection);
   color(scheme, "selectionRow", c.selectionRow);
@@ -170,13 +171,15 @@ Colors accented(Colors colors) {
 
 Colors hudColors(const Colors &colors, HudSurface surface) {
   const auto &hud = colors.hud;
-  const auto popup = surface == HudSurface::Popup;
   Colors made = colors;
   made.face = hud.background;
-  const auto opacity = std::min<uint32_t>(popup ? hud.popupOpacity : hud.opacity, 100);
+  const auto opacity = std::min<uint32_t>(surface == HudSurface::Bar     ? hud.opacity
+                                          : surface == HudSurface::Popup ? hud.popupOpacity
+                                                                         : hud.panelOpacity,
+                                          100);
   made.faceOpacity = static_cast<uint8_t>((opacity * 255 + 50) / 100);
   made.flat = true;
-  made.outline = popup;
+  made.outline = surface != HudSurface::Bar;
   made.window = hud.field;
   made.text = hud.text;
   made.secondaryText = hud.secondaryText;

@@ -15,6 +15,32 @@
       "default": 5,
       "x-ui-control": "spin"
     },
+    "shortSkip": {
+      "type": "integer",
+      "title": "Short skip",
+      "description": "How far Back and Forward by a short skip go through a recording or film, with , and . unless the shortcuts say otherwise.",
+      "minimum": 1,
+      "maximum": 3600,
+      "x-ui-unit": "seconds",
+      "default": 15,
+      "x-ui-control": "spin"
+    },
+    "longSkip": {
+      "type": "integer",
+      "title": "Long skip",
+      "description": "How far Back and Forward by a long skip go through a recording or film, with ; and ' unless the shortcuts say otherwise.",
+      "minimum": 1,
+      "maximum": 3600,
+      "x-ui-unit": "seconds",
+      "default": 60,
+      "x-ui-control": "spin"
+    },
+    "playlist": {
+      "type": "boolean",
+      "title": "Show the playlist",
+      "description": "Show every file a window goes through in a list along its left side.",
+      "default": false
+    },
     "shuffle": {
       "type": "boolean",
       "title": "Shuffle",

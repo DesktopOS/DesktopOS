@@ -318,7 +318,17 @@ void PreviewPane::seek(uint64_t milliseconds) {
   }
   seconds_.set(static_cast<float>(milliseconds) / 1000.0f);
   stirred_ = milliseconds;
+  playback_.position = milliseconds;
   options_.ask(answered_, {.kind = Asking::Kind::Seek, .position = milliseconds});
+}
+
+bool PreviewPane::skip(int64_t milliseconds) {
+  if (!options_.ask || !plays()) {
+    return false;
+  }
+  auto position = static_cast<int64_t>(playback_.position) + milliseconds;
+  seek(static_cast<uint64_t>(std::max<int64_t>(position, 0)));
+  return true;
 }
 
 void PreviewPane::bare(bool bare) {

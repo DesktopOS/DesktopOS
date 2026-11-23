@@ -194,7 +194,7 @@ which are [HUD surfaces](../../services/windows.md#hud-surfaces), and windows' m
 translucent and without frame or title bar, so they read as the desktop's own rather than an
 application's. Their colors are a scheme's `hud`: a background covering part of what is beneath,
 and opaque text, secondary text, search field, selection and rules. `ui::hudColors` makes their
-palette for one of two kinds of surface:
+palette for one of three kinds of surface:
 
 - **The bar** covers `hud.opacity` percent, 88 by default, and rules its own bottom edge. It
   sits over the wallpaper or a window's title bar, rarely over text.
@@ -204,9 +204,9 @@ palette for one of two kinds of surface:
   (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws the outline around
   the window's edge, over what its tree draws.
 
-Within an application's window, a [HUD panel](README.md#layers) (`ui::hud`) draws in the palette of
-what opens over windows, on its own face at that opacity and inside its own rule, as a film's
-controls do over the film.
+- **A panel within a window** ([`ui::hud`](README.md#layers)), as a film's controls are over the
+  film, covers `hud.panelOpacity` percent, 75 by default, so more of the picture beneath shows
+  through, and draws its own face and one-unit rule.
 
 The palette's `Colors::faceOpacity` carries the opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws

@@ -59,6 +59,10 @@ public:
   // The entry shown, if any, and its place in the order, counting from zero.
   const Entry *current() const;
   size_t position() const { return at_; }
+  // Where the entry shown is in entries(), if any.
+  std::optional<size_t> index() const {
+    return order_.empty() ? std::nullopt : std::optional<size_t>(order_[at_]);
+  }
 
   // The entry after the one shown in the order, or before it, wrapping around while it repeats;
   // nothing at the end, or the start, while it does not. Index into entries().

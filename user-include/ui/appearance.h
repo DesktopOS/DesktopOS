@@ -57,7 +57,8 @@ struct Colors {
   bool flat = false;
 
   // Whether ui::paint rules a one-unit `latched` outline around the window's edge, over what the
-  // tree draws: true only in a palette hudColors() makes for a popup, which has no frame.
+  // tree draws: true only in a palette hudColors() makes for a popup or a panel, which have no
+  // frame.
   bool outline = false;
 
   // The desktop's own surfaces: the bar, the launcher, menus and notifications. Dark and
@@ -67,6 +68,7 @@ struct Colors {
     uint32_t background = 0x00181e2a; // from the accent
     uint32_t opacity = 88;            // percent, the bar's
     uint32_t popupOpacity = 95;       // percent, the launcher's, menus' and notifications'
+    uint32_t panelOpacity = 75;       // percent, a HUD panel's within a window, as over a film
     uint32_t field = 0x00272e3b;      // from the accent
     uint32_t text = 0x00eef1f5;
     uint32_t secondaryText = 0x0098a2b0;
@@ -104,6 +106,7 @@ Export Colors accented(Colors colors);
 enum class HudSurface : uint8_t {
   Bar,   // The panel, at `hud.opacity`, which draws its own rule along its bottom edge.
   Popup, // What opens over windows: at `hud.popupOpacity`, outlined (Colors::outline).
+  Panel, // A panel within a window, as over a film (ui::hud): at `hud.panelOpacity`, outlined.
 };
 
 // A palette for one of the desktop's own surfaces, from `colors.hud`: the face is the HUD's

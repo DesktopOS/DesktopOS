@@ -49,7 +49,14 @@ void inOrder() {
             playlist.preceding() == 2u && playlist.previous() && shown(playlist) == "c",
         "repeating, it goes on from the last to the first, and back");
   playlist.select(1);
-  check(shown(playlist) == "b" && playlist.position() == 1, "an entry is shown by its index");
+  check(shown(playlist) == "b" && playlist.position() == 1 && playlist.index() == 1u,
+        "an entry is shown by its index");
+  playlist.shuffle(true);
+  playlist.select(2);
+  check(shown(playlist) == "c" && playlist.index() == 2u,
+        "and shuffled, by its index in the order given, wherever it is in the order shown");
+  playlist.shuffle(false);
+  check(!Playlist().index(), "an empty playlist has no index shown");
 
   Playlist one;
   one.repeat(true);

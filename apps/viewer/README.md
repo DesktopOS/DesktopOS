@@ -40,6 +40,9 @@ shown while the rest are still being looked through. The order is
 - **Shuffle** goes through the files in a random order, starting with the one shown, and
   **Repeat** goes on from the last to the first, and back from the first to the last; a shuffled
   playlist that repeats is shuffled again each time round, not starting with the file just shown.
+  A file found while a shuffled playlist is being gone through goes at a random place among the
+  files not yet shown, so a slide show started before a folder has been looked through takes in
+  what is found later.
   Both are settings, so they last.
 - **A recording or film** plays as it is shown, as in a preview, and the window goes on to the
   next file at its end.
@@ -63,7 +66,8 @@ is decoded for the screen instead, since it is drawn larger or smaller as the wi
 than decoded again, which would start it over.
 
 Over the foot of the file, above its status line, lies the HUD, a panel in the
-[HUD look](../../library/ui/style.md#hud-surfaces). Its first row is the file's name, and where it
+[HUD look](../../library/ui/style.md#hud-surfaces), translucent enough for the picture to show
+through it. Its first row is the file's name, and where it
 is in the playlist (`3 of 12`) when there is more than one. Its second holds the controls, each a
 symbol with its name as its tooltip:
 
@@ -73,17 +77,23 @@ symbol with its name as its tooltip:
   played after them: the pane's own controls (`PreviewPane::controls`), which the Viewer lays here
   rather than on the pane (`Options::controls`). A film that could not be shown playing says so in
   their place, and a recording with no sound output to play on has none.
-- The **Slide Show**, **Shuffle** and **Repeat**, while there is more than one file, each a
-  [latched](../../library/ui/style.md) button pressed while on.
+- The **Playlist**, and the **Slide Show**, **Shuffle** and **Repeat** while there is more than
+  one file, each a [latched](../../library/ui/style.md) button pressed while on.
 - **Full Screen**, or **Leave Full Screen** in full screen.
 
 The HUD hides, with the cursor, three seconds after the pointer last moved over the window, unless
 the pointer is over it, and shows again as the pointer moves. It stays over a recording, whose card
 it hides nothing of, and over a recording or film that is paused or has ended.
 
-Full screen hides the status line, leaving the file and the HUD; Escape leaves it as well. With
-nothing opened the window says what to open, and with nothing that can be shown among what was, it
-says so.
+The playlist, while it is on, is a list along the window's left side of every file on the
+playlist, in the order they were given and found rather than the order they are shown in, which
+grows as folders are listed. The file shown is selected in it, and selecting another, with the
+pointer or the keys, shows that one. The file is decoded for the room the list leaves.
+
+Full screen hides the status line, leaving the file, the HUD and the playlist if it is on; Escape
+leaves it as well. With nothing opened the window says what to open, with **Open…** and
+**Open Folder…** buttons that run the commands of those names, and with nothing that can be shown
+among what was, it says so.
 
 ## Commands
 
@@ -94,7 +104,10 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Previous, Next | `previous`, `next` | Left, Right | The file before or after the one shown |
 | First, Last | `first`, `last` | Home, End | |
 | Play or Pause | `play` | Space | The recording or film shown |
+| Back, Forward by a short skip | `skip-back`, `skip-forward` | `,` `.` | Through the recording or film shown, as far as `shortSkip` says, no further than its start or end; titled with the distance, as Back 15 Seconds |
+| Back, Forward by a long skip | `long-skip-back`, `long-skip-forward` | `;` `'` | As far as `longSkip` says |
 | Previous Page, Next Page | `previous-page`, `next-page` | Page Up, Page Down | Of a document |
+| Playlist | `playlist` | Control+L | Checked while the playlist shows |
 | Slide Show | `slideshow` | F5 | Checked while it runs |
 | Shuffle | `shuffle` | Control+H | Checked while on |
 | Repeat | `repeat` | Control+T | Checked while on |
@@ -105,7 +118,8 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Settings | `settings` | Super+, | |
 
 The keys reach the commands only where the control with the focus does not take them, as a
-slider takes Left and Right.
+slider takes Left and Right, the playlist Up and Down, and the playlist a character when a file's
+name begins with it ([keys](../../library/ui/commands.md#keys)).
 
 ## Settings
 
@@ -119,6 +133,9 @@ reaches every Viewer window at once.
 | `interval` | 5 | Seconds the slide show shows a picture or page, 1 to 3600 |
 | `shuffle` | off | Go through the files in a random order |
 | `repeat` | off | Go on from the last to the first |
+| `playlist` | off | Show the playlist along the window's left side |
+| `shortSkip` | 15 | Seconds a short skip goes, 1 to 3600 |
+| `longSkip` | 60 | Seconds a long skip goes, 1 to 3600 |
 | `shortcuts` | none | Keys for the [commands](#commands) in place of their own, by id; see [rebinding](../../library/ui/commands.md#rebinding) |
 
 `Viewer --smoke` and `Viewer --settings --smoke` present a frame and exit; the target window tests

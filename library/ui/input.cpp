@@ -422,12 +422,12 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     return false;
   }
   // What the key types, from the compositor's keymap (window::Event::text): typed text without
-  // Control or Alt, and the chord with either.
+  // Control or Alt, and the chord with either, or without them where no control types it.
   if (event.text.empty()) {
     return false;
   }
-  if (!chord.control && !chord.alt) {
-    return tree.text(event.text);
+  if (!chord.control && !chord.alt && tree.text(event.text)) {
+    return true;
   }
   chord.key = Key::Character;
   chord.text = event.text;

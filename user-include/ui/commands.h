@@ -99,8 +99,9 @@ struct Chord {
 
   // Reads what text() writes, ignoring case and accepting "Control" for Ctrl and the other
   // spellings keyFor() knows. Refused, with the reason in `why`: no key or two, a modifier
-  // repeated, a character without Ctrl or Alt (which would only type it), Shift with a character
-  // other than a letter, and Super with anything but the standard requests' keys.
+  // repeated, Shift with a character other than a letter, and Super with anything but the
+  // standard requests' keys. A character alone, or with Shift, runs its command only where no
+  // control types it.
   static std::optional<Chord> parse(std::string_view text, std::string *why = nullptr) {
     auto refuse = [&](const char *reason) -> std::optional<Chord> {
       if (why) {
@@ -160,13 +161,8 @@ struct Chord {
       }
       return chord;
     }
-    if (chord.key == Key::Character) {
-      if (!chord.control && !chord.alt) {
-        return refuse("a character needs Ctrl or Alt, or it is only typed");
-      }
-      if (chord.shift && !isLetter(chord.character[0])) {
-        return refuse("Shift goes only with a letter or a named key; write what Shift types");
-      }
+    if (chord.key == Key::Character && chord.shift && !isLetter(chord.character[0])) {
+      return refuse("Shift goes only with a letter or a named key; write what Shift types");
     }
     return chord;
   }

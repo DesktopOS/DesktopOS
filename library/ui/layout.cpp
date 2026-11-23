@@ -1049,7 +1049,7 @@ class HudControl : public ColumnControl {
 public:
   explicit HudControl(Arrangement arrangement) : ColumnControl(Role::Column, arrangement) {}
   std::optional<Colors> palette(const Colors &outer) const override {
-    return hudColors(outer, HudSurface::Popup);
+    return hudColors(outer, HudSurface::Panel);
   }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto &bounds = node.bounds;

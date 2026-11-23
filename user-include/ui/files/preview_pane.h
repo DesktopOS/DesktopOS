@@ -213,8 +213,13 @@ public:
   // plays, as a film that could not be shown playing does not.
   bool playOrPause();
 
-  // Goes `milliseconds` into the recording or film shown, as its slider does.
+  // Goes `milliseconds` into the recording or film shown, as its slider does. Its playback's
+  // position is then that, until the helper says where it has got to.
   void seek(uint64_t milliseconds);
+
+  // Goes `milliseconds` on from where the recording or film shown is, or back for a negative
+  // number, no further than its start or its end; false when nothing shown plays.
+  bool skip(int64_t milliseconds);
 
   // Whether what it shows is a recording or a film, decoded, which controls() then plays: false for
   // anything else, and for one that could not play, as a recording with no sound output to play on

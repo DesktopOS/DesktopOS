@@ -47,38 +47,68 @@ constexpr float kHudGap = 4;
 constexpr auto kHudLinger = std::chrono::seconds(3);
 
 // Where the HUD is in the window's tree, to tell whether the pointer is over it.
-constexpr std::string_view kHudPath = "window/stage/over/hud";
+constexpr std::string_view kHudPath = "window/body/stage/over/hud";
+
+// How wide the playlist beside what is shown is.
+constexpr float kPlaylistWidth = 240;
 
 // How many folders down a folder's playlist looks within the folders in it.
 constexpr unsigned kDeepest = 32;
 
-// The slide show's interval, in seconds, and the most it may be.
+// The slide show's interval, in seconds, and the most it may be; and how far a short and a long
+// skip go through a recording or film, in seconds, and the most either may.
 constexpr uint32_t kDefaultInterval = 5;
 constexpr uint32_t kLongestInterval = 3600;
+constexpr uint32_t kDefaultShortSkip = 15;
+constexpr uint32_t kDefaultLongSkip = 60;
+constexpr uint32_t kLongestSkip = 3600;
 
 // What the application's settings domain says. See apps/viewer/README.md#settings.
 struct Preferences {
   uint32_t interval = kDefaultInterval;
   bool shuffle = false;
   bool repeat = false;
+  bool playlist = false;
+  uint32_t shortSkip = kDefaultShortSkip;
+  uint32_t longSkip = kDefaultLongSkip;
 };
+
+// A number of seconds between 1 and `most` from the settings, or nothing.
+std::optional<uint32_t> secondsFrom(const settings::Store &store, const char *key, uint32_t most) {
+  if (const auto *value = store.get(key); value && value->isInteger()) {
+    return static_cast<uint32_t>(std::clamp<int64_t>(value->asInteger(), 1, most));
+  }
+  return std::nullopt;
+}
 
 Preferences preferencesFrom(const settings::Store *store) {
   Preferences preferences;
   if (!store) {
     return preferences;
   }
-  if (const auto *value = store->get("interval"); value && value->isInteger()) {
-    preferences.interval =
-        static_cast<uint32_t>(std::clamp<int64_t>(value->asInteger(), 1, kLongestInterval));
-  }
-  if (const auto *value = store->get("shuffle"); value && value->isBoolean()) {
-    preferences.shuffle = value->asBoolean();
-  }
-  if (const auto *value = store->get("repeat"); value && value->isBoolean()) {
-    preferences.repeat = value->asBoolean();
-  }
+  preferences.interval =
+      secondsFrom(*store, "interval", kLongestInterval).value_or(kDefaultInterval);
+  preferences.shortSkip =
+      secondsFrom(*store, "shortSkip", kLongestSkip).value_or(kDefaultShortSkip);
+  preferences.longSkip = secondsFrom(*store, "longSkip", kLongestSkip).value_or(kDefaultLongSkip);
+  auto flag = [&](const char *key, bool &into) {
+    if (const auto *value = store->get(key); value && value->isBoolean()) {
+      into = value->asBoolean();
+    }
+  };
+  flag("shuffle", preferences.shuffle);
+  flag("repeat", preferences.repeat);
+  flag("playlist", preferences.playlist);
   return preferences;
+}
+
+// A skip's length as a command's title says it: "15 Seconds", "1 Minute".
+std::string spanOf(uint32_t seconds) {
+  if (seconds % 60 == 0) {
+    auto minutes = seconds / 60;
+    return std::to_string(minutes) + (minutes == 1 ? " Minute" : " Minutes");
+  }
+  return std::to_string(seconds) + (seconds == 1 ? " Second" : " Seconds");
 }
 
 // Whether two decodes ask for the same pixels, as a file decoded ahead must to be shown.
@@ -276,7 +306,9 @@ private:
     auto scale =
         static_cast<float>(configuration.scale ? configuration.scale : window::kUnitScale) /
         static_cast<float>(window::kUnitScale);
-    auto width = static_cast<float>(configuration.width);
+    // Less the playlist beside it, while that shows.
+    auto listed = preferences_.playlist && !playlist_.empty();
+    auto width = static_cast<float>(configuration.width) - (listed ? kPlaylistWidth : 0);
     auto height = static_cast<float>(configuration.height);
     if (width > 0 && height > 0) {
       pane_.give({width, height}, scale);
@@ -298,22 +330,80 @@ private:
     }
     shown.height = ui::fill();
     shown.width = ui::fill();
-    auto root = ui::column("window", {std::move(shown)}, {.gap = 0});
+    std::vector<ui::Element> across;
+    if (listed) {
+      across.push_back(list());
+    }
+    across.push_back(std::move(shown));
+    auto body = ui::row("body", std::move(across), {.gap = 0});
+    body.width = ui::fill();
+    body.height = ui::fill();
+    auto root = ui::column("window", {std::move(body)}, {.gap = 0});
     root.width = ui::fill();
     root.height = ui::fill();
     return root;
   }
 
-  // What the window says while it has nothing to show.
+  // What the window says while it has nothing to show, with buttons opening something while
+  // nothing has been opened.
   ui::Element message() {
-    std::string text = gathering_     ? std::string()
-                       : opened_ == 0 ? "Open a picture, a film or a recording to view it."
-                                      : "There is nothing here the viewer can show.";
+    auto unopened = !gathering_ && opened_ == 0;
+    std::string text = gathering_ ? std::string()
+                       : unopened ? "Open a picture, a film or a recording to view it, or a folder "
+                                    "to go through what is in it."
+                                  : "There is nothing here the viewer can show.";
     auto line = ui::label("nothing", text, ui::LabelStyle::Secondary);
     line.width = ui::content();
-    auto centered =
-        ui::row("nothing-row", {ui::spacer("before"), std::move(line), ui::spacer("after")});
-    return ui::column("message", {filler("above"), std::move(centered), filler("below")});
+    std::vector<ui::Element> parts{
+        ui::row("nothing-row", {ui::spacer("before"), std::move(line), ui::spacer("after")})};
+    if (unopened) {
+      auto token = lifetime_.token();
+      auto open = ui::button("open", "Open…",
+                             {token, [this] { choose(ui::files::FileDialog::Mode::Open); }});
+      auto folder = ui::button("open-folder", "Open Folder…",
+                               {token, [this] { choose(ui::files::FileDialog::Mode::Folder); }});
+      open.width = ui::content();
+      folder.width = ui::content();
+      parts.push_back(
+          ui::row("buttons",
+                  {ui::spacer("before"), std::move(open), std::move(folder), ui::spacer("after")},
+                  {.gap = 8}));
+    }
+    auto middle = ui::column("middle", std::move(parts), {.gap = 12});
+    return ui::column("message", {filler("above"), std::move(middle), filler("below")});
+  }
+
+  // ---- The playlist ----
+
+  // Every file on the playlist, in the order they were given and found, beside what is shown,
+  // with the one shown selected; selecting another shows it.
+  ui::Element list() {
+    selected_.set(playlist_.index());
+    ui::Table table;
+    table.columns = {{"name", {}, ui::fill()}};
+    table.count = playlist_.size();
+    table.row = [this](size_t index) {
+      const auto &entries = playlist_.entries();
+      if (index >= entries.size()) {
+        return ui::TableRow{};
+      }
+      return ui::TableRow{.cells = {entries[index].name}, .identity = entries[index].path};
+    };
+    table.selected = selected_.bind();
+    table.header = false;
+    table.keepSelection = true;
+    table.selectionChanged = {lifetime_.token(), [this] {
+                                auto chosen = selected_.get();
+                                if (chosen && chosen != playlist_.index() &&
+                                    *chosen < playlist_.size()) {
+                                  playlist_.select(*chosen);
+                                  showCurrent();
+                                }
+                              }};
+    auto made = ui::table("playlist", std::move(table));
+    made.width = kPlaylistWidth;
+    made.height = ui::fill();
+    return made;
   }
 
   // ---- The HUD ----
@@ -345,7 +435,8 @@ private:
   }
 
   // Previous and Next while there is more than one file, a recording's or film's controls between
-  // them, and the slide show, Shuffle and Repeat, and Full Screen at the end; each a symbol.
+  // them, and the playlist, the slide show, Shuffle and Repeat, and Full Screen at the end; each a
+  // symbol.
   ui::Element controls() {
     auto token = lifetime_.token();
     auto many = playlist_.size() > 1;
@@ -390,6 +481,8 @@ private:
     } else {
       parts.push_back(ui::spacer("between"));
     }
+    parts.push_back(latched("playlist", ui::Icon::Playlist, "Playlist", preferences_.playlist,
+                            [this] { setPlaylist(!preferences_.playlist); }));
     if (many) {
       parts.push_back(latched("slideshow", ui::Icon::SlideShow,
                               slideshow_ ? "Stop Slide Show" : "Slide Show", slideshow_,
@@ -667,6 +760,23 @@ private:
     prefer(preferences);
     save("repeat", settings::Value(on));
   }
+  void setPlaylist(bool on) {
+    auto preferences = preferences_;
+    preferences.playlist = on;
+    prefer(preferences);
+    save("playlist", settings::Value(on));
+  }
+
+  // ---- Skipping through a recording or film ----
+
+  void skip(bool forward, uint32_t seconds) {
+    auto milliseconds = static_cast<int64_t>(seconds) * 1000;
+    // The HUD shows a while, its slider saying where it went.
+    if (pane_.skip(forward ? milliseconds : -milliseconds)) {
+      stir();
+    }
+    host.invalidate();
+  }
 
   // Keeps a setting for every Viewer window, which the watcher then brings to the others.
   void save(const char *key, settings::Value value) {
@@ -738,6 +848,20 @@ private:
                           }
                           host.invalidate();
                         }});
+    auto plays = pane_.plays();
+    auto skipping = [&](std::string id, bool forward, uint32_t seconds, std::string_view keys) {
+      commands.push_back({.id = std::move(id),
+                          .title = (forward ? "Forward " : "Back ") + spanOf(seconds),
+                          .keywords = {"skip", forward ? "fast forward" : "rewind", "seek"},
+                          .chord = chord(keys),
+                          .enabled = plays,
+                          .repeats = true,
+                          .run = [this, forward, seconds] { skip(forward, seconds); }});
+    };
+    skipping("skip-back", false, preferences_.shortSkip, ",");
+    skipping("skip-forward", true, preferences_.shortSkip, ".");
+    skipping("long-skip-back", false, preferences_.longSkip, ";");
+    skipping("long-skip-forward", true, preferences_.longSkip, "'");
     commands.push_back(
         {.id = "previous-page", .title = "Previous Page", .chord = chord("PageUp"), .run = [this] {
            pane_.turn(-1);
@@ -748,6 +872,12 @@ private:
            pane_.turn(1);
            host.invalidate();
          }});
+    commands.push_back({.id = "playlist",
+                        .title = "Playlist",
+                        .keywords = {"list", "files", "sidebar"},
+                        .chord = chord("Ctrl+L"),
+                        .checked = preferences_.playlist,
+                        .run = [this] { setPlaylist(!preferences_.playlist); }});
     commands.push_back({.id = "slideshow",
                         .title = "Slide Show",
                         .keywords = {"slideshow", "play all", "presentation"},
@@ -985,6 +1115,8 @@ private:
   bool typed_ = false;
 
   viewer::Playlist playlist_;
+  // The entry the playlist beside what is shown has selected.
+  ui::State<std::optional<size_t>> selected_{std::nullopt};
   // Whether files given are still being looked at, and how many have been given.
   bool gathering_ = false;
   size_t opened_ = 0;

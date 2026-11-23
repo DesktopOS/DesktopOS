@@ -207,6 +207,7 @@
               "background": {"type": "string", "format": "color", "title": "Background", "description": "Left empty, made from the accent."},
               "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Bar opacity", "x-ui-unit": "%", "description": "How much of the bar's background covers what is beneath. Text and the selection stay opaque.", "x-ui-control": "slider"},
               "popupOpacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 95, "title": "Launcher and menu opacity", "x-ui-unit": "%", "description": "How much of the background of the launcher, menus and notifications covers what is beneath. They open over windows, whose text would show through a thinner one.", "x-ui-control": "slider"},
+              "panelOpacity": {"type": "integer", "minimum": 30, "maximum": 100, "default": 75, "title": "Panel opacity", "x-ui-unit": "%", "description": "How much of the background of a panel within a window, such as a film's controls, covers the picture beneath.", "x-ui-control": "slider"},
               "field": {"type": "string", "format": "color", "title": "Search field", "description": "Left empty, made from the accent."},
               "text": {"type": "string", "format": "color", "default": "#EEF1F5", "title": "Text"},
               "secondaryText": {"type": "string", "format": "color", "default": "#98A2B0", "title": "Secondary text"},

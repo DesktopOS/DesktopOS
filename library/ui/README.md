@@ -162,8 +162,8 @@ while which the cursor is hidden over it and the pointer moving there is a chang
 declaration, as a film's layers are while its controls are hidden.
 
 `ui::hud` is a column drawn as a panel of the [HUD look](style.md#hud-surfaces) within an ordinary
-window: the HUD's background at the opacity of a surface over windows, inside a one-unit rule, and
-its children in the palette `hudColors` makes for one (`HudSurface::Popup`), so a button in it is a
+window: the HUD's background at a panel's opacity, inside a one-unit rule, and its children in the
+palette `hudColors` makes for one (`HudSurface::Panel`), so a button in it is a
 flat plate and its text light. A control's `palette` gives the colors it and everything in it are
 drawn in, which painting and [damage](#drawing-and-shutdown) both follow.
 

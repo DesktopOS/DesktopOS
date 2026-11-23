@@ -50,6 +50,12 @@ clears its status line only for keys its keymap takes. A chord that is a command
 or not the command runs: a disabled command's, and a repeat of one that does not repeat, go
 nowhere.
 
+A character typed without Control or Alt goes to the control with the focus as text first, and
+reaches the commands only where nothing took it: no control has the focus, or the one that has it
+types nothing, or a table's typing found no row to select. So a window with nothing to type into,
+such as the [Viewer](../../apps/viewer/README.md#commands), can run commands from plain keys like
+`,` and `.`, which a text field with the focus types instead.
+
 Super+, is the request for the application's settings, so an application's Settings command
 declares it. The menu's own request, Super+M, and the compositor's other Super keys never reach a
 window's commands.
@@ -93,7 +99,6 @@ and `Shift` in that order, then the key, joined by `+`: `Ctrl+Shift+S`, `Alt+Lef
 `Ctrl`, and knows a few other names of keys, such as `PgUp`, `Esc` and `Del`. It refuses:
 
 - no key, or two, and a modifier named twice or after the key;
-- a character without Ctrl or Alt, which would only type it;
 - Shift with a character other than a letter;
 - Super with anything but C, X, V, A, comma and O, the keys whose requests reach a window.
 

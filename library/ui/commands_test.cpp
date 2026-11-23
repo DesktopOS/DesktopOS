@@ -57,8 +57,11 @@ void chords() {
   check(!Chord::parse("Ctrl+Ctrl+S", &why), "a modifier twice");
   check(!Chord::parse("S+Ctrl", &why), "a modifier after the key");
   check(!Chord::parse("Ctrl+", &why), "a trailing plus");
-  check(!Chord::parse("s", &why) && !Chord::parse("Shift+S", &why),
-        "a character that would only type");
+  check(parsed(",").character == "," && parsed(",").text() == "," && parsed("s").text() == "S" &&
+            parsed("Shift+S").text() == "Shift+S",
+        "a character alone, which runs where nothing types it");
+  check(Chord::of(character("'", false)) == parsed("'"), "a character typed alone");
+  check(!Chord::parse("Shift+;", &why), "Shift with a character alone other than a letter");
   check(!Chord::parse("Ctrl+Shift+/", &why), "Shift with a character other than a letter");
   check(Chord::parse("Ctrl+?").has_value(), "the character Shift types");
   check(!Chord::parse("Super+K", &why) && !Chord::parse("Super+Shift+C", &why) &&

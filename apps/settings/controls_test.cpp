@@ -4645,7 +4645,7 @@ void layersAndHud() {
   auto at = [&](float x, float y) {
     return pixels[size_t(std::lround(y)) * 240 + size_t(std::lround(x))] & 0xffffff;
   };
-  auto hudColors = ui::hudColors(scheme, ui::HudSurface::Popup);
+  auto hudColors = ui::hudColors(scheme, ui::HudSurface::Panel);
   auto blended = [&](int shift) {
     return ((hudColors.face >> shift & 0xff) * hudColors.faceOpacity + 127) / 255;
   };
@@ -4654,7 +4654,7 @@ void layersAndHud() {
     return std::abs(int(face >> shift & 0xff) - int(blended(shift))) <= 2;
   };
   check(near(16) && near(8) && near(0),
-        "a HUD panel's face covers what is beneath it at a surface's opacity");
+        "a HUD panel's face covers what is beneath it at a panel's opacity");
   check(at(hud->bounds.x, hud->bounds.y + hud->bounds.height / 2) == scheme.hud.rule,
         "inside a rule of the HUD's");
 

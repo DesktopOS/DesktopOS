@@ -243,7 +243,8 @@ enum class Icon : uint8_t {
   Up,
 
   // A player's symbols: playing and pausing, going to the previous and next item, shuffling and
-  // repeating what it goes through, a slide show, and entering and leaving full screen.
+  // repeating what it goes through, a slide show, the list it goes through, and entering and
+  // leaving full screen.
   Play,
   Pause,
   SkipBack,
@@ -251,6 +252,7 @@ enum class Icon : uint8_t {
   Shuffle,
   Repeat,
   SlideShow,
+  Playlist,
   FullScreen,
   LeaveFullScreen,
 
@@ -437,8 +439,8 @@ struct Layering {
 Export Element layers(std::string key, std::vector<Element> children, Layering layering = {});
 
 // A column drawn as a panel of the desktop's HUD look within a window, as a film's controls are
-// over it: on the HUD's background at the opacity of a surface over windows, inside a one-unit
-// rule, with its children in the HUD palette (hudColors with HudSurface::Popup). See
+// over it: on the HUD's background at a panel's opacity, inside a one-unit rule, with its children
+// in the HUD palette (hudColors with HudSurface::Panel). See
 // library/ui/style.md#hud-surfaces.
 Export Element hud(std::string key, std::vector<Element> children, Arrangement arrangement = {});
 

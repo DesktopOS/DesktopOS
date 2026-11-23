@@ -346,6 +346,8 @@ std::string_view glyphName(Icon glyph) {
     return icons::controls::kRepeat;
   case Icon::SlideShow:
     return icons::controls::kSlideShow;
+  case Icon::Playlist:
+    return icons::controls::kPlaylist;
   case Icon::FullScreen:
     return icons::controls::kFullScreen;
   case Icon::LeaveFullScreen:

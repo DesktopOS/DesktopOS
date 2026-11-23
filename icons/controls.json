@@ -35,6 +35,7 @@
     "shuffle": { "source": "controls/shuffle.svg" },
     "repeat": { "source": "controls/repeat.svg" },
     "slide-show": { "source": "controls/slide-show.svg" },
+    "playlist": { "source": "controls/playlist.svg" },
     "full-screen": { "source": "controls/full-screen.svg" },
     "leave-full-screen": { "source": "controls/leave-full-screen.svg" },
     "processor": { "source": "controls/processor.svg" },
