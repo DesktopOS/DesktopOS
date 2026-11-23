@@ -551,18 +551,30 @@ public:
   // Serves a directory of a file view on a new channel; defined after ViewDirectory.
   ChannelHandle serveView(std::unique_ptr<ViewDirectory> directory);
 
+  // The directory of a file view served on the channel whose far end reports `peer`, if its
+  // caller is still there; null for any other channel.
+  ViewDirectory *servedView(uint64_t peer) { return views_.find(peer); }
+
   // A connection's view as the namespace applies it: each grant's path with the namespace's own
   // links resolved, since a walk through /User reaches what is under the volume it names, then the
-  // protected paths made read-only and the hidden ones taken out (view::protect). See
+  // protected paths made read-only and the hidden ones taken out (view::protect). A `whole` view,
+  // the whole namespace with the system's guarded paths taken out (view::guarded), is a person's
+  // or the system's rather than a confined one, so nothing else is protected in it. See
   // services/files.md#file-views.
-  filesystem::FileView prepare(filesystem::FileView view) const {
+  filesystem::FileView prepare(filesystem::FileView view, bool whole) const {
     for (auto &grant : view.grants) {
       grant.path = resolve(grant.path);
     }
-    if (const auto *user = root_ ? root_->lookup(kUserMount) : nullptr) {
+    if (const auto *user = (root_ && !whole) ? root_->lookup(kUserMount) : nullptr) {
       return filesystem::view::protect(std::move(view), user->target);
     }
     return filesystem::view::canonical(std::move(view));
+  }
+
+  // Where /User leads, the user volume's mount, or empty before one is mounted.
+  std::string userVolume() const {
+    const auto *user = root_ ? root_->lookup(kUserMount) : nullptr;
+    return user ? user->target : std::string();
   }
 
   // `path` with a leading link this namespace makes, such as /User or /Home, replaced by its target
@@ -1645,24 +1657,32 @@ public:
     co_return;
   }
 
+  // With the count of changes of the directory it shows part of, so a caller can list this and
+  // watch from there without a gap, as with any directory.
   base::rpc::Handled info(InfoContext context) override {
-    if (place_ != Place::kInside) {
-      context.results().setInode((place_ == Place::kRoot) ? kNamespaceInode : kNamespaceInode + 1);
-      context.results().setReadOnly(true);
-      context.results().setMode(kNamespaceMode);
-      context.reply();
+    auto *through = underlying();
+    if (!through) {
+      context.fail(SystemCallError::kUnexpected);
       co_return;
     }
-
-    auto answer = co_await real_->infoRequest().send();
+    auto answer = co_await through->infoRequest().send();
     if (!answer.ok()) {
       context.fail(answer.status());
       co_return;
     }
-    context.results().setModified(answer.results().getModified());
-    context.results().setReadOnly(true);
-    context.results().setInode(answer.results().getInode());
-    context.results().setMode(answer.results().getMode());
+    if (place_ != Place::kInside) {
+      context.results().setInode((place_ == Place::kRoot) ? kNamespaceInode : kNamespaceInode + 1);
+      context.results().setMode(kNamespaceMode);
+    } else {
+      context.results().setModified(answer.results().getModified());
+      context.results().setInode(answer.results().getInode());
+      context.results().setMode(answer.results().getMode());
+    }
+    // As the file system reports it and the view lets it be written; the namespace's own
+    // directories are read only.
+    context.results().setReadOnly((place_ != Place::kInside) || answer.results().getReadOnly() ||
+                                  !filesystem::view::writable(*view_, path_));
+    context.results().setChanges(answer.results().getChanges());
     context.reply();
     co_return;
   }
@@ -1693,8 +1713,23 @@ public:
   // saved is made; nothing else here changes. See the class comment.
   base::rpc::Handled create(CreateContext context) override {
     std::string name = context.params().getName().cStr();
-    if (!changeable(name)) {
-      context.fail(SystemCallError::kAccessDenied);
+    // A directory on the way to grants, as /User/State is to the guarded paths below it, may be
+    // made where the view lets it be written, since making it moves or replaces nothing.
+    auto child = childPath(name);
+    auto paving = context.params().getDirectory() && (place_ == Place::kInside) &&
+                  filesystem::view::covered(*view_, child) &&
+                  filesystem::view::writable(*view_, child);
+    if (!changeable(name) && !paving) {
+      // A name it shows that is there already is answered as the file system would answer it, so
+      // making a directory that may exist, as `mkdir -p` does, works on the way to a grant.
+      auto exists = false;
+      if ((place_ == Place::kInside) && filesystem::view::visible(*view_, childPath(name))) {
+        // readLink tells a name that is absent from one that is there, of any kind.
+        auto request = real_->readLinkRequest();
+        request.setName(name.c_str());
+        exists = (co_await request.send()).status() != SystemCallError::kNotFound;
+      }
+      context.fail(exists ? SystemCallError::kExists : SystemCallError::kAccessDenied);
       co_return;
     }
     auto request = real_->createRequest();
@@ -1728,21 +1763,156 @@ public:
     context.reply();
     co_return;
   }
+  // A link, a name's time and its mode change under the same rule as making and removing it.
   base::rpc::Handled createLink(CreateLinkContext context) override {
-    return refuse(std::move(context));
+    std::string name = context.params().getName().cStr();
+    if (!changeable(name)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto request = real_->createLinkRequest();
+    request.setName(name.c_str());
+    request.setTarget(context.params().getTarget());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
   }
-  base::rpc::Handled rename(RenameContext context) override { return refuse(std::move(context)); }
   base::rpc::Handled setModified(SetModifiedContext context) override {
-    return refuse(std::move(context));
+    std::string name = context.params().getName().cStr();
+    if (!changeable(name)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto request = real_->setModifiedRequest();
+    request.setName(name.c_str());
+    request.setModified(context.params().getModified());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
   }
-  base::rpc::Handled setMode(SetModeContext context) override { return refuse(std::move(context)); }
+  base::rpc::Handled setMode(SetModeContext context) override {
+    std::string name = context.params().getName().cStr();
+    if (!changeable(name)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto request = real_->setModeRequest();
+    request.setName(name.c_str());
+    request.setMode(context.params().getMode());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.results().setMode(answer.results().getMode());
+    context.reply();
+    co_return;
+  }
+  // A name the view holds whole and lets be written gets another such name. The destination's
+  // directory, which the C library sends whether or not it is this one, is this one when the view
+  // serves it at the same path, and otherwise goes to the file system, which accepts only one of
+  // its own channels on the same mount; any other, such as another directory this serves, is
+  // answered kBadFile, which the C library reports as EXDEV, so a move there copies.
+  base::rpc::Handled rename(RenameContext context) override {
+    std::string name = context.params().getName().cStr();
+    std::string to = context.params().getTo().cStr();
+    base::Channel into;
+    if (context.paramHandles.into.valid()) {
+      into = context.paramHandles.into.take();
+      uint64_t peer = 0;
+      try {
+        peer = into.peerId();
+      } catch (const std::exception &) {
+      }
+      if (const auto *target = owner_.servedView(peer)) {
+        if (target->path_ != path_) {
+          context.fail(SystemCallError::kBadFile);
+          co_return;
+        }
+        into = base::Channel();
+      }
+    }
+    if (!changeable(name) || (!into.valid() && !changeable(to))) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto request = real_->renameRequest();
+    request.setName(name.c_str());
+    request.setTo(to.c_str());
+    request.setReplace(context.params().getReplace());
+    if (into.valid()) {
+      request.handles.into = std::move(into);
+    }
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
   base::rpc::Handled bind(BindContext context) override { return refuse(std::move(context)); }
   base::rpc::Handled listen(ListenContext context) override { return refuse(std::move(context)); }
 
-  // What is under it changes without its being told, so it cannot say when.
+  // The changes to the directory it shows part of, as the file system or the namespace reports
+  // them, with those to names the view does not show left out. A wait ends only with a change it
+  // shows, or with the caller told to rescan, so what the view hides never wakes it.
   base::rpc::Handled watch(WatchContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    auto *through = underlying();
+    if (!through) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto after = context.params().getSeen();
+    for (;;) {
+      auto request = through->watchRequest();
+      request.setSeen(after);
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        context.fail(answer.status());
+        co_return;
+      }
+      auto results = answer.results();
+      auto changes = results.getChanges();
+      std::vector<uint32_t> shown;
+      for (uint32_t index = 0; index < changes.size(); ++index) {
+        if (shows(changes[index].getName().cStr())) {
+          shown.push_back(index);
+        }
+      }
+      if (shown.empty() && results.getComplete()) {
+        after = results.getCount();
+        continue;
+      }
+      auto listed = context.results().initChanges(static_cast<unsigned>(shown.size()));
+      for (uint32_t index = 0; index < shown.size(); ++index) {
+        listed[index].setName(changes[shown[index]].getName());
+        listed[index].setKind(changes[shown[index]].getKind());
+      }
+      context.results().setCount(results.getCount());
+      context.results().setComplete(results.getComplete());
+      context.reply();
+      co_return;
+    }
+  }
+
+  // The caller has gone: what was asked of the directory it shows part of on its behalf, a watch
+  // waiting for a change above all, ends now, so this is let go of. See ServedChannels.
+  void end() {
+    for (auto *transport :
+         {realTransport_.get(), restrictedTransport_.get(), mountsTransport_.get()}) {
+      if (transport) {
+        transport->stop();
+      }
+    }
   }
 
 private:
@@ -1762,6 +1932,35 @@ private:
 
   std::string childPath(std::string_view name) const {
     return (path_ == "/") ? ("/" + std::string(name)) : (path_ + "/" + std::string(name));
+  }
+
+  // Whether a name in it is one the view shows, as list() lists it.
+  bool shows(const std::string &name) const {
+    if (place_ != Place::kInside) {
+      const auto *point = pointNamed(name);
+      return point && point->active && seen(*point, childPath(name));
+    }
+    return filesystem::view::visible(*view_, childPath(name));
+  }
+
+  // The directory it shows part of, to ask what changes in it: the file system's on a volume, or
+  // the namespace's own root or /Volumes, served the first time it is needed. Null if there is
+  // none.
+  rpc::Directory::Client *underlying() {
+    if (place_ == Place::kInside) {
+      return real_.get();
+    }
+    if (!mounts_) {
+      auto *directory = (place_ == Place::kRoot) ? owner_.rootDirectory() : owner_.volumes();
+      if (!directory) {
+        return nullptr;
+      }
+      mountsTransport_ = std::make_unique<base::rpc::Client>(
+          owner_.executor(), base::Channel(owner_.serve(*directory)), rpc::Directory::kInterfaceId);
+      mounts_ = std::make_unique<rpc::Directory::Client>(*mountsTransport_);
+      mountsTransport_->start();
+    }
+    return mounts_.get();
   }
 
   const Mounts *points() const {
@@ -1840,6 +2039,10 @@ private:
   std::unique_ptr<rpc::Directory::Client> real_;
   std::unique_ptr<base::rpc::Client> restrictedTransport_;
   std::unique_ptr<rpc::Directory::Client> restricted_;
+
+  // At the root or /Volumes: a channel to the namespace's own, which changes are asked of.
+  std::unique_ptr<base::rpc::Client> mountsTransport_;
+  std::unique_ptr<rpc::Directory::Client> mounts_;
 };
 
 base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
@@ -2018,9 +2221,9 @@ ChannelHandle Namespace::serveView(std::unique_ptr<ViewDirectory> directory) {
 // the mount table cut to match. See services/files.md#file-views.
 class ViewedNamespace : public rpc::Vfs::Service {
 public:
-  ViewedNamespace(Namespace &tree, uint64_t session, filesystem::FileView view)
-      : tree_(tree), session_(session), requested_(std::move(view)),
-        view_(std::make_shared<filesystem::FileView>(tree.prepare(requested_))) {}
+  ViewedNamespace(Namespace &tree, uint64_t session, filesystem::FileView view, bool whole = false)
+      : tree_(tree), session_(session), whole_(whole), requested_(std::move(view)),
+        view_(std::make_shared<filesystem::FileView>(tree.prepare(requested_, whole_))) {}
 
   uint64_t session() const { return session_; }
 
@@ -2028,7 +2231,7 @@ public:
   // sees them at once. A directory already handed out whole keeps the rights it was given with.
   void widen(const std::vector<filesystem::FileGrant> &grants) {
     requested_ = filesystem::view::widen(std::move(requested_), grants);
-    *view_ = tree_.prepare(requested_);
+    *view_ = tree_.prepare(requested_, whole_);
   }
 
   base::rpc::Handled root(RootContext context) override {
@@ -2082,6 +2285,10 @@ private:
 
   Namespace &tree_;
   uint64_t session_;
+
+  // Whether it is the whole namespace with only the system's guarded paths taken out, rather than
+  // a confined program's view. See Namespace::prepare.
+  bool whole_;
 
   // The view as the Loader gave it, and as it is applied, which the directories served from it
   // share.
@@ -2244,21 +2451,32 @@ public:
         }) {}
 
   // A caller with a file view, which the Loader says in the scopes, gets the namespace as it sees
-  // it; any other the whole of it. The Loader's own connections, session zero, may also widen
-  // another's view.
+  // it; any other the whole of it, but for the system's guarded paths its scopes do not reach
+  // (view::guarded): the key agent's store and the Policy service's answers. The Loader's own
+  // connections, session zero, see all of it, and may also widen another's view, and so do the
+  // services that attach sources, which a view would refuse.
   base::rpc::Handled connect(ConnectContext context) override {
     auto view = filesystem::view::fromScopes(context.params().getScopes());
     auto session = context.params().getSession();
     auto attaches = false;
+    std::vector<std::string> scopes;
     for (auto scope : context.params().getScopes()) {
       attaches = attaches || (std::string_view(scope.cStr()) == "attach");
+      scopes.emplace_back(scope.cStr());
+    }
+    auto whole = false;
+    if (view.full && (session != 0) && !attaches) {
+      if (auto user = tree_.userVolume(); !user.empty()) {
+        view = filesystem::view::guarded(user, scopes);
+        whole = !view.full;
+      }
     }
     Caller caller;
     rpc::Vfs::Service *answering = (session == 0) ? static_cast<rpc::Vfs::Service *>(&loader_)
                                    : attaches     ? static_cast<rpc::Vfs::Service *>(&attaching_)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
-      caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view));
+      caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view), whole);
       answering = caller.viewed.get();
     }
     caller.server = std::make_unique<rpc::Vfs::Server>(

@@ -1,5 +1,5 @@
 {
   "program": "Policy",
   "services": ["policy"],
-  "uses": ["windows:trusted"]
+  "uses": ["windows:trusted", "vfs:policy"]
 }

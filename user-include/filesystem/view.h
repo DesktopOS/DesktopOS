@@ -498,5 +498,38 @@ inline FileView protect(FileView view, std::string_view user) {
   }
   return canonical(std::move(view));
 }
+
+// Paths below where /User leads that no program reaches without the scope of `vfs` naming it,
+// whatever its view, the whole namespace's included: the key agent's store, missing without
+// `vfs:keys`, and what the Policy service keeps of what a person approved, read only without
+// `vfs:policy`. Only the system's manifests give either, and full access covers neither, so
+// neither a confined program nor one a person runs reads the person's keys or answers for them.
+// A confined view keeps them as protect() does too. See services/files.md#file-views.
+struct GuardedPath {
+  std::string_view path;
+  std::string_view scope;
+  bool hidden;
+};
+inline constexpr GuardedPath kGuarded[] = {{"/State/KeyAgent", "keys", true},
+                                           {"/State/Policy", "policy", false}};
+
+// The whole namespace as the namespace serves it to a program holding `scopes` of `vfs`, given
+// `user`, where /User leads: every path from the root, as writable as each mount allows, with each
+// guarded path the scopes do not reach missing or read only. The whole view itself when they reach
+// every one.
+inline FileView guarded(std::string_view user, const std::vector<std::string> &scopes) {
+  FileView view;
+  for (const auto &guarded : kGuarded) {
+    if (std::find(scopes.begin(), scopes.end(), guarded.scope) == scopes.end()) {
+      view.grants.push_back({std::string(user) + std::string(guarded.path), false, guarded.hidden});
+    }
+  }
+  if (view.grants.empty()) {
+    return view;
+  }
+  view.full = false;
+  view.grants.push_back({"/", true});
+  return canonical(std::move(view));
+}
 } // namespace view
 } // namespace desktop::filesystem

@@ -67,8 +67,9 @@ system program of that name, and the opening then starts the path reviewed.
 
 ## Where answers are kept
 
-In `/User/State/Policy/Approvals.json`, which no file view lets be written (see
-[file views](files.md#file-views)): each application's program path with the items approved and
+In `/User/State/Policy/Approvals.json`, which no program but the service writes, whatever its
+view, a full-access terminal's included, since only the service and the test suite declare
+`vfs:policy` (see [file views](files.md#file-views)): each application's program path with the items approved and
 declined. Reading it leaves out an answer about anything no longer asked about.
 [approvals.h](policy/approvals.h) holds the rules, which the `policy approvals` host test checks.
 The service reads the file for each review, so a change written by another program with the whole
@@ -85,8 +86,8 @@ application only: one already there goes to the top, writable if either giving s
 application keeps at most `Recents::kPerApplication` (32), past which the one given longest ago
 goes. `recent` answers an application's list, most recent first. Both it and `list` forget a
 document no longer there, one whose folder is there without it, so a document on a volume not
-mounted now is kept. The list is in `/User/State/Policy/Recent.json`, which no file view lets be
-written, and is read for every use, so the test suite gives a document by writing it.
+mounted now is kept. The list is in `/User/State/Policy/Recent.json`, which only the service
+writes, and is read for every use, so the test suite gives a document by writing it.
 [recents.h](policy/recents.h) holds the rules, which the `policy recent documents` host test
 checks.
 
@@ -97,7 +98,7 @@ A folder a person chose for an application in a Choose Folder dialog
 for an application only, as files are; the same folder chosen again is kept once, writable if
 either choice said so, and an application keeps at most `Folders::kPerApplication` (64). The Open
 service reads an application's with `folders` each time it opens it. They are in
-`/User/State/Policy/Folders.json`, which no file view lets be written, and are read for every
+`/User/State/Policy/Folders.json`, which only the service writes, and are read for every
 use, so the test suite chooses one by writing it. [folders.h](policy/folders.h) holds the rules,
 which the `policy folders` host test checks.
 
@@ -122,7 +123,7 @@ fingerprint, or `password:` and the login's URL) and by its name.
 
 Only one sheet of any kind is shown at a time; a use waiting behind another is answered by what
 that one kept, if it was the same. The answers are in `/User/State/Policy/Keys.json`, beside the
-approvals, which no file view lets be written, and are read for every use, so the test suite answers
+approvals, which only the service writes, and are read for every use, so the test suite answers
 the sheet by writing them, as `useKeyAgent` does ([testsuite.cpp](../apps/testsuite/testsuite.cpp)).
 [keyanswers.h](policy/keyanswers.h) holds the rules, which the `policy key answers` host test
 checks. The sheet itself needs a person; it was checked by hand on aarch64 on 2026-10-30, with

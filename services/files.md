@@ -287,10 +287,15 @@ launches in turn; a program without one sees what its launcher sees. The rules a
 - Where a grant holds a directory whole, opening it returns the file system's own channel,
   restricted if the grant gives it only to read, and nothing passes through Vfs. A directory the
   view holds only part of, the root, `/Volumes`, or a directory that leads to a grant or has one of
-  other rights below it, is served by Vfs: it lists only what the view sees, and cannot be watched.
-  It makes and removes only a name the view holds whole and lets be written, so a file chosen to be
-  saved can be made, and changes nothing else, so the names leading to a grant cannot be moved or
-  replaced.
+  other rights below it, is served by Vfs: it lists only what the view sees, and a watch of it
+  reports the changes the directory under it reports, or the namespace for the root and
+  `/Volumes`, to names the view shows, waiting through the rest. It makes, removes, renames, links
+  and sets the time and mode of only a name the view holds whole and lets be written, so a file
+  chosen to be saved can be made, and otherwise makes only a missing directory on the way to grants
+  where the view lets it be written, such as `/User/State` on a new volume; it changes nothing
+  else, so the names leading to a grant cannot be moved or replaced. A move between it and any
+  other directory but one the file system serves whole is refused as one between mounts is, and so
+  is a move into it, which goes to the file system it cannot see; `mv` copies instead.
 - A few paths on the user volume are read-only in every view whatever it grants, so a confined
   program cannot plant code or policy that an unconfined one later follows: the settings (which
   hold what sandbox profiles allow), the bundles in `/User/Apps`, `/User/State/Policy`, where the
@@ -310,7 +315,18 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   lists them. A grant
   at or below one is dropped, and one above it, such as a profile's `/User`, holds everything but
   it: the directory holding it is served by Vfs, which leaves it out of listings and refuses to
-  walk to it or make it. A program that sees the whole namespace, without a view, still sees it.
+  walk to it or make it.
+- **The whole namespace is guarded too.** A program without a view, as a full-access terminal's
+  programs, the desktop's applications declaring `"files": "all"` and the services are, sees
+  everything but the key store, which only a program declaring `vfs:keys` sees, and with
+  `/User/State/Policy` read only, which only one declaring `vfs:policy` writes (`kGuarded` and
+  `view::guarded` in [view.h](../user-include/filesystem/view.h)). Only the key agent declares the
+  one and the Policy service the other, with the test suite writing answers as a person would give
+  them, and full access covers neither ([bounded launches](../library/loader.md#bounded-launches)),
+  so the person's own programs neither read their keys nor answer for them. Nothing else changes
+  for such a program, which writes the settings, the bundles and startup files as before; the root,
+  the user volume's own directory and `/User/State` are then served by Vfs, as above. The Loader's
+  own connections and the services that attach sources see all of it.
 - A view can grow while its program runs: the Loader adds files a person chose or dropped for it
   (`Loader.widen`, chosen where the person chose them in a file dialog just now) or that the
   program that launched it shares (`Loader.share`), and tells Vfs with `Vfs.extend`, which only the

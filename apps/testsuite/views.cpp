@@ -343,28 +343,21 @@ void viewed(Checks &checks, const std::string &root) {
     (void)rmdir("/User/Settings");
   }
 
-  // What the namespace hides is missing however it is granted, the key store among it.
+  // What the namespace hides is missing however it is granted, the key store among it, which the
+  // suite, holding no vfs:keys, cannot see or write either; useKeyAgent checks that once the store
+  // holds something.
   (void)mkdir("/User/State", 0755);
-  auto madeKeys = !mkdir("/User/State/KeyAgent", 0700);
-  if (auto descriptor = open("/User/State/KeyAgent/views-file", O_WRONLY | O_CREAT, 0600);
-      descriptor >= 0) {
-    (void)close(descriptor);
-  }
-  expect({{"/Desktop"}, {"/User", true}}, {"read", "/User/State/KeyAgent/views-file"}, kMissing,
+  expect({{"/Desktop"}, {"/User", true}}, {"read", "/User/State/KeyAgent/Keys.json"}, kMissing,
          "the key store under a writable grant");
   expect({{"/Desktop"}, {"/User", true}}, {"lists", "/User/State", "Keys"}, kMissing,
          "listing the directory holding the key store");
   expect({{"/Desktop"}, {"/User", true}}, {"write", "/User/State/KeyAgent/made"}, kMissing,
          "writing in the key store under a writable grant");
-  expect({{"/Desktop"}, {"/User/State/KeyAgent", true}},
-         {"read", "/User/State/KeyAgent/views-file"}, kMissing, "the key store granted by name");
+  expect({{"/Desktop"}, {"/User/State/KeyAgent", true}}, {"read", "/User/State/KeyAgent/Keys.json"},
+         kMissing, "the key store granted by name");
   expect({{"/Desktop"}, {"/User", true}}, {"write", "/User/State/views-beside-keys"}, kAllowed,
          "a file beside the key store under a writable grant");
   (void)unlink("/User/State/views-beside-keys");
-  (void)unlink("/User/State/KeyAgent/views-file");
-  if (madeKeys) {
-    (void)rmdir("/User/State/KeyAgent");
-  }
   (void)unlink("/User/Home/views/file");
   (void)rmdir("/User/Home/views");
 

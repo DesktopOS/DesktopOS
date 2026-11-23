@@ -1052,6 +1052,31 @@ int run() {
                    !loader::installedBundle("/User/Apps/../Home/Doom"),
                "was an installed bundle's outside /User/Apps, below a bundle there or through ..");
 
+    // The whole namespace keeps out only the system's guarded paths a program's scopes of vfs do
+    // not reach: the key store, missing, and the Policy service's answers, read only.
+    {
+      const std::string user = "/Volumes/Data";
+      auto plain = view::guarded(user, {});
+      auto keys = view::guarded(user, {"keys"});
+      auto both = view::guarded(user, {"keys", "policy", "attach"});
+      expectView(!plain.full && view::writable(plain, "/Volumes/Data/Home/notes") &&
+                     view::writable(plain, "/Volumes/Data/State/Doom/Settings.json") &&
+                     view::writable(plain, "/Volumes/Data/Apps/Doom/Doom") &&
+                     view::writable(plain, "/tmp/file") && view::visible(plain, "/Desktop/Apps"),
+                 "of the whole namespace kept out more than the system's guarded paths");
+      expectView(!view::visible(plain, "/Volumes/Data/State/KeyAgent/Keys.json") &&
+                     !view::visible(plain, "/Volumes/Data/State/keyagent") &&
+                     view::visible(plain, "/Volumes/Data/State/Policy/Approvals.json") &&
+                     !view::writable(plain, "/Volumes/Data/State/Policy/Approvals.json"),
+                 "of the whole namespace showed the key store or let the answers be written");
+      expectView(
+          view::visible(keys, "/Volumes/Data/State/KeyAgent/Keys.json") &&
+              view::writable(keys, "/Volumes/Data/State/KeyAgent/Keys.json") &&
+              !view::writable(keys, "/Volumes/Data/State/Policy/Approvals.json"),
+          "of the whole namespace with vfs:keys kept the store out or let answers be written");
+      expectView(both.full, "of the whole namespace reaching every guarded path was not whole");
+    }
+
     // Widening adds grants, each replacing whatever was at its path, and leaves a whole view be.
     auto widened = view::widen(opened, {{"/Home/Mail/letter", false}, {"/Home/Doom", false}});
     expectView(view::covered(widened, "/Home/Mail/letter") &&

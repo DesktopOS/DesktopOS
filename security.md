@@ -240,13 +240,16 @@ the Bluetooth bonds, which only the bluetooth service may have.
   uses a key, the policy service asks on the [trusted path](#policy-and-the-trusted-path) whether
   that sandbox or application may: Allow or Don't Allow, kept for next time and listed on the
   [Privacy page](#revocation), where forgetting the answer makes it ask again. A key added to be
-  confirmed (`ssh-add -c`) asks at every use, whoever uses it. Full access is not asked, since it
-  could answer for itself: it can write what is kept.
+  confirmed (`ssh-add -c`) asks at every use, whoever uses it. Full access is not asked: it is the
+  person's own authority, as on any other system, though it can no more write the answers kept
+  than a confined program can.
 - **Application secrets.** An application can have the agent make and keep a secret for it, which
   only that application is given, to encrypt what it keeps: `keys:secret`. Nothing asks, since no
   other program can name it, and only the system's programs and installed bundles, which have an
   [identity](#identity) of their own, keep one.
-- **The store** is missing from every [file view](#file-views).
+- **The store** is missing from every [file view](#file-views) and from the whole namespace for
+  every program but the agent, full access included, which uses keys only through the agent.
+  **Built.**
 
 **Built**: the [key agent](services/keys.md) with its scopes and store, for SSH keys, Git's and
 curl's passwords, Wi-Fi keys and applications' secrets, and asking, by the
@@ -358,7 +361,8 @@ SSH session cannot approve anything. This is what replaces an administrator pass
 screen is the one place the user authenticates.
 
 **Built** for approved grants: the [Policy service](services/policy.md) keeps them, in a file no
-file view can write, and shows the review sheet in the compositor's
+other program writes, a full-access one included (`vfs:policy`,
+[file views](services/files.md#file-views)), and shows the review sheet in the compositor's
 [trusted window](services/windows.md#the-trusted-path), which only a holder of `windows:trusted` may
 make and no bundle may declare. It is drawn above everything over a shade across the screen, every
 other window is modal to it, and input reaches it only after half a second, and only keys and

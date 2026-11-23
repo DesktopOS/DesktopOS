@@ -29,6 +29,7 @@
     "open:command",
     "open:give",
     "policy:manage",
+    "vfs:policy",
     "loader:open",
     "loader:signal",
     "logger:levels",

@@ -80,8 +80,13 @@ The keys are kept in `/User/State/KeyAgent/Keys.json`: each key's name, when it 
 constraints and its private parts in the form the protocol adds them, in base64, each password
 with its login, each Wi-Fi network's key, each Bluetooth bond, and each secret with its
 application and name. The path is missing
-from every [file view](files.md#file-views), however a view grants `/User`, so no sandboxed program
-or opened application can read it, and no other program needs to. The agent reads the store when it
+from every [file view](files.md#file-views), however a view grants `/User`, and from the whole
+namespace too for every program but the agent, the only one declaring `vfs:keys`, so neither a
+confined program nor one a person runs from a full-access terminal reads it, and no other program
+needs to. A full-access program uses the keys through the agent as any other does, signing with
+them and given passwords, but never has the private parts; it cannot reach the store another way
+either, since full access opens no file system, partition or disk directly
+([bounded launches](../library/loader.md#bounded-launches)). The agent reads the store when it
 starts and writes it whenever what it keeps changes; it is the only writer, and a store changed
 while it runs is not read again until it restarts. A store that is not there is looked for again at
 each use until one is written, since the agent can start, for the wireless service at boot, before
@@ -247,11 +252,10 @@ it was started with full access.
 
 ## Limitations
 
-- **Not encrypted.** The store is hidden from file views, not encrypted, so a program that sees the
-  whole namespace, such as one run from a full-access terminal, can read it, as it could read keys
-  in `~/.ssh`, and with the applications' secrets in it, what they encrypted. Encrypting it under
-  a passphrase asked at the lock screen would keep it from such a program, and from the disk read
-  elsewhere.
+- **Not encrypted.** The store is hidden, not encrypted, so the disk read from another system,
+  or the user volume mounted elsewhere, gives it away. Encrypting it under a passphrase asked at the
+  lock screen would keep it from that. Hidden, it is still within reach of what the system trusts:
+  a service attaching sources to the namespace and the Loader see the whole namespace.
 - **Lifetimes end late.** A key given a lifetime is forgotten the next time the agent is asked
   anything after it ends, not at that moment, and is never used after it.
 - **Agent forwarding** (`ssh -A`) has not been tried. Requests forwarded from a remote host would

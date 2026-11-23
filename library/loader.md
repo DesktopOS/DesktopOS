@@ -155,6 +155,8 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `keys` | `manage` | changing what the key agent keeps |
 | `keys` | `wireless` | the Wi-Fi networks' keys, which only the wireless service declares |
 | `keys` | `bluetooth` | the Bluetooth bonds, which only the bluetooth service declares |
+| `vfs` | `keys` | seeing the key agent's store, which only the key agent declares; see [file views](../services/files.md#file-views) |
+| `vfs` | `policy` | writing what the Policy service keeps, which only it and the test suite declare |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see

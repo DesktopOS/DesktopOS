@@ -149,6 +149,7 @@
 #include <string.h>
 #include <string>
 #include <string_view>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -10129,6 +10130,34 @@ static int useKeyAgent() {
       (keepPassword("https", "suite.test", "", "x") != desktop::SystemCallError::kInvalid)) {
     desktop::base::logError("The key agent did not keep a password as it should.");
     ++failures;
+  }
+
+  // The store now holds something, and is missing all the same from every view but the key
+  // agent's: the suite's own, the whole namespace without vfs:keys, and a terminal's shell's, an
+  // opened zsh with full access, which cannot write what the Policy service keeps either, though
+  // it changes what else it may as before. See services/files.md#file-views.
+  {
+    auto listed = false;
+    if (DIR *state = opendir("/User/State")) {
+      while (auto *entry = readdir(state)) {
+        listed = listed || !strcasecmp(entry->d_name, "KeyAgent");
+      }
+      closedir(state);
+    }
+    if ((access("/User/State/KeyAgent", F_OK) == 0) || (errno != ENOENT) || listed) {
+      desktop::base::logError("The key store was seen by a program without vfs:keys.");
+      ++failures;
+    }
+    (void)mkdir("/User/State/Policy", 0700);
+    if (openCommandAlone({"zsh", "-c",
+                          "[[ ! -e /User/State/KeyAgent ]] && ! ls /User/State | grep -qi keyagent "
+                          "&& ! { print x > /User/State/Policy/shell-probe } 2>/dev/null && "
+                          "chmod u+rwx /User/Home"}) != 0) {
+      desktop::base::logError("A terminal's shell saw the key store, wrote the Policy service's "
+                              "answers, or could not change its home directory's mode.");
+      ++failures;
+    }
+    (void)unlink("/User/State/Policy/shell-probe");
   }
   // Git's helper, as Git starts it: the login on its standard input, the answer on its output.
   {
@@ -25871,10 +25900,15 @@ static int usePosixWrites() {
   failures += stat(renamed.c_str(), &gone) != 0;
 
   // Out of the directory and back on the same volume, and onto another mount, which a rename
-  // cannot reach.
-  auto across = onTestData("/elsewhere");
+  // cannot reach. Into a sibling directory rather than the volume's own, which the namespace serves
+  // the suite, as a view it is given: a move into such a directory is refused as one between
+  // mounts is (services/files.md#file-views).
+  const auto sibling = onTestData("/posix-elsewhere");
+  (void)mkdir(sibling.c_str(), 0755);
+  auto across = sibling + "/moved";
   failures += rename(renamed.c_str(), across.c_str()) != 0;
   failures += rename(across.c_str(), renamed.c_str()) != 0;
+  failures += rmdir(sibling.c_str()) != 0;
   errno = 0;
   failures += !rename(renamed.c_str(), "/tmp/elsewhere") || (errno != EXDEV);
 
