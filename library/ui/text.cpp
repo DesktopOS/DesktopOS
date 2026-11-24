@@ -172,6 +172,11 @@ public:
     sync(*stateOf<TextState>(node));
     reveal(tree, node);
   }
+  // An edit is finished once focus is elsewhere. Copied first, since it may replace the tree.
+  void left(Tree &, Node &) const override {
+    auto finished = options_.finished;
+    finished.invoke();
+  }
 
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
@@ -650,7 +655,9 @@ protected:
 class SpinControl final : public FieldControl {
 public:
   SpinControl(Binding<std::string> value, SpinOptions options)
-      : FieldControl(std::move(value), {.compact = true, .maxLength = 32}), spin_(options) {}
+      : FieldControl(std::move(value),
+                     {.compact = true, .maxLength = 32, .finished = options.finished}),
+        spin_(options) {}
 
   Role role() const override { return Role::SpinBox; }
   // Enter goes on to the default button; the element's action is what a step runs.

@@ -25,6 +25,7 @@ bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }
 bool Control::claims(const Tree &, const Node &, const KeyPress &) const { return false; }
 bool Control::reveal(Tree &, Node &, Rect) const { return false; }
 void Control::interrupted(Tree &, Node &) const {}
+void Control::left(Tree &, Node &) const {}
 Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::Hold; }
 bool Control::drag(Tree &, Node &, float, float) const { return false; }
 bool Control::release(Tree &, Node &, float, float) const { return false; }

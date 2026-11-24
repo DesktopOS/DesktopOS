@@ -385,9 +385,10 @@ Element colorPicker(std::string key, std::string name, Binding<std::string> valu
   swatch.key = "swatch";
   swatch.label = name;
   swatch.control = std::make_shared<const PickerControl>(value);
-  swatch.action = std::move(changed);
+  swatch.action = changed;
   swatch.width = 44;
-  auto hex = field("hex", std::move(name), value, {.compact = true, .maxLength = 7});
+  auto hex = field("hex", std::move(name), value,
+                   {.compact = true, .maxLength = 7, .finished = std::move(changed)});
   hex.width = 90;
   return row(std::move(key), {std::move(swatch), std::move(hex)});
 }

@@ -655,6 +655,10 @@ struct FieldOptions {
   bool compact = false;
   bool secret = false;
   size_t maxLength = 4096;
+  // Runs when an edit in it is finished: focus moves to another control or the window loses focus
+  // (Control::left), as a form that saves each setting once it is typed needs. Enter runs
+  // Element::action instead, which such a form sets to the same.
+  Action finished;
 };
 Export Element field(std::string key, std::string name, Binding<std::string> value,
                      FieldOptions options = {});
@@ -700,6 +704,9 @@ Export Element comboBox(std::string key, std::vector<std::string> choices,
 // Page Down step by, ten steps or the whole range by default.
 struct SpinOptions {
   double minimum = 0, maximum = 100, step = 1, page = 0;
+  // Runs when a number typed into it is finished, as FieldOptions::finished does; a step runs the
+  // spin box's `changed` instead.
+  Action finished;
 };
 
 // A field holding a number as text, between arrows that step it, as the Up and Down keys do. A step
@@ -713,7 +720,8 @@ Export Element spinBox(std::string key, std::string name, Binding<std::string> v
 // A compact swatch and hex field sharing a #RRGGBB binding. The swatch opens an inline HSV
 // panel confined to the window. The two are a row with `key`, holding "swatch" and "hex". Picker
 // gestures write uppercase hex before invoking changed; direct hex editing uses the ordinary
-// text-field contract. Alpha is not supported.
+// text-field contract, and runs changed when the edit is finished (FieldOptions::finished). Alpha
+// is not supported.
 Export Element colorPicker(std::string key, std::string name, Binding<std::string> value,
                            Action changed = {});
 
@@ -1362,6 +1370,10 @@ private:
   void activateNode(Node &node);
   Id hitAt(float x, float y);
   void interrupt(const Id &id);
+  // Moves focus to `id`: the control focused is interrupted, and if `id` is another, told it was
+  // left once focus is on `id`. Its action may replace the tree, so a caller finds nodes again.
+  void moveFocus(Id id);
+  void leave(const Id &id);
   bool exchangeHover(Id id);
   Node root_;
   Id focus_;

@@ -746,6 +746,13 @@ fields retain ordinary editing and paste, but expose no selection for copy or cu
 including in their context menu. Callers release their tree's editing history when
 closing a credential dialog; masking does not provide a secret store.
 
+`FieldOptions::finished` runs when an edit in the field is finished: focus moves from it to another
+control, or the window loses focus (`Control::left`, which the tree calls once focus is elsewhere,
+after `interrupted`). A press within the focused field does not finish it. A form that saves what
+is typed once it is complete, as [Settings](../../apps/settings/README.md#saving) does, sets the
+field's action, which Enter runs, to the same; a spin box's `SpinOptions::finished` and a color
+picker's hex field, which runs the picker's `changed`, follow the same rule.
+
 Left/Right collapse a selection toward that edge, or move one character. A character
 here is what a person sees, a grapheme cluster from [drawing::breaks](../../user-include/drawing/text.h):
 an accent and its letter, a flag or a family of joined emoji moves, deletes and masks as

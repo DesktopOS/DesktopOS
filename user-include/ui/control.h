@@ -198,6 +198,12 @@ public:
   // was gathering, such as typing into one undo step, is over.
   virtual void interrupted(Tree &tree, Node &node) const;
 
+  // Focus moved from it to another control, or the window lost focus: an edit in it is over, as a
+  // text field's is when a person leaves it. Called after interrupted() once focus is elsewhere, so
+  // it may run an action that replaces the tree. A press in the control focused, which interrupts
+  // it, does not leave it.
+  virtual void left(Tree &tree, Node &node) const;
+
   // Pointer input. The tree has already focused it.
   virtual Grip press(Tree &tree, Node &node, const PointerPress &press) const;
   virtual bool drag(Tree &tree, Node &node, float x, float y) const;

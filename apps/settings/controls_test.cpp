@@ -46,6 +46,41 @@ bool click(ui::Tree &tree, float x, float y) {
   return tree.release(x, y) && pressed;
 }
 
+// A field's edit is finished once focus leaves it for another control or the window loses focus,
+// and not by a press within it; a spin box's step runs its action rather than its finish.
+void finishing() {
+  ui::Lifetime owner;
+  ui::State<std::string> text("");
+  ui::State<std::string> number("1");
+  int finished = 0, stepped = 0, numbered = 0;
+  ui::Tree tree;
+  tree.update(ui::column(
+      "root",
+      {ui::field("name", "Name", text.bind(),
+                 {.compact = true, .finished = {owner.token(), [&] { ++finished; }}}),
+       ui::spinBox("count", "Count", number.bind(),
+                   {.minimum = 0, .maximum = 10, .finished = {owner.token(), [&] { ++numbered; }}},
+                   {owner.token(), [&] { ++stepped; }}),
+       ui::button("other", "Other", {owner.token(), [] {}})}));
+  tree.layout(300, 200);
+  auto name = tree.find("name")->bounds;
+  click(tree, name.x + 4, name.y + 10);
+  click(tree, name.x + 8, name.y + 10);
+  check(ui::names(tree.focus(), "name") && finished == 0,
+        "a press in the field focused does not finish its edit");
+  check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "count") && finished == 1,
+        "Tab to the next control finishes it");
+  check(tree.key(ui::Key::Up) && number.get() == "2" && stepped == 1 && numbered == 0,
+        "a spin box's step runs its action rather than its finish");
+  auto other = tree.find("other")->bounds;
+  click(tree, other.x + 4, other.y + 4);
+  check(numbered == 1, "a press on another control finishes the spin box's edit");
+  click(tree, name.x + 4, name.y + 10);
+  tree.focusWindow(false);
+  check(finished == 2, "the window losing focus finishes an edit");
+  tree.focusWindow(true);
+}
+
 void editing() {
   ui::State<std::string> value("one two_three, four");
   ui::Tree tree;
@@ -6017,6 +6052,7 @@ int tests(const char *output) {
           "a thumb at the maximum is at the top");
   }
   editing();
+  finishing();
   horizontalSliders();
   sliderForm();
   mapForm();

@@ -7,6 +7,7 @@
 #include <ui/control.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace desktop::ui {
 Popup popup(Id id, Element content, float width, float height, Action dismissed) {
@@ -519,6 +520,7 @@ void Tree::focusWindow(bool focused) {
     closeOverlay();
     captured_.clear();
     interrupt(focus_);
+    leave(focus_);
   }
 }
 bool Tree::key(const KeyPress &press) {
@@ -594,7 +596,10 @@ bool Tree::key(const KeyPress &press) {
         found == order.end()
             ? (shift ? order.size() - 1 : 0)
             : (size_t(found - order.begin()) + (shift ? order.size() - 1 : 1)) % order.size();
-    focus_ = order[index];
+    auto left = std::exchange(focus_, order[index]);
+    if (left != focus_) {
+      leave(left);
+    }
     revealFocus();
     return true;
   }
@@ -629,6 +634,18 @@ void Tree::interrupt(const Id &id) {
     node->element.control->interrupted(*this, *node);
   }
 }
+void Tree::moveFocus(Id id) {
+  interrupt(focus_);
+  auto left = std::exchange(focus_, std::move(id));
+  if (left != focus_) {
+    leave(left);
+  }
+}
+void Tree::leave(const Id &id) {
+  if (auto *node = findMutable(id); node && node->element.control) {
+    node->element.control->left(*this, *node);
+  }
+}
 Node *Tree::at(float x, float y) { return hit(*this, root_, x, y); }
 Id Tree::hitAt(float x, float y) {
   auto *node = hit(*this, root_, x, y);
@@ -658,8 +675,12 @@ bool Tree::context(float x, float y) {
     return false;
   }
   if (node->element.control->focusable() && focus_ != node->id) {
-    interrupt(focus_);
-    focus_ = node->id;
+    auto id = node->id;
+    moveFocus(id);
+    node = findMutable(id);
+    if (!node) {
+      return false;
+    }
   }
   return node->element.control->context(*this, *node, x, y);
 }
@@ -781,7 +802,7 @@ bool Tree::act(std::string_view path, Act act) {
   if (!node || !node->element.control) {
     return false;
   }
-  const auto &id = node->id;
+  const auto id = node->id;
   if (act != Act::Focus) {
     return node->element.control->act(*this, *node, act);
   }
@@ -789,8 +810,7 @@ bool Tree::act(std::string_view path, Act act) {
     return false;
   }
   if (focus_ != id) {
-    interrupt(focus_);
-    focus_ = id;
+    moveFocus(id);
   }
   revealFocus();
   return true;
@@ -901,8 +921,12 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks, bool toggle) {
     return cancel();
   }
   bool sameFocus = focus_ == node->id;
-  interrupt(focus_);
-  focus_ = node->id;
+  auto id = node->id;
+  moveFocus(id);
+  node = findMutable(id);
+  if (!node) {
+    return false;
+  }
   return grip(*node, {x, y, extend, clicks, sameFocus, toggle});
 }
 bool Tree::grip(Node &node, const PointerPress &press) {
