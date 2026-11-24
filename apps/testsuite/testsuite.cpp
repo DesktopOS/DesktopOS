@@ -17897,9 +17897,101 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// Compositor.adopt over a dialog of `parent`'s, drawn through `window` once taken over, as
+// useDialogs describes; what went wrong, or nothing.
+static desktop::base::Async<std::string> adopting(desktop::base::Executor &executor,
+                                                  desktop::window::Window &parent,
+                                                  desktop::window::Window &window) {
+  namespace rpc = desktop::rpc;
+  using desktop::SystemCallError;
+  auto made = co_await parent.makeDialog("Taken over");
+  if (!made.valid()) {
+    co_return "a dialog to take over was not made.";
+  }
+  // Before it is handed over: another channel to it, and a dialog of its own.
+  desktop::base::Channel connected, inner;
+  {
+    desktop::base::rpc::Client transport(executor, std::move(made), rpc::Window::kInterfaceId);
+    rpc::Window::Client window(transport);
+    transport.start();
+    auto connecting = co_await window.connectRequest().send();
+    auto opening = window.dialogRequest();
+    opening.setTitle("Opened through it");
+    auto opened = co_await opening.send();
+    if (connecting.ok()) {
+      connected = connecting.handles.window.take();
+    }
+    if (opened.ok()) {
+      inner = opened.handles.window.take();
+    }
+    made = transport.take();
+  }
+  if (!connected.valid() || !inner.valid()) {
+    co_return "the dialog to take over gave no other channel or dialog.";
+  }
+
+  auto opened = co_await desktop::base::openService(executor, "windows");
+  if (!opened.ok()) {
+    co_return "the compositor could not be reached.";
+  }
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       rpc::Compositor::kInterfaceId);
+  rpc::Compositor::Client compositor(transport);
+  transport.start();
+  // What taking over the dialog this leads to answers: success, or the reason it refused, with
+  // the channel it gave in `drawn`.
+  auto adopt = [&](desktop::base::Channel channel,
+                   desktop::base::Channel &drawn) -> desktop::base::Async<SystemCallError> {
+    auto request = compositor.adoptRequest();
+    request.handles.dialog = std::move(channel);
+    auto answer = co_await request.send();
+    if (answer.ok()) {
+      drawn = answer.handles.window.take();
+    }
+    co_return answer.status();
+  };
+  std::string failure;
+  auto spare = connected.peerId();
+  desktop::base::Channel drawn;
+  if (co_await adopt(std::move(made), drawn) != SystemCallError::kSuccess) {
+    failure = "a dialog was not taken over.";
+  } else {
+    // The compositor closes them as it answers.
+    if (connected.peerId() || inner.peerId() || !spare) {
+      failure = "taking a dialog over left another channel to it, or a dialog of it, open.";
+    }
+    uint32_t width = 0, height = 0;
+    if (failure.empty() && (!co_await window.attach(std::move(drawn)) ||
+                            !co_await window.setSize(240, 120, &width, &height) || width != 240)) {
+      failure = "the channel a dialog was taken over through did not draw it.";
+    }
+    desktop::base::Channel refused;
+    if (failure.empty() &&
+        (co_await adopt(co_await window.connect(), refused) != SystemCallError::kInvalid)) {
+      failure = "a dialog was taken over through a channel that is not its own.";
+    }
+  }
+  desktop::base::Channel first, second;
+  if (failure.empty() && (co_await adopt(co_await parent.makeDialog("Taken over twice"), first) !=
+                          SystemCallError::kSuccess)) {
+    failure = "a second dialog was not taken over.";
+  } else if (failure.empty() &&
+             (co_await adopt(std::move(first), second) != SystemCallError::kBusy)) {
+    failure = "a dialog was taken over twice.";
+  }
+  desktop::base::Channel own;
+  if (failure.empty() &&
+      (co_await adopt(co_await parent.connect(), own) != SystemCallError::kInvalid)) {
+    failure = "a window that is not a dialog was taken over.";
+  }
+  transport.stop();
+  co_return failure;
+}
+
 // A dialog: opened from a window, sized as it asks, focused in place of its parent, and refused to
-// an overlay; and a modeless one, which leaves the focus where it was. A tiled window's size is
-// kept for when it floats. See services/windows.md.
+// an overlay; and a modeless one, which leaves the focus where it was; and one taken over, as the
+// Open service takes over a file dialog a program made. A tiled window's size is kept for when it
+// floats. See services/windows.md.
 static int useDialogs() {
   debugf("Opening a dialog:\n");
   desktop::base::Executor executor;
@@ -17913,12 +18005,14 @@ static int useDialogs() {
   desktop::window::Window menu(executor);
   desktop::window::Window refused(executor);
   desktop::window::Window viewer(executor);
+  desktop::window::Window taken(executor);
   desktop::automation::Desktop listing(executor);
 
   executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &parent,
                     desktop::window::Window &dialog, desktop::window::Window &menu,
                     desktop::window::Window &refused, desktop::window::Window &viewer,
-                    desktop::automation::Desktop &listing, int &failures) -> desktop::base::Task {
+                    desktop::window::Window &taken, desktop::automation::Desktop &listing,
+                    int &failures) -> desktop::base::Task {
     auto fail = [&failures](const char *what) {
       debugf("  %s\n", what);
       ++failures;
@@ -18015,6 +18109,14 @@ static int useDialogs() {
       }
     }
 
+    // A dialog another program draws, as the Open service draws a file dialog, taken over: the
+    // channel handed over and every other channel to it close, and so does what was opened
+    // through them, while the new channel draws it; it is taken over once, and only a dialog's
+    // own channel takes one over.
+    if (auto failure = co_await adopting(executor, parent, taken); !failure.empty()) {
+      fail(failure.c_str());
+    }
+
     // Overlays have no dialogs, and no floating size.
     if (!co_await menu.open("Not a parent", desktop::window::Role::kOverlay)) {
       fail("the overlay did not open.");
@@ -18027,15 +18129,15 @@ static int useDialogs() {
       }
     }
     executor.stop();
-  }(executor, parent, dialog, menu, refused, viewer, listing, failures));
+  }(executor, parent, dialog, menu, refused, viewer, taken, listing, failures));
   executor.run();
 
-  for (auto *window : {&viewer, &refused, &menu, &dialog, &parent}) {
+  for (auto *window : {&taken, &viewer, &refused, &menu, &dialog, &parent}) {
     window->stop();
   }
   listing.stop();
   executor.drain();
-  for (auto *window : {&viewer, &refused, &menu, &dialog, &parent}) {
+  for (auto *window : {&taken, &viewer, &refused, &menu, &dialog, &parent}) {
     window->close();
   }
   return failures;

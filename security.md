@@ -294,8 +294,10 @@ does. So a file given lasts while the program runs, and goes on the application'
 it; a folder chosen lasts until it is revoked.
 
 **Built** for open and save dialogs: the [Open service](services/open.md#the-powerbox) draws them in
-a dialog of the application's window and widens its file view, rather than handing it a `File`
-capability, since the C library's descriptors are paths. **Built** for "open with" too: Files opens
+a dialog of the application's window, which it takes over so the application can neither draw over
+it nor read what is typed there and nothing copied or dropped there is the application's, and
+widens its file view, rather than handing it a `File` capability, since the C library's descriptors
+are paths. **Built** for "open with" too: Files opens
 the application a person chose with the file, which the Loader adds to what it sees
 ([handlers](services/open.md#choosing-an-application)). **Built** for drag and drop: a drop hands the files a drag carries to the program whose window it lands on, as
 the dragging program sees them, until it ends ([dropped files](services/open.md#dropped-files)),

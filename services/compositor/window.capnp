@@ -889,6 +889,23 @@ interface Compositor {
   # Whether the session is locked, answered at once when `since` is not the current generation and
   # otherwise when it changes, as brightness answers. kAccessDenied without `windows:lock`.
   locked @27 (since :UInt32) -> (locked :Bool, generation :UInt32);
+
+  # Takes over drawing a dialog another program made of one of its windows (Window.dialog), as the
+  # Open service draws the file dialogs programs ask it for (services/open.md#the-powerbox).
+  # `dialog` is the channel Window.dialog gave, which that program handed the caller, and is
+  # consumed. The answer is a new channel to the dialog, which from then on is the one it ends with.
+  # Every other channel to it closes, the one handed over and any Window.connect made, and so do
+  # the dialogs, popups and menus opened through them, so the program that made it can no longer
+  # draw it, read its input or lay anything over it. It stays that program's dialog in every other
+  # way: modal to its window, charged to it, and named and placed with it. What it puts on the
+  # clipboard, what it drags and what is dropped on it are the caller's from then on, as are those
+  # of the dialogs, popups and menus opened through it. See services/windows.md, Dialogs drawn by
+  # another program.
+  #
+  # kInvalid for a channel that is not a dialog's own as Window.dialog gave it: one leading to no
+  # window, to a window that is not a dialog, or a Window.connect channel; kBusy for a dialog taken
+  # over already, and kNoMemory when the new channel cannot be made.
+  adopt @28 (dialog :UInt32 $Rpc.handle(channel)) -> (window :UInt32 $Rpc.handle(channel));
 }
 
 interface Window {

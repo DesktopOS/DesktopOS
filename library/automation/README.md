@@ -60,14 +60,14 @@ answer:
   `Window.automation` is `kNoCall` for it, and `Compositor.windows` leaves it out. The sheets'
   window hosts do not offer them either.
 - **The powerbox's file dialogs**, which the Open service draws in a dialog the program made of its
-  own window ([the powerbox](../../services/open.md#the-powerbox)), are listed as that program's
-  dialogs, since the compositor cannot tell who draws a dialog, but the Open service's window host
-  does not offer their controls, so `Compositor.automate` refuses them with `kNoCall`.
+  own window and takes over ([the powerbox](../../services/open.md#the-powerbox)), are listed as
+  that program's dialogs, but the Open service's window host does not offer their controls, so
+  `Compositor.automate` refuses them with `kNoCall`.
 
 Automation acts inside the program that serves it, on its control tree, and synthesizes no input
-through the compositor, so it reaches only what that program offers. A program that kept a channel
-to a dialog it gave the powerbox, with `Window.connect`, could offer controls for it, but it would
-be serving its own and could reach nothing the dialog does.
+through the compositor, so it reaches only what that program offers. A channel the program kept to
+a dialog it gave the powerbox, with `Window.connect`, closes as the Open service takes the dialog
+over ([dialogs drawn by another program](../../services/windows.md#dialogs-drawn-by-another-program)).
 
 The suite's `useAutomation` opens a trusted window and a powerbox dialog and checks both.
 

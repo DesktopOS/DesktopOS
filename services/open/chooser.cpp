@@ -10,16 +10,47 @@
 
 #include <algorithm>
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <cmath>
 #include <iterator>
 #include <keyboard.capnp.h>
 #include <locale/locale.h>
 #include <settings/state.h>
 #include <utility>
+#include <window.rpc.h>
 
 namespace desktop::open {
 namespace {
 std::string rememberedFile() { return settings::state::file("Open", Remembered::kFile); }
+
+// Takes over the dialog a program made for the service to draw (Compositor.adopt), so the program
+// can no longer draw it, read its input or lay anything over it, and what is copied, dragged or
+// dropped there is the service's rather than the program's: the channel to draw it through, or an
+// invalid one when it could not be taken over.
+base::Async<base::Channel> adopt(base::Executor &executor, base::Channel dialog) {
+  auto opened = co_await base::openService(executor, "windows");
+  if (!opened.ok()) {
+    base::logWarning("A file dialog could not be taken over, as the compositor is unavailable: "
+                     "%ld.",
+                     static_cast<long>(opened.status()));
+    co_return base::Channel();
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(),
+                              rpc::Compositor::kInterfaceId);
+  rpc::Compositor::Client compositor(transport);
+  transport.start();
+  auto request = compositor.adoptRequest();
+  request.handles.dialog = std::move(dialog);
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok()) {
+    base::logWarning("A file dialog could not be taken over: %ld.",
+                     static_cast<long>(answer.status()));
+    co_return base::Channel();
+  }
+  co_return answer.handles.window.take();
+}
 
 // A JSON number, integer or not, or none for anything else.
 std::optional<double> number(const settings::Value &value) {
@@ -188,7 +219,9 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
   if (!look_.opened) {
     look_.opened = look_.fonts.open(look_.appearance.current());
   }
-  if (!look_.opened || !co_await host.window().attach(std::move(window))) {
+  // Drawn only once the program that made it can no longer draw it or read what is typed there.
+  auto adopted = co_await adopt(executor_, std::move(window));
+  if (!look_.opened || !adopted.valid() || !co_await host.window().attach(std::move(adopted))) {
     base::logWarning("A file dialog could not be shown.");
     co_return std::nullopt;
   }

@@ -301,7 +301,11 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
 `ui::files::SystemFileDialog` ([files.md](../library/ui/files.md#dialogs)).
 
 - **Where it is drawn.** The program makes a dialog of one of its windows with `Window.dialog`
-  (`window::Window::makeDialog`) and passes its channel to `choose`. The service draws a
+  (`window::Window::makeDialog`) and passes its channel to `choose`. The service takes the dialog
+  over (`Compositor.adopt`, [dialogs drawn by another
+  program](windows.md#dialogs-drawn-by-another-program)), which closes any other channel the program
+  kept to it and anything it opened through it, so the program can neither draw over the dialog nor
+  read what is typed there; a dialog it cannot take over, it refuses to draw. It then draws a
   `FileDialog` in it with the UI library ([chooser.cpp](open/chooser.cpp)), listing folders as the
   service sees them, the whole namespace. The compositor keeps the program's window modal to it, as
   for any dialog of the program's, and charges it to the program. Its window host does not offer
@@ -329,11 +333,13 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   Escape closes the preview before it cancels the dialog.
 - **Managing files.** A person can cut, copy, paste, delete and drag files in the dialog as in the
   Files application ([files.md](../library/ui/files.md#cut-copy-paste-and-delete)), which the
-  service does as it sees them, so the program learns nothing of the folders. The dialog is the
-  program's window, so what it cuts or copies is on the clipboard as a copy in the program would be:
-  the program can read the paths, though they give it nothing. Files dropped on the dialog from
-  another program's window are given to the program, as a drop on any of its windows gives them
-  ([dropped files](#dropped-files)), and its rows dropped elsewhere give only what the program sees.
+  service does as it sees them, so the program learns nothing of the folders. Having taken the
+  dialog over, the service is what the compositor holds its clipboard use, drags and drops to be:
+  what is cut or copied there is the service's copy, which the program can read only once a window
+  of its own has the focus, as it can anyone's, and which gives it nothing; files dropped on the
+  dialog are given to the service, which sees them already, not to the program, so dropping a file
+  there to move it does not give it to the program; and rows dragged out of it are given where they
+  are dropped as the service sees them, as rows dragged from the Files application are.
   Closing the dialog ends a paste or delete between one file and the next, and the service waits
   for the file under way without holding up anything else it serves.
 - **Size.** Every file dialog opens at the size a person last gave one by its frame, whichever

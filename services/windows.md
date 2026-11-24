@@ -1039,8 +1039,9 @@ repainting even if no further commits arrive.
 `Window.dialog` opens a dialog of the window it is called on: a framed floating window
 centered over its parent, or over the screen for the panel's, at 320 by 200 units until
 its client sizes it with `Window.setSize`. Its channel can be passed to another process to draw, as
-a program passes one to the Open service for a [file dialog](open.md#the-powerbox); the dialog is
-still charged to the program that made it. It takes focus as it opens. While it is
+a program passes one to the Open service for a [file dialog](open.md#the-powerbox), which takes it
+over ([below](#dialogs-drawn-by-another-program)); the dialog is still charged to the program that
+made it. It takes focus as it opens. While it is
 open, it is modal to its parent: a press of any button anywhere on the parent, frame
 included, focuses the dialog instead and reaches neither the parent's client nor its
 frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog
@@ -1070,6 +1071,26 @@ modeless dialog's client can ask for it to be fullscreen
 shows its file over the whole display; its parent keeps the keyboard, beneath it. The suite's
 `useDialogs` checks the sizes, the focus and the refusals, and that a modeless dialog leaves the
 focus where it was; the seat's handling of one is tested on the build machine.
+
+#### Dialogs drawn by another program
+
+A program that draws a dialog another program made, as the Open service draws a file dialog, takes
+it over with `Compositor.adopt`, passing the channel `Window.dialog` gave, and draws it through the
+channel the answer gives. The compositor finds the dialog by that channel's far end, its own end of
+the dialog's channel, so only a holder of that channel can take a dialog over, and only for itself.
+Every other channel to the dialog closes as it is taken over: the one handed over, any
+`Window.connect` made through it, and the dialogs, popups and menus opened through them, so the
+program that made it can no longer draw it, read what is typed there or lay anything over it. A
+dialog is taken over once, and only through its own channel; a connection, or a window that is not
+a dialog, is `kInvalid`, and a second taking over `kBusy`.
+
+It stays the program's dialog in every other way: modal to its window, charged to it, named and
+shown with its icon, listed as its dialog for [automation](../library/automation/README.md). But
+the program drawing it is the one its [clipboard](#clipboard) use, its [drags and the drops on
+it](#drag-and-drop) are, as are those of the dialogs, popups and menus opened through it once it
+is taken over: a file dialog's copies are the Open service's, and files dropped on it are given to
+the Open service, which sees them already, rather than to the program. `useDialogs` takes a dialog
+over and checks the channels closed and the refusals.
 
 ### Workspaces
 
@@ -1415,10 +1436,13 @@ dead keys and input methods are not implemented; see [text](../library/text.md).
 
 `Window.writeClipboard`, `Window.readClipboard` and `Window.clipboardFormats` share data across
 windows in one compositor session. A window may use them while the window with keyboard focus
-belongs to the same program, as the Loader names it
+is drawn by the same program, as the Loader names it
 ([Provider.connect](loader/service_registry.capnp)), so a program copies and pastes from its own
 dialogs, popups and menus, and one in the background can neither read what another copied nor
-replace it; any of them is `kAccessDenied` otherwise. The compositor owns the stored
+replace it; any of them is `kAccessDenied` otherwise. A dialog is drawn by the program that made
+it until another takes it over ([dialogs drawn by another
+program](#dialogs-drawn-by-another-program)), so while a file dialog has the focus only the Open
+service reads the clipboard, not the program it is a dialog of. The compositor owns the stored
 value; closing the writer leaves it available, while restarting the compositor clears it.
 
 What the clipboard holds is a list of formats, each a MIME type naming bytes, so one copy can be
@@ -1496,7 +1520,9 @@ what was dropped: the compositor asks the [Open service](open.md#dropped-files) 
 the dragging program as theirs, and `Window.dropped` answers once that is done or has failed, which
 the log notes. Each is given as the dragging program sees it, to change only where the drag asked and
 that program may, for as long as the program it was dropped on runs. A drop on a window of the same
-program, or a release over nothing, gives nothing. Each window's program is known by the session
+program, or a release over nothing, gives nothing. A window's program here is the one drawing it,
+the one that took over a dialog drawn by another ([dialogs drawn by another
+program](#dialogs-drawn-by-another-program)), and is known by the session
 the Loader named when it connected (`Provider.connect`), never by anything a client sends. A move leaves the source to remove what
 it moved where the target has not, as dragging selected text does; a file manager's target moves
 the files itself.

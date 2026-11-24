@@ -1101,6 +1101,12 @@ public:
   // asks.
   void allowActivation(uint64_t session) { activations_.allow(session, monotonicNow()); }
 
+  // Handles Compositor.adopt for the program `application`, whose session is `session`: the dialog
+  // whose own channel's far end is `peer` is drawn by it from then on, through the channel this
+  // returns. See services/windows.md, Dialogs drawn by another program.
+  desktop::ChannelHandle adopt(uint64_t peer, std::string application, uint64_t session,
+                               desktop::SystemCallError &error);
+
   // Handles Window.activate for `window`, a window of the program `session`: shows the workspace it
   // is on and it within its stack, raises it if it floats, and gives it focus, once its program was
   // allowed to. kAccessDenied otherwise. See services/windows.md, Activation.
@@ -1711,6 +1717,16 @@ private:
     // for is kept for later rather than undoing that.
     bool returned = false;
 
+    // The object ID of the compositor's end of the window's own channel, the one createWindow,
+    // Window.dialog or Window.popup gave, which Compositor.adopt finds a dialog by.
+    uint64_t channel = 0;
+
+    // The program drawing a dialog another program made, as the Loader names it, and its session,
+    // once it has taken the dialog over (Compositor.adopt); empty and zero while the program that
+    // made it draws it. Windows opened through it inherit them. See drawerOf().
+    std::string drawer;
+    uint64_t drawerSession = 0;
+
     // The window this is a dialog of, or zero, and whether the dialog is modeless: neither modal
     // to it nor ever focused, and placed beside it by each size its client asks for until a person
     // moves or resizes it.
@@ -1790,6 +1806,15 @@ private:
     Rectangle barAnchor;
   };
 
+  // The program whose clipboard use, drags and drops a window's are: the one drawing it, which
+  // for a dialog taken over (Compositor.adopt) is the one that took it.
+  static const std::string &drawerOf(const Entry &entry) {
+    return entry.drawerSession ? entry.drawer : entry.application;
+  }
+  static uint64_t drawerSessionOf(const Entry &entry) {
+    return entry.drawerSession ? entry.drawerSession : entry.session;
+  }
+
   // What a menu hangs from: the panel's control that asked for it, or its owner's caption icon.
   static const Rectangle &anchorOf(const Entry &menu, const Entry &owner) {
     return menu.barAnchor.empty() ? owner.menuAnchor : menu.barAnchor;
@@ -1806,9 +1831,9 @@ private:
 
   Entry *entryFor(uint32_t identifier);
 
-  // Whether the window with keyboard focus is `application`'s, which is when its windows may use
-  // the clipboard. See services/windows.md, Clipboard.
-  bool focusedProgram(const std::string &application);
+  // Whether the window with keyboard focus is drawn by the program drawing `window`, which is
+  // when `window` may use the clipboard. See services/windows.md, Clipboard.
+  bool focusedProgram(uint32_t window);
 
   // Serves a window on another channel, for Window.connect.
   desktop::ChannelHandle connectWindow(uint32_t identifier, desktop::SystemCallError &error);
@@ -2762,6 +2787,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
 
   auto identifier = nextWindow_++;
+  auto channelId = pair.first.id();
   WindowService::Reposition placer;
   if (overlay && !popupOwner && !hud && !trusted && !dragIcon) {
     placer = [this, identifier](int32_t &x, int32_t &y, uint32_t &width, uint32_t &height) {
@@ -2879,7 +2905,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
           return showPopup(identifier, shown, x, y, width, height, error);
         });
   }
-  service->setClipboardGate([this, application] { return focusedProgram(application); });
+  service->setClipboardGate([this, identifier] { return focusedProgram(identifier); });
   service->allowEmbedding(
       [this, identifier, payer](uint32_t &surface, desktop::SystemCallError &error) {
         return embedSurface(identifier, payer, surface, error);
@@ -2932,6 +2958,16 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
   windows_.back().application = application;
   windows_.back().session = session;
+  windows_.back().channel = channelId;
+  // A window opened through a dialog taken over is drawn by the program that took it.
+  if (auto from = parent ? parent : popupOwner) {
+    if (const auto *opener = entryFor(from); opener && opener->drawerSession) {
+      auto taken = opener->drawer;
+      auto takenSession = opener->drawerSession;
+      windows_.back().drawer = std::move(taken);
+      windows_.back().drawerSession = takenSession;
+    }
+  }
   windows_.back().icon = iconFor(application);
   windows_.back().output = workspaces_.current();
   if (hud) {
@@ -3576,9 +3612,68 @@ Screen::Entry *Screen::entryFor(uint32_t identifier) {
   return nullptr;
 }
 
-bool Screen::focusedProgram(const std::string &application) {
+bool Screen::focusedProgram(uint32_t window) {
   const auto *focused = entryFor(seat_.focus());
-  return focused && (focused->application == application);
+  const auto *asking = entryFor(window);
+  return focused && asking && (drawerOf(*focused) == drawerOf(*asking));
+}
+
+desktop::ChannelHandle Screen::adopt(uint64_t peer, std::string application, uint64_t session,
+                                     desktop::SystemCallError &error) {
+  auto found = std::ranges::find_if(windows_, [peer](const Entry &entry) {
+    return peer && (entry.channel == peer) && !entry.server->finished();
+  });
+  if ((found == windows_.end()) || !found->parent) {
+    error = desktop::SystemCallError::kInvalid;
+    return {};
+  }
+  if (found->drawerSession) {
+    error = desktop::SystemCallError::kBusy;
+    return {};
+  }
+
+  desktop::base::ChannelPair pair;
+  try {
+    pair = desktop::base::ChannelRef::create();
+  } catch (const std::exception &) {
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+  auto channelId = pair.first.id();
+  auto server = std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first),
+                                                               *found->service);
+  server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
+  server->start();
+
+  // Every other channel to it closes, and goes as a closed connection does once no call on it is
+  // still being answered, the one handed over among them, whose buffers go with it.
+  for (auto &connection : found->connections) {
+    connection->close();
+  }
+  found->server->close();
+  found->connections.push_back(std::exchange(found->server, std::move(server)));
+  found->channel = channelId;
+  found->drawer = std::move(application);
+  found->drawerSession = session;
+
+  // And so does what was opened through it: dialogs, popups and menus, and theirs, which their
+  // owner's closing ends as their own channels' closing does.
+  std::vector<uint32_t> opened{found->service->identifier()};
+  for (size_t at = 0; at < opened.size(); ++at) {
+    for (auto &entry : windows_) {
+      auto child = entry.service->identifier();
+      if (((entry.parent == opened[at]) || (entry.popupOwner == opened[at])) &&
+          (std::ranges::find(opened, child) == opened.end())) {
+        for (auto &connection : entry.connections) {
+          connection->close();
+        }
+        entry.server->close();
+        opened.push_back(child);
+      }
+    }
+  }
+  wake();
+  return pair.second.release();
 }
 
 bool Screen::chooseCursor(uint32_t identifier, std::string_view name) {
@@ -3640,7 +3735,10 @@ bool Screen::startDrag(uint32_t window, std::string application, uint64_t sessio
   seat_.startDrag(window, actions, std::move(formats), deliveries);
   dragItems_ = std::move(items);
   dragFiles_ = std::move(files);
-  dragSession_ = session;
+  // The files are the program's drawing the window, which for a dialog taken over is the one
+  // that took it.
+  const auto *dragging = entryFor(window);
+  dragSession_ = dragging ? drawerSessionOf(*dragging) : session;
   dragCarries_ = carries;
   dropItems_.clear();
   dropTarget_ = 0;
@@ -3759,7 +3857,7 @@ void Screen::endDrag(uint32_t target) {
     // it is told of the drop already and may open them as soon as it reads their paths. Counted
     // now, since the task giving them first runs on a later turn.
     const auto *entry = entryFor(target);
-    auto session = entry ? entry->session : 0;
+    auto session = entry ? drawerSessionOf(*entry) : 0;
     if (!dragFiles_.empty() && session && dragSession_ && (session != dragSession_)) {
       ++giving_;
       executor_.spawn(giveDropped(session, dragSession_, std::move(dragFiles_)));
@@ -9042,6 +9140,25 @@ public:
       co_return;
     }
     context.handles.automation = desktop::base::Channel(channel);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled adopt(AdoptContext context) override {
+    uint64_t peer = 0;
+    try {
+      peer = context.paramHandles.dialog.take().peerId();
+    } catch (const std::exception &) {
+    }
+    auto error = desktop::SystemCallError::kInvalid;
+    auto channel = screen_.adopt(peer, application_, session_, error);
+    if (!channel.isValid()) {
+      desktop::base::logWarning("%s could not take over a dialog: %ld.", application_.c_str(),
+                                static_cast<long>(error));
+      context.fail(error);
+      co_return;
+    }
+    context.handles.window = desktop::base::Channel(channel);
     context.reply();
     co_return;
   }

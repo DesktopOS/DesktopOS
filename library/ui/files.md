@@ -204,10 +204,10 @@ into itself, and a move of files into the folder they are in does nothing; the r
 The Files application and the file dialogs move or copy what is dropped with
 `Organizer::transfer`, as they paste, so a name already taken gets a copy name and nothing is
 replaced, and the status line says what it is doing and why it stopped short. A file dialog's rows
-drag and take drops as the Files application's do, but the dialog is a window of the program that
-asked for it, so a drop of files from another program's window gives them to that program as a drop
-on any of its windows does, and its own rows dropped on another program's window give only what
-that program sees ([drag and drop](../../services/windows.md#drag-and-drop)).
+drag and take drops as the Files application's do. The Open service has taken the dialog over from
+the program that asked for it ([the powerbox](../../services/open.md#the-powerbox)), so files
+dropped on it are not given to that program, and its rows dropped on another program's window are
+given as the Open service sees them, as the Files application's are.
 
 ## Dialogs
 
