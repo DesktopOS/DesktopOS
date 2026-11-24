@@ -4,7 +4,8 @@ This is a proposal: nothing in it is built. Every volume is stored in the clear,
 lock screen. It plans encrypting the user volume and others under the person's password, with the
 machine's TPM where it has one, and the lock screen that takes the password. It builds on
 [storage.md](storage.md) for desktopfs and the system and user volumes, [keys.md](keys.md) for the
-key store, and [security.md](../security.md) for the trusted path.
+key store, and [security.md](../security.md) for the trusted path. What it needs on the volume is
+part of [desktopfs version 3](desktopfs-format-proposal.md).
 
 ## In brief
 
@@ -279,9 +280,11 @@ and `tpm-tis-device` on virt, started by a `tools/run.py --tpm`.
 
 ### The key area
 
-A fixed run of blocks after the checkpoints, reserved in every volume of the new format version,
-holds two copies written alternately, each with a generation and a checksum as the checkpoints have,
-so a change of password is never half written. A mount takes the newest copy that checks. It holds:
+Every version 3 volume reserves a key area in each of its [root
+areas](desktopfs-format-proposal.md#roots-at-both-ends), one at the start and one at the end. Each
+copy has a generation and a checksum, as the checkpoints have. A change writes the start's copy,
+flushes, then writes the end's, so a change of password is never half written and a bad sector
+loses neither. A mount takes the newest copy that checks. It holds:
 
 - For each key generation the volume is under, or being converted to, its V wrapped under the key
   derived from U, and under any password and recovery key of the volume's own.
@@ -299,15 +302,15 @@ reach flash the device has not yet erased.
 
 ### Pointers and checkpoints
 
-The eight reserved bytes of each [pointer](storage.md#desktopfs-layout) carry the generation of the
-volume key its block was written under, zero for the clear. A checkpoint keeps in the clear only its
-generation and the key generation of the rest, so a mount can choose the newest before it decrypts.
-Mount, and replaying the [intent log](storage.md#the-intent-log), decrypt a block before checking it
-against its pointer's checksum, as every read does.
+Each [pointer](desktopfs-format-proposal.md#pointers) carries the generation of the volume key its
+block was written under, zero for the clear. A checkpoint keeps in the clear only its generation and
+the key generation of the rest, so a mount can choose the newest before it decrypts. Mount, and
+replaying the [intent log](storage.md#the-intent-log), decrypt a block before checking it against
+its pointer's checksum, as every read does.
 
-This is a new format version, which every existing volume is refused under
-([storage.md](storage.md#desktopfs-layout)), so they are each reformatted once, the laptop's user
-volume among them.
+These fields are part of desktopfs version 3, whose [one
+reformat](desktopfs-format-proposal.md#the-reformat) covers them, so encryption itself changes no
+format.
 
 ### Unlocking at boot
 
@@ -332,16 +335,21 @@ longer after each one in any case, which slows only guesses typed at the screen;
 screen suggests the recovery key.
 
 Until the volume is unlocked, nothing on it is there: the person's settings, so the unlock screen
-uses the system's, the keyboard layout aside; the Wi-Fi keys; and the Bluetooth bonds. A built-in
-or USB keyboard works at the unlock screen; one on Bluetooth works only afterward. macOS keeps
-keyboards' bonds outside FileVault for this, which gives a bond's key to anyone with the disk
-([Open decisions](#open-decisions)).
+uses the system's, the keyboard layout aside; the Wi-Fi keys; and the Bluetooth bonds. So the
+unlock screen at boot takes a built-in or USB keyboard, and a Bluetooth keyboard works from then on,
+the lock screen included. The bonds stay on the encrypted volume. macOS keeps keyboards' bonds
+outside FileVault so that they work at its unlock screen, which gives a bond's key to anyone with
+the disk.
 
 ### The lock screen
 
-Lock also locks the running session: on Super+L, from the shell's power menu, with `lock`, after
-`system.lock.idle` minutes without input (asking `Compositor.idle`, as
-[Power](power.md#sleeping-when-idle) does), and before the machine sleeps.
+Lock also locks the running session: on Super+L, from the shell's power menu, with `lock`, and once
+there has been no input for `system.lock.idle` minutes, 240 by default; zero locks only when asked.
+That setting is apart from the display's blanking and the machine's sleeping, so the display can go
+dark after 10 minutes and the session lock only after four hours, and lighting the display before
+then shows the session. Lock asks `Compositor.idle`, as [Power](power.md#sleeping-when-idle) does,
+and counts by the wall clock, so time asleep counts too, which the compositor's monotonic idle time
+leaves out.
 
 - **The compositor keeps the session locked.** Locked is a state of the compositor's: every output
   is covered, no client's window is shown or captured, and input reaches only the trusted window
@@ -362,12 +370,14 @@ command, and nothing else.
 
 ### Sleeping
 
-Power has Lock lock the screen before the devices suspend, so the machine wakes locked. The keys
-stay in memory while it sleeps, as they do by default on Windows, macOS and Linux. Forgetting them,
-as `cryptsetup luksSuspend` does, would protect a sleeping machine whose memory is read, but every
-read of the user volume would then wait until the person unlocks, and nothing on the way to drawing
-the unlock screen after waking (the compositor, Lock, and whatever they read of saved state) could
-ever wait for it. That is left for later. If the laptop's AMD Memory Guard is on, which is not
+Power has Lock cover the screen before the devices suspend, so nothing of the session shows on
+waking until Lock decides. On waking, Lock asks for the password if the last input was
+`system.lock.idle` minutes ago or more, and otherwise uncovers the session at once. The keys stay in
+memory while it sleeps, as they do by default on Windows, macOS and Linux. Forgetting them, as
+`cryptsetup luksSuspend` does, would protect a sleeping machine whose memory is read, but every read
+of the user volume would then wait until the person unlocks, and nothing on the way to drawing the
+unlock screen after waking (the compositor, Lock, and whatever they read of saved state) could ever
+wait for it. That is left for [later](#later). If the laptop's AMD Memory Guard is on, which is not
 established ([kernel/boot.md](../kernel/boot.md#the-kept-log)), memory taken out of the machine
 reads as noise anyway.
 
@@ -394,12 +404,15 @@ changes V after a leak.
 
 - **Snapshots** hold blocks under the key they were written with, so conversion asks to forget
   them first.
-- **Compressed files** are read-only, so the pass moves their stored bytes rather than rewriting
-  them through the file.
+- **Compressed chunks** are rewritten as they are stored, without decompressing them
+  ([compression](desktopfs-format-proposal.md#compression)).
+- **Shared blocks** stay shared: the pass rewrites each once and remembers where it went
+  ([clones](desktopfs-format-proposal.md#clones)).
 - **The volume's own structures** are rewritten as a commit rewrites anything it changes.
 - **Never writing in the clear is better than converting.** A volume formatted encrypted, by
-  `mkdesktopfs --encrypt`, leaves nothing in flash to recover. Since the new format version
-  reformats the laptop's user volume anyway, that is the time to encrypt it.
+  `mkdesktopfs --encrypt`, leaves nothing in flash to recover. Since [desktopfs version
+  3](desktopfs-format-proposal.md#the-reformat) reformats the laptop's user volume anyway, that is
+  the time to encrypt it, if this proposal's first three phases are in by then.
 
 | Command | Does | Asks for |
 |---|---|---|
@@ -425,9 +438,9 @@ but not approve.
   Lock asks on the trusted path, or leaves it for `lock unlock`.
 - **Not encrypted:**
   - The system volume. What it holds is the published build, which is no secret. What it lacks is
-    authenticity: its seal is not authenticated
-    ([storage.md](storage.md#compression-and-sealing)), which is verified boot's to fix, as macOS's
-    signed system volume does.
+    authenticity: version 3 checks every read against its seal
+    ([sealed volumes](desktopfs-format-proposal.md#sealed-volumes)), but nothing signs the seal,
+    which is verified boot's to do, as Apple signs macOS's system volume.
   - The EFI system partition, which the firmware reads.
   - FAT volumes, kept for other systems to read.
   - `/tmp`, which is memory. There is no swap file and no hibernation; either would have to be
@@ -465,12 +478,13 @@ joining a network on waking among them.
 ### Integrity
 
 XTS authenticates nothing: changing a block's ciphertext changes its plaintext to something no one
-can predict, rather than failing. Desktopfs checks every block a pointer names against an xxHash64 of
-its plaintext, up the tree to a checkpoint that has a checksum of its own. Someone changing an
-encrypted volume cannot know what plaintext the change gives, so it passes the check with odds of
-about one in 2^64 a block. That is a practical bar, not a cryptographic one, since xxHash64 is not a
-MAC. It does not catch an earlier copy of the whole volume put back, whose blocks and checksums all
-agree. [Later](#later) makes it cryptographic.
+can predict, rather than failing. Desktopfs checks every block a pointer names against a 128-bit
+XXH3 of its plaintext ([pointers](desktopfs-format-proposal.md#pointers)), up the tree to a
+checkpoint that has a checksum of its own. Someone changing an encrypted volume cannot know what
+plaintext the change gives, so it passes the check with odds of about one in 2^128 a block. That is
+a practical bar, not a cryptographic one, since XXH3 is not a MAC. It does not catch an earlier copy
+of the whole volume put back, whose blocks and checksums all agree. [Later](#later) makes it
+cryptographic.
 
 ## Performance
 
@@ -514,17 +528,19 @@ What to measure, encrypted against not, from a freshly made volume each time:
 
 Each can be tested and committed by itself.
 
-1. **Encrypted volumes.** The cipher and its vectors; the format version, with the key area and key
-   generations in pointers; encryption in the Reader; `mkdesktopfs --encrypt`, and
-   `tools/mkdesktopfs.py --encrypt`, `--check`, `--read` and `--update` for encrypted images, which
-   need Python's `cryptography` package on the build machine; a first Lock that unlocks a volume
-   given its password on standard input; and `measure=crypto`. The suite formats `Format.disk`
-   encrypted, as [`useFormatting`](storage.md#formatting-a-partition) formats it now, and checks
-   reading and writing, remounting, a wrong password, the recovery key, a damaged copy of the key
-   area, and a volume withdrawn without a flush.
+These follow the second phase of [desktopfs version 3](desktopfs-format-proposal.md#phases), which
+lays out the key area and the pointers' key generations.
+
+1. **Encrypted volumes.** The cipher and its vectors; encryption in the Reader; `mkdesktopfs
+   --encrypt`, and `tools/mkdesktopfs.py --encrypt`, `--check`, `--read` and `--update` for
+   encrypted images, which need Python's `cryptography` package on the build machine; a first Lock
+   that unlocks a volume given its password on standard input; and `measure=crypto`. The suite
+   formats `Format.disk` encrypted, as [`useFormatting`](storage.md#formatting-a-partition) formats
+   it now, and checks reading and writing, remounting, a wrong password, the recovery key, a damaged
+   copy of the key area, and a volume withdrawn without a flush.
 2. **The lock screen and the password.** The compositor's locked state, Lock's trusted window, the
-   person's record, locking on Super+L, when idle and before sleeping, and `lock password`. This is
-   useful without encryption. One golden image for the lock screen.
+   person's record, locking on Super+L and when idle, covering before sleeping, and `lock password`.
+   This is useful without encryption. One golden image for the lock screen.
 3. **The encrypted user volume at boot.** Locked volumes in the namespace, the unlock screen, the
    Loader holding the initial program, and the keyboard layout. `tools/drive.py` boots a machine
    with an encrypted user volume and types the password.
@@ -538,10 +554,9 @@ Each can be tested and committed by itself.
 
 ## Later
 
-- **Authentication.** A 128-bit MAC under a key from V in each pointer, in place of the checksum and
-  the reserved bytes, with the key generation moved into the top of the birth, so the pointers form
-  a hash tree only the key can make, as ZFS and bcachefs have. That catches every change but an
-  earlier copy put back.
+- **Authentication.** A 128-bit MAC under a key from V in each pointer's check field, in place of
+  XXH3, which version 3 leaves room for, so the pointers form a hash tree only the key can make, as
+  ZFS and bcachefs have. That catches every change but an earlier copy put back.
 - **An earlier copy put back** could be caught with a TPM monotonic counter that the newest
   checkpoint's generation is checked against, at the cost of a TPM write per mount or more.
 - **A verified boot chain.** The person's own Secure Boot keys signing the loader, and the loader
@@ -569,16 +584,9 @@ Each can be tested and committed by itself.
 - **The TPM alone**, Windows's usual protector: the password is to be part of the key, and a
   discrete TPM's bus gives the key away.
 - **Encrypting the system volume**: nothing in it is secret.
-- **AES-GCM or ChaCha20-Poly1305 now.** Each needs a nonce that never repeats under one key, and
-  desktopfs writes a granted page into the same block more than once before it settles
-  ([storage.md](storage.md#transactions-and-free-space)); storing a nonce and a tag would make
-  pointers larger. XTS with a MAC in the pointer reaches the same place later without nonces.
-
-## Open decisions
-
-- **Bluetooth keyboards at the unlock screen**: keep their bonds outside the encrypted volume, as
-  macOS does, or have the person use a built-in or USB keyboard there (proposed).
-- **Idle locking**: its default, and whether it follows the screen blanking.
-- **PCR binding**: none until the boot chain is verified (proposed), or PCR 7 now.
-- **Forgetting the keys while asleep**: later (proposed), or with the lock screen.
-- **The command's name.**
+- **AES-GCM or ChaCha20-Poly1305.** Each needs a nonce that never repeats under one key, which a
+  pointer has no room to store. Nothing already in it can serve: desktopfs writes a granted page
+  into the same block more than once before it settles
+  ([storage.md](storage.md#transactions-and-free-space)), and a block's birth is stamped by the
+  commit that publishes it, after the block is written. XTS with a MAC in the check field reaches
+  the same place without nonces.

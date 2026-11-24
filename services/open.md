@@ -460,7 +460,8 @@ hand.
   browser's restricted renderers, do not see it; what sees what the program sees does, and so does
   what any of them launches from then on.
 - **Saving through a temporary file.** A program given one file cannot write a temporary file beside
-  it and rename it over the chosen one; it must write the file itself.
+  it and rename it over the chosen one; it must write the file itself. An [exchange of
+  contents](desktopfs-format-proposal.md#safe-saves-exchange-and-drafts) is proposed for this.
 - **The powerbox can be imitated.** A program can draw something that looks like the file dialog in
   a window of its own. That gains it nothing it could not already reach, but the dialog is drawn in
   the program's window rather than on the [trusted path](windows.md#the-trusted-path), so a person

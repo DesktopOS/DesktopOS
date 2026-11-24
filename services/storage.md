@@ -5,7 +5,8 @@ filesystems and mounts recognized volumes. Desktopfs is the native copy-on-write
 format; FAT supports boot and removable media, and ArchiveFs exposes the in-memory
 bootstrap archive. `/tmp` has no volume; see [Temporary files](files.md#temporary-files).
 See [files.md](files.md) for paging and filesystem service APIs. Nothing is encrypted;
-[encryption-proposal.md](encryption-proposal.md) proposes how desktopfs would encrypt volumes.
+[encryption-proposal.md](encryption-proposal.md) proposes how desktopfs would encrypt volumes, and
+[desktopfs-format-proposal.md](desktopfs-format-proposal.md) the next version of the format.
 
 ## Desktopfs layout
 
