@@ -13,13 +13,15 @@
 #include <ui/files/browser.h>
 #include <vector>
 
-// Copying, moving and deleting files for a file manager, on a thread of its own so a long copy
-// does not hold up the window. See library/ui/files.md, Cut, copy, paste and delete.
+// Copying, moving, deleting and renaming files and making folders for a file manager, on a thread
+// of its own so a long copy does not hold up the window. See library/ui/files.md, Cut, copy, paste
+// and delete, and New folders and renaming.
 namespace desktop::ui::files {
 
-// Copies, moves and deletes files one request after another on a thread it starts with the first,
-// and gives each request's result to its callback on the executor's thread. Owned by the
-// executor's thread; stop or destroy it before the executor drains.
+// Copies, moves, deletes and renames files, and makes folders, one request after another on a
+// thread it starts with the first, and gives each request's result to its callback on the
+// executor's thread. Owned by the executor's thread; stop or destroy it before the executor
+// drains.
 class Export Operations {
 public:
   // What a request did: the paths it made, in the order of those it was given, and when it stopped
@@ -44,6 +46,15 @@ public:
 
   // Deletes files and folders, with everything in them.
   void remove(std::vector<std::string> paths, Done done);
+
+  // Makes a folder named `name` in `folder`, which `made` then holds. Something there with the
+  // name already, ignoring case as volumes compare names, is a failure.
+  void makeFolder(std::string folder, std::string name, Done done);
+
+  // Gives what is at `path` another name in the same folder, its new path in `made`. Nothing there
+  // with the name already is replaced, which is a failure; changing only the name's case renames
+  // it.
+  void rename(std::string path, std::string name, Done done);
 
   // Whether a request is under way or waiting.
   bool busy() const { return pending_ != 0; }

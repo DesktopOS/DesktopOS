@@ -205,15 +205,16 @@ private:
   }
 
   // The window's commands: the browser's going back, forward and up and listing again; previewing
-  // the selected entry, and cutting, copying, pasting and deleting the selected entries while the
-  // table has focus, as its context menu does; and whether hidden files show. See
-  // apps/files/README.md#commands.
+  // the selected entry, and cutting, copying, pasting, renaming and deleting the selected entries
+  // while the table has focus, and making a folder, as its context menu does; connecting to and
+  // disconnecting from shares; and whether hidden files show. See apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
-    bool files = ui::names(host.tree().focus(), "files") && !organizer_.asking() && !choosing_;
-    commands.push_back(preview_.command(browser_, files));
+    bool table = ui::names(host.tree().focus(), "files");
+    bool asked = choosing_ || shares_.asking();
+    commands.push_back(preview_.command(browser_, table && !asked && !organizer_.asking()));
     commands.back().separated = true;
-    std::ranges::move(organizer_.commands(files), std::back_inserter(commands));
+    std::ranges::move(organizer_.commands(table, asked), std::back_inserter(commands));
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     commands.push_back({.id = "connect",
                         .title = "Connect to Server\u2026",

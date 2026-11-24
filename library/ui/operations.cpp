@@ -1,10 +1,11 @@
+#include <filesystem/name.h>
 #include <filesystem>
 #include <system_error>
 #include <ui/files/operations.h>
 #include <utility>
 
-// Copying, moving and deleting files on a thread of their own. See library/ui/files.md, Cut, copy,
-// paste and delete.
+// Copying, moving, deleting and renaming files and making folders on a thread of their own. See
+// library/ui/files.md, Cut, copy, paste and delete, and New folders and renaming.
 namespace desktop::ui::files {
 namespace {
 namespace fs = std::filesystem;
@@ -111,6 +112,65 @@ Operations::Result pasteFiles(const FileList &files, const std::string &folder,
   return result;
 }
 
+// What a failure to name something `name` says when something there already has the name.
+std::string taken(std::string_view name) {
+  return "Something named " + std::string(name) + " is already there.";
+}
+
+Operations::Result makeFolder(const std::string &folder, const std::string &name) {
+  Operations::Result result;
+  auto path = join(folder, name);
+  std::error_code error;
+  if (!fs::create_directory(path, error) && !error) {
+    error = std::make_error_code(std::errc::file_exists);
+  }
+  if (error) {
+    result.failure = error == std::errc::file_exists ? taken(name) : failed("make", path, error);
+    return result;
+  }
+  result.made.push_back(std::move(path));
+  return result;
+}
+
+Operations::Result renameFile(const std::string &path, const std::string &name) {
+  Operations::Result result;
+  auto target = join(parent(path), name);
+  std::error_code error;
+  // The entry itself, its name's case changed, is renamed; anything else with the name, which
+  // volumes compare ignoring case, is left alone rather than replaced.
+  if (!filesystem::sameName(leaf(path), name) && fs::exists(fs::symlink_status(target, error))) {
+    result.failure = taken(name);
+    return result;
+  }
+  error.clear();
+  if (filesystem::sameName(leaf(path), name)) {
+    // Volumes take a name spelled with other capitals as the same name, which they refuse to
+    // rename an entry to, so the capitals change through a name nothing else has.
+    std::string between;
+    for (unsigned attempt = 0; between.empty() || fs::exists(fs::symlink_status(between, error));
+         ++attempt) {
+      between = join(parent(path), "." + name + ".renaming" + std::to_string(attempt));
+    }
+    error.clear();
+    fs::rename(path, between, error);
+    if (!error) {
+      fs::rename(between, target, error);
+      if (error) {
+        std::error_code back;
+        fs::rename(between, path, back);
+      }
+    }
+  } else {
+    fs::rename(path, target, error);
+  }
+  if (error) {
+    result.failure = failed("rename", path, error);
+    return result;
+  }
+  result.made.push_back(std::move(target));
+  return result;
+}
+
 Operations::Result removeFiles(const std::vector<std::string> &paths,
                                const std::atomic<bool> &stopping) {
   Operations::Result result;
@@ -136,6 +196,20 @@ Operations::~Operations() { stop(); }
 void Operations::paste(FileList files, std::string folder, Done done) {
   queue({[files = std::move(files), folder = std::move(folder)](const std::atomic<bool> &stopping) {
            return pasteFiles(files, folder, stopping);
+         },
+         std::move(done)});
+}
+
+void Operations::makeFolder(std::string folder, std::string name, Done done) {
+  queue({[folder = std::move(folder), name = std::move(name)](const std::atomic<bool> &) {
+           return files::makeFolder(folder, name);
+         },
+         std::move(done)});
+}
+
+void Operations::rename(std::string path, std::string name, Done done) {
+  queue({[path = std::move(path), name = std::move(name)](const std::atomic<bool> &) {
+           return renameFile(path, name);
          },
          std::move(done)});
 }

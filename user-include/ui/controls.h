@@ -655,6 +655,12 @@ struct FieldOptions {
   bool compact = false;
   bool secret = false;
   size_t maxLength = 4096;
+  // The part of its value a new field starts with selected, from `first` to `last` in bytes, as
+  // naming a file selects its name without the extension; without, the caret starts at the end.
+  struct Selected {
+    size_t first = 0, last = 0;
+  };
+  std::optional<Selected> selected;
   // Runs when an edit in it is finished: focus moves to another control or the window loses focus
   // (Control::left), as a form that saves each setting once it is typed needs. Enter runs
   // Element::action instead, which such a form sets to the same.

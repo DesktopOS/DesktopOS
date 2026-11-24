@@ -254,9 +254,14 @@ public:
   // Selects the shown items with these paths, with the keyboard on `current`, or on the first of
   // them shown when `current` is not. Only the first is selected unless Options::multiple.
   void selectPaths(const std::vector<std::string> &paths, std::string_view current = {});
-  // The entry with this name in the folder, shown or not.
+  // Selects the item with this path alone once the table shows it, as an entry just made or
+  // renamed is once its folder is listed again: at once if it is shown already. Showing another
+  // folder forgets it.
+  void reveal(std::string path);
+  // The entry with this name in the folder, shown or not: spelled so, or else ignoring case, as
+  // volumes compare names.
   const Entry *find(std::string_view name) const;
-  // The entry with this name in `folder`, the folder shown or one opened beneath it, shown or not.
+  // The same in `folder`, the folder shown or one opened beneath it.
   const Entry *find(std::string_view folder, std::string_view name) const;
   bool loading() const { return pending_ != 0; }
   bool canBack() const { return history_.canBack(); }
@@ -341,6 +346,7 @@ private:
   Filter filter_;
   std::string message_, activity_;
   std::set<std::string> dimmed_;
+  std::string revealing_; // the path reveal() waits to select
 
   // The folders opened in the outline, by path: the listing each waits for, and its contents once
   // listed.

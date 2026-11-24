@@ -22767,13 +22767,14 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
 //
 // The two missing operations are checked rather than skipped. Links are ENOSYS because Directory in
 // services/filesystem.capnp has no operation that makes one, so this test fails once one is added.
-// A file manager's copying, moving and deleting, on the thread ui::files::Operations keeps: copy
-// names for names taken, a cut into its own folder left alone, a folder refused within itself, and
-// results back on the executor's thread.
+// A file manager's copying, moving, deleting, renaming and making folders, on the thread
+// ui::files::Operations keeps: copy names for names taken, a cut into its own folder left alone, a
+// folder refused within itself, names taken refused rather than replaced, a name's case changed,
+// and results back on the executor's thread.
 static int useFileOperations() {
   namespace fs = std::filesystem;
   namespace files = desktop::ui::files;
-  debugf("Copying, moving and deleting files:\n");
+  debugf("Copying, moving, deleting and renaming files:\n");
   int failures = 0;
   auto check = [&](bool ok, const char *what) {
     if (!ok) {
@@ -22842,6 +22843,42 @@ static int useFileOperations() {
   auto itself = paste(false, {root + "/destination"}, root + "/destination/folder/inner");
   check(!itself.ok() && !fs::exists(root + "/destination/folder/inner/destination"),
         "a folder was pasted into a folder within it");
+
+  auto made = wait([&](files::Operations::Done done) {
+    operations.makeFolder(root + "/destination", "New Folder", std::move(done));
+  });
+  auto twice = wait([&](files::Operations::Done done) {
+    operations.makeFolder(root + "/destination", "new folder", std::move(done));
+  });
+  check(made.made == std::vector<std::string>{root + "/destination/New Folder"} &&
+            fs::is_directory(root + "/destination/New Folder") && !twice.ok() && twice.made.empty(),
+        "a folder was not made, or was made again under a name taken");
+  auto rename = [&](std::string path, std::string name) {
+    return wait([&](files::Operations::Done done) {
+      operations.rename(std::move(path), std::move(name), std::move(done));
+    });
+  };
+  auto renamed = rename(root + "/destination/file copy.txt", "notes.txt");
+  auto refused = rename(root + "/destination/notes.txt", "New Folder");
+  auto cased = rename(root + "/destination/notes.txt", "NOTES.txt");
+  std::vector<std::string> names;
+  for (const auto &entry : fs::directory_iterator(root + "/destination", error)) {
+    names.push_back(entry.path().filename().string());
+  }
+  check(renamed.made == std::vector<std::string>{root + "/destination/notes.txt"},
+        "renaming did not take a free name");
+  check(!refused.ok() && fs::is_directory(root + "/destination/New Folder"),
+        "renaming replaced something with the name");
+  if (!check(cased.ok() && std::ranges::count(names, "NOTES.txt") == 1 &&
+                 read(root + "/destination/NOTES.txt") == "file",
+             "renaming kept a name's old case")) {
+    debugf("  the case change %s: %s\n", cased.ok() ? "succeeded" : "failed",
+           cased.failure.c_str());
+    for (const auto &name : names) {
+      debugf("  listed %s\n", name.c_str());
+    }
+  }
+
   auto removed = wait([&](files::Operations::Done done) {
     operations.remove({root + "/destination", root + "/folder"}, std::move(done));
   });

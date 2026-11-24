@@ -82,6 +82,14 @@ void finishing() {
 }
 
 void editing() {
+  {
+    ui::State<std::string> named("report.txt");
+    ui::Tree naming;
+    naming.update(ui::field("name", "Name", named.bind(), {.selected = {{0, 6}}}));
+    check(ui::TextField::anchor(*naming.find("name")) == 0 &&
+              ui::TextField::caret(*naming.find("name")) == 6,
+          "a new field selects what its options say");
+  }
   ui::State<std::string> value("one two_three, four");
   ui::Tree tree;
   auto view = [&] { return ui::field("edit", "Name", value.bind(), {.compact = true}); };
@@ -3769,6 +3777,23 @@ void browsing() {
   browser.forward();
   answer(files::Listing::Status::Listed, entries);
   check(browser.folder() == "/Home" && !browser.canForward(), "forward goes where back left");
+  check(browser.find("GAMMA.TXT") && browser.find("GAMMA.TXT")->name == "Gamma.txt" &&
+            browser.find("/Home", "alpha") && browser.find("/Home", "alpha")->name == "Alpha",
+        "names are found ignoring case, as volumes compare them");
+
+  // An entry made is selected once the listing that shows it arrives.
+  browser.reveal("/Home/made");
+  check(!browser.selection() || browser.selection()->path != "/Home/made",
+        "an entry was selected before it was listed");
+  auto made = entries;
+  made.push_back({"made", true, 0, 1});
+  browser.refresh();
+  answer(files::Listing::Status::Listed, made);
+  check(browser.selection() && browser.selection()->path == "/Home/made" &&
+            browser.selectedItems().size() == 1,
+        "an entry revealed was not selected once listed");
+  browser.refresh();
+  answer(files::Listing::Status::Listed, entries);
 
   // Opening a file goes to the owner; a sort keeps the selection on the same entry.
   browser.select("beta.txt");

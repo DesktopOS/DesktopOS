@@ -12,8 +12,9 @@ and a status line counting them. Each folder in the table has a triangle that sh
 beneath it. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
 the selected entry, selecting several entries ([selecting](../../library/ui/files.md#selecting)),
-and cutting, copying, pasting and deleting files, which [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete)
-describes, and dragging files to move them, or with Control held to copy them, into a folder in
+and cutting, copying, pasting, deleting and renaming files and making folders, which
+[Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete) and
+[New folders and renaming](../../library/ui/files.md#new-folders-and-renaming) describe, and dragging files to move them, or with Control held to copy them, into a folder in
 the same window or another, which
 [Dragging and dropping](../../library/ui/files.md#dragging-and-dropping) describes.
 
@@ -31,7 +32,9 @@ Super+M, lists in this order and its keys run:
 | Refresh | `refresh` | F5 | List the folder again |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
+| Rename… | `rename` | F2 | Ask for another name for the one entry selected, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
 | Delete | `delete` | Delete | Ask to delete the selected entries, while the table has focus |
+| New Folder… | `new-folder` | Ctrl+Shift+N | Ask for the name of a folder to make beside the selection, or in the folder shown |
 | Connect to Server… | `connect` | Ctrl+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
 | Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
@@ -42,7 +45,7 @@ Open service shows.
 
 Super+A in the table selects every entry shown, and in the address bar selects its text. In the
 address bar, Super+X, C and V, Delete and Space edit its text instead, and the table's context
-menu offers the same as Preview, Cut, Copy, Paste and Delete with their keys. Escape closes the
+menu offers the same as Preview, Cut, Copy, Paste, Rename, Delete and New Folder with their keys. Escape closes the
 preview window, which never has the keyboard itself. The Settings window shows the
 hidden files setting under Files.
 

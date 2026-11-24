@@ -142,10 +142,15 @@ public:
   // than leaving it to the default button.
   bool enters(const Element &e, bool focused) const override { return focused && e.action.valid(); }
 
-  // A new field puts its caret at the end of its value.
+  // A new field puts its caret at the end of its value, or selects what its options say.
   std::unique_ptr<ControlState> created(const Node &) const override {
     auto state = std::make_unique<TextState>();
-    state->caret = state->anchor = value_.get().size();
+    auto size = value_.get().size();
+    state->caret = state->anchor = size;
+    if (options_.selected) {
+      state->anchor = std::min(options_.selected->first, size);
+      state->caret = std::clamp(options_.selected->last, state->anchor, size);
+    }
     sync(*state);
     return state;
   }

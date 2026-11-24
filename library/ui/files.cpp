@@ -518,6 +518,7 @@ void Browser::listed(uint64_t request, Listing listing) {
   if (!same) {
     selected_.set(std::nullopt);
     selection_.set({});
+    revealing_.clear();
   }
   rebuild();
   if (!pendingSelect_.empty() || !same) {
@@ -555,7 +556,20 @@ void Browser::rebuild() {
   auto keep = selectedPathsShown();
   shown_.clear();
   add(entries_, folder_, 0);
+  if (!revealing_.empty() &&
+      std::ranges::any_of(shown_, [this](const Item &item) { return item.path == revealing_; })) {
+    keep = {std::exchange(revealing_, {})};
+    current = keep.front();
+  }
   selectPaths(keep, current);
+}
+
+void Browser::reveal(std::string path) {
+  revealing_ = std::move(path);
+  rebuild();
+  if (revealing_.empty() && options_.selected) {
+    options_.selected();
+  }
 }
 void Browser::add(const std::vector<Entry> &entries, const std::string &folder, unsigned depth) {
   std::vector<Entry> kept;
@@ -645,14 +659,23 @@ void Browser::selectPaths(const std::vector<std::string> &paths, std::string_vie
   selected_.set(keyboard);
   selection_.set(std::move(rows));
 }
-const Entry *Browser::find(std::string_view name) const {
-  for (const auto &entry : entries_) {
+namespace {
+// The entry with a name, spelled as given, or else ignoring case.
+const Entry *named(const std::vector<Entry> &entries, std::string_view name) {
+  const Entry *folded = nullptr;
+  for (const auto &entry : entries) {
     if (entry.name == name) {
       return &entry;
     }
+    if (!folded && filesystem::sameName(entry.name, name)) {
+      folded = &entry;
+    }
   }
-  return nullptr;
+  return folded;
 }
+} // namespace
+
+const Entry *Browser::find(std::string_view name) const { return named(entries_, name); }
 const Entry *Browser::find(std::string_view folder, std::string_view name) const {
   if (folder == folder_) {
     return find(name);
@@ -661,12 +684,7 @@ const Entry *Browser::find(std::string_view folder, std::string_view name) const
   if (opened == opened_.end() || !opened->second.entries) {
     return nullptr;
   }
-  for (const auto &entry : *opened->second.entries) {
-    if (entry.name == name) {
-      return &entry;
-    }
-  }
-  return nullptr;
+  return named(*opened->second.entries, name);
 }
 
 std::string Browser::status() const {
@@ -1071,8 +1089,9 @@ void FileDialog::acceptIn(const std::string &folder, const std::string &typed) {
     }
     return;
   }
-  auto path = join(folder, typed);
+  // A name there spelled otherwise, which volumes take as the same, is the one chosen.
   const auto *entry = browser_.find(folder, typed);
+  auto path = join(folder, entry ? entry->name : typed);
   if (entry && entry->folder) {
     name_.set({});
     browser_.go(path);
@@ -1111,7 +1130,7 @@ void FileDialog::acceptFolder(const std::string &folder, const std::string &type
     message_ = typed + " is not a folder here.";
     return;
   }
-  confirm(join(folder, typed), false);
+  confirm(join(folder, entry->name), false);
 }
 
 void FileDialog::confirm(const std::string &path, bool replacing) {

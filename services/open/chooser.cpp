@@ -126,10 +126,11 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
           look.appearance.current().colors, hostOptions()) {
   commands_.declare([this] {
     auto commands = ui::files::commands(dialog_.browser());
-    bool files =
-        ui::names(host.tree().focus(), "files") && !dialog_.confirming() && !organizer_.asking();
-    commands.push_back(dialog_.preview().command(dialog_.browser(), files));
-    std::ranges::move(organizer_.commands(files), std::back_inserter(commands));
+    bool table = ui::names(host.tree().focus(), "files");
+    commands.push_back(dialog_.preview().command(
+        dialog_.browser(), table && !dialog_.confirming() && !organizer_.asking()));
+    std::ranges::move(organizer_.commands(table, dialog_.confirming()),
+                      std::back_inserter(commands));
     return commands;
   });
   request_.chosen = [this](std::string path) { finish(std::move(path)); };

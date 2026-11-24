@@ -9,8 +9,8 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, which the Open service shows as the whole of a dialog window, or an owner declares as a [dialog](README.md#declared-popups) of its own window. |
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
-| Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
-| Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes and deletes a browser's files in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, and the question Delete asks. The Files application and the Open service's file dialogs each keep one. |
+| Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves, deletes and renames files and makes folders on a thread of its own. |
+| Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes, deletes and renames a browser's files and makes folders in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, and the questions they ask. The Files application and the Open service's file dialogs each keep one. |
 | PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
 | PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
@@ -117,10 +117,11 @@ chooses only the entry the keyboard is on.
 An `Organizer` does these for a browser in the window showing it, the Files application's and each
 file dialog's alike. Its items close the table's context menu (`Organizer::menu`), after the
 owner's own, which open and preview the selection: Cut, Copy and Paste, Paste Into Folder on a
-folder, and Delete. A secondary press selects the row under it first, unless it is among several
-selected, or nothing below the rows, where only Paste is offered; with several selected, the menu
-offers Preview, Cut, Copy, Paste and Delete, and Paste Into Folder and opening are left out. Its
-commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, and Delete
+folder, then Rename and Delete, then New Folder ([below](#new-folders-and-renaming)). A secondary
+press selects the row under it first, unless it is among several selected, or nothing below the
+rows, where only Paste and New Folder are offered; with several selected, the menu offers Preview,
+Cut, Copy, Paste, Delete and New Folder, and Paste Into Folder, Rename and opening are left out.
+Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, and Delete
 asking to delete, while the table has focus, as the owner says; in the address bar or a dialog's
 File name field they edit its text as usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
@@ -151,6 +152,25 @@ between one file and the next, and a delete between one entry and the next, wait
 under way. A file dialog closing waits for it without holding up the Open service drawing it
 (`Operations::finish`), which goes on serving other programs meanwhile; the program that asked for
 the dialog hears what was chosen once it is done.
+
+## New folders and renaming
+
+New Folder, on Control+Shift+N and last in the table's context menu, asks in a dialog of the
+window for the name of a folder to make where a paste would go: beside the selection, or in the
+folder shown when nothing is selected. It offers `New Folder`, or `New Folder 2` and so on where
+that is taken, selected so typing replaces it. Rename, on F2 and in the context menu with one entry
+selected, asks for another name for it, offering its name with all but the extension selected, as
+`report` of `report.txt`; a folder's name, and a name whose only dot begins it, is selected whole.
+Each runs only while nothing else is being asked, and Rename and the context menu's items only
+while the table has focus; New Folder runs from the window's menu wherever the focus is.
+
+Create or Rename, which Enter presses, takes the name with spaces and tabs trimmed from its ends,
+and refuses, saying why in the question, one that is empty, holds a slash, is `.` or `..`, or that
+something else in the folder has, comparing names ignoring case as volumes do. Renaming an entry
+to its own name with other capitals changes only them, and to its own name does nothing.
+`Operations` makes the folder or renames the entry on its thread (`makeFolder`, `rename`), and
+replaces nothing: a name that something took meanwhile is a failure the status line reports. The
+folder made, or the entry renamed, is selected once its folder is listed again (`Browser::reveal`).
 
 ## Dragging and dropping
 
@@ -648,8 +668,9 @@ a decode another overtakes.
 
 ## Limitations
 
-- Only the details view exists; there is no icon view, renaming or undo, and deleting keeps nothing
-  to restore. A rubber band dragged over the rows does not select them.
+- Only the details view exists; there is no icon view or undo, a name is changed in a dialog
+  rather than in its row, and deleting keeps nothing to restore. A rubber band dragged over the
+  rows does not select them.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - A preview of a document other than a PDF shows only the picture it carries, if any, never its
