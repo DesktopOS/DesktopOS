@@ -148,6 +148,15 @@ back as written. A spoiled block of a file's data fails the fill that reads it, 
 program reading through a mapping, as `read()` does ([files.md](files.md)), so the suite checks
 that on the build machine instead.
 
+What it costs was measured with `tools/run.py test aarch64 --headless --fresh --command-line
+measure=fsync,manyfiles --tests measureFsync,measureManyFiles` on 2026-11-24, under
+Hypervisor.framework on an Apple M4 Mac mini, twice on a volume made with mirroring and three
+times with the host writer's distance made zero, where the device is a file on the host. `fsync`'s
+medians were alike within the runs' spread: a commit replacing a 1 KB file took 2.33–2.39 ms
+mirrored and 2.36–2.70 ms not. DesktopFs's processor time rose by 1 to 2% making 20,000 files,
+4.01–4.06 s against 3.97–3.98 s, and by 5% creating and removing a file among them, 309–310 µs
+against 292–296 µs. Writing to that device is cheap; on the laptop's SSD it is unmeasured.
+
 ## Transactions and free space
 
 Changes allocate replacement data and pointer blocks. The prior checkpoint remains

@@ -14331,7 +14331,11 @@ static int measureManyFiles() {
   for (int directory = 0; directory < kDirectories; ++directory) {
     auto path = root + "/" + std::to_string(directory);
     for (int file = 0; file < kPerDirectory; ++file) {
-      unlink((path + "/" + std::to_string(file)).c_str());
+      auto name = path + "/" + std::to_string(file);
+      if (unlink(name.c_str()) && !failures++) {
+        desktop::base::logError("Measuring many files: removing %s said errno %d.", name.c_str(),
+                                errno);
+      }
     }
     rmdir(path.c_str());
   }
