@@ -64,9 +64,9 @@ Appearance's color schemes beside its wallpaper and fonts. A section stays whole
 one long section scrolls in one column. Every column's captions share the form's one column width.
 Text fields that can hold long values, such as paths, grow with the column; a slider and the field
 naming a map's new entry stop at 320 units (`Form::kControl`), and drop-downs, spin boxes and
-buttons keep their own widths. The [Privacy](#privacy) page flows the same way, its introduction and
-each application its sections, each at most 640 units wide so that a button stays near the line it
-acts on.
+buttons keep their own widths. The other pages flow the same way, each section at most 640 units
+wide so that a button stays near the line it acts on: the [Privacy](#privacy) page's table and the
+application selected in it side by side in a window wide enough, for instance.
 
 Each setting has its label, then its control; radio choices form a column whose
 caption aligns with the first option. The labels share one column on every page, as wide as the
@@ -208,32 +208,35 @@ next time. It acts at once, as the Privacy page does, and Settings declares
 The Privacy page is listed with the domains, but is not one: what each application was
 allowed, as the [Policy service](../../services/policy.md#the-privacy-page) keeps it
 ([privacy.cpp](privacy.cpp)). `Settings --domain privacy`, or a `settings:privacy` intent, opens on
-it. Its introduction says that what an application has without being asked, such as its windows and
-its sound, is not listed. Each application is listed by name, with its program's path for an
-installed bundle:
+it. What an application has without being asked, such as its windows and its sound, is not kept, so
+it is not listed.
 
-- "Allowed:" and what it was approved on its review sheet, each with Revoke, which declines it;
-- "Not allowed:" and what it was not;
-- how many recent documents it may open again, with Show, which lists each with Forget, and Forget
-  All ([recent documents](../../services/open.md#recent-documents));
-- the folders chosen for it, each seen or seen and changed, with Revoke;
+A table lists, by name, each application something is kept for, each installed bundle, so that a
+folder can be chosen for a program that never shows a file dialog itself, and each sandbox allowed
+or refused one of the person's keys on the [key sheet](../../services/policy.md#keys). Beside each
+it sums up what it was allowed: the uses approved on its review sheet, in a word or two, and how
+many folders, recent documents and keys. An answer about a key is an application's when its sandbox
+is the one the Loader makes for that application, `app-` and its program's name. Below the table
+is the one selected, with its program's path for an installed bundle:
+
+- what it was approved on its review sheet, each with Revoke, which declines it, and "Not allowed:"
+  and what it was not;
+- the folders chosen for it, each seen or seen and changed, with Remove;
 - Add Folder and Add Folder to Change, which show the system's Choose Folder dialog for it
   ([chosen folders](../../services/open.md#chosen-folders)), so that it sees the folder chosen
   every time it starts;
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
+- how many recent documents it may open again, with Show, which lists each with Forget, and Forget
+  All ([recent documents](../../services/open.md#recent-documents));
+- each key it may use or was refused, with Ask Again, which forgets the answer so that the key's
+  next use there asks again;
   time it is opened.
 
-Each installed bundle nothing is kept for is listed too, with only Add Folder, so that a folder can
-be chosen for a program that never shows a file dialog itself. Then each sandbox and application
-allowed or refused one of the person's keys on the
-[key sheet](../../services/policy.md#keys), with Ask Again beside each key, which forgets the answer
-so that the key's next use there asks again.
-
-Each acts at once, rather than on Apply, which the page does not show, and the status bar says what
-was done. What is taken away applies from the application's next start. The page reads the list
-again each time it is chosen and after each change, so what changed while another page was shown
-appears then. Settings holds `policy:manage` and `open:folders` for it, which no bundle may
-declare.
+What each button does is its tooltip. Each acts at once, rather than on Apply, which the page does
+not show, and the status bar says what was done. What is taken away applies from the application's
+next start. The page reads the list again each time it is chosen and after each change, so what
+changed while another page was shown appears then, and keeps the same row selected. Settings holds
+`policy:manage` and `open:folders` for it, which no bundle may declare.
 
 ## Media Extensions
 

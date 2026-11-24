@@ -5,6 +5,8 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <cctype>
+#include <functional>
+#include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -14,9 +16,15 @@
 namespace desktop::settings {
 namespace {
 
-// How wide a section of the page grows, so that a button stays near the line it acts on and the
-// introduction's lines stay short enough to read in a wide window.
+// How wide a section of the page grows, so that a button stays near the line it acts on, how tall a
+// row of the table is, how many it shows before it scrolls, and how much its frame adds.
 constexpr float kWidest = 640;
+constexpr float kRow = 18;
+constexpr size_t kRows = 8;
+constexpr float kFrame = 4;
+
+// How the Loader names an opened application's sandbox: this, then its program's name.
+constexpr std::string_view kApplicationSandbox = "app-";
 
 // An application's name as a person knows it: a system program's own, or an installed bundle's,
 // the last part of its program's path.
@@ -27,6 +35,19 @@ std::string nameOf(const std::string &program) {
 
 std::string describe(SystemCallError status) {
   return "error " + std::to_string(static_cast<long>(status)) + ".";
+}
+
+// What an approved use lets an application do, in a word or two for the table; the review sheet's
+// words for anything else.
+template <typename Item> std::string shortName(const Item &item) {
+  static constexpr std::pair<std::string_view, const char *> kShort[] = {
+      {"network:internet", "Internet"}, {"network:local", "Local network"}, {"wireless", "Wi-Fi"}};
+  for (const auto &[name, shown] : kShort) {
+    if (item.name == name) {
+      return shown;
+    }
+  }
+  return item.text;
 }
 } // namespace
 
@@ -66,150 +87,231 @@ Form::Page PrivacyPage::page() {
 
 std::vector<ui::Element> PrivacyPage::view() {
   using namespace ui;
-  std::vector<Element> rows;
-  rows.push_back(paragraph(
-      "privacy-introduction",
-      "What you allowed each application when it was first opened, the documents it may open "
-      "again, the folders you chose for it, and the keys you let sandboxes and applications use. "
-      "Applications also do what "
-      "needs no permission, such as showing windows and playing sound, which is not listed. "
-      "Whatever you take away, an application does without from the next time it starts. Ask "
-      "Again forgets your answers, so that you are asked again at the next opening or use. A "
-      "folder you add, an application sees every time it starts, with what is added to it later."));
-  if (loaded_ && applications_.empty() && keys_.empty()) {
-    rows.push_back(label("privacy-none", "You have not allowed any application anything yet.",
-                         LabelStyle::Secondary));
+  std::vector<Element> sections;
+  if (loaded_ && rows_.empty()) {
+    sections.push_back(label("privacy-none", "No application has been allowed anything yet.",
+                             LabelStyle::Secondary));
+  } else if (!rows_.empty()) {
+    sections.push_back(table());
+    if (auto index = selected_.get(); index && (*index < rows_.size())) {
+      sections.push_back(details(rows_[*index]));
+    }
   }
+  for (auto &section : sections) {
+    section.width = ui::fill().atMost(kWidest);
+  }
+  return sections;
+}
 
+ui::Element PrivacyPage::table() {
+  using namespace ui;
+  ui::Table table;
+  table.columns = {{"name", "Application", fill(2)}, {"allowed", "Allowed", fill(3)}};
+  table.count = rows_.size();
+  table.row = [this](size_t index) {
+    if (index >= rows_.size()) {
+      return TableRow{};
+    }
+    const auto &row = rows_[index];
+    TableRow made;
+    made.cells = {row.name, summary(row)};
+    made.identity = row.identity;
+    return made;
+  };
+  table.selected = selected_.bind();
+  table.selectionChanged = {lifetime_.token(), [this] {
+                              auto index = selected_.get();
+                              chosen_ = index && (*index < rows_.size()) ? rows_[*index].identity
+                                                                         : std::string();
+                            }};
+  table.keepSelection = true;
+  auto shown = ui::table("privacy-applications", std::move(table));
+  shown.label = "Applications";
+  auto rows = std::clamp<size_t>(rows_.size(), 3, kRows);
+  shown.height = fixed(kRow * static_cast<float>(1 + rows) + kFrame);
+  return shown;
+}
+
+std::string PrivacyPage::summary(const Row &row) const {
+  std::vector<std::string> parts;
+  auto counted = [&](size_t count, const char *one, const char *many) {
+    if (count) {
+      parts.push_back(std::to_string(count) + " " + (count == 1 ? one : many));
+    }
+  };
+  if (row.application) {
+    const auto &application = applications_[*row.application];
+    size_t folders = application.folders.size();
+    for (const auto &item : application.approved) {
+      if (item.kind == static_cast<uint16_t>(::Item::Kind::FOLDER)) {
+        ++folders;
+      } else {
+        parts.push_back(shortName(item));
+      }
+    }
+    counted(folders, "folder", "folders");
+    counted(application.recent.size(), "recent document", "recent documents");
+  }
+  counted(static_cast<size_t>(
+              std::ranges::count_if(row.keys, [&](size_t index) { return keys_[index].allowed; })),
+          "key", "keys");
+  std::string text;
+  for (const auto &part : parts) {
+    text += (text.empty() ? "" : ", ") + part;
+  }
+  return text;
+}
+
+ui::Element PrivacyPage::details(const Row &shown) {
+  using namespace ui;
   auto enabled = !busy_;
-  for (size_t index = 0; index < applications_.size(); ++index) {
-    const auto &application = applications_[index];
-    auto key = "privacy-" + std::to_string(index);
-    std::vector<Element> parts;
-    parts.push_back(label(key + "-name", nameOf(application.program), LabelStyle::Heading));
-    if (application.program.starts_with('/')) {
-      parts.push_back(label(key + "-path", application.program, LabelStyle::Secondary));
+  std::vector<Element> parts;
+  parts.push_back(label("privacy-name", shown.name, LabelStyle::Heading));
+  // What the row is, with the button that acts on it after.
+  auto acting = [&](std::string id, std::string text, Element button, LabelStyle style = {}) {
+    parts.push_back(row(id, {label(id + "-text", std::move(text), style), std::move(button)}));
+  };
+  auto pressed = [&](std::string id, std::string text, std::string tooltip,
+                     std::function<void()> run) {
+    auto made =
+        button(std::move(id), std::move(text), {lifetime_.token(), std::move(run)}, enabled);
+    made.tooltip = std::move(tooltip);
+    return made;
+  };
+
+  if (shown.application) {
+    const auto &application = applications_[*shown.application];
+    const auto &program = application.program;
+    if (program.starts_with('/')) {
+      parts.push_back(label("privacy-path", program, LabelStyle::Secondary));
     }
     for (size_t item = 0; item < application.approved.size(); ++item) {
       const auto &approved = application.approved[item];
-      auto id = key + "-approved" + std::to_string(item);
-      parts.push_back(row(id, {label(id + "-text", "Allowed: " + approved.text),
-                               button(id + "-revoke", "Revoke",
-                                      {lifetime_.token(),
-                                       [this, program = application.program, approved] {
-                                         perform({Change::kRevoke, program, approved, {}});
-                                       }},
-                                      enabled)}));
+      auto id = "privacy-approved" + std::to_string(item);
+      acting(id, approved.text,
+             pressed(
+                 id + "-revoke", "Revoke", "Takes it away from the next time it starts.",
+                 [this, program, approved] { perform({Change::kRevoke, program, approved, {}}); }));
     }
     for (size_t item = 0; item < application.declined.size(); ++item) {
-      auto id = key + "-declined" + std::to_string(item);
-      parts.push_back(
-          label(id, "Not allowed: " + application.declined[item].text, LabelStyle::Secondary));
-    }
-    // Recent documents, the files it was given, as one line until shown one by one.
-    if (!application.recent.empty()) {
-      auto id = key + "-recent";
-      auto shown = expanded_.contains(application.program);
-      auto count = application.recent.size();
-      parts.push_back(row(id, {label(id + "-count", "Recent documents: " + std::to_string(count)),
-                               button(id + "-show", shown ? "Hide" : "Show",
-                                      {lifetime_.token(),
-                                       [this, program = application.program, shown] {
-                                         if (shown) {
-                                           expanded_.erase(program);
-                                         } else {
-                                           expanded_.insert(program);
-                                         }
-                                         if (host_) {
-                                           host_->invalidate();
-                                         }
-                                       }},
-                                      enabled),
-                               button(id + "-forget", "Forget All",
-                                      {lifetime_.token(),
-                                       [this, program = application.program] {
-                                         perform({Change::kForgetRecent, program, {}, {}});
-                                       }},
-                                      enabled)}));
-      for (size_t file = 0; shown && (file < count); ++file) {
-        const auto &given = application.recent[file];
-        auto fileId = id + std::to_string(file);
-        parts.push_back(
-            row(fileId, {label(fileId + "-path", given.path + (given.write ? " (to change)" : "")),
-                         button(fileId + "-forget", "Forget",
-                                {lifetime_.token(),
-                                 [this, program = application.program, path = given.path] {
-                                   perform({Change::kForgetRecent, program, {}, path});
-                                 }},
-                                enabled)}));
-      }
+      parts.push_back(label("privacy-declined" + std::to_string(item),
+                            "Not allowed: " + application.declined[item].text,
+                            LabelStyle::Secondary));
     }
     for (size_t folder = 0; folder < application.folders.size(); ++folder) {
       const auto &chosen = application.folders[folder];
-      auto id = key + "-folder" + std::to_string(folder);
-      parts.push_back(row(id, {label(id + "-path", (chosen.write ? "Sees and changes the folder "
-                                                                 : "Sees the folder ") +
-                                                       chosen.path),
-                               button(id + "-revoke", "Revoke",
-                                      {lifetime_.token(),
-                                       [this, program = application.program, path = chosen.path] {
-                                         perform({Change::kForgetFolder, program, {}, path});
-                                       }},
-                                      enabled)}));
+      auto id = "privacy-folder" + std::to_string(folder);
+      acting(id, (chosen.write ? "Sees and changes " : "Sees ") + chosen.path,
+             pressed(id + "-remove", "Remove",
+                     "It no longer sees the folder from the next time it starts.",
+                     [this, program, path = chosen.path] {
+                       perform({Change::kForgetFolder, program, {}, path});
+                     }));
     }
-    parts.push_back(
-        row(key + "-add",
-            {spacer(key + "-add-gap"),
-             button(key + "-add-read", "Add Folder...",
-                    {lifetime_.token(),
-                     [this, program = application.program] { addFolder(program, false); }},
-                    enabled),
-             button(key + "-add-write", "Add Folder to Change...",
-                    {lifetime_.token(),
-                     [this, program = application.program] { addFolder(program, true); }},
-                    enabled)}));
-    if (!application.approved.empty() || !application.declined.empty()) {
+    parts.push_back(row("privacy-add",
+                        {spacer("privacy-add-gap"),
+                         pressed("privacy-add-read", "Add Folder...",
+                                 "It sees the folder you choose every time it starts.",
+                                 [this, program] { addFolder(program, false); }),
+                         pressed("privacy-add-write", "Add Folder to Change...",
+                                 "It sees and changes the folder you choose every time it starts.",
+                                 [this, program] { addFolder(program, true); })}));
+    // Recent documents, the files it was given, as one line until shown one by one.
+    if (!application.recent.empty()) {
+      auto listed = expanded_.contains(program);
+      auto count = application.recent.size();
+      auto counted = label("privacy-recent-count", "Recent documents: " + std::to_string(count));
+      counted.tooltip = "Documents you opened with it, which it may open again.";
       parts.push_back(
-          row(key + "-answers", {spacer(key + "-answers-gap"),
-                                 button(key + "-ask", "Ask Again",
-                                        {lifetime_.token(),
-                                         [this, program = application.program] {
-                                           perform({Change::kForgetAnswers, program, {}, {}});
-                                         }},
-                                        enabled)}));
+          row("privacy-recent",
+              {std::move(counted),
+               pressed("privacy-recent-show", listed ? "Hide" : "Show", {},
+                       [this, program, listed] {
+                         if (listed) {
+                           expanded_.erase(program);
+                         } else {
+                           expanded_.insert(program);
+                         }
+                         if (host_) {
+                           host_->invalidate();
+                         }
+                       }),
+               pressed("privacy-recent-forget", "Forget All", "It is not given them again.",
+                       [this, program] { perform({Change::kForgetRecent, program, {}, {}}); })}));
+      for (size_t file = 0; listed && (file < count); ++file) {
+        const auto &given = application.recent[file];
+        auto id = "privacy-recent" + std::to_string(file);
+        acting(id, given.path + (given.write ? " (to change)" : ""),
+               pressed(id + "-forget", "Forget", "It is not given the document again.",
+                       [this, program, path = given.path] {
+                         perform({Change::kForgetRecent, program, {}, path});
+                       }));
+      }
     }
-    rows.push_back(column(key, std::move(parts)));
   }
 
-  // Answers about keys, by who was given them.
-  for (size_t index = 0; index < keys_.size();) {
-    const auto &first = keys_[index];
-    auto key = "privacy-keys-" + std::to_string(index);
-    std::vector<Element> parts;
-    auto heading = first.asker;
-    if (heading.starts_with("the ")) {
-      heading = heading.substr(4);
-      heading[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(heading[0])));
-    }
-    parts.push_back(label(key + "-name", heading, LabelStyle::Heading));
-    for (; (index < keys_.size()) && (keys_[index].sandbox == first.sandbox); ++index) {
-      const auto &answer = keys_[index];
-      auto id = key + "-" + std::to_string(index);
-      parts.push_back(row(
-          id, {label(id + "-text", (answer.allowed ? "May use " : "Not allowed: ") + answer.text),
-               button(id + "-ask", "Ask Again",
-                      {lifetime_.token(),
-                       [this, sandbox = answer.sandbox, identifier = answer.key] {
-                         perform({Change::kForgetKey, sandbox, {}, identifier});
-                       }},
-                      enabled)}));
-    }
-    rows.push_back(column(key, std::move(parts)));
+  for (auto index : shown.keys) {
+    const auto &answer = keys_[index];
+    auto id = "privacy-key" + std::to_string(index);
+    acting(id, (answer.allowed ? "May use " : "Not allowed: ") + answer.text,
+           pressed(id + "-ask", "Ask Again", "Asks again the next time it uses the key.",
+                   [this, sandbox = answer.sandbox, identifier = answer.key] {
+                     perform({Change::kForgetKey, sandbox, {}, identifier});
+                   }));
   }
-  for (auto &section : rows) {
-    section.width = ui::fill().atMost(kWidest);
+
+  if (shown.application && (!applications_[*shown.application].approved.empty() ||
+                            !applications_[*shown.application].declined.empty())) {
+    parts.push_back(row("privacy-answers",
+                        {spacer("privacy-answers-gap"),
+                         pressed("privacy-ask", "Ask Again",
+                                 "Forgets your answers, so it asks again the next time it opens.",
+                                 [this, program = applications_[*shown.application].program] {
+                                   perform({Change::kForgetAnswers, program, {}, {}});
+                                 })}));
   }
-  return rows;
+  return column("privacy-details", std::move(parts));
+}
+
+void PrivacyPage::arrange() {
+  rows_.clear();
+  for (size_t index = 0; index < applications_.size(); ++index) {
+    rows_.push_back(
+        {nameOf(applications_[index].program), applications_[index].program, index, {}});
+  }
+  // An answer about a key goes with the application its sandbox is for, as the Loader names an
+  // opened application's sandbox, or else with a row of its sandbox's own.
+  for (size_t index = 0; index < keys_.size(); ++index) {
+    const auto &answer = keys_[index];
+    auto found = std::ranges::find_if(rows_, [&](const Row &row) {
+      return row.application && (std::string(kApplicationSandbox) + row.name == answer.sandbox);
+    });
+    if (found == rows_.end()) {
+      found = std::ranges::find(rows_, answer.sandbox, &Row::identity);
+    }
+    if (found == rows_.end()) {
+      auto name = answer.asker;
+      if (name.starts_with("the ")) {
+        name = name.substr(4);
+        name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+      }
+      rows_.push_back({name, answer.sandbox, std::nullopt, {}});
+      found = rows_.end() - 1;
+    }
+    found->keys.push_back(index);
+  }
+  std::ranges::stable_sort(rows_, [](const Row &left, const Row &right) {
+    return std::ranges::lexicographical_compare(left.name, right.name, [](char a, char b) {
+      return std::tolower(static_cast<unsigned char>(a)) <
+             std::tolower(static_cast<unsigned char>(b));
+    });
+  });
+  auto found = std::ranges::find(rows_, chosen_, &Row::identity);
+  if (found == rows_.end()) {
+    found = rows_.begin();
+  }
+  selected_.set(found == rows_.end() ? std::nullopt : std::optional<size_t>(found - rows_.begin()));
+  chosen_ = found == rows_.end() ? std::string() : found->identity;
 }
 
 void PrivacyPage::perform(Request request) {
@@ -245,7 +347,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     item.setName(request.item.name.c_str());
     item.setWrite(request.item.write);
     status = (co_await revoke.send()).status();
-    done = "Taken away. " + name + " does without it from the next time it starts.";
+    done = "Revoked for " + name + ".";
     break;
   }
   case Change::kForgetRecent: {
@@ -253,16 +355,15 @@ base::Async<bool> PrivacyPage::run(Request request) {
     forget.setApplication(request.program.c_str());
     forget.setPath(request.token.c_str());
     status = (co_await forget.send()).status();
-    done = request.token.empty()
-               ? "Forgotten. " + name + " is not given its recent documents again."
-               : "Forgotten. " + name + " is not given the file again.";
+    done = request.token.empty() ? "Forgot " + name + "'s recent documents."
+                                 : "Forgot the document for " + name + ".";
     break;
   }
   case Change::kForgetAnswers: {
     auto forget = policy.forgetAnswersRequest();
     forget.setProgram(request.program.c_str());
     status = (co_await forget.send()).status();
-    done = name + " asks again the next time it is opened.";
+    done = name + " asks again the next time it opens.";
     break;
   }
   case Change::kForgetFolder: {
@@ -270,7 +371,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     forget.setApplication(request.program.c_str());
     forget.setPath(request.token.c_str());
     status = (co_await forget.send()).status();
-    done = "Taken away. " + name + " does not see the folder from the next time it starts.";
+    done = "Removed the folder for " + name + ".";
     break;
   }
   case Change::kForgetKey: {
@@ -278,7 +379,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     forget.setSandbox(request.program.c_str());
     forget.setKey(request.token.c_str());
     status = (co_await forget.send()).status();
-    done = "Forgotten. You are asked again the next time the key is used there.";
+    done = "Forgot the answer.";
     break;
   }
   }
@@ -325,6 +426,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     keys_.push_back({answer.getSandbox().cStr(), answer.getKey().cStr(), answer.getAllowed(),
                      answer.getAsker().cStr(), answer.getText().cStr()});
   }
+  arrange();
   loaded_ = true;
   if (request.change != Change::kNone) {
     status_ = (status == SystemCallError::kSuccess)

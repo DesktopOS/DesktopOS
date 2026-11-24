@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <ui/controls.h>
@@ -15,10 +16,11 @@ namespace desktop::ui {
 class WindowHost;
 } // namespace desktop::ui
 
-// The Settings window's Privacy page: what each application was approved on its review sheet, its
-// recent documents and the folders chosen for it, and whether each sandbox may use the person's
-// keys, each of which can be taken away, as the Policy service keeps them, and a folder can be
-// chosen for an application in the system's Choose Folder dialog. See README.md#privacy.
+// The Settings window's Privacy page: a table of the applications and sandboxes, each with a
+// summary of what it was allowed, and below it the one selected: what it was approved on its review
+// sheet, its recent documents, the folders chosen for it and whether it may use the person's keys,
+// each of which can be taken away, as the Policy service keeps them, and a folder can be chosen for
+// it in the system's Choose Folder dialog. See README.md#privacy.
 namespace desktop::settings {
 
 class PrivacyPage {
@@ -75,7 +77,24 @@ private:
     std::string token;
   };
 
+  // A row of the table: an application, with any answers about keys for its sandbox, or a sandbox
+  // that is not an application's, with its answers.
+  struct Row {
+    std::string name;
+    // The application's program, or the sandbox, which the selection follows as rows come and go.
+    std::string identity;
+    std::optional<size_t> application;
+    std::vector<size_t> keys;
+  };
+
   std::vector<ui::Element> view();
+  ui::Element table();
+  // The selected row's details and what can be done about them.
+  ui::Element details(const Row &row);
+  // What `row` was allowed, in a line.
+  std::string summary(const Row &row) const;
+  // Makes the rows from the applications and the answers about keys, keeping the selection.
+  void arrange();
   void perform(Request request);
   base::Async<bool> run(Request request);
   // Shows the Choose Folder dialog for `program`, to see the folder chosen, and to change it with
@@ -91,6 +110,9 @@ private:
   // The applications whose recent documents are shown one by one.
   std::set<std::string> expanded_;
   std::vector<KeyAnswer> keys_;
+  std::vector<Row> rows_;
+  ui::State<std::optional<size_t>> selected_{std::nullopt};
+  std::string chosen_;
   bool loaded_ = false, busy_ = false;
 };
 } // namespace desktop::settings
