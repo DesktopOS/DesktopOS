@@ -10,9 +10,12 @@ python3 tools/run.py test x86_64 --headless
 python3 tools/run.py test x86_64 --headless --hardware
 ```
 
-A headless run fails if the suite has not finished within `--timeout` seconds (300 by
-default). A passing suite logs how long its tests took in total and which were slowest,
-which is where to look when a run approaches that limit.
+A headless run fails if the suite has not finished within `--timeout` seconds of QEMU
+starting, boot included: 300 by default, or 600 where QEMU emulates the processor rather
+than running the guest on the host's, as it does for x86_64 on Apple silicon. The limit is
+on the whole run, not on each test, so a run that reaches it stops wherever the suite has
+got to, and a slower run stops earlier. A passing suite logs how long its tests took in
+total and which were slowest, which is where to look when a run approaches that limit.
 
 ## Running some tests
 

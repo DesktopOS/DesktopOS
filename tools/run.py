@@ -133,6 +133,13 @@ LOCKUP_RESET_SECONDS = 75.0
 # that comes before the kernel reports the lockup.
 LOCKUP_MARKER = "LOCKUP requested"
 
+# How long a headless run waits by default for the suite to pass or the shell to be ready, counted from starting QEMU,
+# so the boot and every test share it. Where QEMU translates the guest's instructions (TCG) rather than running them on
+# the host's processor, as for an x86-64 guest on Apple silicon, the whole suite takes about twice as long, so it waits
+# twice as long.
+TIMEOUT_SECONDS = 300.0
+EMULATED_TIMEOUT_SECONDS = 600.0
+
 
 class Qmp:
     def __init__(self, path: str, deadline: float):
@@ -1247,6 +1254,26 @@ def attach_audio(command: list[str], architecture: str, backend: str, controller
             command += ["-device", device + ",audiodev=audio0,streams=1"]
 
 
+def runs_on_host(command: list[str]) -> bool:
+    """Whether QEMU runs the guest's instructions on the host's processor through an accelerator, such as HVF or KVM,
+    rather than translating them with TCG: an accelerator other than tcg first in the machine's `accel=` or in
+    `-accel`, or -enable-kvm."""
+    if "-enable-kvm" in command:
+        return True
+
+    for option, value in zip(command, command[1:]):
+        if option == "-accel":
+            accelerators = value.split(",")[0]
+        elif option in ("-M", "-machine"):
+            accelerators = next((part[len("accel=") :] for part in value.split(",") if part.startswith("accel=")), "")
+        else:
+            continue
+        if accelerators and accelerators.split(":")[0] != "tcg":
+            return True
+
+    return False
+
+
 def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
     """The machine the build describes, staged in the mode's directory with the media its arguments name relative to
     it, since QEMU runs there."""
@@ -1835,8 +1862,9 @@ def main() -> int:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=300.0,
-        help="how long a headless run waits (seconds); each boot of --install waits this long",
+        help="how long a headless run waits (seconds), boot included; each boot of --install waits this long. By"
+        f" default {int(TIMEOUT_SECONDS)}, or {int(EMULATED_TIMEOUT_SECONDS)} where QEMU emulates the processor rather"
+        " than running the guest on the host's, as for x86_64 on Apple silicon",
     )
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
@@ -1945,6 +1973,8 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
+    if arguments.timeout is None:
+        arguments.timeout = TIMEOUT_SECONDS if runs_on_host(command) else EMULATED_TIMEOUT_SECONDS
     controllers = audio_controllers(arguments.audio_device, arguments.architecture)
     if "hda" in controllers and not arguments.audio:
         raise SystemExit("--audio-device hda requires --audio.")
