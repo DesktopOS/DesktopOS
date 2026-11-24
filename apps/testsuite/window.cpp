@@ -2618,7 +2618,7 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
                "Settings' window host holds its async work during held presentation");
   } else {
     test.check(co_await eventually(test, [&] { return !application.form.busy; }) &&
-                   application.form.status.starts_with("Preview updated"),
+                   application.form.status == "Applied.",
                "Settings async completion updates the declaration");
   }
   event.kind = compositor::Input::kClose;

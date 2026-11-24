@@ -1,7 +1,7 @@
 # Settings
 
 Run `Settings` from the launcher or a shell. Its window opens
-[floating](../../services/windows.md#floating-windows) in the middle of the screen, 616 by 540
+[floating](../../services/windows.md#floating-windows) in the middle of the screen, 760 by 620
 units, or as much of that as fits.
 
 One Settings window runs at a time: Settings declares a
@@ -51,9 +51,8 @@ automatic. `"x-ui-hidden": true` shows no control for a key the form still loads
 
 The list of pages runs down the window's left side, above a [status bar](../../library/ui/README.md#status-bars)
 along its bottom edge. Settings scroll in the space beside the list, above an etched line and
-Restore defaults on the left, Apply on the right. The window opens with room for 480 units of them
-(`Form::kWidth`), scroll bar included, and they fill it as it is resized, the bar and Apply at its
-right edge. Object and array headings use bold text and extra space around their rows. The viewport
+Restore defaults on the left, Apply on the right. They fill the space as the window is resized, the
+bar and Apply at its right edge. Object and array headings use bold text and extra space around their rows. The viewport
 grows with the window; arrays retain their own bounded scrolling inside it. Each page keeps its
 scroll position while another is shown.
 
@@ -185,7 +184,7 @@ asks the compositor to put it there (`Compositor.placeOutput`), which moves it t
 touch another without overlapping, and lines it up with a neighbor within a few units
 ([windows.md](../../services/windows.md#workspaces)); the picture then shows where it went. The
 compositor keeps that for the set of displays connected. Below the picture each display has its
-mode, its connector, whether it is built in or in use, a Resolution drop-down of the modes it
+connector, whether it is built in or in use, a Resolution drop-down of the modes it
 offers, each that the display's driver says it sends with its color subsampled marked "(subsampled
 color)" (`subsampled` in `OutputMode`, [display.capnp](../../drivers/display.capnp)), and a Scale
 drop-down of the scales `system.display`'s schema presets, which write its entry
@@ -196,8 +195,8 @@ Automatic, which is what its EDID says, sRGB, Display P3, Adobe RGB, and the ICC
 took the display to show and how much of sRGB and Display P3 that covers (`DisplayColor`). The
 built-in display also has a Brightness slider, which writes `system.display.brightness` as it
 moves. Last, the Night light section: when (off, sunset to sunrise, or between two times chosen by
-the half hour) and a Warmth slider, which write `system.display`'s `nightLight`, `nightFrom`,
-`nightTo` and `nightTemperature` at each change. See
+the half hour) and a Warmth slider with its color temperature beside it, which write
+`system.display`'s `nightLight`, `nightFrom`, `nightTo` and `nightTemperature` at each change. See
 [color management](../../services/color-proposal.md). The page reads the displays each time it is
 chosen and after each change, waiting up to a second for the compositor to take a scale or color
 and five for it to light the display at a mode; a display plugged in while it is shown appears the

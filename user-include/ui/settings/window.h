@@ -107,7 +107,7 @@ public:
     // Its own, not a window a test made for it. Half the screen, where a floating window opens with
     // no size of its own, is too little to read a form in. The compositor keeps it on the screen.
     if (own) {
-      (void)co_await host.window().setSize(width(), kHeight);
+      (void)co_await host.window().setSize(width(), height());
       if (!running_) {
         co_return;
       }
@@ -131,13 +131,12 @@ public:
   void close() { host.close(); }
 
 private:
-  // The size it asks for, in logical units: the form's width and its margins, and with several
-  // pages, room for the list of them beside it.
-  static constexpr uint32_t kHeight = 540;
-  uint32_t width() const {
-    constexpr auto kForm = static_cast<uint32_t>(Form::kWidth) + 16;
-    return registry_.domains().size() + form.pages.size() > 1 ? kForm + 120 : kForm;
-  }
+  // The size it asks for, in logical units. With several pages, as the system's Settings window
+  // has, room for the list of them and a page wider than Form::kWidth beside it; with one domain,
+  // as an application's settings window has, the form's width and its margins.
+  bool paged() const { return registry_.domains().size() + form.pages.size() > 1; }
+  uint32_t width() const { return paged() ? 760 : static_cast<uint32_t>(Form::kWidth) + 16; }
+  uint32_t height() const { return paged() ? 620 : 540; }
 
   // The form. A file dialog over it is the Open service's, in a dialog of this window.
   ui::Element view() { return form.view(); }
@@ -202,14 +201,13 @@ private:
       co_return false;
     }
     form.busy = false;
-    form.status = "Preview updated; preferences saved.";
+    form.status = "Applied.";
     co_return true;
   }
   void loadModel() {
     form.build(registry_);
     form.select(options_.domain);
-    form.status = form.empty() ? "No settings schemas are installed."
-                               : "Loaded settings; changes are saved under /User/Settings.";
+    form.status = form.empty() ? "No settings schemas are installed." : "";
   }
 
   // Follows each domain's user file while the window is open, so a value changed by another

@@ -76,7 +76,7 @@ void MediaPage::save() {
   Diagnostic error;
   auto store = domain::open({}, "system.media", error);
   if (store && store->set("disabled", Value(std::move(disabled)), error) && store->save(error)) {
-    status_ = "Saved. A film or recording opened from now on uses what is turned on.";
+    status_ = "Saved.";
   } else {
     status_ = "The media extensions' settings could not be saved: " + error.format();
   }
@@ -88,12 +88,8 @@ void MediaPage::save() {
 std::vector<ui::Element> MediaPage::view() {
   using namespace ui;
   std::vector<Element> sections;
-  sections.push_back(paragraph(
-      "media-introduction",
-      "Programs installed in /User/Apps that play film and sound formats the system cannot play "
-      "itself. One is used only for what the system has no reader or decoder of its own for, and "
-      "runs apart from everything else, seeing nothing but the file it plays. Turning one off "
-      "applies to what is opened from then on."));
+  sections.push_back(
+      paragraph("media-introduction", "Extensions play formats the system cannot play itself."));
   if (extensions_.empty()) {
     sections.push_back(
         label("media-none", "No media extension is installed.", LabelStyle::Secondary));
@@ -119,8 +115,9 @@ std::vector<ui::Element> MediaPage::view() {
     if (!extension.unknown.empty()) {
       parts.push_back(
           paragraph(key + "-unknown",
-                    "Also names, unknown to the system and never used: " +
-                        listed(extension.unknown, [](const std::string &name) { return name; })));
+                    "Not recognized: " +
+                        listed(extension.unknown, [](const std::string &name) { return name; }),
+                    LabelStyle::Secondary));
     }
     parts.push_back(checkbox(key + "-used", "Use", Binding<bool>(extension.used),
                              {lifetime_.token(), [this] { save(); }}));

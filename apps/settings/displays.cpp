@@ -222,11 +222,6 @@ std::vector<ui::Element> DisplaysPage::view() {
   }
 
   std::vector<Element> top;
-  top.push_back(paragraph(
-      "displays-introduction",
-      "Drag a display to where it sits beside the others: the pointer crosses from one to the "
-      "next where they meet. Each set of displays is remembered as you arrange it, and comes back "
-      "that way when you connect the same displays again."));
   if (!loaded_) {
     top.push_back(label("displays-reading", "Reading the displays…", LabelStyle::Secondary));
   } else if (inUse.empty()) {
@@ -238,7 +233,9 @@ std::vector<ui::Element> DisplaysPage::view() {
         perform({.place = identifier, .x = x, .y = y});
       }
     };
-    top.push_back(arrangement("displays-arrangement", inUse, placed));
+    auto arranged = arrangement("displays-arrangement", inUse, placed);
+    arranged.tooltip = "Drag a display to where it sits beside the others.";
+    top.push_back(std::move(arranged));
   }
   sections.push_back(column("displays-arranged", std::move(top)));
 
@@ -253,14 +250,12 @@ std::vector<ui::Element> DisplaysPage::view() {
     auto heading =
         display.inUse ? std::to_string(index + 1) + "  " + display.title() : display.title();
     parts.push_back(label(key + "-name", heading, LabelStyle::Heading));
+    // Its connector; the resolution drop-down below says its mode.
     std::string about = display.connector;
     if (display.builtIn) {
       about += ", built in";
     }
-    if (display.inUse) {
-      about = std::to_string(display.pixelWidth) + " × " + std::to_string(display.pixelHeight) +
-              " pixels on " + about;
-    } else {
+    if (!display.inUse) {
       about += ", not in use";
     }
     parts.push_back(label(key + "-about", about, LabelStyle::Secondary));
@@ -385,10 +380,6 @@ ui::Element DisplaysPage::nightView() {
   using namespace ui;
   std::vector<Element> parts;
   parts.push_back(label("night-name", "Night light", LabelStyle::Heading));
-  parts.push_back(label("night-about",
-                        "Makes every display's colors warmer at night, where its display engine "
-                        "can.",
-                        LabelStyle::Secondary));
   auto written = [token = lifetime_.token(), this] {
     auto alive = token.lock();
     if (alive && *alive) {
@@ -424,13 +415,14 @@ ui::Element DisplaysPage::nightView() {
   }
   auto warmth = label("night-warmth-label", "Warmth");
   warmth.width = fixed(kCaptionWidth);
-  parts.push_back(row("night-warming", {std::move(warmth),
-                                        slider("night-warmth", "Warmth", nightWarmth_.bind(), 1900,
-                                               6500, 100, 500, {lifetime_.token(), written})}));
-  parts.push_back(label("night-warmth-about",
-                        std::to_string(static_cast<int>(std::lround(nightWarmth_.get()))) +
-                            " K: 6500 changes nothing, and lower is warmer.",
-                        LabelStyle::Secondary));
+  auto warming = slider("night-warmth", "Warmth", nightWarmth_.bind(), 1900, 6500, 100, 500,
+                        {lifetime_.token(), written});
+  warming.tooltip = "Lower is warmer; 6500 K changes nothing.";
+  // A readout as wide as the form's sliders have.
+  auto kelvin = label("night-warmth-value",
+                      std::to_string(static_cast<int>(std::lround(nightWarmth_.get()))) + " K");
+  kelvin.width = fixed(64);
+  parts.push_back(row("night-warming", {std::move(warmth), std::move(warming), std::move(kelvin)}));
   return column("night", std::move(parts));
 }
 
@@ -534,8 +526,8 @@ base::Async<bool> DisplaysPage::run(Request request) {
     place.setX(request.x);
     place.setY(request.y);
     auto placed = co_await place.send();
-    status_ = placed.ok() ? std::string("Placed. The pointer crosses where the displays meet.")
-                          : "Could not place the display: " + describe(placed.status());
+    status_ = placed.ok() ? std::string("Moved the display.")
+                          : "Could not move the display: " + describe(placed.status());
   }
 
   // The compositor follows the setting on its own, so the displays are read again until it has.

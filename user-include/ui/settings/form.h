@@ -129,8 +129,8 @@ public:
   std::string status = "Preview preferences; changes stay in this window.";
   std::function<void()> save;
 
-  // How wide the settings, or a page, and the buttons below them are, scroll bar included, when a
-  // settings window opens. They grow and shrink with the window after that.
+  // How wide the settings and the buttons below them are, scroll bar included, when an
+  // application's settings window opens. They grow and shrink with the window after that.
   static constexpr float kWidth = 480;
   // How narrow a column of settings can be. A window wide enough for two or more of these, when one
   // column would scroll, flows the page's sections down columns side by side (ui::flow).
