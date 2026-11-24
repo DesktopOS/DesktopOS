@@ -319,6 +319,12 @@ enum WindowRole {
   # or button reaches it only once it has been on screen for half a second, and then only if its
   # press did. One at a time. See services/windows.md, The trusted path.
   trusted @3;
+
+  # The lock screen: placed, drawn and given input as a trusted window is, but shown only while the
+  # session is locked (Compositor.lock), when it is the one window shown on any output and the
+  # only one input reaches. Only a program given `windows:lock` may make one, one at a time. See
+  # services/windows.md, The locked session.
+  lock @4;
 }
 
 # How a tiled window asks to open. A person can still move it anywhere else afterward.
@@ -871,6 +877,18 @@ interface Compositor {
   # again replaces what it was allowed. kAccessDenied without `windows:activate`. See
   # services/windows.md, Activation.
   allowActivation @24 (session :UInt64) -> ();
+
+  # Locks the session, as Super+L does: every window but the lock screen's (WindowRole.lock) is
+  # hidden from every output, which shows its wallpaper, and the pointer and keyboard reach nothing
+  # else; the compositor's shortcuts do nothing. It stays locked, whether or not a lock screen is
+  # open, until unlock is asked. kAccessDenied without `windows:lock`. See services/windows.md,
+  # The locked session.
+  lock @25 () -> ();
+  unlock @26 () -> ();
+
+  # Whether the session is locked, answered at once when `since` is not the current generation and
+  # otherwise when it changes, as brightness answers. kAccessDenied without `windows:lock`.
+  locked @27 (since :UInt32) -> (locked :Bool, generation :UInt32);
 }
 
 interface Window {

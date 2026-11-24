@@ -671,6 +671,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
   shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFloat);
   shortcuts.bind(code(::Key::J), Modifier::kNone, Command::kHints);
+  shortcuts.bind(code(::Key::L), Modifier::kNone, Command::kLock);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleaseCapture);
 
@@ -797,6 +798,7 @@ constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kDeleteWorkspace, "Delete the workspace"},
     {desktop::compositor::Command::kWorkspaceToLeft, "Move the workspace to a display", "Arrows"},
     {desktop::compositor::Command::kReleaseCapture, "Release keyboard capture"},
+    {desktop::compositor::Command::kLock, "Lock the screen"},
 };
 
 // Caption text for a font at a scale, or null if its family is not installed, which callers must
@@ -1017,6 +1019,16 @@ public:
 
   // Whether a trusted window is open, which keeps another from opening. See WindowRole.trusted.
   bool trustedOpen() const { return trusted_ != 0; }
+
+  // Whether a lock screen is open, which keeps another from opening. See WindowRole.lock.
+  bool lockOpen() const { return lockWindow_ != 0; }
+
+  // The locked session: locking and unlocking it, and Compositor.locked. See services/windows.md,
+  // The locked session.
+  void lockSession();
+  void unlockSession();
+  void locked(desktop::rpc::Compositor::LockedContext context);
+  void answerLocked();
 
   // A trusted window's area for a content size, in logical units, centered on output `key`.
   Rectangle trustedArea(uint32_t width, uint32_t height, uint32_t key) const;
@@ -1644,9 +1656,9 @@ private:
   // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
   void deliver(std::vector<Delivery> &deliveries);
 
-  // Whether a key or button event for the trusted window reaches it; see TrustedInput. Every other
-  // event does.
-  bool passTrusted(const desktop::compositor::Event &event);
+  // Whether a key or button event for the trusted window or the lock screen, `window`, reaches it;
+  // see TrustedInput. Every other event does.
+  bool passTrusted(uint32_t window, const desktop::compositor::Event &event);
 
   // The cursor changed: its image if `image`, or where it is. Tells the display where it draws the
   // cursor, and wakes a pass where the Scene does.
@@ -1747,6 +1759,10 @@ private:
     // which of its keys and buttons reach it. It gives focus back as an interactive HUD surface
     // does. See services/windows.md, The trusted path.
     bool trusted = false;
+
+    // The lock screen (WindowRole.lock), which is placed and given input as the trusted window is,
+    // and so is `trusted` too, but is shown only while the session is locked.
+    bool lock = false;
     uint32_t trustedWidth = kDialogStartWidth;
     uint32_t trustedHeight = kDialogStartHeight;
     desktop::compositor::TrustedInput trustedInput;
@@ -2058,6 +2074,19 @@ private:
   std::vector<Overlay> overlays_;
   uint32_t trusted_ = 0;
   uint32_t nextWindow_ = 1;
+
+  // The locked session: whether it is locked, counted from 1 by each change, the lock screen, and
+  // the window that had focus when it locked, which gets it back. Compositor.locked calls wait for
+  // a change.
+  bool locked_ = false;
+  uint32_t lockedGeneration_ = 1;
+  uint32_t lockWindow_ = 0;
+  uint32_t lockedFocus_ = 0;
+  struct LockedWait {
+    desktop::rpc::Compositor::LockedContext context;
+    uint32_t since = 0;
+  };
+  std::vector<LockedWait> lockedWaits_;
 
   // How long a dragged window has been held over a panel's workspace target, and the timer that
   // shows its workspace when it is due.
@@ -2687,13 +2716,14 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                             const Hud *hud, bool menu, bool dragIcon, bool modeless,
                                             uint32_t panelOutput, uint32_t placement) {
   auto panel = role == ::WindowRole::PANEL;
-  auto trusted = role == ::WindowRole::TRUSTED;
+  auto lock = role == ::WindowRole::LOCK;
+  auto trusted = role == ::WindowRole::TRUSTED || lock;
   // A trusted window is outside the layout as an overlay is, with no dialogs, popups or capture.
   auto overlay = role == ::WindowRole::OVERLAY || trusted;
 
   auto taken = std::ranges::any_of(
       windows_, [panelOutput](const Entry &entry) { return entry.panelOutput == panelOutput; });
-  if ((panel && taken) || (trusted && trusted_)) {
+  if ((panel && taken) || (trusted && !lock && trusted_) || (lock && lockWindow_)) {
     return {};
   }
 
@@ -2898,7 +2928,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (trusted) {
     windows_.back().trusted = true;
     windows_.back().returnFocus = previousFocus;
-    trusted_ = identifier;
+    if (lock) {
+      windows_.back().lock = true;
+      lockWindow_ = identifier;
+    } else {
+      trusted_ = identifier;
+    }
   }
   if (popupOwner) {
     auto &entry = windows_.back();
@@ -2984,10 +3019,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   // typing without being clicked, except a notification, which appears unasked and so takes focus
   // only when pressed, a modeless dialog, which never takes it, and a panel, which takes it only
   // when nothing has it, as the desktop starts: one opened for a display plugged in later leaves
-  // typing where it was.
+  // typing where it was. While the session is locked the lock window alone takes it, and only
+  // then.
   if (!tooltip && !modeless &&
       !(hud && hud->place == desktop::compositor::HudPlace::kNotification) &&
-      !(panel && previousFocus)) {
+      !(panel && previousFocus) && (locked_ == lock)) {
     focus(identifier);
   }
 
@@ -3435,6 +3471,9 @@ void Screen::reap() {
     if (trusted_ == identifier) {
       trusted_ = 0;
     }
+    if (lockWindow_ == identifier) {
+      lockWindow_ = 0;
+    }
     if (dragIcon_ == identifier) {
       dragIcon_ = 0;
     }
@@ -3558,7 +3597,7 @@ bool Screen::startDrag(uint32_t window, std::string application, uint64_t sessio
                        uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX,
                        uint32_t hotspotY, bool carries, desktop::ChannelHandle &icon,
                        desktop::SystemCallError &error) {
-  if (trusted_ || !seat_.canDrag(window)) {
+  if (trusted_ || locked_ || !seat_.canDrag(window)) {
     error = desktop::SystemCallError::kNotReady;
     return false;
   }
@@ -4045,7 +4084,8 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   auto focusing = false;
   for (const auto &delivery : deliveries) {
     focusing = focusing || delivery.event.kind == desktop::compositor::Input::kFocused;
-    if (delivery.window == trusted_ && !passTrusted(delivery.event)) {
+    if (((delivery.window == trusted_) || (delivery.window == lockWindow_)) &&
+        !passTrusted(delivery.window, delivery.event)) {
       continue;
     }
     if (auto *service = windowFor(delivery.window)) {
@@ -4079,8 +4119,8 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   }
 }
 
-bool Screen::passTrusted(const desktop::compositor::Event &event) {
-  auto *entry = entryFor(trusted_);
+bool Screen::passTrusted(uint32_t window, const desktop::compositor::Event &event) {
+  auto *entry = entryFor(window);
   if (!entry) {
     return true;
   }
@@ -4387,10 +4427,11 @@ void Screen::key(uint16_t code, uint8_t action) {
     return;
   }
 
+  // A locked session has no shortcuts: every key goes to the lock screen, if one is open.
   auto captured = seat_.keyboardOwner() != 0 && seat_.keyboardOwner() == seat_.focus();
   auto shortcut = shortcuts_.take(code, action, captured);
   followGuide();
-  if (!shortcut.pass) {
+  if (!shortcut.pass && !locked_) {
     command(shortcut.command, shortcut.argument);
     return;
   }
@@ -4437,6 +4478,9 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     return;
   }
   case Command::kNone:
+    return;
+  case Command::kLock:
+    lockSession();
     return;
 
   case Command::kCopy:
@@ -5644,7 +5688,11 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
 }
 
 uint32_t Screen::dialogOf(uint32_t window) {
-  // Every other window is modal to the trusted window while it is open.
+  // Every other window is modal to the lock screen while the session is locked, and to the trusted
+  // window while it is open.
+  if (locked_ && lockWindow_ && window != lockWindow_) {
+    return lockWindow_;
+  }
   if (trusted_ && window != trusted_) {
     return trusted_;
   }
@@ -5823,6 +5871,10 @@ bool Screen::visible(uint32_t window) {
   const auto *entry = entryFor(window);
   if (!entry || entry->withdrawn || entry->hidden) {
     return false;
+  }
+  // A locked session shows the lock screen alone, which shows at no other time.
+  if (locked_ || entry->lock) {
+    return locked_ && entry->lock;
   }
   if (entry->hud || entry->trusted || entry->dragIcon) {
     return true;
@@ -6419,6 +6471,9 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   // meant for it.
   if (trusted_) {
     toTop(trusted_);
+  }
+  if (lockWindow_) {
+    toTop(lockWindow_);
   }
   // A drag's icon goes above even that, under the pointer it follows.
   if (dragIcon_) {
@@ -7564,6 +7619,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(brightnessWaits_, [&caller](const BrightnessWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  std::erase_if(lockedWaits_, [&caller](const LockedWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
   std::erase_if(workspacesWaits_, [&caller](const WorkspacesWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
@@ -7649,9 +7707,11 @@ desktop::base::Task Screen::present(Output &output) {
     // The trusted window takes input only once it has been on the screen a while, counted from the
     // pass that first drew it.
     auto key = keyOf(output);
-    if (auto *entry = entryFor(trusted_);
-        entry && entry->placedOn == key && drew && entry->service->drawn()) {
-      entry->trustedInput.shown(composited);
+    for (auto window : {trusted_, lockWindow_}) {
+      if (auto *entry = entryFor(window);
+          entry && entry->placedOn == key && drew && entry->service->drawn() && visible(window)) {
+        entry->trustedInput.shown(composited);
+      }
     }
 
     // A pass carries the commits whose damage it took, of the windows in its scene. One on the GPU
@@ -8439,6 +8499,57 @@ void Screen::brighten(double percent) {
   }
 }
 
+void Screen::lockSession() {
+  if (locked_) {
+    return;
+  }
+  locked_ = true;
+  ++lockedGeneration_;
+  lockedFocus_ = seat_.focus();
+
+  // Nothing is dragged or captured across the lock: every window but the lock screen goes.
+  cancelDrag();
+  std::vector<Delivery> deliveries;
+  seat_.releasePointer(deliveries);
+  seat_.releaseKeyboard(deliveries);
+  deliver(deliveries);
+  arrange(lockWindow_);
+  answerLocked();
+  desktop::base::logInfo("The session is locked.");
+  wake();
+}
+
+void Screen::unlockSession() {
+  if (!locked_) {
+    return;
+  }
+  locked_ = false;
+  ++lockedGeneration_;
+  auto *had = entryFor(lockedFocus_);
+  arrange((had && !had->server->finished()) ? lockedFocus_ : 0);
+  answerLocked();
+  desktop::base::logInfo("The session is unlocked.");
+  wake();
+}
+
+void Screen::locked(desktop::rpc::Compositor::LockedContext context) {
+  auto since = context.params().getSince();
+  lockedWaits_.push_back({std::move(context), since});
+  answerLocked();
+}
+
+void Screen::answerLocked() {
+  std::erase_if(lockedWaits_, [this](LockedWait &wait) {
+    if (wait.since == lockedGeneration_) {
+      return false;
+    }
+    wait.context.results().setLocked(locked_);
+    wait.context.results().setGeneration(lockedGeneration_);
+    wait.context.reply();
+    return true;
+  });
+}
+
 void Screen::brightness(desktop::rpc::Compositor::BrightnessContext context) {
   auto since = context.params().getSince();
   brightnessWaits_.push_back({std::move(context), since});
@@ -8537,10 +8648,10 @@ class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
                     uint64_t session, bool desktop, bool trusted, bool automate, bool displays,
-                    bool activate)
+                    bool activate, bool lock)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), desktop_(desktop), trusted_(trusted), automate_(automate),
-        displays_(displays), activate_(activate) {}
+        displays_(displays), activate_(activate), lock_(lock) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -8556,6 +8667,17 @@ public:
         co_return;
       }
       if (screen_.trustedOpen()) {
+        context.fail(desktop::SystemCallError::kBusy);
+        co_return;
+      }
+    } else if (context.params().getRole() == ::WindowRole::LOCK) {
+      if (!lock_) {
+        desktop::base::logWarning("%s may not make a lock screen: it was not given windows:lock.",
+                                  application_.c_str());
+        context.fail(desktop::SystemCallError::kAccessDenied);
+        co_return;
+      }
+      if (screen_.lockOpen()) {
         context.fail(desktop::SystemCallError::kBusy);
         co_return;
       }
@@ -8844,6 +8966,35 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled lock(LockContext context) override {
+    if (!lock_) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.lockSession();
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled unlock(UnlockContext context) override {
+    if (!lock_) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.unlockSession();
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled locked(LockedContext context) override {
+    if (!lock_) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.locked(std::move(context));
+    co_return;
+  }
+
   desktop::base::rpc::Handled windows(WindowsContext context) override {
     if (!automating(context, "list the windows")) {
       co_return;
@@ -8944,6 +9095,9 @@ private:
   bool automate_;
   bool displays_;
   bool activate_;
+
+  // `windows:lock`: the lock screen, and locking and unlocking the session.
+  bool lock_;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -9019,11 +9173,13 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "displays"; });
     auto activate =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "activate"; });
+    auto lock =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "lock"; });
 
     Caller caller;
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(), desktop,
-        trusted, automate, displays, activate);
+        trusted, automate, displays, activate, lock);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

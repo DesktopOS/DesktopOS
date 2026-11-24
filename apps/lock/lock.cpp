@@ -14,15 +14,18 @@
 #include <base/rpc/client.h>
 #include <cstdio>
 #include <cstring>
+#include <lock.capnp.h>
+#include <lock.rpc.h>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
 
-// Unlocks an encrypted volume with its password or recovery key, read from standard input: the key
-// area's slots give the volume's keys, which the VFS passes to the volume's file system. The Lock
-// service will do this at boot and on the unlock screen. See services/encryption-proposal.md.
+// Locks the session, sets the person's password through the Lock service, which asks for it on the
+// trusted path, and unlocks an encrypted volume with its password or recovery key, read from
+// standard input: the key area's slots give the volume's keys, which the VFS passes to the
+// volume's file system. See services/lock.md and services/storage.md#encryption.
 namespace {
 
 namespace lock = desktop::lock;
@@ -45,6 +48,48 @@ const char *why(desktop::SystemCallError status) {
   default:
     return "the request failed";
   }
+}
+
+// `lock` and `lock password`, which the Lock service carries out.
+desktop::base::Task ask(desktop::base::Executor &executor, bool password, int &result) {
+  result = 1;
+  auto opened = co_await desktop::base::openService(executor, "lock");
+  if (!opened.ok()) {
+    fprintf(stderr, "%s: could not reach the Lock service (%ld).\n", kProgram,
+            static_cast<long>(opened.status()));
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       desktop::rpc::Lock::kInterfaceId);
+  desktop::rpc::Lock::Client service(transport);
+  transport.start();
+  auto status = password ? (co_await service.setPasswordRequest().send()).status()
+                         : (co_await service.lockRequest().send()).status();
+  switch (status) {
+  case desktop::SystemCallError::kSuccess:
+    result = 0;
+    if (password) {
+      printf("The password is set.\n");
+    }
+    break;
+  case desktop::SystemCallError::kCanceled:
+    fprintf(stderr, "%s: the password was not changed.\n", kProgram);
+    break;
+  case desktop::SystemCallError::kBusy:
+    fprintf(stderr, "%s: the screen is asking something else; try again once it is answered.\n",
+            kProgram);
+    break;
+  case desktop::SystemCallError::kNotFound:
+    fprintf(stderr, "%s: there is no user volume to keep a password on.\n", kProgram);
+    break;
+  default:
+    fprintf(stderr, "%s: the Lock service refused (%ld).\n", kProgram, static_cast<long>(status));
+    break;
+  }
+  transport.close();
+  executor.stop();
 }
 
 desktop::base::Task unlock(desktop::base::Executor &executor, const Options &options, int &result) {
@@ -156,18 +201,35 @@ desktop::base::Task unlock(desktop::base::Executor &executor, const Options &opt
 
 int usage(int status) {
   auto *out = status ? stderr : stdout;
-  fprintf(out, "usage: lock unlock [--recovery] VOLUME\n"
-               "Unlocks an encrypted volume, VOLUME being where it is mounted, such as\n"
-               "/Volumes/Data, with its password, or with --recovery its recovery key, read\n"
-               "from standard input.\n");
+  fprintf(out, "usage: lock\n"
+               "       lock password\n"
+               "       lock unlock [--recovery] VOLUME\n"
+               "With no command, locks the session, as Super+L does.\n"
+               "  password  sets or changes your password, which the screen asks for\n"
+               "  unlock    unlocks an encrypted volume, VOLUME being where it is mounted, such\n"
+               "            as /Volumes/Data, with its password, or with --recovery its recovery\n"
+               "            key, read from standard input\n");
   return status;
 }
 } // namespace
 
 int main(int argc, char *argv[], char *[]) {
-  if ((argc < 2) || (std::string_view(argv[1]) == "-h") ||
-      (std::string_view(argv[1]) == "--help")) {
-    return usage(argc < 2);
+  if ((argc >= 2) &&
+      ((std::string_view(argv[1]) == "-h") || (std::string_view(argv[1]) == "--help"))) {
+    return usage(0);
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    fprintf(stderr, "%s: could not create an executor.\n", kProgram);
+    return 1;
+  }
+
+  int result = 1;
+  if ((argc == 1) || ((argc == 2) && (std::string_view(argv[1]) == "password"))) {
+    executor.spawn(ask(executor, argc == 2, result));
+    executor.run();
+    return result;
   }
   if (std::string_view(argv[1]) != "unlock") {
     fprintf(stderr, "%s: %s is not a command.\n", kProgram, argv[1]);
@@ -190,13 +252,6 @@ int main(int argc, char *argv[], char *[]) {
     return usage(1);
   }
 
-  desktop::base::Executor executor;
-  if (!executor.valid()) {
-    fprintf(stderr, "%s: could not create an executor.\n", kProgram);
-    return 1;
-  }
-
-  int result = 1;
   executor.spawn(unlock(executor, options, result));
   executor.run();
   return result;

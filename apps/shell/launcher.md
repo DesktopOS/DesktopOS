@@ -28,8 +28,8 @@ and **Power**:
   [Privacy](../settings/README.md#privacy) page follows them. The domains are read once, when the
   Shell starts, since their schemas are on the sealed system volume. The Settings application stays in **Apps** as
   well, opening on the first domain.
-- **Power** lists Sleep, Shut Down and Restart, which call the
-  [Power service](../../services/power.md).
+- **Power** lists Lock, which calls the [Lock service](../../services/lock.md), and Sleep, Shut
+  Down and Restart, which call the [Power service](../../services/power.md).
 
 Delete Workspace, Reset Arrangement, Shut Down and Restart are
 [destructive](../../library/ui/launcher.md#destructive-actions), so reached through a search they

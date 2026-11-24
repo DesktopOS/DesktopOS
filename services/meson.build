@@ -270,6 +270,7 @@ program_sources += {'Power': files('power/power.cpp')}
 program_schemas += {
   'Power': [
     'power',
+    'lock',
     'acpi',
     'gpio',
     'window',
@@ -370,6 +371,28 @@ program_libraries += {'Policy': ['settings', 'ui', 'window', 'skia', 'drawing', 
 program_extra_flags += {'Policy': skia_public_flags + boost_include + openssl_include}
 service_programs += ['Policy']
 package_manifests += files('policy/policy.json')
+
+# The lock screen, and the person's password, set on the trusted path and kept in the user
+# volume's key area; see lock.md. Named apart from the `lock` command, which a build directory on a
+# volume that ignores case could not otherwise hold beside it.
+program_sources += {'LockScreen': files('lock/service.cpp') + lock_slots_source}
+program_schemas += {
+  'LockScreen': [
+    'lock',
+    'window',
+    'keyboard',
+    'pointer',
+    'vfs',
+    'filesystem',
+    'service_registry',
+    'logger',
+  ],
+}
+program_libraries += {'LockScreen': ['settings', 'ui', 'window', 'skia', 'drawing', 'libcrypto']}
+program_extra_flags += {'LockScreen': skia_public_flags + openssl_include}
+service_programs += ['LockScreen']
+package_manifests += files('lock/lockscreen.json')
+capnp_schemas += {'lock': 'services/lock/lock.capnp'}
 capnp_schemas += {'policy': 'services/policy/policy.capnp'}
 
 # Keeps the person's keys and uses them for programs, speaking the ssh-agent protocol on

@@ -1,0 +1,77 @@
+# Locking the session
+
+The session locks on Super+L, from the launcher's Power menu, with `lock`, after
+`system.lock.idle` minutes without input, and around sleep. A locked session shows nothing of
+itself until the person's password is typed, or, with none set, until Enter is pressed. The plan
+this is the second phase of, and what follows it, is
+[encryption-proposal.md](encryption-proposal.md#the-lock-screen).
+
+## The compositor's half
+
+The compositor keeps the session locked ([windows.md](windows.md#the-locked-session)): every
+window but the lock screen's is hidden from every output, which shows its wallpaper, the pointer
+and keyboard reach nothing else, and its shortcuts do nothing. It stays locked until it is asked to
+unlock, whether or not a lock screen is open, so a Lock service that ends leaves the session
+covered. Super+L locks it without asking anyone. `Compositor.lock`, `unlock` and `locked`, and the
+`lock` window role, need `windows:lock`, which only LockScreen and the suite declare.
+
+## The Lock service
+
+[service.cpp](lock/service.cpp) is the program LockScreen, which provides the `lock` service and
+starts at boot ([lockscreen.json](lock/lockscreen.json)). It follows `Compositor.locked`, and
+whenever the session locks it opens the lock window: "Locked", a password field, and Unlock, the
+default button, or with no password set, Unlock alone. A wrong password waits a second before the
+next is taken, twice as long after each one more, up to 30 s. The right one, or Enter without a
+password, unlocks the session.
+
+Its calls ([lock.capnp](lock/lock.capnp)):
+
+- **`lock`** locks the session now. `lock` with no command asks it, and so does the launcher's
+  Lock item. Full access holds the `lock` service, so a shell can lock the screen.
+- **`setPassword`** sets or changes the password on the [trusted
+  path](windows.md#the-trusted-path): the trusted window asks for the current password, if there
+  is one, then the new one twice. A first password also makes a recovery key, which the window
+  shows once until Done. `lock password` asks it. A program that may open the service may ask, but
+  only the person can answer, and only with the current password.
+- **`sleeping`** and **`woke`** are Power's (`lock:power`), described under [Sleeping](#sleeping).
+
+### The person's record
+
+The password is the password slot of the user volume's [key area](storage.md#the-key-area), read
+and written through `Vfs.keyArea` and `Vfs.setKeyArea` (`vfs:unlock`), whether or not the volume is
+encrypted. A first password makes the record: a random 256-bit key, the person's key, wrapped
+under the password and under a new recovery key ([slots.cpp](lock/slots.cpp)). Changing the
+password writes a new password slot over the same key and keeps the rest. Checking a password
+runs Argon2id at 256 MiB on LockScreen's one thread, so its windows do not draw for the fraction of
+a second that takes. Without a user volume (`user=none`), there is no record, and so no password:
+`setPassword` fails with `kNotFound` and the lock screen takes Enter.
+
+### Locking when idle
+
+Every 15 seconds LockScreen asks `Compositor.idle`, and locks the session once there has been no
+input for `system.lock.idle` minutes ([settings.json](lock/settings.json)): 240 by default, apart
+from the display's blanking and the machine's sleeping, and 0 to lock only when asked. It also
+notes when the last input came by the wall clock, which sleeping does not stop.
+
+### Sleeping
+
+Power asks LockScreen to cover the session before it flushes the volumes and suspends the devices
+(`sleeping`), which locks the session without opening the lock screen, and tells it when the
+machine has woken, or failed to sleep (`woke`). It then uncovers the session at once, unless the
+session was locked before the machine slept or the last input was `system.lock.idle` minutes or
+more ago by the wall clock, sleep included; then it opens the lock screen. A display that was dark
+when the machine slept shows nothing until it lights again, by which time the compositor has drawn
+the cover; one that was lit may show its last frame of the session until the first after waking.
+
+## Testing
+
+`useKeySlots` in [lock.cpp](../apps/testsuite/lock.cpp) checks the record: made under a password,
+opened by it and by the recovery key and by nothing else, kept whole when the password changes,
+and a changed slot refused. `useLockedSession` opens a lock window while the session is unlocked,
+which stays hidden, locks the session, sees the suite's other window hidden and the lock window
+focused, refuses a second lock window, and unlocks it, which gives the other window back its
+focus. LockScreen then finds the lock window taken and shows none of its own.
+
+The `locked` [golden image](../tools/drive/README.md) is the lock screen with no password set,
+from Super+L, and pressing Enter brings back the session the `launcher` image shows. Nothing types
+a password at the lock screen in a test: the suite cannot reach it, which is the point of it.

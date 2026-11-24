@@ -7,11 +7,12 @@ the screen with the images in [golden/](golden) at each step:
 | --- | --- |
 | `desktop` | the bar and the wallpaper after boot, once the display has been resized to 1280×800 |
 | `terminal` | a Terminal window opened from the bar's icon, with zsh's prompt |
-| `launcher` | the launcher, opened with Super+Space, with a search typed into it, above the Terminal after `echo Hello, World! $((6*7))` ran in it |
+| `launcher` | the launcher, opened with Super+Space, with a search typed into it, above the Terminal after `echo Hello, World! $((6*7))` ran in it; and again after the session was locked and unlocked |
+| `locked` | the [lock screen](../../services/lock.md) with no password set, over the wallpaper, after Super+L |
 
 Together they exercise booting to the shell, a resize through QEMU's VNC server, a click, typing
-with and without Shift, Enter, a key chord, and drawing the bar, wallpaper, window frames, terminal
-text and the launcher. [tools/drive.py](../drive.py) runs them; its `--help` describes the steps.
+with and without Shift, Enter, a key chord, locking and unlocking the session, and drawing the bar,
+wallpaper, window frames, terminal text, the launcher and the lock screen. [tools/drive.py](../drive.py) runs them; its `--help` describes the steps.
 
 ```bash
 tools/drive.py run aarch64 --fresh tools/drive/goldens.json

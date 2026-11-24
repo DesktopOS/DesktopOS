@@ -29,6 +29,8 @@
 #include <exception>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
+#include <lock.capnp.h>
+#include <lock.rpc.h>
 #include <memory>
 #include <optional>
 #include <power.capnp.h>
@@ -286,6 +288,10 @@ public:
     enterStage(::Power::Stage::SUSPENDING);
     base::logInfo("Suspending: %s", reason.empty() ? "no reason given" : reason.c_str());
 
+    // Covered first, so nothing of the session shows on waking until Lock decides whether to ask
+    // for the password. See services/lock.md#sleeping.
+    (void)co_await tellLock(true);
+
     auto flushed = co_await flushVolumes(false);
     if (flushed) {
       base::logInfo("Flushed %u volume(s); %u failed.", flushed->count, flushed->failed);
@@ -335,6 +341,7 @@ public:
 
     report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
                                               : ::Power::Event::STAGE_CHANGED);
+    (void)co_await tellLock(false);
 
     // A lid closed while this ran, such as while the devices resumed, is acted on now that another
     // suspend can start.
@@ -346,6 +353,22 @@ public:
   }
 
 private:
+  // Tells Lock the machine is about to sleep, which covers the session, or has woken, whether or
+  // not it slept. A Lock that cannot be reached leaves the session as it was.
+  base::Async<bool> tellLock(bool sleeping) {
+    if (!lockClient_ &&
+        !co_await open("lock", rpc::Lock::kInterfaceId, lockTransport_, lockClient_)) {
+      co_return false;
+    }
+    auto status = sleeping ? (co_await lockClient_->sleepingRequest().send()).status()
+                           : (co_await lockClient_->wokeRequest().send()).status();
+    if (status != SystemCallError::kSuccess) {
+      base::logWarning("Lock refused %s with %ld.", sleeping ? "covering the session" : "the wake",
+                       static_cast<long>(status));
+    }
+    co_return status == SystemCallError::kSuccess;
+  }
+
   // Forwards firmware button and battery events to this service's watchers.
   base::Task follow() {
     auto *firmware = co_await reachFirmware();
@@ -1021,6 +1044,8 @@ private:
   // Kept once opened, since prepareDevices runs again just before each power action.
   std::unique_ptr<base::rpc::Client> devicesTransport_;
   std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
+  std::unique_ptr<base::rpc::Client> lockTransport_;
+  std::unique_ptr<rpc::Lock::Client> lockClient_;
 
   bool firmwareReached_ = false;
   std::unique_ptr<base::rpc::Client> firmwareTransport_;

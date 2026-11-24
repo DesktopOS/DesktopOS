@@ -10,5 +10,16 @@
   {"sleep": 1},
   {"type": "Fil"},
   {"sleep": 1},
+  {"golden": "launcher", "ignore": [[1080, 0, 200, 56]]},
+  {"key": "escape"},
+  {"key": "meta-l"},
+  {"sleep": 1},
+  {"golden": "locked"},
+  {"key": "enter"},
+  {"sleep": 1},
+  {"key": "meta-spc"},
+  {"sleep": 1},
+  {"type": "Fil"},
+  {"sleep": 1},
   {"golden": "launcher", "ignore": [[1080, 0, 200, 56]]}
 ]

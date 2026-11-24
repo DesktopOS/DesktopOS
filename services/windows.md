@@ -866,6 +866,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
+| Super+L | Lock the session; see [The locked session](#the-locked-session) |
 | Super, held alone | Show the guide to the keys while it is held; see [The guide to the keys](#the-guide-to-the-keys) |
 
 The stack across a side is, of those along that edge, the one sharing most of it. A
@@ -1860,7 +1861,7 @@ where a picture is drawn and its transparency; the suite checks the refusals.
 
 ## Window roles
 
-`createWindow` takes one of four roles, decided when the window is made and never
+`createWindow` takes one of five roles, decided when the window is made and never
 afterwards: where a window is placed and whether it is in the tiled layout are not
 things a client changes under its own drawing. Floating is not a role: a person moves a
 tiled window between the tree and the [floating layer](#floating-windows), and its client
@@ -1883,6 +1884,9 @@ independently positioned one with `createWindow`, or an owner-anchored one with
 
 **trusted** is the system's own surface for asking a person something, above and modal to
 everything else; see [The trusted path](#the-trusted-path).
+
+**lock** is the lock screen, which shows only while the session is locked; see [The locked
+session](#the-locked-session).
 
 An overlay is outside the layout, so it takes room from nothing and moves nothing
 -- a tiled window beside one is configured as though it were not there. It is
@@ -2168,6 +2172,24 @@ open at a time; a second is `kBusy`.
 
 There is no screen capture or synthesized input, which the trusted path would also have to keep from
 it, and a trusted window cannot offer its controls to [automation](#automation). The suite's `useTrusted` checks the refusals, placement, modality and focus.
+
+## The locked session
+
+While the session is locked, every window but the lock screen is hidden from every output, which
+shows its wallpaper: each hears `hidden`, its buffers are not drawn, and the pointer cannot reach
+it. Keyboard focus goes to the lock screen, the keys and buttons that reach it wait as a trusted
+window's do, and the compositor's shortcuts do nothing; the volume and brightness keys still work.
+Pointer and keyboard capture end, and a drag is cancelled. Unlocking shows every window again and
+gives focus back to the window that had it, if it is still open.
+
+Super+L locks the session, and so does `Compositor.lock`; only `Compositor.unlock` unlocks it, so
+it stays locked, covered, while no lock screen is open. `Compositor.locked` answers whether it is
+and waits for a change, as `brightness` does. The three calls, and a window with the `lock` role,
+need `windows:lock`: a lock window is placed, drawn and given input as a trusted window is, one at
+a time, and is hidden while the session is not locked, when it takes no focus. A trusted window
+open when the session locks is hidden with the rest. The [Lock service](lock.md) draws the lock
+screen and asks for the password; the suite's `useLockedSession` checks the hiding, focus and
+refusals.
 
 ## Limits
 

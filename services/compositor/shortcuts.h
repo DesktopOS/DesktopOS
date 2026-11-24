@@ -89,6 +89,9 @@ enum class Command {
   // Tell the panel to label the focused window's controls, or take the labels away. See
   // apps/shell/README.md#keyboard-hints.
   kHints,
+
+  // Lock the session. See services/windows.md, The locked session.
+  kLock,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any, with the

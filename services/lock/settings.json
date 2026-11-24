@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lock",
+  "description": "When the session locks by itself, which is apart from when the screen goes dark or the machine sleeps.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "idle": {
+      "type": "number",
+      "title": "Lock after",
+      "description": "Minutes without keyboard or pointer input before the session locks, counted by the wall clock, so time asleep counts too. A machine that slept for longer asks for the password when it wakes. 0 locks only when asked, as Super+L does.",
+      "minimum": 0,
+      "maximum": 1440,
+      "default": 240,
+      "x-ui-unit": "min",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 1, 5, 10, 15, 30, 60, 120, 240, 480, 1440],
+      "x-ui-enum-titles": ["Never", "1 minute", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours", "8 hours", "1 day"]
+    }
+  }
+}

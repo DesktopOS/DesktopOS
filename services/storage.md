@@ -782,6 +782,10 @@ key.
 - **A volume slot** for each key generation wraps the volume's 512-bit XTS key under HKDF-SHA256 of
   the wrapping key and a salt of its own.
 
+On the user volume the key area holds the person's record whether or not the volume is
+encrypted: the password and recovery slots, whose wrapping key is the person's key, and a volume
+slot only if it is encrypted. The [Lock service](lock.md#the-persons-record) reads and writes it.
+
 `lock unlock VOLUME`, or `lock unlock --recovery VOLUME`, reads the password or recovery key from
 standard input, with echo off at a terminal, opens the slot, and gives the volume each key it
 unwraps, oldest generation first ([lock.cpp](../apps/lock/lock.cpp)).

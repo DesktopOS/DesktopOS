@@ -1,1 +1,1 @@
-{ "program": "lock", "uses": ["vfs:unlock"] }
+{ "program": "lock", "uses": ["lock", "vfs:unlock"] }

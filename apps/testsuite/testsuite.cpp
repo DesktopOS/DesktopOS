@@ -31841,6 +31841,8 @@ int useSettingsFiles();
 int useSettingsFilesAtOnce();
 int useClock();
 int useCipher();
+int useKeySlots();
+int useLockedSession();
 int measureCrypto();
 int useTimeZones();
 int useUnicodeLocale();
@@ -32731,6 +32733,9 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("useCipher", useCipher)) {
     return result;
   }
+  if (auto result = runTest("useKeySlots", useKeySlots)) {
+    return result;
+  }
 
   if (auto result = runTest("useTimeZones", useTimeZones)) {
     return result;
@@ -32813,6 +32818,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useTrusted", useTrusted)) {
+    return result;
+  }
+  if (auto result = runTest("useLockedSession", useLockedSession)) {
     return result;
   }
   if (auto result = runTest("useAutomation", useAutomation)) {

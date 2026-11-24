@@ -164,6 +164,8 @@ namespace {
     return ::WindowRole::OVERLAY;
   case Role::kTrusted:
     return ::WindowRole::TRUSTED;
+  case Role::kLock:
+    return ::WindowRole::LOCK;
   case Role::kTiled:
     break;
   }

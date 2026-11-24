@@ -38,6 +38,7 @@ enum class Role : uint8_t {
   kPanel,
   kOverlay,
   kTrusted,
+  kLock,
 };
 
 // Where the compositor places a HUD surface; see Window::openHud and Window.hud in

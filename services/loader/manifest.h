@@ -284,7 +284,7 @@ inline constexpr std::string_view kFullAccess[] = {
     "stats",          "windows",       "wireless",      "devices:gpu",  "keys:manage",
     "keys:ntlm",      "keys:password", "keys:secret",   "keys:ssh",     "loader:delegate",
     "loader:profile", "loader:signal", "logger:levels", "logger:read",  "network:internet",
-    "network:local"};
+    "network:local",  "lock"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
 // after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the

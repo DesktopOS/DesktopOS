@@ -183,7 +183,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   person's programs do on a system without sandboxes, and executable memory: the services they
   use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
   `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` for its own secrets, `logger:read`
-  and `logger:levels`, `devices:gpu`, `loader:signal` for ending other programs, and
+  and `logger:levels`, `devices:gpu`, `loader:signal` for ending other programs, `lock` for locking
+  the session and setting the password, which that asks for on the trusted path, and
   `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
   a program it starts has what of its declaration that list names, so a command line cannot start
   a system program with the partition layer, file systems, drivers, the trusted path, policy,

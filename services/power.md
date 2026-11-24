@@ -97,9 +97,10 @@ the register documentation. The aarch64 path runs on every headless test run.
 `suspend` suspends the machine to RAM (ACPI S3) and replies once it has woken.
 Nothing is ended: programs keep running up to the sleep and carry on after it.
 
-1. Power logs the reason, enters the `suspending` stage, and has the Vfs flush
-   every volume, so a battery that runs out while the machine sleeps loses
-   nothing written.
+1. Power logs the reason, enters the `suspending` stage, has the [Lock
+   service](lock.md#sleeping) cover the session, so nothing of it shows on waking until
+   Lock decides, and has the Vfs flush every volume, so a battery that runs out while
+   the machine sleeps loses nothing written.
 2. `DeviceRegistry.suspend` in [device.capnp](devicemanager/device.capnp) does
    the rest: the Device Manager sends `DeviceProvider.suspend` to every bound
    device one at a time, most recently bound first, with each device before its bus
@@ -113,8 +114,9 @@ Nothing is ended: programs keep running up to the sleep and carry on after it.
    `_PRW` events, and has ACPICA enter S3, which hands the final register write to
    the kernel. See [acpi/acpi.md](acpi/acpi.md#suspending)
    and [kernel/suspend.md](../kernel/suspend.md).
-4. On waking the stage returns to `idle`, watchers are told `resumed`, and Power
-   logs how long the machine slept and how many devices did not come back.
+4. On waking the stage returns to `idle`, watchers are told `resumed`, Power
+   logs how long the machine slept and how many devices did not come back, and Lock
+   is told, which uncovers the session or asks for the password.
 
 **The device half runs in the Device Manager, not here, because the manager is
 in the boot archive.** While the disks are suspended, any program that pages code

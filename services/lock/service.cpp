@@ -1,0 +1,857 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Lock
+ *   Desktop Core Program
+ **********************************************************/
+#include "slots.h"
+
+#include "include/core/SkCanvas.h"
+#include "include/core/SkPaint.h"
+#include "include/core/SkRect.h"
+#include <algorithm>
+#include <base/async.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/system/time.h>
+#include <base/timer.h>
+#include <base/waiters.h>
+#include <chrono>
+#include <cmath>
+#include <keyboard.capnp.h>
+#include <lock.capnp.h>
+#include <lock.rpc.h>
+#include <memory>
+#include <optional>
+#include <settings/registry.h>
+#include <settings/watcher.h>
+#include <string>
+#include <ui/appearance.h>
+#include <ui/fonts.h>
+#include <ui/host.h>
+#include <ui/paint.h>
+#include <unistd.h>
+#include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
+#include <window.capnp.h>
+#include <window.rpc.h>
+
+// The Lock service: the lock screen, which takes the person's password, and setting that password
+// on the trusted path. The compositor keeps the session locked (Compositor.lock); this asks for the
+// password and unlocks it. The password is kept as the slots of the user volume's key area, which
+// wrap the person's key. See services/lock.md.
+namespace desktop::lock {
+namespace {
+
+// How often idle time is checked: a minute's lock comes up to this late.
+constexpr uint64_t kIdlePoll = 15'000'000;
+
+// system.lock.idle when the settings cannot be read, which is the schema's default, in minutes.
+constexpr double kFallbackIdle = 240;
+
+// How long to wait before taking another password after each wrong one, doubling up to the most.
+constexpr uint64_t kFirstBackoff = 1'000'000;
+constexpr uint64_t kMostBackoff = 30'000'000;
+
+// The windows' widths and the room their parts take, in logical units, as Policy's sheets.
+constexpr uint32_t kWidth = 360;
+constexpr uint32_t kPadding = 16;
+constexpr uint32_t kLine = 18;
+constexpr uint32_t kHeading = 18;
+constexpr uint32_t kField = 42;
+constexpr uint32_t kButtons = 22;
+constexpr uint32_t kGap = 4;
+
+constexpr std::string_view kPowerScope = "power";
+
+uint64_t clockNow(Clock clock) {
+  uint64_t nanoseconds = 0;
+  (void)base::clockGet(clock, &nanoseconds);
+  return nanoseconds / 1000;
+}
+
+// What every window draws with, opened at the first.
+struct Look {
+  ui::AppearanceSettings appearance;
+  ui::Fonts fonts;
+  ui::Pictures pictures = ui::Pictures::installed();
+  bool opened = false;
+
+  bool open() {
+    if (!opened) {
+      opened = fonts.open(appearance.current());
+    }
+    return opened;
+  }
+};
+
+// The edge both windows draw, having no frame, as Policy's sheets do.
+void drawEdge(SkCanvas &canvas, const ui::Colors &colors) {
+  auto width = static_cast<float>(canvas.imageInfo().width());
+  auto height = static_cast<float>(canvas.imageInfo().height());
+  SkPaint paint;
+  paint.setStyle(SkPaint::kStroke_Style);
+  paint.setStrokeWidth(1);
+  paint.setColor(0xff000000 | colors.darkShadow);
+  canvas.drawRect(SkRect::MakeLTRB(0.5f, 0.5f, width - 0.5f, height - 0.5f), paint);
+  paint.setColor(0xff000000 | colors.highlight);
+  canvas.drawRect(SkRect::MakeLTRB(1.5f, 1.5f, width - 1.5f, height - 1.5f), paint);
+}
+
+// A window of one of the forms below: shown, answered through `submit`, and closed with finish().
+class Form {
+public:
+  Form(base::Executor &executor, Look &look, std::function<ui::Element()> view)
+      : look_(look), waiters_(executor), host(executor, std::move(view), look.fonts, look.pictures,
+                                              look.appearance.current().colors, options()) {}
+  virtual ~Form() = default;
+  Form(const Form &) = delete;
+  Form &operator=(const Form &) = delete;
+
+  // Opens the window as `role` at `height` and focuses `focus`. False if it could not be shown.
+  base::Async<bool> show(const char *title, window::Role role, uint32_t height, const char *focus) {
+    if (!look_.open() || !co_await host.window().open(title, role)) {
+      co_return false;
+    }
+    co_await host.window().setSize(kWidth, height);
+    if (!host.start()) {
+      co_return false;
+    }
+    if (const auto *found = host.tree().find(focus)) {
+      host.tree().focusOn(found->id);
+    }
+    host.invalidate();
+    co_return true;
+  }
+
+  // Waits until finish().
+  base::Async<bool> wait() {
+    while (!done_) {
+      co_await waiters_;
+    }
+    co_return true;
+  }
+
+  // Stops the window and closes it. Once only, after show() whether or not it succeeded.
+  base::Async<bool> close() {
+    lifetime.cancel();
+    co_await host.drain();
+    host.close();
+    co_return true;
+  }
+
+  // show(), wait() and close().
+  base::Async<bool> run(const char *title, window::Role role, uint32_t height, const char *focus) {
+    auto shown = co_await show(title, role, height, focus);
+    if (shown) {
+      co_await wait();
+    }
+    co_await close();
+    co_return shown;
+  }
+
+  void finish() {
+    done_ = true;
+    waiters_.notify();
+  }
+  bool done() const { return done_; }
+
+  ui::Lifetime lifetime;
+
+protected:
+  virtual void escaped() {}
+
+private:
+  ui::WindowHost::Options options() {
+    ui::WindowHost::Options options;
+    options.name = "lock";
+    options.padding = kPadding;
+    // Only the person may answer.
+    options.automation = false;
+    options.intercept = [this](const window::Event &event) {
+      if ((event.kind == window::Input::kKey) &&
+          (event.key == static_cast<uint16_t>(::Key::ESCAPE)) &&
+          (event.keyAction == static_cast<uint8_t>(::KeyAction::PRESS))) {
+        escaped();
+        return true;
+      }
+      return false;
+    };
+    options.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
+      drawEdge(canvas, look_.appearance.current().colors);
+    };
+    options.ended = [this](ui::WindowHost::End) { finish(); };
+    return options;
+  }
+
+  Look &look_;
+  base::Waiters waiters_;
+  bool done_ = false;
+
+public:
+  // Declared last, so it is destroyed first.
+  ui::WindowHost host;
+};
+
+class Lock;
+
+// The lock screen, in the compositor's lock window, which shows only while the session is locked.
+class LockScreen : public Form {
+public:
+  LockScreen(base::Executor &executor, Look &look, Lock &lock, bool password)
+      : Form(executor, look, [this] { return view(); }), lock_(lock), password_(password) {}
+
+  uint32_t height() const {
+    return 2 * kPadding + kHeading + kLine + (password_ ? kField : 0) + kLine + kButtons + 5 * kGap;
+  }
+
+  void tell(std::string message) {
+    message_ = std::move(message);
+    host.invalidate();
+  }
+
+private:
+  ui::Element view();
+  void attempt();
+
+  Lock &lock_;
+  bool password_;
+  ui::State<std::string> typed_{std::string()};
+  std::string message_;
+};
+
+// Setting or changing the password, in the trusted window: the current one, if any, and the new one
+// twice, then for a first password the recovery key, once.
+class PasswordSheet : public Form {
+public:
+  enum class Answer { kNone, kSubmitted, kCanceled, kDone };
+
+  PasswordSheet(base::Executor &executor, Look &look, bool current)
+      : Form(executor, look, [this] { return view(); }), current_(current), waiters_(executor) {}
+
+  uint32_t height() const {
+    if (!recovery_.empty()) {
+      return 2 * kPadding + kHeading + 3 * kLine + kLine + kButtons + 4 * kGap;
+    }
+    return 2 * kPadding + kHeading + kLine + (current_ ? 3 : 2) * kField + kLine + kButtons +
+           6 * kGap;
+  }
+
+  // The next thing the person did.
+  base::Async<Answer> next() {
+    while (answer_ == Answer::kNone && !done()) {
+      co_await waiters_;
+    }
+    auto answer = done() && answer_ == Answer::kNone ? Answer::kCanceled : answer_;
+    answer_ = Answer::kNone;
+    co_return answer;
+  }
+
+  std::string current() const { return current_ ? currentTyped_.get() : std::string(); }
+  std::string chosen() const { return chosen_.get(); }
+
+  void tell(std::string message) {
+    message_ = std::move(message);
+    host.invalidate();
+  }
+
+  // Shows the recovery key in place of the fields, until Done.
+  void showRecovery(std::string recovery) {
+    recovery_ = std::move(recovery);
+    message_.clear();
+    host.invalidate();
+  }
+
+  void clear() {
+    for (auto *state : {&currentTyped_, &chosen_, &again_}) {
+      auto value = state->get();
+      std::fill(value.begin(), value.end(), '\0');
+      state->set({});
+    }
+  }
+
+protected:
+  void escaped() override { answer(Answer::kCanceled); }
+
+private:
+  ui::Element view();
+  void answer(Answer answer) {
+    answer_ = answer;
+    waiters_.notify();
+  }
+
+  bool current_;
+  base::Waiters waiters_;
+  Answer answer_ = Answer::kNone;
+  ui::State<std::string> currentTyped_{std::string()};
+  ui::State<std::string> chosen_{std::string()};
+  ui::State<std::string> again_{std::string()};
+  std::string message_;
+  std::string recovery_;
+};
+
+class Lock {
+public:
+  explicit Lock(base::Executor &executor) : executor_(executor) {}
+
+  // Connects to the compositor and the namespace, and follows the session's lock and idle time.
+  base::Task start();
+
+  base::Async<SystemCallError> lockNow();
+  base::Async<SystemCallError> setPassword();
+  base::Async<SystemCallError> sleeping();
+  base::Async<SystemCallError> woke();
+
+  // Whether `typed` opens the person's record: their password, or with none set, anything. Called
+  // by the lock screen, which then unlocks.
+  bool opens(const std::string &typed);
+  void unlockSession();
+  LockScreen *screen() { return screen_.get(); }
+
+private:
+  base::Task followLocked();
+  base::Task followIdle();
+  base::Task showScreen();
+  base::Task sendUnlock();
+
+  // The user volume's mount point, from /User, or empty without one.
+  std::string userTarget() const;
+
+  // The person's record, the user volume's key area, empty if it has none.
+  base::Async<std::vector<uint8_t>> readRecord(const std::string &target);
+  base::Async<bool> writeRecord(const std::string &target, const std::vector<uint8_t> &area);
+
+  // system.lock.idle in microseconds; zero locks only when asked.
+  uint64_t idleLimit();
+
+  base::Executor &executor_;
+  Look look_;
+  std::unique_ptr<base::rpc::Client> compositorTransport_;
+  std::unique_ptr<rpc::Compositor::Client> compositor_;
+  std::unique_ptr<base::rpc::Client> vfsTransport_;
+  std::unique_ptr<rpc::Vfs::Client> vfs_;
+
+  // The session as the compositor last said, and the lock screen while it is shown.
+  bool locked_ = false;
+  std::unique_ptr<LockScreen> screen_;
+  bool showing_ = false;
+
+  // The person's record as the lock screen read it.
+  std::vector<uint8_t> record_;
+
+  // Wrong passwords since the last right one, and when the next is taken.
+  unsigned wrong_ = 0;
+  uint64_t retryAt_ = 0;
+
+  // Covered for sleep, which the lock screen does not show over, and whether it was locked before.
+  bool coveredForSleep_ = false;
+  bool lockedBeforeSleep_ = false;
+
+  // The last input, by the wall clock, as idle time last said, and that idle time.
+  uint64_t lastInput_ = 0;
+  uint64_t lastIdle_ = 0;
+  bool justWoke_ = false;
+
+  std::unique_ptr<settings::Store> settings_;
+  std::unique_ptr<settings::Watcher> settingsWatcher_;
+  bool settingsOpened_ = false;
+
+  // Setting the password is one at a time.
+  bool settingPassword_ = false;
+};
+
+ui::Element LockScreen::view() {
+  std::vector<ui::Element> rows;
+  rows.push_back(ui::label("title", "Locked", ui::LabelStyle::Heading));
+  rows.push_back(ui::label("introduction",
+                           password_ ? "Type your password to unlock the session."
+                                     : "No password is set. Press Enter to unlock the session."));
+  if (password_) {
+    auto field = ui::field("password", "Password", typed_.bind(), {.secret = true});
+    rows.push_back(std::move(field));
+  }
+  rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
+  rows.push_back(ui::row(
+      "answer", {ui::spacer("gap"), ui::defaultButton("unlock", "Unlock",
+                                                      {lifetime.token(), [this] { attempt(); }})}));
+  return ui::column("screen", std::move(rows));
+}
+
+void LockScreen::attempt() {
+  auto typed = typed_.get();
+  typed_.set({});
+  auto opened = lock_.opens(typed);
+  std::fill(typed.begin(), typed.end(), '\0');
+  if (opened) {
+    lock_.unlockSession();
+  }
+}
+
+ui::Element PasswordSheet::view() {
+  std::vector<ui::Element> rows;
+  if (!recovery_.empty()) {
+    rows.push_back(ui::label("title", "Your recovery key", ui::LabelStyle::Heading));
+    rows.push_back(ui::paragraph(
+        "introduction",
+        "Write this down and keep it apart from this machine. It unlocks your files if the "
+        "password is lost, and is not shown again:"));
+    rows.push_back(ui::label("recovery", recovery_));
+    rows.push_back(ui::row(
+        "answer", {ui::spacer("gap"), ui::defaultButton("done", "Done", {lifetime.token(), [this] {
+                                                                           answer(Answer::kDone);
+                                                                         }})}));
+    return ui::column("sheet", std::move(rows));
+  }
+
+  rows.push_back(ui::label("title", current_ ? "Change your password" : "Set a password",
+                           ui::LabelStyle::Heading));
+  rows.push_back(ui::label("introduction", "It unlocks the session and your files."));
+  if (current_) {
+    rows.push_back(
+        ui::field("current", "Current password", currentTyped_.bind(), {.secret = true}));
+  }
+  rows.push_back(ui::field("chosen", "New password", chosen_.bind(), {.secret = true}));
+  rows.push_back(ui::field("again", "New password again", again_.bind(), {.secret = true}));
+  rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
+  rows.push_back(ui::row(
+      "answer",
+      {ui::spacer("gap"),
+       ui::button("cancel", "Cancel", {lifetime.token(), [this] { answer(Answer::kCanceled); }}),
+       ui::defaultButton("change", current_ ? "Change" : "Set", {lifetime.token(), [this] {
+                                                                   if (chosen_.get().empty()) {
+                                                                     tell("Type the new password.");
+                                                                   } else if (chosen_.get() !=
+                                                                              again_.get()) {
+                                                                     tell("The two new passwords "
+                                                                          "differ.");
+                                                                   } else {
+                                                                     answer(Answer::kSubmitted);
+                                                                   }
+                                                                 }})}));
+  return ui::column("sheet", std::move(rows));
+}
+
+base::Task Lock::start() {
+  for (auto [name, transport, interface] :
+       {std::tuple{"windows", &compositorTransport_, rpc::Compositor::kInterfaceId},
+        std::tuple{"vfs", &vfsTransport_, rpc::Vfs::kInterfaceId}}) {
+    auto opened = co_await base::openService(executor_, name);
+    if (!opened.ok()) {
+      base::logWarning("Could not reach %s (%ld); the session cannot be locked.", name,
+                       static_cast<long>(opened.status()));
+      co_return;
+    }
+    *transport =
+        std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(), interface);
+    (*transport)->start();
+  }
+  compositor_ = std::make_unique<rpc::Compositor::Client>(*compositorTransport_);
+  vfs_ = std::make_unique<rpc::Vfs::Client>(*vfsTransport_);
+
+  lastInput_ = clockNow(Clock::kRealtime);
+  executor_.spawn(followLocked());
+  executor_.spawn(followIdle());
+}
+
+base::Task Lock::followLocked() {
+  uint32_t seen = 0;
+  for (;;) {
+    auto request = compositor_->lockedRequest();
+    request.setSince(seen);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      base::logError("Following the session's lock failed with %ld.",
+                     static_cast<long>(answered.status()));
+      co_return;
+    }
+    seen = answered.results().getGeneration();
+    locked_ = answered.results().getLocked();
+    if (locked_ && !coveredForSleep_ && !showing_) {
+      executor_.spawn(showScreen());
+    } else if (!locked_ && screen_) {
+      screen_->finish();
+    }
+  }
+}
+
+base::Task Lock::showScreen() {
+  showing_ = true;
+  record_ = co_await readRecord(userTarget());
+  screen_ = std::make_unique<LockScreen>(executor_, look_, *this, hasPassword(record_));
+  auto shown = !locked_ ||
+               co_await screen_->run("Locked", window::Role::kLock, screen_->height(), "password");
+  if (!shown) {
+    base::logWarning("The lock screen could not be shown; the session stays covered until it is "
+                     "locked again.");
+  }
+  screen_.reset();
+  record_.clear();
+  showing_ = false;
+
+  // Locked again while the last screen closed.
+  if (shown && locked_ && !coveredForSleep_) {
+    executor_.spawn(showScreen());
+  }
+}
+
+bool Lock::opens(const std::string &typed) {
+  auto now = clockNow(Clock::kMonotonic);
+  if (now < retryAt_) {
+    screen_->tell("Wait " + std::to_string((retryAt_ - now + 999'999) / 1'000'000) +
+                  " s before trying again.");
+    return false;
+  }
+  if (!hasPassword(record_)) {
+    return true;
+  }
+
+  Secret wrapping;
+  auto opened = openPassword(record_, typed, wrapping);
+  if (opened == Opened::kOpened) {
+    wrong_ = 0;
+    return true;
+  }
+  if (opened != Opened::kRefused) {
+    base::logError("The person's record could not be read (%d); the session stays locked.",
+                   static_cast<int>(opened));
+    screen_->tell("The password could not be checked.");
+    return false;
+  }
+
+  auto backoff = std::min(kMostBackoff, kFirstBackoff << std::min(wrong_, 5u));
+  ++wrong_;
+  retryAt_ = clockNow(Clock::kMonotonic) + backoff;
+  screen_->tell("That is not the password.");
+  return false;
+}
+
+void Lock::unlockSession() { executor_.spawn(sendUnlock()); }
+
+base::Task Lock::sendUnlock() {
+  auto answered = co_await compositor_->unlockRequest().send();
+  if (!answered.ok()) {
+    base::logError("Unlocking the session failed with %ld.", static_cast<long>(answered.status()));
+  }
+}
+
+base::Async<SystemCallError> Lock::lockNow() {
+  if (!compositor_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto answered = co_await compositor_->lockRequest().send();
+  co_return answered.status();
+}
+
+base::Async<SystemCallError> Lock::sleeping() {
+  if (!compositor_) {
+    co_return SystemCallError::kSuccess;
+  }
+  lockedBeforeSleep_ = locked_;
+  coveredForSleep_ = true;
+  if (screen_) {
+    screen_->finish();
+  }
+  auto answered = co_await compositor_->lockRequest().send();
+  co_return answered.status();
+}
+
+base::Async<SystemCallError> Lock::woke() {
+  if (!compositor_ || !std::exchange(coveredForSleep_, false)) {
+    co_return SystemCallError::kSuccess;
+  }
+
+  // The compositor counts waking as input, which is not the person's.
+  justWoke_ = true;
+  auto limit = idleLimit();
+  auto quiet = clockNow(Clock::kRealtime) - std::min(lastInput_, clockNow(Clock::kRealtime));
+  if (lockedBeforeSleep_ || (limit && (quiet >= limit))) {
+    base::logInfo("Woke with the session locked.");
+    if (!showing_) {
+      executor_.spawn(showScreen());
+    }
+    co_return SystemCallError::kSuccess;
+  }
+  auto answered = co_await compositor_->unlockRequest().send();
+  co_return answered.status();
+}
+
+base::Task Lock::followIdle() {
+  base::Timer timer;
+  try {
+    timer = base::Timer::create();
+  } catch (const std::exception &thrown) {
+    base::logWarning("Could not make the idle timer (%s); the session will not lock when idle.",
+                     thrown.what());
+    co_return;
+  }
+
+  for (;;) {
+    timer.setAfter(std::chrono::microseconds(kIdlePoll), std::chrono::microseconds(kIdlePoll / 4));
+    if (co_await base::Awaitable(executor_, timer.handle()) != SystemCallError::kSuccess) {
+      co_return;
+    }
+
+    auto idle = co_await compositor_->idleRequest().send();
+    if (!idle.ok()) {
+      continue;
+    }
+    auto microseconds = idle.results().getMicroseconds();
+    if ((microseconds < lastIdle_) && !std::exchange(justWoke_, false)) {
+      lastInput_ = clockNow(Clock::kRealtime) - microseconds;
+    }
+    lastIdle_ = microseconds;
+
+    auto limit = idleLimit();
+    if (limit && !locked_ && !coveredForSleep_ && (microseconds >= limit)) {
+      base::logInfo("Locking the session after %llu minute(s) without input.",
+                    static_cast<unsigned long long>(limit / 60'000'000));
+      (void)co_await lockNow();
+    }
+  }
+}
+
+uint64_t Lock::idleLimit() {
+  if (!settingsOpened_) {
+    settingsOpened_ = true;
+    settings::Diagnostic error;
+    settings_ = settings::domain::open({}, "system.lock", error);
+    if (!settings_ || !error.message.empty()) {
+      base::logWarning("The lock settings could not be read: %s.", error.format().c_str());
+    }
+    if (settings_) {
+      settingsWatcher_ = std::make_unique<settings::Watcher>(
+          executor_, *settings_, settings::Roots{}, "system.lock",
+          [](const settings::Diagnostic &error) {
+            base::logWarning("The lock settings were not applied: %s.", error.format().c_str());
+          });
+    }
+  }
+  auto *minutes = settings_ ? settings_->get("idle") : nullptr;
+  auto value = (minutes && minutes->isNumber()) ? minutes->asNumber() : kFallbackIdle;
+  return static_cast<uint64_t>(std::llround(std::max(value, 0.0) * 60'000'000.0));
+}
+
+std::string Lock::userTarget() const {
+  char target[256];
+  auto length = readlink("/User", target, sizeof(target) - 1);
+  if (length <= 0) {
+    return {};
+  }
+  return std::string(target, static_cast<size_t>(length));
+}
+
+base::Async<std::vector<uint8_t>> Lock::readRecord(const std::string &target) {
+  if (target.empty() || !vfs_) {
+    co_return std::vector<uint8_t>();
+  }
+  auto request = vfs_->keyAreaRequest();
+  request.setTarget(target.c_str());
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    co_return std::vector<uint8_t>();
+  }
+  auto area = answered.results().getArea();
+  co_return std::vector<uint8_t>(area.begin(), area.end());
+}
+
+base::Async<bool> Lock::writeRecord(const std::string &target, const std::vector<uint8_t> &area) {
+  auto request = vfs_->setKeyAreaRequest();
+  request.setTarget(target.c_str());
+  request.setArea(capnp::Data::Reader(area.data(), area.size()));
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    base::logError("Writing the person's record to %s failed with %ld.", target.c_str(),
+                   static_cast<long>(answered.status()));
+  }
+  co_return answered.ok();
+}
+
+base::Async<SystemCallError> Lock::setPassword() {
+  if (!vfs_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto target = userTarget();
+  if (target.empty()) {
+    co_return SystemCallError::kNotFound;
+  }
+  if (settingPassword_) {
+    co_return SystemCallError::kBusy;
+  }
+  settingPassword_ = true;
+
+  auto record = co_await readRecord(target);
+  auto had = hasPassword(record);
+  PasswordSheet sheet(executor_, look_, had);
+  auto status = SystemCallError::kBusy;
+  if (co_await sheet.show(had ? "Change your password" : "Set a password", window::Role::kTrusted,
+                          sheet.height(), had ? "current" : "chosen")) {
+    status = SystemCallError::kCanceled;
+    for (;;) {
+      auto answer = co_await sheet.next();
+      if (answer == PasswordSheet::Answer::kCanceled) {
+        break;
+      }
+      if (answer == PasswordSheet::Answer::kDone) {
+        status = SystemCallError::kSuccess;
+        break;
+      }
+
+      // Submitted: the current password opens the record, which is then written with a slot for
+      // the new one; a first password makes the record, with a recovery key to show.
+      auto current = sheet.current();
+      auto chosen = sheet.chosen();
+      sheet.clear();
+      std::vector<uint8_t> written;
+      std::string recovery;
+      Secret wrapping;
+      auto made = false;
+      if (had) {
+        auto opened = openPassword(record, current, wrapping);
+        if (opened == Opened::kRefused) {
+          sheet.tell("That is not the current password.");
+        } else if (opened != Opened::kOpened) {
+          sheet.tell("Your record could not be read.");
+        } else {
+          made = lock::setPassword(record, chosen, {}, wrapping, written);
+        }
+      } else {
+        made = makeRecord(chosen, {}, written, wrapping, recovery);
+      }
+      std::fill(current.begin(), current.end(), '\0');
+      std::fill(chosen.begin(), chosen.end(), '\0');
+      if (!made) {
+        continue;
+      }
+      if (!co_await writeRecord(target, written)) {
+        sheet.tell("The password could not be saved.");
+        continue;
+      }
+      base::logInfo("The person's password was %s.", had ? "changed" : "set");
+      status = SystemCallError::kSuccess;
+      if (recovery.empty()) {
+        break;
+      }
+
+      // Shown once, until Done.
+      sheet.showRecovery(recovery);
+      std::fill(recovery.begin(), recovery.end(), '\0');
+      co_await sheet.host.window().setSize(kWidth, sheet.height());
+    }
+  }
+  sheet.clear();
+  co_await sheet.close();
+  settingPassword_ = false;
+  co_return status;
+}
+
+class Connection : public rpc::Lock::Service {
+public:
+  Connection(Lock &lock, bool power) : lock_(lock), power_(power) {}
+
+  base::rpc::Handled lock(LockContext context) override {
+    auto status = co_await lock_.lockNow();
+    status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
+  }
+
+  base::rpc::Handled setPassword(SetPasswordContext context) override {
+    auto status = co_await lock_.setPassword();
+    status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
+  }
+
+  base::rpc::Handled sleeping(SleepingContext context) override {
+    if (!power_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await lock_.sleeping();
+    status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
+  }
+
+  base::rpc::Handled woke(WokeContext context) override {
+    if (!power_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await lock_.woke();
+    status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
+  }
+
+private:
+  Lock &lock_;
+  bool power_;
+};
+
+class ProviderImplementation : public rpc::Provider::Service {
+public:
+  ProviderImplementation(base::Executor &executor, Lock &lock) : executor_(executor), lock_(lock) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    std::erase_if(callers_, [](const Caller &caller) {
+      return caller.server->finished() && caller.server->idle();
+    });
+
+    auto power = false;
+    for (auto scope : context.params().getScopes()) {
+      power = power || (std::string_view(scope.cStr()) == kPowerScope);
+    }
+
+    Caller caller;
+    caller.connection = std::make_unique<Connection>(lock_, power);
+    caller.server = std::make_unique<rpc::Lock::Server>(
+        executor_, context.paramHandles.client.take(), *caller.connection);
+    caller.server->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+
+private:
+  // The server is declared after what it answers through, so it is destroyed first.
+  struct Caller {
+    std::unique_ptr<Connection> connection;
+    std::unique_ptr<rpc::Lock::Server> server;
+  };
+
+  base::Executor &executor_;
+  Lock &lock_;
+  std::vector<Caller> callers_;
+};
+} // namespace
+} // namespace desktop::lock
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  try {
+    desktop::lock::Lock lock(executor);
+    desktop::lock::ProviderImplementation provided(executor, lock);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
+    server.start();
+    executor.spawn(lock.start());
+    executor.run();
+  } catch (const std::exception &thrown) {
+    desktop::base::logError("The Lock service stopped: %s.", thrown.what());
+    return 1;
+  }
+
+  desktop::base::logError("Executor returned unexpectedly.");
+  return 1;
+}

@@ -327,6 +327,7 @@ program_sources += {
     'testsuite/amdgpu.cpp',
     'testsuite/wallpaper.cpp',
     'testsuite/previews.cpp',
+    'testsuite/lock.cpp',
     'testsuite/recordings.cpp',
     'testsuite/smb.cpp',
     '../services/compositor/scene.cpp',
@@ -334,7 +335,7 @@ program_sources += {
     '../services/terminal/screen.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
-  ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources + desktopfs_layout_source + desktopfs_cipher_source,
+  ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source,
   'Hello': files('hello/hello.cpp'),
   'AccessProbe': files('accessprobe/accessprobe.cpp'),
   'zsh': zsh_sources,
@@ -555,10 +556,10 @@ program_extra_flags += {'mkdesktopfs': openssl_include}
 tool_programs += ['mkdesktopfs']
 package_manifests += files('disks/mkdesktopfs.json')
 
-# Unlocks an encrypted volume with its password or recovery key; see
-# services/encryption-proposal.md#phases.
+# Locks the session, sets the password through the Lock service, and unlocks an encrypted volume
+# with its password or recovery key; see services/lock.md.
 program_sources += {'lock': files('lock/lock.cpp') + lock_slots_source}
-program_schemas += {'lock': ['vfs', 'service_registry', 'logger']}
+program_schemas += {'lock': ['lock', 'vfs', 'service_registry', 'logger']}
 program_libraries += {'lock': ['libcrypto']}
 program_extra_flags += {'lock': openssl_include}
 tool_programs += ['lock']
@@ -1376,7 +1377,7 @@ program_libraries += {
   ],
 }
 program_schemas += {
-  'Shell': ['baritem', 'open', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],
+  'Shell': ['baritem', 'open', 'service_registry', 'keyboard', 'lock', 'pointer', 'power', 'window'],
 }
 program_extra_flags += {'Shell': skia_public_flags + icon_include_flags}
 program_generated_headers += {'Shell': icon_headers}

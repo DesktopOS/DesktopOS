@@ -19,6 +19,7 @@
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <keyboard.capnp.h>
+#include <lock.rpc.h>
 #include <map>
 #include <open.rpc.h>
 #include <open/intent.h>
@@ -828,6 +829,28 @@ private:
   }
 
   // Returns once the machine has woken, or with why it did not sleep. See services/power.md.
+  // Locks the session through the Lock service, as Super+L does. See services/lock.md.
+  base::Task lockSession() {
+    Work held(*this);
+    closeSurface();
+
+    auto opened = co_await base::openService(executor_, "lock");
+    if (!opened.ok()) {
+      status_ = "No lock service";
+      invalidate();
+      co_return;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Lock::kInterfaceId);
+    rpc::Lock::Client lock(transport);
+    transport.start();
+    auto answered = co_await lock.lockRequest().send();
+    transport.close();
+    if (!answered.ok() && running_) {
+      status_ = "The session could not be locked";
+      invalidate();
+    }
+  }
+
   base::Task suspendMachine() {
     Work held(*this);
     closeSurface();
@@ -2070,6 +2093,8 @@ private:
     power.kind = launcher::Item::Kind::kMenu;
     power.name = "Power";
     power.identity = "power";
+    power.children.push_back(action("Lock", "power/lock", {"lock screen"}, false,
+                                    [this] { executor_.spawn(lockSession()); }));
     power.children.push_back(action("Sleep", "power/sleep", {"suspend"}, false,
                                     [this] { executor_.spawn(suspendMachine()); }));
     power.children.push_back(action("Shut Down", "power/shutdown",

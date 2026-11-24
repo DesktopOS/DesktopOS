@@ -90,6 +90,29 @@ Opened openWithPassword(const std::vector<uint8_t> &area, std::string_view passw
 Opened openWithRecovery(const std::vector<uint8_t> &area, std::string_view recovery,
                         std::vector<VolumeKey> &into);
 
+// The wrapping key alone, under the password or the recovery key: on the user volume, the person's
+// key, which a key area holds whether or not the volume is encrypted. kOpened with no volume key.
+Opened openPassword(const std::vector<uint8_t> &area, std::string_view password, Secret &wrapping);
+Opened openRecovery(const std::vector<uint8_t> &area, std::string_view recovery, Secret &wrapping);
+
+// The volume keys under a wrapping key, oldest generation first; none for a volume in the clear.
+Opened volumeKeys(const std::vector<uint8_t> &area, const Secret &wrapping,
+                  std::vector<VolumeKey> &into);
+
+// Whether a key area has a password slot, which is whether a password is set.
+bool hasPassword(const std::vector<uint8_t> &area);
+
+// A key area holding a new wrapping key, under `password` and a new recovery key, which it
+// returns as it is written down, and no volume key: the person's record on a user volume in the
+// clear. False if libcrypto failed.
+bool makeRecord(std::string_view password, const Stretch &stretch, std::vector<uint8_t> &area,
+                Secret &wrapping, std::string &recovery);
+
+// `area` with its password slot replaced by one wrapping `wrapping` under `password`, every other
+// record kept. False for an area this does not read, or if libcrypto failed.
+bool setPassword(const std::vector<uint8_t> &area, std::string_view password,
+                 const Stretch &stretch, const Secret &wrapping, std::vector<uint8_t> &into);
+
 // A recovery key as written, eight groups of four hexadecimal digits, and as typed, which may have
 // any case and any dashes and spaces. False for text that is not one.
 std::string recoveryText(const uint8_t key[kRecoveryKeySize]);

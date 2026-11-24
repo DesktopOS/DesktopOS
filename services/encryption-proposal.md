@@ -539,9 +539,11 @@ lays out the key area and the pointers' key generations.
    --encrypt`, `lock unlock` in place of a first Lock, `tools/mkdesktopfs.py --encrypt`, `--check`,
    `--read` and `--update` for encrypted images over the build machine's libcrypto,
    `measure=crypto`, and the suite's test of `Format.disk` encrypted.
-2. **The lock screen and the password.** The compositor's locked state, Lock's trusted window, the
-   person's record, locking on Super+L and when idle, covering before sleeping, and `lock password`.
-   This is useful without encryption. One golden image for the lock screen.
+2. **The lock screen and the password.** Built, as [lock.md](lock.md) describes: the compositor's
+   locked state, the Lock service's lock window, the person's record in the user volume's key area,
+   locking on Super+L, from the launcher and when idle, covering before sleeping, `lock` and
+   `lock password`, and the `locked` golden image. The keyboard layout is not in the record yet;
+   phase 3 needs it, for the unlock screen at boot.
 3. **The encrypted user volume at boot.** Locked volumes in the namespace, the unlock screen, the
    Loader holding the initial program, and the keyboard layout. `tools/drive.py` boots a machine
    with an encrypted user volume and types the password.

@@ -269,7 +269,8 @@ bool records(const std::vector<uint8_t> &area, std::vector<Record> &into) {
   return true;
 }
 
-// The volume keys under a wrapping key, oldest generation first.
+// The volume keys under a wrapping key, oldest generation first. kFailed for one that does not
+// unwrap, and for none.
 Opened openVolumes(const std::vector<Record> &found, const uint8_t wrapping[kWrappingKeySize],
                    std::vector<VolumeKey> &into) {
   into.clear();
@@ -299,6 +300,103 @@ Opened openVolumes(const std::vector<Record> &found, const uint8_t wrapping[kWra
   });
   return into.empty() ? Opened::kFailed : Opened::kOpened;
 }
+// A password slot wrapping `wrapping` under `password`, appended to `area`.
+bool addPassword(std::vector<uint8_t> &area, std::string_view password, const Stretch &stretch,
+                 const uint8_t wrapping[kWrappingKeySize]) {
+  uint8_t salt[kSaltSize];
+  Secret stretched(kWrappingKeySize);
+  Secret key(kWrappingKeySize);
+  if (password.empty() || !random(salt, sizeof(salt)) ||
+      !argon2id(password, salt, stretch, stretched.data()) ||
+      !hkdf(stretched.data(), stretched.size(), nullptr, 0, kPasswordInfo, key.data())) {
+    return false;
+  }
+  std::vector<uint8_t> prefix(salt, salt + kSaltSize);
+  put32(prefix, stretch.memory);
+  put32(prefix, stretch.passes);
+  put32(prefix, stretch.lanes);
+  return addRecord(area, kPassword, prefix, key.data(), wrapping, kWrappingKeySize);
+}
+
+// A recovery slot wrapping `wrapping` under a new recovery key, appended to `area`, and the key as
+// it is written down.
+bool addRecovery(std::vector<uint8_t> &area, const uint8_t wrapping[kWrappingKeySize],
+                 std::string &recovery) {
+  uint8_t salt[kSaltSize];
+  Secret recoveryKey(kRecoveryKeySize);
+  Secret key(kWrappingKeySize);
+  if (!random(recoveryKey.data(), recoveryKey.size()) || !random(salt, sizeof(salt)) ||
+      !hkdf(recoveryKey.data(), recoveryKey.size(), salt, kSaltSize, kRecoveryInfo, key.data())) {
+    return false;
+  }
+  std::vector<uint8_t> prefix(salt, salt + kSaltSize);
+  if (!addRecord(area, kRecovery, prefix, key.data(), wrapping, kWrappingKeySize)) {
+    return false;
+  }
+  recovery = recoveryText(recoveryKey.data());
+  return true;
+}
+
+// The wrapping key under the password slot.
+Opened unwrapPassword(const std::vector<Record> &found, std::string_view password,
+                      Secret &wrapping) {
+  auto slot = std::find_if(found.begin(), found.end(),
+                           [](const Record &record) { return record.kind == kPassword; });
+  if ((slot == found.end()) || (slot->length != kPasswordSize)) {
+    return Opened::kNoSlot;
+  }
+
+  // Bounds first, since the parameters come from the disk.
+  Stretch stretch{get32(slot->bytes + kSaltSize), get32(slot->bytes + kSaltSize + 4),
+                  get32(slot->bytes + kSaltSize + 8)};
+  if (!stretch.passes || (stretch.passes > kMostPasses) || !stretch.lanes ||
+      (stretch.lanes > kMostLanes) || (stretch.memory < 8 * stretch.lanes) ||
+      (stretch.memory > kMostMemory)) {
+    return Opened::kNoSlot;
+  }
+
+  Secret stretched(kWrappingKeySize);
+  Secret key(kWrappingKeySize);
+  wrapping = Secret(kWrappingKeySize);
+  if (!argon2id(password, slot->bytes, stretch, stretched.data()) ||
+      !hkdf(stretched.data(), stretched.size(), nullptr, 0, kPasswordInfo, key.data())) {
+    return Opened::kFailed;
+  }
+  if (!openRecord(kPassword, slot->bytes, slot->length, kPasswordSealed, key.data(),
+                  wrapping.data(), wrapping.size())) {
+    wrapping.clear();
+    return Opened::kRefused;
+  }
+  return Opened::kOpened;
+}
+
+// The wrapping key under the recovery slot.
+Opened unwrapRecovery(const std::vector<Record> &found, std::string_view recovery,
+                      Secret &wrapping) {
+  auto slot = std::find_if(found.begin(), found.end(),
+                           [](const Record &record) { return record.kind == kRecovery; });
+  if ((slot == found.end()) || (slot->length != kRecoverySize)) {
+    return Opened::kNoSlot;
+  }
+
+  Secret recoveryKey(kRecoveryKeySize);
+  if (!parseRecovery(recovery, recoveryKey.data())) {
+    return Opened::kRefused;
+  }
+
+  Secret key(kWrappingKeySize);
+  wrapping = Secret(kWrappingKeySize);
+  if (!hkdf(recoveryKey.data(), recoveryKey.size(), slot->bytes, kSaltSize, kRecoveryInfo,
+            key.data())) {
+    return Opened::kFailed;
+  }
+  if (!openRecord(kRecovery, slot->bytes, slot->length, kRecoverySealed, key.data(),
+                  wrapping.data(), wrapping.size())) {
+    wrapping.clear();
+    return Opened::kRefused;
+  }
+  return Opened::kOpened;
+}
 } // namespace
 
 Secret &Secret::operator=(Secret &&other) noexcept {
@@ -318,64 +416,89 @@ void Secret::clear() {
 
 bool makeKeyArea(std::string_view password, const Stretch &stretch, uint16_t generation,
                  std::vector<uint8_t> &area, Secret &volumeKey, std::string &recovery) {
-  if (password.empty() || !generation) {
+  Secret wrapping;
+  if (!generation || !makeRecord(password, stretch, area, wrapping, recovery)) {
     return false;
   }
 
-  Secret wrapping(kWrappingKeySize);
-  Secret recoveryKey(kRecoveryKeySize);
+  // The volume's key, under the wrapping key.
   volumeKey = Secret(kVolumeKeySize);
   uint8_t salt[kSaltSize];
-  if (!random(wrapping.data(), wrapping.size()) ||
-      !random(recoveryKey.data(), recoveryKey.size()) ||
-      !random(volumeKey.data(), volumeKey.size())) {
-    return false;
-  }
-
-  area.clear();
-  put32(area, kVersion);
-
-  // The password slot.
-  Secret stretched(kWrappingKeySize);
   Secret key(kWrappingKeySize);
-  std::vector<uint8_t> prefix;
-  if (!random(salt, sizeof(salt)) || !argon2id(password, salt, stretch, stretched.data()) ||
-      !hkdf(stretched.data(), stretched.size(), nullptr, 0, kPasswordInfo, key.data())) {
-    return false;
-  }
-  prefix.assign(salt, salt + kSaltSize);
-  put32(prefix, stretch.memory);
-  put32(prefix, stretch.passes);
-  put32(prefix, stretch.lanes);
-  if (!addRecord(area, kPassword, prefix, key.data(), wrapping.data(), wrapping.size())) {
-    return false;
-  }
-
-  // The recovery slot.
-  if (!random(salt, sizeof(salt)) ||
-      !hkdf(recoveryKey.data(), recoveryKey.size(), salt, kSaltSize, kRecoveryInfo, key.data())) {
-    return false;
-  }
-  prefix.assign(salt, salt + kSaltSize);
-  if (!addRecord(area, kRecovery, prefix, key.data(), wrapping.data(), wrapping.size())) {
-    return false;
-  }
-
-  // The volume's key.
-  if (!random(salt, sizeof(salt)) ||
+  if (!random(volumeKey.data(), volumeKey.size()) || !random(salt, sizeof(salt)) ||
       !hkdf(wrapping.data(), wrapping.size(), salt, kSaltSize, kVolumeInfo, key.data())) {
     return false;
   }
-  prefix.clear();
+  std::vector<uint8_t> prefix;
   put16(prefix, generation);
   put16(prefix, 0);
   prefix.insert(prefix.end(), salt, salt + kSaltSize);
-  if (!addRecord(area, kVolume, prefix, key.data(), volumeKey.data(), volumeKey.size())) {
+  return addRecord(area, kVolume, prefix, key.data(), volumeKey.data(), volumeKey.size());
+}
+
+bool makeRecord(std::string_view password, const Stretch &stretch, std::vector<uint8_t> &area,
+                Secret &wrapping, std::string &recovery) {
+  wrapping = Secret(kWrappingKeySize);
+  if (password.empty() || !random(wrapping.data(), wrapping.size())) {
+    return false;
+  }
+  area.clear();
+  put32(area, kVersion);
+  return addPassword(area, password, stretch, wrapping.data()) &&
+         addRecovery(area, wrapping.data(), recovery);
+}
+
+bool setPassword(const std::vector<uint8_t> &area, std::string_view password,
+                 const Stretch &stretch, const Secret &wrapping, std::vector<uint8_t> &into) {
+  std::vector<Record> found;
+  if ((wrapping.size() != kWrappingKeySize) || !records(area, found)) {
     return false;
   }
 
-  recovery = recoveryText(recoveryKey.data());
+  // The new slot first, as makeRecord puts it, then everything else as it was.
+  into.clear();
+  put32(into, kVersion);
+  if (!addPassword(into, password, stretch, wrapping.data())) {
+    return false;
+  }
+  for (const auto &record : found) {
+    if (record.kind == kPassword) {
+      continue;
+    }
+    put16(into, record.kind);
+    put16(into, record.length);
+    into.insert(into.end(), record.bytes, record.bytes + record.length);
+  }
   return true;
+}
+
+bool hasPassword(const std::vector<uint8_t> &area) {
+  std::vector<Record> found;
+  return records(area, found) && std::any_of(found.begin(), found.end(), [](const Record &record) {
+           return record.kind == kPassword;
+         });
+}
+
+Opened openPassword(const std::vector<uint8_t> &area, std::string_view password, Secret &wrapping) {
+  std::vector<Record> found;
+  return records(area, found) ? unwrapPassword(found, password, wrapping) : Opened::kNoSlot;
+}
+
+Opened openRecovery(const std::vector<uint8_t> &area, std::string_view recovery, Secret &wrapping) {
+  std::vector<Record> found;
+  return records(area, found) ? unwrapRecovery(found, recovery, wrapping) : Opened::kNoSlot;
+}
+
+Opened volumeKeys(const std::vector<uint8_t> &area, const Secret &wrapping,
+                  std::vector<VolumeKey> &into) {
+  std::vector<Record> found;
+  if (!records(area, found) || (wrapping.size() != kWrappingKeySize)) {
+    return Opened::kNoSlot;
+  }
+  auto any = std::any_of(found.begin(), found.end(),
+                         [](const Record &record) { return record.kind == kVolume; });
+  into.clear();
+  return any ? openVolumes(found, wrapping.data(), into) : Opened::kOpened;
 }
 
 Opened openWithPassword(const std::vector<uint8_t> &area, std::string_view password,
@@ -384,34 +507,9 @@ Opened openWithPassword(const std::vector<uint8_t> &area, std::string_view passw
   if (!records(area, found)) {
     return Opened::kNoSlot;
   }
-
-  auto slot = std::find_if(found.begin(), found.end(),
-                           [](const Record &record) { return record.kind == kPassword; });
-  if ((slot == found.end()) || (slot->length != kPasswordSize)) {
-    return Opened::kNoSlot;
-  }
-
-  // Bounds first, since the parameters come from the disk.
-  Stretch stretch{get32(slot->bytes + kSaltSize), get32(slot->bytes + kSaltSize + 4),
-                  get32(slot->bytes + kSaltSize + 8)};
-  if (!stretch.passes || (stretch.passes > kMostPasses) || !stretch.lanes ||
-      (stretch.lanes > kMostLanes) || (stretch.memory < 8 * stretch.lanes) ||
-      (stretch.memory > kMostMemory)) {
-    return Opened::kNoSlot;
-  }
-
-  Secret stretched(kWrappingKeySize);
-  Secret key(kWrappingKeySize);
-  Secret wrapping(kWrappingKeySize);
-  if (!argon2id(password, slot->bytes, stretch, stretched.data()) ||
-      !hkdf(stretched.data(), stretched.size(), nullptr, 0, kPasswordInfo, key.data())) {
-    return Opened::kFailed;
-  }
-  if (!openRecord(kPassword, slot->bytes, slot->length, kPasswordSealed, key.data(),
-                  wrapping.data(), wrapping.size())) {
-    return Opened::kRefused;
-  }
-  return openVolumes(found, wrapping.data(), into);
+  Secret wrapping;
+  auto opened = unwrapPassword(found, password, wrapping);
+  return (opened == Opened::kOpened) ? openVolumes(found, wrapping.data(), into) : opened;
 }
 
 Opened openWithRecovery(const std::vector<uint8_t> &area, std::string_view recovery,
@@ -420,29 +518,9 @@ Opened openWithRecovery(const std::vector<uint8_t> &area, std::string_view recov
   if (!records(area, found)) {
     return Opened::kNoSlot;
   }
-
-  auto slot = std::find_if(found.begin(), found.end(),
-                           [](const Record &record) { return record.kind == kRecovery; });
-  if ((slot == found.end()) || (slot->length != kRecoverySize)) {
-    return Opened::kNoSlot;
-  }
-
-  Secret recoveryKey(kRecoveryKeySize);
-  if (!parseRecovery(recovery, recoveryKey.data())) {
-    return Opened::kRefused;
-  }
-
-  Secret key(kWrappingKeySize);
-  Secret wrapping(kWrappingKeySize);
-  if (!hkdf(recoveryKey.data(), recoveryKey.size(), slot->bytes, kSaltSize, kRecoveryInfo,
-            key.data())) {
-    return Opened::kFailed;
-  }
-  if (!openRecord(kRecovery, slot->bytes, slot->length, kRecoverySealed, key.data(),
-                  wrapping.data(), wrapping.size())) {
-    return Opened::kRefused;
-  }
-  return openVolumes(found, wrapping.data(), into);
+  Secret wrapping;
+  auto opened = unwrapRecovery(found, recovery, wrapping);
+  return (opened == Opened::kOpened) ? openVolumes(found, wrapping.data(), into) : opened;
 }
 
 std::string recoveryText(const uint8_t key[kRecoveryKeySize]) {
