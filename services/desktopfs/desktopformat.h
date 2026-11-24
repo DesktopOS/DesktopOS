@@ -62,6 +62,14 @@ public:
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
+
+  // Each block a fill read, against the check of the pointer naming it, so a damaged block fails
+  // the fill rather than reaching a program. A pointer naming another block than the one read, as
+  // when the file changed while the read was under way, says nothing of these bytes and is passed
+  // over.
+  base::Async<bool> checkRead(Reader &reader, Inode file, uint64_t offset,
+                              const std::vector<Reader::Segment> &segments,
+                              const uint8_t *bytes) override;
   // Nothing but this volume changes what a file holds, so a reader going through one in order is
   // always read ahead: in fewer, larger device reads, the next while it reads the last.
   uint64_t readAhead(Inode) const override { return 4 * 1024 * 1024; }
@@ -537,6 +545,20 @@ private:
 
     // Whether every block free when it started had been discarded: kCheckpointDiscarded.
     bool discarded = false;
+
+    // The blocks it took for what it writes, which go back if it fails before its checkpoint, and
+    // whether it got as far as writing the checkpoint, after which a failure leaves the device
+    // holding either checkpoint.
+    std::vector<uint64_t> taken;
+    bool checkpointing = false;
+
+    // The kept list it writes: the blocks open orphans hold that a snapshot may hold too, as the
+    // checkpoint leaves them marked used and reached by nothing. Taken with the rest, and written
+    // whole, since it is short.
+    std::vector<desktopfs::Freed> kept;
+    desktopfs::ObjectHeader keptHeader;
+    Edit keptEdit;
+    bool keptWritten = false;
   };
 
   // commit() with committing_ already held.
@@ -573,6 +595,14 @@ private:
 
   // Adds a transaction's dead blocks to the end of the live volume's dead list.
   base::Async<bool> publishDead(Reader &reader, Transaction &transaction);
+
+  // Writes the kept list whole, when it differs from the one the checkpoint in use names.
+  base::Async<bool> publishKept(Reader &reader, Transaction &transaction);
+
+  // reserve() for a commit, which records what it took, and untake() of one of those, which forgets
+  // it, so a commit that fails gives back exactly what it still holds.
+  bool reserveFor(Transaction &transaction, uint64_t count, std::vector<uint64_t> &into);
+  void giveBack(Transaction &transaction, uint64_t block);
 
   // Writes the object map's blocks holding a bit that the table this commit writes changes: set for
   // a number whose slot it fills, clear for one it clears, and nothing past the table's end.
@@ -722,6 +752,15 @@ private:
   Structure map_;
   Structure snapshots_;
   Structure dead_;
+
+  // The kept list the checkpoint in use names, and its entries.
+  Structure kept_;
+  std::vector<desktopfs::Freed> keptEntries_;
+
+  // Set when a commit fails writing its checkpoint or the barrier after it. The device then holds
+  // either that checkpoint or the one before, and only a mount can tell which, so nothing is
+  // written to the volume again until it is mounted again: every change fails.
+  bool halted_ = false;
 
   // The object map's bytes as the newest checkpoint has them.
   std::vector<uint8_t> objectBits_;

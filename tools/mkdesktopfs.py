@@ -982,6 +982,17 @@ class Volume:
             if generation is not None:
                 previous = generation
 
+        # The kept list: blocks orphans open when the checkpoint was written held that a snapshot may hold too, which no
+        # tree names, the map leaves marked used, and a mount puts on the live dead list.
+        newest = max((generation for _, generation, _, _ in snapshots), default=0)
+        held: set[int] = set()
+        for block, birth in self.dead_list(self.kept, structures):
+            if not 0 < birth <= newest:
+                self.complain(f"the kept list holds block {block}, born in generation {birth}, which no snapshot holds")
+            if block in seen or block in listed or block in held:
+                self.complain(f"block {block} is on the kept list and in use or listed elsewhere")
+            held.add(block)
+
         recorded = self.read(self.map, set())
 
         # Check the volume digest. It detects changed content but is not authenticated:
@@ -992,7 +1003,7 @@ class Volume:
             if computed != self.sealed:
                 self.complain("the volume does not match the digest it was sealed with")
         expected = (self.blocks + 7) // 8
-        used = seen | structures | kept | listed
+        used = seen | structures | kept | listed | held
         if len(recorded) != expected:
             self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
             return self.faults
@@ -1003,10 +1014,8 @@ class Volume:
         for block in sorted(used - claimed)[:8]:
             self.complain(f"block {block} is referred to and the free map calls it free")
 
-        # Allocated blocks nothing accounts for are wasted space, which nothing reclaims: what a volume stopped while a
-        # commit wrote can leave, or one stopped while a file it had removed was still open and a snapshot held part
-        # of it (services/storage.md#removed-open-files). Blocks a dead list holds that no snapshot reaches are counted
-        # too.
+        # Allocated blocks nothing accounts for are wasted space, which nothing reclaims and no path known leaves.
+        # Blocks a dead list holds that no snapshot reaches are counted too.
         spare = sorted(claimed - used)
         waiting = listed - kept
         if spare or waiting:

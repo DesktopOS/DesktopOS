@@ -2481,6 +2481,10 @@ base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t
     }
 
     ok = ok && (segments.empty() || co_await reader->readSegments(segments, *device));
+
+    // Before the bytes reach anyone: a format that records what its blocks hold checks them.
+    ok = ok && (segments.empty() ||
+                co_await format->checkRead(*reader, file.inode, offset, segments, into));
   }
 
   // Zero the tail again, since the last block read contains whatever the volume holds after the

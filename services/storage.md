@@ -16,7 +16,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks, and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, and two lists not yet used (shared blocks and kept blocks) |
+| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
 | Blocks 5–8 | The key area, reserved for [encryption](encryption-proposal.md#the-key-area) and written as zeros |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
@@ -234,11 +234,16 @@ At a flush point, the filesystem:
 1. Writes collected dirty data to its allocated blocks.
 2. Writes changed pointer trees and the free map.
 3. Flushes the block device.
-4. Writes the next checkpoint slot.
+4. Writes the next checkpoint slot, in both root areas.
 5. Flushes the device again.
 
 The first flush ensures a durable checkpoint cannot point at unwritten data. A
-failed barrier must prevent commit. `fsync` of a file or directory with changes the
+failed barrier must prevent commit. A commit that fails before step 4 gives back
+every block it took, which nothing names, and leaves its changes to the next. One
+that fails at step 4 or 5 may have left its checkpoint on the device or not, and a
+mount takes whichever it finds, so from then on the volume writes nothing: every
+change, `fsync` and commit fails until it is mounted again, as Btrfs and XFS stop
+writing after a failed metadata write. `fsync` of a file or directory with changes the
 last commit does not hold and the [intent log](#the-intent-log) cannot record, a
 volume-wide `FileSystem.flush`, the writeback timer and clean teardown drive this
 process; see [Flush cost](#flush-cost). The
@@ -583,7 +588,8 @@ not have that room when it is taken. See `DesktopFormat::deadSpace`.
 
 A reachable block marked free is corruption, as is a block on a dead list that the
 live volume still uses or that is on two lists. A block marked used that nothing
-reaches or lists is wasted space, which nothing reclaims. The host checker reports
+reaches or lists is wasted space, which nothing reclaims; no path known leaves one.
+The host checker reports
 blocks that only a kept root reaches, those that wait on a dead list with no kept root
 reaching them, as above, and those that nothing accounts for. Retained snapshots
 increase storage and write costs, so performance comparisons need equivalent volume
@@ -608,11 +614,16 @@ and every commit that takes it publishes its slot cleared and clears its data bl
 its tree, and the blocks its unsettled replacements stand in for, in the map it
 writes, as for an object still being created; in memory they stay in use. The
 exception is a block born no later than the newest snapshot, which the snapshot may
-hold, so it stays marked. A commit already writing when the file became an orphan
-publishes it under its old name, as the directory it writes still has the record. A
-volume stopped with an orphan therefore has no trace of the object, and its blocks
-are free, except those a snapshot may hold: they stay marked used and on no dead
-list, so nothing reclaims them. `release` frees the object as `remove` does. See
+hold, so it stays marked, and goes on the checkpoint's *kept list*, which each
+commit writes afresh from the orphans open when it starts. A commit already writing
+when the file became an orphan publishes it under its old name, as the directory it
+writes still has the record. A volume stopped with an orphan therefore has no trace
+of the object, and its blocks are free, except those a snapshot may hold, which the
+kept list names: the next mount puts them on the live dead list, where forgetting the
+snapshot frees them, and the commit after writes the list empty. `release` frees the
+object as `remove` does. The suite's `useFormatting` withdraws its scratch volume
+while a removed file a snapshot holds is open, and checks that forgetting the
+snapshot afterward gives the space back. See
 `DesktopFormat::orphan` in [desktopformat.cpp](desktopfs/desktopformat.cpp).
 
 **FAT.** `orphan` deletes the records at once and keeps the cluster chain allocated,

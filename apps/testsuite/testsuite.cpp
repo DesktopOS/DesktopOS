@@ -30162,6 +30162,161 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// The source of what is mounted at `target`, such as volume/5, or nothing.
+static std::string sourceOf(const char *target) {
+  std::vector<desktop::stats::Mount> mounts;
+  if (desktop::stats::readMounts(mounts)) {
+    for (const auto &mount : mounts) {
+      if (mount.target == target) {
+        return mount.source;
+      }
+    }
+  }
+  return {};
+}
+
+// Withdraws the volume mounted at `target` without a flush, as withdrawVolume does, and waits for
+// it to be mounted there again. False, having logged why, if it could not be.
+static bool withdrawMount(const char *target) {
+  auto source = sourceOf(target);
+  desktop::base::Channel volumesChannel;
+  desktop::base::Channel vfsChannel;
+  desktop::base::Executor executor;
+  if (source.empty() ||
+      (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess) ||
+      (openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) || !executor.valid()) {
+    desktop::base::logError("Formatting: %s could not be withdrawn.", target);
+    return false;
+  }
+
+  auto withdrawn = false;
+  {
+    desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
+                                                desktop::rpc::VolumeRegistry::kInterfaceId);
+    desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
+    desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
+                                            desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client vfs(vfsTransport);
+    volumesTransport.start();
+    vfsTransport.start();
+    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn));
+    executor.run();
+    volumesTransport.close();
+    vfsTransport.close();
+  }
+  if (!withdrawn) {
+    desktop::base::logError("Formatting: %s stayed mounted while its partition was claimed.",
+                            target);
+    return false;
+  }
+
+  // Mounted again under a name the partition layer gives it on its return.
+  timespec pause{0, 100 * 1000 * 1000};
+  for (unsigned attempt = 0; attempt < 100; ++attempt) {
+    if (!sourceOf(target).empty()) {
+      return true;
+    }
+    nanosleep(&pause, nullptr);
+  }
+  desktop::base::logError("Formatting: %s was not mounted again after it was withdrawn.", target);
+  return false;
+}
+
+static desktop::base::Task keepVolume(desktop::base::Executor &executor,
+                                      desktop::rpc::FileSystem::Client &fileSystem,
+                                      std::string source, std::string name, bool take, bool &ok) {
+  if (take) {
+    auto request = fileSystem.snapshotRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    ok = (co_await request.send()).ok();
+  } else {
+    auto request = fileSystem.forgetRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    ok = (co_await request.send()).ok();
+  }
+  executor.stop();
+}
+
+// Takes, or forgets, a snapshot of the desktopfs volume mounted at `target`.
+static bool keepVolume(const char *target, const char *name, bool take) {
+  auto source = sourceOf(target);
+  desktop::base::Channel channel;
+  desktop::base::Executor executor;
+  if (source.empty() ||
+      (openService("filesystem.desktopfs", channel) != desktop::SystemCallError::kSuccess) ||
+      !executor.valid()) {
+    return false;
+  }
+
+  auto ok = false;
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::FileSystem::kInterfaceId);
+  desktop::rpc::FileSystem::Client fileSystem(transport);
+  transport.start();
+  executor.spawn(keepVolume(executor, fileSystem, source, name, take, ok));
+  executor.run();
+  transport.close();
+  return ok;
+}
+
+// What a removed file still open held that a snapshot holds too, on a volume withdrawn before the
+// file is closed: the checkpoint's kept list carries those blocks to the next mount, which puts
+// them on the live dead list, so forgetting the snapshot afterward frees them
+// (services/storage.md#removed-open-files). Without it they would stay marked used, reached by
+// nothing, for good.
+static int keepsWhatOrphansHeld(const char *target) {
+  auto path = std::string(target) + "/Held.bin";
+  std::string contents(1024 * 1024, 'h');
+  sync();
+  auto before = freeBytes(target);
+
+  auto descriptor = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  auto ok = (descriptor >= 0) &&
+            (write(descriptor, contents.data(), contents.size()) ==
+             static_cast<ssize_t>(contents.size())) &&
+            !fsync(descriptor);
+  sync();
+  ok = ok && keepVolume(target, "orphan-held", true);
+
+  // Removed while open, so an orphan, and committed as one with the snapshot held.
+  ok = ok && !unlink(path.c_str());
+  sync();
+  if (!ok) {
+    desktop::base::logError("Formatting: keeping %s's removed file with a snapshot failed (errno "
+                            "%d).",
+                            target, errno);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return 1;
+  }
+
+  auto withdrawn = withdrawMount(target);
+  close(descriptor);
+  if (!withdrawn) {
+    return 1;
+  }
+
+  // The space comes back once the snapshot goes, give or take the volume's own structures.
+  if (!keepVolume(target, "orphan-held", false)) {
+    desktop::base::logError("Formatting: forgetting the snapshot on %s failed.", target);
+    return 1;
+  }
+  sync();
+  auto after = freeBytes(target);
+  constexpr uint64_t kSlack = 128 * 1024;
+  if (after + kSlack < before) {
+    desktop::base::logError("Formatting: %s had %llu bytes free before a removed file held by a "
+                            "snapshot was withdrawn and %llu after the snapshot went.",
+                            target, static_cast<unsigned long long>(before),
+                            static_cast<unsigned long long>(after));
+    return 1;
+  }
+  return 0;
+}
+
 // What fsync made durable on a volume that is then withdrawn before any commit: the mount made
 // afterward applies the intent log (services/storage.md#the-intent-log). A file is made and
 // committed, then rewritten in place, grown and shortened, each followed by fsync, which the log
@@ -30236,44 +30391,7 @@ static int keepsWhatFsyncLogged(const char *target) {
     return 1;
   }
 
-  std::vector<desktop::stats::Mount> mounts;
-  std::string source;
-  if (desktop::stats::readMounts(mounts)) {
-    for (const auto &mount : mounts) {
-      if (mount.target == target) {
-        source = mount.source;
-      }
-    }
-  }
-
-  desktop::base::Channel volumesChannel;
-  desktop::base::Channel vfsChannel;
-  desktop::base::Executor executor;
-  if (source.empty() ||
-      (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess) ||
-      (openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) || !executor.valid()) {
-    desktop::base::logError("Formatting: %s could not be withdrawn.", target);
-    return 1;
-  }
-
-  auto withdrawn = false;
-  {
-    desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
-                                                desktop::rpc::VolumeRegistry::kInterfaceId);
-    desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
-    desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
-                                            desktop::rpc::Vfs::kInterfaceId);
-    desktop::rpc::Vfs::Client vfs(vfsTransport);
-    volumesTransport.start();
-    vfsTransport.start();
-    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn));
-    executor.run();
-    volumesTransport.close();
-    vfsTransport.close();
-  }
-  if (!withdrawn) {
-    desktop::base::logError("Formatting: %s stayed mounted while its partition was claimed.",
-                            target);
+  if (!withdrawMount(target)) {
     return 1;
   }
 
@@ -30387,6 +30505,7 @@ static int useFormatting() {
   }
 
   failures += keepsWhatFsyncLogged(kMount);
+  failures += keepsWhatOrphansHeld(kMount);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
   logOutput("mkdesktopfs", again);

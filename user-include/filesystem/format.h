@@ -404,6 +404,17 @@ public:
     co_return false;
   }
 
+  // Checks what a fill read from the device before a program sees it: `segments` are the runs
+  // extent() placed, each with its offset in `bytes`, which holds the file's bytes from `offset`.
+  // False if a block does not match what the format recorded of it, which fails the fill. A format
+  // with nothing to check against accepts everything, the default.
+  virtual base::Async<bool> checkRead(Reader &reader, Inode file, uint64_t offset,
+                                      const std::vector<Reader::Segment> &segments,
+                                      const uint8_t *bytes) {
+    (void)reader, (void)file, (void)offset, (void)segments, (void)bytes;
+    co_return true;
+  }
+
   // Whether the format reads and writes its files' bytes itself, through fetch() and store(),
   // rather than saying where on a device they are: a format with no device, such as a share another
   // machine serves, whose volume has a Reader without one. A page fetch() could not produce is
