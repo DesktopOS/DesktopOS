@@ -27,7 +27,9 @@ in [loader.md](library/loader.md#limitations).
   until each driver is reviewed for that. [kernel/iommu.md](kernel/iommu.md) lists the
   [limits](kernel/iommu.md#what-a-translation-does-not-cover).
 - **Out of scope.** Physical access beyond a lock screen, side channels, and denial of service by
-  an approved program.
+  an approved program. There is no lock screen yet; [volume
+  encryption](services/encryption-proposal.md#what-it-protects) proposes one, and bringing a
+  machine taken while off into scope.
 - **One user.** The system has one user and always will. There are no user IDs and no
   administrator account: the principal is the application, and the only authority above
   applications is the [policy service](#policy-and-the-trusted-path).

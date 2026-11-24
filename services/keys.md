@@ -253,8 +253,9 @@ it was started with full access.
 ## Limitations
 
 - **Not encrypted.** The store is hidden, not encrypted, so the disk read from another system,
-  or the user volume mounted elsewhere, gives it away. Encrypting it under a passphrase asked at the
-  lock screen would keep it from that. Hidden, it is still within reach of what the system trusts:
+  or the user volume mounted elsewhere, gives it away. [Volume
+  encryption](encryption-proposal.md#the-key-store) proposes encrypting it under a key from the
+  person's password. Hidden, it is still within reach of what the system trusts:
   a service attaching sources to the namespace and the Loader see the whole namespace.
 - **Lifetimes end late.** A key given a lifetime is forgotten the next time the agent is asked
   anything after it ends, not at that moment, and is never used after it.
