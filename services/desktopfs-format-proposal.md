@@ -539,6 +539,15 @@ is known points the other way for now:
   slower and unmeasured. Writeback compresses at about 1.0 GB/s on that core, and `fsync` waits
   for it.
 - **What it does not change.** The number of requests follows a file's runs, not its bytes.
+- **What encryption and sealing change.** Both work on the bytes stored, so compression gives them
+  less to do. On one core of the M4, a 64 KiB chunk stored in two thirds of the space saves about
+  1.6 µs of AES-256-XTS against 13 µs of LZ4 decompression. On a sealed volume it saves about 7 µs
+  of SHA-256, since hashing is slower than the cipher. The laptop's AES, without VAES, is unmeasured
+  and would make the cipher's share larger.
+- **How the system volume differs.** It is compressed once, on the build machine. A writable volume
+  compresses in writeback and writes whole chunks again when part of one changes. It also holds
+  much that is compressed already, such as media, a browser's cache and Git's packs, which
+  writeback would try to compress and then store raw.
 
 So on the laptop as it is, compression would most likely move work from the device, which sits
 idle much of the time, to DesktopFs, which is the bottleneck. It would win on a slow device, such as
@@ -548,7 +557,8 @@ DesktopFs's data path runs on several threads and the SSD becomes the limit.
 Phase 9 therefore starts by measuring on the laptop:
 
 1. `measure=reads`, which is new: reading a compressible file in order and at random, raw and
-   compressed, timing each and DesktopFs's processor time.
+   compressed, on an encrypted volume as the laptop's will be, timing each and DesktopFs's processor
+   time.
 2. A cold Chromium launch with its bundle stored raw and stored compressed. From phase 2, the host
    writer can store either.
 3. `measure=writes` with compression on and off.
@@ -713,8 +723,3 @@ stays on the last version 2 build, whatever is published to the NAS.
   attribute table can join the checkpoint's structures later without a new version. Hard links would
   end the one-parent rule that **Parent** relies on.
 - **Another block or chunk size.** Both equal what the page cache and a fault move.
-
-## Open decisions
-
-- **Whether a file's lowest nodes are mirrored too**, as ZFS's default does, rather than (proposed)
-  keeping one copy, as its `most` setting does.
