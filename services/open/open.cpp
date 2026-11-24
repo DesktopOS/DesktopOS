@@ -12,6 +12,7 @@
 
 #include <applications/catalog.h>
 #include <applications/identity.h>
+#include <applications/ranking.h>
 #include <applications/types.h>
 #include <base/channel.h>
 #include <base/error.h>
@@ -76,11 +77,7 @@ constexpr std::string_view kInstalledBundles = "/User/Apps";
 // kilobytes of each of Intent::kMaximumFiles files takes.
 constexpr auto kSnifferTimeout = std::chrono::seconds(5);
 
-// An installed application that opens files of a type, ranked for them.
-struct Ranked {
-  const applications::Handler *handler = nullptr;
-  bool chosen = false;
-};
+using applications::Ranked;
 
 // What a person approved of an installed application's declaration, which its opening carries. See
 // Loader.launch's `approval`.
@@ -616,100 +613,32 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
-  // The installed applications that open URLs of `scheme`, first the one the person chose for it,
-  // then the system's before bundles, then by name. See services/open.md#plumbing.
+  // The installed applications that open URLs of `scheme`, in the order applications/ranking.h
+  // gives them. See services/open.md#plumbing.
   std::vector<Ranked> rankScheme(const std::string &scheme) {
-    std::vector<Ranked> ranked;
     refresh();
-    for (const auto &handler : catalog_.handlers()) {
-      if (std::ranges::contains(handler.schemes, scheme)) {
-        ranked.push_back({&handler, false});
-      }
-    }
-    std::ranges::stable_sort(ranked, [](const Ranked &left, const Ranked &right) {
-      return left.handler->bundle.empty() && !right.handler->bundle.empty();
-    });
-    settings::opening::Choices choices;
-    std::string error;
-    if (!settings::opening::read(choices, error)) {
-      base::logWarning("Opening as the system would choose, since %s.", error.c_str());
-    }
-    if (const auto *chosen = choices.find(settings::opening::kSchemes, scheme)) {
-      auto found = std::ranges::find_if(ranked, [&](const Ranked &candidate) {
-        return candidate.handler->application() == *chosen;
-      });
-      if (found != ranked.end()) {
-        found->chosen = true;
-        std::rotate(ranked.begin(), found, found + 1);
-      }
-    }
-    return ranked;
+    return applications::rankScheme(catalog_.handlers(), choices().schemes, scheme);
   }
 
-  // The installed applications that open files of every one of `types`, first the one the person
-  // chose or the system would choose, then the rest in order of how particularly they open them,
-  // the system's before bundles, then by name. See services/open.md#choosing-an-application.
+  // The installed applications that open files of every one of `types`, in the order
+  // applications/ranking.h gives them. See services/open.md#choosing-an-application.
   std::vector<Ranked> rank(const std::vector<std::string> &types) {
-    std::vector<Ranked> ranked;
     const auto *registry = this->types();
-    if (!registry || types.empty()) {
-      return ranked;
+    if (!registry) {
+      return {};
     }
     refresh();
+    return applications::rank(catalog_.handlers(), *registry, choices().types, types);
+  }
+
+  // The person's choices, or none where they cannot be read, so the system chooses.
+  static settings::opening::Choices choices() {
     settings::opening::Choices choices;
     std::string error;
     if (!settings::opening::read(choices, error)) {
       base::logWarning("Opening as the system would choose, since %s.", error.c_str());
     }
-
-    auto opens = [&](const applications::Handler &handler, const std::string &type) {
-      return std::ranges::any_of(handler.types, [&](const std::string &declared) {
-        return registry->conforms(type, declared);
-      });
-    };
-    auto lineage = registry->lineage(registry->common(types));
-    // How particularly a handler opens them: the nearest type of their lineage it declares.
-    auto nearness = [&](const applications::Handler &handler) {
-      for (size_t level = 0; level < lineage.size(); ++level) {
-        if (std::ranges::contains(handler.types, lineage[level])) {
-          return level;
-        }
-      }
-      return lineage.size();
-    };
-    for (const auto &handler : catalog_.handlers()) {
-      if (std::ranges::all_of(types,
-                              [&](const std::string &type) { return opens(handler, type); })) {
-        ranked.push_back({&handler, false});
-      }
-    }
-    std::ranges::stable_sort(ranked, [&](const Ranked &left, const Ranked &right) {
-      auto first = nearness(*left.handler);
-      auto second = nearness(*right.handler);
-      if (first != second) {
-        return first < second;
-      }
-      return left.handler->bundle.empty() && !right.handler->bundle.empty();
-    });
-
-    // The first is the one chosen for the nearest type that has a choice of an application here, or
-    // the nearest that some application opens in particular, whichever comes first.
-    for (size_t level = 0; level < lineage.size(); ++level) {
-      if (const auto *chosen = choices.find(settings::opening::kTypes, lineage[level])) {
-        auto found = std::ranges::find_if(ranked, [&](const Ranked &candidate) {
-          return candidate.handler->application() == *chosen;
-        });
-        if (found != ranked.end()) {
-          found->chosen = true;
-          std::rotate(ranked.begin(), found, found + 1);
-          break;
-        }
-      }
-      if (!ranked.empty() && (nearness(*ranked.front().handler) == level)) {
-        break;
-      }
-    }
-    return ranked;
+    return choices;
   }
 
   // The files beside `paths` that `application` declares it reads with them

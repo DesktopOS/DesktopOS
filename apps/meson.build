@@ -1136,7 +1136,13 @@ program_generated_headers += {
 }
 
 program_sources += {
-  'Settings': files('settings/main.cpp', 'settings/privacy.cpp', 'settings/displays.cpp', 'settings/media.cpp'),
+  'Settings': files(
+    'settings/main.cpp',
+    'settings/privacy.cpp',
+    'settings/displays.cpp',
+    'settings/media.cpp',
+    'settings/defaults.cpp',
+  ),
 }
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
 program_schemas += {'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry', 'window']}

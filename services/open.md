@@ -203,7 +203,9 @@ not see and with `kNotFound` one that is not there, and `Open.files` with `kNotF
 installed opens. The person's choices are the `system.opening` settings domain
 ([opening.json](open/opening.json), read by [settings/opening.h](../user-include/settings/opening.h)):
 `types` maps a media type to an application's identity, as the Files window's Open With dialog
-writes it.
+and the Settings window's [Default Apps](../apps/settings/README.md#default-apps) page write it.
+[applications/ranking.h](../user-include/applications/ranking.h) holds the order, which the
+service and that page share and the `file types` host test checks.
 
 The order walks the lineage of the type the files share, nearest first. At each type, an
 application the person chose for it comes first, if it is installed and opens the files; otherwise,
@@ -248,7 +250,8 @@ draws, the selection, or all of the field when nothing in it is selected, but ne
 field's; in the Terminal, [its selection](terminal.md#opening-files). The program must declare
 `open`.
 
-The rules are data, the `rules` map of `system.opening` ([opening.json](open/opening.json)), each a
+The rules are data, the `rules` map of `system.plumbing` ([plumbing.json](open/plumbing.json)),
+which the Settings window lists as Open Selection, each a
 pattern, an ECMAScript regular expression that must match all of the text, and what it makes of the
 text: a URL, or a file with a line and column, each written as a template in which `$1` to `$9`
 stand for what the pattern's groups matched, `$0` for all of it and `$$` for a dollar sign. The

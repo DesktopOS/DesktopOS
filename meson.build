@@ -2110,6 +2110,7 @@ settings_schemas = {
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
   'system.opening': files('services/open/opening.json')[0],
+  'system.plumbing': files('services/open/plumbing.json')[0],
   'system.panel': files('apps/shell/panel.json')[0],
   'system.power': files('services/power/settings.json')[0],
   'system.region': region_schema,

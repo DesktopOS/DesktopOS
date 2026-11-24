@@ -17,10 +17,12 @@
 
 // The applications a person chose to open files of a type and URLs of a scheme, kept in the
 // system.opening settings domain, which the Open service reads as it chooses and the Files
-// application writes. Header-only. See services/open.md#handlers.
+// application and the Settings window's Default Apps page write, and the plumbing rules, kept in
+// system.plumbing. Header-only. See services/open.md#handlers and services/open.md#plumbing.
 namespace desktop::settings::opening {
 
 inline constexpr std::string_view kDomain = "system.opening";
+inline constexpr std::string_view kPlumbingDomain = "system.plumbing";
 
 // The maps the choices are kept in, keyed by media type and by URL scheme, and the plumbing rules,
 // keyed by name.
@@ -40,20 +42,11 @@ struct Rule {
   std::string column;
 };
 
-// Each map's choices, as written: what is chosen for, and the application's identity.
+// Each map's choices, as written: what is chosen for, and the application's identity, as
+// applications/ranking.h takes them.
 struct Choices {
   std::vector<std::pair<std::string, std::string>> types;
   std::vector<std::pair<std::string, std::string>> schemes;
-
-  // The application chosen in `map`, kTypes or kSchemes, for `key`, or null.
-  const std::string *find(std::string_view map, std::string_view key) const {
-    for (const auto &[chosen, application] : (map == kTypes) ? types : schemes) {
-      if (chosen == key) {
-        return &application;
-      }
-    }
-    return nullptr;
-  }
 };
 
 // Reads the choices. False, with `error` saying why, if the domain will not open; `choices` is
@@ -87,7 +80,7 @@ inline bool rules(std::vector<Rule> &rules, std::vector<std::string> &problems,
                   std::string &error) {
   rules.clear();
   Diagnostic diagnostic;
-  auto store = domain::open(Roots{}, kDomain, diagnostic);
+  auto store = domain::open(Roots{}, kPlumbingDomain, diagnostic);
   if (!store) {
     error = "the rules could not be read: " + diagnostic.format();
     return false;
@@ -139,17 +132,32 @@ inline std::string expand(std::string_view written, const std::vector<std::strin
   return expanded;
 }
 
-// Chooses `application` for `key` in `map`, kTypes or kSchemes, which only a program that may write
-// the person's settings can do. False, with `error` saying why, if it could not be saved.
-inline bool choose(std::string_view map, std::string_view key, std::string_view application,
-                   std::string &error) {
+// Chooses each application of `chosen` for what it is paired with in `map`, kTypes or kSchemes, and
+// forgets the choice for each of `forgotten`, so that the system chooses again, saving them
+// together. Only a program that may write the person's settings can. False, with `error` saying
+// why, if they could not be saved.
+inline bool change(std::string_view map,
+                   const std::vector<std::pair<std::string, std::string>> &chosen,
+                   const std::vector<std::string> &forgotten, std::string &error) {
   Diagnostic diagnostic;
   auto store = domain::open(Roots{}, kDomain, diagnostic);
-  if (!store || !store->set(path::join(map, key), Value(std::string(application)), diagnostic) ||
-      !store->save(diagnostic)) {
+  auto changed = store != nullptr;
+  for (const auto &[key, application] : chosen) {
+    changed = changed && store->set(path::join(map, key), Value(application), diagnostic);
+  }
+  for (const auto &key : forgotten) {
+    changed = changed && store->reset(path::join(map, key), diagnostic);
+  }
+  if (!changed || !store->save(diagnostic)) {
     error = diagnostic.format();
     return false;
   }
   return true;
+}
+
+// Chooses `application` for `key` in `map`, as change() does.
+inline bool choose(std::string_view map, std::string_view key, std::string_view application,
+                   std::string &error) {
+  return change(map, {{std::string(key), std::string(application)}}, {}, error);
 }
 } // namespace desktop::settings::opening

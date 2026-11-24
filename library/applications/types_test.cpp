@@ -5,6 +5,7 @@
  *
  *   File type tests
  **********************************************************/
+#include <applications/ranking.h>
 #include <applications/types.h>
 
 #include <cstdio>
@@ -212,6 +213,73 @@ void text() {
   expect(looksLikeText(bytes("ends with \xe2\x82")), "A character cut off at the end is text.");
 }
 
+// The order the Open service chooses applications in (applications/ranking.h), over the installed
+// registry and a few handlers as the catalog lists them, by name.
+void ranking(const Types &types) {
+  auto handler = [](std::string name, std::string bundle, std::vector<std::string> opens,
+                    std::vector<std::string> schemes = {}) {
+    Handler made;
+    made.name = name;
+    made.program = name;
+    made.bundle = bundle;
+    made.path = bundle.empty() ? "/Desktop/Apps/" + name : bundle + "/" + name;
+    made.types = std::move(opens);
+    made.schemes = std::move(schemes);
+    return made;
+  };
+  const std::vector<Handler> handlers = {
+      handler("Chromium", "/User/Apps/Chromium", {"text/html", "image/*"}, {"http", "https"}),
+      handler("Editor", {}, {"text/plain"}),
+      handler("Terminal", {}, {"text/plain"}),
+      handler("Viewer", {}, {"image/*"}),
+  };
+  auto names = [&](const Chosen &chosen, std::vector<std::string> asked) {
+    std::vector<std::string> ranked;
+    for (const auto &each : rank(handlers, types, chosen, asked)) {
+      ranked.push_back(each.handler->name + (each.chosen ? "*" : ""));
+    }
+    return ranked;
+  };
+  using Names = std::vector<std::string>;
+  expect(names({}, {"text/plain"}) == Names{"Editor", "Terminal"},
+         "Applications that declare a type alike are ranked by name.");
+  expect(names({}, {"text/html"}) == Names{"Chromium", "Editor", "Terminal"},
+         "One that declares the type itself comes before those that declare a broader one.");
+  expect(names({}, {"image/png"}) == Names{"Viewer", "Chromium"},
+         "The system's programs come before bundles that declare the same type.");
+  expect(names({}, {"image/png", "text/plain"}).empty(), "Nothing opens a picture and text.");
+  expect(names({}, {"application/pdf"}).empty(), "Nothing opens what none declares.");
+
+  const Chosen text = {{"text/plain", "Terminal"}};
+  expect(names(text, {"text/plain"}) == Names{"Terminal*", "Editor"},
+         "The application chosen for a type comes first.");
+  expect(names(text, {"text/x-c++src"}) == Names{"Terminal*", "Editor"},
+         "A choice for a type covers the types that conform to it.");
+  expect(names(text, {"text/html"}) == Names{"Chromium", "Editor", "Terminal"},
+         "Except one that an application declares in particular.");
+  const Chosen html = {{"text/plain", "Terminal"}, {"text/html", "Editor"}};
+  expect(names(html, {"text/html"}) == Names{"Editor*", "Chromium", "Terminal"},
+         "Or one with a choice of its own.");
+  expect(names({{"text/plain", "/User/Apps/Gone/Gone"}}, {"text/plain"}) ==
+             Names{"Editor", "Terminal"},
+         "A choice of an application that is not installed is passed over.");
+  expect(names({{"image/*", "/User/Apps/Chromium/Chromium"}}, {"image/gif"}) ==
+             Names{"Chromium*", "Viewer"},
+         "A bundle is chosen by its program's path.");
+
+  auto schemes = [&](const Chosen &chosen, std::string_view scheme) {
+    std::vector<std::string> ranked;
+    for (const auto &each : rankScheme(handlers, chosen, scheme)) {
+      ranked.push_back(each.handler->name + (each.chosen ? "*" : ""));
+    }
+    return ranked;
+  };
+  expect(schemes({}, "https") == Names{"Chromium"} && schemes({}, "ftp").empty(),
+         "URLs go to the applications that declare their scheme.");
+  expect(schemes({{"https", "Editor"}}, "https") == Names{"Chromium"},
+         "A choice of an application that does not open the scheme is passed over.");
+}
+
 int run(const char *installedPath) {
   parsing();
   text();
@@ -223,6 +291,7 @@ int run(const char *installedPath) {
     ++failures;
   } else {
     installed(types);
+    ranking(types);
   }
 
   if (failures) {

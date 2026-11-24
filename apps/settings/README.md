@@ -17,7 +17,9 @@ and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
-[Privacy](#privacy) and [Display](#display) pages. Applications' domains are not shown: an
+[Privacy](#privacy), [Display](#display), [Media Extensions](#media-extensions) and
+[Default Apps](#default-apps) pages, the last three in place of the domains they stand in for.
+Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
 
@@ -102,8 +104,7 @@ reading the domain through its registry rather than opening it a second time. Sc
 shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 
-The list names the `system` domains and the Privacy and Display pages first, then the rest, each alphabetically
-by the title it shows, and the window opens on the first, or on the one `--domain` names, as in
+The list names the `system` domains and the pages, alphabetically by the title each shows, and the window opens on the first, or on the one `--domain` names, as in
 `Settings --domain system.display`, or a `settings:system.display`
 [intent](../../services/open.md#intents) does, which is how the [launcher](../shell/launcher.md)'s
 Settings menu opens it. A form over one domain, as an application's
@@ -225,11 +226,11 @@ is the one selected, with its program's path for an installed bundle:
 - Add Folder and Add Folder to Change, which show the system's Choose Folder dialog for it
   ([chosen folders](../../services/open.md#chosen-folders)), so that it sees the folder chosen
   every time it starts;
-- Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
 - how many recent documents it may open again, with Show, which lists each with Forget, and Forget
   All ([recent documents](../../services/open.md#recent-documents));
 - each key it may use or was refused, with Ask Again, which forgets the answer so that the key's
   next use there asks again;
+- Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
   time it is opened.
 
 What each button does is its tooltip. Each acts at once, rather than on Apply, which the page does
@@ -249,6 +250,36 @@ the names a person knows them by, what else its manifest names that the system d
 checkbox, which writes `system.media.disabled` at once, as the Privacy page acts. What is turned off
 applies to what is opened from then on. The page reads the catalog and the domain each time it is
 chosen.
+
+## Default Apps
+
+The Default Apps page stands in for the `system.opening` domain, so `Settings --domain
+system.opening` and a `settings:system.opening` intent open on it, as do `Settings --domain
+defaults` and `settings:defaults` ([defaults.cpp](defaults.cpp)). It shows which application opens
+what, as the [Open service](../../services/open.md#choosing-an-application) would choose it, by the
+order [applications/ranking.h](../../user-include/applications/ranking.h) gives, and changes it:
+
+- **Files**: a table of each type in the [registry](../../services/open.md#file-types) that some
+  installed application opens, but data, by its description, with its extensions and the
+  application that opens it, and of each broader type such a type conforms to, such as sounds,
+  which no application may open itself, opening with what all the types beneath it open with, or
+  "Several". Each type is beneath the first broader type it conforms to but data, such as PNG
+  pictures beneath pictures, and those beneath are shown when it is opened, as an outline's rows
+  are.
+- **Links**: a table of each URL scheme an installed application opens, and the application that
+  opens it.
+
+Below each table, Open with is a drop-down of the applications that open the selected row, in the
+order they would be chosen, or for a type no application opens itself, those that open a type
+beneath it; it is disabled where only one does. Choosing one writes it to `schemes`, or to
+`types`, as the Files window's Open With dialog does, for the row's type if it opens it and for
+each type beneath it that it opens and would not open otherwise, so a choice for a type covers what
+is beneath it. Use Default, enabled where the row or a type beneath it has a choice, resets those,
+so the system chooses again. Each acts at once, as the Privacy page does, and the page reads the
+catalog, the registry and the choices again each time it is chosen and after each change.
+
+The [plumbing](../../services/open.md#plumbing) rules that Super+O follows are a domain of their
+own, `system.plumbing`, which the list names Open Selection.
 
 ## Application settings windows
 
