@@ -262,6 +262,39 @@ public:
     return true;
   }
 
+  // Whether the program drawing this window may offer the files `items` hold in
+  // window::kClipboardFiles, if any: kInvalid for data that names none or a path that is not
+  // absolute or holds `.` or `..`, and otherwise what the file check answers, asking about each
+  // path once and to change them where `moving`, or without it where the data marks them cut. A
+  // drag gives `moving` from its actions, since they rather than the mark say whether it moves.
+  desktop::base::Async<desktop::SystemCallError>
+  offered(const std::vector<window::ClipboardItem> &items, std::optional<bool> moving) {
+    for (const auto &item : items) {
+      if (item.format != window::kClipboardFiles) {
+        continue;
+      }
+      auto files = window::parseClipboardFiles(item.data);
+      if (!files || !std::ranges::all_of(files->paths, [](const std::string &path) {
+            return desktop::filesystem::view::checkPath(path);
+          })) {
+        co_return desktop::SystemCallError::kInvalid;
+      }
+      std::vector<std::string> paths;
+      for (auto &path : files->paths) {
+        if (std::ranges::none_of(paths, [&](const std::string &held) {
+              return desktop::filesystem::view::same(held, path);
+            })) {
+          paths.push_back(std::move(path));
+        }
+      }
+      if (!fileCheck_) {
+        co_return desktop::SystemCallError::kSuccess;
+      }
+      co_return co_await fileCheck_(std::move(paths), moving.value_or(files->cut));
+    }
+    co_return desktop::SystemCallError::kSuccess;
+  }
+
   // Checks files a drag hands over against window/drag.h's bounds, their paths counting toward the
   // clipboard's bytes after `bytes` of items, and converts them, or returns false: past the bounds
   // or for a path that is not absolute or holds `.` or `..`.
@@ -401,6 +434,14 @@ public:
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
   void setClipboardGate(std::function<bool()> gate) { clipboardGate_ = std::move(gate); }
+
+  // Answers whether the program drawing this window may offer files cut, copied or dragged
+  // (window::kClipboardFiles): whether it sees each of `paths` whole, and may change them where
+  // `write`, as a cut or a drag that may move them asks. kSuccess when it may. Without one, any may
+  // be offered. See services/windows.md, Files cut and copied.
+  using FileCheck = std::function<desktop::base::Async<desktop::SystemCallError>(
+      std::vector<std::string> paths, bool write)>;
+  void setFileCheck(FileCheck check) { fileCheck_ = std::move(check); }
 
   // Lets this window drag and drop: start and cancel a drag, answer one over it, and read one
   // dropped on it. Without these, each call is kNoCall. See services/windows.md, Drag and drop.
@@ -796,6 +837,16 @@ public:
       context.fail(error);
       co_return;
     }
+    error = co_await offered(written, std::nullopt);
+    if (error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    // The focus may have moved while the files were checked.
+    if (clipboardGate_ && !clipboardGate_()) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
     *clipboard_ = std::move(written);
     context.reply();
     co_return;
@@ -865,6 +916,18 @@ public:
     std::vector<window::DragFile> files;
     if (!checkFiles(params.getFiles(), files, bytes)) {
       context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    // Files the program sees but may not change are dragged to be copied, not moved.
+    error = co_await offered(items, (actions & window::kDragMove) != 0);
+    if ((error == desktop::SystemCallError::kAccessDenied) && (actions & window::kDragMove) &&
+        (actions != window::kDragMove) &&
+        (co_await offered(items, false) == desktop::SystemCallError::kSuccess)) {
+      actions &= static_cast<uint8_t>(~window::kDragMove);
+      error = desktop::SystemCallError::kSuccess;
+    }
+    if (error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
       co_return;
     }
     desktop::ChannelHandle icon;
@@ -2105,6 +2168,7 @@ private:
   Place placeRequest_;
   std::vector<window::ClipboardItem> *clipboard_;
   std::function<bool()> clipboardGate_;
+  FileCheck fileCheck_;
   Drag drag_;
   AcceptDrag acceptDrag_;
   Dropped dropped_;

@@ -308,6 +308,12 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   file dialog just now, may be written even where they are the home directory's dot entries
   ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
   names the files it sees has none of them chosen.
+- **Seeing.** `Loader.sees` answers whether a running program sees the whole of each of some files,
+  and may change those it marks to write (`view::within`), as the Open service asks for the
+  compositor before a window offers files cut, copied or dragged
+  ([files cut and copied](../services/windows.md#files-cut-and-copied)). A file in `/tmp` is refused
+  for a program with a private `/tmp`, which another program would not find there. It needs
+  `loader:open`, as widening does.
 
 A spawned program's view is its launcher's, whatever its manifest's `files` says: `files` applies
 only when the program is opened. `Loader.launch` answers with the program's `session`, as its

@@ -1474,6 +1474,24 @@ caller's string or list unchanged on failure. Pending calls follow Window's stop
 lifetime. Toolkit integration and single-line paste policy are described in
 [text editing](../library/ui/README.md#text-editing).
 
+#### Files cut and copied
+
+A file manager's files, cut or copied (`window::kClipboardFiles` in
+[clipboard.h](../user-include/window/clipboard.h): `cut` or `copy`, then each path after a NUL),
+name files for whatever pastes them, or takes them dropped, to move or copy, and the program doing
+that may see more than the one that wrote them. So the compositor takes them, on the clipboard or in
+a drag, only from a program that sees every one whole, and for a cut, or a drag offering a move, may
+change each: before it writes the clipboard or starts the drag, it asks the
+[Open service](open.md#dropped-files) (`Open.sees`), which asks the Loader (`Loader.sees`), about the
+program drawing the window. Otherwise the write or drag fails with `kAccessDenied`, but for a drag
+that offers copying too, which then offers only copying, and with `kInvalid` for data naming no
+file, or a path that is not absolute or holds `.` or `..`. A drag's mark is not what is asked about,
+since its action rather than the mark says whether the files move. A program
+that sees the whole namespace, as the Files application and the Open service's file dialogs do, may
+offer any. A paste or a drop in a file manager therefore acts only on files the program that cut,
+copied or dragged them could have read or changed itself. The suite's window test checks the
+refusals and what is asked, and `useOpening` what the Loader answers.
+
 ### Drag and drop
 
 A window drags data to another, or within itself, through the compositor, which moves the pointer
@@ -1520,7 +1538,9 @@ what was dropped: the compositor asks the [Open service](open.md#dropped-files) 
 the dragging program as theirs, and `Window.dropped` answers once that is done or has failed, which
 the log notes. Each is given as the dragging program sees it, to change only where the drag asked and
 that program may, for as long as the program it was dropped on runs. A drop on a window of the same
-program, or a release over nothing, gives nothing. A window's program here is the one drawing it,
+program, or a release over nothing, gives nothing. Files a drag carries in a file manager's format
+are checked as they are on the clipboard ([files cut and copied](#files-cut-and-copied)). A window's
+program here is the one drawing it,
 the one that took over a dialog drawn by another ([dialogs drawn by another
 program](#dialogs-drawn-by-another-program)), and is known by the session
 the Loader named when it connected (`Provider.connect`), never by anything a client sends. A move leaves the source to remove what

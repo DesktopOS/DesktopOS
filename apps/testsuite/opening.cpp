@@ -1543,6 +1543,41 @@ void given(Checks &checks, const std::string &outside) {
                 "a file dropped that the program dragging it does not see");
 }
 
+// Open.sees, which the suite's open:give allows, as the compositor asks before a window offers
+// files cut, copied or dragged: a program may offer what it sees, and for a cut what it may change.
+// See services/windows.md#files-cut-and-copied.
+void offered(Checks &checks, const std::string &outside) {
+  auto sees = [&](uint64_t session, const std::string &path, bool write) {
+    auto opened = base::openService("open");
+    if (!opened.ok()) {
+      return opened.status();
+    }
+    base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
+    auto request = broker.seesRequest();
+    request.setSession(session);
+    auto files = request.initFiles(1);
+    files[0].setPath(path.c_str());
+    files[0].setWrite(write);
+    return request.send().wait().status();
+  };
+  auto status = [](SystemCallError error) { return static_cast<int>(error); };
+  const auto folder = outside.substr(0, outside.rfind('/'));
+  Holder writing(checks, {{folder, true}});
+  Holder reading(checks, {{folder, false}});
+  Holder blind(checks, {{"/Desktop", false}});
+  checks.expect(status(sees(writing.session, outside, true)), status(SystemCallError::kSuccess),
+                "a file the program may change, offered as cut");
+  checks.expect(status(sees(reading.session, outside, false)), status(SystemCallError::kSuccess),
+                "a file the program reads, offered as copied");
+  checks.expect(status(sees(reading.session, outside, true)),
+                status(SystemCallError::kAccessDenied), "a file the program only reads, cut");
+  checks.expect(status(sees(blind.session, outside, false)), status(SystemCallError::kAccessDenied),
+                "a file the program does not see, offered");
+  checks.expect(status(sees(blind.session, "/Desktop/../Home", false)),
+                status(SystemCallError::kInvalid), "a path holding .., offered");
+}
+
 // The powerbox's refusals, which need no person: a dialog it was not given a window for, and a
 // recent document never given. Choosing a file needs a person, so it is checked by hand; see
 // services/open.md.
@@ -1586,6 +1621,7 @@ int useOpening(const std::string &root) {
   widened(checks, outside);
   shared(checks, outside);
   given(checks, outside);
+  offered(checks, outside);
   powerbox(checks);
   (void)unlink(outside.c_str());
   return checks.failures;

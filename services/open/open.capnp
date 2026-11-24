@@ -147,6 +147,18 @@ interface Open {
   # absolute or holds `.` or `..`. See services/open.md#dropped-files.
   give @10 (session :UInt64, grantor :UInt64, files :List(GivenFile)) -> ();
 
+  # Whether the running program `session` may offer `files` as its own, cut, copied or dragged
+  # (window::kClipboardFiles), as the compositor asks before a window offers them
+  # (services/windows.md#files-cut-and-copied): whether it sees each whole, and may change those
+  # `write` marks, as a cut or a drag that may move them asks. A program that sees the whole
+  # namespace may offer any.
+  #
+  # kAccessDenied unless the caller was given `open:give`, for a file the program does not wholly
+  # see or may not change as asked, and for one in /tmp where the program has a private /tmp;
+  # kNotFound for a program that has ended; kInvalid for no files, a path named twice, or one that
+  # is not absolute or holds `.` or `..`.
+  sees @12 (session :UInt64, files :List(GivenFile)) -> ();
+
   # Makes the caller the running instance of its application, which must declare
   # `"instances": "single"`, as a program started some other way than by the Open service does as
   # it starts: later openings of the application arrive on `openings`, one Opening a message, until

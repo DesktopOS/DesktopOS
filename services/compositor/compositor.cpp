@@ -1835,6 +1835,12 @@ private:
   // when `window` may use the clipboard. See services/windows.md, Clipboard.
   bool focusedProgram(uint32_t window);
 
+  // Whether the program drawing `window` may offer files cut, copied or dragged: whether it sees
+  // each of `paths` whole, and may change them where `write`, which the Open service answers
+  // (Open.sees). See services/windows.md, Files cut and copied.
+  desktop::base::Async<desktop::SystemCallError> offers(uint32_t window,
+                                                        std::vector<std::string> paths, bool write);
+
   // Serves a window on another channel, for Window.connect.
   desktop::ChannelHandle connectWindow(uint32_t identifier, desktop::SystemCallError &error);
 
@@ -2906,6 +2912,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         });
   }
   service->setClipboardGate([this, identifier] { return focusedProgram(identifier); });
+  service->setFileCheck([this, identifier](std::vector<std::string> paths, bool write) {
+    return offers(identifier, std::move(paths), write);
+  });
   service->allowEmbedding(
       [this, identifier, payer](uint32_t &surface, desktop::SystemCallError &error) {
         return embedSurface(identifier, payer, surface, error);
@@ -3616,6 +3625,41 @@ bool Screen::focusedProgram(uint32_t window) {
   const auto *focused = entryFor(seat_.focus());
   const auto *asking = entryFor(window);
   return focused && asking && (drawerOf(*focused) == drawerOf(*asking));
+}
+
+desktop::base::Async<desktop::SystemCallError>
+Screen::offers(uint32_t window, std::vector<std::string> paths, bool write) {
+  const auto *entry = entryFor(window);
+  auto session = entry ? drawerSessionOf(*entry) : 0;
+  if (!session) {
+    co_return desktop::SystemCallError::kAccessDenied;
+  }
+  auto opened = co_await desktop::base::openService(executor_, "open");
+  if (!opened.ok()) {
+    desktop::base::logWarning("Files were not offered, as the Open service could not be reached to "
+                              "check them: %ld.",
+                              static_cast<long>(opened.status()));
+    co_return desktop::SystemCallError::kAccessDenied;
+  }
+  desktop::base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                       desktop::rpc::Open::kInterfaceId);
+  desktop::rpc::Open::Client broker(transport);
+  transport.start();
+  auto request = broker.seesRequest();
+  request.setSession(session);
+  auto files = request.initFiles(static_cast<unsigned>(paths.size()));
+  for (unsigned index = 0; index < files.size(); ++index) {
+    files[index].setPath(paths[index].c_str());
+    files[index].setWrite(write);
+  }
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok() && (answer.status() != desktop::SystemCallError::kAccessDenied)) {
+    desktop::base::logWarning("Files offered could not be checked: %ld.",
+                              static_cast<long>(answer.status()));
+    co_return desktop::SystemCallError::kAccessDenied;
+  }
+  co_return answer.status();
 }
 
 desktop::ChannelHandle Screen::adopt(uint64_t peer, std::string application, uint64_t session,

@@ -187,17 +187,12 @@ std::vector<window::ClipboardItem> clipboardItems(const FileList &files) {
 }
 
 std::optional<FileList> parseClipboard(std::string_view data) {
-  FileList result;
-  auto end = data.find('\0');
-  auto kind = data.substr(0, end);
-  if (kind != "cut" && kind != "copy") {
+  auto listed = window::parseClipboardFiles(data);
+  if (!listed) {
     return {};
   }
-  result.cut = kind == "cut";
-  while (end != std::string_view::npos) {
-    auto at = end + 1;
-    end = data.find('\0', at);
-    auto path = data.substr(at, end == std::string_view::npos ? end : end - at);
+  FileList result{listed->cut, {}};
+  for (const auto &path : listed->paths) {
     if (path.starts_with('/')) {
       result.paths.push_back(normalize(path));
     }

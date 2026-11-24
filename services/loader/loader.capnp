@@ -214,6 +214,18 @@ interface Loader {
   # library/loader.md#sharing-files.
   share @6 (session :UInt64, paths :List(Text)) -> ();
 
+  # Whether the running program `session` sees the whole of each of `grants`, and may change those
+  # marked `write`: what it may offer another program as its own files, as the Open service asks
+  # for the compositor before a window offers files cut, copied or dragged
+  # (services/windows.md#files-cut-and-copied). A program that sees the whole namespace sees them
+  # all. A path in /tmp is refused for a program with a private /tmp, which is not the /tmp the
+  # program pasting it would see.
+  #
+  # kAccessDenied unless the caller was given `loader:open`, and for a grant the program does not
+  # wholly see or may not change as asked; kNotFound for a session that has ended; kInvalid for a
+  # malformed grant.
+  sees @8 (session :UInt64, grants :List(FileGrant)) -> ();
+
   # Asks the running program whose process has the identity `process`, as Stats lists it and
   # objectInfo reports it, for attention, or ends it: what `kill` does with a process ID naming
   # neither its caller nor a child it started, and what Activity's End and Force End do.

@@ -1109,6 +1109,42 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                  unnamed.status() == SystemCallError::kInvalid,
              "server refuses a format named twice or without a name");
 
+  // Files cut or copied: taken only as the program offering them may offer them, which the
+  // compositor asks the Open service, each path once, to change them for a cut; data naming none,
+  // or a path that is not absolute or holds `..`, is refused before anything is asked.
+  std::vector<std::pair<std::vector<std::string>, bool>> asked;
+  auto answer = SystemCallError::kAccessDenied;
+  test.service.setFileCheck(
+      [&](std::vector<std::string> paths, bool write) -> base::Async<SystemCallError> {
+        asked.emplace_back(std::move(paths), write);
+        co_return answer;
+      });
+  auto filesItem = [](std::string data) {
+    return window::ClipboardItem{std::string(window::kClipboardFiles), std::move(data)};
+  };
+  const std::string separator(1, '\0');
+  auto relative = co_await rawWrite({filesItem("copy" + separator + "Home/a")});
+  auto upward = co_await rawWrite({filesItem("copy" + separator + "/Home/../User")});
+  auto none = co_await rawWrite({filesItem("copy")});
+  test.check(relative.status() == SystemCallError::kInvalid &&
+                 upward.status() == SystemCallError::kInvalid &&
+                 none.status() == SystemCallError::kInvalid && asked.empty(),
+             "server refuses files cut or copied naming none, or a path not absolute or with ..");
+  auto unseen = co_await rawWrite(
+      {filesItem("cut" + separator + "/Home/a" + separator + "/Home/a"), {"text/plain", "x"}});
+  test.check(unseen.status() == SystemCallError::kAccessDenied && asked.size() == 1 &&
+                 asked[0].first == std::vector<std::string>{"/Home/a"} && asked[0].second &&
+                 co_await test.window.readClipboard(read) && read != "x",
+             "files the program may not offer are refused, a cut asking to change each once");
+  answer = SystemCallError::kSuccess;
+  auto offered = "copy" + separator + "/Home/b";
+  auto seen = co_await rawWrite({filesItem(offered)});
+  test.check(seen.ok() && asked.size() == 2 && !asked[1].second &&
+                 co_await test.window.readClipboard(window::kClipboardFiles, read) &&
+                 read == offered,
+             "files the program may offer are taken, a copy asking only to see them");
+  test.service.setFileCheck({});
+
   // Formats: a write offers each, a read takes one, and a format not offered reads as empty.
   std::string files = "copy\n/Home/a\xff";
   test.check(co_await test.window.writeClipboard(
@@ -1293,6 +1329,26 @@ base::Task dragTests(Harness &test) {
                                        nullptr, true) &&
                  started.calls == 3 && started.carries,
              "a drag says it carries a window");
+
+  // Files dragged in a file manager's format: a move only of files the program may change, a drag
+  // offering copying too copying the rest, and nothing the program does not see.
+  bool sees = true, changes = false;
+  test.service.setFileCheck(
+      [&](std::vector<std::string>, bool write) -> base::Async<SystemCallError> {
+        co_return (sees && (changes || !write)) ? SystemCallError::kSuccess
+                                                : SystemCallError::kAccessDenied;
+      });
+  const std::vector<window::ClipboardItem> files{
+      {std::string(window::kClipboardFiles), std::string("copy") + '\0' + "/Home/a"}};
+  test.check(co_await test.window.drag(files, window::kDragCopy | window::kDragMove) &&
+                 started.calls == 4 && started.actions == window::kDragCopy,
+             "files the program may not change are dragged to be copied, not moved");
+  test.check(!co_await test.window.drag(files, window::kDragMove) && started.calls == 4,
+             "files the program may not change were dragged only to be moved");
+  sees = false;
+  test.check(!co_await test.window.drag(files, window::kDragCopy) && started.calls == 4,
+             "files the program does not see were dragged");
+  test.service.setFileCheck({});
   auto rawDrag = [&](std::vector<window::ClipboardItem> items, uint8_t actions, uint32_t width,
                      uint32_t height, std::vector<std::string> paths = {}) {
     auto request = test.raw.dragRequest();
@@ -1329,12 +1385,12 @@ base::Task dragTests(Harness &test) {
           wide.status() == SystemCallError::kInvalid && flat.status() == SystemCallError::kInvalid,
       "the service refuses a drag offering nothing, an unknown action or a bad icon size");
   test.check(latin.status() == SystemCallError::kIllegalSequence &&
-                 large.status() == SystemCallError::kInvalid && started.calls == 3,
+                 large.status() == SystemCallError::kInvalid && started.calls == 4,
              "and items the clipboard would refuse, before the compositor sees them");
   test.check(relative.status() == SystemCallError::kInvalid &&
                  parent.status() == SystemCallError::kInvalid &&
                  many.status() == SystemCallError::kInvalid &&
-                 heavy.status() == SystemCallError::kInvalid && started.calls == 3,
+                 heavy.status() == SystemCallError::kInvalid && started.calls == 4,
              "and files that are not absolute paths, too many, or past the clipboard's bytes");
 
   test.check(co_await test.window.acceptDrag(window::kDragMove) && accepted == window::kDragMove,

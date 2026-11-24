@@ -83,20 +83,17 @@ Export bool within(std::string_view path, std::string_view folder);
 // name, and a name whose only dot begins it, has no extension.
 Export std::string pasteName(std::string_view name, bool folder, unsigned attempt);
 
-// Files cut or copied, by path, as the clipboard holds them for a paste.
-struct FileList {
-  bool cut = false;
-  std::vector<std::string> paths;
-};
-
-// The clipboard format of files cut or copied: "cut" or "copy", then each path, separated by NULs.
-inline constexpr std::string_view kClipboardFiles = "application/x-desktop-files";
+// Files cut or copied, by path, as the clipboard holds them for a paste, in the clipboard format
+// of files cut or copied (window/clipboard.h): "cut" or "copy", then each path, separated by NULs.
+using FileList = window::ClipboardFiles;
+inline constexpr std::string_view kClipboardFiles = window::kClipboardFiles;
 
 // What cutting or copying files puts on the clipboard: the files in kClipboardFiles, and their
 // paths as plain text, a line each, for pasting into text, unless the two would exceed
 // window::kMaximumClipboardBytes.
 Export std::vector<window::ClipboardItem> clipboardItems(const FileList &files);
-// The files kClipboardFiles data names, or nothing when it names none.
+// The files kClipboardFiles data names, each absolute path made normal, or nothing when it names
+// none.
 Export std::optional<FileList> parseClipboard(std::string_view data);
 
 // file: URIs, one a line, each line ending in CR LF, as RFC 2483 lists them for other programs.

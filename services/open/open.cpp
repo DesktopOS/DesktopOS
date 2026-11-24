@@ -297,6 +297,30 @@ public:
     co_return widened.status();
   }
 
+  // Whether the running program `session` sees each file whole, and may change those marked to be
+  // written, through the Loader (Loader.sees).
+  base::Async<SystemCallError> sees(uint64_t session,
+                                    const std::vector<std::pair<std::string, bool>> &files) {
+    auto opened = co_await base::openService(executor_, "loader");
+    if (!opened.ok()) {
+      co_return opened.status();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    transport.start();
+    auto request = loader.seesRequest();
+    request.setSession(session);
+    auto grants = request.initGrants(static_cast<unsigned>(files.size()));
+    for (unsigned index = 0; index < grants.size(); ++index) {
+      grants[index].setPath(files[index].first.c_str());
+      grants[index].setWrite(files[index].second);
+    }
+    auto answer = co_await request.send();
+    transport.stop();
+    co_return answer.status();
+  }
+
   // Puts files given to `application`, each a path and whether it may be written, on its recent
   // documents, which the Policy service keeps for an application. See
   // services/open.md#recent-documents.
@@ -1766,6 +1790,34 @@ public:
     }
     (void)co_await broker_.giveRelated(context.params().getSession(), target, paths,
                                        context.params().getGrantor());
+    context.reply();
+    co_return;
+  }
+
+  // Whether a program may offer files as its own, cut, copied or dragged, which the compositor
+  // asks. See Open.sees and services/windows.md#files-cut-and-copied.
+  base::rpc::Handled sees(SeesContext context) override {
+    if (!mayGive_) {
+      base::logWarning("%s asked whether files may be offered without open:give.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    std::vector<std::pair<std::string, bool>> files;
+    for (auto file : context.params().getFiles()) {
+      files.emplace_back(file.getPath().cStr(), file.getWrite());
+    }
+    if (files.empty() || !std::ranges::all_of(files, [](const auto &file) {
+          return filesystem::view::checkPath(file.first);
+        })) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto status = co_await broker_.sees(context.params().getSession(), files);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
     context.reply();
     co_return;
   }

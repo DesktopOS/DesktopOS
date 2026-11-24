@@ -441,6 +441,11 @@ run but the [recent documents](#recent-documents) the files join, and they are n
 of the home directory's dot entries stays read only. Only a caller given `open:give` may ask, which
 only the compositor declares and no bundle may.
 
+Before a window offers files cut, copied or dragged in a file manager's format, the compositor asks
+`Open.sees` whether the program drawing it may: whether it sees each whole, and for a cut, or a drag
+that may move them, may change them, which the service asks the Loader (`Loader.sees`). Only a caller
+given `open:give` may ask. See [files cut and copied](windows.md#files-cut-and-copied).
+
 A Terminal [passes what is dropped on it to its shell](terminal.md#dropping-files), whose sandbox
 may see less than the Terminal does. Pasting files gives nothing: the clipboard is read by whichever
 window has focus, whenever it likes.

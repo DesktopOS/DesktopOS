@@ -1274,6 +1274,7 @@ public:
   desktop::base::rpc::Handled setCrashHandler(SetCrashHandlerContext context) override;
   desktop::base::rpc::Handled widen(WidenContext context) override;
   desktop::base::rpc::Handled share(ShareContext context) override;
+  desktop::base::rpc::Handled sees(SeesContext context) override;
 
 private:
   LoaderService &loader_;
@@ -2709,6 +2710,46 @@ public:
     for (unsigned index = 0; index < listed.size(); ++index) {
       listed[index].setPath(given[index].path.c_str());
       listed[index].setWrite(given[index].write && !given[index].hidden);
+    }
+    context.reply();
+    co_return;
+  }
+
+  // Whether a program sees files whole, as it must to offer them as its own. See Loader.sees.
+  desktop::base::rpc::Handled sees(uint64_t caller, desktop::rpc::Loader::SeesContext context) {
+    namespace view = desktop::filesystem::view;
+    const auto *asking = sessionById(caller);
+    if (!asking || !hasScope(*asking, loader::kOpenScope)) {
+      desktop::base::logWarning("%s asked what a program sees without loader:open.",
+                                asking ? asking->application.c_str() : "A collected session");
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    desktop::filesystem::FileView offered;
+    offered.full = false;
+    for (auto grant : context.params().getGrants()) {
+      offered.grants.push_back({grant.getPath().cStr(), grant.getWrite()});
+    }
+    std::string error;
+    if (offered.grants.empty() || !view::checkGrants(offered.grants, error)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    const auto *target = sessionById(context.params().getSession());
+    if (!target || target->ended) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    const auto &files = target->permissions.files;
+    auto privateTemporary = !files.full && !files.temporary.empty() &&
+                            std::ranges::any_of(offered.grants, [](const auto &grant) {
+                              return view::holds("/tmp", grant.path);
+                            });
+    if (privateTemporary || !view::within(offered, files)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
     }
     context.reply();
     co_return;
@@ -4447,6 +4488,10 @@ desktop::base::rpc::Handled ConnectionLoader::widen(WidenContext context) {
 
 desktop::base::rpc::Handled ConnectionLoader::share(ShareContext context) {
   return loader_.share(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::sees(SeesContext context) {
+  return loader_.sees(session_, std::move(context));
 }
 
 int run() {

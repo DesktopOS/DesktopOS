@@ -303,7 +303,10 @@ the application a person chose with the file, which the Loader adds to what it s
 the dragging program sees them, until it ends ([dropped files](services/open.md#dropped-files)),
 and a Terminal passes them on to the sandbox its shell runs in
 ([dropping files](services/terminal.md#dropping-files)). Pasting files gives nothing, since any
-window with focus can read the clipboard whenever it likes, which is no one's choice.
+window with focus can read the clipboard whenever it likes, which is no one's choice. Nor can a
+program offer, on the clipboard or in a drag, files it does not see, or to move files it may not
+change, so a person pasting or dropping its files in a file manager does nothing the program could
+not have done itself ([files cut and copied](services/windows.md#files-cut-and-copied)).
 
 **Built** for folders: a folder a person chooses in a dialog's Choose Folder mode is the
 application's every time it starts, as a folder its manifest declares and its review sheet approved
