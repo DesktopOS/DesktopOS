@@ -298,6 +298,7 @@ program_sources += {
     'testsuite/executor.cpp',
     'testsuite/suspend.cpp',
     'testsuite/openssl.cpp',
+    'testsuite/cipher.cpp',
     'testsuite/sockets.cpp',
     'testsuite/objects.cpp',
     'testsuite/events.cpp',
@@ -333,7 +334,7 @@ program_sources += {
     '../services/terminal/screen.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
-  ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources,
+  ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources + desktopfs_layout_source + desktopfs_cipher_source,
   'Hello': files('hello/hello.cpp'),
   'AccessProbe': files('accessprobe/accessprobe.cpp'),
   'zsh': zsh_sources,
@@ -544,7 +545,7 @@ package_manifests += files('install/sysinstall.json')
 # Formats a partition as an empty desktopfs volume, laid out by the same file the DesktopFs
 # service reads volumes with; see services/storage.md#formatting-a-partition.
 program_sources += {
-  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/partitions.cpp') + desktopfs_layout_source,
+  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/partitions.cpp') + desktopfs_layout_source + desktopfs_cipher_source,
 }
 program_schemas += {
   'mkdesktopfs': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],

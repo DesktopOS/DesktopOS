@@ -12,6 +12,10 @@
 # desktopfs's on-disk layout, which mkdesktopfs also compiles to write an empty volume.
 desktopfs_layout_source = files('desktopfs/desktopfs.cpp')
 
+# desktopfs's cipher, which mkdesktopfs also compiles to write an encrypted volume and the test
+# suite to check it on each architecture.
+desktopfs_cipher_source = files('desktopfs/cipher.cpp')
+
 program_sources += {
   'Loader': files(
     'loader/loader.cpp',
@@ -60,7 +64,7 @@ program_sources += {
   ),
   # The copy-on-write format used by this system's own volumes: desktopfs.cpp interprets the bytes
   # and desktopformat.cpp answers the library's questions. See services/storage.md.
-  'DesktopFs': files('desktopfs/desktopfs_service.cpp', 'desktopfs/desktopformat.cpp') + desktopfs_layout_source + lz4_source,
+  'DesktopFs': files('desktopfs/desktopfs_service.cpp', 'desktopfs/desktopformat.cpp') + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
   # The archive, a file system already in memory: its bytes are in a pageset before the program
   # starts, so a file is a window onto that pageset and the library is not needed.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,
@@ -712,6 +716,15 @@ emptyvolume_test = executable(
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
+# desktopfs's cipher against its known answers, on the build machine's AES instructions.
+cipher_test = executable(
+  'cipher-test',
+  files('desktopfs/cipher_test.cpp') + desktopfs_layout_source + desktopfs_cipher_source,
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('desktopfs cipher', cipher_test)
+
 test(
   'desktopfs empty volume',
   libc_python,

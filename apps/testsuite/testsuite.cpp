@@ -31665,6 +31665,7 @@ int useDeviceFiles();
 int useSettingsFiles();
 int useSettingsFilesAtOnce();
 int useClock();
+int useCipher();
 int useTimeZones();
 int useUnicodeLocale();
 int useLocales();
@@ -32543,6 +32544,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useClock", useClock)) {
+    return result;
+  }
+
+  if (auto result = runTest("useCipher", useCipher)) {
     return result;
   }
 
