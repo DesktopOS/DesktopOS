@@ -157,6 +157,66 @@ public:
     co_return;
   }
 
+  base::rpc::Handled convert(ConvertContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    Encryption encryption;
+    if (!known->volume->encryption(encryption)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto generation = context.params().getGeneration();
+    if (encryption.converting) {
+      context.fail(SystemCallError::kBusy);
+      co_return;
+    }
+    if (!known->volume->locked() && (encryption.key == generation)) {
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    auto given = context.params().getKey();
+    std::vector<uint8_t> key(given.begin(), given.end());
+    auto started = co_await known->volume->convert(generation, key);
+    std::fill(key.begin(), key.end(), 0);
+    if (!started) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled encryption(EncryptionContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    Encryption encryption;
+    if (!known->volume->encryption(encryption)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto results = context.results();
+    results.setKey(encryption.key);
+    results.setConverting(encryption.converting);
+    results.setFrom(encryption.from);
+    results.setDone(encryption.done);
+    results.setTotal(encryption.total);
+    results.setRewritten(encryption.rewritten);
+    results.setStopped(encryption.stopped.c_str());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled snapshot(SnapshotContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

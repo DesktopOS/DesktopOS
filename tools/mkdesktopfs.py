@@ -48,6 +48,7 @@ from desktopfs import (
     DIRECTORY_RECORD,
     DIRECTORY_RECORD_SIZE,
     FANOUT,
+    FEATURE_CONVERTING,
     FEATURE_MIRRORED,
     FIRST_FREE_BLOCK,
     FIRST_OBJECT,
@@ -684,6 +685,11 @@ def build(
         0,
         0,
         0,
+        0,
+        0,
+        bytes(4),
+        0,
+        0,
     )
     for offset, encoded in (
         (CHECKPOINT_TABLE_OFFSET, table_header),
@@ -961,7 +967,24 @@ class Volume:
                 )
             data = decrypt_checkpoint(data, at, self.ciphers[self.checkpoint_key])
 
-        (_, _, _, _, _, features, next_object, used, log, self.checkpoint_flags, _) = CHECKPOINT.unpack_from(data, 0)
+        (
+            _,
+            _,
+            _,
+            _,
+            _,
+            features,
+            next_object,
+            used,
+            log,
+            self.checkpoint_flags,
+            _,
+            *converting,
+        ) = CHECKPOINT.unpack_from(data, 0)
+        convert_from, convert_to, _, convert_object, convert_index = converting
+        self.converting = None
+        if features & FEATURE_CONVERTING:
+            self.converting = (convert_from, convert_to, convert_object, convert_index)
         headers = (
             unpack_header(data, offset)
             for offset in (
@@ -1298,6 +1321,15 @@ class Volume:
 
         if self.checkpoint_flags & CHECKPOINT_DAMAGED:
             self.notes.append("a scrub found damage on the volume that it could not repair")
+
+        # Part way through a conversion, which a mount goes on with: what it has got to, and the two key generations its
+        # blocks are under.
+        if self.converting:
+            convert_from, convert_to, convert_object, convert_index = self.converting
+            self.notes.append(
+                f"it is being converted from key generation {convert_from} to {convert_to}, and has got to block "
+                f"{convert_index} of object {convert_object} of {self.next_object}"
+            )
 
         # An encrypted volume's key area: both copies, which a change writes one after the other, so one may be a
         # generation behind or damaged without anything being lost.
@@ -1763,7 +1795,13 @@ def main() -> int:
                 "mount it once, which applies them, before updating it\n"
             )
             return 1
-        # Written again under the key it was under, with its key area as it was.
+        # Written again under the key it was under, with its key area as it was, which a volume converting is under
+        # two of.
+        if existing.converting:
+            sys.stderr.write(
+                f"mkdesktopfs: {options.update} is being converted to another key; mount it until that finishes\n"
+            )
+            return 1
         if existing.checkpoint_key and len(existing.volume_keys) != 1:
             sys.stderr.write(f"mkdesktopfs: {options.update} is under more than one key generation\n")
             return 1

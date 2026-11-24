@@ -132,6 +132,10 @@ constexpr size_t kCheckBlocksUsed = 56;
 constexpr size_t kCheckLog = 64;
 constexpr size_t kCheckFlags = 72;
 constexpr size_t kCheckScrubbed = 80;
+constexpr size_t kCheckConvertFrom = 88;
+constexpr size_t kCheckConvertTo = 90;
+constexpr size_t kCheckConvertObject = 96;
+constexpr size_t kCheckConvertIndex = 104;
 constexpr size_t kCheckTable = 128;
 constexpr size_t kCheckObjects = 256;
 constexpr size_t kCheckMap = 384;
@@ -565,6 +569,19 @@ bool readCheckpointBody(const uint8_t *block, Checkpoint &into) {
   into.log = read64(block + kCheckLog);
   into.flags = read64(block + kCheckFlags);
   into.scrubbed = read64(block + kCheckScrubbed);
+  into.convertFrom = read16(block + kCheckConvertFrom);
+  into.convertTo = read16(block + kCheckConvertTo);
+  into.convertObject = read64(block + kCheckConvertObject);
+  into.convertIndex = read64(block + kCheckConvertIndex);
+
+  // A conversion between one generation and itself, or recorded without the feature, is no
+  // checkpoint any writer made, as a wrong key's body is not.
+  auto converting = (into.features & kFeatureConverting) != 0;
+  if (converting
+          ? (into.convertFrom == into.convertTo)
+          : (into.convertFrom || into.convertTo || into.convertObject || into.convertIndex)) {
+    return false;
+  }
 
   return readObjectHeader(block + kCheckTable, into.table) &&
          readObjectHeader(block + kCheckObjects, into.objects) &&
@@ -603,6 +620,10 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write64(block + kCheckLog, from.log);
   write64(block + kCheckFlags, from.flags);
   write64(block + kCheckScrubbed, from.scrubbed);
+  write16(block + kCheckConvertFrom, from.convertFrom);
+  write16(block + kCheckConvertTo, from.convertTo);
+  write64(block + kCheckConvertObject, from.convertObject);
+  write64(block + kCheckConvertIndex, from.convertIndex);
   writeObjectHeader(block + kCheckTable, from.table);
   writeObjectHeader(block + kCheckObjects, from.objects);
   writeObjectHeader(block + kCheckMap, from.map);

@@ -63,7 +63,14 @@ public:
   base::Async<bool> writeKeyArea(Reader &reader, const std::vector<uint8_t> &from) override;
   bool encrypts() const override { return key_ != 0; }
   base::Async<bool> sending(Reader &reader, Inode file, uint64_t block, uint8_t *bytes,
-                            uint64_t length) override;
+                            uint64_t length, uint16_t key) override;
+
+  // Converting the volume to another key generation in place. See services/storage.md#converting
+  // and convert.cpp.
+  base::Async<bool> convert(Reader &reader, uint16_t generation, const uint8_t *key,
+                            size_t length) override;
+  base::Async<bool> convertPass(Reader &reader) override;
+  bool encryption(Encryption &into) const override;
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
@@ -272,6 +279,25 @@ private:
     // Indices whose page allocate() set a block aside for, a count in reserved_, which place()
     // takes the block against, so a full volume refuses the write rather than its writeback.
     std::unordered_set<uint64_t> reserved;
+
+    // Calls under way that use its block list after an await: place, wrote, truncate and fetch.
+    // A conversion lets go of a block list it loaded only while none is (unloadConverted()).
+    uint32_t busy = 0;
+  };
+
+  // Counts a call as using an object's block list (Object::busy) for as long as it lives. By number
+  // and identity, since the object may be replaced meanwhile.
+  class Busy {
+  public:
+    Busy(DesktopFormat &format, const Object &object);
+    ~Busy();
+    Busy(const Busy &) = delete;
+    Busy &operator=(const Busy &) = delete;
+
+  private:
+    DesktopFormat &format_;
+    Inode number_;
+    uint64_t identity_;
   };
 
   // What a probe reads once the newest checkpoint can be read, in the clear or decrypted: the
@@ -282,8 +308,15 @@ private:
   // block in the clear. False for a generation this volume was not given.
   bool decipher(uint16_t key, uint64_t block, uint8_t *bytes) const;
 
-  // Encrypts a block going to `block` under the key in use, key_, in place; nothing in the clear.
-  void encipher(uint64_t block, uint8_t *bytes) const;
+  // Encrypts a block going to `block` under key generation `key`, in place; nothing for zero. The
+  // caller takes the generation, usually key_, once, and records that one in the pointer it makes,
+  // since a conversion may start while the write awaits.
+  void encipher(uint16_t key, uint64_t block, uint8_t *bytes) const;
+
+  // The key generation the next checkpoint, and the intent log that follows it, are under: key_,
+  // or while converting to the clear, the generation converted from, so a volume any of which is
+  // encrypted is locked when it is probed.
+  uint16_t checkpointKey() const { return (converting_ && !key_) ? convertFrom_ : key_; }
 
   // The newest copy of the key area that checks, and its generation. False if neither does.
   base::Async<bool> readKeys(Reader &reader, uint64_t &generation, std::vector<uint8_t> &payload);
@@ -639,6 +672,11 @@ private:
     desktopfs::ObjectHeader keptHeader;
     Edit keptEdit;
     bool keptWritten = false;
+
+    // Whether it finishes a conversion: every object is under key_ already, so it rewrites the
+    // blocks of the volume's own structures that are not, and its checkpoint records no
+    // conversion. See convertFinishing_.
+    bool finishing = false;
   };
 
   // commit() with committing_ already held.
@@ -690,7 +728,8 @@ private:
   void stop(Transaction &transaction, const desktopfs::Pointer &pointer) const;
 
   // Writes the object map's blocks holding a bit that the table this commit writes changes: set for
-  // a number whose slot it fills, clear for one it clears, and nothing past the table's end.
+  // a number whose slot it fills, clear for one it clears, and nothing past the table's end; and
+  // when the commit finishes a conversion, those under another key than key_.
   base::Async<bool>
   publishObjects(Reader &reader, Transaction &transaction,
                  const std::vector<std::pair<Inode, desktopfs::ObjectHeader>> &slots);
@@ -962,12 +1001,68 @@ private:
   std::vector<uint8_t> storedCheckpoint_;
   uint64_t storedCheckpointAt_ = 0;
 
-  // The ciphers of the key generations unlock() was given, and the generation everything written
-  // now is under, the newest checkpoint's; zero and none for a volume in the clear. locked_ while
-  // an encrypted volume has not been given the key of its checkpoint's generation.
+  // The ciphers of the key generations unlock() and convert() were given, and the generation
+  // everything written now is under: the newest checkpoint's, or while converting, the one
+  // converted to. Zero and none for a volume in the clear. locked_ while an encrypted volume has
+  // not been given the key of its checkpoint's generation. The cipher of a generation a conversion
+  // finished leaving stays until the volume is mounted again, for reads already under way.
   std::map<uint16_t, std::unique_ptr<desktopfs::Cipher>> ciphers_;
   uint16_t key_ = 0;
   bool locked_ = false;
+
+  // A conversion under way: whether there is one, the generation it converts from, and how far it
+  // has got, as the checkpoint records them (Checkpoint::convertFrom and the rest). See
+  // services/storage.md#converting.
+  bool converting_ = false;
+  uint16_t convertFrom_ = 0;
+  uint64_t convertObject_ = 0;
+  uint64_t convertIndex_ = 0;
+
+  // Set by the pass for the commit that finishes a conversion, once every object is done and the
+  // structures no commit rewrites have been written afresh (refreshStructures()).
+  bool convertFinishing_ = false;
+
+  // Blocks written under the new key since the volume was mounted, and why the pass stopped, empty
+  // while it goes on or may.
+  uint64_t convertRewritten_ = 0;
+  std::string convertStopped_;
+
+  // Objects the pass loaded to convert, by number and identity, which it lets go of once a commit
+  // has published them and nothing uses them, so a conversion does not leave every file's block
+  // list in memory.
+  std::vector<std::pair<Inode, uint64_t>> convertLoaded_;
+
+  // Held by each pass, so one goes on at a time. Made at probe.
+  std::optional<base::AsyncMutex> convertTurn_;
+
+  // One piece of a pass, with naming_ and committing_ held: about kConvertPiece blocks rewritten or
+  // objects gone over, from where the last stopped. False once every object is done, or if the
+  // pass cannot go on (`ok`, with convertStopped_ saying why).
+  base::Async<bool> convertPiece(Reader &reader, bool &ok);
+
+  // Rewrites an object's data blocks at `indices` under key_, into new blocks, and puts each in
+  // place of the one it had if that is still there. A block that does not match its pointer is
+  // rewritten as it reads, so it stays damaged rather than holding the conversion up. False, with
+  // convertStopped_ set, if no blocks could be had or the device failed.
+  base::Async<bool> convertBlocks(Reader &reader, Object &object,
+                                  const std::vector<uint64_t> &indices);
+
+  // Lets go of the block lists of objects in convertLoaded_ that are now as a commit published them
+  // and that nothing uses.
+  void unloadConverted();
+
+  // Adds to an object's changed indices the first data block under each of its nodes that is under
+  // another key than key_, so the next commit rewrites the node.
+  void markStaleNodes(Object &object);
+
+  // A structure's data blocks under another key than key_, by index, and the first under each node
+  // that is: what the commit finishing a conversion rewrites.
+  std::vector<uint64_t> stale(const Structure &structure) const;
+
+  // Writes the snapshot table, the dead list and the kept list afresh, under key_, when any of
+  // their blocks is under another, before the commit finishing a conversion. With committing_
+  // held.
+  base::Async<bool> refreshStructures(Reader &reader);
 
   // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
   // MB volume, so holding it costs less than reading a page of it.

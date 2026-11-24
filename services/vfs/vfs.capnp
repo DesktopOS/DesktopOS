@@ -85,6 +85,18 @@ interface Vfs {
   # can see. kNotFound if nothing it can see is mounted there; kNoCall if the format does not scrub.
   scrub @10 (target :Text) -> (checked :UInt64, repaired :UInt64, damaged :UInt64,
                                single :UInt64, damage :List(Text));
+
+  # Starts converting the volume mounted at `target` to another key generation, or to the clear, as
+  # FileSystem.convert does, answering once it has started. Only a caller given `vfs:unlock` may
+  # ask, as for unlock; kAccessDenied for any other, and kNotFound if nothing is mounted there.
+  convert @11 (target :Text, generation :UInt16, key :Data) -> ();
+
+  # How the volume mounted at `target` is encrypted, and how far a conversion has got, as
+  # FileSystem.encryption answers. Of the mounts the caller can see, as space; kNotFound if nothing
+  # it can see is mounted there, and kNoCall if the format does not encrypt.
+  encryption @12 (target :Text) ->
+      (key :UInt16, converting :Bool, from :UInt16, done :UInt64, total :UInt64,
+       rewritten :UInt64, stopped :Text);
 }
 
 # One mount, as the namespace made it.

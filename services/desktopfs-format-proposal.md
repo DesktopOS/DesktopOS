@@ -585,9 +585,10 @@ The format parts of [volume encryption](encryption-proposal.md) are all in the f
 
 - the key area in both root areas;
 - each pointer's key generation;
-- the checkpoint's clear part and its record of conversion progress.
+- the checkpoint's clear part and room for its record of conversion progress, which a feature bit
+  marks ([storage.md](storage.md#converting)).
 
-So encryption's own phases add code but no format change, and a volume formatted under version 3 can
+So encryption's own phases add code but no new version, and a volume formatted under version 3 can
 be encrypted later without another reformat. The 128-bit check is where the [later
 authentication](encryption-proposal.md#later) puts its MAC, so that needs no new version either. A
 mirror is a copy of its block's ciphertext, encrypted under the original's block number, so it

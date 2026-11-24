@@ -967,6 +967,27 @@ public:
     co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
   }
 
+  // Vfs.convert: starts converting the volume mounted at `target` to another key generation.
+  base::Async<SystemCallError> convertVolume(std::string target, uint16_t generation,
+                                             std::vector<uint8_t> key) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+
+    auto request = formats_[format]->client->convertRequest();
+    request.setSource(source.c_str());
+    request.setGeneration(generation);
+    request.setKey(capnp::Data::Reader(key.data(), key.size()));
+    std::fill(key.begin(), key.end(), 0);
+    auto answer = co_await request.send();
+    co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
+  }
+
   // The source and format of the mount whose target this is, found as mounts() builds them. Paths
   // below a mount point are not accepted: the caller has a mount, and choosing the nearest ancestor
   // of an arbitrary path would guess between nested mounts. False if nothing is mounted there.
@@ -1052,6 +1073,39 @@ public:
     results.setDamaged(answer.results().getDamaged());
     results.setSingle(answer.results().getSingle());
     results.setDamage(answer.results().getDamage());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled encryption(EncryptionContext context) override {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(context.params().getTarget().cStr(), source, format)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto request = formats_[format]->client->encryptionRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto from = answer.results();
+    auto results = context.results();
+    results.setKey(from.getKey());
+    results.setConverting(from.getConverting());
+    results.setFrom(from.getFrom());
+    results.setDone(from.getDone());
+    results.setTotal(from.getTotal());
+    results.setRewritten(from.getRewritten());
+    results.setStopped(from.getStopped());
     context.reply();
     co_return;
   }
@@ -2437,6 +2491,12 @@ public:
     }
     return unlocking_->setKeyArea(std::move(context));
   }
+  base::rpc::Handled convert(ConvertContext context) override {
+    if (!unlocking_) {
+      return deny(std::move(context));
+    }
+    return unlocking_->convert(std::move(context));
+  }
 
   // Adds grants to the view, which every directory served from it reads, so a walk from the root
   // sees them at once. A directory already handed out whole keeps the rights it was given with.
@@ -2475,6 +2535,12 @@ public:
       return refuse(std::move(context));
     }
     return tree_.scrub(std::move(context));
+  }
+  base::rpc::Handled encryption(EncryptionContext context) override {
+    if (!filesystem::view::visible(*view_, tree_.resolve(context.params().getTarget().cStr()))) {
+      return refuse(std::move(context));
+    }
+    return tree_.encryption(std::move(context));
   }
 
   base::rpc::Handled flush(FlushContext context) override {
@@ -2602,6 +2668,9 @@ public:
   base::rpc::Handled scrub(ScrubContext context) override {
     return tree_.scrub(std::move(context));
   }
+  base::rpc::Handled encryption(EncryptionContext context) override {
+    return tree_.encryption(std::move(context));
+  }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
@@ -2641,6 +2710,9 @@ public:
   }
   base::rpc::Handled scrub(ScrubContext context) override {
     return tree_.scrub(std::move(context));
+  }
+  base::rpc::Handled encryption(EncryptionContext context) override {
+    return tree_.encryption(std::move(context));
   }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
@@ -2694,6 +2766,9 @@ public:
   base::rpc::Handled scrub(ScrubContext context) override {
     return tree_.scrub(std::move(context));
   }
+  base::rpc::Handled encryption(EncryptionContext context) override {
+    return tree_.encryption(std::move(context));
+  }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
@@ -2727,6 +2802,19 @@ public:
     auto given = context.params().getArea();
     auto status = co_await tree_.setKeyAreaOf(context.params().getTarget().cStr(),
                                               std::vector<uint8_t>(given.begin(), given.end()));
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled convert(ConvertContext context) override {
+    auto given = context.params().getKey();
+    auto status = co_await tree_.convertVolume(context.params().getTarget().cStr(),
+                                               context.params().getGeneration(),
+                                               std::vector<uint8_t>(given.begin(), given.end()));
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;

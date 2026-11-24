@@ -414,19 +414,15 @@ void Secret::clear() {
   bytes_.clear();
 }
 
-bool makeKeyArea(std::string_view password, const Stretch &stretch, uint16_t generation,
-                 std::vector<uint8_t> &area, Secret &volumeKey, std::string &recovery) {
-  Secret wrapping;
-  if (!generation || !makeRecord(password, stretch, area, wrapping, recovery)) {
-    return false;
-  }
-
-  // The volume's key, under the wrapping key.
+// A volume slot for `generation`, wrapping a new random volume key under `wrapping`, appended to
+// `area`, and the key.
+static bool addVolume(std::vector<uint8_t> &area, const uint8_t wrapping[kWrappingKeySize],
+                      uint16_t generation, Secret &volumeKey) {
   volumeKey = Secret(kVolumeKeySize);
   uint8_t salt[kSaltSize];
   Secret key(kWrappingKeySize);
-  if (!random(volumeKey.data(), volumeKey.size()) || !random(salt, sizeof(salt)) ||
-      !hkdf(wrapping.data(), wrapping.size(), salt, kSaltSize, kVolumeInfo, key.data())) {
+  if (!generation || !random(volumeKey.data(), volumeKey.size()) || !random(salt, sizeof(salt)) ||
+      !hkdf(wrapping, kWrappingKeySize, salt, kSaltSize, kVolumeInfo, key.data())) {
     return false;
   }
   std::vector<uint8_t> prefix;
@@ -434,6 +430,66 @@ bool makeKeyArea(std::string_view password, const Stretch &stretch, uint16_t gen
   put16(prefix, 0);
   prefix.insert(prefix.end(), salt, salt + kSaltSize);
   return addRecord(area, kVolume, prefix, key.data(), volumeKey.data(), volumeKey.size());
+}
+
+bool makeKeyArea(std::string_view password, const Stretch &stretch, uint16_t generation,
+                 std::vector<uint8_t> &area, Secret &volumeKey, std::string &recovery) {
+  Secret wrapping;
+  return generation && makeRecord(password, stretch, area, wrapping, recovery) &&
+         addVolume(area, wrapping.data(), generation, volumeKey);
+}
+
+std::vector<uint16_t> volumeGenerations(const std::vector<uint8_t> &area) {
+  std::vector<Record> found;
+  std::vector<uint16_t> generations;
+  if (records(area, found)) {
+    for (const auto &record : found) {
+      if ((record.kind == kVolume) && (record.length >= 2)) {
+        generations.push_back(get16(record.bytes));
+      }
+    }
+  }
+  std::sort(generations.begin(), generations.end());
+  return generations;
+}
+
+bool addVolumeKey(const std::vector<uint8_t> &area, const Secret &wrapping, uint16_t generation,
+                  std::vector<uint8_t> &into, Secret &volumeKey) {
+  std::vector<Record> found;
+  if ((wrapping.size() != kWrappingKeySize) || !records(area, found)) {
+    return false;
+  }
+  auto generations = volumeGenerations(area);
+  if (std::find(generations.begin(), generations.end(), generation) != generations.end()) {
+    return false;
+  }
+  into = area;
+  return addVolume(into, wrapping.data(), generation, volumeKey);
+}
+
+uint16_t neededFrom(uint16_t key, bool converting, uint16_t from) {
+  if (converting && from && (!key || (from < key))) {
+    return from;
+  }
+  return key;
+}
+
+bool dropVolumeKeys(const std::vector<uint8_t> &area, uint16_t below, std::vector<uint8_t> &into) {
+  std::vector<Record> found;
+  if (!records(area, found)) {
+    return false;
+  }
+  into.clear();
+  put32(into, kVersion);
+  for (const auto &record : found) {
+    if ((record.kind == kVolume) && (record.length >= 2) && (get16(record.bytes) < below)) {
+      continue;
+    }
+    put16(into, record.kind);
+    put16(into, record.length);
+    into.insert(into.end(), record.bytes, record.bytes + record.length);
+  }
+  return true;
 }
 
 bool makeRecord(std::string_view password, const Stretch &stretch, std::vector<uint8_t> &area,

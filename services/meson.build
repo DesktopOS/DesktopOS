@@ -73,6 +73,7 @@ program_sources += {
     'desktopfs/desktopformat.cpp',
     'desktopfs/scrub.cpp',
     'desktopfs/repair.cpp',
+    'desktopfs/convert.cpp',
   ) + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
   # The archive, a file system already in memory: its bytes are in a pageset before the program
   # starts, so a file is a window onto that pageset and the library is not needed.

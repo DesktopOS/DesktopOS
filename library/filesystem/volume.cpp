@@ -506,8 +506,13 @@ struct Volume::State {
   // Writes back dirty granted pages while retaining clean grants for later writes.
   base::Async<bool> writeBack(size_t index);
   base::Async<bool> writeBackLocked(size_t index);
-  base::Async<bool> writeCollected(File &file, const Held &scratch, const uint8_t *plain,
-                                   uint64_t at, uint64_t length, uint64_t dirty, uint64_t limit);
+  //
+  // `plain` is what was collected, kept apart from `scratch` when the format may encrypt in it, and
+  // otherwise `scratch` itself, until a run is placed under a key: then it is copied to `kept`
+  // first, and `plain` points there.
+  base::Async<bool> writeCollected(File &file, const Held &scratch, const uint8_t *&plain,
+                                   std::vector<uint8_t> &kept, uint64_t at, uint64_t length,
+                                   uint64_t dirty, uint64_t limit);
 
   // Writes back every open file, as the timer below does.
   base::Async<bool> flushEverything();
@@ -523,6 +528,17 @@ struct Volume::State {
   // the same reason, and one at a time.
   base::Task scrubPass();
   bool scrubbing = false;
+
+  // Has the format go on with a conversion to another key (Format::convertPass), as a task of its
+  // own, one at a time, and not while what was being written when it started may not yet have been
+  // written back (`settled`): that went to the device under the old key.
+  //
+  // One that stopped, as for want of free space, is asked again a minute later at the soonest.
+  void startConverting();
+  base::Task convertPass();
+  bool converting = false;
+  bool settled = true;
+  base::MonotonicClock::time_point convertRetry{};
 
   // Sets a file's length, growing its pages if needed. kBusy for shortening a program or library
   // something is running; kNoMemory for anything else that fails.
@@ -3026,8 +3042,9 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
 }
 
 base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
-                                                const uint8_t *plain, uint64_t at, uint64_t length,
-                                                uint64_t dirty, uint64_t limit) {
+                                                const uint8_t *&plain, std::vector<uint8_t> &kept,
+                                                uint64_t at, uint64_t length, uint64_t dirty,
+                                                uint64_t limit) {
   auto blockSize = reader->blockSize();
   auto pages = length / kPageSize;
   for (uint64_t page = 0; page < pages;) {
@@ -3087,12 +3104,17 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
         co_return false;
       }
 
-      // An encrypting format encrypts in the buffer, which goes to the device; `plain` keeps what
-      // the file holds for wrote() and for a retry.
+      // A run under a key is encrypted in the buffer, which goes to the device; `plain` keeps what
+      // the file holds for wrote() and for a retry, copied now if a conversion put this run under
+      // a key since the format said it does not encrypt.
       auto count = uint64_t{blocks} * blockSize;
-      if (format->encrypts() &&
+      if (where.key && (plain == scratch.data())) {
+        kept.assign(scratch.data(), scratch.data() + length);
+        plain = kept.data();
+      }
+      if (where.key &&
           !co_await format->sending(*reader, file.inode, where.block,
-                                    scratch.data() + page * kPageSize + moved, count)) {
+                                    scratch.data() + page * kPageSize + moved, count, where.key)) {
         co_return false;
       }
       if (!co_await reader->writeFrom(where.block, blocks, scratch, page * kPageSize + moved)) {
@@ -3147,7 +3169,9 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   // grants, so a later write to the same page cannot be overwritten by an older snapshot.
   if (!file.pending.bytes.empty()) {
     memcpy(scratch.data(), file.pending.bytes.data(), file.pending.length);
-    if (!co_await writeCollected(file, scratch, file.pending.bytes.data(), file.pending.offset,
+    const uint8_t *pending = file.pending.bytes.data();
+    std::vector<uint8_t> unused;
+    if (!co_await writeCollected(file, scratch, pending, unused, file.pending.offset,
                                  file.pending.length, file.pending.dirty, limit)) {
       desktop::base::logError("Retrying a file write to its volume failed.");
       co_return false;
@@ -3222,13 +3246,14 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
       }
 
       // What was collected, kept apart from the buffer when the format encrypts in it.
+      plain.clear();
       if (format->encrypts()) {
         plain.assign(scratch.data(), scratch.data() + want);
       }
-      const auto *collected = format->encrypts() ? plain.data() : scratch.data();
+      const auto *collected = plain.empty() ? scratch.data() : plain.data();
 
       wrote = true;
-      if (!co_await writeCollected(file, scratch, collected, at, want, dirty, limit)) {
+      if (!co_await writeCollected(file, scratch, collected, plain, at, want, dirty, limit)) {
         // Collection has already cleaned the cached pages, which may now be reclaimed. Keep the
         // exact bytes until a retry succeeds, including pages written before the failing block.
         file.pending.offset = at;
@@ -3318,7 +3343,28 @@ base::Task Volume::State::flusher() {
       scrubbing = true;
       executor.spawn(scrubPass());
     }
+    startConverting();
   }
+}
+
+void Volume::State::startConverting() {
+  Encryption encryption;
+  if (!active || readOnly || !settled || converting || !format->encryption(encryption) ||
+      !encryption.converting) {
+    return;
+  }
+  if (!encryption.stopped.empty() && (base::MonotonicClock::now() < convertRetry)) {
+    return;
+  }
+  converting = true;
+  executor.spawn(convertPass());
+}
+
+base::Task Volume::State::convertPass() {
+  if (!co_await format->convertPass(*reader)) {
+    convertRetry = base::MonotonicClock::now() + std::chrono::minutes(1);
+  }
+  converting = false;
 }
 
 base::Task Volume::State::discardPass() {
@@ -3528,6 +3574,26 @@ base::Async<bool> Volume::unlock(uint16_t generation, const std::vector<uint8_t>
   co_return co_await open();
 }
 
+base::Async<bool> Volume::convert(uint16_t generation, const std::vector<uint8_t> &key) {
+  if (state_->readOnly || state_->format->locked() || !state_->active) {
+    co_return false;
+  }
+
+  // Writeback under way when the key changes goes to the device under the old one, and a file's
+  // writeback holds its lock, so writing every file back, each under its lock, waits it all out.
+  // Only then may the pass go over what the volume holds, or something it went over could get a
+  // block under the old key afterward.
+  state_->settled = false;
+  auto started =
+      co_await state_->format->convert(*state_->reader, generation, key.data(), key.size());
+  (void)co_await state_->flushEverything();
+  state_->settled = true;
+  state_->startConverting();
+  co_return started;
+}
+
+bool Volume::encryption(Encryption &into) const { return state_->format->encryption(into); }
+
 base::Async<bool> Volume::readKeyArea(std::vector<uint8_t> &into) {
   co_return co_await state_->format->readKeyArea(*state_->reader, into);
 }
@@ -3559,6 +3625,9 @@ base::Async<bool> Volume::open() {
     state_->executor.spawn(state_->awaitBreaks());
   }
 
+  // A conversion the volume was part way through when it was last mounted goes on. Nothing has
+  // been written under the old key since it started.
+  state_->startConverting();
   co_return true;
 }
 

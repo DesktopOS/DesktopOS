@@ -155,6 +155,25 @@ interface FileSystem {
       (checked :UInt64, repaired :UInt64, damaged :UInt64, single :UInt64, damage :List(Text),
        generation :UInt64, fellBack :Bool, freed :UInt64, claimed :UInt64, numbers :UInt64,
        reattached :UInt64, holes :UInt64);
+
+  # Starts converting the volume to key generation `generation`, given its key, or with generation
+  # zero and no key, to the clear: everything written from now on is under it, and what the volume
+  # holds is rewritten under it in the background, as the encryption call reports. The key area
+  # must hold the new key first, or a stop part way would leave the volume under a key nothing
+  # holds. Answers once it has started. kBusy if a conversion is under way, kExists if the volume
+  # is under that generation already, kInvalid for a volume locked, read-only or holding a
+  # snapshot, or a key this processor cannot use, and kNoCall for a format that does not encrypt.
+  # See services/storage.md#converting.
+  convert @13 (source :Text, generation :UInt16, key :Data) -> ();
+
+  # How the volume is encrypted: the key generation it writes under, zero for the clear, and while
+  # it converts, the one it converts from, the objects gone over and how many it has, the blocks
+  # rewritten since it was mounted, and why the conversion has stopped, if it has, such as for want
+  # of free space. A locked volume answers only its checkpoint's generation. kNoCall for a format
+  # that does not encrypt.
+  encryption @14 (source :Text) ->
+      (key :UInt16, converting :Bool, from :UInt16, done :UInt64, total :UInt64,
+       rewritten :UInt64, stopped :Text);
 }
 
 # Directory operations resolve one component relative to the supplied channel.

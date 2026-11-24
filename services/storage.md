@@ -17,7 +17,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
+| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
 | Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
@@ -29,8 +29,9 @@ The superblock records the format version, `kVersion` in
 refused when probed, with an error naming both versions. Nothing converts between
 versions, including a persistent data volume: changing the format means
 reformatting it. A checkpoint records the features the volume uses, and a mount
-refuses a volume using one it does not know: so far only `kFeatureMirrored`, for
-[mirrored metadata](#mirrored-metadata).
+refuses a volume using one it does not know: `kFeatureMirrored`, for
+[mirrored metadata](#mirrored-metadata), and `kFeatureConverting`, for a volume part way through
+[converting](#converting) to another key.
 
 The root area is kept twice so a bad sector in one copy leaves the other. Probing
 reads block 0, and reads the superblock's copy in the partition's last block only
@@ -852,10 +853,11 @@ trusted signing key or verified-boot chain in this implementation.
 ## Encryption
 
 A desktopfs volume made by `mkdesktopfs --encrypt` ([Formatting a
-partition](#formatting-a-partition)), or by the host writer's `--encrypt`, is encrypted, and stays
-so: nothing turns encryption on or off in place yet. An encrypted user volume is unlocked at boot
-by the unlock screen ([lock.md](lock.md#unlocking-at-boot)). [encryption-proposal.md](encryption-proposal.md)
-plans what follows, and why the design is what it is.
+partition](#formatting-a-partition)), or by the host writer's `--encrypt`, is encrypted from the
+start, and a mounted one is encrypted, decrypted or given a new key in place, in the background
+([Converting](#converting)). An encrypted user volume is unlocked at boot by the unlock screen
+([lock.md](lock.md#unlocking-at-boot)). [encryption-proposal.md](encryption-proposal.md) plans what
+follows, and why the design is what it is.
 
 Every block is encrypted but the superblock, the [key area](#the-key-area) and the first 32 bytes of
 each checkpoint, which hold its generation, the key generation of the rest and its check: so a
@@ -872,8 +874,8 @@ every read decrypts and then checks, as it would read a block in the clear. A ch
 encrypted as a whole block, its first 32 bytes then put back in the clear, which XTS allows since
 it encrypts each 16 bytes apart under a tweak of their place, and its check covers it as stored. A
 volume encrypted when it is made is under generation 1 (`kFirstKey` in
-[desktopfs.h](desktopfs/desktopfs.h)); more than one generation at once is for changing the key,
-which nothing does yet.
+[desktopfs.h](desktopfs/desktopfs.h)); a volume is under two generations at once only while it
+[converts](#converting) from one to the other.
 
 ### Locked volumes
 
@@ -901,18 +903,77 @@ In DesktopFs's process, as blocks pass between it and the block driver
 
 - The format's own reads, of nodes, tables, maps, directories, the intent log and compressed
   chunks, decrypt the block read under its pointer's key, then check it. Its writes encrypt a copy
-  under the volume's current generation as they go to the device.
+  under the volume's current generation as they go to the device, and the pointer records the
+  generation the write took, so one under way when a conversion starts is recorded under the
+  generation it went to the device under. The intent log is under its checkpoint's generation.
 - A page fill decrypts the buffer the driver lent in place, before it is checked and its pages go
   to the file (`Format::checkRead`). Each run of a fill is under one key, which `Format::extent`
   reports with where the run is (`Extent::key`) and the Volume passes on in the run's
   `Reader::Segment`, so a fill decrypts correctly even when the file changes while it reads.
-- Writeback collects dirty pages into a lent buffer and hands each run to `Format::sending`, which
-  encrypts it in place; the Volume keeps a plaintext copy of what it collected, for `Format::wrote`
-  to check and for a write that has to be retried.
+- Writeback collects dirty pages into a lent buffer and asks `Format::place` where each run goes,
+  which answers the generation it is under (`Extent::key`). A run under a key goes to
+  `Format::sending`, which encrypts it in place under that generation; the Volume keeps a plaintext
+  copy of what it collected, for `Format::wrote` to check and record under the same generation, and
+  for a write that has to be retried. It makes the copy before collecting when the volume is
+  encrypted (`Format::encrypts`), and otherwise at the first run placed under a key.
 
 The [Reader](../library/filesystem/reader.cpp)'s cache of small reads holds what the device holds,
 ciphertext. Discards are sent as for a volume in the clear, so the device and anyone who later reads
 it can tell which blocks are free.
+
+### Converting
+
+A mounted volume is converted to another key generation in place: encrypted from the clear,
+decrypted to it, or given a new key, as after a password or recovery key may have leaked. What it
+holds is written again through the format's own copy-on-write, a piece at a time, in the background,
+while it is used ([convert.cpp](desktopfs/convert.cpp)).
+
+`Vfs.convert`, which needs `vfs:unlock`, gives a volume the key of a new generation, or generation
+zero for the clear, through `FileSystem.convert` and `Format::convert`. The key area must hold the
+new key first: from then on, the volume is under it. `Format::convert` takes `naming_` and
+`committing_`, so no directory change, commit or intent log record is part way through, switches the
+generation everything is written under, and commits at once. Every checkpoint from then until the
+conversion finishes records `kFeatureConverting`, the generation converted from and the one converted
+to, and how far it has got, past the clear part, so a mount goes on with it, and a build that does
+not know the feature refuses the volume. A checkpoint is under the generation converted to, or while
+converting to the clear, the one converted from, so a volume any part of which is encrypted is
+locked when it is probed. Unlocking it then needs both keys, which `lock unlock` gives, oldest
+first; a mount missing either says which. A volume holding a snapshot is not converted, since the
+snapshot would keep blocks under the key the conversion leaves, and none is taken while one goes
+on.
+
+Writeback under way when the generation changes goes to the device under the old one, recorded so
+(see [Where it is encrypted](#where-it-is-encrypted)). So the Volume writes every file back, each
+under its lock, which waits that writeback out, before it asks the format to go on
+(`Format::convertPass`); after that nothing is written under the old generation, and a mount
+part way through has nothing under way to wait for.
+
+The pass goes over the objects in order of number, as long as the volume is
+[quiet](#discarding-free-blocks), a piece of about 1,024 blocks or objects at a time, holding
+`naming_` and `committing_`. It loads an object's block list, writes each data block under another
+generation again into a new block, placed as writeback places a file's, and puts it in place of the
+old one if that is still there: a file written meanwhile has its own new block there already. A
+block that does not match its pointer, nor its copy, is written again as it reads, so it stays
+damaged rather than holding the conversion up; one the device cannot read stops it. Each node
+under another generation has the first data block under it marked changed, so the commit that
+publishes the object writes the node again. Neither changes the object's
+[version](#file-versions) or its times. A block list the pass loaded is let go of once a commit has
+published it and nothing uses it (`Object::busy`), so a conversion leaves no more of them in memory
+than writing files does. Compressed chunks are written again as stored, and orphans, which no
+checkpoint names, are passed over.
+
+The pass commits every four pieces, 16 MiB, which records how far it has got and frees what it
+replaced. When every object is done, the commit that finishes it writes again what of the object
+table, object map, free map, snapshot table and dead and kept lists is still under another
+generation, records no conversion, and has every free block [discarded](#discarding-free-blocks),
+since those hold what the volume held under the old key or in the clear. A device that does not
+discard keeps that in its free blocks, as an SSD keeps it in flash the drive has not erased. A pass
+that stops, for want of free space, say, which a conversion needs a piece's worth of, is asked
+again a minute later at the soonest, and goes on at the next mount in any case.
+
+`Vfs.encryption`, of a mount the caller can see, answers the generation a volume is under and, while
+it converts, the one it converts from, the objects gone over and how many it has, and why a pass
+stopped.
 
 ### The key area
 
@@ -942,9 +1003,26 @@ On the user volume the key area holds the person's record whether or not the vol
 encrypted: the password and recovery slots, whose wrapping key is the person's key, and a volume
 slot only if it is encrypted. The [Lock service](lock.md#the-persons-record) reads and writes it.
 
-`lock unlock VOLUME`, or `lock unlock --recovery VOLUME`, reads the password or recovery key from
-standard input, with echo off at a terminal, opens the slot, and gives the volume each key it
-unwraps, oldest generation first ([lock.cpp](../apps/lock/lock.cpp)).
+The `lock` command ([lock.cpp](../apps/lock/lock.cpp)) reads a volume's password, or with
+`--recovery` its recovery key, from standard input, with echo off at a terminal, and opens the slot:
+
+- **`lock unlock VOLUME`** gives the volume each key it unwraps, oldest generation first.
+- **`lock encrypt VOLUME`** adds a volume slot for a new generation, past every one the area has a
+  slot for, wrapping a new random key, and [converts](#converting) the volume to it. A volume with
+  no password slot gets a new password, read twice at a terminal, and recovery key, which it prints,
+  as `mkdesktopfs --encrypt` does; the user volume's password is the person's, which `lock password`
+  sets first.
+- **`lock rekey VOLUME`** does the same for an encrypted volume, and **`lock decrypt VOLUME`**
+  converts it to the clear.
+- **`lock status [VOLUME]`** says whether each volume, or one, is locked, encrypted or in the clear,
+  and how far a conversion has got.
+
+Each answers once a conversion has started. A volume slot of a generation below the lowest the
+volume is under is of no use to it, and `lock unlock`, `lock status` and each conversion drop such
+slots from the area, which needs no secret, since a slot's generation is in the clear. So the key a
+volume was given a new key in place of goes once that conversion has finished. A decrypted volume
+keeps the slot of the key it had, which opens nothing on it: with the volume in the clear, `lock`
+cannot tell that slot from one a conversion about to start has just added.
 
 ### On the build machine
 
@@ -969,6 +1047,14 @@ the volume without a flush, checks it comes back locked and refuses a wrong pass
 it: with the password, with the recovery key, and with the start's copy of the key area
 overwritten, reading both files back each time. It leaves the volume locked for the end of the
 run.
+
+`convertsEncryption`, also in `useFormatting`, writes several pieces' worth of files to the volume in
+the clear and runs `lock encrypt`, `lock rekey` and `lock decrypt` in turn, each while it writes a
+file and over part of another with `fsync`. Once `lock status` says a conversion has gone over some
+objects and not all, it syncs, which records how far it has got, and withdraws the volume without a
+flush; the volume comes back locked, unlocks with the password and every file reads back, and it
+goes on from where the sync left it and finishes, after which they read back again. The rekey drops
+the first key's slot, and the volume decrypted comes back in the clear.
 
 `tools/run.py test aarch64 --headless --command-line measure=crypto --tests measureCrypto` times
 the cipher on one thread over buffers of a block, 64 KiB and 1 MiB.

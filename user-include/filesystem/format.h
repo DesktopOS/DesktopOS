@@ -131,6 +131,23 @@ struct ScrubReport {
   uint64_t holes = 0;
 };
 
+// How a volume is encrypted (Format::encryption): the key generation it writes under, zero for the
+// clear, and while it is converted to that one from another, how far it has got.
+struct Encryption {
+  uint16_t key = 0;
+  bool converting = false;
+  uint16_t from = 0;
+
+  // Objects gone over of those the volume has, and blocks written under the new key since it was
+  // mounted.
+  uint64_t done = 0;
+  uint64_t total = 0;
+  uint64_t rewritten = 0;
+
+  // Why a conversion is not going on, empty while it is, such as a volume too full for it.
+  std::string stopped;
+};
+
 struct Extent {
   // Device block and consecutive byte length. Block zero with nonzero length is a hole;
   // zero length marks the end of the file.
@@ -404,17 +421,46 @@ public:
     co_return false;
   }
 
-  // Whether writeback must hand file data to sending() before it goes to the device.
+  // Whether writeback is likely to hand file data to sending(), so it keeps a copy of what it
+  // collected from the start. What decides is the key each run is placed under.
   virtual bool encrypts() const { return false; }
 
   // Prepares a file's bytes for the device, in place: `bytes` are `length` of them, going to
-  // `block`, in the device's blocks, as extent() placed them. An encrypting format encrypts them.
-  // Writeback keeps its own copy of what was collected, so a retried transfer starts again from
-  // the file's bytes.
+  // `block`, in the device's blocks, as extent() or place() put them, under the key generation that
+  // run's Extent::key names, which writeback passes on. Asked only for a run under a key. Writeback
+  // keeps its own copy of what was collected, so a retried transfer starts again from the file's
+  // bytes.
   virtual base::Async<bool> sending(Reader &reader, Inode file, uint64_t block, uint8_t *bytes,
-                                    uint64_t length) {
-    (void)reader, (void)file, (void)block, (void)bytes, (void)length;
+                                    uint64_t length, uint16_t key) {
+    (void)reader, (void)file, (void)block, (void)bytes, (void)length, (void)key;
     co_return true;
+  }
+
+  // Starts converting the volume to key generation `generation`, given its key, `length` bytes, or
+  // to the clear, generation zero, with none: from now on everything is written under it, and what
+  // the volume already holds is rewritten under it by convertPass(). The volume's key area must
+  // hold the new key before this is asked. False for a format that does not encrypt, a volume that
+  // is locked, read-only, already converting, under that generation or holding a snapshot, and
+  // for a key this processor cannot use. See services/storage.md#converting.
+  virtual base::Async<bool> convert(Reader &reader, uint16_t generation, const uint8_t *key,
+                                    size_t length) {
+    (void)reader, (void)generation, (void)key, (void)length;
+    co_return false;
+  }
+
+  // Goes on with a conversion convert() started, here or before the volume was last mounted, a
+  // piece at a time while the volume is quiet, until it is done or cannot go on. The library asks
+  // once whatever was being written when it started has been written back, and again after
+  // writeback commits. False if it stopped.
+  virtual base::Async<bool> convertPass(Reader &reader) {
+    (void)reader;
+    co_return false;
+  }
+
+  // How the volume is encrypted now. False for a format that does not encrypt.
+  virtual bool encryption(Encryption &into) const {
+    (void)into;
+    return false;
   }
 
   // Checks the volume as a whole, once, before the first mount serves anything from it. True by

@@ -124,9 +124,25 @@ bool DesktopFormat::decipher(uint16_t key, uint64_t block, uint8_t *bytes) const
   return true;
 }
 
-void DesktopFormat::encipher(uint64_t block, uint8_t *bytes) const {
-  if (key_) {
-    ciphers_.at(key_)->encrypt(block, bytes);
+void DesktopFormat::encipher(uint16_t key, uint64_t block, uint8_t *bytes) const {
+  if (key) {
+    ciphers_.at(key)->encrypt(block, bytes);
+  }
+}
+
+DesktopFormat::Busy::Busy(DesktopFormat &format, const Object &object)
+    : format_(format), number_(object.number), identity_(object.identity) {
+  auto known = format_.objects_.find(number_);
+  if ((known != format_.objects_.end()) && (known->second->identity == identity_)) {
+    ++known->second->busy;
+  }
+}
+
+DesktopFormat::Busy::~Busy() {
+  auto known = format_.objects_.find(number_);
+  if ((known != format_.objects_.end()) && (known->second->identity == identity_) &&
+      known->second->busy) {
+    --known->second->busy;
   }
 }
 
@@ -140,6 +156,8 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   locked_ = false;
   key_ = 0;
   ciphers_.clear();
+  converting_ = false;
+  convertFrom_ = 0;
 
   // The superblock at the start, or its copy at the end, which is the partition's last block: every
   // writable volume fills its partition. The copy is read only when the start looks like a damaged
@@ -294,6 +312,8 @@ base::Async<bool> DesktopFormat::unlock(Reader &reader, uint16_t generation, con
   checkpoint_ = checkpoint;
   key_ = 0;
   locked_ = true;
+  converting_ = false;
+  convertFrom_ = 0;
   ciphers_.erase(generation);
   co_return false;
 }
@@ -314,6 +334,40 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
         superblock_.label.c_str(),
         static_cast<unsigned long long>(checkpoint_.features & ~desktopfs::kKnownFeatures));
     co_return false;
+  }
+
+  // A conversion under way goes on where the checkpoint says it got to. Everything is written under
+  // the generation it converts to, and reading what the volume holds needs both. See
+  // services/storage.md#converting.
+  converting_ = (checkpoint_.features & desktopfs::kFeatureConverting) != 0;
+  convertFrom_ = converting_ ? checkpoint_.convertFrom : 0;
+  convertObject_ = checkpoint_.convertObject;
+  convertIndex_ = checkpoint_.convertIndex;
+  convertFinishing_ = false;
+  convertRewritten_ = 0;
+  convertStopped_.clear();
+  convertLoaded_.clear();
+  if (converting_) {
+    key_ = checkpoint_.convertTo;
+    if (superblock_.sealed() || (checkpoint_.key != checkpointKey())) {
+      desktop::base::logError("%s's checkpoint records a conversion no writer makes.",
+                              superblock_.label.c_str());
+      co_return false;
+    }
+    for (auto needed : {convertFrom_, key_}) {
+      if (needed && !ciphers_.contains(needed)) {
+        desktop::base::logError("%s is being converted from key generation %u to %u, and was not "
+                                "given generation %u.",
+                                superblock_.label.c_str(), static_cast<unsigned>(convertFrom_),
+                                static_cast<unsigned>(key_), static_cast<unsigned>(needed));
+        co_return false;
+      }
+    }
+    desktop::base::logInfo("%s is being converted from key generation %u to %u, and goes on from "
+                           "object %llu.",
+                           superblock_.label.c_str(), static_cast<unsigned>(convertFrom_),
+                           static_cast<unsigned>(key_),
+                           static_cast<unsigned long long>(convertObject_));
   }
 
   // The object table's tree, held from here on: every object read and every commit goes through
@@ -392,6 +446,9 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
   }
   if (!scrubTurn_) {
     scrubTurn_.emplace(reader.executor());
+  }
+  if (!convertTurn_) {
+    convertTurn_.emplace(reader.executor());
   }
 
   // Damage a scrub found and could not repair, which every mount reports until a scrub finds none.
@@ -876,18 +933,29 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Object &object) {
   // The first to finish installs its list, and later ones leave it alone, since it may already
   // have been changed. The tree comes with it, which costs one pointer per 128 blocks, so a commit
   // can rewrite the paths to what changed and a removal can free the tree without reading it.
-  Tree tree;
-  std::vector<desktopfs::Pointer> built;
-  if (!co_await readTree(reader, object.header, object.header.blocks(), tree, built)) {
-    co_return false;
-  }
+  //
+  // A tree a commit replaced while it was read, which a conversion that loaded and then let go of
+  // the object can have published meanwhile, is read again from the header that replaced it.
+  for (;;) {
+    auto header = object.header;
+    Tree tree;
+    std::vector<desktopfs::Pointer> built;
+    if (!co_await readTree(reader, header, header.blocks(), tree, built)) {
+      co_return false;
+    }
 
-  if (!object.loaded) {
-    object.blocks = std::move(built);
-    object.tree = std::move(tree);
-    object.loaded = true;
+    if (object.loaded) {
+      co_return true;
+    }
+    const auto &now = object.header;
+    if ((now.root.block == header.root.block) && (now.root.birth == header.root.birth) &&
+        (now.levels == header.levels) && (now.size == header.size)) {
+      object.blocks = std::move(built);
+      object.tree = std::move(tree);
+      object.loaded = true;
+      co_return true;
+    }
   }
-  co_return true;
 }
 
 base::Async<bool> DesktopFormat::readBytes(Reader &reader, Object &object,
@@ -1397,8 +1465,9 @@ base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t place, cons
   // The copy holds the same bytes, encrypted under the block's tweak rather than its own, so it
   // checks against the same pointer.
   auto block = blockAt(place);
+  auto key = key_;
   memcpy(held.data(), bytes, desktopfs::kBlockSize);
-  encipher(block, held.data());
+  encipher(key, block, held.data());
   auto mirrored = (place & kPlaceMirrored) != 0;
   if (!co_await reader.write(deviceBlock(block), perBlock_, held) ||
       (mirrored && !co_await reader.write(deviceBlock(partner(block)), perBlock_, held))) {
@@ -1406,7 +1475,7 @@ base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t place, cons
   }
 
   into = {block, checkOf(bytes), (birth == kBorn) ? born() : birth,
-          static_cast<uint16_t>(mirrored ? desktopfs::kPointerMirrored : 0), key_};
+          static_cast<uint16_t>(mirrored ? desktopfs::kPointerMirrored : 0), key};
   co_return true;
 }
 
@@ -1910,7 +1979,11 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
                                        uint8_t *into) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fetch");
   auto *object = co_await objectAt(reader, file);
-  if (!object || !object->header.compressed() || !co_await load(reader, *object)) {
+  if (!object || !object->header.compressed()) {
+    co_return false;
+  }
+  Busy busy(*this, *object);
+  if (!co_await load(reader, *object)) {
     co_return false;
   }
 
@@ -1929,7 +2002,7 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
     // The chunk's pointers, copied before anything awaits, since a change to the object would
     // replace them.
     object = co_await objectAt(reader, file);
-    if (!object || !object->loaded) {
+    if (!object || !co_await load(reader, *object)) {
       co_return false;
     }
     auto firstBlock = index * desktopfs::kChunkBlocks;
@@ -2134,7 +2207,11 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
   }
 
   auto *object = co_await objectAt(reader, file);
-  if (!object || (object->header.type != desktopfs::kTypeFile) || !co_await load(reader, *object)) {
+  if (!object || (object->header.type != desktopfs::kTypeFile)) {
+    co_return answer;
+  }
+  Busy busy(*this, *object);
+  if (!co_await load(reader, *object)) {
     co_return answer;
   }
 
@@ -2143,6 +2220,11 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
   // requests; a write of a fault's worth or more, or one growing the file, may start a run of its
   // own (takeNear). A block placed before and never written, as by a transfer that failed, is
   // placed again.
+  //
+  // The whole run under the key in use when it started, which sending() encrypts it under and
+  // wrote() records, even if a conversion starts while this awaits; a block placed before goes
+  // under it too, since it is written again.
+  auto key = key_;
   auto index = offset / desktopfs::kBlockSize;
   auto count = std::max<uint64_t>(1, length / desktopfs::kBlockSize);
   uint64_t start = 0;
@@ -2178,7 +2260,7 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
         }
         break;
       }
-      object->placed[at] = {block, {}, 0, 0, key_};
+      object->placed[at] = {block, {}, 0, 0, key};
       activate(*object);
     }
 
@@ -2188,12 +2270,13 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
     } else if (block != start + taken) {
       break;
     }
+    object->placed[at].key = key;
   }
 
   if (taken) {
     answer.block = deviceBlock(start);
     answer.length = taken * desktopfs::kBlockSize;
-    answer.key = key_;
+    answer.key = key;
   }
   co_return answer;
 }
@@ -2204,12 +2287,16 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     co_return false;
   }
 
-  auto *object = co_await objectAt(reader, file);
-  if (!object || !object->loaded) {
+  if ((offset % desktopfs::kBlockSize) || (length % desktopfs::kBlockSize)) {
     co_return false;
   }
 
-  if ((offset % desktopfs::kBlockSize) || (length % desktopfs::kBlockSize)) {
+  auto *object = co_await objectAt(reader, file);
+  if (!object) {
+    co_return false;
+  }
+  Busy busy(*this, *object);
+  if (!co_await load(reader, *object)) {
     co_return false;
   }
 
@@ -2225,11 +2312,10 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
       co_return false;
     }
 
-    // Writeback encrypted it with sending(), under the key in use.
+    // Writeback encrypted it with sending(), under the key place() put it under.
     auto pointer = placed->second;
     object->placed.erase(placed);
     pointer.check = checkOf(bytes + done);
-    pointer.key = key_;
 
     if (index >= object->blocks.size()) {
       object->blocks.resize(static_cast<size_t>(index) + 1);
@@ -2256,6 +2342,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
     co_return false;
   }
 
+  Busy busy(*this, *object);
   if (!co_await load(reader, *object)) {
     co_return false;
   }
@@ -2303,14 +2390,15 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
     }
     memset(scratch.data() + tail, 0, desktopfs::kBlockSize - tail);
     auto check = checkOf(scratch.data());
-    encipher(where, scratch.data());
+    auto key = key_;
+    encipher(key, where, scratch.data());
 
     if (!co_await reader.write(deviceBlock(where), perBlock_, scratch)) {
       untake(where);
       co_return false;
     }
 
-    cleared = {where, check, 0, 0, key_};
+    cleared = {where, check, 0, 0, key};
   }
 
   // Shrinking frees the blocks past the new end, and what was placed or set aside for them, since
@@ -2926,6 +3014,15 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
 
   auto held = co_await committing_->lock();
 
+  // A snapshot would keep blocks under the key a conversion is leaving, which it could then not
+  // let go of.
+  if (converting_) {
+    desktop::base::logWarning("%s is being converted to another key, and keeps no snapshot until "
+                              "that is done.",
+                              label_.c_str());
+    co_return false;
+  }
+
   // Commit everything first, so the kept root is one on the volume rather than only in memory.
   if (!co_await commitLocked(reader)) {
     co_return false;
@@ -3421,7 +3518,9 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
     untake(block.next);
     co_return false;
   }
-  encipher(into, scratch.data());
+
+  // Under the key of the checkpoint whose log it is, which a mount replaying it has.
+  encipher(checkpoint_.key, into, scratch.data());
 
   // The data the record names was written before it, and one barrier puts both on the device. A
   // volume stopped before the barrier may hold the record and not the data, which replay finds by
@@ -3640,6 +3739,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // the directory was written.
   Transaction transaction;
   transaction.objectCount = nextObject_;
+  transaction.finishing = converting_ && convertFinishing_ && (convertObject_ >= nextObject_);
   auto generation = checkpoint_.generation + 1;
   for (auto at = active_.begin(); at != active_.end();) {
     auto number = at->first;
@@ -3855,6 +3955,25 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     logBlocks_.push_back(logNext_);
   }
 
+  // Nothing is under the generation converted from any longer. What it left in the free blocks is
+  // discarded with the rest of them.
+  if (transaction.finishing) {
+    desktop::base::logInfo("%s is now %s.", superblock_.label.c_str(),
+                           !key_          ? "in the clear"
+                           : convertFrom_ ? "under its new key"
+                                          : "encrypted");
+    converting_ = false;
+    convertFinishing_ = false;
+    convertFrom_ = 0;
+    convertObject_ = 0;
+    convertIndex_ = 0;
+    convertLoaded_.clear();
+    if (discards_) {
+      undiscarded_.clear();
+      undiscardedAll_ = true;
+    }
+  }
+
   // The table and map as just written.
   auto adopt = [](Structure &structure, const desktopfs::ObjectHeader &header, const Edit &edit) {
     structure.header = header;
@@ -3994,6 +4113,12 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
 
   for (auto index = table_.blocks.size(); index < tableBlocks; ++index) {
     rewritten.push_back(index);
+  }
+
+  // Finishing a conversion, what of the table is not yet under the key it converted to.
+  if (transaction.finishing) {
+    auto old = stale(table_);
+    rewritten.insert(rewritten.end(), old.begin(), old.end());
   }
 
   std::sort(rewritten.begin(), rewritten.end());
@@ -4177,7 +4302,18 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.flags = (transaction.discarded ? desktopfs::kCheckpointDiscarded : 0) |
                (damaged_ ? desktopfs::kCheckpointDamaged : 0);
   next.scrubbed = scrubbedAt_;
-  next.key = key_;
+
+  // A conversion's progress, and the key that lets a mount read what it has got to, until the
+  // commit that finishes it.
+  next.key = transaction.finishing ? key_ : checkpointKey();
+  next.features &= ~desktopfs::kFeatureConverting;
+  if (converting_ && !transaction.finishing) {
+    next.features |= desktopfs::kFeatureConverting;
+    next.convertFrom = convertFrom_;
+    next.convertTo = key_;
+    next.convertObject = convertObject_;
+    next.convertIndex = convertIndex_;
+  }
 
   // What the map marks used, which the checkpoint records: the blocks of it this commit rewrote as
   // counted while writing them, and the rest as counted when they were last written.
@@ -4206,8 +4342,8 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   for (auto end : {false, true}) {
     auto where = desktopfs::rootBlock(superblock_.blockCount, at, end);
     memcpy(held.data(), slot, desktopfs::kBlockSize);
-    if (key_) {
-      desktopfs::encryptCheckpoint(held.data(), where, *ciphers_.at(key_));
+    if (next.key) {
+      desktopfs::encryptCheckpoint(held.data(), where, *ciphers_.at(next.key));
     }
     if (!co_await reader.write(deviceBlock(where), perBlock_, held)) {
       co_return false;
@@ -4260,6 +4396,16 @@ DesktopFormat::publishObjects(Reader &reader, Transaction &transaction,
         memcmp(bits.data() + first, objectBits_.data() + first, end - first)) {
       changed.push_back(index);
     }
+  }
+
+  if (transaction.finishing) {
+    for (auto index : stale(objectMap_)) {
+      if (index < count) {
+        changed.push_back(index);
+      }
+    }
+    std::sort(changed.begin(), changed.end());
+    changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
   }
 
   auto &edit = transaction.objectsEdit;
@@ -4510,6 +4656,13 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
   std::vector<bool> rewriting(mapBlocks, false);
   for (auto index : mapCleared_) {
     rewriting[static_cast<size_t>(index)] = true;
+  }
+  if (transaction.finishing) {
+    for (auto index : stale(map_)) {
+      if (index < mapBlocks) {
+        rewriting[static_cast<size_t>(index)] = true;
+      }
+    }
   }
 
   auto rewrite = [&rewriting](uint64_t block) {
@@ -4812,13 +4965,13 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
 }
 
 base::Async<bool> DesktopFormat::sending(Reader &, Inode, uint64_t block, uint8_t *bytes,
-                                         uint64_t length) {
-  if ((block % perBlock_) || (length % desktopfs::kBlockSize)) {
+                                         uint64_t length, uint16_t key) {
+  if ((block % perBlock_) || (length % desktopfs::kBlockSize) || (key && !ciphers_.contains(key))) {
     co_return false;
   }
 
   for (uint64_t done = 0; done < length; done += desktopfs::kBlockSize) {
-    encipher(block / perBlock_ + done / desktopfs::kBlockSize, bytes + done);
+    encipher(key, block / perBlock_ + done / desktopfs::kBlockSize, bytes + done);
   }
   co_return true;
 }

@@ -31033,6 +31033,183 @@ static int formatsEncrypted(const char *program, const char *label, const char *
   return failures;
 }
 
+// How far a conversion has got, from what `lock status` printed: the objects gone over and how many
+// there are. False if it printed no conversion under way.
+static bool conversionProgress(const std::string &status, uint64_t &done, uint64_t &total) {
+  auto end = status.find(" objects gone over");
+  auto start = (end == std::string::npos) ? std::string::npos : status.rfind(": ", end);
+  unsigned long long gone = 0;
+  unsigned long long all = 0;
+  if ((start == std::string::npos) ||
+      (sscanf(status.c_str() + start + 2, "%llu of %llu", &gone, &all) != 2)) {
+    return false;
+  }
+  done = gone;
+  total = all;
+  return true;
+}
+
+// A volume in the clear encrypted in place, given a new key and decrypted again with `lock
+// encrypt`, `lock rekey` and `lock decrypt`, each while files are written to it. Each is withdrawn
+// without a flush part way, once `lock status` says it has gone over some objects and not all: the
+// volume comes back locked, unlocks with the password, reads every file back as written, and
+// finishes, after which they read back again. The rekey leaves the first key's slot to go, and the
+// volume decrypted comes back in the clear. See services/storage.md#converting.
+static int convertsEncryption(const char *mount) {
+  constexpr const char *kLock = "/Desktop/Tools/lock";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Converting: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+
+  // Several pieces' worth, since a conversion goes on a piece at a time while the volume is quiet:
+  // a directory of small files, and larger ones, every block of each different.
+  std::vector<std::pair<std::string, std::string>> files;
+  auto directory = std::string(mount) + "/Converted";
+  mkdir(directory.c_str(), 0755);
+  for (unsigned at = 0; at < 300; ++at) {
+    files.emplace_back(directory + "/Small" + std::to_string(at) + ".txt",
+                       "small file " + std::to_string(at) + " of a volume converted in place\n");
+  }
+  for (unsigned at = 0; at < 5; ++at) {
+    std::string bytes(4 * 1024 * 1024, '\0');
+    for (size_t index = 0; index < bytes.size(); ++index) {
+      bytes[index] = static_cast<char>((index * 7 + at * 13 + index / 4096) & 0xff);
+    }
+    files.emplace_back(std::string(mount) + "/Large" + std::to_string(at) + ".bin",
+                       std::move(bytes));
+  }
+
+  auto put = [](const std::string &path, const std::string &contents) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    auto ok = (descriptor >= 0) &&
+              (write(descriptor, contents.data(), contents.size()) ==
+               static_cast<ssize_t>(contents.size())) &&
+              !fsync(descriptor);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return ok;
+  };
+  auto wrote = true;
+  for (const auto &[path, contents] : files) {
+    wrote = put(path, contents) && wrote;
+  }
+  if (!expect(wrote, "writing the volume's files failed.")) {
+    return failures;
+  }
+
+  auto readBack = [&](const char *when) {
+    for (const auto &[path, contents] : files) {
+      if (contentsOf(path) != contents) {
+        desktop::base::logError("Converting: %s did not read back as written %s.", path.c_str(),
+                                when);
+        ++failures;
+        return;
+      }
+    }
+  };
+
+  const std::string password = "correct horse battery staple\n";
+  timespec pause{0, 20 * 1000 * 1000};
+  auto cycle = [&](const char *command, const char *doing, const char *done) {
+    auto started = runToybox({kLock, command, mount}, code, failures, nullptr, &password);
+    logOutput("lock", started);
+    if (!expect((code == 0) && (started.find(doing) != std::string::npos),
+                "a conversion did not start.")) {
+      return std::string();
+    }
+
+    // Written to while it goes on: part of a file written over, and a new one, each made durable by
+    // fsync, which the intent log or a commit records.
+    auto &[large, bytes] = files[300];
+    std::string patch(64 * 1024, command[0]);
+    memcpy(bytes.data() + 1024 * 1024, patch.data(), patch.size());
+    auto descriptor = open(large.c_str(), O_WRONLY);
+    auto patched = (descriptor >= 0) &&
+                   (pwrite(descriptor, patch.data(), patch.size(), 1024 * 1024) ==
+                    static_cast<ssize_t>(patch.size())) &&
+                   !fsync(descriptor);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    files.emplace_back(std::string(mount) + "/During-" + command + ".txt",
+                       std::string("written while it was ") + doing + "\n");
+    expect(patched && put(files.back().first, files.back().second),
+           "writing to the volume while it converted failed.");
+
+    // Part way: some objects gone over, past the root, which is object 2, and not all.
+    uint64_t gone = 0;
+    uint64_t total = 0;
+    auto partway = false;
+    for (unsigned attempt = 0; (attempt < 1000) && !partway; ++attempt) {
+      auto said = runToybox({kLock, "status", mount}, code, failures);
+      if (!conversionProgress(said, gone, total)) {
+        logOutput("lock status", said);
+        break;
+      }
+      partway = (gone > 3) && (gone < total);
+      nanosleep(&pause, nullptr);
+    }
+    if (!expect(partway, "a conversion finished before it could be withdrawn part way.")) {
+      return std::string();
+    }
+    debugf("  withdrawn %s, %llu of %llu objects gone over\n", doing,
+           static_cast<unsigned long long>(gone), static_cast<unsigned long long>(total));
+
+    // A commit records how far it has got, so a mount goes on from there rather than from the
+    // start. Withdrawn without a flush after that, it comes back locked, and unlocked, reads back
+    // and goes on.
+    sync();
+    if (!withdrawMount(mount)) {
+      ++failures;
+      return std::string();
+    }
+    std::error_code error;
+    expect(!std::filesystem::exists(files.front().first, error),
+           "a volume part way through a conversion was readable before it was unlocked.");
+    auto unlocked = runToybox({kLock, "unlock", mount}, code, failures, nullptr, &password);
+    logOutput("lock unlock", unlocked);
+    if (!expect((code == 0) && (unlocked.find("is unlocked") != std::string::npos),
+                "unlocking a volume part way through a conversion failed.")) {
+      return std::string();
+    }
+    readBack("part way through a conversion");
+
+    // And finishes.
+    std::string said;
+    timespec wait{0, 100 * 1000 * 1000};
+    for (unsigned attempt = 0; attempt < 600; ++attempt) {
+      said = runToybox({kLock, "status", mount}, code, failures);
+      if (said.find(done) != std::string::npos) {
+        break;
+      }
+      nanosleep(&wait, nullptr);
+    }
+    logOutput("lock status", said);
+    expect(said.find(done) != std::string::npos, "a conversion did not finish.");
+    readBack("once a conversion finished");
+    return said;
+  };
+
+  auto encrypted = cycle("encrypt", "being encrypted", "is encrypted.");
+  auto rekeyed = cycle("rekey", "being given a new key", "is encrypted.");
+  expect(rekeyed.find("no longer uses are gone") != std::string::npos,
+         "the key a volume was given a new key in place of was left in its key area.");
+  auto decrypted = cycle("decrypt", "being decrypted", "is in the clear.");
+
+  // In the clear, it comes back unlocked.
+  if (!encrypted.empty() && !decrypted.empty() && withdrawMount(mount)) {
+    readBack("from a volume decrypted in place");
+  }
+  return failures;
+}
+
 // mkdesktopfs on the partition tools/run.py attaches for it, which formattest= names by its unique
 // GUID, and which starts with an ext2 superblock's magic number. --list shows that, and it is
 // refused without --force.
@@ -31133,6 +31310,7 @@ static int useFormatting() {
   expect(!std::filesystem::exists(file, error) && std::filesystem::is_empty(kMount, error),
          "the file survived formatting.");
 
+  failures += convertsEncryption(kMount);
   failures += formatsEncrypted(kProgram, kLabel, kMount, kUuid);
   return failures;
 }

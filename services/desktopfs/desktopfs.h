@@ -147,8 +147,11 @@ constexpr uint16_t kChecksSha256 = 2;
 // one it does not know, so a fallback to an older build refuses a volume rather than misreading it.
 //
 // kFeatureMirrored: blocks may have copies at their partners, which freeing a block frees too.
+// kFeatureConverting: the volume is part way through being converted to another key generation,
+// which the checkpoint's convert fields describe, so blocks are under two.
 constexpr uint64_t kFeatureMirrored = 1 << 0;
-constexpr uint64_t kKnownFeatures = kFeatureMirrored;
+constexpr uint64_t kFeatureConverting = 1 << 1;
+constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting;
 
 // Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of
 // two, flipped. Each of the two is the other's partner, and a run of blocks inside one aligned
@@ -295,7 +298,9 @@ struct Superblock {
 struct Checkpoint {
   uint64_t generation = 0;
 
-  // The key generation the rest of the checkpoint is encrypted under, zero for the clear.
+  // The key generation the rest of the checkpoint is encrypted under, zero for the clear. While the
+  // volume converts, the one converted to, or when that is the clear, the one converted from, so a
+  // volume any of which is encrypted is locked until it is given that key.
   uint16_t key = 0;
 
   // When the volume was made, in nanoseconds since the epoch, which every commit carries forward.
@@ -320,6 +325,15 @@ struct Checkpoint {
   // never scrubbed, which is due as if scrubbed when it was made. See
   // services/storage.md#scrubbing.
   uint64_t scrubbed = 0;
+
+  // With kFeatureConverting, the conversion under way: the key generation it converts from, the one
+  // everything is written under now, zero for the clear, and how far it has got. Every object
+  // numbered below `convertObject`, and that object's data blocks below `convertIndex`, are under
+  // `convertTo`. Zero without the feature. See services/storage.md#converting.
+  uint16_t convertFrom = 0;
+  uint16_t convertTo = 0;
+  uint64_t convertObject = 0;
+  uint64_t convertIndex = 0;
 
   ObjectHeader table;
 

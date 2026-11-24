@@ -90,9 +90,11 @@ CHECKS_XXH3 = 1
 CHECKS_SHA256 = 2
 
 # The features a checkpoint may record, which a reader that does not know one refuses. FEATURE_MIRRORED: blocks may
-# have copies at their partners.
+# have copies at their partners. FEATURE_CONVERTING: the volume is part way through being converted to another key
+# generation, so its blocks are under two.
 FEATURE_MIRRORED = 1 << 0
-KNOWN_FEATURES = FEATURE_MIRRORED
+FEATURE_CONVERTING = 1 << 1
+KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING
 
 
 def partner_of(block: int, distance: int) -> int:
@@ -232,11 +234,12 @@ SUPERBLOCK_DIGEST_OFFSET = 144
 assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 
 # generation, the key generation the rest is encrypted under, the check, then time, features, nextObject, blocksUsed,
-# the first block of the intent log, flags, and when a scrub last went over the whole volume, zero for never, then the
-# headers of the volume's own structures: the object table, the object map, the free map, the snapshot table, the live
-# volume's dead list, the shared blocks and the kept list. A structure the volume does not have yet has a header of
-# zeros.
-CHECKPOINT = struct.Struct("<QH6s16sQQQQQQQ")
+# the first block of the intent log, flags, when a scrub last went over the whole volume, zero for never, and with
+# FEATURE_CONVERTING the conversion under way: the key generation it converts from and the one written now, and the
+# object and data block it has got to (services/storage.md#converting). Then the headers of the volume's own
+# structures: the object table, the object map, the free map, the snapshot table, the live volume's dead list, the
+# shared blocks and the kept list. A structure the volume does not have yet has a header of zeros.
+CHECKPOINT = struct.Struct("<QH6s16sQQQQQQQHH4sQQ")
 CHECKPOINT_CHECK_OFFSET = 16
 
 # How much of a checkpoint stays in the clear on an encrypted volume: its generation, the key generation of the rest

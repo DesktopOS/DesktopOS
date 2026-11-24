@@ -19,8 +19,9 @@
 //
 // Over OpenSSL's libcrypto: Argon2id stretches the password, HKDF-SHA256 derives each wrapping key,
 // and AES-256-GCM wraps, so a wrong password or recovery key, or a changed slot, fails to unwrap
-// rather than giving a wrong key. mkdesktopfs --encrypt makes a key area, and `lock unlock` opens
-// one; the Lock service will do both.
+// rather than giving a wrong key. mkdesktopfs --encrypt makes a key area; the `lock` command opens
+// one and adds and drops volume slots as a volume is converted; the Lock service keeps the
+// person's record in the user volume's.
 namespace desktop::lock {
 
 // The key the slots wrap: the person's on the user volume, the volume's own otherwise.
@@ -101,6 +102,28 @@ Opened volumeKeys(const std::vector<uint8_t> &area, const Secret &wrapping,
 
 // Whether a key area has a password slot, which is whether a password is set.
 bool hasPassword(const std::vector<uint8_t> &area);
+
+// The key generations a key area holds volume slots for, oldest first, which are in the clear
+// beside each slot. Empty for an area this does not read.
+std::vector<uint16_t> volumeGenerations(const std::vector<uint8_t> &area);
+
+// `area` with a volume slot for key generation `generation` added, wrapping a new random volume
+// key under `wrapping`, which `volumeKey` gets: what a volume converted to that generation is
+// under. False for an area this does not read, one with a slot of that generation, or if libcrypto
+// failed.
+bool addVolumeKey(const std::vector<uint8_t> &area, const Secret &wrapping, uint16_t generation,
+                  std::vector<uint8_t> &into, Secret &volumeKey);
+
+// `area` without the volume slots of generations below `below`, every other record kept: what a
+// volume no part of which is under one of them any longer has no need of. It needs no secret. False
+// for an area this does not read.
+bool dropVolumeKeys(const std::vector<uint8_t> &area, uint16_t below, std::vector<uint8_t> &into);
+
+// The generation below which a volume needs no slot, as Vfs.encryption describes it: the lowest it
+// is under, the one it converts from included. Zero, which drops nothing, for one in the clear and
+// not converting from a key, since a conversion just starting may be under a newer generation than
+// the volume yet says, and its slot is in the area already. See services/storage.md#the-key-area.
+uint16_t neededFrom(uint16_t key, bool converting, uint16_t from);
 
 // A key area holding a new wrapping key, under `password` and a new recovery key, which it
 // returns as it is written down, and no volume key: the person's record on a user volume in the

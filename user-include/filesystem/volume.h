@@ -63,6 +63,13 @@ public:
   base::Async<bool> readKeyArea(std::vector<uint8_t> &into);
   base::Async<bool> writeKeyArea(const std::vector<uint8_t> &from);
 
+  // Starts converting the volume to key generation `generation` under `key`, or to the clear with
+  // generation zero and no key, and goes on with it in the background once whatever was being
+  // written when it started has been written back; and how the volume is encrypted now. See
+  // Format::convert and Format::encryption.
+  base::Async<bool> convert(uint16_t generation, const std::vector<uint8_t> &key);
+  bool encryption(Encryption &into) const;
+
   // The format's name, as `mount` prints it. The format's own claim rather than the service's name;
   // they agree today, but this is the authoritative one.
   const char *format() const;

@@ -1,8 +1,8 @@
 # Volume encryption (proposal)
 
-This is a proposal, of which the [first three phases](#phases) are built: encrypted volumes
-([storage.md](storage.md#encryption)), the lock screen, and an encrypted user volume unlocked at
-boot ([lock.md](lock.md)). It plans encrypting the user volume and others under the person's
+This is a proposal, of which the [first four phases](#phases) are built, but for parts of the
+fourth: encrypted volumes and converting them in place ([storage.md](storage.md#encryption)), the
+lock screen, and an encrypted user volume unlocked at boot ([lock.md](lock.md)). It plans encrypting the user volume and others under the person's
 password, with the machine's TPM where it has one, and the lock screen that takes the password. It builds on
 [storage.md](storage.md) for desktopfs and the system and user volumes, [keys.md](keys.md) for the
 key store, and [security.md](../security.md) for the trusted path. What it needs on the volume is
@@ -548,9 +548,12 @@ lays out the key area and the pointers' key generations.
    program, and `tools/drive.py --encrypt`, which boots a machine with an encrypted user volume and
    types the password. Not built: the keyboard layout in the record, so the unlock screen types
    with the system's.
-4. **Conversion**: on, off and a new key, in place and resumable, snapshots forgotten and free space
-   discarded; the Settings page. The suite converts a volume each way while writing to it, withdraws
-   it without a flush partway, and checks what the next mount reads.
+4. **Conversion.** Built, as [storage.md](storage.md#converting) describes: on, off and a new key, in
+   place, in the background and resumable, refused while a snapshot is held, free space discarded
+   when it finishes, `lock encrypt`, `decrypt`, `rekey` and `status`, and the suite's
+   `convertsEncryption`, which converts a volume each way while writing to it and withdraws it part
+   way. Not built: the Settings page, the Lock service converting the user volume on the trusted
+   path, overwriting free space on a device that does not discard, and `lock recovery-key`.
 5. **The key store** under its own key.
 6. **The TPM**: the driver, Lock's TPM slot, sealing again after recovery, and `tools/run.py --tpm`;
    then the laptop.
