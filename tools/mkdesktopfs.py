@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lz4
 from desktopfs import (
+    ALGORITHM_LZ4,
     BLOCK_SIZE,
     CHECKPOINT,
     CHECKPOINT_CHECK_OFFSET,
@@ -34,8 +35,9 @@ from desktopfs import (
     CHECKPOINT_SHARED_OFFSET,
     CHECKPOINT_SNAPSHOTS_OFFSET,
     CHECKPOINT_TABLE_OFFSET,
+    CHECKS_SHA256,
     CHECKS_XXH3,
-    CHUNK_COUNT,
+    CHUNK_BLOCKS,
     CHUNK_LENGTH,
     CHUNK_SIZE,
     DIGEST_SIZE,
@@ -71,14 +73,18 @@ from desktopfs import (
     TYPE_SYMLINK,
     VERSION,
     Header,
+    algorithm_of,
     check,
     check_bytes,
     check_except,
+    chunk_flags,
     levels_for,
     pack_pointer,
     record_length,
     root_block,
     seal,
+    seal_check,
+    stored_of,
     unpack_header,
     unpack_pointer,
 )
@@ -107,8 +113,8 @@ FIXED_TIMESTAMP = 946684800
 # The generation of the one checkpoint a volume is written with, which is every block's birth.
 GENERATION = 1
 
-# A pointer: block, check and birth.
-Pointer = tuple[int, int, int]
+# A pointer: block, check, birth and flags.
+Pointer = tuple[int, int, int, int]
 
 
 # The modes the writer gives what it places: a program, any other file, a directory, and a symbolic link, whose mode
@@ -133,9 +139,8 @@ class Entry:
         self.object = 0
         # The object number of the directory naming it.
         self.parent = OBJECT_ROOT
-        # The bytes compressed_stream made of `data`, once asked for: every layout pass stores the same stream.
-        self.stream: bytes | None = None
-        self.compressed = False
+        # Each chunk of `data` as compress_chunks stores it, once asked for: every layout pass stores the same chunks.
+        self.chunks: list[bytes | None] | None = None
 
 
 def path_error(path: str) -> str | None:
@@ -297,8 +302,9 @@ class Builder:
     it returns is not a volume.
     """
 
-    def __init__(self, blocks: int, occupancy: bytearray | None, bounded: bool = True) -> None:
+    def __init__(self, blocks: int, occupancy: bytearray | None, bounded: bool = True, sealed: bool = False) -> None:
         self.blocks = blocks
+        self.check = seal_check if sealed else check
         self.bounded = bounded
         self.image = SparseImage(blocks)
         self.used = bytearray(blocks)
@@ -332,10 +338,10 @@ class Builder:
         assert len(data) <= BLOCK_SIZE
         if not self.bounded:
             # Counting blocks, which no block's contents change.
-            return block, 0, GENERATION
+            return block, 0, GENERATION, 0
         padded = data + bytes(BLOCK_SIZE - len(data))
         self.image.put(block, padded)
-        return block, check(padded), GENERATION
+        return block, self.check(padded), GENERATION, 0
 
     def put(self, data: bytes) -> Pointer:
         return self.write(self.allocate(1), data)
@@ -343,13 +349,39 @@ class Builder:
     def store(self, data: bytes) -> tuple[int, Pointer]:
         """Writes an object's bytes and builds its pointer tree. Returns the depth and the root."""
         count = (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE
-        if count == 0:
-            return 0, (0, 0, 0)
-
-        first = self.allocate(count)
+        first = self.allocate(count) if count else 0
         pointers = [
             self.write(first + index, data[index * BLOCK_SIZE : (index + 1) * BLOCK_SIZE]) for index in range(count)
         ]
+        return self.tree(pointers)
+
+    def store_chunks(self, data: bytes, chunks: list[bytes | None]) -> tuple[int, Pointer]:
+        """Writes a file a chunk at a time: compressed where `chunks` has its stored bytes, in as many blocks as they
+        need, named by the chunk's first pointers, the rest holes; otherwise as it is."""
+        pointers: list[Pointer] = []
+        for index, stored in enumerate(chunks):
+            raw = data[index * CHUNK_SIZE : (index + 1) * CHUNK_SIZE]
+            logical = (len(raw) + BLOCK_SIZE - 1) // BLOCK_SIZE
+            if stored is None:
+                first = self.allocate(logical)
+                pointers += [
+                    self.write(first + at, raw[at * BLOCK_SIZE : (at + 1) * BLOCK_SIZE]) for at in range(logical)
+                ]
+                continue
+
+            count = len(stored) // BLOCK_SIZE
+            first = self.allocate(count)
+            written = [self.write(first + at, stored[at * BLOCK_SIZE : (at + 1) * BLOCK_SIZE]) for at in range(count)]
+            block, digest, birth, _ = written[0]
+            written[0] = (block, digest, birth, chunk_flags(ALGORITHM_LZ4, count))
+            pointers += written + [(0, 0, 0, 0)] * (logical - count)
+        return self.tree(pointers)
+
+    def tree(self, pointers: list[Pointer]) -> tuple[int, Pointer]:
+        """Builds the pointer tree above an object's data pointers. Returns the depth and the root."""
+        count = len(pointers)
+        if count == 0:
+            return 0, (0, 0, 0, 0)
 
         levels = 0
         while len(pointers) > 1:
@@ -384,25 +416,19 @@ class Builder:
         return data
 
 
-def compressed_stream(data: bytes) -> bytes | None:
-    """A compressed object's bytes: a table of chunk lengths, then the chunks.
-
-    None when compression is not worthwhile, as for already-compressed or very small data: a chunk that grew is stored
-    uncompressed, and an object that grew overall is not compressed at all.
+def compress_chunks(data: bytes) -> list[bytes | None]:
+    """Each chunk of a file as a compressed chunk stores it: the LZ4 block's length, then the block, padded to whole
+    blocks. None for a chunk that would not save a block, which is stored as it is and costs no decompression to read.
     """
-    chunks = [lz4.compress(data[at : at + CHUNK_SIZE]) for at in range(0, len(data), CHUNK_SIZE)]
-
-    table = CHUNK_COUNT.pack(len(chunks))
-    table += b"".join(CHUNK_LENGTH.pack(len(chunk)) for chunk in chunks)
-    table += bytes(-len(table) % 8)
-
-    stream = table + b"".join(chunks)
-
-    # Only if it saves a block. Compressing into the same number of blocks costs a decompression per read for nothing.
-    if len(stream) // BLOCK_SIZE >= (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE:
-        return None
-
-    return stream
+    chunks: list[bytes | None] = []
+    for at in range(0, len(data), CHUNK_SIZE):
+        raw = data[at : at + CHUNK_SIZE]
+        packed = lz4.compress(raw)
+        stored = CHUNK_LENGTH.pack(len(packed)) + packed
+        stored += bytes(-len(stored) % BLOCK_SIZE)
+        logical = (len(raw) + BLOCK_SIZE - 1) // BLOCK_SIZE
+        chunks.append(stored if len(stored) // BLOCK_SIZE < logical else None)
+    return chunks
 
 
 def directory_bytes(entry: Entry, order: list[str]) -> bytes:
@@ -470,17 +496,17 @@ def build(
     compress: bool = False,
     bounded: bool = True,
 ) -> tuple[SparseImage, bytearray]:
-    builder = Builder(blocks, occupancy, bounded)
+    builder = Builder(blocks, occupancy, bounded, sealed)
     objects = number_objects(root)
     moment = when * NANOSECONDS
 
     headers: dict[int, bytes] = {}
 
-    def entry_header(entry: Entry, levels: int, root: Pointer, size: int, stored: int = 0) -> bytes:
+    def entry_header(entry: Entry, levels: int, root: Pointer, size: int, compressed: bool = False) -> bytes:
         return Header(
             kind=entry.kind,
             levels=levels,
-            flags=FLAG_COMPRESSED if stored else 0,
+            flags=FLAG_COMPRESSED if compressed else 0,
             mode=entry.mode,
             size=size,
             modified=moment,
@@ -489,30 +515,25 @@ def build(
             parent=entry.parent,
             contents=GENERATION,
             changed=GENERATION,
-            root=root,
-            stored=stored,
+            root=root[:3],
         ).pack()
 
     def structure(levels: int, root: Pointer, size: int) -> bytes:
-        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root).pack()
+        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root[:3]).pack()
 
     # Files and symlinks first, so their bytes are contiguous and in input order; then directories, whose records need
     # every object number settled.
     for entry in objects:
         if entry.kind != TYPE_DIRECTORY:
-            stream = None
-            if compress and (entry.kind == TYPE_FILE) and entry.data:
-                if not entry.compressed:
-                    entry.stream = compressed_stream(entry.data)
-                    entry.compressed = True
-                stream = entry.stream
+            if compress and (entry.kind == TYPE_FILE) and entry.data and entry.chunks is None:
+                entry.chunks = compress_chunks(entry.data)
 
-            if stream is None:
+            if compress and entry.chunks and any(chunk is not None for chunk in entry.chunks):
+                levels, pointer = builder.store_chunks(entry.data, entry.chunks)
+                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), True)
+            else:
                 levels, pointer = builder.store(entry.data)
                 headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data))
-            else:
-                levels, pointer = builder.store(stream)
-                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), len(stream))
 
     for entry in objects:
         if entry.kind == TYPE_DIRECTORY:
@@ -551,7 +572,7 @@ def build(
             blocks,
             identity.bytes,
             label.encode()[:LABEL_SIZE].ljust(LABEL_SIZE, b"\0"),
-            CHECKS_XXH3,
+            CHECKS_SHA256 if sealed else CHECKS_XXH3,
             0,
             0,
             0,
@@ -562,9 +583,10 @@ def build(
         superblock[SUPERBLOCK_CHECK_OFFSET : SUPERBLOCK_CHECK_OFFSET + 16] = check_bytes(check(bytes(superblock)))
         for end in (False, True):
             builder.image.put(root_block(blocks, SUPERBLOCK_BLOCK, end), bytes(superblock))
+        return bytes(superblock)
 
     if bounded:
-        place_superblock(bytes(DIGEST_SIZE))
+        superblock = place_superblock(bytes(DIGEST_SIZE))
 
     # The volume has no snapshots, so the snapshot table's, the lists' and the shared blocks' headers stay zero.
     checkpoint = bytearray(BLOCK_SIZE)
@@ -586,11 +608,11 @@ def build(
             slot = root_block(blocks, CHECKPOINT_FIRST + (GENERATION % CHECKPOINT_COUNT), end)
             builder.image.put(slot, bytes(checkpoint))
 
-    # The seal, last, since it covers everything above. Written into both superblocks, whose checks are then
-    # recomputed; the digest treats both fields as zero, so neither must be final before it is computed.
+    # The seal, last: over the superblock and the checkpoint, below which every block is checked against a SHA-256 in
+    # the pointer naming it. Written into both superblocks, whose checks are then recomputed; the seal treats both
+    # fields as zero, so neither must be final before it is computed.
     if sealed and bounded:
-        bits = builder.occupancy_now()
-        place_superblock(seal(builder.image, blocks, lambda block: bits[block // 8] & (1 << (block % 8))))
+        place_superblock(seal(superblock, bytes(checkpoint)))
 
     return builder.image, builder.occupancy_now()
 
@@ -652,10 +674,13 @@ class Volume:
             raise SystemExit("mkdesktopfs: not a desktopfs volume")
 
         (_, _, _, self.blocks, identity, label, checks, _, _, self.mirror, _, _, digest) = superblock
-        if checks != CHECKS_XXH3:
-            raise SystemExit(f"mkdesktopfs: checks of kind {checks} are not ones this understands")
-
         self.sealed = digest if any(digest) else b""
+
+        # A sealed volume's tree is a hash tree, and only a sealed volume's.
+        if checks not in (CHECKS_XXH3, CHECKS_SHA256) or (checks == CHECKS_SHA256) != bool(self.sealed):
+            raise SystemExit(f"mkdesktopfs: checks of kind {checks} are not ones this understands for this volume")
+        self.checked = seal_check if checks == CHECKS_SHA256 else check
+        self.superblock = SUPERBLOCK.pack(*superblock) + bytes(BLOCK_SIZE - SUPERBLOCK.size)
         self.uuid = uuidlib.UUID(bytes=identity)
         self.label = label.rstrip(b"\0").decode(errors="replace")
 
@@ -714,6 +739,7 @@ class Volume:
                         )
                     )
                     best = (generation, next_object, used, log, features, *headers)
+                    self.checkpoint_block = bytes(data)
 
         if best is None:
             raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
@@ -743,12 +769,19 @@ class Volume:
         return records
 
     def walk(self, header: Header, seen: set[int] | None = None, generation: int | None = None) -> list[int]:
-        """Every data block of an object, in order, checking every pointer on the way down.
+        """Every data block of an object, in order, checking every pointer on the way down."""
+        return [pointer[0] for pointer in self.pointers(header, seen, generation)]
+
+    def pointers(
+        self, header: Header, seen: set[int] | None = None, generation: int | None = None
+    ) -> list[tuple[int, int, int, int]]:
+        """Every data pointer of an object, in order: block, check, birth and flags, checking every pointer on the way
+        down.
 
         No pointer may be born after the node above it, since a commit that changes a block rewrites every node above
         it, nor the root after `generation`, the checkpoint naming it, which defaults to the newest.
         """
-        count = (header.held + BLOCK_SIZE - 1) // BLOCK_SIZE
+        count = (header.size + BLOCK_SIZE - 1) // BLOCK_SIZE
         if count == 0:
             return []
 
@@ -757,47 +790,82 @@ class Volume:
         if block and birth > limit:
             self.complain(f"block {block} was born in generation {birth}, after the checkpoint naming it ({limit})")
 
-        pointers = [(block, digest, birth)]
+        pointers = [(block, digest, birth, 0)]
         for _ in range(header.levels):
-            below: list[tuple[int, int, int]] = []
-            for node_block, node_digest, node_birth in pointers:
+            below: list[tuple[int, int, int, int]] = []
+            for node_block, node_digest, node_birth, _ in pointers:
                 if node_block == 0:
-                    below.extend([(0, 0, 0)] * FANOUT)
+                    below.extend([(0, 0, 0, 0)] * FANOUT)
                     continue
                 data = self.block(node_block)
-                if check(data) != node_digest:
+                if self.checked(data) != node_digest:
                     self.complain(f"node block {node_block} does not match its pointer")
                 if seen is not None:
                     seen.add(node_block)
                 for slot in range(FANOUT):
-                    child, child_digest, child_birth, _, _ = unpack_pointer(data, slot * POINTER_SIZE)
+                    child, child_digest, child_birth, child_flags, _ = unpack_pointer(data, slot * POINTER_SIZE)
                     if child and child_birth > node_birth:
                         self.complain(
                             f"block {child} was born in generation {child_birth}, after the node above it "
                             f"({node_birth})"
                         )
-                    below.append((child, child_digest, child_birth))
+                    below.append((child, child_digest, child_birth, child_flags))
             pointers = below
 
         pointers = pointers[:count]
-        for data_block, data_digest, _ in pointers:
+        for data_block, data_digest, _, _ in pointers:
             if data_block == 0:
                 continue
-            if check(self.block(data_block)) != data_digest:
+            if self.checked(self.block(data_block)) != data_digest:
                 self.complain(f"data block {data_block} does not match its pointer")
             if seen is not None:
                 seen.add(data_block)
 
-        return [pointer[0] for pointer in pointers]
+        # A compressed chunk is named by its first pointers, the first saying how and in how many; the rest of the
+        # chunk is holes. An object none of whose chunks is compressed says so.
+        compressed = False
+        for first in range(0, count, CHUNK_BLOCKS):
+            chunk = pointers[first : first + CHUNK_BLOCKS]
+            flags = chunk[0][3]
+            if any(pointer[3] for pointer in chunk[1:]) or (flags and algorithm_of(flags) != ALGORITHM_LZ4):
+                self.complain(f"a chunk at block {first} of an object has flags this does not understand")
+                continue
+            if not flags:
+                continue
+            compressed = True
+            stored = stored_of(flags)
+            if not 0 < stored < len(chunk) or not all(pointer[0] for pointer in chunk[:stored]):
+                self.complain(f"a compressed chunk at block {first} of an object claims {stored} blocks")
+            elif any(pointer[0] for pointer in chunk[stored:]):
+                self.complain(f"a compressed chunk at block {first} of an object names blocks past what it stores")
+        if compressed != header.compressed:
+            self.complain("an object's header and its chunks disagree about whether it is compressed")
+
+        return pointers
 
     def read(self, header: Header, seen: set[int] | None = None, generation: int | None = None) -> bytes:
-        data = b"".join(
-            self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen, generation)
-        )
+        """An object's bytes, with compressed chunks decompressed."""
+        pointers = self.pointers(header, seen, generation)
+        if not header.compressed:
+            data = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number, _, _, _ in pointers)
+            return data[: header.size]
 
-        # Compressed objects are not decompressed here: the checker verifies block placement, and interpreting contents
-        # is the running system's job.
-        return data[: header.held]
+        pieces = []
+        for first in range(0, len(pointers), CHUNK_BLOCKS):
+            chunk = pointers[first : first + CHUNK_BLOCKS]
+            covers = min(CHUNK_SIZE, header.size - first * BLOCK_SIZE)
+            stored = stored_of(chunk[0][3])
+            if not stored:
+                raw = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number, _, _, _ in chunk)
+                pieces.append(raw[:covers])
+                continue
+            packed = b"".join(self.block(number) for number, _, _, _ in chunk[:stored])
+            (length,) = CHUNK_LENGTH.unpack_from(packed, 0)
+            try:
+                pieces.append(lz4.decompress(packed[CHUNK_LENGTH.size : CHUNK_LENGTH.size + length], covers))
+            except Exception as error:
+                raise SystemExit(f"mkdesktopfs: a compressed chunk failed to decompress: {error}") from None
+        return b"".join(pieces)
 
     def header(self, number: int) -> Header:
         at = number * OBJECT_HEADER_SIZE
@@ -995,13 +1063,10 @@ class Volume:
 
         recorded = self.read(self.map, set())
 
-        # Check the volume digest. It detects changed content but is not authenticated:
-        # someone who can replace the image can also replace its digest.
-        if self.sealed and len(recorded) >= (self.blocks + 7) // 8:
-            computed = seal(self.image, self.blocks, lambda block: recorded[block // 8] & (1 << (block % 8)))
-
-            if computed != self.sealed:
-                self.complain("the volume does not match the digest it was sealed with")
+        # The seal, over the superblock and the checkpoint, whose tree every block below it is checked against. It
+        # detects changed content but is not authenticated: someone who can replace the image can also replace it.
+        if self.sealed and seal(self.superblock, self.checkpoint_block) != self.sealed:
+            self.complain("the volume does not match the digest it was sealed with")
         expected = (self.blocks + 7) // 8
         used = seen | structures | kept | listed | held
         if len(recorded) != expected:
@@ -1043,11 +1108,7 @@ class Volume:
                 raise SystemExit(f"mkdesktopfs: the volume holds no file {path}")
             number = found[0][0]
 
-        header = self.header(number)
-        if header.compressed:
-            raise SystemExit(f"mkdesktopfs: {path} is compressed, which this does not read")
-
-        return self.read(header)
+        return self.read(self.header(number))
 
     def tree(self) -> Entry:
         """The volume's live tree, as entries the builder can write again. Snapshots are not carried."""
@@ -1059,8 +1120,6 @@ class Volume:
                     directory.children[name] = descend(obj)
                     continue
                 header = self.header(obj)
-                if header.compressed:
-                    raise SystemExit(f"mkdesktopfs: {name} is compressed, which this does not read")
                 entry = Entry(kind, header.mode)
                 entry.data = self.read(header)
                 directory.children[name] = entry

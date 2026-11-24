@@ -153,8 +153,7 @@ constexpr size_t kHeaderContents = 48;
 constexpr size_t kHeaderChanged = 56;
 constexpr size_t kHeaderGrafted = 64;
 constexpr size_t kHeaderRoot = 72;
-constexpr size_t kHeaderStored = 104;
-static_assert(kHeaderStored + 8 <= kObjectHeaderSize);
+static_assert(kHeaderRoot + kPointerSize <= kObjectHeaderSize);
 
 // A pointer: the block with the flags in its top sixteen bits, the birth with the key generation in
 // its top sixteen, then the check, low half first.
@@ -420,6 +419,14 @@ void Digest::finish(uint8_t into[kDigestSize]) {
   }
 }
 
+Check sealCheck(const uint8_t block[kBlockSize]) {
+  Digest digest;
+  digest.add(block, kBlockSize);
+  uint8_t result[kDigestSize];
+  digest.finish(result);
+  return {read64(result), read64(result + 8)};
+}
+
 bool Superblock::sealed() const {
   for (auto byte : digest) {
     if (byte) {
@@ -468,7 +475,7 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
   into.mirror = read64(block + kSuperMirror);
 
   // Both root areas, and something between them.
-  if ((into.blockCount <= 2 * kRootAreaBlocks) || (into.checks != kChecksXxh3)) {
+  if (into.blockCount <= 2 * kRootAreaBlocks) {
     return false;
   }
 
@@ -482,6 +489,11 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
   memcpy(into.uuid, block + kSuperUuid, kUuidSize);
   into.identifier = "desktopfs:" + formatUuid(block + kSuperUuid);
   memcpy(into.digest, block + kSuperDigest, kDigestSize);
+
+  // A sealed volume's tree is a hash tree, and only a sealed volume's.
+  if (into.checks != (into.sealed() ? kChecksSha256 : kChecksXxh3)) {
+    return false;
+  }
 
   static_assert(kSuperSize <= kBlockSize);
   return true;
@@ -501,7 +513,6 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
   into.changed = read64(at + kHeaderChanged);
   into.grafted = read64(at + kHeaderGrafted);
   into.root = pointerAt(at + kHeaderRoot);
-  into.stored = read64(at + kHeaderStored);
 
   if ((into.type != kTypeFile) && (into.type != kTypeDirectory) && (into.type != kTypeSymlink)) {
     return false;
@@ -567,7 +578,6 @@ void writeObjectHeader(uint8_t *at, const ObjectHeader &from) {
   write64(at + kHeaderChanged, from.changed);
   write64(at + kHeaderGrafted, from.grafted);
   putPointer(at + kHeaderRoot, from.root);
-  write64(at + kHeaderStored, from.stored);
 }
 
 void writeCheckpoint(uint8_t *block, const Checkpoint &from) {

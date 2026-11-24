@@ -15,7 +15,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 
 | Location | Contents |
 |---|---|
-| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks, and optional seal |
+| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), and optional seal |
 | Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
 | Blocks 5–8 | The key area, reserved for [encryption](encryption-proposal.md#the-key-area) and written as zeros |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
@@ -43,7 +43,8 @@ generation of the commit that first published it, so exactly the checkpoints fro
 birth on can name it (see [Snapshots](#snapshots)), and the generation of the key the
 block is encrypted under, always zero. Block numbers and births are 48 bits, with
 sixteen bits of flags above the block number and the key generation above the birth.
-The check is XXH3-128, as `xxh128sum` computes it, which every read compares. A
+The check is XXH3-128, as `xxh128sum` computes it, or on a sealed volume SHA-256,
+and every read compares it, page fills included (`Format::checkRead`). A
 pointer is 32 bytes, and a pointer block holds 128 of them. An object has a 128-byte
 header and a radix tree. Object n's header is at byte offset n × 128 within the object
 table, whose own header, like those of the volume's other structures, is in the
@@ -51,8 +52,7 @@ checkpoint. Those structures are therefore in no object table, so no snapshot ke
 them.
 
 An object's header holds its type, tree depth, flags, mode, length, modification and
-creation times in nanoseconds since the epoch, its root pointer, and, for a
-[compressed](#compression-and-sealing) file, the length of what its tree holds. It
+creation times in nanoseconds since the epoch, and its root pointer. It
 also names its *parent*, the directory holding its one name, which a move rewrites in
 the same step as the two directories; the root names itself. Three generations record
 the commit that first published the object, and the last that changed its
@@ -651,36 +651,42 @@ installed bundles with it ([changed applications](policy.md#changed-applications
 
 ## Compression and sealing
 
-The host writer can compress files in chunks of sixteen blocks using LZ4. A chunk
-that does not shrink is stored raw; a file that does not benefit is left uncompressed.
-The object tree addresses an encoded stream containing chunk lengths and data.
-`Format::fetch` expands requested ranges for the pager. Guest writes do not compress
-files, and compressed files are read-only.
+The host writer, with `--compress`, stores files a *chunk* at a time: sixteen blocks,
+64 KiB, aligned within the file, which is what a page fault reads. A chunk is
+compressed with LZ4 only when that saves at least one block, and is then stored as the
+length of the LZ4 block, four bytes, then the block, in as few blocks as hold them. The
+chunk's first pointer names the first of those blocks and records in its flags the
+algorithm and how many blocks there are; the pointers after it name the rest, and the
+chunk's remaining pointers are holes. Every block keeps its own pointer and check, so
+births, dead lists and discards treat compressed blocks like any other. Any other
+chunk is stored as it is. A file with a compressed chunk has the compressed flag in its
+header, and `Format::fetch` reads it a chunk at a time and decompresses what the pager
+asks for; a file with none is stored as any other. Guest writes do not compress files,
+and compressed files are read-only.
 
 [tools/lz4.py](../tools/lz4.py) and the guest decoder must agree independently of the
 volume checks: valid checks on compressed bytes cannot prove that a decoder
 produces the intended file. Integration tests therefore read compressed content
-through the running filesystem.
+through the running filesystem, and the host checker reads it back with
+`tools/lz4.py`, as `--read` does.
 
-A sealed volume includes a SHA-256 digest and is read-only at the format level.
-Since nothing will ever use its free space, the writer sizes it to the blocks it
-uses unless `--size` says otherwise. A partition holding one may be larger: the
-volume's extent is the block count in its superblock, which a mount requires the
+A sealed volume is read-only at the format level, and its pointers check their blocks
+with SHA-256, the first sixteen bytes of the digest, rather than XXH3, so the volume's
+tree is a hash tree. Its *seal* is a SHA-256 over the superblock, with its check and
+seal fields read as zero, and the one checkpoint, whose tree every block of the volume
+hangs from. Probing a sealed volume reads the seal it claims; the first mount checks
+it against the superblock and checkpoint it read, two blocks, and fails with
+`kBadFormat` if they do not match (`Format::verify` in
+[format.h](../user-include/filesystem/format.h)). From then on every read, page fills
+included, checks its block against the SHA-256 in the pointer naming it, so a block
+changed on the device at any time fails when it is read rather than reaching a
+program. The superblock records which check the volume's pointers use, and a mount
+refuses a sealed volume that does not use SHA-256 or a writable one that does.
+
+Since nothing will ever use a sealed volume's free space, the writer sizes it to the
+blocks it uses unless `--size` says otherwise. A partition holding one may be larger:
+the volume's extent is the block count in its superblock, which a mount requires the
 partition to hold.
-Digest calculation treats both superblock copies' check and seal fields as zero. See the
-writer and reader for the exact covered block range. Probing a sealed volume reads
-the digest it claims without checking it; the first mount reads and hashes that
-range before serving anything, and fails with `kBadFormat` if it does not match
-(`Format::verify` in [format.h](../user-include/filesystem/format.h)). So a sealed
-volume that is only probed, as every attached volume is at boot, costs a few
-blocks.
-
-With `log=info,DesktopFs=debug`, seal verification logs each read before requesting
-it and each hashing step after the read succeeds. A `Seal read` without a matching
-`Seal hashing` identifies a read that has not returned successfully. Block numbers
-are relative to the volume; filesystem blocks are 4096 bytes. The `Verified`
-messages report the scan position, including skipped free blocks, at intervals of
-at least 1024 filesystem blocks.
 
 The seal detects changes relative to its stored digest. It is not authenticated:
 an attacker who can replace the image can also replace the digest. There is no

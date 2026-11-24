@@ -253,12 +253,6 @@ private:
     // which `unsettled` holds: every index here is there too. Reads go to that pointer, and
     // writeback to the new block. See contents().
     std::unordered_set<uint64_t> unwritten;
-
-    // For a compressed object: each chunk's stored length, and where the first begins. Read once,
-    // since every fetch needs it.
-    std::vector<uint32_t> chunks;
-    uint64_t chunksAt = 0;
-    bool chunksLoaded = false;
   };
 
   // Reads one block and checks it against the hash its pointer carried.
@@ -675,16 +669,16 @@ private:
   // Frees a structure's blocks, none of which a snapshot holds.
   void giveStructure(const Structure &structure);
 
-  // Reads every block in use and checks it against the seal.
-  base::Async<bool> verifySeal(Reader &reader);
+  // A block's check as this volume's pointers record it: see desktopfs::kChecksSha256.
+  desktopfs::Check checkOf(const uint8_t *block) const {
+    return (superblock_.checks == desktopfs::kChecksSha256) ? desktopfs::sealCheck(block)
+                                                            : desktopfs::check(block);
+  }
 
-  // A byte range of what an object's tree holds, which differs from a range of the file when the
-  // file is compressed.
-  base::Async<bool> readStream(Reader &reader, Inode number, Object &object, uint64_t at,
-                               uint64_t length, uint8_t *into);
-
-  // The table at the start of a compressed object, read once and kept.
-  base::Async<bool> readChunks(Reader &reader, Inode number, Object &object);
+  // The blocks `pointers` name, in order, a block each into `into`, with holes read as zeros: each
+  // run of consecutive blocks in one transfer, every block checked against its pointer.
+  base::Async<bool> readPointers(Reader &reader, std::vector<desktopfs::Pointer> pointers,
+                                 uint8_t *into);
 
   // Reads the object map and records every number it has clear, so numbers freed by earlier mounts
   // can be reused. A bit per number, so this reads one block for 32,768 objects rather than the
@@ -764,6 +758,10 @@ private:
 
   // The object map's bytes as the newest checkpoint has them.
   std::vector<uint8_t> objectBits_;
+
+  // A sealed volume's superblock and checkpoint as read, which its seal covers.
+  std::vector<uint8_t> sealedSuperblock_;
+  std::vector<uint8_t> sealedCheckpoint_;
 
   // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
   // MB volume, so holding it costs less than reading a page of it.

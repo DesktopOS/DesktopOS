@@ -1,10 +1,13 @@
 # Desktopfs version 3 (proposal)
 
 This is a proposal, built in part. [storage.md](storage.md) describes desktopfs as it is, version
-3 with the layout of [pointers](#pointers), [object headers](#object-headers), [the
+3: the layout of [pointers](#pointers), [object headers](#object-headers), [the
 checkpoint](#the-checkpoint), [feature bits](#feature-bits), [roots at both
-ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent log's record kind,
-and the object map in use. Everything else here is proposed. Every existing volume is refused under a new version and has to be formatted again, so
+ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent log's record kind;
+exact births and the header's generations; the object map; the kept list, commits that fail
+cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
+checked on every read; and [compression](#compression) a chunk at a time, written by the host. The
+first two phases are therefore done. Everything else here is proposed. Every existing volume is refused under a new version and has to be formatted again, so
 this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 

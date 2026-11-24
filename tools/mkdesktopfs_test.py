@@ -254,25 +254,41 @@ class SealTest(ImageTest):
         self.assertTrue(volume.sealed)
         self.assertEqual(volume.check(), [])
 
-    def test_the_seal_catches_a_block_no_pointer_covers(self) -> None:
-        # A checkpoint slot that was never written: marked in use, covered by the digest, and named
-        # by no pointer at all. Nothing else here can see a change to it, which is the whole reason
-        # the digest is a different question from the checks.
+    def test_a_sealed_volume_checks_with_sha256(self) -> None:
+        volume = writer.Volume(self.sealed_image())
+        number = volume.entries(desktopfs.OBJECT_ROOT)[1][1]
+        block, digest, _ = volume.header(number).root
+        self.assertEqual(digest, desktopfs.seal_check(volume.block(block)))
+        self.assertNotEqual(digest, desktopfs.check(volume.block(block)))
+
+    def test_a_changed_block_fails_its_check(self) -> None:
+        # Every block below the checkpoint is named by a pointer whose SHA-256 a changed block cannot match, which is
+        # what lets the seal cover only the superblock and the checkpoint.
         image = bytearray(self.sealed_image())
-        image[3 * desktopfs.BLOCK_SIZE + 64] ^= 0xFF
+        volume = writer.Volume(bytes(image))
+        block = volume.walk(volume.header(volume.entries(desktopfs.OBJECT_ROOT)[1][1]))[0]
+        image[block * desktopfs.BLOCK_SIZE + 64] ^= 0xFF
+
+        faults = writer.Volume(bytes(image)).check()
+        self.assertTrue(any("does not match its pointer" in fault for fault in faults), faults)
+
+    def test_the_seal_catches_a_changed_superblock(self) -> None:
+        # The label, which no pointer covers, under a superblock check made to match.
+        image = bytearray(self.sealed_image())
+        image[desktopfs.SUPERBLOCK.size - desktopfs.DIGEST_SIZE - 80] ^= 0x01
+        superblock = bytes(image[: desktopfs.BLOCK_SIZE])
+        check = desktopfs.check_except(superblock, desktopfs.SUPERBLOCK_CHECK_OFFSET)
+        image[desktopfs.SUPERBLOCK_CHECK_OFFSET : desktopfs.SUPERBLOCK_CHECK_OFFSET + 16] = desktopfs.check_bytes(check)
 
         faults = writer.Volume(bytes(image)).check()
         self.assertTrue(any("sealed with" in fault for fault in faults), faults)
 
     def test_the_seal_does_not_cover_itself(self) -> None:
-        # The digest is computed with its own field and the superblock's check read as zeroes, so
-        # writing the digest does not invalidate it, which is what makes sealing possible.
+        # The digest is computed with its own field and the superblock's check read as zeroes, so writing the digest
+        # does not invalidate it, which is what makes sealing possible.
         image = self.sealed_image()
         volume = writer.Volume(image)
-
-        recorded = volume.read(volume.map)
-        computed = desktopfs.seal(image, volume.blocks, lambda block: recorded[block // 8] & (1 << (block % 8)))
-        self.assertEqual(computed, volume.sealed)
+        self.assertEqual(desktopfs.seal(image[: desktopfs.BLOCK_SIZE], volume.checkpoint_block), volume.sealed)
 
 
 class FitTest(ImageTest):
@@ -320,6 +336,27 @@ class FitTest(ImageTest):
         self.assertEqual(volume.check(), [])
         self.assertEqual(volume.blocks_used, volume.blocks)
         self.assertLess(volume.blocks, 64)
+
+    def test_compressed_chunks_read_back(self) -> None:
+        # Compressible chunks, one that is not, and a short last chunk: each chunk is compressed only where that saves a
+        # block, and every one reads back as written.
+        data = (
+            b"z" * desktopfs.CHUNK_SIZE + os.urandom(desktopfs.CHUNK_SIZE) + b"y" * desktopfs.CHUNK_SIZE + b"tail" * 300
+        )
+        volume = self.fitted(self.tree(data), compress=True)
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.file("/big"), data)
+        number = next(obj for name, obj, _, _ in volume.entries(desktopfs.OBJECT_ROOT) if name == "big")
+        header = volume.header(number)
+        self.assertTrue(header.compressed)
+        flags = [pointer[3] for pointer in volume.pointers(header)[:: desktopfs.CHUNK_BLOCKS]]
+        self.assertEqual([desktopfs.stored_of(flag) for flag in flags], [1, 0, 1, 0])
+
+    def test_a_file_no_chunk_of_which_shrinks_is_not_compressed(self) -> None:
+        volume = self.fitted(self.tree(os.urandom(desktopfs.CHUNK_SIZE * 2)), compress=True)
+        self.assertEqual(volume.check(), [])
+        number = next(obj for name, obj, _, _ in volume.entries(desktopfs.OBJECT_ROOT) if name == "big")
+        self.assertFalse(volume.header(number).compressed)
 
 
 class CheckerTest(ImageTest):

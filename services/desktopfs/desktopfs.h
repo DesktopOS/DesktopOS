@@ -73,17 +73,28 @@ constexpr uint16_t kTypeFile = 1;
 constexpr uint16_t kTypeDirectory = 2;
 constexpr uint16_t kTypeSymlink = 3;
 
-// Whether this object's bytes are stored compressed. Its tree then covers the compressed stream
-// rather than the file, which is why the header carries both lengths.
+// Whether some chunk of this object is stored compressed, so its bytes are read a chunk at a time
+// and decompressed, and it may not be written.
 constexpr uint16_t kFlagCompressed = 1 << 0;
 
 // The permission bits an object header records, as st_mode has them below its type.
 constexpr uint16_t kModeMask = 07777;
 
-// How much of a file one compressed chunk covers. Equal to a read buffer, so a chunk is one
-// transfer and one decompression, and equal to what a page fault requests from the pager, so the
-// cache's run and the format's run coincide.
-constexpr uint64_t kChunkSize = 16 * kBlockSize;
+// How much of a file one compressed chunk covers, aligned within the file. Equal to a read buffer,
+// so a chunk is one transfer and one decompression, and equal to what a page fault requests from
+// the pager, so the cache's run and the format's run coincide.
+constexpr uint64_t kChunkBlocks = 16;
+constexpr uint64_t kChunkSize = kChunkBlocks * kBlockSize;
+
+// A pointer's flags. The first pointer of a compressed chunk records how the chunk is compressed
+// and in how many blocks, which it and the pointers after it name; the rest of the chunk's pointers
+// are holes. What is stored is the length of the LZ4 block, four bytes, then the block. See
+// services/storage.md#compression-and-sealing.
+constexpr unsigned kPointerAlgorithmShift = 1;
+constexpr uint16_t kPointerAlgorithmMask = 0x3 << kPointerAlgorithmShift;
+constexpr unsigned kPointerStoredShift = 3;
+constexpr uint16_t kPointerStoredMask = 0xf << kPointerStoredShift;
+constexpr uint16_t kAlgorithmLz4 = 1;
 
 constexpr size_t kObjectHeaderSize = 128;
 
@@ -116,7 +127,10 @@ constexpr uint32_t kMaximumLevels = 5;
 constexpr size_t kDigestSize = 32;
 
 // How a volume checks its blocks: what the superblock records, and what every pointer's check is.
+// XXH3-128 on a writable volume, and on a sealed one SHA-256, truncated to 128 bits, which makes
+// its tree a hash tree ending in the seal.
 constexpr uint16_t kChecksXxh3 = 1;
+constexpr uint16_t kChecksSha256 = 2;
 
 // The features a volume may use, which the checkpoint records. A build mounts no volume that uses
 // one it does not know, so a fallback to an older build refuses a volume rather than misreading it.
@@ -159,6 +173,9 @@ struct Check {
 // strength: it detects bad sectors and misdirected writes, which is a pointer check's job. Sealing
 // uses a different hash over different data.
 Check check(const uint8_t block[kBlockSize]);
+
+// A sealed volume's check of a block: SHA-256, its first sixteen bytes as the low and high halves.
+Check sealCheck(const uint8_t block[kBlockSize]);
 
 // One pointer: the block and the check of its contents, its birth, the generation the next commit
 // had when the block was taken, and the key generation it is encrypted under, zero for the clear.
@@ -208,21 +225,13 @@ struct ObjectHeader {
 
   Pointer root;
 
-  // The number of bytes the tree holds, which differs from the file length when compressed. Zero
-  // otherwise, where the two are equal.
-  uint64_t stored = 0;
-
   bool compressed() const { return (flags & kFlagCompressed) != 0; }
 
   uint16_t mode() const { return permissions & kModeMask; }
   void setMode(uint16_t mode) { permissions = mode & kModeMask; }
 
-  // The number of data blocks the object covers, which bounds every walk. The tree covers what is
-  // stored, not the file length, and the two differ for compressed objects.
-  uint64_t blocks() const {
-    auto length = compressed() ? stored : size;
-    return (length + kBlockSize - 1) / kBlockSize;
-  }
+  // The number of data blocks the object covers, which bounds every walk.
+  uint64_t blocks() const { return (size + kBlockSize - 1) / kBlockSize; }
 };
 
 // The contents of the superblock, written once, at both ends of the volume; everything that

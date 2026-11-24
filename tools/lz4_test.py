@@ -65,35 +65,30 @@ class RoundTripTest(unittest.TestCase):
         self.check(b"".join(pieces))
 
 
-class StreamTest(unittest.TestCase):
-    """The table at the front of a compressed object, which is what the reader walks."""
+class ChunkTest(unittest.TestCase):
+    """A compressed chunk as the writer stores it, which is what the reader decompresses."""
 
-    def test_the_table_says_what_the_chunks_are(self) -> None:
+    def test_each_chunk_says_how_long_its_block_is(self) -> None:
         data = b"a boring and highly repetitive payload " * 6000
-        stream = writer.compressed_stream(data)
-        self.assertIsNotNone(stream)
+        chunks = writer.compress_chunks(data)
+        self.assertEqual(len(chunks), (len(data) + desktopfs.CHUNK_SIZE - 1) // desktopfs.CHUNK_SIZE)
 
-        count = desktopfs.CHUNK_COUNT.unpack_from(stream, 0)[0]
-        expected = (len(data) + desktopfs.CHUNK_SIZE - 1) // desktopfs.CHUNK_SIZE
-        self.assertEqual(count, expected)
-
-        lengths = [desktopfs.CHUNK_LENGTH.unpack_from(stream, 4 + index * 4)[0] for index in range(count)]
-
-        # The chunks follow the table, padded to eight, back to back and in order.
-        at = (4 + count * 4 + 7) & ~7
         rebuilt = b""
-        for index, length in enumerate(lengths):
+        for index, stored in enumerate(chunks):
+            self.assertIsNotNone(stored)
+            self.assertEqual(len(stored) % desktopfs.BLOCK_SIZE, 0)
+            (length,) = desktopfs.CHUNK_LENGTH.unpack_from(stored, 0)
             covers = min(desktopfs.CHUNK_SIZE, len(data) - index * desktopfs.CHUNK_SIZE)
-            rebuilt += lz4.decompress(stream[at : at + length], covers)
-            at += length
+            rebuilt += lz4.decompress(stored[4 : 4 + length], covers)
 
         self.assertEqual(rebuilt, data)
-        self.assertEqual(at, len(stream))
 
-    def test_something_that_does_not_shrink_is_left_alone(self) -> None:
-        # A compressor that stored noise anyway would cost a decompression per read to save nothing.
+    def test_a_chunk_that_saves_no_block_is_left_alone(self) -> None:
+        # Stored compressed, it would cost a decompression per read to save nothing: noise, and a chunk of one block,
+        # which compressing cannot make smaller.
         random.seed(9)
-        self.assertIsNone(writer.compressed_stream(random.randbytes(200000)))
+        self.assertEqual(writer.compress_chunks(random.randbytes(200000)), [None] * 4)
+        self.assertEqual(writer.compress_chunks(b"z" * 100), [None])
 
 
 if __name__ == "__main__":

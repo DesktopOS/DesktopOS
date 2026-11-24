@@ -54,29 +54,48 @@ TYPE_FILE = 1
 TYPE_DIRECTORY = 2
 TYPE_SYMLINK = 3
 
-# Whether the object's bytes are stored compressed. Its tree then covers the compressed stream rather than the file,
-# which is why the header carries both lengths.
+# Whether some chunk of the object is stored compressed, so its bytes are read a chunk at a time and decompressed.
 FLAG_COMPRESSED = 1 << 0
+
+# A pointer's flags. The first pointer of a compressed chunk records how the chunk is compressed and in how many blocks,
+# named by that pointer and the ones after it; the rest of the chunk's pointers are holes.
+POINTER_ALGORITHM_SHIFT = 1
+POINTER_ALGORITHM_MASK = 0x3 << POINTER_ALGORITHM_SHIFT
+POINTER_STORED_SHIFT = 3
+POINTER_STORED_MASK = 0xF << POINTER_STORED_SHIFT
+ALGORITHM_LZ4 = 1
+
+
+def chunk_flags(algorithm: int, stored: int) -> int:
+    return (algorithm << POINTER_ALGORITHM_SHIFT) | (stored << POINTER_STORED_SHIFT)
+
+
+def algorithm_of(flags: int) -> int:
+    return (flags & POINTER_ALGORITHM_MASK) >> POINTER_ALGORITHM_SHIFT
+
+
+def stored_of(flags: int) -> int:
+    return (flags & POINTER_STORED_MASK) >> POINTER_STORED_SHIFT
+
 
 MODE_MASK = 0o7777
 
 # Times are recorded in nanoseconds since the epoch.
 NANOSECONDS = 1_000_000_000
 
-# How every pointer checks its block: XXH3-128.
+# How every pointer checks its block: XXH3-128 on a writable volume, and SHA-256 truncated to 128 bits on a sealed one.
 CHECKS_XXH3 = 1
+CHECKS_SHA256 = 2
 
-# How much of a file one compressed chunk covers.
-CHUNK_SIZE = 16 * BLOCK_SIZE
-
-# The table at the start of a compressed object's stream: the chunk count, then each chunk's stored length. Padded to
-# eight bytes so the first chunk is aligned.
-CHUNK_COUNT = struct.Struct("<I")
+# How much of a file one compressed chunk covers, aligned within the file. A compressed chunk is stored as the length of
+# its LZ4 block, four bytes, then the block, in as few blocks as hold them.
+CHUNK_BLOCKS = 16
+CHUNK_SIZE = CHUNK_BLOCKS * BLOCK_SIZE
 CHUNK_LENGTH = struct.Struct("<I")
 
 # type, levels, flags, mode, two reserved bytes, size, modified, created, born, parent, contents, changed, grafted, the
-# root pointer, stored, and sixteen reserved bytes.
-OBJECT_HEADER = struct.Struct("<BBHHHQQQQQQQQ32sQ16s")
+# root pointer, and twenty-four reserved bytes.
+OBJECT_HEADER = struct.Struct("<BBHHHQQQQQQQQ32s24s")
 OBJECT_HEADER_SIZE = 128
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
@@ -98,7 +117,6 @@ class Header(NamedTuple):
     changed: int = 0
     grafted: int = 0
     root: tuple[int, int, int] = (0, 0, 0)
-    stored: int = 0
 
     def pack(self) -> bytes:
         return OBJECT_HEADER.pack(
@@ -116,18 +134,12 @@ class Header(NamedTuple):
             self.changed,
             self.grafted,
             pack_pointer(*self.root),
-            self.stored,
-            bytes(16),
+            bytes(24),
         )
 
     @property
     def compressed(self) -> bool:
         return bool(self.flags & FLAG_COMPRESSED)
-
-    @property
-    def held(self) -> int:
-        """What the tree holds, which for a compressed object is the stream, not the file."""
-        return self.stored if self.compressed else self.size
 
 
 def unpack_header(data: bytes, at: int = 0) -> Header:
@@ -148,7 +160,6 @@ def unpack_header(data: bytes, at: int = 0) -> Header:
         changed,
         grafted,
         (block, check, birth),
-        fields[14],
     )
 
 
@@ -323,33 +334,19 @@ def check_except(block: bytes, offset: int) -> int:
     return check(bytes(bare))
 
 
-def seal(image: bytes, blocks: int, used) -> bytes:
-    """SHA-256 over the blocks a volume uses, in order.
+def seal_check(data: bytes) -> int:
+    """A sealed volume's check of a block: SHA-256, its first sixteen bytes read as the low and high halves, each
+    little-endian. Collision resistant, unlike XXH3, so the volume's tree is a hash tree that ends in the seal."""
+    return int.from_bytes(hashlib.sha256(data).digest()[:16], "little")
 
-    What XXH3 cannot do: a pointer check detects bad sectors and misdirected writes but is not collision resistant. This
-    answers a different question (is this the volume that was built?), once, of a volume written once, so it can afford
-    to be expensive.
 
-    Both copies of the superblock are hashed with their check and digest fields read as zeros, so the digest does not
-    depend on the two fields written after it is computed.
-    """
-    digest = hashlib.sha256()
-    copies = {root_block(blocks, SUPERBLOCK_BLOCK, False), root_block(blocks, SUPERBLOCK_BLOCK, True)}
-    for block in range(blocks):
-        if not used(block):
-            continue
-
-        at = block * BLOCK_SIZE
-        data = image[at : at + BLOCK_SIZE]
-        if block in copies:
-            bare = bytearray(data)
-            bare[SUPERBLOCK_CHECK_OFFSET : SUPERBLOCK_CHECK_OFFSET + 16] = bytes(16)
-            bare[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = bytes(DIGEST_SIZE)
-            data = bytes(bare)
-
-        digest.update(data)
-
-    return digest.digest()
+def seal(superblock: bytes, checkpoint: bytes) -> bytes:
+    """A sealed volume's seal: SHA-256 over its superblock, with the check and digest fields read as zeros, and its one
+    checkpoint. Every block below the checkpoint is checked against a pointer's SHA-256, so this covers the volume."""
+    bare = bytearray(superblock[:BLOCK_SIZE])
+    bare[SUPERBLOCK_CHECK_OFFSET : SUPERBLOCK_CHECK_OFFSET + 16] = bytes(16)
+    bare[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = bytes(DIGEST_SIZE)
+    return hashlib.sha256(bytes(bare) + bytes(checkpoint[:BLOCK_SIZE])).digest()
 
 
 def levels_for(blocks: int) -> int:
