@@ -284,12 +284,12 @@ desktop::base::Async<bool> writeVolume(partitions::Disk &disk, const desktopfs::
     co_return false;
   }
 
-  // The blocks from the root area to used(), and the copy of the root area at the end but its last
-  // block, which is the superblock's copy.
+  // Every block the volume uses but the superblock at its start and its copy in its last block.
   auto last = volume.tail() + desktopfs::kRootAreaBlocks - 1;
-  const std::pair<uint64_t, uint64_t> runs[] = {{1, volume.used()}, {volume.tail(), last}};
   constexpr uint64_t kPerChunk = kChunk / desktopfs::kBlockSize;
-  for (const auto &[from, to] : runs) {
+  for (auto [from, to] : volume.runs()) {
+    from = std::max<uint64_t>(from, desktopfs::kSuperblockBlock + 1);
+    to = std::min(to, last);
     for (auto first = from; first < to; first += kPerChunk) {
       auto count = std::min(kPerChunk, to - first);
       for (uint64_t block = 0; block < count; ++block) {
@@ -459,8 +459,7 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
       executor.stop();
       co_return;
     }
-    printf("  wrote %llu blocks.\n",
-           static_cast<unsigned long long>(volume.used() + desktopfs::kRootAreaBlocks));
+    printf("  wrote %llu blocks.\n", static_cast<unsigned long long>(volume.blocksUsed()));
     fflush(stdout);
 
     // Closing the claim returns the partition, and the VFS mounts what was written.

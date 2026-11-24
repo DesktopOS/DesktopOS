@@ -57,8 +57,10 @@ TYPE_SYMLINK = 3
 # Whether some chunk of the object is stored compressed, so its bytes are read a chunk at a time and decompressed.
 FLAG_COMPRESSED = 1 << 0
 
-# A pointer's flags. The first pointer of a compressed chunk records how the chunk is compressed and in how many blocks,
-# named by that pointer and the ones after it; the rest of the chunk's pointers are holes.
+# A pointer's flags. A mirrored block has a copy at its partner (partner_of), which a read falls back to. The first
+# pointer of a compressed chunk records how the chunk is compressed and in how many blocks, named by that pointer and
+# the ones after it; the rest of the chunk's pointers are holes.
+POINTER_MIRRORED = 1 << 0
 POINTER_ALGORITHM_SHIFT = 1
 POINTER_ALGORITHM_MASK = 0x3 << POINTER_ALGORITHM_SHIFT
 POINTER_STORED_SHIFT = 3
@@ -86,6 +88,42 @@ NANOSECONDS = 1_000_000_000
 # How every pointer checks its block: XXH3-128 on a writable volume, and SHA-256 truncated to 128 bits on a sealed one.
 CHECKS_XXH3 = 1
 CHECKS_SHA256 = 2
+
+# The features a checkpoint may record, which a reader that does not know one refuses. FEATURE_MIRRORED: blocks may
+# have copies at their partners.
+FEATURE_MIRRORED = 1 << 0
+KNOWN_FEATURES = FEATURE_MIRRORED
+
+
+def partner_of(block: int, distance: int) -> int:
+    """Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of two, flipped."""
+    return block ^ distance
+
+
+def mirror_distance(blocks: int) -> int:
+    """The mirror distance a writable volume of that many blocks is made with: 512 MiB, or on one under 2 GiB the
+    largest power of two no more than a quarter of it. Zero, mirroring nothing, unless the blocks an empty volume uses
+    past its root area, and their copies, all fit below the root area at its end. As mirrorDistance in
+    services/desktopfs/desktopfs.cpp."""
+    most = (512 << 20) // BLOCK_SIZE
+    distance = 1
+    while distance * 2 <= blocks // 4 and distance * 2 <= most:
+        distance *= 2
+
+    # What an empty volume uses below the root area's copy at its end: the root area, the root directory's block, the
+    # free map and its nodes, the object map and the table.
+    map_blocks = ((blocks + 7) // 8 + BLOCK_SIZE - 1) // BLOCK_SIZE
+    used = ROOT_AREA_BLOCKS + 1 + map_blocks
+    count = map_blocks
+    while count > 1:
+        count = (count + FANOUT - 1) // FANOUT
+        used += count
+    used += 2
+
+    if blocks <= 2 * ROOT_AREA_BLOCKS or distance < used or distance + used > blocks - ROOT_AREA_BLOCKS:
+        return 0
+    return distance
+
 
 # How much of a file one compressed chunk covers, aligned within the file. A compressed chunk is stored as the length of
 # its LZ4 block, four bytes, then the block, in as few blocks as hold them.
@@ -116,7 +154,9 @@ class Header(NamedTuple):
     contents: int = 0
     changed: int = 0
     grafted: int = 0
-    root: tuple[int, int, int] = (0, 0, 0)
+
+    # The root pointer: block, check, birth and flags.
+    root: tuple[int, int, int, int] = (0, 0, 0, 0)
 
     # The key generation the root pointer's block is under, zero in the clear.
     key: int = 0
@@ -148,7 +188,7 @@ class Header(NamedTuple):
 def unpack_header(data: bytes, at: int = 0) -> Header:
     fields = OBJECT_HEADER.unpack_from(data, at)
     (kind, levels, flags, mode, _, size, modified, created, born, parent, contents, changed, grafted) = fields[:13]
-    block, check, birth, _, key = unpack_pointer(fields[13])
+    block, check, birth, root_flags, key = unpack_pointer(fields[13])
     return Header(
         kind,
         levels,
@@ -162,7 +202,7 @@ def unpack_header(data: bytes, at: int = 0) -> Header:
         contents,
         changed,
         grafted,
-        (block, check, birth),
+        (block, check, birth, root_flags),
         key,
     )
 

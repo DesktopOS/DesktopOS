@@ -47,12 +47,14 @@ from desktopfs import (
     DIRECTORY_RECORD,
     DIRECTORY_RECORD_SIZE,
     FANOUT,
+    FEATURE_MIRRORED,
     FIRST_FREE_BLOCK,
     FIRST_OBJECT,
     FLAG_COMPRESSED,
     FREED,
     KEY_AREA_BLOCKS,
     KEY_AREA_FIRST,
+    KNOWN_FEATURES,
     LABEL_SIZE,
     LOG_CHECK_OFFSET,
     LOG_HEADER,
@@ -61,6 +63,7 @@ from desktopfs import (
     NANOSECONDS,
     OBJECT_HEADER_SIZE,
     OBJECT_ROOT,
+    POINTER_MIRRORED,
     POINTER_SIZE,
     ROOT_AREA_BLOCKS,
     SNAPSHOT_DEAD_OFFSET,
@@ -87,7 +90,9 @@ from desktopfs import (
     encrypt_checkpoint,
     key_area_copy,
     levels_for,
+    mirror_distance,
     pack_pointer,
+    partner_of,
     read_key_area_copy,
     record_length,
     root_block,
@@ -309,6 +314,10 @@ class Builder:
     An unbounded builder allocates past `blocks` rather than refusing, so fitted_blocks can learn what a layout uses,
     and leaves out the root area at the end, whose place depends on the size being found. It writes no blocks, so what
     it returns is not a volume.
+
+    With a mirror distance, metadata is mirrored: every block but a file's data and the nodes just above it is written
+    to a block and its partner, both found free from the cursor on, as the running system's allocator finds them. See
+    services/storage.md#mirrored-metadata.
     """
 
     def __init__(
@@ -319,9 +328,14 @@ class Builder:
         sealed: bool = False,
         cipher=None,
         key: int = 0,
+        mirror: int = 0,
     ) -> None:
         self.blocks = blocks
         self.check = seal_check if sealed else check
+        self.mirror = mirror
+
+        # The copies written, which lie past the cursor.
+        self.partners: list[int] = []
 
         # An encrypted volume's cipher, a crypto.Xts, and the key generation its pointers record.
         self.cipher = cipher
@@ -341,40 +355,72 @@ class Builder:
         # The map from the previous pass, or nothing on the first pass.
         self.occupancy = occupancy
 
+    def too_small(self) -> SystemExit:
+        return SystemExit(
+            f"mkdesktopfs: the image is too small: {self.blocks} blocks of {BLOCK_SIZE} cannot hold what was asked for"
+        )
+
     def allocate(self, count: int) -> int:
+        """The first run of `count` free blocks from the cursor on: the cursor itself, until copies lie ahead."""
         first = self.cursor
+        while (blocked := self.used.rfind(1, first, min(first + count, len(self.used)))) >= 0:
+            first = blocked + 1
         if first + count > self.end and self.bounded:
-            raise SystemExit(
-                f"mkdesktopfs: the image is too small: {self.blocks} blocks of {BLOCK_SIZE} "
-                f"cannot hold what was asked for"
-            )
+            raise self.too_small()
         if first + count > len(self.used):
             self.used.extend(bytes(first + count - len(self.used)))
         for block in range(first, first + count):
             self.used[block] = 1
-        self.cursor += count
+        self.cursor = first + count
         return first
 
-    def write(self, block: int, data: bytes) -> Pointer:
+    def allocate_pair(self) -> int:
+        """The first free block from the cursor on whose partner is free too, both taken; with the partner's flag in the
+        bits above the block number. A block alone where no pair is left."""
+        if self.mirror and self.bounded:
+            for block in range(self.cursor, self.end):
+                other = partner_of(block, self.mirror)
+                if self.used[block] or other >= self.end or other < FIRST_FREE_BLOCK or self.used[other]:
+                    continue
+                self.used[block] = 1
+                self.used[other] = 1
+                self.partners.append(other)
+                self.cursor = block + 1
+                return block | (POINTER_MIRRORED << 48)
+        return self.allocate(1)
+
+    def write(self, place: int, data: bytes) -> Pointer:
+        """Writes a block to a place `allocate` or `allocate_pair` gave, and to its partner if it has one: the same
+        bytes as stored, encrypted under the block's own tweak."""
         assert len(data) <= BLOCK_SIZE
+        block = place & ((1 << 48) - 1)
+        flags = place >> 48
         if not self.bounded:
             # Counting blocks, which no block's contents change.
-            return block, 0, GENERATION, 0
+            return block, 0, GENERATION, flags
         padded = data + bytes(BLOCK_SIZE - len(data))
-        self.image.put(block, self.cipher.encrypt(block, padded) if self.cipher else padded)
-        return block, self.check(padded), GENERATION, 0
+        stored = self.cipher.encrypt(block, padded) if self.cipher else padded
+        self.image.put(block, stored)
+        if flags & POINTER_MIRRORED:
+            self.image.put(partner_of(block, self.mirror), stored)
+        return block, self.check(padded), GENERATION, flags
 
-    def put(self, data: bytes) -> Pointer:
-        return self.write(self.allocate(1), data)
+    def put(self, data: bytes, mirrored: bool = True) -> Pointer:
+        return self.write(self.allocate_pair() if mirrored else self.allocate(1), data)
 
-    def store(self, data: bytes) -> tuple[int, Pointer]:
-        """Writes an object's bytes and builds its pointer tree. Returns the depth and the root."""
+    def store(self, data: bytes, mirrored: bool = True) -> tuple[int, Pointer]:
+        """Writes an object's bytes and builds its pointer tree, mirroring every block, as metadata is, or none but the
+        nodes above those naming its data, as a file's are. Returns the depth and the root."""
         count = (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE
-        first = self.allocate(count) if count else 0
+        if mirrored:
+            places = [self.allocate_pair() for _ in range(count)]
+        else:
+            first = self.allocate(count) if count else 0
+            places = list(range(first, first + count))
         pointers = [
-            self.write(first + index, data[index * BLOCK_SIZE : (index + 1) * BLOCK_SIZE]) for index in range(count)
+            self.write(place, data[index * BLOCK_SIZE : (index + 1) * BLOCK_SIZE]) for index, place in enumerate(places)
         ]
-        return self.tree(pointers)
+        return self.tree(pointers, mirrored)
 
     def store_chunks(self, data: bytes, chunks: list[bytes | None]) -> tuple[int, Pointer]:
         """Writes a file a chunk at a time: compressed where `chunks` has its stored bytes, in as many blocks as they
@@ -396,10 +442,11 @@ class Builder:
             block, digest, birth, _ = written[0]
             written[0] = (block, digest, birth, chunk_flags(ALGORITHM_LZ4, count))
             pointers += written + [(0, 0, 0, 0)] * (logical - count)
-        return self.tree(pointers)
+        return self.tree(pointers, False)
 
-    def tree(self, pointers: list[Pointer]) -> tuple[int, Pointer]:
-        """Builds the pointer tree above an object's data pointers. Returns the depth and the root."""
+    def tree(self, pointers: list[Pointer], lowest: bool) -> tuple[int, Pointer]:
+        """Builds the pointer tree above an object's data pointers, mirroring the nodes just above the data if `lowest`
+        and every node above those. Returns the depth and the root."""
         count = len(pointers)
         if count == 0:
             return 0, (0, 0, 0, 0)
@@ -414,7 +461,7 @@ class Builder:
                     node[slot * POINTER_SIZE : (slot + 1) * POINTER_SIZE] = pack_pointer(
                         *pointer, key=self.key if pointer[0] else 0
                     )
-                above.append(self.put(bytes(node)))
+                above.append(self.put(bytes(node), lowest or levels > 0))
             pointers = above
             levels += 1
 
@@ -429,11 +476,11 @@ class Builder:
         return bytes((self.blocks + 7) // 8)
 
     def occupancy_now(self) -> bytearray:
-        # Allocation is sequential from the cursor, so nothing past it is used but the root area at the end. A volume
-        # the size of a disk partition has millions of blocks between.
+        # Allocation is sequential from the cursor, so nothing past it is used but the copies and the root area at the
+        # end. A volume the size of a disk partition has millions of blocks between.
         data = bytearray((max(self.blocks, self.cursor) + 7) // 8)
         ending = range(self.end, self.blocks) if self.bounded else range(0)
-        for block in list(range(max(self.cursor, FIRST_FREE_BLOCK))) + list(ending):
+        for block in list(range(max(self.cursor, FIRST_FREE_BLOCK))) + self.partners + list(ending):
             if self.used[block]:
                 data[block // 8] |= 1 << (block % 8)
         return data
@@ -524,7 +571,8 @@ def build(
 ) -> tuple[SparseImage, bytearray]:
     """With a cipher, every block but the superblock, the key area and the checkpoint's first 32 bytes is encrypted
     under it, as key generation `key`, and the key area holds `keys`. See services/storage.md#encryption."""
-    builder = Builder(blocks, occupancy, bounded, sealed, cipher, key)
+    mirror = 0 if sealed or not bounded else mirror_distance(blocks)
+    builder = Builder(blocks, occupancy, bounded, sealed, cipher, key, mirror)
     objects = number_objects(root)
     moment = when * NANOSECONDS
 
@@ -543,12 +591,12 @@ def build(
             parent=entry.parent,
             contents=GENERATION,
             changed=GENERATION,
-            root=root[:3],
+            root=root,
             key=builder.key if root[0] else 0,
         ).pack()
 
     def structure(levels: int, root: Pointer, size: int) -> bytes:
-        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root[:3], key=builder.key if root[0] else 0).pack()
+        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root, key=builder.key if root[0] else 0).pack()
 
     # Files and symlinks first, so their bytes are contiguous and in input order; then directories, whose records need
     # every object number settled.
@@ -561,7 +609,8 @@ def build(
                 levels, pointer = builder.store_chunks(entry.data, entry.chunks)
                 headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), True)
             else:
-                levels, pointer = builder.store(entry.data)
+                # A link's target is metadata, and mirrored; a file's data is not.
+                levels, pointer = builder.store(entry.data, entry.kind == TYPE_SYMLINK)
                 headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data))
 
     for entry in objects:
@@ -604,7 +653,7 @@ def build(
             CHECKS_SHA256 if sealed else CHECKS_XXH3,
             0,
             0,
-            0,
+            mirror,
             bytes(8),
             bytes(16),
             digest,
@@ -619,8 +668,20 @@ def build(
 
     # The volume has no snapshots, so the snapshot table's, the lists' and the shared blocks' headers stay zero.
     checkpoint = bytearray(BLOCK_SIZE)
+    features = FEATURE_MIRRORED if mirror else 0
     CHECKPOINT.pack_into(
-        checkpoint, 0, GENERATION, builder.key, bytes(6), bytes(16), moment, 0, highest + 1, sum(builder.used), 0, 0
+        checkpoint,
+        0,
+        GENERATION,
+        builder.key,
+        bytes(6),
+        bytes(16),
+        moment,
+        features,
+        highest + 1,
+        sum(builder.used),
+        0,
+        0,
     )
     for offset, encoded in (
         (CHECKPOINT_TABLE_OFFSET, table_header),
@@ -724,6 +785,13 @@ class Volume:
         (_, _, _, self.blocks, identity, label, checks, _, _, self.mirror, _, _, digest) = superblock
         self.sealed = digest if any(digest) else b""
 
+        # A mirrored block's copy is at its partner, a power of two away inside the volume; a sealed volume has none.
+        if self.mirror and (self.sealed or self.mirror & (self.mirror - 1) or self.mirror >= self.blocks):
+            raise SystemExit(f"mkdesktopfs: a mirror distance of {self.mirror} blocks is not one a volume has")
+
+        # Blocks whose copies were read in their place, since they did not match their pointers.
+        self.copied: set[int] = set()
+
         # A sealed volume's tree is a hash tree, and only a sealed volume's.
         if checks not in (CHECKS_XXH3, CHECKS_SHA256) or (checks == CHECKS_SHA256) != bool(self.sealed):
             raise SystemExit(f"mkdesktopfs: checks of kind {checks} are not ones this understands for this volume")
@@ -762,13 +830,45 @@ class Volume:
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
 
     def plain(self, number: int, key: int | None = None) -> bytes:
-        """A block decrypted under `key`, or the key generation the pointer naming it records."""
+        """A block decrypted under `key`, or the key generation the pointer naming it records. A mirrored block that did
+        not match its pointer is read from its copy."""
         key = self.key_of.get(number, 0) if key is None else key
+        stored = self.block(partner_of(number, self.mirror) if number in self.copied else number)
         if not key:
-            return self.block(number)
+            return stored
         if key not in self.ciphers:
             raise SystemExit(f"mkdesktopfs: block {number} is under key generation {key}, which this was not given")
-        return self.ciphers[key].decrypt(number, bytes(self.block(number)))
+        return self.ciphers[key].decrypt(number, bytes(stored))
+
+    def verify(self, block: int, digest: int, flags: int, what: str, seen: set[int] | None) -> bytes:
+        """A block's contents, checked against its pointer, and for a mirrored block its copy's too, each copy that does
+        not match a fault. One that does not when its copy does is read from the copy from then on."""
+        if seen is not None:
+            seen.add(block)
+        data = self.plain(block)
+        if self.checked(data) != digest:
+            self.complain(f"{what} {block} does not match its pointer")
+            good = False
+        else:
+            good = True
+        if not flags & POINTER_MIRRORED:
+            return data
+
+        other = partner_of(block, self.mirror)
+        if not self.mirror or not FIRST_FREE_BLOCK <= other < self.blocks - ROOT_AREA_BLOCKS:
+            self.complain(f"{what} {block} is mirrored and has no partner block")
+            return data
+        if seen is not None:
+            seen.add(other)
+        self.copied.add(block)
+        copy = self.plain(block)
+        if self.checked(copy) != digest:
+            self.complain(f"the copy of {what} {block} at block {other} does not match its pointer")
+            self.copied.discard(block)
+            return data
+        if good:
+            self.copied.discard(block)
+        return copy
 
     def read_key_area(self) -> bytes | None:
         """The payload of the newest copy of the key area that checks, or None if neither does."""
@@ -861,8 +961,12 @@ class Volume:
         )
         best = (generation, next_object, used, log, features, *headers)
 
-        if best[4]:
-            raise SystemExit(f"mkdesktopfs: the volume uses features this does not understand ({best[4]:x})")
+        if best[4] & ~KNOWN_FEATURES:
+            raise SystemExit(
+                f"mkdesktopfs: the volume uses features this does not understand ({best[4] & ~KNOWN_FEATURES:x})"
+            )
+        if self.mirror and not best[4] & FEATURE_MIRRORED:
+            self.complain("the superblock has a mirror distance and the checkpoint does not say it mirrors")
 
         return best
 
@@ -902,24 +1006,20 @@ class Volume:
         if count == 0:
             return []
 
-        block, digest, birth = header.root
+        block, digest, birth, flags = header.root
         self.key_of[block] = header.key
         limit = self.generation if generation is None else generation
         if block and birth > limit:
             self.complain(f"block {block} was born in generation {birth}, after the checkpoint naming it ({limit})")
 
-        pointers = [(block, digest, birth, 0)]
+        pointers = [(block, digest, birth, flags)]
         for _ in range(header.levels):
             below: list[tuple[int, int, int, int]] = []
-            for node_block, node_digest, node_birth, _ in pointers:
+            for node_block, node_digest, node_birth, node_flags in pointers:
                 if node_block == 0:
                     below.extend([(0, 0, 0, 0)] * FANOUT)
                     continue
-                data = self.plain(node_block)
-                if self.checked(data) != node_digest:
-                    self.complain(f"node block {node_block} does not match its pointer")
-                if seen is not None:
-                    seen.add(node_block)
+                data = self.verify(node_block, node_digest, node_flags, "node block", seen)
                 for slot in range(FANOUT):
                     child, child_digest, child_birth, child_flags, child_key = unpack_pointer(data, slot * POINTER_SIZE)
                     if child:
@@ -933,21 +1033,19 @@ class Volume:
             pointers = below
 
         pointers = pointers[:count]
-        for data_block, data_digest, _, _ in pointers:
-            if data_block == 0:
-                continue
-            if self.checked(self.plain(data_block)) != data_digest:
-                self.complain(f"data block {data_block} does not match its pointer")
-            if seen is not None:
-                seen.add(data_block)
+        for data_block, data_digest, _, data_flags in pointers:
+            if data_block:
+                self.verify(data_block, data_digest, data_flags, "data block", seen)
 
         # A compressed chunk is named by its first pointers, the first saying how and in how many; the rest of the
         # chunk is holes. An object none of whose chunks is compressed says so.
         compressed = False
         for first in range(0, count, CHUNK_BLOCKS):
             chunk = pointers[first : first + CHUNK_BLOCKS]
-            flags = chunk[0][3]
-            if any(pointer[3] for pointer in chunk[1:]) or (flags and algorithm_of(flags) != ALGORITHM_LZ4):
+            flags = chunk[0][3] & ~POINTER_MIRRORED
+            if any(pointer[3] & ~POINTER_MIRRORED for pointer in chunk[1:]) or (
+                flags and algorithm_of(flags) != ALGORITHM_LZ4
+            ):
                 self.complain(f"a chunk at block {first} of an object has flags this does not understand")
                 continue
             if not flags:

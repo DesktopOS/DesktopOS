@@ -4,10 +4,10 @@ The Volumes service discovers partitions on block devices. VFS probes their
 filesystems and mounts recognized volumes. Desktopfs is the native copy-on-write
 format; FAT supports boot and removable media, and ArchiveFs exposes the in-memory
 bootstrap archive. `/tmp` has no volume; see [Temporary files](files.md#temporary-files).
-See [files.md](files.md) for paging and filesystem service APIs. A desktopfs volume other than the
-user volume can be [encrypted](#encryption); [encryption-proposal.md](encryption-proposal.md)
-proposes the rest of encryption, the user volume and the lock screen among it, and
-[desktopfs-format-proposal.md](desktopfs-format-proposal.md) the rest of the format's version 3.
+See [files.md](files.md) for paging and filesystem service APIs. A desktopfs volume can be
+[encrypted](#encryption), the user volume included; [encryption-proposal.md](encryption-proposal.md)
+proposes the rest of encryption, and [desktopfs-format-proposal.md](desktopfs-format-proposal.md)
+the rest of the format's version 3.
 
 ## Desktopfs layout
 
@@ -16,7 +16,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 
 | Location | Contents |
 |---|---|
-| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), and optional seal |
+| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), and optional seal |
 | Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
 | Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
@@ -29,7 +29,8 @@ The superblock records the format version, `kVersion` in
 refused when probed, with an error naming both versions. Nothing converts between
 versions, including a persistent data volume: changing the format means
 reformatting it. A checkpoint records the features the volume uses, and a mount
-refuses a volume using one it does not know; none is defined yet.
+refuses a volume using one it does not know: so far only `kFeatureMirrored`, for
+[mirrored metadata](#mirrored-metadata).
 
 The root area is kept twice so a bad sector in one copy leaves the other. Probing
 reads block 0, and reads the superblock's copy in the partition's last block only
@@ -43,7 +44,8 @@ A pointer contains a block number, a 128-bit check of the block, its *birth*: th
 generation of the commit that first published it, so exactly the checkpoints from its
 birth on can name it (see [Snapshots](#snapshots)), and the generation of the key the
 block is [encrypted](#encryption) under, zero for one in the clear. Block numbers and births are 48 bits, with
-sixteen bits of flags above the block number and the key generation above the birth.
+sixteen bits of flags above the block number, which say whether the block has a [copy](#mirrored-metadata) and how a
+[compressed chunk](#compression-and-sealing) is stored, and the key generation above the birth.
 The check is XXH3-128, as `xxh128sum` computes it, or on a sealed volume SHA-256,
 of what the block holds before any encryption, and every read compares it, page fills included (`Format::checkRead`). A
 pointer is 32 bytes, and a pointer block holds 128 of them. An object has a 128-byte
@@ -96,6 +98,55 @@ differ only in case; listings report the spelling that was stored. `Directory.cr
 refuses such a name, and the host writer enforces the same rule when it places an
 entry and when `--check` reads an image back, since nothing on a sealed volume takes
 the runtime path.
+
+## Mirrored metadata
+
+A volume's metadata is written twice: the volume's own structures, directories, link targets, and
+every node of every tree but those just above a file's data. A file's data and those lowest nodes
+have one copy, as ZFS's `redundant_metadata=most` keeps them: they are nearly all of what a commit
+writes for a file changed in place, and losing one loses at most 512 KiB of one file. So do the
+intent log, which lasts until the next commit, and the root area, which has its own copy at the
+other end of the volume. A sealed volume mirrors nothing, since it is written again rather than
+repaired. [desktopfs-format-proposal.md](desktopfs-format-proposal.md#mirrored-metadata) compares
+other systems.
+
+A block's copy is at its *partner*, the block with the superblock's mirror distance flipped,
+`block XOR D` (`partnerOf` in [desktopfs.h](desktopfs/desktopfs.h)). `D` is a power of two fixed
+when the volume is made: 512 MiB on a volume of 2 GiB or more, and on a smaller one the largest
+power of two no more than a quarter of it (`mirrorDistance` in
+[desktopfs.cpp](desktopfs/desktopfs.cpp), and `mirror_distance` in
+[desktopfs.py](../tools/desktopfs.py)). An empty volume's blocks past its root area are its
+first metadata, and they and their copies have to fit below the root area at its end, so a volume
+under 64 blocks or over 16 TiB, whose free map alone is longer than 512 MiB, has a distance of zero
+and mirrors nothing. The copies of a run of blocks that lies inside one aligned stretch of `D` are a
+run too, so they take no more requests to write than the blocks do. A pointer to a mirrored block has
+`kPointerMirrored` in its flags, and the checkpoint records `kFeatureMirrored`, which a build that
+does not know it refuses rather than freeing blocks and leaving their copies marked used.
+
+Allocation for metadata takes a free block whose partner is free too and marks both
+(`DesktopFormat::takePair`), searching from where `take` would. Where no pair is left the block
+gets one copy and a pointer without the flag, and keeps it until the block is replaced. Otherwise
+the two count as one block: freeing a pointer frees both, and the lists of blocks freed, the dead
+lists and the kept list among them, hold each as an entry of its own, so forgetting a snapshot and
+discarding treat them as any other blocks. A commit's reserve for its own blocks counts each of
+them twice. The copy holds the block's bytes as stored, encrypted under the block's number rather
+than its own, so it decrypts and checks against the same pointer, and both are written before the
+commit's first barrier.
+
+A read of a mirrored block that does not match its pointer, or cannot be read, reads the copy and
+logs a warning (`DesktopFormat::readBlock`). Nothing rewrites the damaged copy yet. By the time a
+read finds one, the pointer it was given may name a block a commit has since freed and something
+else reused, so a repair has to find the block again from the checkpoint while no commit can
+finish, which the scrub [proposed](desktopfs-format-proposal.md#repair-and-scrubbing) is to do.
+
+The host writer mirrors as the running system does, taking each pair from its cursor on.
+`--check` checks both copies and reports a damaged one, and `--read` and `--update` read a block
+that does not match from its copy. `readsFromCopies`, in the suite's `useFormatting`, commits a
+file on `Format.disk`'s volume, withdraws the volume and spoils the root directory's block on the
+device, and checks that the directory still lists the file from its copy and that the file reads
+back as written. A spoiled block of a file's data fails the fill that reads it, which ends a
+program reading through a mapping, as `read()` does ([files.md](files.md)), so the suite checks
+that on the build machine instead.
 
 ## Transactions and free space
 
@@ -254,8 +305,9 @@ Power service are its callers; see [power.md](power.md).
 Mount reads the checkpoint slots and selects the highest generation with a valid
 check, then applies its intent log. Torn checkpoint writes can fall back to the
 preceding committed state, and that checkpoint's log.
-Pointer checks detect damaged referenced blocks; they do not provide recovery
-from every form of corruption. The host tool's `--check` validates images.
+Pointer checks detect damaged referenced blocks, and a damaged block of metadata is
+read from its [copy](#mirrored-metadata); a damaged block of a file's data is an
+error. The host tool's `--check` validates images.
 
 ### What a commit writes
 
@@ -697,8 +749,8 @@ trusted signing key or verified-boot chain in this implementation.
 
 A desktopfs volume made by `mkdesktopfs --encrypt` ([Formatting a
 partition](#formatting-a-partition)), or by the host writer's `--encrypt`, is encrypted, and stays
-so: nothing turns encryption on or off in place yet. The user volume cannot be encrypted, since
-nothing unlocks one at boot. [encryption-proposal.md](encryption-proposal.md)
+so: nothing turns encryption on or off in place yet. An encrypted user volume is unlocked at boot
+by the unlock screen ([lock.md](lock.md#unlocking-at-boot)). [encryption-proposal.md](encryption-proposal.md)
 plans what follows, and why the design is what it is.
 
 Every block is encrypted but the superblock, the [key area](#the-key-area) and the first 32 bytes of
@@ -958,9 +1010,10 @@ The volume is `EmptyVolume` in [desktopfs.h](desktopfs/desktopfs.h): what
 `tools/mkdesktopfs.py` writes for a volume with no entries, which
 [emptyvolume_test.py](../tools/emptyvolume_test.py) checks byte for byte on the
 build machine, and checks with that tool's reader. It is both root areas, the root
-directory's block, the free map and its tree, the object map and the object table:
-twenty-two blocks for a 64 MB volume, and for a larger one, 32 KB more of map for every
-gigabyte; encrypted, every one of them is, and the key area holds its slots. Slots the
+directory's block, the free map and its tree, the object map and the object table, with a
+[copy](#mirrored-metadata) of each of those past the root area: twenty-six blocks for a 64 MB
+volume, and for a larger one, 64 KB more of map and its copy for every gigabyte; encrypted,
+every one of them is, and the key area holds its slots. Slots the
 first checkpoint does not use, and the key area of a volume in the clear, are written as
 zeros, since a stale checkpoint with a higher generation would be the one a mount
 chose. Nothing between those blocks is written: the map marks it free, and nothing

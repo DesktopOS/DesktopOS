@@ -65,22 +65,45 @@ base::Async<bool> DesktopFormat::readBlock(Reader &reader, desktopfs::Pointer po
     co_return false;
   }
 
-  auto held = co_await reader.read(deviceBlock(pointer.block), perBlock_);
-  if (!held) {
-    co_return false;
+  // The block, then its copy, which holds the same bytes as stored, encrypted under the block's
+  // own tweak, so both decrypt and check alike.
+  auto mirrored = superblock_.mirror && (pointer.flags & desktopfs::kPointerMirrored) &&
+                  (partner(pointer.block) < superblock_.blockCount);
+  auto mismatched = false;
+  for (auto copy : {false, true}) {
+    if (copy && !mirrored) {
+      break;
+    }
+
+    auto at = copy ? partner(pointer.block) : pointer.block;
+    auto held = co_await reader.read(deviceBlock(at), perBlock_);
+    if (!held) {
+      continue;
+    }
+    mismatched = true;
+
+    memcpy(into, held.data(), desktopfs::kBlockSize);
+    if (!decipher(pointer.key, pointer.block, into)) {
+      co_return false;
+    }
+
+    if (checkOf(into) == pointer.check) {
+      if (copy) {
+        desktop::base::logWarning("Block %llu of %s does not match the pointer that named it; its "
+                                  "copy at block %llu does, and was read instead.",
+                                  static_cast<unsigned long long>(pointer.block), label_.c_str(),
+                                  static_cast<unsigned long long>(at));
+      }
+      co_return true;
+    }
   }
 
-  memcpy(into, held.data(), desktopfs::kBlockSize);
-  if (!decipher(pointer.key, pointer.block, into)) {
-    co_return false;
+  if (mismatched) {
+    desktop::base::logError("Block %llu of the volume does not match the pointer that named it%s.",
+                            static_cast<unsigned long long>(pointer.block),
+                            mirrored ? ", and no copy of it that could be read does" : "");
   }
-
-  if (checkOf(into) != pointer.check) {
-    desktop::base::logError("Block %llu of the volume does not match the pointer that named it.",
-                            static_cast<unsigned long long>(pointer.block));
-    co_return false;
-  }
-  co_return true;
+  co_return false;
 }
 
 bool DesktopFormat::decipher(uint16_t key, uint64_t block, uint8_t *bytes) const {
@@ -313,6 +336,7 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
   freeMap_.assign(bytes.begin(), bytes.begin() + static_cast<long>(wanted));
   cursor_ = 0;
   dataWindow_ = 0;
+  noPairs_ = false;
   free_ = 0;
   for (uint64_t block = 0; block < superblock_.blockCount; ++block) {
     free_ += !used(block);
@@ -562,9 +586,17 @@ DesktopFormat::Edit DesktopFormat::plan(const Tree &tree, uint64_t count,
 }
 
 base::Async<bool> DesktopFormat::writeEdit(Reader &reader, Edit &edit,
-                                           const std::vector<uint64_t> &into, size_t &used) {
-  used = 0;
+                                           const std::vector<uint64_t> &into,
+                                           std::vector<uint64_t> &unused, size_t lowest) {
+  unused.clear();
   edit.written.assign(edit.nodes.size(), desktopfs::Pointer{});
+
+  // The places for the nodes just above the data are [0, lowest), and for the rest the others;
+  // without `lowest`, every node takes the next place.
+  lowest = std::min(lowest, into.size());
+  auto split = lowest < into.size();
+  size_t usedLowest = 0;
+  size_t usedUpper = split ? lowest : 0;
 
   // The first planned node at or after a level and index. Nodes are in order of both, so a node's
   // rewritten children are a run of the level below.
@@ -605,7 +637,8 @@ base::Async<bool> DesktopFormat::writeEdit(Reader &reader, Edit &edit,
       continue;
     }
 
-    if (used >= into.size()) {
+    auto &next = (split && (node.level > 1)) ? usedUpper : usedLowest;
+    if (next >= ((split && (node.level == 1)) ? lowest : into.size())) {
       co_return false;
     }
 
@@ -614,10 +647,16 @@ base::Async<bool> DesktopFormat::writeEdit(Reader &reader, Edit &edit,
       desktopfs::writePointer(block, slot, node.slots[slot]);
     }
 
-    if (!co_await writeBlock(reader, into[used], block, edit.written[at])) {
+    if (!co_await writeBlock(reader, into[next], block, edit.written[at])) {
       co_return false;
     }
-    ++used;
+    ++next;
+  }
+
+  auto place = [&into](size_t at) { return into.begin() + static_cast<long>(at); };
+  unused.assign(place(usedLowest), split ? place(lowest) : into.end());
+  if (split) {
+    unused.insert(unused.end(), place(usedUpper), into.end());
   }
 
   // The root is the one node at the top level, if that was rewritten; with no levels it is a data
@@ -870,10 +909,17 @@ uint64_t DesktopFormat::nodesFor(uint64_t blocks, uint32_t &levels) {
   return nodes;
 }
 
-uint64_t DesktopFormat::take() {
+uint64_t DesktopFormat::take(bool mirrored) {
   auto blocks = superblock_.blockCount;
   if (!free_) {
     return 0;
+  }
+
+  if (mirrored && superblock_.mirror && !noPairs_) {
+    if (auto block = takePair()) {
+      return block | kPlaceMirrored;
+    }
+    noPairs_ = true;
   }
 
   // Past the data window first, and into it only when nothing else is free.
@@ -890,6 +936,38 @@ uint64_t DesktopFormat::take() {
       mark(block);
       cursor_ = (block + 1) % blocks;
       --free_;
+      return block;
+    }
+  }
+
+  return 0;
+}
+
+uint64_t DesktopFormat::takePair() {
+  auto blocks = superblock_.blockCount;
+  if (free_ < 2) {
+    return 0;
+  }
+
+  auto windowed = [this](uint64_t block) {
+    return (block >= dataWindow_) && (block - dataWindow_ < kDataRun);
+  };
+  for (auto avoiding : {true, false}) {
+    for (uint64_t tried = 0; tried < blocks; ++tried) {
+      auto block = (cursor_ + tried) % blocks;
+      if (used(block) || (avoiding && windowed(block))) {
+        continue;
+      }
+
+      auto other = partner(block);
+      if ((other >= blocks) || used(other)) {
+        continue;
+      }
+
+      mark(block);
+      mark(other);
+      cursor_ = (block + 1) % blocks;
+      free_ -= 2;
       return block;
     }
   }
@@ -995,10 +1073,17 @@ void DesktopFormat::unmark(uint64_t block) {
   mapDirty_[block / kMapSpan] = true;
 }
 
-void DesktopFormat::untake(uint64_t block, bool committed) {
+void DesktopFormat::untake(uint64_t place, bool committed) {
+  if (blockAt(place)) {
+    eachBlock(place, [&](uint64_t block) { untakeBlock(block, committed); });
+  }
+}
+
+void DesktopFormat::untakeBlock(uint64_t block, bool committed) {
   if (!block || (block >= superblock_.blockCount) || !used(block)) {
     return;
   }
+  noPairs_ = false;
 
   if (committed) {
     freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
@@ -1035,16 +1120,14 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
   auto needs = tableBlocks + nodesFor(tableBlocks, levels) + mapBlocks +
                nodesFor(mapBlocks, levels) + objectBlocks + nodesFor(objectBlocks, levels);
 
-  // The next checkpoint's first log block.
-  needs += 1;
-
   // What a removal may use: rewriting a directory or two, and their trees.
   constexpr uint64_t kRemovalMargin = 16;
   if (!freeing) {
     needs += kRemovalMargin;
   }
 
-  return needs;
+  // All of it metadata, and the next checkpoint's first log block, which is not.
+  return needs * copies() + 1;
 }
 
 uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const {
@@ -1053,7 +1136,7 @@ uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const 
   auto counted = false;
   auto count = [&](const Object &object) {
     auto blocks = std::max<uint64_t>(object.blocks.size(), object.header.blocks());
-    needs += nodesFor(blocks + (&object == changing), levels);
+    needs += nodesFor(blocks + (&object == changing), levels) * copies();
     counted |= (&object == changing);
   };
 
@@ -1086,7 +1169,7 @@ uint64_t DesktopFormat::deadNeeds(uint64_t replaced) const {
   // blocks needs a node per 127 of them, and two more per level where the run starts and ends.
   constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kFreedSize;
   auto blocks = (deadPending_.size() + replaced) / kPerBlock + 2;
-  return blocks + blocks / (desktopfs::kFanout - 1) + 2 * desktopfs::kMaximumLevels;
+  return (blocks + blocks / (desktopfs::kFanout - 1) + 2 * desktopfs::kMaximumLevels) * copies();
 }
 
 uint64_t DesktopFormat::deadSpace() const {
@@ -1096,29 +1179,30 @@ uint64_t DesktopFormat::deadSpace() const {
   // freeing the two that list replaces.
   constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kFreedSize;
   auto lists = (superblock_.blockCount - free_) / kPerBlock + 1;
-  return 2 * (lists + lists / (desktopfs::kFanout - 1) + desktopfs::kMaximumLevels);
+  return 2 * (lists + lists / (desktopfs::kFanout - 1) + desktopfs::kMaximumLevels) * copies();
 }
 
 uint64_t DesktopFormat::takeData(const Object *changing, bool freeing, uint64_t goal,
-                                 uint64_t wanted) {
+                                 uint64_t wanted, bool mirrored) {
   // Counting every changed object's tree is linear in the objects changed, so it is skipped while
   // the volume is far from full. A tree needs at most one node per 127 blocks it covers plus one
   // per level, and five levels cover 128 TB. The changed objects, all of them in active_, cover no
   // more than the volume between them, unless one is a sparse file far longer than what it stores,
   // which this bound does not account for.
-  auto bound = commitBase(freeing) + superblock_.blockCount / (desktopfs::kFanout - 1) +
-               desktopfs::kMaximumLevels * (active_.size() + 1);
+  auto bound = commitBase(freeing) + (superblock_.blockCount / (desktopfs::kFanout - 1) +
+                                      desktopfs::kMaximumLevels * (active_.size() + 1)) *
+                                         copies();
   bound += (newest_ && !freeing) ? std::max(deadNeeds(bound), deadSpace()) : deadNeeds(bound);
   if ((free_ <= bound) && (free_ <= commitNeeds(changing, freeing))) {
     return 0;
   }
 
-  return (goal || wanted) ? takeNear(goal, wanted) : take();
+  return (goal || wanted) ? takeNear(goal, wanted) : take(mirrored);
 }
 
 base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changing, bool freeing,
-                                            uint64_t goal, uint64_t wanted) {
-  if (auto block = takeData(changing, freeing, goal, wanted)) {
+                                            uint64_t goal, uint64_t wanted, bool mirrored) {
+  if (auto block = takeData(changing, freeing, goal, wanted, mirrored)) {
     co_return block;
   }
 
@@ -1132,7 +1216,7 @@ base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changi
   auto held = co_await committing_->lock();
 
   // Another commit may have run while this waited.
-  if (auto block = takeData(changing, freeing, goal, wanted)) {
+  if (auto block = takeData(changing, freeing, goal, wanted, mirrored)) {
     co_return block;
   }
 
@@ -1140,7 +1224,7 @@ base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changi
     co_return 0;
   }
 
-  co_return takeData(changing, freeing, goal, wanted);
+  co_return takeData(changing, freeing, goal, wanted, mirrored);
 }
 
 Inode DesktopFormat::takeObject() {
@@ -1213,20 +1297,16 @@ void DesktopFormat::give(const desktopfs::Pointer &pointer) {
   // this block. The map written in that commit has a reusable block clear, since the new checkpoint
   // does not reference it; the allocator cannot use it yet, since the previous checkpoint still
   // does.
-  if (pointer.birth && (pointer.birth <= newest_)) {
-    deadPending_.push_back({pointer.block, pointer.birth});
-    return;
-  }
-
-  pendingFree_.push_back({pointer.block, pointer.birth});
+  auto &list = (pointer.birth && (pointer.birth <= newest_)) ? deadPending_ : pendingFree_;
+  eachBlock(pointer, [&](uint64_t block) { list.push_back({block, pointer.birth}); });
 }
 
-bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into) {
+bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into, bool mirrored) {
   into.clear();
   into.reserve(static_cast<size_t>(count));
 
   for (uint64_t index = 0; index < count; ++index) {
-    auto block = take();
+    auto block = take(mirrored);
     if (!block) {
       for (auto taken : into) {
         untake(taken);
@@ -1264,20 +1344,26 @@ const desktopfs::Pointer &DesktopFormat::contents(const Object &object, size_t i
   return object.blocks[index];
 }
 
-base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
+base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t place, const uint8_t *bytes,
                                             desktopfs::Pointer &into, uint64_t birth) {
   auto held = co_await reader.claim();
   if (!held) {
     co_return false;
   }
 
+  // The copy holds the same bytes, encrypted under the block's tweak rather than its own, so it
+  // checks against the same pointer.
+  auto block = blockAt(place);
   memcpy(held.data(), bytes, desktopfs::kBlockSize);
   encipher(block, held.data());
-  if (!co_await reader.write(deviceBlock(block), perBlock_, held)) {
+  auto mirrored = (place & kPlaceMirrored) != 0;
+  if (!co_await reader.write(deviceBlock(block), perBlock_, held) ||
+      (mirrored && !co_await reader.write(deviceBlock(partner(block)), perBlock_, held))) {
     co_return false;
   }
 
-  into = {block, checkOf(bytes), (birth == kBorn) ? born() : birth, 0, key_};
+  into = {block, checkOf(bytes), (birth == kBorn) ? born() : birth,
+          static_cast<uint16_t>(mirrored ? desktopfs::kPointerMirrored : 0), key_};
   co_return true;
 }
 
@@ -1577,14 +1663,14 @@ base::Async<bool> DesktopFormat::changeRecords(Reader &reader, Inode directory,
   // are: nothing is written twice.
   std::vector<std::pair<size_t, desktopfs::Pointer>> written;
   for (auto index : touched) {
-    auto where = co_await obtain(reader, object, freeing);
+    auto where = co_await obtain(reader, object, freeing, 0, 0, true);
     desktopfs::Pointer pointer;
     if (!where || !co_await writeBlock(reader, where, edited.blocks[index].data(), pointer, 0)) {
       if (where) {
         untake(where);
       }
       for (const auto &[_, made] : written) {
-        untake(made.block);
+        untake(placeOf(made));
       }
       abandon();
       co_return false;
@@ -1669,13 +1755,14 @@ base::Async<bool> DesktopFormat::writeContents(Reader &reader, const Object &obj
 
   auto abandon = [&]() {
     for (const auto &pointer : written) {
-      untake(pointer.block);
+      untake(placeOf(pointer));
     }
     written.clear();
   };
 
+  // A directory's records or a link's target, which are metadata, so mirrored.
   for (const auto &block : blocks) {
-    auto where = co_await obtain(reader, &object, freeing);
+    auto where = co_await obtain(reader, &object, freeing, 0, 0, true);
     if (!where) {
       abandon();
       co_return false;
@@ -2599,7 +2686,7 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   if (moving &&
       !co_await writeContents(reader, *receiving, intoBlocks, replaced != nullptr, intoWritten)) {
     for (const auto &pointer : fromWritten) {
-      untake(pointer.block);
+      untake(placeOf(pointer));
     }
     co_return false;
   }
@@ -2714,7 +2801,7 @@ base::Async<bool> DesktopFormat::writeStructure(Reader &reader, const std::vecto
   };
 
   for (uint64_t index = 0; index < count + edit.nodes.size(); ++index) {
-    auto block = takeData(nullptr, freeing);
+    auto block = takeData(nullptr, freeing, 0, 0, true);
     if (!block) {
       abandon();
       co_return false;
@@ -2737,14 +2824,14 @@ base::Async<bool> DesktopFormat::writeStructure(Reader &reader, const std::vecto
   }
 
   std::vector<uint64_t> nodes(taken.begin() + static_cast<long>(count), taken.end());
-  size_t used = 0;
-  if (!co_await writeEdit(reader, edit, nodes, used)) {
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, edit, nodes, unused)) {
     abandon();
     co_return false;
   }
 
-  for (auto index = used; index < nodes.size(); ++index) {
-    untake(nodes[index]);
+  for (auto place : unused) {
+    untake(place);
   }
 
   into = {};
@@ -2785,9 +2872,7 @@ void DesktopFormat::giveStructure(const Structure &structure) {
   // Straight to pendingFree_ rather than through give(): no snapshot holds one of the volume's own
   // structures, since none is in an object table.
   auto free = [this](const desktopfs::Pointer &pointer) {
-    if (pointer.block) {
-      pendingFree_.push_back({pointer.block, pointer.birth});
-    }
+    eachBlock(pointer, [&](uint64_t block) { pendingFree_.push_back({block, pointer.birth}); });
   };
 
   for (const auto &pointer : structure.blocks) {
@@ -2963,11 +3048,11 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
   Structure table;
   if (!co_await writeStructure(reader, encodeSnapshots(kept), true, table)) {
     for (const auto &pointer : merged.blocks) {
-      untake(pointer.block);
+      untake(placeOf(pointer));
     }
     for (const auto &level : merged.tree.levels) {
       for (const auto &pointer : level) {
-        untake(pointer.block);
+        untake(placeOf(pointer));
       }
     }
     co_return false;
@@ -3497,11 +3582,17 @@ void DesktopFormat::retire(Transaction &transaction, const desktopfs::Pointer &p
 
   // As give(), except that what this commit stops using it can free itself: the checkpoint it
   // writes is the first not to name the block.
-  if (pointer.birth && (pointer.birth <= newest_)) {
-    transaction.dead.push_back({pointer.block, pointer.birth});
-  } else {
-    transaction.stopped.push_back(pointer.block);
-  }
+  eachBlock(pointer, [&](uint64_t block) {
+    if (pointer.birth && (pointer.birth <= newest_)) {
+      transaction.dead.push_back({block, pointer.birth});
+    } else {
+      transaction.stopped.push_back(block);
+    }
+  });
+}
+
+void DesktopFormat::stop(Transaction &transaction, const desktopfs::Pointer &pointer) const {
+  eachBlock(pointer, [&](uint64_t block) { transaction.stopped.push_back(block); });
 }
 
 base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
@@ -3612,9 +3703,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       object->tree = {};
 
       for (const auto &[index, replaced] : object->unsettled) {
-        auto block = (index < count) ? object->blocks[static_cast<size_t>(index)].block : 0;
-        if (block && (block != replaced.block)) {
-          publication.unnamed.push_back(block);
+        if (index >= count) {
+          continue;
+        }
+        const auto &pointer = object->blocks[static_cast<size_t>(index)];
+        if (pointer.block && (pointer.block != replaced.block)) {
+          eachBlock(pointer, [&](uint64_t block) { publication.unnamed.push_back(block); });
         }
       }
     }
@@ -3643,8 +3737,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     }
 
     auto keep = [&](const desktopfs::Pointer &pointer) {
-      if (pointer.block && pointer.birth && (pointer.birth <= newest_)) {
-        transaction.kept.push_back({pointer.block, pointer.birth});
+      if (pointer.birth && (pointer.birth <= newest_)) {
+        eachBlock(pointer,
+                  [&](uint64_t block) { transaction.kept.push_back({block, pointer.birth}); });
       }
     };
 
@@ -3834,18 +3929,28 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
       continue;
     }
 
+    // The nodes just above a file's data keep one copy, and every other node two: a directory's or
+    // a link's lowest nodes name metadata. See services/storage.md#mirrored-metadata.
     auto &edit = publication.edit;
+    auto lowest =
+        static_cast<size_t>(std::count_if(edit.nodes.begin(), edit.nodes.end(),
+                                          [](const Edit::Node &node) { return node.level == 1; }));
     std::vector<uint64_t> nodes;
-    size_t used = 0;
-    if (!reserveFor(transaction, edit.nodes.size(), nodes) ||
-        !co_await writeEdit(reader, edit, nodes, used)) {
+    std::vector<uint64_t> upper;
+    std::vector<uint64_t> unused;
+    if (!reserveFor(transaction, lowest, nodes, publication.header.type != desktopfs::kTypeFile) ||
+        !reserveFor(transaction, edit.nodes.size() - lowest, upper)) {
+      co_return false;
+    }
+    nodes.insert(nodes.end(), upper.begin(), upper.end());
+    if (!co_await writeEdit(reader, edit, nodes, unused, lowest)) {
       co_return false;
     }
 
-    for (auto index = used; index < nodes.size(); ++index) {
-      giveBack(transaction, nodes[index]);
+    for (auto place : unused) {
+      giveBack(transaction, place);
     }
-    transaction.written += used;
+    transaction.written += nodes.size() - unused.size();
 
     for (const auto &node : edit.nodes) {
       retire(transaction, node.was);
@@ -3967,9 +4072,9 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   for (const auto &[number, object] : active_) {
     for (const auto &[index, replaced] : object->unsettled) {
       if (index < object->blocks.size()) {
-        auto block = object->blocks[static_cast<size_t>(index)].block;
-        if (block && (block != replaced.block)) {
-          holding.push_back(block);
+        const auto &pointer = object->blocks[static_cast<size_t>(index)];
+        if (pointer.block && (pointer.block != replaced.block)) {
+          eachBlock(pointer, [&](uint64_t block) { holding.push_back(block); });
         }
       }
     }
@@ -3982,7 +4087,7 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     if (waiting) {
       auto hold = [&](const desktopfs::Pointer &pointer) {
         if (!object->orphaned || !pointer.birth || (pointer.birth > newest_)) {
-          holding.push_back(pointer.block);
+          eachBlock(pointer, [&](uint64_t block) { holding.push_back(block); });
         }
       };
 
@@ -4042,15 +4147,15 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     tableEdit.data.emplace_back(index, written);
   }
 
-  size_t used = 0;
-  if (!co_await writeEdit(reader, tableEdit, tableNodes, used)) {
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, tableEdit, tableNodes, unused)) {
     co_return false;
   }
 
-  for (auto index = used; index < tableNodes.size(); ++index) {
-    giveBack(transaction, tableNodes[index]);
+  for (auto place : unused) {
+    giveBack(transaction, place);
   }
-  transaction.written += rewritten.size() + used;
+  transaction.written += rewritten.size() + tableNodes.size() - unused.size();
 
   transaction.tableHeader = desktopfs::ObjectHeader{};
   transaction.tableHeader.type = desktopfs::kTypeFile;
@@ -4067,7 +4172,8 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.generation = checkpoint_.generation + 1;
   next.nextObject = transaction.objectCount;
   next.time = checkpoint_.time;
-  next.features = checkpoint_.features;
+  next.features =
+      checkpoint_.features | (superblock_.mirror ? desktopfs::kFeatureMirrored : uint64_t{0});
   next.table = transaction.tableHeader;
   next.objects = transaction.objectsHeader;
   next.map = transaction.mapHeader;
@@ -4179,25 +4285,21 @@ DesktopFormat::publishObjects(Reader &reader, Transaction &transaction,
   // the blocks rewritten, those past a shorter map's end, and the nodes above them. Still readable
   // until the commit finishes.
   for (auto index : changed) {
-    if ((index < had) && objectMap_.blocks[static_cast<size_t>(index)].block) {
-      transaction.stopped.push_back(objectMap_.blocks[static_cast<size_t>(index)].block);
+    if (index < had) {
+      stop(transaction, objectMap_.blocks[static_cast<size_t>(index)]);
     }
   }
 
   for (auto index = count; index < had; ++index) {
-    if (objectMap_.blocks[static_cast<size_t>(index)].block) {
-      transaction.stopped.push_back(objectMap_.blocks[static_cast<size_t>(index)].block);
-    }
+    stop(transaction, objectMap_.blocks[static_cast<size_t>(index)]);
   }
 
   for (const auto &node : edit.nodes) {
-    if (node.was.block) {
-      transaction.stopped.push_back(node.was.block);
-    }
+    stop(transaction, node.was);
   }
 
   for (const auto &node : edit.dropped) {
-    transaction.stopped.push_back(node.block);
+    stop(transaction, node);
   }
 
   uint8_t block[desktopfs::kBlockSize];
@@ -4213,15 +4315,15 @@ DesktopFormat::publishObjects(Reader &reader, Transaction &transaction,
     edit.data.emplace_back(changed[at], written);
   }
 
-  size_t used = 0;
-  if (!co_await writeEdit(reader, edit, nodes, used)) {
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, edit, nodes, unused)) {
     co_return false;
   }
 
-  for (auto index = used; index < nodes.size(); ++index) {
-    giveBack(transaction, nodes[index]);
+  for (auto place : unused) {
+    giveBack(transaction, place);
   }
-  transaction.written += changed.size() + used;
+  transaction.written += changed.size() + nodes.size() - unused.size();
 
   transaction.objectsHeader = desktopfs::ObjectHeader{};
   transaction.objectsHeader.type = desktopfs::kTypeFile;
@@ -4232,17 +4334,17 @@ DesktopFormat::publishObjects(Reader &reader, Transaction &transaction,
 }
 
 bool DesktopFormat::reserveFor(Transaction &transaction, uint64_t count,
-                               std::vector<uint64_t> &into) {
-  if (!reserve(count, into)) {
+                               std::vector<uint64_t> &into, bool mirrored) {
+  if (!reserve(count, into, mirrored)) {
     return false;
   }
   transaction.taken.insert(transaction.taken.end(), into.begin(), into.end());
   return true;
 }
 
-void DesktopFormat::giveBack(Transaction &transaction, uint64_t block) {
-  untake(block);
-  auto found = std::find(transaction.taken.begin(), transaction.taken.end(), block);
+void DesktopFormat::giveBack(Transaction &transaction, uint64_t place) {
+  untake(place);
+  auto found = std::find(transaction.taken.begin(), transaction.taken.end(), place);
   if (found != transaction.taken.end()) {
     *found = transaction.taken.back();
     transaction.taken.pop_back();
@@ -4261,15 +4363,11 @@ base::Async<bool> DesktopFormat::publishKept(Reader &reader, Transaction &transa
 
   // The list it replaces, which no snapshot holds, being one of the volume's own structures.
   for (const auto &pointer : kept_.blocks) {
-    if (pointer.block) {
-      transaction.stopped.push_back(pointer.block);
-    }
+    stop(transaction, pointer);
   }
   for (const auto &level : kept_.tree.levels) {
     for (const auto &pointer : level) {
-      if (pointer.block) {
-        transaction.stopped.push_back(pointer.block);
-      }
+      stop(transaction, pointer);
     }
   }
 
@@ -4308,14 +4406,14 @@ base::Async<bool> DesktopFormat::publishKept(Reader &reader, Transaction &transa
     edit.data.emplace_back(index, written);
   }
 
-  size_t used = 0;
-  if (!co_await writeEdit(reader, edit, nodes, used)) {
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, edit, nodes, unused)) {
     co_return false;
   }
-  for (auto index = used; index < nodes.size(); ++index) {
-    giveBack(transaction, nodes[index]);
+  for (auto place : unused) {
+    giveBack(transaction, place);
   }
-  transaction.written += count + used;
+  transaction.written += count + nodes.size() - unused.size();
 
   transaction.keptHeader = desktopfs::ObjectHeader{};
   if (count) {
@@ -4365,14 +4463,10 @@ base::Async<bool> DesktopFormat::publishDead(Reader &reader, Transaction &transa
   // until the commit finishes.
   auto partial = (first < dead_.blocks.size()) ? dead_.blocks[static_cast<size_t>(first)]
                                                : desktopfs::Pointer{};
-  if (partial.block) {
-    transaction.stopped.push_back(partial.block);
-  }
+  stop(transaction, partial);
 
   for (const auto &node : edit.nodes) {
-    if (node.was.block) {
-      transaction.stopped.push_back(node.was.block);
-    }
+    stop(transaction, node.was);
   }
 
   std::vector<uint8_t> image(changed.size() * desktopfs::kBlockSize, 0);
@@ -4394,15 +4488,15 @@ base::Async<bool> DesktopFormat::publishDead(Reader &reader, Transaction &transa
     edit.data.emplace_back(changed[at], written);
   }
 
-  size_t used = 0;
-  if (!co_await writeEdit(reader, edit, nodes, used)) {
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, edit, nodes, unused)) {
     co_return false;
   }
 
-  for (auto index = used; index < nodes.size(); ++index) {
-    giveBack(transaction, nodes[index]);
+  for (auto place : unused) {
+    giveBack(transaction, place);
   }
-  transaction.written += changed.size() + used;
+  transaction.written += changed.size() + nodes.size() - unused.size();
 
   transaction.deadHeader = desktopfs::ObjectHeader{};
   transaction.deadHeader.type = desktopfs::kTypeFile;
@@ -4474,18 +4568,22 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
     }
     own.insert(own.end(), more.begin(), more.end());
 
+    // Both blocks of every pair it takes or replaces.
+    auto replace = [&](const desktopfs::Pointer &pointer) {
+      eachBlock(pointer, [&](uint64_t block) { replacing.push_back(block); });
+    };
     replacing.clear();
     for (auto index : changed) {
-      replacing.push_back(map_.blocks[index].block);
+      replace(map_.blocks[index]);
     }
 
     for (const auto &node : edit.nodes) {
-      replacing.push_back(node.was.block);
+      replace(node.was);
     }
 
     auto added = false;
-    for (auto block : own) {
-      added |= rewrite(block);
+    for (auto place : own) {
+      eachBlock(place, [&](uint64_t block) { added |= rewrite(block); });
     }
 
     for (auto block : replacing) {
@@ -4563,15 +4661,15 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
   }
 
   std::vector<uint64_t> nodes(own.begin() + static_cast<long>(changed.size()), own.end());
-  size_t used = 0;
-  if (!co_await writeEdit(reader, edit, nodes, used)) {
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, edit, nodes, unused)) {
     co_return false;
   }
 
-  for (auto index = used; index < nodes.size(); ++index) {
-    giveBack(transaction, nodes[index]);
+  for (auto place : unused) {
+    giveBack(transaction, place);
   }
-  transaction.written += changed.size() + used;
+  transaction.written += changed.size() + nodes.size() - unused.size();
 
   transaction.mapHeader = desktopfs::ObjectHeader{};
   transaction.mapHeader.type = desktopfs::kTypeFile;

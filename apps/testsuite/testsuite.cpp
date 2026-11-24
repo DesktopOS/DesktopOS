@@ -30173,16 +30173,6 @@ static void logOutput(const char *program, const std::string &output) {
   }
 }
 
-// mkdesktopfs on the partition tools/run.py attaches for it, which formattest= names by its unique
-// GUID, and which starts with an ext2 superblock's magic number. --list shows that, and it is
-// refused without --force.
-// Formatted, the volume is mounted under its label, holds nothing and takes a file. Formatting it
-// again needs --force, since it holds a volume, and leaves nothing of the file. The volume
-// replaced has committed since it was made, so a checkpoint slot left from it would have a later
-// generation than the new volume's, and be the one a mount chose.
-// Claims a partition and gives it back: the VFS withdraws its mount as it would a pulled disk's,
-// writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
-// what is read afterward comes from the volume as it was left on the device.
 // Overwrites the copy of the key area at the start of a desktopfs volume through the claim on its
 // partition, so a mount has only the copy at the end.
 static desktop::base::Async<bool> damageKeyArea(desktop::base::rpc::Client &transport) {
@@ -30208,10 +30198,102 @@ static desktop::base::Async<bool> damageKeyArea(desktop::base::rpc::Client &tran
   co_return written.ok() && flushed.ok();
 }
 
+// One block of a desktopfs volume read or written through the claim on its partition, `per` device
+// blocks each.
+static desktop::base::Async<bool> volumeBlock(desktop::rpc::Block::Client &block, uint32_t per,
+                                              uint64_t at, const LentBuffer &buffer, bool write) {
+  if (!write) {
+    co_return co_await readBlocks(block, at * per, per, buffer);
+  }
+  auto request = block.writeRequest();
+  request.setBlock(at * per);
+  request.setCount(per);
+  request.setBuffer(buffer.id);
+  request.setOffset(0);
+  co_return (co_await request.send()).ok();
+}
+
+// Spoils, through the claim on its partition, the block of a desktopfs volume's root directory,
+// reading the way there as services/desktopfs/desktopfs.h lays it out: the superblock's mirror
+// distance at byte 112, the newest of the four checkpoints at the start, each with its generation
+// at 0 and the object table's header at 128, a header's depth at byte 1 and its root pointer at
+// 72, and a pointer's block in the low 48 bits of its first eight bytes with its flags above. Only
+// for a volume in the clear whose table and root directory are a block each, and whose root
+// directory is mirrored. False, having said why, if it is not one.
+static desktop::base::Async<bool> spoilDirectory(desktop::base::rpc::Client &transport) {
+  desktop::rpc::Block::Client block(transport);
+  auto info = co_await block.infoRequest().send();
+  auto blockSize = info.ok() ? info.results().getBlockSize() : 0;
+  constexpr uint32_t kBlock = 4096;
+  LentBuffer buffer;
+  if (!blockSize || (kBlock % blockSize) || !co_await borrowBuffer(block, kBlock, buffer)) {
+    co_return false;
+  }
+  auto per = kBlock / blockSize;
+  auto read64 = [&buffer](size_t at) {
+    uint64_t value = 0;
+    memcpy(&value, buffer.bytes + at, sizeof(value));
+    return value;
+  };
+  constexpr uint64_t kBlockMask = (uint64_t{1} << 48) - 1;
+  constexpr uint64_t kMirrored = 1;
+
+  if (!co_await volumeBlock(block, per, 0, buffer, false)) {
+    co_return false;
+  }
+  auto mirror = read64(112);
+
+  uint64_t newest = 0;
+  uint8_t table[128] = {};
+  for (uint64_t slot = 1; slot <= 4; ++slot) {
+    if (!co_await volumeBlock(block, per, slot, buffer, false)) {
+      co_return false;
+    }
+    if (read64(0) > newest) {
+      newest = read64(0);
+      memcpy(table, buffer.bytes + 128, sizeof(table));
+    }
+  }
+
+  // The table's one block, and the root's header in it, naming the directory's one block.
+  uint64_t tableBlock = 0;
+  memcpy(&tableBlock, table + 72, sizeof(tableBlock));
+  if (!newest || table[1] ||
+      !co_await volumeBlock(block, per, tableBlock & kBlockMask, buffer, false)) {
+    desktop::base::logError("Formatting: the object table is not one block to find the root in.");
+    co_return false;
+  }
+  constexpr size_t kRoot = 2 * 128;
+  auto directory = read64(kRoot + 72);
+  if (buffer.bytes[kRoot + 1] || !(directory >> 48 & kMirrored) || !mirror) {
+    desktop::base::logError("Formatting: the root directory is not one mirrored block.");
+    co_return false;
+  }
+  directory &= kBlockMask;
+
+  if (!co_await volumeBlock(block, per, directory, buffer, false)) {
+    co_return false;
+  }
+  buffer.bytes[100] ^= 0xff;
+  if (!co_await volumeBlock(block, per, directory, buffer, true)) {
+    co_return false;
+  }
+  desktop::base::logInfo("Formatting: spoiled the root directory's block %llu, whose copy is at "
+                         "%llu.",
+                         static_cast<unsigned long long>(directory),
+                         static_cast<unsigned long long>(directory ^ mirror));
+  co_return (co_await block.flushRequest().send()).ok();
+}
+
+// Claims a partition and gives it back: the VFS withdraws its mount as it would a pulled disk's,
+// writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
+// what is read afterward comes from the volume as it was left on the device. With `damageKeys`, the
+// start's copy of the key area is overwritten meanwhile, and with `spoil`, the root directory's
+// block.
 static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
                                           desktop::rpc::VolumeRegistry::Client &volumes,
                                           desktop::rpc::Vfs::Client &vfs, std::string source,
-                                          bool &ok, bool damageKeys = false) {
+                                          bool &ok, bool damageKeys, bool spoil) {
   auto request = volumes.claimRequest();
   request.setName(source.c_str());
   auto claimed = co_await request.send();
@@ -30222,6 +30304,9 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
     ok = co_await awaitMounted(vfs, source, false);
     if (ok && damageKeys) {
       ok = co_await damageKeyArea(transport);
+    }
+    if (ok && spoil) {
+      ok = co_await spoilDirectory(transport);
     }
     transport.stop();
   }
@@ -30244,8 +30329,9 @@ static std::string sourceOf(const char *target) {
 
 // Withdraws the volume mounted at `target` without a flush, as withdrawVolume does, and waits for
 // it to be mounted there again. False, having logged why, if it could not be. With `damageKeys`,
-// the copy of its key area at the start is overwritten while it is withdrawn.
-static bool withdrawMount(const char *target, bool damageKeys = false) {
+// the copy of its key area at the start is overwritten while it is withdrawn, and with `spoil`, its
+// root directory's block.
+static bool withdrawMount(const char *target, bool damageKeys = false, bool spoil = false) {
   auto source = sourceOf(target);
   desktop::base::Channel volumesChannel;
   desktop::base::Channel vfsChannel;
@@ -30267,7 +30353,7 @@ static bool withdrawMount(const char *target, bool damageKeys = false) {
     desktop::rpc::Vfs::Client vfs(vfsTransport);
     volumesTransport.start();
     vfsTransport.start();
-    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn, damageKeys));
+    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn, damageKeys, spoil));
     executor.run();
     volumesTransport.close();
     vfsTransport.close();
@@ -30504,6 +30590,44 @@ static std::string contentsOf(const std::string &path) {
   return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
+// A volume's metadata has a copy (services/storage.md#mirrored-metadata): with the block of the
+// root directory spoiled on the device, the directory reads from its copy, so a file committed in
+// it is listed and reads back as written.
+static int readsFromCopies(const char *target) {
+  constexpr char kName[] = "Copied.txt";
+  auto path = std::string(target) + "/" + kName;
+  std::string contents(3000, 'c');
+  auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  auto ok = (descriptor >= 0) && (write(descriptor, contents.data(), contents.size()) ==
+                                  static_cast<ssize_t>(contents.size()));
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  sync();
+  if (!ok || !withdrawMount(target, false, true)) {
+    desktop::base::logError("Formatting: %s could not be written and its directory spoiled.",
+                            path.c_str());
+    return 1;
+  }
+
+  int failures = 0;
+  std::error_code error;
+  auto found = false;
+  for (const auto &entry : std::filesystem::directory_iterator(target, error)) {
+    found |= entry.path().filename() == kName;
+  }
+  if (error || !found) {
+    desktop::base::logError("Formatting: %s was not listed from its directory's copy.", target);
+    ++failures;
+  }
+  if (contentsOf(path) != contents) {
+    desktop::base::logError("Formatting: %s did not read back as written.", path.c_str());
+    ++failures;
+  }
+  unlink(path.c_str());
+  return failures;
+}
+
 // An encrypted volume, formatted with mkdesktopfs --encrypt and given a file fsync made durable
 // through the intent log and a larger one written back, truncated part way into a block and
 // synced. Withdrawn without a flush, it comes back locked; `lock unlock` refuses a wrong password
@@ -30627,6 +30751,13 @@ static int formatsEncrypted(const char *program, const char *label, const char *
   return failures;
 }
 
+// mkdesktopfs on the partition tools/run.py attaches for it, which formattest= names by its unique
+// GUID, and which starts with an ext2 superblock's magic number. --list shows that, and it is
+// refused without --force.
+// Formatted, the volume is mounted under its label, holds nothing and takes a file. Formatting it
+// again needs --force, since it holds a volume, and leaves nothing of the file. The volume
+// replaced has committed since it was made, so a checkpoint slot left from it would have a later
+// generation than the new volume's, and be the one a mount chose.
 static int useFormatting() {
   auto partition = desktop::base::commandLineOption("formattest");
   if (!partition) {
@@ -30703,6 +30834,7 @@ static int useFormatting() {
 
   failures += keepsWhatFsyncLogged(kMount);
   failures += keepsWhatOrphansHeld(kMount);
+  failures += readsFromCopies(kMount);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
   logOutput("mkdesktopfs", again);

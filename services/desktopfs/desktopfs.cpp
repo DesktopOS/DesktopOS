@@ -495,6 +495,12 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
     return false;
   }
 
+  // A mirror distance a writer makes: a power of two inside the volume, and none on a sealed one.
+  if (into.mirror &&
+      (into.sealed() || (into.mirror & (into.mirror - 1)) || (into.mirror >= into.blockCount))) {
+    return false;
+  }
+
   static_assert(kSuperSize <= kBlockSize);
   return true;
 }
@@ -844,7 +850,36 @@ constexpr uint64_t kEmptyTableSize = (kObjectRoot + 1) * kObjectHeaderSize;
 constexpr uint64_t kMapSpan = uint64_t{kBlockSize} * 8;
 
 uint64_t blocksFor(uint64_t bytes) { return (bytes + kBlockSize - 1) / kBlockSize; }
+
+// What an empty volume of that many blocks uses below the root area's copy at its end: the root
+// area, the root directory's block, the free map and its nodes, the object map and the table.
+uint64_t emptyUsed(uint64_t blockCount) {
+  auto mapBlocks = blocksFor((blockCount + 7) / 8);
+  auto used = kRootAreaBlocks + 1 + mapBlocks;
+  for (auto count = mapBlocks; count > 1;) {
+    count = (count + kFanout - 1) / kFanout;
+    used += count;
+  }
+  return used + 2;
+}
 } // namespace
+
+uint64_t mirrorDistance(uint64_t blockCount) {
+  constexpr uint64_t kMost = (uint64_t{512} << 20) / kBlockSize;
+  uint64_t distance = 1;
+  while ((distance * 2 <= blockCount / 4) && (distance * 2 <= kMost)) {
+    distance *= 2;
+  }
+
+  // Every block an empty volume uses past its root area has its copy past what it uses, at a
+  // distance of whole stretches it lies inside, and before the root area at the end.
+  auto used = emptyUsed(blockCount);
+  if ((blockCount <= 2 * kRootAreaBlocks) || (distance < used) ||
+      (distance + used > blockCount - kRootAreaBlocks)) {
+    return 0;
+  }
+  return distance;
+}
 
 bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
                          uint64_t time, const Cipher *cipher, const std::vector<uint8_t> &keys) {
@@ -887,7 +922,11 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   superblock_.version = kVersion;
   superblock_.blockCount = blockCount;
   superblock_.label = std::string(label.substr(0, kLabelSize));
+  superblock_.mirror = mirrorDistance(blockCount);
   memcpy(superblock_.uuid, uuid, kUuidSize);
+
+  // Every block it uses past the root area is mirrored, if any is.
+  uint16_t flags = superblock_.mirror ? kPointerMirrored : 0;
 
   // Every block's contents now depend only on what was placed, so each pointer can be made from
   // the block it names, bottom up. Map blocks past the used ones are all zeros, so most check
@@ -898,13 +937,14 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   for (uint64_t index = 0; index < mapBlocks; ++index) {
     fillMap(index, block);
     levels_[0][static_cast<size_t>(index)] = {firstNode_[0] + index, check(block), kFirstGeneration,
-                                              0, key_};
+                                              flags, key_};
   }
 
   for (size_t level = 1; level < levels_.size(); ++level) {
     for (size_t index = 0; index < levels_[level].size(); ++index) {
       fillClear(firstNode_[level] + index, block);
-      levels_[level][index] = {firstNode_[level] + index, check(block), kFirstGeneration, 0, key_};
+      levels_[level][index] = {firstNode_[level] + index, check(block), kFirstGeneration, flags,
+                               key_};
     }
   }
 
@@ -919,14 +959,15 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   root_.parent = kObjectRoot;
   root_.contents = kFirstGeneration;
   root_.changed = kFirstGeneration;
-  root_.root = {rootBlock_, zeros, kFirstGeneration, 0, key_};
+  root_.root = {rootBlock_, zeros, kFirstGeneration, flags, key_};
 
   checkpoint_ = {};
   checkpoint_.generation = kFirstGeneration;
   checkpoint_.key = key_;
   checkpoint_.nextObject = kObjectRoot + 1;
-  checkpoint_.blocksUsed = used_ + kRootAreaBlocks;
+  checkpoint_.blocksUsed = blocksUsed();
   checkpoint_.time = nanoseconds;
+  checkpoint_.features = superblock_.mirror ? kFeatureMirrored : 0;
 
   checkpoint_.map.type = kTypeFile;
   checkpoint_.map.levels = static_cast<uint32_t>(levels_.size() - 1);
@@ -938,13 +979,30 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   block[0] = 0x07;
   checkpoint_.objects.type = kTypeFile;
   checkpoint_.objects.size = 1;
-  checkpoint_.objects.root = {objectsBlock_, check(block), kFirstGeneration, 0, key_};
+  checkpoint_.objects.root = {objectsBlock_, check(block), kFirstGeneration, flags, key_};
 
   fillTable(block);
   checkpoint_.table.type = kTypeFile;
   checkpoint_.table.size = kEmptyTableSize;
-  checkpoint_.table.root = {tableBlock_, check(block), kFirstGeneration, 0, key_};
+  checkpoint_.table.root = {tableBlock_, check(block), kFirstGeneration, flags, key_};
   return true;
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> EmptyVolume::runs() const {
+  std::vector<std::pair<uint64_t, uint64_t>> runs{{0, used_}};
+  if (auto distance = superblock_.mirror) {
+    runs.emplace_back(kRootAreaBlocks + distance, used_ + distance);
+  }
+  runs.emplace_back(tail(), superblock_.blockCount);
+  return runs;
+}
+
+uint64_t EmptyVolume::blocksUsed() const {
+  uint64_t used = 0;
+  for (const auto &[first, end] : runs()) {
+    used += end - first;
+  }
+  return used;
 }
 
 void EmptyVolume::fill(uint64_t block, uint8_t into[kBlockSize]) const {
@@ -976,6 +1034,13 @@ void EmptyVolume::fill(uint64_t block, uint8_t into[kBlockSize]) const {
       }
       return;
     }
+  }
+
+  // A copy holds what its block does as stored, encrypted under the block's tweak, so it checks
+  // against the same pointer.
+  auto distance = superblock_.mirror;
+  if (distance && (block >= kRootAreaBlocks + distance) && (block < used_ + distance)) {
+    block -= distance;
   }
 
   fillClear(block, into);
@@ -1028,17 +1093,14 @@ void EmptyVolume::fillClear(uint64_t block, uint8_t into[kBlockSize]) const {
 void EmptyVolume::fillMap(uint64_t index, uint8_t into[kBlockSize]) const {
   memset(into, 0, kBlockSize);
 
-  // Every block below used() is in use, and the root area at the end, and no other.
-  auto mark = [&](uint64_t from, uint64_t to) {
+  // Every block of runs(), and no other.
+  for (const auto &[from, to] : runs()) {
     for (auto block = std::max(from, index * kMapSpan);
          block < std::min(to, (index + 1) * kMapSpan); ++block) {
       auto bit = block - index * kMapSpan;
       into[bit / 8] |= static_cast<uint8_t>(1u << (bit % 8));
     }
-  };
-
-  mark(0, used_);
-  mark(tail(), superblock_.blockCount);
+  }
 }
 
 void EmptyVolume::fillTable(uint8_t into[kBlockSize]) const {

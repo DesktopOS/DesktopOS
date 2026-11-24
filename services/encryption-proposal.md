@@ -1,9 +1,9 @@
 # Volume encryption (proposal)
 
-This is a proposal, of which the [first phase](#phases) is built: a volume other than the user
-volume can be made encrypted and unlocked with `lock unlock`, as [storage.md](storage.md#encryption)
-describes. The user volume is in the clear, and there is no lock screen. It plans encrypting the user volume and others under the person's password, with the
-machine's TPM where it has one, and the lock screen that takes the password. It builds on
+This is a proposal, of which the [first three phases](#phases) are built: encrypted volumes
+([storage.md](storage.md#encryption)), the lock screen, and an encrypted user volume unlocked at
+boot ([lock.md](lock.md)). It plans encrypting the user volume and others under the person's
+password, with the machine's TPM where it has one, and the lock screen that takes the password. It builds on
 [storage.md](storage.md) for desktopfs and the system and user volumes, [keys.md](keys.md) for the
 key store, and [security.md](../security.md) for the trusted path. What it needs on the volume is
 part of [desktopfs version 3](desktopfs-format-proposal.md).

@@ -254,10 +254,16 @@ class SealTest(ImageTest):
         self.assertTrue(volume.sealed)
         self.assertEqual(volume.check(), [])
 
+    def test_a_sealed_volume_mirrors_nothing(self) -> None:
+        # It is written again rather than repaired.
+        volume = writer.Volume(self.sealed_image())
+        self.assertEqual(volume.mirror, 0)
+        self.assertFalse(volume.features & desktopfs.FEATURE_MIRRORED)
+
     def test_a_sealed_volume_checks_with_sha256(self) -> None:
         volume = writer.Volume(self.sealed_image())
         number = volume.entries(desktopfs.OBJECT_ROOT)[1][1]
-        block, digest, _ = volume.header(number).root
+        block, digest, _, _ = volume.header(number).root
         self.assertEqual(digest, desktopfs.seal_check(volume.block(block)))
         self.assertNotEqual(digest, desktopfs.check(volume.block(block)))
 
@@ -380,6 +386,19 @@ class CheckerTest(ImageTest):
         self.assertEqual(writer.Volume(self.sound_image()).check(), [])
 
     @staticmethod
+    def rewritten(image: bytearray, volume: writer.Volume, header: desktopfs.Header, data: bytes) -> bytes:
+        """Writes `data` over the one block a structure's root names, and over its copy if it is mirrored, and returns
+        the structure's header with the root's check to match."""
+        block, _, birth, flags = header.root
+        size = desktopfs.BLOCK_SIZE
+        places = [block]
+        if flags & desktopfs.POINTER_MIRRORED:
+            places.append(desktopfs.partner_of(block, volume.mirror))
+        for at in places:
+            image[at * size : (at + 1) * size] = data
+        return header._replace(root=(block, desktopfs.check(bytes(data)), birth, flags)).pack()
+
+    @staticmethod
     def newest(volume: writer.Volume) -> list[int]:
         """The byte offsets of the newest checkpoint's two copies, at the start and at the end."""
         slot = desktopfs.CHECKPOINT_FIRST + (volume.generation % desktopfs.CHECKPOINT_COUNT)
@@ -410,6 +429,63 @@ class CheckerTest(ImageTest):
         volume = writer.Volume(bytes(image))
         self.assertEqual(volume.label, "T")
         self.assertEqual(volume.file("/Apps/one"), b"first")
+
+    def test_metadata_is_mirrored_and_file_data_is_not(self) -> None:
+        # Directories, link targets, the volume's own structures and every node above a file's lowest are written twice,
+        # the copy at the block's partner holding the same bytes; a file's data and the nodes naming it are not.
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        writer.place(root, "/Apps/one", self.file(b"first"))
+        writer.place(root, "/large", self.file(b"x" * (desktopfs.BLOCK_SIZE * (desktopfs.FANOUT + 1))))
+        link = writer.Entry(desktopfs.TYPE_SYMLINK)
+        link.data = b"/Apps/one"
+        writer.place(root, "/link", link)
+        blocks = self.SIZE // desktopfs.BLOCK_SIZE
+        _, occupancy = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, None)
+        image, _ = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy)
+        volume = writer.Volume(bytes(image))
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.mirror, desktopfs.mirror_distance(blocks))
+        self.assertTrue(volume.features & desktopfs.FEATURE_MIRRORED)
+
+        def mirrored(pointer: tuple) -> bool:
+            if not pointer[3] & desktopfs.POINTER_MIRRORED:
+                return False
+            self.assertEqual(volume.block(desktopfs.partner_of(pointer[0], volume.mirror)), volume.block(pointer[0]))
+            return True
+
+        named = {name: number for name, number, _, _ in volume.entries(desktopfs.OBJECT_ROOT)}
+        for header in (volume.table, volume.objects, volume.map, volume.header(desktopfs.OBJECT_ROOT)):
+            self.assertTrue(mirrored(header.root))
+        self.assertTrue(mirrored(volume.header(named["link"]).root))
+
+        # Two levels: the root node above the lowest two, which name the data.
+        large = volume.header(named["large"])
+        self.assertEqual(large.levels, 2)
+        self.assertTrue(mirrored(large.root))
+        lowest = [desktopfs.unpack_pointer(volume.block(large.root[0]), at * desktopfs.POINTER_SIZE) for at in range(2)]
+        self.assertFalse(any(pointer[3] & desktopfs.POINTER_MIRRORED for pointer in lowest))
+        self.assertFalse(any(pointer[3] & desktopfs.POINTER_MIRRORED for pointer in volume.pointers(large)))
+
+    def test_a_damaged_mirrored_block_is_read_from_its_copy(self) -> None:
+        image = self.sound_image()
+        volume = writer.Volume(image)
+        directory = volume.header(desktopfs.OBJECT_ROOT).root[0]
+
+        faults = self.corrupted(image, directory).check()
+        self.assertTrue(any(f"block {directory} does not match" in fault for fault in faults), faults)
+        self.assertFalse(any("copy of" in fault for fault in faults), faults)
+        self.assertEqual(self.corrupted(image, directory).file("/Apps/one"), b"first")
+
+    def test_a_damaged_copy_is_caught(self) -> None:
+        image = self.sound_image()
+        volume = writer.Volume(image)
+        directory = volume.header(desktopfs.OBJECT_ROOT).root[0]
+        copy = desktopfs.partner_of(directory, volume.mirror)
+
+        damaged = self.corrupted(image, copy)
+        faults = damaged.check()
+        self.assertTrue(any(f"copy of data block {directory} at block {copy}" in fault for fault in faults), faults)
+        self.assertEqual(damaged.file("/Apps/one"), b"first")
 
     def test_a_damaged_data_block_is_caught(self) -> None:
         image = self.sound_image()
@@ -466,12 +542,11 @@ class CheckerTest(ImageTest):
 
         # The map is one block at this size, named by the root of its header.
         self.assertEqual(volume.map.levels, 0)
-        root, _, birth = volume.map.root
+        root = volume.map.root[0]
         bitmap = bytearray(image[root * size : (root + 1) * size])
         head = max(block for block in range(volume.blocks) if not bitmap[block // 8] & (1 << (block % 8)))
         bitmap[head // 8] |= 1 << (head % 8)
-        image[root * size : (root + 1) * size] = bitmap
-        mapped = volume.map._replace(root=(root, desktopfs.check(bytes(bitmap)), birth)).pack()
+        mapped = self.rewritten(image, volume, volume.map, bytes(bitmap))
 
         def naming(image: bytearray, at: int) -> None:
             image[at + desktopfs.CHECKPOINT_MAP_OFFSET : at + desktopfs.CHECKPOINT_MAP_OFFSET + 128] = mapped
@@ -576,12 +651,11 @@ class CheckerTest(ImageTest):
     def test_an_object_map_that_disagrees_with_the_table_is_caught(self) -> None:
         data = self.sound_image()
         volume = writer.Volume(data)
-        block, _, birth = volume.objects.root
+        block = volume.objects.root[0]
         numbers = bytearray(data[block * desktopfs.BLOCK_SIZE : (block + 1) * desktopfs.BLOCK_SIZE])
         numbers[0] &= ~(1 << desktopfs.OBJECT_ROOT)
         image = bytearray(data)
-        image[block * desktopfs.BLOCK_SIZE : (block + 1) * desktopfs.BLOCK_SIZE] = numbers
-        mapped = volume.objects._replace(root=(block, desktopfs.check(bytes(numbers)), birth)).pack()
+        mapped = self.rewritten(image, volume, volume.objects, bytes(numbers))
 
         def remapping(image: bytearray, at: int) -> None:
             image[at + desktopfs.CHECKPOINT_OBJECTS_OFFSET : at + desktopfs.CHECKPOINT_OBJECTS_OFFSET + 128] = mapped
@@ -612,14 +686,14 @@ class CheckerTest(ImageTest):
 
         recorded = bytearray(volume.read(volume.map).ljust(desktopfs.BLOCK_SIZE, b"\0"))
         recorded[holder // 8] |= 1 << (holder % 8)
-        map_block, _, map_birth = volume.map.root
 
         image = bytearray(data)
         image[holder * desktopfs.BLOCK_SIZE : (holder + 1) * desktopfs.BLOCK_SIZE] = list_block
-        image[map_block * desktopfs.BLOCK_SIZE : (map_block + 1) * desktopfs.BLOCK_SIZE] = recorded
-        mapped = volume.map._replace(root=(map_block, desktopfs.check(bytes(recorded)), map_birth)).pack()
+        mapped = self.rewritten(image, volume, volume.map, bytes(recorded))
         dead = desktopfs.Header(
-            kind=desktopfs.TYPE_FILE, size=desktopfs.FREED.size, root=(holder, desktopfs.check(bytes(list_block)), 1)
+            kind=desktopfs.TYPE_FILE,
+            size=desktopfs.FREED.size,
+            root=(holder, desktopfs.check(bytes(list_block)), 1, 0),
         ).pack()
 
         def listing(image: bytearray, at: int) -> None:

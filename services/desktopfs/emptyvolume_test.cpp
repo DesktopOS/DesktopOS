@@ -19,9 +19,9 @@
 //   emptyvolume-test OUTPUT BLOCKS LABEL UUID TIME [KEY]
 //
 // with the UUID as 32 hexadecimal digits. With KEY, 128 hexadecimal digits, the volume is encrypted
-// under it, and its key area holds kKeys. Only the blocks the volume uses are written: the used()
-// blocks at its start, then the copy of the root area at its end, so OUTPUT is used() +
-// kRootAreaBlocks blocks long however large the volume is.
+// under it, and its key area holds kKeys. Only the blocks the volume uses are written, those of its
+// runs(), each as its number, eight bytes little-endian, then its contents, so OUTPUT is as long
+// as what the volume uses however large the volume is.
 namespace {
 
 // What an encrypted volume's key area holds here, which tools/emptyvolume_test.py writes too.
@@ -72,22 +72,18 @@ int main(int argc, char **argv) {
   }
 
   uint8_t block[kBlockSize];
-  auto write = [&](uint64_t at) {
-    volume.fill(at, block);
-    return fwrite(block, kBlockSize, 1, output) == 1;
-  };
-
-  for (uint64_t at = 0; at < volume.used(); ++at) {
-    if (!write(at)) {
-      perror(argv[1]);
-      return 1;
-    }
-  }
-
-  for (auto at = volume.tail(); at < volume.tail() + kRootAreaBlocks; ++at) {
-    if (!write(at)) {
-      perror(argv[1]);
-      return 1;
+  for (const auto &[first, end] : volume.runs()) {
+    for (auto at = first; at < end; ++at) {
+      uint8_t number[8];
+      for (unsigned byte = 0; byte < sizeof(number); ++byte) {
+        number[byte] = static_cast<uint8_t>(at >> (8 * byte));
+      }
+      volume.fill(at, block);
+      if ((fwrite(number, sizeof(number), 1, output) != 1) ||
+          (fwrite(block, kBlockSize, 1, output) != 1)) {
+        perror(argv[1]);
+        return 1;
+      }
     }
   }
   return fclose(output) ? 1 : 0;

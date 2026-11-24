@@ -6,9 +6,10 @@ checkpoint](#the-checkpoint), [feature bits](#feature-bits), [roots at both
 ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent log's record kind;
 exact births and the header's generations; the object map; the kept list, commits that fail
 cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
-checked on every read; and [compression](#compression) a chunk at a time, written by the host. The
-first two phases are therefore done. Everything else here is proposed. Every existing volume is refused under a new version and has to be formatted again, so
-this plans one breaking change. It covers everything now planned that needs room on the volume, so
+checked on every read; [compression](#compression) a chunk at a time, written by the host; and
+[mirrored metadata](#mirrored-metadata). The first two phases and part of the third are therefore
+done. Everything else here is proposed. Every existing volume is refused under a new version and
+has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
 - redundancy and a repair tool;
@@ -216,31 +217,16 @@ build does not replay past it.
 
 ### Mirrored metadata
 
-Metadata is written twice:
-
-- the volume's own structures;
-- directories;
-- link targets;
-- every tree's nodes but the lowest.
+Built, as [storage.md](storage.md#mirrored-metadata) describes: every block of metadata but a
+file's lowest nodes is written twice, the copy at the block's partner, `block XOR D`. What is left
+is for [the scrub](#repair-and-scrubbing): rewriting a damaged copy from the good one, and giving a
+second copy to a block written with one where no pair was free.
 
 A file's lowest nodes, the ones that name its data blocks, keep one copy, as ZFS's
 `redundant_metadata=most` does. They are nearly all of a tree's nodes, and most of what a commit
 rewrites for a file changed in place, such as a database, so mirroring them would double most of a
 commit's writes. Losing one loses at most 512 KiB of one file, which the scrub reports and a backup
 restores. Everything that would lose a directory, many files or the volume has two copies.
-
-The second copy goes to the block's **partner**, `block XOR D`, where `D` is a power of two fixed at
-format time and recorded in the superblock. It is 512 MiB on volumes of 2 GiB and more, and on
-smaller ones the largest power of two no more than a quarter of the volume.
-
-- **The allocator takes pairs** whose two blocks are both free. When none is free, the block gets
-  one copy with the mirror flag clear, and the scrub mirrors it later.
-- **The pair otherwise counts as one block.** Births, the free map, dead lists, shared blocks and
-  discards all treat it that way: both bits are set, both are freed, both are discarded.
-- **Reading:** a block that fails its check is read from its partner. The tree it is in is marked
-  changed, so the next commit writes both copies afresh.
-- **What is not mirrored:** file data and the nodes naming it, which backups are for; the intent
-  log, which lasts one commit; and sealed volumes, which are written again rather than repaired.
 
 The second address is computed rather than stored. A stored one needs room in the pointer that the
 128-bit check now fills, and 64-byte pointers would halve the fanout and double every tree.
@@ -680,8 +666,9 @@ Each can be tested and committed by itself:
 
    This is the last phase that changes the layout. The laptop's user volume is formatted again after
    it ([The reformat](#the-reformat)).
-3. **Mirrored metadata, the scrub and `fsck`.** Tests: a mirrored block spoiled on `Format.disk`
-   reads from its copy and is rewritten; `fsck --repair` puts back an object whose directory block
+3. **Mirrored metadata, the scrub and `fsck`.** Mirroring is built, with its test: a mirrored
+   block spoiled on `Format.disk` reads from its copy. Left: the scrub and `fsck`, tested by the
+   spoiled block being rewritten, and `fsck --repair` putting back an object whose directory block
    was spoiled.
 4. **Delayed allocation**, which removes unwritten and unsettled blocks. The suite's write tests,
    `measure=writes` and `measure=fsync` before and after.

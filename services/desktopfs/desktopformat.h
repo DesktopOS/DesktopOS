@@ -282,7 +282,7 @@ private:
   base::Async<bool> readKeys(Reader &reader, uint64_t &generation, std::vector<uint8_t> &payload);
 
   // Reads one block, decrypts it under its pointer's key, and checks it against the hash the
-  // pointer carried.
+  // pointer carried. A mirrored block that fails, or cannot be read, is read from its copy instead.
   //
   // Every read on this volume goes through here, which makes the tree a Merkle tree in practice: a
   // block that does not match its pointer is not returned, so a walk never descends into a bad
@@ -308,10 +308,12 @@ private:
   static Edit plan(const Tree &tree, uint64_t count, const std::vector<uint64_t> &changed,
                    Published published);
 
-  // Writes a planned edit's nodes into `into`, in order, a block each, except those left holding
-  // nothing, which become holes. `used` is how many of `into` it wrote.
+  // Writes a planned edit's nodes into the places of `into`, in order, a block each, except those
+  // left holding nothing, which become holes; `unused` gets the places it did not write. With
+  // `lowest`, the nodes just above the data go into the first that many places and the rest into
+  // the others, since a file's lowest nodes keep one copy and those above them two.
   base::Async<bool> writeEdit(Reader &reader, Edit &edit, const std::vector<uint64_t> &into,
-                              size_t &used);
+                              std::vector<uint64_t> &unused, size_t lowest = SIZE_MAX);
 
   // Makes a tree in memory what a written edit made it on the volume.
   static void apply(Tree &tree, const Edit &edit);
@@ -406,9 +408,41 @@ private:
   void mark(uint64_t block);
   void unmark(uint64_t block);
 
-  // Allocates and marks one unused block, the next after the last it took. Zero when the volume is
-  // full. It passes over the run file data is growing into (dataWindow) while anything else is
-  // free, so a commit's blocks do not land in the middle of a file being written.
+  // Where an allocation put a block: its number, with kPlaceMirrored set when it has a copy at its
+  // partner. Taking, writing and untaking go by places, so a pair is never half freed.
+  static constexpr uint64_t kPlaceMirrored = uint64_t{desktopfs::kPointerMirrored} << 48;
+  static uint64_t blockAt(uint64_t place) { return place & desktopfs::kPointerFieldMask; }
+  static uint64_t placeOf(const desktopfs::Pointer &pointer) {
+    return pointer.block |
+           ((pointer.flags & desktopfs::kPointerMirrored) ? kPlaceMirrored : uint64_t{0});
+  }
+
+  // A block's copy, on a volume that mirrors. See services/storage.md#mirrored-metadata.
+  uint64_t partner(uint64_t block) const { return desktopfs::partnerOf(block, superblock_.mirror); }
+
+  // Each block a place, or the block a pointer names, occupies: the block, and its partner if
+  // mirrored. Lists of blocks to free hold the two apart.
+  template <typename Each> void eachBlock(uint64_t place, Each each) const {
+    each(blockAt(place));
+    if (place & kPlaceMirrored) {
+      each(partner(blockAt(place)));
+    }
+  }
+  template <typename Each> void eachBlock(const desktopfs::Pointer &pointer, Each each) const {
+    if (pointer.block) {
+      eachBlock(placeOf(pointer), each);
+    }
+  }
+
+  // How many copies of each block of metadata a commit writes, for what it keeps free: two on a
+  // volume that mirrors, though one is written where no pair is free.
+  uint64_t copies() const { return superblock_.mirror ? 2 : 1; }
+
+  // Allocates and marks one unused block, the next after the last it took, and returns its place.
+  // Zero when the volume is full. It passes over the run file data is growing into (dataWindow)
+  // while anything else is free, so a commit's blocks do not land in the middle of a file being
+  // written. A `mirrored` block is taken with its partner when a pair of free blocks is left, and
+  // alone otherwise.
   //
   // Blocks this transaction freed are excluded: the previous checkpoint still references them, so
   // reusing one and then failing to commit would leave that checkpoint reading other data. They
@@ -416,7 +450,12 @@ private:
   //
   // Only commit allocates with this directly. Everything else uses obtain(), which leaves what a
   // commit needs.
-  uint64_t take();
+  uint64_t take(bool mirrored = false);
+
+  // A free block whose partner is free too, both marked, searched for as take() searches; zero if
+  // there is no such pair. noPairs_ remembers that there was none until a block is freed.
+  uint64_t takePair();
+  bool noPairs_ = false;
 
   // A block for file data, so a file lies in long runs and reads in few requests: `goal`, the block
   // after the one before it in the file, if that is free; otherwise, for a write that may start a
@@ -431,10 +470,12 @@ private:
   // and then from the start, or zero if there is none.
   uint64_t findRun(uint64_t from, uint64_t length) const;
 
-  // Returns a block take() handed out that nothing references yet, as when a write using it failed,
-  // or one a commit has just stopped referring to. `committed` is for the second, which the map
-  // the commit wrote already has clear, so the next commit need not rewrite that part of the map.
-  void untake(uint64_t block, bool committed = false);
+  // Returns a place take() handed out that nothing references yet, as when a write using it failed,
+  // or a block one a commit has just stopped referring to. `committed` is for the second, which the
+  // map the commit wrote already has clear, so the next commit need not rewrite that part of the
+  // map. A mirrored place frees both its blocks.
+  void untake(uint64_t place, bool committed = false);
+  void untakeBlock(uint64_t block, bool committed);
 
   // A block for data or a directory, the change to `changing`, leaving enough free for the commit
   // that publishes it. Zero if that would not leave enough.
@@ -443,13 +484,15 @@ private:
   // kept for it: otherwise a full volume could not remove anything, since rewriting the directory
   // takes a block.
   //
-  // With `goal` or `wanted`, a block of a file's data, placed by takeNear; without, take()'s.
-  uint64_t takeData(const Object *changing, bool freeing, uint64_t goal = 0, uint64_t wanted = 0);
+  // With `goal` or `wanted`, a block of a file's data, placed by takeNear; without, take()'s, which
+  // a `mirrored` one is, as a directory's or a link's is.
+  uint64_t takeData(const Object *changing, bool freeing, uint64_t goal = 0, uint64_t wanted = 0,
+                    bool mirrored = false);
 
   // takeData, committing first when nothing is left, since a commit is what makes the blocks this
   // transaction freed reusable. Zero if the volume is full even so.
   base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing,
-                               uint64_t goal = 0, uint64_t wanted = 0);
+                               uint64_t goal = 0, uint64_t wanted = 0, bool mirrored = false);
 
   // The blocks a commit could allocate if it ran now and `changing` had one more block. A commit
   // rewrites only the paths to what changed, but a bound has to allow for everything having
@@ -622,8 +665,13 @@ private:
 
   // reserve() for a commit, which records what it took, and untake() of one of those, which forgets
   // it, so a commit that fails gives back exactly what it still holds.
-  bool reserveFor(Transaction &transaction, uint64_t count, std::vector<uint64_t> &into);
-  void giveBack(Transaction &transaction, uint64_t block);
+  bool reserveFor(Transaction &transaction, uint64_t count, std::vector<uint64_t> &into,
+                  bool mirrored = true);
+  void giveBack(Transaction &transaction, uint64_t place);
+
+  // Adds the blocks a pointer names to a commit's `stopped`: what it stops using of the volume's
+  // own structures, which no snapshot holds.
+  void stop(Transaction &transaction, const desktopfs::Pointer &pointer) const;
 
   // Writes the object map's blocks holding a bit that the table this commit writes changes: set for
   // a number whose slot it fills, clear for one it clears, and nothing past the table's end.
@@ -644,15 +692,15 @@ private:
   // birth is zero.
   uint64_t born() const { return checkpoint_.generation + 1; }
 
-  // Allocates `count` blocks without writing them, so a commit can mark in the map it writes the
+  // Allocates `count` places without writing them, so a commit can mark in the map it writes the
   // blocks it is about to write. Takes nothing if it cannot take them all.
-  bool reserve(uint64_t count, std::vector<uint64_t> &into);
+  bool reserve(uint64_t count, std::vector<uint64_t> &into, bool mirrored);
 
-  // Writes one block and returns a pointer to it, born in `birth`: kBorn for born(), which is what
-  // the blocks a commit writes for itself have, or zero for an object's data, which the commit that
-  // first publishes it stamps.
+  // Writes one block to a place, and to its partner too if mirrored, and returns a pointer to it,
+  // born in `birth`: kBorn for born(), which is what the blocks a commit writes for itself have, or
+  // zero for an object's data, which the commit that first publishes it stamps.
   static constexpr uint64_t kBorn = ~uint64_t{0};
-  base::Async<bool> writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
+  base::Async<bool> writeBlock(Reader &reader, uint64_t place, const uint8_t *bytes,
                                desktopfs::Pointer &into, uint64_t birth = kBorn);
 
   // The number of node blocks and depth of a tree over that many data blocks.

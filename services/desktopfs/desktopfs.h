@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The on-disk format only.
@@ -92,9 +93,13 @@ constexpr uint16_t kModeMask = 07777;
 constexpr uint64_t kChunkBlocks = 16;
 constexpr uint64_t kChunkSize = kChunkBlocks * kBlockSize;
 
-// A pointer's flags. The first pointer of a compressed chunk records how the chunk is compressed
-// and in how many blocks, which it and the pointers after it name; the rest of the chunk's pointers
-// are holes. What is stored is the length of the LZ4 block, four bytes, then the block. See
+// A pointer's flags. A mirrored block has a copy at its partner (partnerOf), which every read
+// falls back to; see services/storage.md#mirrored-metadata.
+constexpr uint16_t kPointerMirrored = 1 << 0;
+
+// The first pointer of a compressed chunk records how the chunk is compressed and in how many
+// blocks, which it and the pointers after it name; the rest of the chunk's pointers are holes. What
+// is stored is the length of the LZ4 block, four bytes, then the block. See
 // services/storage.md#compression-and-sealing.
 constexpr unsigned kPointerAlgorithmShift = 1;
 constexpr uint16_t kPointerAlgorithmMask = 0x3 << kPointerAlgorithmShift;
@@ -140,8 +145,21 @@ constexpr uint16_t kChecksSha256 = 2;
 
 // The features a volume may use, which the checkpoint records. A build mounts no volume that uses
 // one it does not know, so a fallback to an older build refuses a volume rather than misreading it.
-// None is defined yet.
-constexpr uint64_t kKnownFeatures = 0;
+//
+// kFeatureMirrored: blocks may have copies at their partners, which freeing a block frees too.
+constexpr uint64_t kFeatureMirrored = 1 << 0;
+constexpr uint64_t kKnownFeatures = kFeatureMirrored;
+
+// Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of
+// two, flipped. Each of the two is the other's partner, and a run of blocks inside one aligned
+// stretch of that length has its copies in a run too.
+inline uint64_t partnerOf(uint64_t block, uint64_t distance) { return block ^ distance; }
+
+// The mirror distance a writable volume of that many blocks is made with: 512 MiB, or on one under
+// 2 GiB the largest power of two no more than a quarter of it. Zero, mirroring nothing, unless the
+// blocks an empty volume uses past its root area, and their copies, all fit below the root area at
+// its end: so not under 64 blocks, nor over 16 TiB, whose free map alone is longer than 512 MiB.
+uint64_t mirrorDistance(uint64_t blockCount);
 
 // SHA-256, for what XXH3 cannot do.
 //
@@ -258,8 +276,8 @@ struct Superblock {
   // How every pointer checks its block.
   uint16_t checks = kChecksXxh3;
 
-  // The distance between a mirrored block and its copy, a power of two; see
-  // services/desktopfs-format-proposal.md#mirrored-metadata. Nothing is mirrored yet.
+  // The distance between a mirrored block and its copy, a power of two, or zero on a volume that
+  // mirrors nothing, as a sealed one does not. See partnerOf().
   uint64_t mirror = 0;
 
   // The digest of the volume as built, or all zeros if unsealed.
@@ -479,8 +497,9 @@ void writeSuperblock(uint8_t *block, const Superblock &from);
 // A volume holding nothing but an empty root directory, laid out as tools/mkdesktopfs.py lays out
 // one made with no entries, byte for byte: the root area, the root directory's one block, the free
 // map, its tree, the object map and the object table, then the root area's copy at the end of the
-// volume. Those are the blocks below used() and from tail() on, and the map marks every other block
-// free, so they are all a writer writes: nothing reads a free block.
+// volume. Every block past the root area below used() is mirrored, its copy mirror() blocks on
+// (mirrorDistance()), unless the volume mirrors nothing. Those are the blocks of runs(), and the
+// map marks every other block free, so they are all a writer writes: nothing reads a free block.
 //
 // The slots generation 1 does not use are blocks of zeros rather than blocks to skip, since a
 // device can hold an earlier volume's checkpoints, and a mount would choose one with a higher
@@ -503,7 +522,18 @@ public:
   // The first block of the root area's copy at the end, which runs to the volume's end.
   uint64_t tail() const { return superblock_.blockCount - kRootAreaBlocks; }
 
-  // The contents of a block below used() or from tail() on, as the device holds them.
+  // The mirror distance, and so where the copies of the blocks from the root area to used() are;
+  // zero for a volume that mirrors nothing.
+  uint64_t mirror() const { return superblock_.mirror; }
+
+  // Every block the volume uses, as [first, end) runs in ascending order: from block 0 to used(),
+  // their copies, and from tail() to the end.
+  std::vector<std::pair<uint64_t, uint64_t>> runs() const;
+
+  // How many blocks it uses, which is what its map marks.
+  uint64_t blocksUsed() const;
+
+  // The contents of a block of runs(), as the device holds them.
   void fill(uint64_t block, uint8_t into[kBlockSize]) const;
 
 private:

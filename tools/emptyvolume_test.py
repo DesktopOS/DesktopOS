@@ -70,33 +70,46 @@ class EmptyVolumeTest(unittest.TestCase):
 
     def check(self, blocks: int, label: str = "FORMATTED", encrypted: bool = False) -> None:
         output = self.written(blocks, label, encrypted)
-        written = Path(output).read_bytes()
+        records = Path(output).read_bytes()
         expected = self.expected(blocks, label, encrypted)
-        self.assertEqual(len(written) % desktopfs.BLOCK_SIZE, 0)
-        root = desktopfs.ROOT_AREA_BLOCKS
-        used = len(written) // desktopfs.BLOCK_SIZE - root
-        tail = blocks - root
 
-        # Every block either writer wrote, compared: the C++ side writes its used() blocks, then the root area's copy at
-        # the end of the volume, and nothing else.
-        self.assertTrue(all(block < used or block >= tail for block in expected.written))
-        places = list(range(used)) + list(range(tail, blocks))
-        for index, block in enumerate(places):
+        # The C++ side writes each block the volume uses as its number, eight bytes, then its contents; the writer here
+        # writes the same blocks, the root areas' unused slots among them.
+        size = 8 + desktopfs.BLOCK_SIZE
+        self.assertEqual(len(records) % size, 0)
+        written: dict[int, bytes] = {}
+        for at in range(0, len(records), size):
+            number = int.from_bytes(records[at : at + 8], "little")
+            self.assertNotIn(number, written)
+            written[number] = records[at + 8 : at + size]
+
+        root = desktopfs.ROOT_AREA_BLOCKS
+        roots = set(range(root)) | set(range(blocks - root, blocks))
+        self.assertEqual(set(written), set(expected.written) | roots)
+        for block in sorted(written):
             at = block * desktopfs.BLOCK_SIZE
             self.assertEqual(
-                written[index * desktopfs.BLOCK_SIZE : (index + 1) * desktopfs.BLOCK_SIZE],
+                written[block],
                 expected[at : at + desktopfs.BLOCK_SIZE],
                 f"block {block} of a {blocks}-block volume differs",
             )
 
+        # Every block past the root area is mirrored, if the volume mirrors, its copy holding the same bytes as stored.
+        distance = desktopfs.mirror_distance(blocks)
+        if distance:
+            primaries = [block for block in written if root <= block < distance]
+            self.assertTrue(primaries)
+            for block in primaries:
+                self.assertEqual(written.get(block + distance), written[block], f"block {block}'s copy differs")
+
         # Read back as the running system reads it, from a volume of the full size with the rest free: the blocks put
         # where they belong in a file grown to that size, which leaves it sparse, and mapped rather than read.
         with open(output, "r+b") as handle:
-            ending = written[used * desktopfs.BLOCK_SIZE :]
-            handle.truncate(used * desktopfs.BLOCK_SIZE)
+            handle.truncate(0)
             handle.truncate(blocks * desktopfs.BLOCK_SIZE)
-            handle.seek(tail * desktopfs.BLOCK_SIZE)
-            handle.write(ending)
+            for block, contents in written.items():
+                handle.seek(block * desktopfs.BLOCK_SIZE)
+                handle.write(contents)
             handle.flush()
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as volume:
                 reader = writer.Volume(volume, keys={1: KEY} if encrypted else None)
@@ -104,7 +117,8 @@ class EmptyVolumeTest(unittest.TestCase):
                 self.assertEqual(reader.key_area, KEYS if encrypted else None)
                 self.assertEqual(reader.uuid, IDENTITY)
                 self.assertEqual(reader.label, label)
-                self.assertEqual(reader.blocks_used, used + root)
+                self.assertEqual(reader.blocks_used, len(written))
+                self.assertEqual(reader.mirror, distance)
                 del reader
 
     def test_the_smallest_volume(self) -> None:
