@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem/name.h>
+#include <iterator>
 #include <ui/files/browser.h>
 #include <ui/files/dialog.h>
 #include <utility>
@@ -652,6 +653,21 @@ const Entry *Browser::find(std::string_view name) const {
   }
   return nullptr;
 }
+const Entry *Browser::find(std::string_view folder, std::string_view name) const {
+  if (folder == folder_) {
+    return find(name);
+  }
+  auto opened = opened_.find(folder);
+  if (opened == opened_.end() || !opened->second.entries) {
+    return nullptr;
+  }
+  for (const auto &entry : *opened->second.entries) {
+    if (entry.name == name) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
 
 std::string Browser::status() const {
   if (!activity_.empty()) {
@@ -907,14 +923,10 @@ Element Browser::view(std::string key, const Lifetime &owner) {
                 {toolbar("toolbar", owner), table("files", owner), std::move(shown)});
 }
 
-FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> load,
-                       std::string home, PreviewWindow::Options preview)
-    : browser_({.load = std::move(load),
-                .opened =
-                    [this](const Entry &entry) {
-                      name_.set(entry.name);
-                      accept();
-                    },
+FileDialog::FileDialog(Options options)
+    : options_(std::move(options)),
+      browser_({.load = options_.load,
+                .opened = [this](const Item &item) { choose(item); },
                 .selected =
                     [this] {
                       // A file selected names what the dialog would choose, as in Windows, and in
@@ -934,8 +946,15 @@ FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> l
                       if (folderShown) {
                         folderShown(folder);
                       }
-                    }}),
-      preview_(std::move(preview)), home_(std::move(home)) {}
+                    },
+                .outline = true,
+                .multiple = true,
+                .outlined = options_.outlined,
+                .menu = [this] { return contextMenu(); },
+                .resized = options_.resized,
+                .drag = options_.drag,
+                .dropped = options_.dropped}),
+      preview_(options_.preview) {}
 
 void FileDialog::show(Request request) {
   request_ = std::move(request);
@@ -950,13 +969,19 @@ void FileDialog::show(Request request) {
   }
   type_.set(filters_.front().label());
   browser_.filter(filters_.front());
+  // Each request starts with the folder's contents alone and nothing selected, whichever folder it
+  // shows.
+  while (!browser_.opened().empty()) {
+    browser_.disclose(browser_.opened().front(), false);
+  }
+  browser_.selectPaths({});
   name_.set(request_.mode == Mode::Save ? request_.name : std::string());
   // The folder it showed last time is listed again only if the request names it, so it is heard
   // now; another folder is heard when its listing arrives.
   if (folderShown && !browser_.folder().empty()) {
     folderShown(browser_.folder());
   }
-  browser_.go(request_.path.empty() ? home_ : request_.path, home_);
+  browser_.go(request_.path.empty() ? options_.home : request_.path, options_.home);
 }
 
 void FileDialog::cancel() {
@@ -995,12 +1020,16 @@ void FileDialog::filterChanged() {
   }
 }
 
+std::string FileDialog::where() const {
+  const auto *selected = browser_.selection();
+  return selected ? parent(selected->path) : browser_.folder();
+}
+
 void FileDialog::accept() {
   message_.clear();
   auto typed = trimmed(name_.get());
-  const auto &folder = browser_.folder();
   if (request_.mode == Mode::Folder) {
-    acceptFolder(typed);
+    acceptFolder(where(), typed);
     return;
   }
   if (typed.empty()) {
@@ -1012,7 +1041,21 @@ void FileDialog::accept() {
     }
     return;
   }
-  if (folder.empty()) {
+  acceptIn(where(), typed);
+}
+
+void FileDialog::choose(const Item &item) {
+  message_.clear();
+  name_.set(item.name);
+  if (request_.mode == Mode::Folder) {
+    acceptFolder(parent(item.path), item.name);
+  } else {
+    acceptIn(parent(item.path), item.name);
+  }
+}
+
+void FileDialog::acceptIn(const std::string &folder, const std::string &typed) {
+  if (browser_.folder().empty()) {
     message_ = "No folder is shown.";
     return;
   }
@@ -1029,7 +1072,7 @@ void FileDialog::accept() {
     return;
   }
   auto path = join(folder, typed);
-  const auto *entry = browser_.find(typed);
+  const auto *entry = browser_.find(folder, typed);
   if (entry && entry->folder) {
     name_.set({});
     browser_.go(path);
@@ -1037,7 +1080,8 @@ void FileDialog::accept() {
   }
   if (request_.mode == Mode::Open) {
     if (!entry) {
-      message_ = typed + " is not in this folder.";
+      message_ = typed + " is not in " +
+                 (folder == browser_.folder() ? std::string("this folder") : leaf(folder)) + ".";
       return;
     }
     finish(path);
@@ -1046,9 +1090,9 @@ void FileDialog::accept() {
   confirm(path, entry != nullptr);
 }
 
-void FileDialog::acceptFolder(const std::string &typed) {
-  const auto &folder = browser_.folder();
-  if (folder.empty()) {
+void FileDialog::acceptFolder(const std::string &folder, const std::string &typed) {
+  const auto &shown = browser_.folder();
+  if (shown.empty()) {
     message_ = "No folder is shown.";
     return;
   }
@@ -1059,10 +1103,10 @@ void FileDialog::acceptFolder(const std::string &typed) {
     return;
   }
   if (typed.empty()) {
-    confirm(folder, false);
+    confirm(shown, false);
     return;
   }
-  const auto *entry = browser_.find(typed);
+  const auto *entry = browser_.find(folder, typed);
   if (!entry || !entry->folder) {
     message_ = typed + " is not a folder here.";
     return;
@@ -1159,7 +1203,46 @@ Element FileDialog::view() {
   if (preview_.ready()) {
     result.popups.push_back(preview_.popup(lifetime_));
   }
+  if (options_.popups) {
+    std::ranges::move(options_.popups(), std::back_inserter(result.popups));
+  }
   return result;
+}
+
+// Opening the selected entry, a folder to show it and a file to choose it, as double-clicking it
+// does, and choosing a folder in a Choose Folder dialog; previewing it; and what the owner adds.
+// With several selected, only previewing the one pressed and the owner's items.
+std::vector<Element> FileDialog::contextMenu() {
+  const auto *item = browser_.selection();
+  bool many = browser_.selectedItems().size() > 1;
+  bool folders = request_.mode == Mode::Folder;
+  std::vector<Element> items;
+  if (item && !many) {
+    if (item->folder) {
+      items.push_back(menuItem(
+          "open", "Open", {lifetime_.token(), [this, path = item->path] { browser_.go(path); }},
+          true, MenuMark::None, "Enter"));
+    }
+    if (item->folder == folders) {
+      items.push_back(menuItem("choose",
+                               folders                       ? "Choose"
+                               : request_.mode == Mode::Save ? "Save"
+                                                             : "Open",
+                               {lifetime_.token(), [this, chosen = *item] { choose(chosen); }},
+                               true, MenuMark::None, folders ? "" : "Enter"));
+    }
+  }
+  if (item) {
+    items.push_back(menuItem("preview", "Preview",
+                             {lifetime_.token(), [this] { preview_.show(browser_.selection()); }},
+                             true, MenuMark::None, preview_.command(browser_, true).chord.text()));
+  }
+  auto owned = options_.menu ? options_.menu() : std::vector<Element>{};
+  if (item && !owned.empty()) {
+    items.push_back(separator("opening"));
+  }
+  std::ranges::move(owned, std::back_inserter(items));
+  return items;
 }
 
 Popup FileDialog::popup() {

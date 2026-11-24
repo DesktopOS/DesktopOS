@@ -8,39 +8,128 @@
  **********************************************************/
 #include "chooser.h"
 
+#include <algorithm>
 #include <base/log.h>
+#include <cmath>
+#include <iterator>
 #include <keyboard.capnp.h>
 #include <locale/locale.h>
+#include <settings/state.h>
 #include <utility>
 
 namespace desktop::open {
+namespace {
+std::string rememberedFile() { return settings::state::file("Open", Remembered::kFile); }
+
+// A JSON number, integer or not, or none for anything else.
+std::optional<double> number(const settings::Value &value) {
+  if (value.isInteger()) {
+    return static_cast<double>(value.asInteger());
+  }
+  if (value.isNumber()) {
+    return value.asNumber();
+  }
+  return std::nullopt;
+}
+} // namespace
+
+void Remembered::recall() {
+  read = true;
+  settings::Value value;
+  bool missing = false;
+  settings::Diagnostic error;
+  if (!settings::state::read(rememberedFile(), value, missing, error)) {
+    if (!missing) {
+      base::logWarning("What file dialogs remember was not read: %s", error.format().c_str());
+    }
+    return;
+  }
+  if (!value.isObject()) {
+    return;
+  }
+  for (const auto &[key, member] : value.asObject()) {
+    auto units = number(member);
+    if (key == "width" && units && *units >= 1 && *units <= UINT16_MAX) {
+      width = static_cast<uint32_t>(std::lround(*units));
+    } else if (key == "height" && units && *units >= 1 && *units <= UINT16_MAX) {
+      height = static_cast<uint32_t>(std::lround(*units));
+    } else if (key == "columns" && member.isObject()) {
+      for (const auto &[column, given] : member.asObject()) {
+        if (auto wide = number(given); wide && *wide > 0) {
+          columns[column] = static_cast<float>(*wide);
+        }
+      }
+    }
+  }
+  if (!width || !height) {
+    width = height = 0;
+  }
+}
+
+void Remembered::keep() const {
+  settings::Value::Object object;
+  if (width && height) {
+    object.emplace_back("width", settings::Value(static_cast<int64_t>(width)));
+    object.emplace_back("height", settings::Value(static_cast<int64_t>(height)));
+  }
+  settings::Value::Object widths;
+  for (const auto &[key, wide] : columns) {
+    widths.emplace_back(key, settings::Value(static_cast<int64_t>(std::lround(wide))));
+  }
+  object.emplace_back("columns", settings::Value(std::move(widths)));
+  settings::Diagnostic error;
+  if (!settings::state::write(rememberedFile(), settings::Value(std::move(object)), error)) {
+    base::logWarning("What file dialogs remember was not kept: %s", error.format().c_str());
+  }
+}
 
 Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Request request)
     : executor_(executor), look_(look), request_(std::move(request)), folders_(executor),
       previewer_(executor),
       dialog_(
-          [this](std::string path, uint64_t asked) {
-            ui::files::load(executor_, host, dialog_.browser(), lifetime_, std::move(path), asked);
-          },
-          "/Home",
-          {.decode =
-               [this](std::string path, ui::files::Decoding decoding, uint64_t asked) {
-                 ui::files::decode(previewer_, host, dialog_.preview().pane(), lifetime_,
-                                   std::move(path), decoding, asked);
+          {.load =
+               [this](std::string path, uint64_t asked) {
+                 ui::files::load(executor_, host, dialog_.browser(), lifetime_, std::move(path),
+                                 asked);
                },
-           .stop = [this] { previewer_.stop(); },
-           .ask =
-               [this](uint64_t request, ui::files::Asking asking) {
-                 ui::files::ask(previewer_, host, dialog_.preview().pane(), lifetime_, request,
-                                asking);
-               }}),
-      waiters_(executor), host(
-                              executor, [this] { return dialog_.view(); }, look.fonts,
-                              look.pictures, look.appearance.current().colors, hostOptions()) {
+           .home = "/Home",
+           .preview = {.decode =
+                           [this](std::string path, ui::files::Decoding decoding, uint64_t asked) {
+                             ui::files::decode(previewer_, host, dialog_.preview().pane(),
+                                               lifetime_, std::move(path), decoding, asked);
+                           },
+                       .stop = [this] { previewer_.stop(); },
+                       .ask =
+                           [this](uint64_t request, ui::files::Asking asking) {
+                             ui::files::ask(previewer_, host, dialog_.preview().pane(), lifetime_,
+                                            request, asking);
+                           }},
+           .outlined = [this] { folders_.outline(dialog_.browser()); },
+           .menu = [this] { return organizer_.menu(commands_); },
+           .popups =
+               [this] {
+                 std::vector<ui::Popup> popups;
+                 if (organizer_.asking()) {
+                   popups.push_back(organizer_.question());
+                 }
+                 return popups;
+               },
+           .drag = true,
+           .dropped =
+               [this](ui::files::FileList files, std::string folder) {
+                 organizer_.transfer(std::move(files), std::move(folder));
+               },
+           .resized = [this] { resized_ = true; }}),
+      organizer_(executor, host, dialog_.browser(), lifetime_), waiters_(executor),
+      host(
+          executor, [this] { return dialog_.view(); }, look.fonts, look.pictures,
+          look.appearance.current().colors, hostOptions()) {
   commands_.declare([this] {
     auto commands = ui::files::commands(dialog_.browser());
-    commands.push_back(
-        dialog_.preview().command(dialog_.browser(), ui::names(host.tree().focus(), "files")));
+    bool files =
+        ui::names(host.tree().focus(), "files") && !dialog_.confirming() && !organizer_.asking();
+    commands.push_back(dialog_.preview().command(dialog_.browser(), files));
+    std::ranges::move(organizer_.commands(files), std::back_inserter(commands));
     return commands;
   });
   request_.chosen = [this](std::string path) { finish(std::move(path)); };
@@ -67,7 +156,8 @@ ui::WindowHost::Options Chooser::hostOptions() {
   options.automation = false;
   // Escape closes the preview window, which never has the keyboard, and otherwise cancels, as it
   // does a declared dialog, unless a question of the dialog's is open, whose own Escape answers it;
-  // Backspace next, and the commands' keys once the controls have had them.
+  // Backspace next, and the commands' keys once the controls have had them. Focusing the dialog
+  // reads the clipboard again, for what Paste offers.
   options.intercept = [this](const window::Event &event) {
     if (dialog_.preview().accept(event)) {
       host.invalidate();
@@ -75,7 +165,8 @@ ui::WindowHost::Options Chooser::hostOptions() {
     }
     if ((event.kind == window::Input::kKey) &&
         (event.key == static_cast<uint16_t>(::Key::ESCAPE)) &&
-        (event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE)) && !dialog_.confirming()) {
+        (event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE)) && !dialog_.confirming() &&
+        !organizer_.asking()) {
       dialog_.cancel();
       return true;
     }
@@ -83,6 +174,7 @@ ui::WindowHost::Options Chooser::hostOptions() {
       host.invalidate();
       return true;
     }
+    organizer_.observe(event);
     return false;
   };
   options.commands = &commands_;
@@ -99,8 +191,16 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
     base::logWarning("A file dialog could not be shown.");
     co_return std::nullopt;
   }
-  co_await host.window().setSize(static_cast<uint32_t>(ui::files::FileDialog::kWidth),
-                                 static_cast<uint32_t>(ui::files::FileDialog::kHeight));
+  // At the size a person last gave a file dialog, whichever program showed it.
+  auto &remembered = look_.remembered;
+  if (!remembered.read) {
+    remembered.recall();
+  }
+  co_await host.window().setSize(
+      remembered.width ? remembered.width : static_cast<uint32_t>(ui::files::FileDialog::kWidth),
+      remembered.height ? remembered.height
+                        : static_cast<uint32_t>(ui::files::FileDialog::kHeight));
+  dialog_.browser().columnWidths(remembered.columns);
 
   auto save = request_.mode == ui::files::FileDialog::Mode::Save;
   dialog_.show(request_);
@@ -108,6 +208,7 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
     if (const auto *focused = host.tree().find(save ? "name" : "files")) {
       host.tree().focusOn(focused->id);
     }
+    organizer_.readClipboard();
     host.invalidate();
   } else {
     finish(std::nullopt);
@@ -116,11 +217,16 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
     co_await waiters_;
   }
 
+  remember();
   lifetime_.cancel();
   folders_.stop();
   previewer_.stop();
+  // A paste or delete under way ends between one file and the next, which the program waits for
+  // and this service does not.
+  auto organized = organizer_.finish();
   co_await host.drain();
   host.close();
+  co_await organized;
   co_return std::move(chosen_);
 }
 
@@ -129,6 +235,25 @@ void Chooser::stop() {
     dialog_.cancel();
   }
   finish(std::nullopt);
+}
+
+void Chooser::remember() {
+  auto &remembered = look_.remembered;
+  bool changed = false;
+  if (const auto &configuration = host.window().configuration();
+      configuration.resized && configuration.width && configuration.height &&
+      (configuration.width != remembered.width || configuration.height != remembered.height)) {
+    remembered.width = configuration.width;
+    remembered.height = configuration.height;
+    changed = true;
+  }
+  if (resized_ && dialog_.browser().columnWidths() != remembered.columns) {
+    remembered.columns = dialog_.browser().columnWidths();
+    changed = true;
+  }
+  if (changed) {
+    remembered.keep();
+  }
 }
 
 void Chooser::finish(std::optional<std::string> chosen) {

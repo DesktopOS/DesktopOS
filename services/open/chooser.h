@@ -11,12 +11,14 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/waiters.h>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <ui/appearance.h>
 #include <ui/commands.h>
 #include <ui/files/dialog.h>
 #include <ui/files/listing.h>
+#include <ui/files/organizer.h>
 #include <ui/files/preview.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
@@ -27,12 +29,28 @@
 // See services/open.md#the-powerbox.
 namespace desktop::open {
 
-// What every dialog draws with, shared by the service's dialogs and opened at the first.
+// What file dialogs remember from one to the next, whichever program shows it: the size a person
+// last gave one by its frame, none until one does, and the widths its columns were last dragged
+// to. Kept in the service's state, /User/State/Open/FileDialog.json, read as the first dialog opens
+// and written as a dialog that changed them closes.
+struct Remembered {
+  static constexpr const char *kFile = "FileDialog.json";
+  uint32_t width = 0, height = 0;
+  ui::TableWidths columns;
+  bool read = false;
+
+  void recall();
+  void keep() const;
+};
+
+// What every dialog draws with, shared by the service's dialogs and opened at the first, and what
+// they remember.
 struct Look {
   ui::AppearanceSettings appearance;
   ui::Fonts fonts;
   ui::Pictures pictures = ui::Pictures::installed();
   bool opened = false;
+  Remembered remembered;
 };
 
 class Chooser {
@@ -50,6 +68,8 @@ public:
 
 private:
   void finish(std::optional<std::string> chosen);
+  // Keeps the size a person gave the dialog and the widths they gave its columns, for the next.
+  void remember();
   ui::WindowHost::Options hostOptions();
 
   base::Executor &executor_;
@@ -62,10 +82,14 @@ private:
   // Decodes the pictures the dialog's preview window shows, in a helper, never in this service.
   ui::files::Previewer previewer_;
   ui::files::FileDialog dialog_;
-  // The browser's commands and the preview's, which have no menu here, only their keys.
+  // The browser's commands, the preview's and the organizer's, which have no menu here, only
+  // their keys and the table's context menu.
   ui::Commands commands_;
+  // Cuts, copies, pastes and deletes what the dialog shows, as the person browsing asks.
+  ui::files::Organizer organizer_;
   base::Waiters waiters_;
   bool done_ = false;
+  bool resized_ = false; // a column's width was dragged
   std::optional<std::string> chosen_;
 
 public:

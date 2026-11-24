@@ -256,6 +256,8 @@ public:
   void selectPaths(const std::vector<std::string> &paths, std::string_view current = {});
   // The entry with this name in the folder, shown or not.
   const Entry *find(std::string_view name) const;
+  // The entry with this name in `folder`, the folder shown or one opened beneath it, shown or not.
+  const Entry *find(std::string_view folder, std::string_view name) const;
   bool loading() const { return pending_ != 0; }
   bool canBack() const { return history_.canBack(); }
   bool canForward() const { return history_.canForward(); }

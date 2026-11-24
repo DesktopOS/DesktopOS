@@ -8,10 +8,12 @@
 #include <vector>
 
 // The system's open, save and Choose Folder dialogs: a Browser with a file name, a choice of file
-// types, and the button that chooses. The Open service shows one in a dialog of an application's
-// window, so the application sees only what is chosen; an application asks for one with
-// SystemFileDialog (listing.h). It can also be shown as a declared dialog, attaching popup() to an
-// element while shown() is true. See library/ui/files.md#dialogs.
+// types, and the button that chooses. Its browser is an outline that selects several entries, as
+// the Files application's is, with a context menu to open and preview them, to which an owner adds
+// managing them (Organizer, organizer.h). The Open service shows one in a dialog of an
+// application's window, so the application sees only what is chosen; an application asks for one
+// with SystemFileDialog (listing.h). It can also be shown as a declared dialog, attaching popup()
+// to an element while shown() is true. See library/ui/files.md#dialogs.
 namespace desktop::ui::files {
 
 class Export FileDialog {
@@ -57,11 +59,37 @@ public:
     std::function<void()> canceled;
   };
 
-  // `load` lists folders, as Browser::Options::load does, through the owner's window host. `home`
-  // is where a dialog starts without a usable path. `preview` decodes the pictures its preview
-  // window shows (PreviewWindow::Options); without, it has none.
-  FileDialog(std::function<void(std::string path, uint64_t request)> load,
-             std::string home = "/Home", PreviewWindow::Options preview = {});
+  struct Options {
+    // Lists folders, as Browser::Options::load does, through the owner's window host.
+    std::function<void(std::string path, uint64_t request)> load;
+
+    // Where a dialog starts without a usable path.
+    std::string home = "/Home";
+
+    // Decodes what its preview window shows (PreviewWindow::Options); without, it has none.
+    PreviewWindow::Options preview;
+
+    // The folders whose contents are shown beneath them changed, as an owner following their
+    // contents needs to know (Browser::Options::outlined).
+    std::function<void()> outlined;
+
+    // The items the table's context menu offers after the dialog's own, which open and preview the
+    // selection: cutting, copying, pasting and deleting, as Organizer::menu offers them. Optional.
+    std::function<std::vector<Element>()> menu;
+
+    // Popups declared over the dialog besides its own, such as the question Organizer asks before
+    // deleting. Optional.
+    std::function<std::vector<Popup>()> popups;
+
+    // Rows drag out, and files dropped on the table go to `dropped`, as Browser::Options' do.
+    bool drag = false;
+    std::function<void(FileList files, std::string folder)> dropped;
+
+    // Dragging a divider changed the columns' widths (Browser::columnWidths).
+    std::function<void()> resized;
+  };
+
+  explicit FileDialog(Options options);
   FileDialog(const FileDialog &) = delete;
   FileDialog &operator=(const FileDialog &) = delete;
 
@@ -83,7 +111,8 @@ public:
   Element view();
   std::string title() const;
 
-  // Its size in logical units.
+  // The size it opens at in logical units, as popup() declares it. The Open service opens its
+  // dialogs at the size a person last gave one instead (services/open.md#the-powerbox).
   static constexpr float kWidth = 600, kHeight = 420;
 
   Browser &browser() { return browser_; }
@@ -100,7 +129,14 @@ public:
   // What the Open, Save or Choose button does: opens a folder the name names, goes to a path typed
   // with a slash, chooses a file, or asks before replacing one or saving where the request's check
   // cautions. For a Folder, it chooses the folder the name names, or with no name the one shown.
+  // A name is taken in where().
   void accept();
+  // What double-clicking an item does: Open or Save with its name in the folder holding it, or
+  // for a Folder, Choose.
+  void choose(const Item &item);
+  // The folder a name is taken in: the one holding the selection, which may be one opened beneath
+  // the folder shown, or the folder shown when nothing is selected.
+  std::string where() const;
   // Whether a Save or a Folder waits for the person to agree to replace a file, or to the check's
   // caution.
   bool confirming() const { return !confirming_.empty(); }
@@ -120,7 +156,10 @@ public:
   std::function<void(const std::string &folder)> folderShown;
 
 private:
-  void acceptFolder(const std::string &typed);
+  // Accept with a name in a folder, and Choose with a folder's name in one.
+  void acceptIn(const std::string &folder, const std::string &typed);
+  void acceptFolder(const std::string &folder, const std::string &typed);
+  std::vector<Element> contextMenu();
   // Chooses `path` once the request's check allows it, asking first where it cautions or, with
   // `replacing`, a file is there.
   void confirm(const std::string &path, bool replacing);
@@ -128,6 +167,7 @@ private:
   void filterChanged();
 
   Lifetime lifetime_;
+  Options options_;
   Browser browser_;
   PreviewWindow preview_;
   Request request_;
@@ -139,6 +179,5 @@ private:
   std::string confirming_; // the path a Save or a Folder waits for the person to agree to
   bool replacing_ = false; // whether a file is there
   std::string caution_;    // what the person agrees to beyond replacing it
-  std::string home_;
 };
 } // namespace desktop::ui::files

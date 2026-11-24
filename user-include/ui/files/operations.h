@@ -1,6 +1,8 @@
 #pragma once
 #include <atomic>
+#include <base/async.h>
 #include <base/executor.h>
+#include <base/waiters.h>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -49,6 +51,10 @@ public:
   // Ends the request under way between one file and the next, drops those waiting, and waits for
   // the thread. No callback runs after it.
   void stop();
+  // Ends as stop() does, but waits for the file under way without holding up the executor's
+  // thread, as a service drawing a dialog for programs must, so that the copy of a large file
+  // stalls nothing else it serves.
+  base::Async<bool> finish();
 
 private:
   struct Request {
@@ -61,6 +67,11 @@ private:
   base::Executor &executor_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   unsigned pending_ = 0;
+  // Set on the executor's thread once the thread has ended, which finish() waits for; the thread
+  // tells it only while this exists.
+  bool ended_ = false;
+  base::Waiters ending_;
+  std::shared_ptr<bool> exists_ = std::make_shared<bool>(true);
 
   // Shared with the thread.
   std::mutex lock_;

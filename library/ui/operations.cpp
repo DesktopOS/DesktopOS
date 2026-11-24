@@ -129,7 +129,7 @@ Operations::Result removeFiles(const std::vector<std::string> &paths,
 }
 } // namespace
 
-Operations::Operations(base::Executor &executor) : executor_(executor) {}
+Operations::Operations(base::Executor &executor) : executor_(executor), ending_(executor) {}
 
 Operations::~Operations() { stop(); }
 
@@ -169,6 +169,12 @@ void Operations::run() {
       std::unique_lock held(lock_);
       waiting_.wait(held, [this] { return stopping_ || !requests_.empty(); });
       if (stopping_) {
+        executor_.post([this, exists = std::weak_ptr<bool>(exists_)] {
+          if (exists.lock()) {
+            ended_ = true;
+            ending_.notify();
+          }
+        });
         return;
       }
       request = std::move(requests_.front());
@@ -201,5 +207,23 @@ void Operations::stop() {
     thread_.join();
   }
   pending_ = 0;
+}
+
+base::Async<bool> Operations::finish() {
+  *alive_ = false;
+  {
+    std::lock_guard held(lock_);
+    stopping_ = true;
+    requests_.clear();
+  }
+  waiting_.notify_all();
+  if (thread_.joinable()) {
+    while (!ended_) {
+      co_await ending_;
+    }
+    thread_.join();
+  }
+  pending_ = 0;
+  co_return true;
 }
 } // namespace desktop::ui::files

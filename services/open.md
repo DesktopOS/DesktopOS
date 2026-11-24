@@ -327,6 +327,19 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   each file is read in Previewer, started restricted to reading that one file, as Sniffer reads
   files for their types.
   Escape closes the preview before it cancels the dialog.
+- **Managing files.** A person can cut, copy, paste, delete and drag files in the dialog as in the
+  Files application ([files.md](../library/ui/files.md#cut-copy-paste-and-delete)), which the
+  service does as it sees them, so the program learns nothing of the folders. The dialog is the
+  program's window, so what it cuts or copies is on the clipboard as a copy in the program would be:
+  the program can read the paths, though they give it nothing. Files dropped on the dialog from
+  another program's window are given to the program, as a drop on any of its windows gives them
+  ([dropped files](#dropped-files)), and its rows dropped elsewhere give only what the program sees.
+  Closing the dialog ends a paste or delete between one file and the next, and the service waits
+  for the file under way without holding up anything else it serves.
+- **Size.** Every file dialog opens at the size a person last gave one by its frame, whichever
+  program showed it, and with its columns as wide as they were last dragged. The service keeps both
+  in `/User/State/Open/FileDialog.json` (`Remembered` in [chooser.h](open/chooser.h)), read as the
+  first dialog opens and written as one that changed them closes.
 - **Ending.** Cancel, Escape and the dialog's close button fail the call with `kCanceled`. A program
   that closes its connection while the dialog is shown, as `SystemFileDialog::cancel` does, closes
   the dialog.

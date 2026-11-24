@@ -10,6 +10,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
+| Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes and deletes a browser's files in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, and the question Delete asks. The Files application and the Open service's file dialogs each keep one. |
 | PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
 | PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
@@ -59,7 +60,7 @@ it, and a selection among them moves to the folder. Opening a folder within one,
 double-clicking it or pressing Enter, shows it as the folder; showing another folder closes every
 folder opened in the last. Each entry the table shows is an `Item`: the entry, its path, how deep
 it is and whether it is open. The status line counts every row shown. The Files application's
-browser is an outline; a file dialog's is not.
+browser and a file dialog's are outlines.
 
 A listing comes from `Directory.list` in batches, so a folder costs one walk and a call per batch
 rather than a call per name. A symbolic link is shown as a folder when what it names is one, which
@@ -108,16 +109,20 @@ with the folder, and is what cutting, copying, dragging and deleting take. The s
 path as the rows change: when the folder is listed again, sorted or filtered, and when a folder
 opened beneath it is listed or closed, which leaves out what was selected among its contents and,
 when the keyboard was on one of them, selects the folder. With more than one selected, the status
-line counts them. The Files application's browser selects several; a file dialog's selects one.
+line counts them. The Files application's browser and a file dialog's select several; a dialog
+chooses only the entry the keyboard is on.
 
 ## Cut, copy, paste and delete
 
-The Files application's table has a context menu: Cut, Copy and Paste, Paste Into Folder on a
+An `Organizer` does these for a browser in the window showing it, the Files application's and each
+file dialog's alike. Its items close the table's context menu (`Organizer::menu`), after the
+owner's own, which open and preview the selection: Cut, Copy and Paste, Paste Into Folder on a
 folder, and Delete. A secondary press selects the row under it first, unless it is among several
 selected, or nothing below the rows, where only Paste is offered; with several selected, the menu
-offers Preview, Cut, Copy, Paste and Delete, and Paste Into Folder and opening are left out. The Files application's commands give Super+X, Super+C and Super+V
-the first three, and Delete asking to delete, while the table has focus; in the address bar they
-edit its text as usual.
+offers Preview, Cut, Copy, Paste and Delete, and Paste Into Folder and opening are left out. Its
+commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, and Delete
+asking to delete, while the table has focus, as the owner says; in the address bar or a dialog's
+File name field they edit its text as usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
 the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
 the selected folder. Cut, Copy and Delete take every entry selected (`selectedPaths`).
@@ -126,9 +131,9 @@ Cutting or copying writes the clipboard in [two formats](../../services/windows.
 `application/x-desktop-files` (`kClipboardFiles`), holding `cut` or `copy` and then each path,
 separated by NULs (`clipboardItems`, `parseClipboard`), and plain text with a path on each line, so
 copied files paste into text as their paths. The plain text is left out when the two would not fit
-in the clipboard's 32 KiB, and the status line says when the files alone do not. Every Files window reads the clipboard as it is
-focused, offering Paste only when it holds files and drawing the pictures of files cut half transparent until
-they are pasted. A paste reads it again. Pasting files cut moves them, and clears the clipboard if
+in the clipboard's 32 KiB, and the status line says when the files alone do not. A window with an
+organizer reads the clipboard as it shows and again as it is focused (`observe`), offering Paste only
+when it holds files and drawing the pictures of files cut half transparent until they are pasted. A paste reads it again. Pasting files cut moves them, and clears the clipboard if
 it still holds them; pasting files copied copies them and leaves them there to paste again.
 
 `Operations` does the work on a thread it starts with the first request, one request after
@@ -143,7 +148,9 @@ and then deletes. Delete asks first, in a dialog of the window naming the entry,
 many there are, and then deletes them and everything in them at once; nothing is kept to restore
 them from. Closing the window ends a paste
 between one file and the next, and a delete between one entry and the next, waiting for the one
-under way.
+under way. A file dialog closing waits for it without holding up the Open service drawing it
+(`Operations::finish`), which goes on serving other programs meanwhile; the program that asked for
+the dialog hears what was chosen once it is done.
 
 ## Dragging and dropping
 
@@ -174,9 +181,13 @@ leave them where they are, is refused while it is held there. A drop leaves out 
 into itself, and a move of files into the folder they are in does nothing; the rest goes to
 `Options::dropped` as a `FileList`, `cut` for a move, with the folder.
 
-The Files application moves or copies what is dropped with `Operations::paste`, as it pastes, so
-a name already taken gets a copy name and nothing is replaced, and the status line says what it is
-doing and why it stopped short. File dialogs neither drag nor take drops.
+The Files application and the file dialogs move or copy what is dropped with
+`Organizer::transfer`, as they paste, so a name already taken gets a copy name and nothing is
+replaced, and the status line says what it is doing and why it stopped short. A file dialog's rows
+drag and take drops as the Files application's do, but the dialog is a window of the program that
+asked for it, so a drop of files from another program's window gives them to that program as a drop
+on any of its windows does, and its own rows dropped on another program's window give only what
+that program sees ([drag and drop](../../services/windows.md#drag-and-drop)).
 
 ## Dialogs
 
@@ -198,17 +209,31 @@ its window (`window::Window::makeDialog`) and hands it to the Open service, whic
 of the folders browsed; the file chosen is added to what it sees before `chosen` hears its path, and
 goes on the application's [recent documents](../../services/open.md#recent-documents), which
 `Open.recent` gives it again in a later run. Waiting counts as the host's
-work, and `cancel`, which the owner calls when stopping, closes the dialog. The dialog is 600 by 420
-units, holding the Browser's toolbar and table, a File name field, a Files of type list, a status
-line, and Open or Save beside Cancel. It starts in the request's folder, or the folder of the file it names
-with that file selected, or in its home folder, `/Home` by default, when that cannot be listed.
-Choosing a type shows only the files it matches, by extension and ignoring case; folders are always
-shown, and "All files" is always offered last.
+work, and `cancel`, which the owner calls when stopping, closes the dialog. The dialog holds the
+Browser's toolbar and table, a File name field, a Files of type list, a status line, and Open or Save
+beside Cancel. It opens 600 by 420 units (`FileDialog::kWidth` and `kHeight`), or at the size a
+person last gave a file dialog by its frame, with its columns as wide as they were last dragged,
+whichever program showed it ([the powerbox](../../services/open.md#the-powerbox)). It starts in the
+request's folder, or the folder of the file it names with that file selected, or in its home folder,
+`/Home` by default, when that cannot be listed, with no folder opened beneath it and nothing
+selected. Choosing a type shows only the files it matches, by extension and ignoring case; folders
+are always shown, and "All files" is always offered last.
+
+Its browser works as the Files application's does: an [outline](#folders-within-folders) that
+selects [several entries](#selecting), shows a [preview](#previews) on Space, and
+[cuts, copies, pastes and deletes](#cut-copy-paste-and-delete) and
+[drags and drops](#dragging-and-dropping) them with the Open service's organizer. A secondary press
+on a row opens its context menu: Open on a folder, which shows it; on a file, what Open or Save
+does with its name, as double-clicking it does (`choose`); Choose on a folder in a Choose Folder
+dialog; Preview; and the items the owner adds (`FileDialog::Options::menu`), which for the Open
+service are the organizer's.
 
 Selecting a file puts its name in the File name field. Open or Save, which Enter presses, acts on
-that name: a folder's name opens the folder; a name with a slash goes to that path's folder; Open
-chooses a file in the folder and refuses a name that is not there; Save chooses a new name at once,
-and for an existing file first asks, in a dialog of the dialog, whether to replace it. A request's
+that name in the folder holding the selection, which may be one opened beneath the folder shown, or
+in the folder shown when nothing is selected (`where`): a folder's name opens the folder; a name
+with a slash goes to that path's folder; Open chooses a file in that folder and refuses a name that
+is not there; Save chooses a new name at once, and for an existing file first asks, in a dialog of
+the dialog, whether to replace it. A request's
 `check` sees each path a Save would choose first, and may refuse it, with why in the status line,
 or add a caution the person must agree to in that question, asked then for a new name too; the
 Open service checks for the files the namespace protects
@@ -219,7 +244,8 @@ Save does not add an extension.
 A Choose Folder dialog (`FileDialog::Mode::Folder`) lists only folders, with a Folder field in
 place of the file name and type, a request's `note` above the buttons, and Choose. Choose with no
 name chooses the folder shown, and with a folder's name, which selecting one puts there, that
-folder; a name with a slash goes to that folder, and going into a folder empties the field. Its
+folder, in the folder holding the selection; a name with a slash goes to that folder, and going
+into a folder empties the field. Its
 `check` sees each folder before it is chosen, as a Save's does; the Open service refuses folders
 holding applications' data. A `SystemFileDialog` request's `write` asks for the folder to change as
 well as read, and the program then sees it every time it starts
@@ -233,7 +259,7 @@ cannot do so where it was given only that file; it writes the file itself.
 Space, while a browser's table has focus and something is selected, opens a `PreviewWindow` showing
 it, and Space again closes it, as does Escape or the window's close button. It is the `preview`
 [command](commands.md), Preview, which the Files application's menu lists and its table's context
-menu offers, and which a file dialog answers too. Space typed while the table is finding a name
+menu offers, as a file dialog's context menu does. Space typed while the table is finding a name
 (typing selects the next row whose name begins with what was typed) stays part of the name.
 
 The window is a [modeless dialog](../../services/windows.md#dialogs) of the browser's window,
@@ -626,8 +652,6 @@ a decode another overtakes.
   to restore. A rubber band dragged over the rows does not select them.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
-- File dialogs do not show folders within folders, so a name chosen in one is always in the folder
-  shown.
 - A preview of a document other than a PDF shows only the picture it carries, if any, never its
   text. The browser shows no thumbnails.
 - A preview never shows a picture at more than its screen's pixels, nor a picture a document carries

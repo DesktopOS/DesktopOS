@@ -4078,7 +4078,7 @@ void browsing() {
   int canceled = 0;
   asked.clear();
   files::FileDialog dialog(
-      [&](std::string path, uint64_t request) { asked.emplace_back(path, request); });
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); }});
   auto reply = [&](files::Listing::Status status, std::vector<files::Entry> listed = {}) {
     auto [path, request] = asked.back();
     dialog.browser().listed(request, {status, std::move(listed)});
@@ -4109,19 +4109,60 @@ void browsing() {
   check(chosen == std::vector<std::string>{"/Home/Alpha/photo.JPG"} && !dialog.shown(),
         "opening a file chooses it and closes the dialog");
 
+  // Its browser is an outline, where a name is taken in the folder holding the selection.
+  dialog.show({.mode = files::FileDialog::Mode::Open,
+               .path = "/Home",
+               .chosen = [&](std::string path) { chosen.push_back(path); }});
+  reply(files::Listing::Status::Listed, entries);
+  dialog.browser().disclose("/Home/Alpha", true);
+  reply(files::Listing::Status::Listed, {{"inner.txt", false, 1, 1}});
+  check(dialog.browser().shown().size() == entries.size() + 1 && dialog.where() == "/Home",
+        "a dialog's folders open beneath them");
+  dialog.browser().selectPath("/Home/Alpha/inner.txt");
+  dialog.name("beta.txt");
+  dialog.accept();
+  check(dialog.where() == "/Home/Alpha" && dialog.shown() &&
+            dialog.message() == "beta.txt is not in Alpha.",
+        "a name is not taken in the folder holding the selection");
+  dialog.name("inner.txt");
+  dialog.accept();
+  check(chosen.back() == "/Home/Alpha/inner.txt" && !dialog.shown(),
+        "a file in a folder opened beneath the one shown was not chosen there");
+
+  // A secondary press on a file opens a menu whose first item chooses it, as double-clicking does.
+  // Showing the dialog again closed the folder opened in it.
+  dialog.show({.mode = files::FileDialog::Mode::Open,
+               .path = "/Home",
+               .chosen = [&](std::string path) { chosen.push_back(path); }});
+  reply(files::Listing::Status::Listed, entries);
+  ui::Tree menuTree;
+  menuTree.update(dialog.popup().content);
+  menuTree.layout(files::FileDialog::kWidth, files::FileDialog::kHeight, 0);
+  // Alpha, zed, .hidden, alpha.txt, beta.txt, Gamma.txt.
+  auto alphaRow = ui::TableGeometry::of(*menuTree.find("files")).row(3);
+  check(dialog.browser().opened().empty() && menuTree.context(alphaRow.x + 40, alphaRow.y + 9) &&
+            ui::names(menuTree.overlay(), "files") && dialog.browser().selection() &&
+            dialog.browser().selection()->name == "alpha.txt",
+        "a secondary press on a dialog's row selects it and opens a menu");
+  menuTree.key(ui::Key::Down);
+  menuTree.key(ui::Key::Enter);
+  check(chosen.back() == "/Home/alpha.txt" && !dialog.shown(), "the menu's Open chose nothing");
+
   dialog.show({.mode = files::FileDialog::Mode::Save,
                .path = "/Home",
                .name = "beta.txt",
                .chosen = [&](std::string path) { chosen.push_back(path); },
                .canceled = [&] { ++canceled; }});
   reply(files::Listing::Status::Listed, entries);
+  auto choices = chosen.size();
   dialog.accept();
-  check(dialog.confirming() && dialog.shown() && chosen.size() == 1,
+  check(dialog.confirming() && dialog.shown() && chosen.size() == choices,
         "saving over a file asks first");
   check(dialogTree.update(dialog.popup().content) && dialog.popup().content.popups.size() == 1,
         "the question is a dialog of the dialog");
   dialog.replace();
-  check(chosen.back() == "/Home/beta.txt" && !dialog.shown(), "agreeing replaces the file");
+  check(chosen.back() == "/Home/beta.txt" && !dialog.shown(),
+        "agreeing replaces the file, the name the request gave and not one selected before");
   dialog.show({.mode = files::FileDialog::Mode::Save,
                .path = "/Home",
                .name = "new.txt",

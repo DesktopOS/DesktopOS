@@ -36,6 +36,7 @@ foreach build, options : library_builds
       'listing.cpp',
       'menu.cpp',
       'operations.cpp',
+      'organizer.cpp',
       'paint.cpp',
       'pictures.cpp',
       'popup.cpp',
