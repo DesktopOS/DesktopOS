@@ -410,9 +410,9 @@ changes V after a leak.
   ([clones](desktopfs-format-proposal.md#clones)).
 - **The volume's own structures** are rewritten as a commit rewrites anything it changes.
 - **Never writing in the clear is better than converting.** A volume formatted encrypted, by
-  `mkdesktopfs --encrypt`, leaves nothing in flash to recover. Since [desktopfs version
-  3](desktopfs-format-proposal.md#the-reformat) reformats the laptop's user volume anyway, that is
-  the time to encrypt it, if this proposal's first three phases are in by then.
+  `mkdesktopfs --encrypt`, leaves nothing in flash to recover. The laptop's user volume is formatted
+  for [desktopfs version 3](desktopfs-format-proposal.md#the-reformat) once this proposal's first
+  three phases are in, so it is encrypted from the start.
 
 | Command | Does | Asks for |
 |---|---|---|

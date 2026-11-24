@@ -30,13 +30,14 @@ It also carries the format parts of [volume encryption](encryption-proposal.md).
   The same check field holds a fast hash on a writable volume and a cryptographic hash on a sealed
   one, and leaves room for a MAC when encryption is authenticated.
 - **Nothing important has one copy.** The superblock, checkpoints and key area sit at both ends of
-  the volume. Every block that is not file data is written twice. A scrub and a repair tool find
-  damage, fix what has a good copy, and reclaim anything leaked.
+  the volume. Metadata is written twice, all but the nodes that name file data. A scrub and a
+  repair tool find damage, fix what has a good copy, and reclaim anything leaked.
 - **Sealed volumes become a hash tree checked on every read**, as macOS's signed system volume and
   Linux's dm-verity are. Mounting reads two blocks rather than the whole volume, and a block changed
   after mount is caught when it is read.
-- **Compression moves into the tree, a chunk at a time**, so compressed files can be written. On
-  today's system volume, zstd per chunk takes 14 to 22% less space than today's LZ4 stream.
+- **Compression moves into the tree, a chunk at a time**, so compressed files can be written. The
+  system volume stays LZ4. Writable volumes compress nothing unless measurements show it makes them
+  faster.
 - **Exchange, clones, snapshot mounting, reverting, and send and receive** are operations on the
   same copy-on-write tree, and need only a few fields in headers and snapshot records.
 
@@ -207,12 +208,18 @@ build does not replay past it.
 
 ### Mirrored metadata
 
-Every block that is not file data is written twice:
+Metadata is written twice:
 
 - the volume's own structures;
 - directories;
 - link targets;
-- every tree's nodes.
+- every tree's nodes but the lowest.
+
+A file's lowest nodes, the ones that name its data blocks, keep one copy, as ZFS's
+`redundant_metadata=most` does. They are nearly all of a tree's nodes, and most of what a commit
+rewrites for a file changed in place, such as a database, so mirroring them would double most of a
+commit's writes. Losing one loses at most 512 KiB of one file, which the scrub reports and a backup
+restores. Everything that would lose a directory, many files or the volume has two copies.
 
 The second copy goes to the block's **partner**, `block XOR D`, where `D` is a power of two fixed at
 format time and recorded in the superblock. It is 512 MiB on volumes of 2 GiB and more, and on
@@ -224,21 +231,30 @@ smaller ones the largest power of two no more than a quarter of the volume.
   discards all treat it that way: both bits are set, both are freed, both are discarded.
 - **Reading:** a block that fails its check is read from its partner. The tree it is in is marked
   changed, so the next commit writes both copies afresh.
-- **What is not mirrored:** file data, which backups are for; the intent log, which lasts one
-  commit; and sealed volumes, which are written again rather than repaired.
+- **What is not mirrored:** file data and the nodes naming it, which backups are for; the intent
+  log, which lasts one commit; and sealed volumes, which are written again rather than repaired.
 
 The second address is computed rather than stored. A stored one needs room in the pointer that the
 128-bit check now fills, and 64-byte pointers would halve the fanout and double every tree.
 
-**What it costs.** Commits write twice the metadata, behind the same two barriers. The laptop's
-commits wrote 15 to 35 blocks each ([storage.md](storage.md#flush-cost)), so they would write 30 to
-70. Each block's copy is a fixed distance from it, so copies that follow each other are themselves
-    contiguous, and add no more requests than the originals need. Space grows by the nodes: about
-    one block in 128 of a file's data, plus directories and the volume's structures.
+**What it costs.** Commits write a second copy of the table, the maps, the lists, directories and
+upper nodes, behind the same two barriers. Copies of contiguous blocks are contiguous too, so they
+add no more requests than the originals need. `measure=fsync` and `measure=manyfiles` say how much
+time that is.
 
-Other systems do the same. ZFS keeps an extra copy of all metadata by default ("ditto blocks"), with
-a third for its pool's own structures. Btrfs duplicates metadata on a single disk (the DUP profile).
-NTFS mirrors the start of its master file table, and ext4 keeps copies of its superblock.
+What other systems keep on one disk:
+
+| System | Metadata copies |
+|---|---|
+| ZFS | Two of all metadata by default, and three of the pool's own. `redundant_metadata=most` keeps one copy of the lowest indirect blocks, to speed up random writes, and `some` and `none` keep fewer still |
+| Btrfs | Two of all metadata (the DUP profile), on solid-state disks too since btrfs-progs 5.15 (2021) |
+| ReFS | Checksums all metadata, but repairs only from a mirrored or parity Storage Space; on a bare disk, a damaged block is an error |
+| APFS | Checksums its metadata, with no second copy that Apple documents |
+| ext4, XFS and NTFS | Copies of the superblock or boot sector, and NTFS's of the start of its file table; their repair tools rebuild the rest from what survives |
+
+So the copy-on-write systems that check everything and mean to repair themselves, ZFS and Btrfs,
+duplicate metadata even on one solid-state disk. Those that leave reliability to the device only
+detect the damage.
 
 ### Repair and scrubbing
 
@@ -486,15 +502,10 @@ decompressing. Throughput for the same data in independent 64 KiB blocks, on one
 | zstd level 3 | 0.54 GB/s | 1.45 GB/s |
 | zstd level 19 | 9 MB/s | 1.05 GB/s |
 
-- **The system volume.** The algorithm is chosen per chunk, so the build can choose per image. On
-  NVMe, reading 34 MiB more probably costs less than nearly five times the decompression; on a USB
-  stick, the opposite. A cold boot and a cold launch of the shell on the laptop decide.
-- **Writable volumes.** These need [delayed allocation](#delayed-allocation), since a chunk's size
-  is known only when it is written. Writeback compresses a chunk with LZ4 when it writes the whole
-  chunk, which suits files written start to end. Writing part of a compressed chunk needs the rest
-  of it, which the fill that read the chunk brought into the cache, and writes the whole chunk
-  again, raw. A database's 4 KiB page writes then cost a chunk once, and a block each after that. A
-  volume setting turns compression off, and a per-file flag in the header's reserved flags can too.
+- **The system volume** uses LZ4. zstd takes 14 to 22% less space, but decompresses at a third to
+  a fifth of LZ4's rate. The algorithm field leaves room for another, which nothing writes.
+- **Writable volumes** compress nothing until [measurements](#compressing-writable-files) show it is
+  faster.
 - **Writes from the host.** `mkdesktopfs.py --update` can compress what it adds as it compresses a
   sealed volume, since compressed files are now writable. That covers bundles that `ports.py
   install` puts on a data volume.
@@ -506,6 +517,45 @@ Other systems:
 - **Windows** compresses read-mostly files in the background with CompactOS, outside NTFS's own
   compression.
 - **APFS** compresses files only when a tool writes them so, not on the ordinary write path.
+
+### Compressing writable files
+
+On a writable volume, compression is worth having only if it makes reads and writes faster by moving
+fewer bytes; the space it saves is not the point. That is not established for the laptop, and what
+is known points the other way for now:
+
+- **What the laptop waits for.** In `sample -t 10 -c sample,sched,pager` captures of a cold Chromium
+  launch on the HP laptop (x86_64 production, 2026-11-22), the time from a page fault to its pages
+  went mostly to DesktopFs's one thread, not to the SSD. DesktopFs was running for 55 to 78% of the
+  critical path and the device for 11 to 26%, and that thread's cost per block put its ceiling near
+  300 MB/s.
+- **What compression saves.** Fewer bytes come from the device and pass through the NVMe driver's
+  copy into its bounce buffers, which was about a third of that driver's processor time. Fewer
+  blocks are written, which spares the SSD, and fewer are freed and discarded, and discards stall
+  this SSD's reads.
+- **What it costs.** DesktopFs decompresses each chunk, on the thread that is already the limit.
+  Today a fill gives the file the very pages the device read into; with decompression, it writes
+  new pages instead. LZ4 decompresses at 5.0 GB/s on one core of the M4, and the laptop's cores are
+  slower and unmeasured. Writeback compresses at about 1.0 GB/s on that core, and `fsync` waits
+  for it.
+- **What it does not change.** The number of requests follows a file's runs, not its bytes.
+
+So on the laptop as it is, compression would most likely move work from the device, which sits
+idle much of the time, to DesktopFs, which is the bottleneck. It would win on a slow device, such as
+a USB stick, a SATA disk or a volume in an image file on the NAS. It could win on the laptop once
+DesktopFs's data path runs on several threads and the SSD becomes the limit.
+
+Phase 9 therefore starts by measuring on the laptop:
+
+1. `measure=reads`, which is new: reading a compressible file in order and at random, raw and
+   compressed, timing each and DesktopFs's processor time.
+2. A cold Chromium launch with its bundle stored raw and stored compressed. From phase 2, the host
+   writer can store either.
+3. `measure=writes` with compression on and off.
+
+Compression on writes is built only if these show a gain, and only for the volumes and files that
+gain. The same measurements say whether LZ4 speeds up the system volume on NVMe. It is compressed
+today, but has never been compared with an uncompressed one on the laptop.
 
 ### Delayed allocation
 
@@ -582,7 +632,7 @@ The new layout costs the following, to be measured against version 2 on freshly 
 | XXH3-128 and checked fills | One hash over each block read; XXH3 is the faster xxHash, but unmeasured here | `measure=crypto`, which the encryption proposal adds, extended to the hashes |
 | Copies of checkpoints | One more 4 KiB write per commit, before the same barrier | `measure=fsync` |
 | Checked sealed reads | SHA-256 over each block a fill reads, against today's one pass over the whole volume at mount | Time to `/Desktop` mounted and to the shell, at boot |
-| Compression per chunk | 4.7% more space with LZ4 than today's stream, or 14–22% less with zstd | Cold boot on the laptop with each |
+| Compression per chunk | 4.7% more space than today's LZ4 stream | `Desktop.img`'s size |
 
 Everything else, such as clones, exchange, snapshot mounts and streams, costs only when used.
 
@@ -607,8 +657,7 @@ Each can be tested and committed by itself:
      fails rather than returning the block.
 2. **Sealed volumes and compression:**
    - SHA-256 checks and the new seal;
-   - chunks in both writers, with LZ4 and zstd in the reader, and the stream removed;
-   - then the laptop measurements that choose the system volume's algorithm.
+   - chunks in both writers, with LZ4 in the reader, and the stream removed.
 
    This is the last phase that changes the layout. The laptop's user volume is formatted again after
    it ([The reformat](#the-reformat)).
@@ -625,7 +674,8 @@ Each can be tested and committed by itself:
    file keeps the other's contents and frees the blocks once both are gone.
 8. **Send and receive:** streams, replicas, and `snapshot send` and `receive`. The suite sends a
    volume to `Format.disk`, changes it, sends the difference, and compares.
-9. **Compression of writable files**, with `measure=writes`.
+9. **Compression of writable files**, built only if the [measurements made
+   first](#compressing-writable-files) show it is faster on the laptop.
 
 Volume encryption follows phase 2 and needs nothing from the phases after it.
 
@@ -635,15 +685,11 @@ Volume encryption follows phase 2 and needs nothing from the phases after it.
 - **Sticks** are written again with `tools/deploy.py`.
 - **The laptop's user volume** is copied off, formatted, and copied back.
 
-A build of phase 1 or later refuses a version 2 volume. Such a build is published to the NAS after
-every change, so installing one on the laptop before its volume is formatted again leaves it without
-`/User`. Phases 1 and 2 both change the layout, so formatting the laptop between them would mean
-formatting it twice.
-
-The volume can be formatted encrypted from the start if encryption's first three phases are in by
-then. Otherwise it is formatted in the clear and converted later, which leaves its earlier contents
-in flash the drive has not erased
-([encryption-proposal.md](encryption-proposal.md#what-it-protects)).
+A build of phase 1 or later refuses a version 2 volume. The laptop takes no such build until
+encryption's first three phases are in. Its user volume is then formatted once, encrypted from the
+start, so it never holds anything in the clear
+([encryption-proposal.md](encryption-proposal.md#turning-encryption-on-and-off)). Until then it
+stays on the last version 2 build, whatever is published to the NAS.
 
 ## Considered and set aside
 
@@ -670,11 +716,5 @@ in flash the drive has not erased
 
 ## Open decisions
 
-- **When the laptop is formatted again**, and whether it waits for encryption's first three phases
-  so that its volume is never written in the clear.
-- **What the system volume is compressed with**: LZ4 or zstd, after measuring.
-- **Whether file pointer nodes are mirrored**, or only the volume's structures and directories, if
-  commits measure slower.
-- **Whether writable volumes compress by default.**
-- **Where a mounted snapshot appears**: under `/Volumes` beside its volume (proposed), or inside it,
-  as ZFS's `.zfs/snapshot` is.
+- **Whether a file's lowest nodes are mirrored too**, as ZFS's default does, rather than (proposed)
+  keeping one copy, as its `most` setting does.
