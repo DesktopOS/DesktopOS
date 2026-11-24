@@ -575,6 +575,9 @@ base::Task WindowHost::openPopup(Session &session) {
     } else if (popup.focus) {
       shown.tree().key(Key::Tab);
     }
+    if (popup.selectText) {
+      shown.tree().selectAll();
+    }
   }
 }
 

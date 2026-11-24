@@ -906,7 +906,9 @@ open and which the compositor places by `Popup::place`, as the launcher is place
 of the window `Popup::over` names, as keyboard hints are. The popup's `content` is an ordinary
 declaration, which may declare popups of its own. Popup IDs are unique within a declaration. A
 popup with `focus` takes keyboard focus on its first control when it opens, and one with `focusOn`
-on the control that path names, as a file dialog focuses its table or its name field.
+on the control that path names, as a file dialog focuses its table or its name field. With
+`selectText` as well, the focused control's text is selected, so typing replaces it, as the
+shell's Rename Workspace dialog selects the name.
 
 A dialog declared `modeless` opens a [modeless dialog](../../services/windows.md#dialogs),
 which leaves the window its presses and its keyboard, so its owner answers keys for it, as the

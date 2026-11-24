@@ -2341,6 +2341,8 @@ private:
     // Sliders and a dialog's first field take the keys at once, so arrows adjust a level and
     // typing edits without a click first.
     popup.focus = kind == Surface::Level || dialog;
+    // The name being replaced is selected, so typing replaces it.
+    popup.selectText = kind == Surface::Rename;
     popup.failed = {model_.lifetime.token(), [this, kind, title] {
                       if (shown_ == kind) {
                         shown_.reset();

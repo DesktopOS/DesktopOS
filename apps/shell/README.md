@@ -152,8 +152,9 @@ between their buttons, and the first reaches the bar's left edge, so a window pu
 top of the screen finds one. The shell gives the compositor these targets whenever a layout of the bar has
 moved them ([windows.md](../../services/windows.md#workspaces)).
 
-Rename… opens a dialog of the panel with the workspace's name in a field that has focus,
-and Rename, the default button, so Enter renames; it is disabled while the field is empty.
+Rename… opens a dialog of the panel with the workspace's name selected in a field that has
+focus, so typing replaces it, and Rename, the default button, so Enter renames; it is disabled
+while the field is empty.
 Cancel and the close button leave the name alone. The shell asks the compositor for each
 change and shows what `Compositor.workspaces` then reports, so a refusal leaves the bar as it
 was, with a message beside the field.

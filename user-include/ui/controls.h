@@ -362,10 +362,11 @@ struct Popup {
   // menus do.
   bool belowWindow = false;
 
-  float padding = 8;   // Tree::layout's outer padding.
-  bool focus = false;  // Focuses its first control when it opens, so keys reach it at once.
-  Id focusOn;          // Or focuses this control, by its path or the end of one.
-  bool escape = false; // Escape dismisses it.
+  float padding = 8;       // Tree::layout's outer padding.
+  bool focus = false;      // Focuses its first control when it opens, so keys reach it at once.
+  Id focusOn;              // Or focuses this control, by its path or the end of one.
+  bool selectText = false; // And selects all of that control's text, so typing replaces it.
+  bool escape = false;     // Escape dismisses it.
 
   // A dialog that is neither modal nor ever takes the keyboard: its anchor's window keeps its
   // presses and its focus, and the dialog shows what they choose, as a file's preview does. Its
