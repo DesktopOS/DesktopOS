@@ -691,6 +691,8 @@ void sliderForm() {
   std::vector<Diagnostic> diagnostics;
   check(registry->load(diagnostics), "slider form fixture loaded");
   Form form;
+  std::vector<Form::Saving> asked;
+  form.save = [&](Form::Saving when) { asked.push_back(when); };
   form.build(*registry);
   form.select("apps.sliders");
   ui::Tree tree;
@@ -705,24 +707,26 @@ void sliderForm() {
         "incomplete slider annotations fall back to fields and read-only settings stay labels");
   Diagnostic error;
   check(form.apply(*registry, error) && registry->get("apps.sliders.speed")->asNumber() == 1.037,
-        "an unedited value between slider steps is preserved by Apply");
+        "an unedited value between slider steps is preserved by saving");
   auto bounds = speed->bounds;
   auto bar = ui::Trackbar::of(*speed);
   click(tree, bar.thumb.x + 1, bar.thumb.y + 1);
   check(tree.key(ui::Key::Right) && form.field("apps.sliders.speed")->content.get() == "1.1" &&
-            registry->get("apps.sliders.speed")->asNumber() == 1.037,
-        "a fractional slider gesture updates the preview with a clean decimal spelling");
+            registry->get("apps.sliders.speed")->asNumber() == 1.037 && asked.size() == 1 &&
+            asked.back() == Form::Saving::Settled,
+        "a fractional slider gesture updates the value with a clean decimal spelling, and asks to "
+        "save it once it settles");
   tree.update(form.view());
   check(tree.find("apps.sliders.speed-value")->element.label == "1.1" &&
-            form.apply(*registry, error),
-        "Apply saves the slider preview");
+            form.apply(*registry, error, true),
+        "saving writes the slider's value");
   check(registry->get("apps.sliders.speed")->asNumber() == 1.1,
         "the persisted number has no float binding noise");
   auto count = tree.find("apps.sliders.count")->bounds;
   click(tree, count.x + 5.5f, count.y + 10);
   tree.key(ui::Key::Right);
   check(form.apply(*registry, error) && registry->get("apps.sliders.count")->asInteger() == 1,
-        "integer sliders retain their schema type when applied");
+        "integer sliders retain their schema type when saved");
   check(registry->set("apps.sliders.speed", Value(2.037), error) &&
             form.refresh(*registry, "apps.sliders"),
         "an external slider value refreshes the form");
@@ -734,12 +738,12 @@ void sliderForm() {
   check(registry->set("apps.sliders.speed", Value(3.0), error) &&
             form.refresh(*registry, "apps.sliders") &&
             form.field("apps.sliders.speed")->content.get() == "0.25",
-        "an external update preserves an edited slider preview");
+        "an external update preserves an edited slider");
   form.select("system.display");
   form.select("apps.sliders");
   tree.update(form.view());
   check(tree.find("apps.sliders.speed-value")->element.label == "0.25",
-        "slider previews survive switching domains");
+        "slider edits survive switching domains");
   form.restoreDefaults();
   tree.update(form.view());
   check(tree.find("apps.sliders.speed-value")->element.label == "1.037" &&
@@ -809,14 +813,19 @@ void mapForm() {
             tree.find("apps.maps.schemes-name")->bounds.width <= Form::kControl,
         "and beside them in a wide window it would not fit, its new entry's name kept short");
   tree.layout(640, 480);
-  check(ui::enabled(tree.find("apply")->element),
-        "an optional key no entry sets, which has no empty spelling, leaves Apply enabled");
-  form.field("apps.maps.schemes.Classic.rows")->content.set("");
+  check(tree.find("status")->element.label.empty(),
+        "an optional key no entry sets, which has no empty spelling, needs no value");
+  auto *emptied = form.field("apps.maps.schemes.Classic.rows");
+  emptied->content.set("");
   tree.update(form.view());
-  check(!ui::enabled(tree.find("apply")->element) &&
-            tree.find("status")->element.label.ends_with(" / Schemes / Classic / rows."),
-        "an entry's setting emptied disables Apply, and the status line names it");
-  form.field("apps.maps.schemes.Classic.rows")->content.set("24");
+  check(tree.find("status")->element.label.empty(),
+        "an entry's setting being emptied is not named while it is typed");
+  emptied->entered = "";
+  tree.update(form.view());
+  check(tree.find("status")->element.label.ends_with(" / Schemes / Classic / rows needs a value."),
+        "an entry's setting emptied and finished needs a value, and the status line names it");
+  emptied->content.set("24");
+  emptied->entered = "24";
 
   // An added name with a dot in it is one entry, and a shipped entry can go.
   check(!form.addEntry(*map, "Paper") && !form.addEntry(*map, "") &&
@@ -829,7 +838,7 @@ void mapForm() {
             Form::entryNames(*map) == std::vector<std::string>{"Paper", "my.scheme"},
         "a shipped entry is removed from the list");
   Diagnostic error;
-  check(form.apply(*registry, error), "Apply writes a map's changes");
+  check(form.apply(*registry, error), "saving writes a map's changes");
   const auto *added = registry->get(R"(apps.maps.schemes."my.scheme".rows)");
   const auto *background = registry->get(R"(apps.maps.schemes."my.scheme".background)");
   check(added && added->asInteger() == 30 && background && background->asString() == "#000000" &&
@@ -843,7 +852,7 @@ void mapForm() {
   check(form.apply(*registry, error) && registry->get("apps.maps.schemes.Classic") &&
             !registry->get(R"(apps.maps.schemes."my.scheme")") &&
             registry->get("apps.maps.schemes.Paper.background")->asString() == "#FFFFFF",
-        "Apply puts the shipped entries back");
+        "saving puts the shipped entries back");
 
   // Another writer's entry appears in a map nobody is editing.
   check(registry->set("apps.maps.schemes.Night.rows", Value(40), error) &&
@@ -858,16 +867,26 @@ void mapForm() {
         "an optional key is written");
   form.field("apps.maps.schemes.Paper.link")->content.set("");
   tree.update(form.view());
-  check(ui::enabled(tree.find("apply")->element), "an optional key emptied leaves Apply enabled");
+  form.field("apps.maps.schemes.Paper.link")->entered = "";
+  tree.update(form.view());
+  check(tree.find("status")->element.label == form.status,
+        "an optional key emptied needs no value");
   check(form.apply(*registry, error) && !registry->get("apps.maps.schemes.Paper.link") &&
             registry->get("apps.maps.schemes.Paper.background")->asString() == "#FFFFFF",
-        "and Apply unsets it, keeping the rest of its entry");
+        "and saving unsets it, keeping the rest of its entry");
   form.field("apps.maps.schemes.Paper.link")->content.set("https://example.com/");
   check(form.apply(*registry, error), "an optional key is written again");
   form.restoreDefaults();
   check(form.field("apps.maps.schemes.Paper.link")->content.get().empty() &&
             form.apply(*registry, error) && !registry->get("apps.maps.schemes.Paper.link"),
         "Restore defaults empties an optional key its schema ships no value for");
+
+  // Enter in the new entry's name adds it, as Add does.
+  map->name.set("Typed");
+  tree.update(form.view());
+  check(tree.act(tree.find("apps.maps.schemes-name")->id, ui::Act::Focus) &&
+            tree.key(ui::Key::Enter) && Form::entryNames(*map).back() == "Typed",
+        "Enter in a new entry's name adds it");
   removeTree(root);
 }
 
@@ -1135,6 +1154,8 @@ void colorPicker() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
   Form form;
+  std::vector<Form::Saving> asked;
+  form.save = [&](Form::Saving when) { asked.push_back(when); };
   form.build(*registry);
   form.select("apps.example");
   tree.update(form.view());
@@ -1149,20 +1170,78 @@ void colorPicker() {
     panel = ui::ColorPicker::panel(tree);
     tree.press(panel.spectrum.x, panel.spectrum.y);
     tree.release(panel.spectrum.x, panel.spectrum.y);
-    check(field->content.get() == "#FFFFFF" && form.status == "Preview updated; not yet applied.",
-          "Settings picker edits the form's preview binding");
+    check(field->content.get() == "#FFFFFF" && !asked.empty() &&
+              asked.back() == Form::Saving::Settled && field->entered == "#FFFFFF",
+          "Settings picker edits the form's binding and asks to save once it settles");
     Diagnostic error;
-    check(form.apply(*registry, error) &&
+    check(form.apply(*registry, error, true) &&
               registry->get("apps.example.color")->asString() == "#FFFFFF",
-          "Apply persists a picked color through schema validation");
+          "saving persists a picked color through schema validation");
     field->content.set("#XYZ123");
-    check(!form.apply(*registry, error) && error.path == "apps.example.color",
-          "invalid direct hex input is rejected by Apply");
+    check(!form.apply(*registry, error) && error.path == "apps.example.color" &&
+              field->content.get() == "#XYZ123",
+          "invalid direct hex input is refused, and stays to be corrected");
     form.restoreDefaults();
     tree.update(form.view());
     check(field->content.get() == "#123456" && ui::ColorPicker::panel(tree).color.rgb() == 0x123456,
           "Restore defaults updates the shared color binding and open panel");
   }
+  removeTree(root);
+}
+
+// Each of a form's edits asks to be saved once it is complete: typing once the field is left or
+// Enter is pressed, and Restore defaults once it is confirmed.
+void savingEdits() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  Form form;
+  std::vector<Form::Saving> asked;
+  form.save = [&](Form::Saving when) { asked.push_back(when); };
+  form.build(*registry);
+  form.select("apps.example");
+  ui::Tree tree;
+  auto declare = [&] {
+    tree.update(form.view());
+    tree.layout(400, 660);
+  };
+  declare();
+  auto *name = form.field("apps.example.name");
+  auto box = tree.find("apps.example.name")->bounds;
+  click(tree, box.x + 4, box.y + 10);
+  name->content.set("Typed");
+  declare();
+  check(asked.empty() && name->entered != "Typed", "typing asks for nothing");
+  check(tree.key(ui::Key::Tab) && asked.size() == 1 && asked.back() == Form::Saving::Now &&
+            name->entered == "Typed",
+        "leaving the field finishes the edit and asks to save it at once");
+  declare();
+  click(tree, box.x + 4, box.y + 10);
+  name->content.set("Entered");
+  declare();
+  check(tree.key(ui::Key::Enter) && asked.size() == 2 && name->entered == "Entered",
+        "so does Enter in it");
+
+  // The press on Restore defaults leaves the field, which finishes its edit again.
+  auto reset = tree.find("reset")->bounds;
+  click(tree, reset.x + 4, reset.y + 4);
+  declare();
+  const auto before = asked.size();
+  check(tree.find("reset-confirm") && tree.find("reset-cancel") && !tree.find("reset") &&
+            name->content.get() == "Entered",
+        "Restore defaults asks first, and changes nothing yet");
+  auto cancel = tree.find("reset-cancel")->bounds;
+  click(tree, cancel.x + 4, cancel.y + 4);
+  declare();
+  check(tree.find("reset") && asked.size() == before && name->content.get() == "Entered",
+        "Cancel leaves the settings as they were");
+  click(tree, reset.x + 4, reset.y + 4);
+  declare();
+  auto confirm = tree.find("reset-confirm")->bounds;
+  click(tree, confirm.x + 4, confirm.y + 4);
+  declare();
+  check(tree.find("reset") && name->content.get() == "My Desktop" && asked.size() == before + 1 &&
+            asked.back() == Form::Saving::Now,
+        "Restore puts the defaults back and asks to save them at once");
   removeTree(root);
 }
 
@@ -1195,10 +1274,10 @@ void controls() {
             !tree.find("apps.example.name"),
         "only the chosen domain's settings are shown");
 
-  // A read-only key is shown and cannot be edited, and its empty value does not hold Apply back.
+  // A read-only key is shown and cannot be edited, and its empty value needs none.
   check(form.field("system.boot.traceCategories")->readOnly &&
-            ui::enabled(tree.find("apply")->element),
-        "a read-only key is a label that leaves Apply enabled");
+            tree.find("status")->element.label.empty(),
+        "a read-only key is a label that needs no value");
 
   // Down on the focused list chooses the next domain, and the form shows its settings instead.
   check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "pages"), "Tab reaches the list first");
@@ -1316,20 +1395,22 @@ void controls() {
 
   name->content.set("");
   tree.update(form.view());
-  check(!ui::enabled(tree.find("apply")->element), "an empty required field disables Apply");
+  check(tree.find("status")->element.label == form.status,
+        "a required field being emptied is not named while it is typed");
+  name->entered = "";
   form.select("system.display");
   tree.update(form.view());
-  check(tree.find("status")->element.label.starts_with("Apply needs a value for ") &&
-            tree.find("status")->element.label.ends_with(" / Example name."),
-        "the status line names the empty field, though another domain is shown");
+  check(tree.find("status")->element.label.ends_with(" / Example name needs a value."),
+        "the status line names it once its edit is finished, though another domain is shown");
   form.select("apps.example");
   name->content.set("My Desktop");
+  name->entered = "My Desktop";
   tree.update(form.view());
   check(tree.find("status")->element.label == form.status,
         "and shows the form's status again once it has a value");
   check(form.field("apps.example.note")->content.get().empty() &&
-            ui::enabled(tree.find("apply")->element),
-        "a string the schema lets be empty leaves Apply enabled");
+            tree.find("status")->element.label == form.status,
+        "a string the schema lets be empty needs no value");
 
   // Applying writes each domain's own file, and a fresh registry reads them back.
   scale->content.set("1.25");
@@ -1344,6 +1425,17 @@ void controls() {
             reopened.get("apps.example.flags")->asArray().size() == 8,
         "each domain's values reached its own file");
 
+  // Saving what is complete leaves an edit still being typed in its control, until it is finished.
+  name->content.set("Half typed");
+  check(form.apply(*registry, error, true) &&
+            registry->get("apps.example.name")->asString() == "My Desktop" &&
+            name->content.get() == "Half typed",
+        "a save of complete edits leaves one still being typed");
+  name->entered = name->content.get();
+  check(form.apply(*registry, error, true) &&
+            registry->get("apps.example.name")->asString() == "Half typed",
+        "and saves it once it is finished");
+
   // A field that will not parse as its schema type is refused before anything is written, and one
   // that parses but breaks a constraint is refused by the schema. Both name the fully-qualified key
   // rather than the tail of it, because that is what the person typed and what the CLI would take.
@@ -1353,6 +1445,10 @@ void controls() {
   scale->content.set("9");
   check(!form.apply(*registry, error) && error.path == "system.display.scale",
         "a value outside the schema's range names the key it came from");
+  rotation->content.set("0");
+  check(!form.apply(*registry, error) && error.path == "system.display.scale" &&
+            registry->get("apps.example.rotation")->asInteger() == 0 && scale->content.get() == "9",
+        "a refused edit stays in its control and keeps no other from being saved");
   Registry unchanged(registry->roots());
   diagnostics.clear();
   check(unchanged.load(diagnostics) && unchanged.get("system.display.scale")->asNumber() == 1.25,
@@ -2382,8 +2478,8 @@ void pages() {
   form.select("privacy");
   tree.update(form.view());
   check(form.selected() == "privacy" && shown == 1 && tree.find("page-text") &&
-            !tree.find("apply") && !tree.find("system.boot.traceCategories"),
-        "selecting a page brings it up to date and shows it without Apply or settings");
+            !tree.find("reset") && !tree.find("system.boot.traceCategories"),
+        "selecting a page brings it up to date and shows it without Restore defaults or settings");
 
   form.select("system.display");
   tree.update(form.view());
@@ -2437,7 +2533,7 @@ void fixedFooter() {
   tree.measure([](std::string_view value) { return float(value.size()) * 6; });
   tree.layout(400, 220);
   auto category = tree.find("pages")->bounds;
-  auto apply = tree.find("apply")->bounds;
+  auto reset = tree.find("reset")->bounds;
   auto status = tree.find("status")->bounds;
   auto viewport = tree.find("settings")->bounds;
   auto footer = tree.find("footer")->bounds;
@@ -2451,9 +2547,9 @@ void fixedFooter() {
   auto same = [](ui::Rect a, ui::Rect b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
   };
-  check(same(category, tree.find("pages")->bounds) && same(apply, tree.find("apply")->bounds) &&
+  check(same(category, tree.find("pages")->bounds) && same(reset, tree.find("reset")->bounds) &&
             same(status, tree.find("status")->bounds),
-        "scrolling and rebuilding keep the list, Apply and status fixed");
+        "scrolling and rebuilding keep the list, Restore defaults and status fixed");
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Tab);
   auto field = tree.find("apps.example.name")->bounds;
@@ -2491,7 +2587,7 @@ void formLayout() {
         "the status bar spans the window's bottom edge and says the form's status, without help");
   check(edge.height == 2 && edge.width == pane.width &&
             edge.y >= tree.find("settings")->bounds.y + tree.find("settings")->bounds.height &&
-            edge.y + edge.height < tree.find("apply")->bounds.y,
+            edge.y + edge.height < tree.find("reset")->bounds.y,
         "an etched line divides the settings from their buttons");
 
   form.select("apps.example");
@@ -2724,7 +2820,7 @@ void richForm() {
   declare(tree);
   auto *remove = tree.find("apps.rich.servers-remove");
   click(tree, remove->bounds.x + 4, remove->bounds.y + 4);
-  check(form.apply(*registry, error), "Apply writes a list");
+  check(form.apply(*registry, error), "saving writes a list");
   const auto *written = registry->get("apps.rich.servers");
   check(written && written->isArray() && written->asArray().size() == 2 &&
             written->asArray()[0].asString() == "b" && written->asArray()[1].asString() == "c",
@@ -2744,9 +2840,12 @@ void richForm() {
   auto *opens = form.mapAt("apps.rich.opens");
   check(form.addEntry(*opens, "text/plain"), "an entry is added to a map of single values");
   declare(tree);
-  check(tree.find("status")->element.label.ends_with("Opens / text/plain / Application.") &&
-            !ui::enabled(tree.find("apply")->element),
-        "a new entry of a single value needs that value before Apply");
+  check(tree.find("status")->element.label.ends_with(
+            "Opens / text/plain / Application needs a value."),
+        "a new entry of a single value needs that value before it is saved");
+  check(form.apply(*registry, error) && !registry->get("apps.rich.opens.text/plain") &&
+            Form::entryNames(*opens) == std::vector<std::string>{"text/plain"},
+        "and waits in the form for it, though the rest is saved");
   auto *chosen = form.field("apps.rich.opens.text/plain");
   check(chosen && tree.find("apps.rich.opens.text|plain")->element.role() == ui::Role::ComboBox &&
             tree.semantics("apps.rich.opens.text|plain")->options.front() == "Text editor",
@@ -2761,7 +2860,7 @@ void richForm() {
   check(nets && nets->noun == "net" && form.addEntry(*nets, "home"), "an array entry is added");
   auto *join = form.field("apps.rich.nets.#0.join");
   check(join && join->flag.get(), "an added array entry starts at its schema's defaults");
-  check(form.apply(*registry, error), "Apply writes an array of objects");
+  check(form.apply(*registry, error), "saving writes an array of objects");
   check(registry->set(
             "apps.rich.nets",
             [] {
@@ -2782,7 +2881,7 @@ void richForm() {
             !tree.find("apps.rich.nets.#0.join") && !tree.find("apps.rich.nets.#1.secret"),
         "only the chosen entry is shown, without the member that names it or a hidden one");
   form.field("apps.rich.nets.#0.join")->flag.set(false);
-  check(form.removeEntry(*nets, "work") && form.apply(*registry, error), "Apply writes the array");
+  check(form.removeEntry(*nets, "work") && form.apply(*registry, error), "saving writes the array");
   const auto *array = registry->get("apps.rich.nets");
   check(array && array->asArray().size() == 1 &&
             array->asArray()[0].find("join")->asBoolean() == false &&
@@ -6064,6 +6163,7 @@ int tests(const char *output) {
   popupLists();
   colorPicker();
   controls();
+  savingEdits();
   pages();
   replacingPages();
   fixedFooter();

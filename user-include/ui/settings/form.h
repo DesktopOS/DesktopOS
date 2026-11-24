@@ -8,6 +8,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <settings/path.h>
 #include <settings/registry.h>
 #include <string>
@@ -22,8 +23,9 @@ namespace desktop::settings {
 // window, or an application's own in its settings window.
 //
 // With more than one domain, a list down the window's left side chooses one, and the form shows
-// that domain's settings beside it. Edits in a domain are kept while another is shown, and Apply
-// writes every domain's edits. The list also names the window's own pages (Page).
+// that domain's settings beside it. The list also names the window's own pages (Page). Each edit
+// is saved once it is complete, as its control says (Saving): a choice as it is made, a slider once
+// it stops moving and typing once it is finished.
 //
 // One control per leaf key, chosen by the schema, as apps/settings/README.md tabulates. Each
 // setting has its label in a column every domain's labels share, and its control beside it. Objects
@@ -35,8 +37,8 @@ namespace desktop::settings {
 // setting here; this file names none.
 class Form {
 public:
-  // What one control edits. Text or a flag holds the preview; sliders mirror the numeric text.
-  // `type` converts it back to a Value of the right kind on apply.
+  // What one control edits. Text or a flag holds the edit; sliders mirror the numeric text.
+  // `type` converts it back to a Value of the right kind as it is saved.
   struct Map;
 
   struct Field {
@@ -72,13 +74,16 @@ public:
     // that differs from it has been edited, and only edited controls are written back.
     std::string loaded;
     bool loadedFlag = false;
+    // Its content when its control last said the edit was complete: a choice made, a slider moved
+    // or typing finished. Typed since, it is not written until typing is finished (ready).
+    std::string entered;
     // Set when the store's value changed during an edit. The edit is kept, and the caption shows
     // the new value while they differ.
     bool external = false;
   };
 
   // One entry of a map, and the controls of its settings. Edits to the list are kept here until
-  // Apply, like edits to a control.
+  // they are saved, like edits to a control.
   struct Entry {
     std::string name;
     std::string key; // its settings' prefix: the map's key and its name, or its place in an array
@@ -107,8 +112,8 @@ public:
 
   // A page of the window's own in place of a domain's settings, such as the Settings window's
   // Privacy page. The list of pages names them among the system's domains. A page acts as it is
-  // used, so it has no Apply or Restore defaults, and the status bar shows its own status rather
-  // than the form's.
+  // used, as the form does, but has no Restore defaults, and the status bar shows its own status
+  // rather than the form's.
   struct Page {
     std::string name;    // as select names it, such as "privacy"
     std::string heading; // as the list of pages shows it
@@ -125,9 +130,13 @@ public:
   std::vector<Page> pages;
 
   ui::Lifetime lifetime;
-  bool busy = false;
-  std::string status = "Preview preferences; changes stay in this window.";
-  std::function<void()> save;
+  std::string status;
+
+  // When an edit is saved: at once, as a check box's is, or once its control settles, as a slider's
+  // is when it stops moving, so that a run of changes is written once.
+  enum class Saving : uint8_t { Now, Settled };
+  // Asks for the edits to be saved (apply). Unset, as in the host test, nothing is asked.
+  std::function<void(Saving)> save;
 
   // How wide the settings and the buttons below them are, scroll bar included, when an
   // application's settings window opens. They grow and shrink with the window after that.
@@ -224,7 +233,7 @@ public:
 
   // Loads one domain's current values after its store changed. Unedited controls show the new
   // value. Edited controls keep their edit: the new value becomes the comparison baseline, and the
-  // caption shows it until they agree or the edit is applied. Read-only keys have no edits to keep.
+  // caption shows it until they agree or the edit is saved. Read-only keys have no edits to keep.
   // False if no control's value changed.
   bool refresh(const Registry &registry, std::string_view domain) {
     bool changed = false, kept = false;
@@ -253,15 +262,15 @@ public:
       }
     }
     if (kept) {
-      status = "Changed elsewhere while being edited here; Apply keeps the edits.";
+      status = "Changed elsewhere while being edited here; finishing the edit saves it over that.";
     } else if (changed) {
       status = "Updated with a change made elsewhere.";
     }
     return changed;
   }
 
-  // Resets the shown domain's controls to their schema defaults, without writing anything. Other
-  // domains are left as they are, since their settings are not on screen.
+  // Resets the shown domain's controls to their schema defaults, and saves them. Other domains are
+  // left as they are, since their settings are not on screen.
   void restoreDefaults() {
     const auto *group = shownGroup();
     if (!group) {
@@ -277,65 +286,93 @@ public:
       if (const auto *fallback = element(field, node ? node->find("default") : nullptr)) {
         set(field, *fallback);
       } else if (unsettable(field)) {
-        field.content.set(std::string());
+        clear(field);
       }
     }
-    status = "Preview defaults restored for " + group->heading + ".";
+    status = "Restored the defaults of " + group->heading + ".";
+    request(Saving::Now);
   }
 
-  // Writes edited controls back, one domain at a time. A domain is the unit of a file and of
-  // validation, so each is updated atomically and saved separately; the first that fails validation
-  // stops the rest, and those already written stay written. Unedited keys are not written, so
-  // values saved by another writer are preserved. An array is written whole when any element was
-  // edited.
+  // Writes the edits that are complete, one domain at a time: with `finished`, as the window saves
+  // them, those whose control said they are (ready), and otherwise every edit, as closing the
+  // window does. A domain is the unit of a file and of validation, so its edits are set together
+  // and saved, or where the store refuses them together, one at a time, so that one it refuses does
+  // not keep the rest from being saved. An edit not complete, without a value yet or refused stays
+  // in its control to be finished or corrected, and the rest are loaded again from the store, so an
+  // edit typed as "1.50" shows as the saved "1.5". Unedited keys are not written, so values saved
+  // by another writer are kept. An array is written whole when any element was edited. False, with
+  // `error` naming the first edit refused, if any was.
   //
   // A map's entries are put back first, then removed, then its controls are written with the rest,
   // so an entry restored to its defaults and then edited keeps the edit.
-  bool apply(Registry &registry, Diagnostic &error) {
+  bool apply(Registry &registry, Diagnostic &error, bool finished = false) {
+    Outcome outcome;
     for (const auto &group : groups_) {
       Changes changes;
-      if (!collect(group, changes, error)) {
-        return false;
-      }
+      collect(group, changes, finished, outcome);
       if (changes.empty()) {
         continue;
       }
       auto *store = registry.domain(group.name);
       if (store == nullptr) {
-        error = {group.name, "is not an installed settings domain"};
-        return false;
+        outcome.refuse({group.name, "is not an installed settings domain"});
+        continue;
       }
       // A store uses paths within its domain, so the domain name is stripped on the way in and
       // added back to any key it reports, so failures name the full key the user typed.
       auto relative = [&group](const std::string &key) {
         return key.substr(group.name.size() + 1);
       };
-      bool written = true;
+      auto refuse = [&](const std::string &key, Diagnostic why) {
+        why.path = why.path.empty() ? group.name : group.name + "." + why.path;
+        outcome.refuse(std::move(why));
+        changes.held.insert(key);
+      };
       for (const auto &key : changes.resets) {
-        written = written && store->reset(relative(key), error);
+        if (Diagnostic why; !store->reset(relative(key), why)) {
+          refuse(key, std::move(why));
+        }
       }
       for (const auto &key : changes.removals) {
-        written = written && store->remove(relative(key), error);
+        if (Diagnostic why; !store->remove(relative(key), why)) {
+          refuse(key, std::move(why));
+        }
       }
-      for (auto &update : changes.updates) {
+      auto updates = changes.updates;
+      for (auto &update : updates) {
         update.path = relative(update.path);
       }
-      if (!written || (!changes.updates.empty() && !store->setMany(changes.updates, error)) ||
-          !store->save(error)) {
-        error.path = error.path.empty() ? group.name : group.name + "." + error.path;
-        return false;
+      if (Diagnostic together; !updates.empty() && !store->setMany(updates, together)) {
+        for (size_t index = 0; index < updates.size(); ++index) {
+          if (Diagnostic why; !store->set(updates[index].path, updates[index].value, why)) {
+            refuse(changes.updates[index].path, std::move(why));
+          }
+        }
       }
-      // Reloaded from the store, so an edit typed as "1.50" shows as the saved "1.5".
+      // Nothing of the domain reached its file, so every edit stays to be saved again.
+      if (Diagnostic why; !store->save(why)) {
+        why.path = why.path.empty() ? group.name : group.name + "." + why.path;
+        outcome.refuse(std::move(why));
+        continue;
+      }
       for (size_t index = group.first; index < group.first + group.count; ++index) {
         auto &field = *fields_[index];
         if (field.map) {
-          loadMap(*field.map, registry);
-        } else {
+          const auto &key = field.map->key;
+          if (std::ranges::none_of(changes.held, [&](const std::string &held) {
+                return held == key || held.starts_with(key + ".");
+              })) {
+            loadMap(*field.map, registry);
+          }
+        } else if (!changes.held.contains(field.key)) {
           loadField(field, registry);
         }
       }
     }
-    return true;
+    if (outcome.refused) {
+      error = outcome.error;
+    }
+    return !outcome.refused;
   }
 
   // Adds an entry to a map, with its settings at the entry schema's defaults, and shows it.
@@ -364,13 +401,15 @@ public:
         // Written with the entry, as it is what names it.
         if (!map.titleKey.empty() && field->key == path::join(entry->key, map.titleKey)) {
           field->content.set(name);
+          field->entered = name;
         }
       }
       map.entries.push_back(std::move(entry));
     }
     map.selected.set(name);
     map.name.set(std::string());
-    status = "Added " + name + "; not yet applied.";
+    status = "Added " + name + ".";
+    request(Saving::Now);
     return true;
   }
 
@@ -385,7 +424,8 @@ public:
     entry->removed = true;
     const auto names = entryNames(map);
     map.selected.set(names.empty() ? std::string() : names.front());
-    status = "Removed " + name + "; not yet applied.";
+    status = "Removed " + name + ".";
+    request(Saving::Now);
     return true;
   }
 
@@ -461,7 +501,7 @@ public:
     if (const auto *page = shownPage()) {
       said = page->status ? page->status() : std::string();
     } else {
-      const auto needed = busy ? std::string() : missing();
+      const auto needed = missing();
       said = needed.empty() ? status : needed;
     }
     return column("window", {std::move(body), statusBar("status-bar", {label("status", said)})},
@@ -604,30 +644,40 @@ private:
         ++index;
       }
     }
-    // Apply is the default, so Enter in a field applies the form.
-    const bool ready = !busy && missing().empty();
-    auto apply = defaultButton("apply", busy ? "Applying..." : "Apply",
-                               {lifetime.token(),
-                                [this] {
-                                  if (save) {
-                                    save();
-                                  }
-                                }},
-                               ready);
-    auto reset = button("reset", "Restore defaults",
-                        {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
     close();
     auto settings = flow("settings", std::move(sections), kColumn);
     settings.height = fill();
-    auto keyed =
-        column(shownGroup() ? shownGroup()->name : std::string("none"), {std::move(settings)});
+    const auto *group = shownGroup();
+    auto keyed = column(group ? group->name : std::string("none"), {std::move(settings)});
     keyed.height = fill();
     contents.push_back(std::move(keyed));
+    // Restore defaults saves at once, as every edit does, and can take away what a person added,
+    // such as a color scheme, so it asks first, in place.
+    std::vector<Element> actions;
+    if (group && (confirming_ == group->name)) {
+      // The question takes the row's room, so it is not clipped short of it.
+      auto question = label("reset-question", "Restore every setting here to its default?");
+      question.width = fill();
+      actions = {
+          std::move(question),
+          button("reset-cancel", "Cancel", {lifetime.token(), [this] { confirming_.clear(); }}),
+          button("reset-confirm", "Restore", {lifetime.token(), [this] {
+                                                confirming_.clear();
+                                                restoreDefaults();
+                                              }})};
+    } else {
+      actions = {button("reset", "Restore defaults",
+                        {lifetime.token(),
+                         [this] {
+                           if (const auto *shown = shownGroup()) {
+                             confirming_ = shown->name;
+                           }
+                         }},
+                        group != nullptr),
+                 spacer("action-space")};
+    }
     contents.push_back(
-        column("footer",
-               {etchedLine("edge"),
-                row("actions", {std::move(reset), spacer("action-space"), std::move(apply)})},
-               {.gap = 8}));
+        column("footer", {etchedLine("edge"), row("actions", std::move(actions))}, {.gap = 8}));
     return column("pane", std::move(contents), {.gap = 8});
   }
 
@@ -668,13 +718,40 @@ private:
     }
   }
 
-  // What Apply writes to one domain: entries put back, entries removed, and values set.
+  // What saving writes to one domain: entries put back, entries removed and values set, and the
+  // keys of the edits it leaves in their controls, not yet complete or refused.
   struct Changes {
     std::vector<std::string> resets;
     std::vector<std::string> removals;
     std::vector<SettingUpdate> updates;
+    std::set<std::string> held;
     bool empty() const { return resets.empty() && removals.empty() && updates.empty(); }
   };
+
+  // The first edit a save refused, if any.
+  struct Outcome {
+    Diagnostic error;
+    bool refused = false;
+    void refuse(Diagnostic why) {
+      if (!refused) {
+        error = std::move(why);
+        refused = true;
+      }
+    }
+  };
+
+  // Asks for the edits to be saved, if anything is listening.
+  void request(Saving when) {
+    if (save) {
+      save(when);
+    }
+  }
+
+  // An edit its control says is complete, saved at once or once it settles.
+  void changed(Field &field, Saving when) {
+    field.entered = field.content.get();
+    request(when);
+  }
 
   // Fields are constructed in place, since ui::State can be neither copied nor moved. They go to
   // the form, or to the map entry being built.
@@ -804,7 +881,7 @@ private:
     return entry && !entry->removed;
   }
 
-  // Whether a map holds edits Apply would write.
+  // Whether a map holds edits saving would write.
   static bool pending(const Map &map) {
     for (const auto &entry : map.entries) {
       if (entry->added || entry->removed || entry->reset) {
@@ -820,8 +897,8 @@ private:
   }
 
   // Puts a map back to the entries its schema ships, with their shipped settings: others go, and a
-  // shipped entry removed earlier comes back. Nothing is written until Apply, which puts each
-  // shipped entry back to the layers below the user's.
+  // shipped entry removed earlier comes back. Saving puts each shipped entry back to the layers
+  // below the user's.
   void restoreMap(Map &map) {
     const auto *shipped = map.node->find("default");
     if (!map.titleKey.empty()) {
@@ -889,7 +966,7 @@ private:
         set(*field, *value);
       } else if (unsettable(*field)) {
         field->loaded.clear();
-        field->content.set(std::string());
+        clear(*field);
       }
       field->external = false;
     }
@@ -1118,23 +1195,43 @@ private:
     return field.title + " [changed elsewhere to " + stored + "]";
   }
 
+  // Shows a value, as complete as a choice made.
   static void set(Field &field, const Value &value) {
     if (field.type == "boolean") {
       field.flag.set(value.isBoolean() && value.asBoolean());
       return;
     }
     field.content.set(text::format(value));
+    field.entered = field.content.get();
   }
 
-  // What keeps Apply disabled: the first edit, in any domain and not only the one shown, that Apply
-  // would write without a value, named by where it is; nothing when every edit has one. A field
-  // Apply leaves alone may be empty: an optional key the store does not hold, such as a plumbing
-  // rule's file when the rule makes a URL. So may one Apply resets (unsettable).
+  // Empties a field, as complete as a choice made.
+  static void clear(Field &field) {
+    field.content.set(std::string());
+    field.entered.clear();
+  }
+
+  // Whether its edit is complete: its control said so, or it has no text to type.
+  static bool ready(const Field &field) {
+    return field.type == "boolean" || field.content.get() == field.entered;
+  }
+
+  // Whether an edit is complete but has no value to write: empty, where the schema has no empty
+  // spelling and emptying it does not unset it.
+  static bool blank(const Field &field) {
+    return field.type != "boolean" && field.type != "object" && field.type != "array" &&
+           !field.map && field.content.get().empty() && !emptyAllowed(field) && !unsettable(field);
+  }
+
+  // What waits for a value before it can be saved: the first complete edit, in any domain and not
+  // only the one shown, that has none, named by where it is; nothing when every edit has one. A
+  // field left alone may be empty: an optional key the store does not hold, such as a plumbing
+  // rule's file when the rule makes a URL. So may one that emptying resets (unsettable), and one
+  // still being typed.
   std::string missing() const {
     auto filled = [](const std::vector<std::unique_ptr<Field>> &fields, const Field &field) {
-      return field.type == "object" || field.type == "boolean" || field.type == "array" ||
-             field.map || field.readOnly || !field.content.get().empty() || emptyAllowed(field) ||
-             unsettable(field) || !written(fields, 0, fields.size(), field);
+      return field.readOnly || !ready(field) || !blank(field) ||
+             !written(fields, 0, fields.size(), field);
     };
     // The domain's heading, then an array element's array, as their headings show them.
     auto place = [this](const Field &field) {
@@ -1157,7 +1254,7 @@ private:
     };
     for (const auto &field : fields_) {
       if (!filled(fields_, *field)) {
-        return "Apply needs a value for " + place(*field) + titled(fields_, *field) + ".";
+        return place(*field) + titled(fields_, *field) + " needs a value.";
       }
     }
     for (const auto &map : maps_) {
@@ -1166,8 +1263,8 @@ private:
           // An entry that is one value has nothing to write until it has that value.
           const bool empty = entry->added && scalar(*map) && field->content.get().empty();
           if (!entry->removed && (empty || !filled(entry->fields, *field))) {
-            return "Apply needs a value for " + place(*field) + map->title + " / " + entry->name +
-                   " / " + titled(entry->fields, *field) + ".";
+            return place(*field) + map->title + " / " + entry->name + " / " +
+                   titled(entry->fields, *field) + " needs a value.";
           }
         }
       }
@@ -1185,7 +1282,7 @@ private:
     return !minimum || (minimum->isInteger() && minimum->asInteger() == 0);
   }
 
-  // Whether emptying a field unsets its key, which Apply then resets: one with no default and no
+  // Whether emptying a field unsets its key, which saving then resets: one with no default and no
   // empty spelling, such as a color a scheme makes from its accent unless it is given one. The
   // value of the layers below the user's, if they hold one, comes back.
   static bool unsettable(const Field &field) {
@@ -1194,27 +1291,23 @@ private:
            !emptyAllowed(field);
   }
 
-  bool collect(const Group &group, Changes &changes, Diagnostic &error) const {
+  void collect(const Group &group, Changes &changes, bool finished, Outcome &outcome) const {
     for (size_t index = group.first; index < group.first + group.count; ++index) {
       const auto &field = *fields_[index];
       if (field.map) {
-        if (!collectMap(*field.map, changes, error)) {
-          return false;
-        }
+        collectMap(*field.map, changes, finished, outcome);
         continue;
       }
-      if (!collectField(fields_, group.first, group.count, field, changes, error)) {
-        return false;
-      }
+      collectField(fields_, group.first, group.count, field, changes, finished, outcome);
     }
-    return true;
   }
 
   // An entry added here is written as an empty object, which takes its entry schema's defaults,
-  // then with any of its settings edited since.
-  static bool collectMap(const Map &map, Changes &changes, Diagnostic &error) {
+  // then with any of its settings edited since. One that is a single value waits for it.
+  static void collectMap(const Map &map, Changes &changes, bool finished, Outcome &outcome) {
     if (!map.titleKey.empty()) {
-      return collectArray(map, changes, error);
+      collectArray(map, changes, finished, outcome);
+      return;
     }
     for (const auto &entry : map.entries) {
       const auto &key = entry->key;
@@ -1224,6 +1317,13 @@ private:
         }
         continue;
       }
+      if (entry->added && scalar(map) &&
+          std::ranges::none_of(entry->fields, [&](const auto &field) {
+            return written(entry->fields, 0, entry->fields.size(), *field);
+          })) {
+        changes.held.insert(key);
+        continue;
+      }
       if (entry->reset) {
         changes.resets.push_back(key);
       }
@@ -1231,17 +1331,14 @@ private:
         changes.updates.push_back({key, Value(Value::Object{})});
       }
       for (const auto &field : entry->fields) {
-        if (!collectField(entry->fields, 0, entry->fields.size(), *field, changes, error)) {
-          return false;
-        }
+        collectField(entry->fields, 0, entry->fields.size(), *field, changes, finished, outcome);
       }
     }
-    return true;
   }
 
   // An array is written whole if any entry changed: each element as it was, with what was edited
-  // of it, so members the form has no control for are kept.
-  static bool collectArray(const Map &map, Changes &changes, Diagnostic &error) {
+  // of it, so members the form has no control for are kept. One edit not ready holds it all.
+  static void collectArray(const Map &map, Changes &changes, bool finished, Outcome &outcome) {
     bool changed = false;
     Value::Array elements;
     for (const auto &entry : map.entries) {
@@ -1255,9 +1352,15 @@ private:
           continue;
         }
         changed = true;
+        Diagnostic why;
         Value single;
-        if (!value(*field, single, error)) {
-          return false;
+        if (waits(entry->fields, 0, entry->fields.size(), *field, finished, why) ||
+            !value(*field, single, why)) {
+          if (!why.message.empty()) {
+            outcome.refuse(std::move(why));
+          }
+          changes.held.insert(map.key);
+          return;
         }
         element.setPath(field->key.substr(entry->key.size() + 1), std::move(single));
       }
@@ -1266,39 +1369,63 @@ private:
     if (changed) {
       changes.updates.push_back({map.key, Value(std::move(elements))});
     }
-    return true;
   }
 
-  // One control's edit, if it has one. An array's elements are among `fields[first, first+count)`,
-  // and the array is written whole when any element was edited. An unsettable field emptied is
-  // reset.
-  static bool collectField(const std::vector<std::unique_ptr<Field>> &fields, size_t first,
-                           size_t count, const Field &field, Changes &changes, Diagnostic &error) {
+  // Whether an edit, or for an array element any of its array's, waits in its control: being typed
+  // with `finished`, without a value, or, saying why, not of its type.
+  static bool waits(const std::vector<std::unique_ptr<Field>> &fields, size_t first, size_t count,
+                    const Field &field, bool finished, Diagnostic &why) {
+    auto one = [&](const Field &each) {
+      if ((finished && !ready(each)) || blank(each)) {
+        return true;
+      }
+      Value parsed;
+      return !(unsettable(each) && each.content.get().empty()) && !value(each, parsed, why);
+    };
+    if (!field.array) {
+      return one(field);
+    }
+    for (size_t index = first; index < first + count; ++index) {
+      const auto &other = *fields[index];
+      if (other.array && other.key == field.key && one(other)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // One control's edit, if it has one and it is complete. An array's elements are among
+  // `fields[first, first+count)`, and the array is written whole when any element was edited. An
+  // unsettable field emptied is reset.
+  static void collectField(const std::vector<std::unique_ptr<Field>> &fields, size_t first,
+                           size_t count, const Field &field, Changes &changes, bool finished,
+                           Outcome &outcome) {
     if (field.type == "object" || field.readOnly || !written(fields, first, count, field)) {
-      return true;
+      return;
+    }
+    if (Diagnostic why; waits(fields, first, count, field, finished, why)) {
+      if (!why.message.empty()) {
+        outcome.refuse(std::move(why));
+      }
+      changes.held.insert(field.key);
+      return;
     }
     if (unsettable(field) && field.content.get().empty()) {
       changes.resets.push_back(field.key);
-      return true;
+      return;
     }
+    Value single;
+    Diagnostic why;
+    (void)value(field, single, why);
     auto &updates = changes.updates;
     if (field.array) {
       if (updates.empty() || updates.back().path != field.key) {
         updates.push_back({field.key, Value(Value::Array{})});
       }
-      Value element;
-      if (!value(field, element, error)) {
-        return false;
-      }
-      updates.back().value.asArray().push_back(std::move(element));
-      return true;
-    }
-    Value single;
-    if (!value(field, single, error)) {
-      return false;
+      updates.back().value.asArray().push_back(std::move(single));
+      return;
     }
     updates.push_back({field.key, std::move(single)});
-    return true;
   }
 
   static bool written(const std::vector<std::unique_ptr<Field>> &fields, size_t first, size_t count,
@@ -1480,10 +1607,9 @@ private:
     // A check box carries its own title after the box, as in Windows, so its label column is empty
     // and the box lines up with the other controls.
     if (field.type == "boolean") {
-      into.push_back(indicated(
-          id + "-row", label(id + "-label", ""),
-          checkbox(id, title(field), field.flag.bind(),
-                   {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }})));
+      into.push_back(indicated(id + "-row", label(id + "-label", ""),
+                               checkbox(id, title(field), field.flag.bind(),
+                                        {lifetime.token(), [this] { request(Saving::Now); }})));
       return;
     }
     if (field.type == "array") {
@@ -1500,9 +1626,9 @@ private:
       std::vector<Element> choices;
       for (size_t i = 0; i < field.choices.size(); ++i) {
         auto spelling = text::format(field.choices[i]);
-        choices.push_back(radioButton(
-            id + "-" + spelling, field.titles[i], spelling, field.content.bind(),
-            {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
+        choices.push_back(
+            radioButton(id + "-" + spelling, field.titles[i], spelling, field.content.bind(),
+                        {lifetime.token(), [this, &field] { changed(field, Saving::Now); }}));
       }
       into.push_back(indicated(id + "-choices", label(id + "-name", title(field)),
                                column(id + "-options", std::move(choices)), true));
@@ -1528,11 +1654,10 @@ private:
             std::find(names.begin(), names.end(), field.content.get()) == names.end()) {
           names.push_back(field.content.get());
         }
-        into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
-                                {comboBox(id, std::move(names), field.content.bind(),
-                                          {lifetime.token(), [this] {
-                                             status = "Preview updated; not yet applied.";
-                                           }})}));
+        into.push_back(labelled(
+            id + "-row", label(id + "-label", title(field)),
+            {comboBox(id, std::move(names), field.content.bind(),
+                      {lifetime.token(), [this, &field] { changed(field, Saving::Now); }})}));
         return;
       }
     }
@@ -1544,9 +1669,14 @@ private:
     }
     if (auto range = rangeOf(field.type, schema, "spin")) {
       std::vector<Element> controls;
-      controls.push_back(spinBox(
-          id, field.title, field.content.bind(), {range->minimum, range->maximum, range->step},
-          {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
+      // A step settles as a slider does; a number typed is saved once it is finished.
+      controls.push_back(
+          spinBox(id, field.title, field.content.bind(),
+                  {.minimum = range->minimum,
+                   .maximum = range->maximum,
+                   .step = range->step,
+                   .finished = {lifetime.token(), [this, &field] { changed(field, Saving::Now); }}},
+                  {lifetime.token(), [this, &field] { changed(field, Saving::Settled); }}));
       if (const auto *unit = schema->find("x-ui-unit"); unit && unit->isString()) {
         controls.push_back(label(id + "-unit", unit->asString()));
       }
@@ -1563,7 +1693,7 @@ private:
                           range->step, std::min(range->maximum - range->minimum, 10 * range->step),
                           {lifetime.token(), [this, &field, range = *range] {
                              slide(field, range);
-                             status = "Preview updated; not yet applied.";
+                             changed(field, Saving::Settled);
                            }});
       track.width = fill().atMost(kControl);
       auto readout = label(id + "-value", field.content.get() + unitOf(*schema, false));
@@ -1574,11 +1704,10 @@ private:
     }
     const auto *format = schema ? schema->find("format") : nullptr;
     if (field.type == "string" && format && format->isString() && format->asString() == "color") {
-      into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
-                              {colorPicker(id, title(field), field.content.bind(),
-                                           {lifetime.token(), [this] {
-                                              status = "Preview updated; not yet applied.";
-                                            }})}));
+      into.push_back(labelled(
+          id + "-row", label(id + "-label", title(field)),
+          {colorPicker(id, title(field), field.content.bind(),
+                       {lifetime.token(), [this, &field] { changed(field, Saving::Settled); }})}));
       return;
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));
@@ -1612,7 +1741,7 @@ private:
                                              field.content.set(text::format(field.choices[i]));
                                            }
                                          }
-                                         status = "Preview updated; not yet applied.";
+                                         changed(field, Saving::Now);
                                        }})}));
   }
 
@@ -1627,15 +1756,15 @@ private:
     if (!value.empty() && std::find(families.begin(), families.end(), value) == families.end()) {
       families.push_back(value);
     }
-    into.push_back(labelled(
-        id + "-row", label(id + "-label", title(field)),
-        {comboBox(id, std::move(families), field.content.bind(),
-                  {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }})}));
+    into.push_back(
+        labelled(id + "-row", label(id + "-label", title(field)),
+                 {comboBox(id, std::move(families), field.content.bind(),
+                           {lifetime.token(), [this, &field] { changed(field, Saving::Now); }})}));
   }
 
   // A list of values to add to, remove from and reorder: the rows, with what edits them beside
   // them, and below them a field to add one by. The whole list is the field's content, in its JSON
-  // spelling, so it loads, compares and applies as any other value does.
+  // spelling, so it loads, compares and saves as any other value does.
   void listControl(Field &field, const std::string &id, std::vector<ui::Element> &into) {
     using namespace ui;
     const auto values = listValues(field);
@@ -1648,11 +1777,11 @@ private:
       selected = rows.empty() ? std::nullopt : std::optional<size_t>(rows.size() - 1);
       field.row.set(selected);
     }
-    const bool any = selected.has_value() && !busy;
+    const bool any = selected.has_value();
     auto action = [this, &field](auto &&act) {
       return ui::Action{lifetime.token(), [this, &field, act] {
                           act(field);
-                          status = "Preview updated; not yet applied.";
+                          changed(field, Saving::Now);
                         }};
     };
     auto rowsBox = listBox(id, std::move(rows), field.row.bind());
@@ -1673,9 +1802,8 @@ private:
     auto typed = ui::field(id + "-item", "", field.item.bind(), {.compact = true});
     auto add = [this, &field] { addItem(field); };
     typed.action = {lifetime.token(), add};
-    auto adding =
-        row(id + "-add-row",
-            {std::move(typed), wide(button(id + "-add", "Add", {lifetime.token(), add}, !busy))});
+    auto adding = row(id + "-add-row", {std::move(typed),
+                                        wide(button(id + "-add", "Add", {lifetime.token(), add}))});
     into.push_back(labelled(
         id + "-row", label(id + "-label", title(field)),
         {column(id + "-editor",
@@ -1742,7 +1870,8 @@ private:
     field.row.set(at);
     field.item.set(std::string());
     setList(field, std::move(values));
-    status = "Added " + typed + "; not yet applied.";
+    status = "Added " + typed + ".";
+    changed(field, Saving::Now);
   }
 
   // The zones zoneTable lists, by region and sorted: America to New_York,
@@ -1824,14 +1953,14 @@ private:
                                    field.content.set(found == table.end() || found->second.empty()
                                                          ? chosen
                                                          : chosen + "/" + found->second.front());
-                                   status = "Preview updated; not yet applied.";
+                                   changed(field, Saving::Now);
                                  }}));
     if (!places.empty()) {
       controls.push_back(comboBox(id + "-place", std::move(places), field.place.bind(),
                                   {lifetime.token(), [this, &field] {
                                      field.content.set(field.region.get() + "/" +
                                                        unspaced(field.place.get()));
-                                     status = "Preview updated; not yet applied.";
+                                     changed(field, Saving::Now);
                                    }}));
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), std::move(controls)));
@@ -1866,7 +1995,7 @@ private:
                                browse(field, types);
                              }
                            }},
-                          bool(browse) && !busy);
+                          bool(browse));
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
                             {field_(field), std::move(chooser)}));
   }
@@ -1889,16 +2018,17 @@ private:
           map.key + "-entries-row", label(map.key + "-entries-label", named),
           {comboBox(map.key + "-entries", std::move(names), map.selected.bind()),
            button(map.key + "-remove", "Remove",
-                  {lifetime.token(), [this, &map] { removeEntry(map, map.selected.get()); }},
-                  !busy)}));
+                  {lifetime.token(), [this, &map] { removeEntry(map, map.selected.get()); }})}));
     }
     auto name = ui::field(map.key + "-name", "", map.name.bind(), {.compact = true});
     name.width = fill().atMost(kControl);
-    into.push_back(labelled(
-        map.key + "-add-row", label(map.key + "-add-label", "New " + map.noun),
-        {std::move(name),
-         button(map.key + "-add", "Add",
-                {lifetime.token(), [this, &map] { addEntry(map, map.name.get()); }}, !busy)}));
+    // Enter adds the entry named, as Add does.
+    name.action = {lifetime.token(), [this, &map] { addEntry(map, map.name.get()); }};
+    into.push_back(
+        labelled(map.key + "-add-row", label(map.key + "-add-label", "New " + map.noun),
+                 {std::move(name), button(map.key + "-add", "Add", {lifetime.token(), [this, &map] {
+                                                                      addEntry(map, map.name.get());
+                                                                    }})}));
     if (auto *entry = find(map, map.selected.get()); entry && !entry->removed) {
       for (auto &field : entry->fields) {
         control(*field, into);
@@ -1931,15 +2061,19 @@ private:
     return id;
   }
 
-  // A field without its own caption, since its label is beside it: compact, with no hint.
-  static ui::Element field_(Field &item) {
-    ui::FieldOptions options{.compact = true};
+  // A field without its own caption, since its label is beside it: compact, with no hint. What is
+  // typed is saved once it is finished: focus leaves it, the window loses focus, or Enter.
+  ui::Element field_(Field &item) {
+    ui::Action finish{lifetime.token(), [this, &item] { changed(item, Saving::Now); }};
+    ui::FieldOptions options{.compact = true, .finished = finish};
     const auto *schema = item.array && item.node ? item.node->find("items") : item.node;
     const auto *maximum = schema ? schema->find("maxLength") : nullptr;
     if (maximum && maximum->isInteger() && maximum->asInteger() >= 0) {
       options.maxLength = std::min(options.maxLength, static_cast<size_t>(maximum->asInteger()));
     }
-    return ui::field(identity(item), "", item.content.bind(), options);
+    auto made = ui::field(identity(item), "", item.content.bind(), options);
+    made.action = std::move(finish);
+    return made;
   }
 
   // Held by pointer since ui::State can be neither copied nor moved, and a field's address must
@@ -1955,6 +2089,9 @@ private:
 
   // The row selected in the list of pages: a domain, or a page after them.
   ui::State<std::optional<size_t>> shown_{std::nullopt};
+
+  // The domain whose Restore defaults asks to be confirmed, or none.
+  std::string confirming_;
 
   // zoneTable's zones, once read.
   bool zonesRead_ = false;

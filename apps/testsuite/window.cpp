@@ -2609,17 +2609,28 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
              "Settings presents the resized declaration");
   test.check(ui::names(application.host.tree().focus(), "apps.example.name"),
              "Settings resize preserves focus");
+  // Each edit was saved as it was made: the name once Tab left it, the check box and the radio
+  // group as they changed. What the form loaded back from the store says so.
+  auto saved = [&](const char *key) {
+    auto *field = application.form.field(key);
+    return field ? field->loaded : std::string();
+  };
+  test.check(co_await eventually(test,
+                                 [&] {
+                                   return !application.saving() &&
+                                          saved("apps.example.name") == "Pasted name" &&
+                                          saved("apps.example.rotation") == "90";
+                                 }),
+             "Settings saves each edit as it is made");
   test.hold = cancel;
   test.submitted.signaled = false;
-  application.form.save();
   if (cancel) {
+    // A save waiting for a change to settle, and a frame waiting to be presented, at the close.
+    application.form.save(settings::Form::Saving::Settled);
+    application.host.invalidate();
     co_await test.submitted;
-    test.check(application.form.busy && !application.host.idle(),
+    test.check(application.saving() && !application.host.idle(),
                "Settings' window host holds its async work during held presentation");
-  } else {
-    test.check(co_await eventually(test, [&] { return !application.form.busy; }) &&
-                   application.form.status == "Applied.",
-               "Settings async completion updates the declaration");
   }
   event.kind = compositor::Input::kClose;
   test.service.post(event);

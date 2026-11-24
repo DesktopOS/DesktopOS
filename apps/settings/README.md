@@ -53,8 +53,8 @@ automatic. `"x-ui-hidden": true` shows no control for a key the form still loads
 
 The list of pages runs down the window's left side, above a [status bar](../../library/ui/README.md#status-bars)
 along its bottom edge. Settings scroll in the space beside the list, above an etched line and
-Restore defaults on the left, Apply on the right. They fill the space as the window is resized, the
-bar and Apply at its right edge. Object and array headings use bold text and extra space around their rows. The viewport
+Restore defaults. They fill the space as the window is resized, the bar at its right edge. Object
+and array headings use bold text and extra space around their rows. The viewport
 grows with the window; arrays retain their own bounded scrolling inside it. Each page keeps its
 scroll position while another is shown.
 
@@ -90,7 +90,8 @@ through the settings registry.
 
 Mouse and touchpad pointer speeds and touchpad tap sensitivity use steps of
 0.05; display brightness, audio volume and the HUD opacities use steps of one percent. Dragging and the arrow keys
-update the preview and readout, and the wheel scrolls the form past a slider without moving it; Apply saves it. Values loaded between steps retain their exact stored spelling
+move the slider and its readout, and the wheel scrolls the form past a slider without moving it; the
+value is saved once the slider stops moving ([saving](#saving)). Values loaded between steps retain their exact stored spelling
 until the slider is moved. Number gestures write seven significant decimal digits,
 with exact schema bounds at the endpoints. Defaults, domain switching and changes
 made elsewhere follow the same rules as the other controls. See the toolkit's
@@ -108,21 +109,8 @@ The list names the `system` domains and the pages, alphabetically by the title e
 `Settings --domain system.display`, or a `settings:system.display`
 [intent](../../services/open.md#intents) does, which is how the [launcher](../shell/launcher.md)'s
 Settings menu opens it. A form over one domain, as an application's
-settings window is, has no list. Edits in a domain are kept while another is shown.
-Values are loaded from the installed domains and saved under `/User/Settings`.
-Apply writes only the controls that were edited in the window, validating each
-domain's update against its JSON Schema before atomically replacing that domain's
-user file, one domain at a time. An array is written whole when any element was
-edited. Apply writes every domain's edits, not only the shown one's. It disables
-itself for a pending update, or while any domain has an edited field left empty, unless the field
-is a plain string the schema lets be empty (no `format`, and no `minLength` above zero), such as a
-path left unset, or its key is optional, with no `default`. Apply resets an optional key emptied,
-so it is unset again, as a scheme's color made from its accent is, or takes the value the layers
-below the user's give it; Restore defaults empties one. A field that is empty because its optional
-key is unset, and that was not edited, is not written and does not disable Apply. While one disables it, the status bar names it, by
-domain, then any map entry, then setting, as in `Apply needs a value for System / Install / Source.`, so one on a page not shown can be found. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
-to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
-window work.
+settings window is, has no list. Values are loaded from the installed domains and saved under
+`/User/Settings`, as each edit is made ([saving](#saving)).
 
 The settings data model, schema validator, JSON adapter, domain layout and
 layered store are documented in
@@ -134,38 +122,71 @@ and likewise `Settings set`, `Settings reset`, `Settings remove`, `Settings desc
 Use Tab/Shift+Tab to move focus, Space to toggle a checkbox or select a radio, and
 arrows to select within a radio group. Each group has one Tab stop. Enter or Space
 activates a push button. See
-[choice controls](../../library/ui/README.md#checkboxes-and-radio-groups). Apply is
-the default button. Enter applies the form unless another push button or an open
-list or color panel handles it. Appearance colors use the
-[native color picker](../../library/ui/README.md#color-picking); its changes stay in
-the form until Apply, and Restore defaults resets its bound value. Text
-fields use the [native editing contract](../../library/ui/README.md#text-editing).
+[choice controls](../../library/ui/README.md#checkboxes-and-radio-groups). Enter in a text field
+finishes its edit. Appearance colors use the
+[native color picker](../../library/ui/README.md#color-picking), and Restore defaults resets its
+bound value. Text fields use the [native editing contract](../../library/ui/README.md#text-editing).
 Wheel and Page Up/Page Down scroll the list; Up/Down scroll when focus is outside
 a radio group, combo box, list, spin box or open color panel; in the list of pages they choose a
 page. Tab also brings focused controls into the settings
 viewport. In a short window the settings
-body scrolls while the list, the buttons and the status bar stay visible, provided the window has
+body scrolls while the list, Restore defaults and the status bar stay visible, provided the window has
 room for their fixed heights. The scroll bar's arrows, channel and thumb work with the pointer.
 Labels clip rather than wrap, including the status in narrow windows.
+
+## Saving
+
+Each edit is saved once it is complete, as its control says
+([`Form::Saving`](../../user-include/ui/settings/form.h)):
+
+- A check box, a radio button, a drop-down, a list's Add, Remove and Move, a map's Add and Remove,
+  and a path chosen with Browse are saved at once.
+- A slider, a spin box's arrows and the color picker's panel are saved half a second after they stop
+  moving, so dragging writes the value once rather than at every step.
+- What is typed, in a text field, a spin box or a color's hex field, is saved once the edit is
+  finished: focus leaves the field for another control, the window loses focus, or Enter is pressed
+  in it ([`FieldOptions::finished`](../../library/ui/README.md#text-editing)). A save another
+  control asks for meanwhile leaves the field being typed in alone.
+- Restore defaults puts the shown domain's controls back to what its schema declares and saves
+  them, once its question below the settings is answered with Restore, since it also takes away
+  what a person added to a map, such as a color scheme.
+- Closing the window saves whatever has not been yet, as finished.
+
+A save writes only the controls that were edited in the window, every domain's, not only the shown
+one's, reading each domain's files again first. Each domain's edits are validated against its JSON
+Schema together and its user file replaced atomically; where the schema refuses them together they
+are set one at a time, so one it refuses does not keep the rest from being saved. An array is
+written whole when any element was edited. An edit that is refused, such as text that is not a
+number, stays in its control to be corrected, and the status bar names it, as in `Could not save
+system.display.scale: ...`.
+
+An edit finished empty is not saved unless the field is a plain string the schema lets be empty (no
+`format`, and no `minLength` above zero), such as a path left unset, or its key is optional, with
+no `default`: emptying that resets it, so it is unset again, as a scheme's color made from its
+accent is, or takes the value the layers below the user's give it; Restore defaults empties one.
+While a field waits for a value, the status bar names it, by domain, then any map entry, then
+setting, as in `System / Install / Source needs a value.`, so one on a page not shown can be found.
+A map entry of a single value, such as an application chosen for a type, waits for that value
+before it is written. Closing while a save waits cancels the wait, writes what it would have, and
+drains outstanding window work.
 
 ## Maps
 
 A map is a collection a person adds to, such as the Terminal's color schemes: an
 object whose members its schema does not name, only their shape. The form lists
 its entries in a drop-down and shows the chosen entry's settings below. Add makes
-an entry of the name typed beside it, with its settings at the entry schema's
-defaults, or a single value to give before Apply; a name already in the map, or none, is refused with the reason in the
-status bar. Remove takes the chosen entry out, whether a person added it or the
-schema ships it. Like any edit, both stay in the window until Apply, which writes
-an added entry as an empty object with any settings edited since, and a removed
-shipped entry as the `null` that removes it (see
-[library/settings.md](../../library/settings.md#persistence-and-precedence)).
-Restore defaults shows the schema's entries again with their shipped settings,
-dropping the others; Apply then puts each shipped entry back with `reset`.
+an entry of the name typed beside it, as Enter there does, with its settings at the entry schema's
+defaults, or a single value to give before it is saved; a name already in the map, or none, is
+refused with the reason in the status bar. Remove takes the chosen entry out, whether a person
+added it or the schema ships it. Each is saved at once: an added entry as an empty object with any
+settings edited since, and a removed shipped entry as the `null` that removes it (see
+[library/settings.md](../../library/settings.md#persistence-and-precedence)). Restore defaults
+shows the schema's entries again with their shipped settings, dropping the others, and puts each
+shipped entry back with `reset`.
 
 An array of objects shows the same way, each element named by the member `x-ui-entry-title` gives
 (which has no control of its own, and which Add sets from the name typed), such as a known Wi-Fi
-network by its name. Apply writes the array whole, each element with what was edited of it, so
+network by its name. Saving writes the array whole, each element with what was edited of it, so
 members the form has no control for are kept.
 
 A map being edited keeps its entries when its domain changes elsewhere, with its
@@ -233,8 +254,8 @@ is the one selected, with its program's path for an installed bundle:
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
   time it is opened.
 
-What each button does is its tooltip. Each acts at once, rather than on Apply, which the page does
-not show, and the status bar says what was done. What is taken away applies from the application's
+What each button does is its tooltip. Each acts at once, as the form's edits are saved, and the
+status bar says what was done. What is taken away applies from the application's
 next start. The page reads the list again each time it is chosen and after each change, so what
 changed while another page was shown appears then, and keeps the same row selected. Settings holds
 `policy:manage` and `open:folders` for it, which no bundle may declare.
@@ -292,10 +313,9 @@ and Super+, open; see [services/terminal.md](../../services/terminal.md#settings
 spelling it shares with the command line, and the window are headers in libui, under
 [user-include/ui/settings](../../user-include/ui/settings).
 
-`Settings --smoke` presents one frame and closes with a preview update queued, as
-`Terminal --settings --smoke` does. The
-target integration suite separately checks shutdown while an update is awaiting
-its timer and a frame is awaiting presentation.
+`Settings --smoke` presents one frame and closes with a save waiting for its edits to settle, as
+`Terminal --settings --smoke` does. The target integration suite checks that each edit is saved as
+it is made, and shutdown while a save is waiting for its timer and a frame for presentation.
 
 ## Changes made elsewhere
 
@@ -308,15 +328,14 @@ change is noticed.
 
 - A control that has not been edited shows the new value, and the status bar
   says the window was updated.
-- A control being edited keeps the edit. Its caption names the new stored
-  value (`Display scaling [changed elsewhere to 1.25]`) until the
-  edit is changed to match it or applied, and the status bar says Apply keeps
-  the edits. Applying writes the edit over the other change.
+- A control being edited, such as a field being typed in, keeps the edit. Its caption names the new
+  stored value (`Display scaling [changed elsewhere to 1.25]`) until the edit is changed to match it
+  or saved, and the status bar says finishing the edit saves it over that, as it does.
 - A read-only key always shows the new value.
 - A file that will not parse or does not match its schema leaves the window as
   it was, and the status bar names the error.
 
-Apply reads every domain's files again before writing, so a change the watcher
+A save reads every domain's files again before writing, so a change the watcher
 has not reported yet is taken the same way. Because only edited keys are
 written, a key changed elsewhere and not edited here keeps its new value. A
 change that lands between that read and the write can still be written over;
