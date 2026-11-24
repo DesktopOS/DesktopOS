@@ -1,7 +1,7 @@
 {
   "program": "DesktopFs",
   "services": ["filesystem.desktopfs"],
-  "uses": ["volumes"],
+  "uses": ["volumes", "power.status"],
   "filesystems": ["desktopfs"],
   "essential": true
 }

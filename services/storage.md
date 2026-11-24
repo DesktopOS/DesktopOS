@@ -134,10 +134,10 @@ than its own, so it decrypts and checks against the same pointer, and both are w
 commit's first barrier.
 
 A read of a mirrored block that does not match its pointer, or cannot be read, reads the copy and
-logs a warning (`DesktopFormat::readBlock`). Nothing rewrites the damaged copy yet. By the time a
-read finds one, the pointer it was given may name a block a commit has since freed and something
-else reused, so a repair has to find the block again from the checkpoint while no commit can
-finish, which the scrub [proposed](desktopfs-format-proposal.md#repair-and-scrubbing) is to do.
+logs a warning (`DesktopFormat::readBlock`). It does not write the damaged copy again: by the time
+a read finds one, the pointer it was given may name a block a commit has since freed and something
+else reused, so the [scrub](#scrubbing) does, finding the block again from the checkpoint while no
+commit can finish.
 
 The host writer mirrors as the running system does, taking each pair from its cursor on.
 `--check` checks both copies and reports a damaged one, and `--read` and `--update` read a block
@@ -156,6 +156,60 @@ medians were alike within the runs' spread: a commit replacing a 1 KB file took 
 mirrored and 2.36–2.70 ms not. DesktopFs's processor time rose by 1 to 2% making 20,000 files,
 4.01–4.06 s against 3.97–3.98 s, and by 5% creating and removing a file among them, 309–310 µs
 against 292–296 µs. Writing to that device is cheap; on the laptop's SSD it is unmeasured.
+
+## Scrubbing
+
+A *scrub* reads every block a volume's checkpoint and snapshots reach and checks it against the
+pointer naming it, both copies of a mirrored block, and writes a copy that does not match again
+from one that does ([scrub.cpp](desktopfs/scrub.cpp)). The copy is written in place: the two hold
+the same bytes as stored, so what is written is what the checkpoint already names. Each piece of a
+pass holds `committing_`, and only a commit makes a block a checkpoint names free for reuse, so
+nothing can take a block a piece reads and write something else there meanwhile; between pieces
+anything may change, and each piece finds its way again from the checkpoint as it is then.
+
+A pass goes over the roots oldest first: each snapshot, then the live volume, whose own structures
+come first: the free map, the object map, the snapshot table, the dead and kept lists, and every
+snapshot's dead list. A block is in every checkpoint from its birth until the volume stops using
+it, so a root's pass skips every node and block born no later than the snapshot before it, which
+that snapshot's pass went over, and skipping a node skips what it names, since no node is born
+earlier than its children. Each block is read once a pass. Reads go through the reader's
+background buffers: past its cache, so they read the device itself, and through its second
+connection, so a fault does not wait behind them and `Reader::quiet` does not count them. A piece
+is about 1,024 blocks, 4 MiB, which is the longest a commit or an `fsync` waits for one.
+
+A pass reports how many blocks it read, how many copies it wrote again, how many blocks no copy of
+which matched, with what each held (a file's path, found through each object's parent, and the
+bytes lost, or which structure), and how many blocks of metadata have one copy. Those are left as
+they are: whatever rewrites one next gives it a pair, if one is free. A pass that finds damage it
+could not repair sets `kCheckpointDamaged` in the checkpoint, every mount logs it, and `--check`
+notes it, until a whole pass finds none. A pass frees nothing. On a mounted volume a block can be
+in use for a commit's span before any checkpoint names it, as a directory's new block is, so
+telling a block nothing will name from one of those needs the volume unmounted, which the repair
+[proposed](desktopfs-format-proposal.md#repair-and-scrubbing) is for.
+
+`fsck VOLUME` ([fsck.cpp](../apps/disks/fsck.cpp)) asks for a pass at once through `Vfs.scrub`,
+which takes a mount the caller can see, as `Vfs.space` does, and `FileSystem.scrub`
+([filesystem.capnp](filesystem.capnp)). The volume is written back first, and the pass is recorded
+in the checkpoint with a commit. It prints the counts and the damage, and exits 1 if anything was
+damaged beyond repair. A volume mounted read-only is read and checked, and nothing is written.
+
+The library also asks after each commit of the writeback timer (`scrubPass` in
+[volume.cpp](../library/filesystem/volume.cpp)), and DesktopFs starts a pass in the background when
+one is due: 30 days after the last whole pass, which the checkpoint records (`Checkpoint::scrubbed`),
+or after the volume was made; no sooner than ten minutes after the mount, out of the way of starting
+up; on a volume mounted writable; and on mains power, which it asks the Power service's
+`power.status` before it starts and every minute after, stopping when the machine runs on its
+battery. It waits for the volume to be quiet before each piece, as discards do, and stops for a
+pass asked for meanwhile, which goes over the whole volume itself. A stopped pass goes on from where
+it was when next due, within the mount. A sealed volume is not scrubbed in the background: every
+read checks its blocks already, and nothing could repair them.
+
+`readsFromCopies`, in the suite's `useFormatting`, runs `fsck` after spoiling the root directory's
+block, which it writes again, and again, which finds nothing to repair; then with a file's data
+block spoiled, which it reports by the file's path, exiting 1, until the file is removed. The
+background schedule is not tested, since a test run ends long before ten minutes: with its
+intervals shortened by hand on 2026-11-24, a pass started on the build's data volume during
+`measureManyFiles`.
 
 ## Transactions and free space
 

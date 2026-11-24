@@ -132,6 +132,15 @@ interface FileSystem {
   # with none.
   keyArea @9 (source :Text) -> (area :Data);
   setKeyArea @10 (source :Text, area :Data) -> ();
+
+  # Goes over the whole volume now, reading every block its checkpoint and snapshots reach and
+  # checking it, and writing a damaged copy of a mirrored block again from a good one; answers once
+  # done, which takes as long as reading the volume. `checked` counts the blocks read, `repaired` the
+  # copies written again, `damaged` the blocks no copy of which matched, `single` the blocks of
+  # metadata with one copy, and `damage` says what each damaged block held. kNoCall for a format
+  # that does not scrub, kNotFound for an unknown source. See services/storage.md#scrubbing.
+  scrub @11 (source :Text) -> (checked :UInt64, repaired :UInt64, damaged :UInt64,
+                               single :UInt64, damage :List(Text));
 }
 
 # Directory operations resolve one component relative to the supplied channel.

@@ -519,6 +519,11 @@ struct Volume::State {
   base::Task discardPass();
   bool discarding = false;
 
+  // Has the format scrub the volume when a pass is due (Format::scrub), as a task of its own for
+  // the same reason, and one at a time.
+  base::Task scrubPass();
+  bool scrubbing = false;
+
   // Sets a file's length, growing its pages if needed. kBusy for shortening a program or library
   // something is running; kNoMemory for anything else that fails.
   base::Async<SystemCallError> resize(size_t index, uint64_t size);
@@ -3313,12 +3318,22 @@ base::Task Volume::State::flusher() {
       discarding = true;
       executor.spawn(discardPass());
     }
+    if (active && !readOnly && !scrubbing) {
+      scrubbing = true;
+      executor.spawn(scrubPass());
+    }
   }
 }
 
 base::Task Volume::State::discardPass() {
   (void)co_await format->discardFree(*reader);
   discarding = false;
+}
+
+base::Task Volume::State::scrubPass() {
+  ScrubReport report;
+  (void)co_await format->scrub(*reader, false, !readOnly, report);
+  scrubbing = false;
 }
 
 base::Async<SystemCallError> Volume::State::resize(size_t index, uint64_t size) {
@@ -3592,6 +3607,18 @@ base::Async<bool> Volume::snapshot(const std::string &name) {
   }
 
   co_return co_await state_->format->snapshot(*state_->reader, name, state_->now());
+}
+
+base::Async<bool> Volume::scrub(ScrubReport &into) {
+  if (state_->format->locked()) {
+    co_return false;
+  }
+
+  // Written back first, so the pass reads what the volume holds as readers see it.
+  if (!state_->readOnly && !co_await state_->flushEverything()) {
+    co_return false;
+  }
+  co_return co_await state_->format->scrub(*state_->reader, true, !state_->readOnly, into);
 }
 
 base::Async<bool> Volume::listSnapshots(std::vector<std::string> &into) {

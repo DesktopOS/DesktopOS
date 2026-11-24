@@ -30,6 +30,7 @@ from desktopfs import (
     CHECKPOINT,
     CHECKPOINT_CHECK_OFFSET,
     CHECKPOINT_COUNT,
+    CHECKPOINT_DAMAGED,
     CHECKPOINT_DEAD_OFFSET,
     CHECKPOINT_FIRST,
     CHECKPOINT_KEPT_OFFSET,
@@ -682,6 +683,7 @@ def build(
         sum(builder.used),
         0,
         0,
+        0,
     )
     for offset, encoded in (
         (CHECKPOINT_TABLE_OFFSET, table_header),
@@ -946,7 +948,7 @@ class Volume:
                 )
             data = decrypt_checkpoint(data, at, self.ciphers[self.checkpoint_key])
 
-        (_, _, _, _, _, features, next_object, used, log, _) = CHECKPOINT.unpack_from(data, 0)
+        (_, _, _, _, _, features, next_object, used, log, self.checkpoint_flags, _) = CHECKPOINT.unpack_from(data, 0)
         headers = (
             unpack_header(data, offset)
             for offset in (
@@ -1280,6 +1282,9 @@ class Volume:
             held.add(block)
 
         recorded = self.read(self.map, set())
+
+        if self.checkpoint_flags & CHECKPOINT_DAMAGED:
+            self.notes.append("a scrub found damage on the volume that it could not repair")
 
         # An encrypted volume's key area: both copies, which a change writes one after the other, so one may be a
         # generation behind or damaged without anything being lost.

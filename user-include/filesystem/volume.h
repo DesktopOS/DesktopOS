@@ -74,6 +74,10 @@ public:
   // single endpoint.
   ChannelHandle serveRoot();
 
+  // Goes over the whole volume now, checking every block and repairing what can be; false for a
+  // format that does not scrub. See Format::scrub.
+  base::Async<bool> scrub(ScrubReport &into);
+
   // Creates and lists snapshots. Formats without snapshots return false and an empty list; see
   // Format::snapshot.
   base::Async<bool> snapshot(const std::string &name);

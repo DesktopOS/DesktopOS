@@ -232,10 +232,11 @@ SUPERBLOCK_DIGEST_OFFSET = 144
 assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 
 # generation, the key generation the rest is encrypted under, the check, then time, features, nextObject, blocksUsed,
-# the first block of the intent log and flags, then the headers of the volume's own structures: the object table, the
-# object map, the free map, the snapshot table, the live volume's dead list, the shared blocks and the kept list. A
-# structure the volume does not have yet has a header of zeros.
-CHECKPOINT = struct.Struct("<QH6s16sQQQQQQ")
+# the first block of the intent log, flags, and when a scrub last went over the whole volume, zero for never, then the
+# headers of the volume's own structures: the object table, the object map, the free map, the snapshot table, the live
+# volume's dead list, the shared blocks and the kept list. A structure the volume does not have yet has a header of
+# zeros.
+CHECKPOINT = struct.Struct("<QH6s16sQQQQQQQ")
 CHECKPOINT_CHECK_OFFSET = 16
 
 # How much of a checkpoint stays in the clear on an encrypted volume: its generation, the key generation of the rest
@@ -250,8 +251,10 @@ CHECKPOINT_SHARED_OFFSET = 768
 CHECKPOINT_KEPT_OFFSET = 896
 
 # The checkpoint's flags. Bit 0 says every block free before the commit that wrote it had been discarded, so a mount
-# need not discard them all. Zero in every checkpoint this writes. See services/storage.md, Discarding free blocks.
+# need not discard them all (services/storage.md#discarding-free-blocks); bit 1, CHECKPOINT_DAMAGED, that a scrub found
+# a block no copy of which matched its pointer (services/storage.md#scrubbing). Zero in every checkpoint this writes.
 CHECKPOINT_FLAGS_OFFSET = 72
+CHECKPOINT_DAMAGED = 1 << 1
 
 # One block of an intent log: magic, the generation of the checkpoint it extends, its place in the log, the block the
 # next is written to, its check, and the records and bytes after this header it holds. A block that does not carry its

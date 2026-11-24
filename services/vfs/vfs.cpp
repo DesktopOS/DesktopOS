@@ -967,18 +967,15 @@ public:
     co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
   }
 
-  base::rpc::Handled space(SpaceContext context) override {
-    std::string wanted = context.params().getTarget().cStr();
+  // The source and format of the mount whose target this is, found as mounts() builds them. Paths
+  // below a mount point are not accepted: the caller has a mount, and choosing the nearest ancestor
+  // of an arbitrary path would guess between nested mounts. False if nothing is mounted there.
+  bool mountAt(const std::string &wanted, std::string &source, size_t &format) const {
+    source.clear();
+    format = kNoFormat;
     if (!root_ || !volumes_) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
+      return false;
     }
-
-    // The mount whose target this is, found as mounts() builds them. Paths below a mount point are
-    // not accepted: the caller has a mount, and choosing the nearest ancestor of an arbitrary path
-    // would guess between nested mounts.
-    std::string source;
-    size_t format = kNoFormat;
 
     for (const auto &point : root_->points()) {
       if (point.active && !point.source.empty() && (wanted == ("/" + point.name))) {
@@ -995,7 +992,13 @@ public:
       }
     }
 
-    if (source.empty() || (format >= formats_.size())) {
+    return !source.empty() && (format < formats_.size());
+  }
+
+  base::rpc::Handled space(SpaceContext context) override {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!mountAt(context.params().getTarget().cStr(), source, format)) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -1019,6 +1022,36 @@ public:
     context.results().setFreeBlocks(answer.results().getFreeBlocks());
     context.results().setFiles(answer.results().getFiles());
     context.results().setDiscardedBlocks(answer.results().getDiscardedBlocks());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled scrub(ScrubContext context) override {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!mountAt(context.params().getTarget().cStr(), source, format)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto request = formats_[format]->client->scrubRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto results = context.results();
+    results.setChecked(answer.results().getChecked());
+    results.setRepaired(answer.results().getRepaired());
+    results.setDamaged(answer.results().getDamaged());
+    results.setSingle(answer.results().getSingle());
+    results.setDamage(answer.results().getDamage());
     context.reply();
     co_return;
   }
@@ -2436,6 +2469,14 @@ public:
     return tree_.space(std::move(context));
   }
 
+  // Of a mount the view can see, as space.
+  base::rpc::Handled scrub(ScrubContext context) override {
+    if (!filesystem::view::visible(*view_, tree_.resolve(context.params().getTarget().cStr()))) {
+      return refuse(std::move(context));
+    }
+    return tree_.scrub(std::move(context));
+  }
+
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
@@ -2456,7 +2497,7 @@ public:
   }
 
 private:
-  base::rpc::Handled refuse(SpaceContext context) {
+  template <typename Context> static base::rpc::Handled refuse(Context context) {
     context.fail(SystemCallError::kNotFound);
     co_return;
   }
@@ -2558,6 +2599,9 @@ public:
   base::rpc::Handled space(SpaceContext context) override {
     return tree_.space(std::move(context));
   }
+  base::rpc::Handled scrub(ScrubContext context) override {
+    return tree_.scrub(std::move(context));
+  }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
@@ -2594,6 +2638,9 @@ public:
   }
   base::rpc::Handled space(SpaceContext context) override {
     return tree_.space(std::move(context));
+  }
+  base::rpc::Handled scrub(ScrubContext context) override {
+    return tree_.scrub(std::move(context));
   }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
@@ -2643,6 +2690,9 @@ public:
   }
   base::rpc::Handled space(SpaceContext context) override {
     return tree_.space(std::move(context));
+  }
+  base::rpc::Handled scrub(ScrubContext context) override {
+    return tree_.scrub(std::move(context));
   }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));

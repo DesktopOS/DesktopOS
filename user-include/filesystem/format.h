@@ -96,6 +96,28 @@ struct Space {
   uint64_t discardedBlocks = 0;
 };
 
+// What a scrub found (Format::scrub), counted in the format's blocks.
+struct ScrubReport {
+  // Blocks read and checked, each copy of a mirrored one counted.
+  uint64_t checked = 0;
+
+  // Copies that did not match their pointers and were written again from one that did.
+  uint64_t repaired = 0;
+
+  // Blocks no copy of which matched, which nothing could repair.
+  uint64_t damaged = 0;
+
+  // Blocks of metadata with one copy, written where no pair was free, which are mirrored once
+  // something rewrites them.
+  uint64_t single = 0;
+
+  // What each damaged block held, a line each, such as a file's path and the bytes lost.
+  std::vector<std::string> damage;
+
+  // Whether the pass went over the whole volume. A background pass may stop part way.
+  bool whole = false;
+};
+
 struct Extent {
   // Device block and consecutive byte length. Block zero with nonzero length is a hole;
   // zero length marks the end of the file.
@@ -757,6 +779,21 @@ public:
   virtual base::Async<bool> settleDiscards(Reader &reader) {
     (void)reader;
     co_return true;
+  }
+
+  // Reads every block the volume's checkpoint and snapshots reach, and checks it against the
+  // pointer naming it: each copy of a mirrored block, a damaged copy written again from a good one.
+  // When `asked`, as Vfs.scrub asks, at once, over the whole volume, filling `into`. Otherwise, as
+  // the library asks after the writeback timer's commit, a background pass that the format starts
+  // only when one is due, and goes on a piece at a time while the volume is quiet. On a volume
+  // mounted read-only, not `writable`, nothing is written: no copy is repaired and the pass is not
+  // recorded. False for a format that does not scrub, or a volume that could not be read.
+  virtual base::Async<bool> scrub(Reader &reader, bool asked, bool writable, ScrubReport &into) {
+    (void)reader;
+    (void)asked;
+    (void)writable;
+    (void)into;
+    co_return false;
   }
 
   // Whether create(), createLink() and rename() give the entry list() would for the name they make,

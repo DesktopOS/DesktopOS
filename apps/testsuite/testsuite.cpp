@@ -30217,14 +30217,17 @@ static desktop::base::Async<bool> volumeBlock(desktop::rpc::Block::Client &block
   co_return (co_await request.send()).ok();
 }
 
-// Spoils, through the claim on its partition, the block of a desktopfs volume's root directory,
+// Spoils, through the claim on its partition, a block of a desktopfs volume: with `file` empty, the
+// block of its root directory, and otherwise the one data block of the file of that name in it,
 // reading the way there as services/desktopfs/desktopfs.h lays it out: the superblock's mirror
 // distance at byte 112, the newest of the four checkpoints at the start, each with its generation
 // at 0 and the object table's header at 128, a header's depth at byte 1 and its root pointer at
-// 72, and a pointer's block in the low 48 bits of its first eight bytes with its flags above. Only
-// for a volume in the clear whose table and root directory are a block each, and whose root
-// directory is mirrored. False, having said why, if it is not one.
-static desktop::base::Async<bool> spoilDirectory(desktop::base::rpc::Client &transport) {
+// 72, a pointer's block in the low 48 bits of its first eight bytes with its flags above, and a
+// directory record's object at 0, its length at 8, its name's at 12 and its name at 16. Only for a
+// volume in the clear whose table and root directory are a block each, and whose root directory is
+// mirrored. False, having said why, if it is not one.
+static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transport,
+                                             std::string file) {
   desktop::rpc::Block::Client block(transport);
   auto info = co_await block.infoRequest().send();
   auto blockSize = info.ok() ? info.results().getBlockSize() : 0;
@@ -30267,37 +30270,76 @@ static desktop::base::Async<bool> spoilDirectory(desktop::base::rpc::Client &tra
     desktop::base::logError("Formatting: the object table is not one block to find the root in.");
     co_return false;
   }
+  std::vector<uint8_t> headers(buffer.bytes, buffer.bytes + kBlock);
   constexpr size_t kRoot = 2 * 128;
-  auto directory = read64(kRoot + 72);
-  if (buffer.bytes[kRoot + 1] || !(directory >> 48 & kMirrored) || !mirror) {
+  auto spoiled = read64(kRoot + 72);
+  if (buffer.bytes[kRoot + 1] || !(spoiled >> 48 & kMirrored) || !mirror) {
     desktop::base::logError("Formatting: the root directory is not one mirrored block.");
     co_return false;
   }
-  directory &= kBlockMask;
+  spoiled &= kBlockMask;
 
-  if (!co_await volumeBlock(block, per, directory, buffer, false)) {
+  // The file's record in the directory, and its header in the table.
+  if (!file.empty()) {
+    if (!co_await volumeBlock(block, per, spoiled, buffer, false)) {
+      co_return false;
+    }
+    uint64_t number = 0;
+    for (size_t at = 0; at + 16 <= kBlock;) {
+      uint32_t length = 0;
+      uint16_t nameLength = 0;
+      memcpy(&length, buffer.bytes + at + 8, sizeof(length));
+      memcpy(&nameLength, buffer.bytes + at + 12, sizeof(nameLength));
+      if (!length) {
+        break;
+      }
+      if (read64(at) && (std::string_view(reinterpret_cast<const char *>(buffer.bytes + at + 16),
+                                          nameLength) == file)) {
+        number = read64(at);
+      }
+      at += length;
+    }
+    spoiled = 0;
+    if (number && (number < kBlock / 128) && !headers[number * 128 + 1]) {
+      memcpy(&spoiled, headers.data() + number * 128 + 72, sizeof(spoiled));
+    }
+    spoiled &= kBlockMask;
+    if (!spoiled) {
+      desktop::base::logError("Formatting: %s is not a file of one block in the table's first "
+                              "block.",
+                              file.c_str());
+      co_return false;
+    }
+  }
+
+  if (!co_await volumeBlock(block, per, spoiled, buffer, false)) {
     co_return false;
   }
   buffer.bytes[100] ^= 0xff;
-  if (!co_await volumeBlock(block, per, directory, buffer, true)) {
+  if (!co_await volumeBlock(block, per, spoiled, buffer, true)) {
     co_return false;
   }
-  desktop::base::logInfo("Formatting: spoiled the root directory's block %llu, whose copy is at "
-                         "%llu.",
-                         static_cast<unsigned long long>(directory),
-                         static_cast<unsigned long long>(directory ^ mirror));
+  if (file.empty()) {
+    desktop::base::logInfo("Formatting: spoiled the root directory's block %llu, whose copy is at "
+                           "%llu.",
+                           static_cast<unsigned long long>(spoiled),
+                           static_cast<unsigned long long>(spoiled ^ mirror));
+  } else {
+    desktop::base::logInfo("Formatting: spoiled %s's data block %llu.", file.c_str(),
+                           static_cast<unsigned long long>(spoiled));
+  }
   co_return (co_await block.flushRequest().send()).ok();
 }
 
 // Claims a partition and gives it back: the VFS withdraws its mount as it would a pulled disk's,
 // writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
 // what is read afterward comes from the volume as it was left on the device. With `damageKeys`, the
-// start's copy of the key area is overwritten meanwhile, and with `spoil`, the root directory's
-// block.
+// start's copy of the key area is overwritten meanwhile, and with `spoil`, a block, as spoilBlock
+// takes it: "/" for the root directory's, and a name for that file's data.
 static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
                                           desktop::rpc::VolumeRegistry::Client &volumes,
                                           desktop::rpc::Vfs::Client &vfs, std::string source,
-                                          bool &ok, bool damageKeys, bool spoil) {
+                                          bool &ok, bool damageKeys, std::string spoil) {
   auto request = volumes.claimRequest();
   request.setName(source.c_str());
   auto claimed = co_await request.send();
@@ -30309,8 +30351,8 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
     if (ok && damageKeys) {
       ok = co_await damageKeyArea(transport);
     }
-    if (ok && spoil) {
-      ok = co_await spoilDirectory(transport);
+    if (ok && !spoil.empty()) {
+      ok = co_await spoilBlock(transport, (spoil == "/") ? std::string() : spoil);
     }
     transport.stop();
   }
@@ -30333,9 +30375,9 @@ static std::string sourceOf(const char *target) {
 
 // Withdraws the volume mounted at `target` without a flush, as withdrawVolume does, and waits for
 // it to be mounted there again. False, having logged why, if it could not be. With `damageKeys`,
-// the copy of its key area at the start is overwritten while it is withdrawn, and with `spoil`, its
-// root directory's block.
-static bool withdrawMount(const char *target, bool damageKeys = false, bool spoil = false) {
+// the copy of its key area at the start is overwritten while it is withdrawn, and with `spoil`, a
+// block, as withdrawVolume takes it.
+static bool withdrawMount(const char *target, bool damageKeys = false, std::string spoil = {}) {
   auto source = sourceOf(target);
   desktop::base::Channel volumesChannel;
   desktop::base::Channel vfsChannel;
@@ -30596,7 +30638,9 @@ static std::string contentsOf(const std::string &path) {
 
 // A volume's metadata has a copy (services/storage.md#mirrored-metadata): with the block of the
 // root directory spoiled on the device, the directory reads from its copy, so a file committed in
-// it is listed and reads back as written.
+// it is listed and reads back as written. fsck's scrub (services/storage.md#scrubbing) then writes
+// the spoiled block again, so a second finds nothing to repair; and with the file's data block
+// spoiled, which has no copy, says the file is damaged, until the file is removed.
 static int readsFromCopies(const char *target) {
   constexpr char kName[] = "Copied.txt";
   auto path = std::string(target) + "/" + kName;
@@ -30608,7 +30652,7 @@ static int readsFromCopies(const char *target) {
     close(descriptor);
   }
   sync();
-  if (!ok || !withdrawMount(target, false, true)) {
+  if (!ok || !withdrawMount(target, false, "/")) {
     desktop::base::logError("Formatting: %s could not be written and its directory spoiled.",
                             path.c_str());
     return 1;
@@ -30628,7 +30672,41 @@ static int readsFromCopies(const char *target) {
     desktop::base::logError("Formatting: %s did not read back as written.", path.c_str());
     ++failures;
   }
+
+  // Scrubbed: the spoiled block written again from its copy, and then nothing left to repair.
+  long code = 0;
+  auto scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
+  logOutput("fsck", scrubbed);
+  if ((code != 0) || (scrubbed.find("and 1 written again") == std::string::npos)) {
+    desktop::base::logError("Formatting: fsck did not write the spoiled block again.");
+    ++failures;
+  }
+  scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
+  logOutput("fsck", scrubbed);
+  if ((code != 0) || (scrubbed.find("and 0 written again") == std::string::npos)) {
+    desktop::base::logError("Formatting: a second fsck found something to repair.");
+    ++failures;
+  }
+
+  // A file's data has one copy, so it is reported, by its path, and not repaired, until the file
+  // goes. Not read: a page that fails ends a program reading it through its mapping.
+  if (!withdrawMount(target, false, kName)) {
+    return failures + 1;
+  }
+  scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
+  logOutput("fsck", scrubbed);
+  if ((code != 1) ||
+      (scrubbed.find(std::string("/") + kName + ": bytes 0 to 4096") == std::string::npos)) {
+    desktop::base::logError("Formatting: fsck did not report %s damaged.", path.c_str());
+    ++failures;
+  }
   unlink(path.c_str());
+  scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
+  logOutput("fsck", scrubbed);
+  if (code != 0) {
+    desktop::base::logError("Formatting: fsck still found damage once the file was removed.");
+    ++failures;
+  }
   return failures;
 }
 

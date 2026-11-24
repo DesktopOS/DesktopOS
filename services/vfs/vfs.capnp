@@ -79,6 +79,12 @@ interface Vfs {
   unlock @7 (target :Text, generation :UInt16, key :Data) -> ();
   keyArea @8 (target :Text) -> (area :Data);
   setKeyArea @9 (target :Text, area :Data) -> ();
+
+  # Scrubs the volume mounted at `target`, as FileSystem.scrub does, answering once the whole volume
+  # has been gone over. Here for the reason `space` is, and asked of the same mounts: one the caller
+  # can see. kNotFound if nothing it can see is mounted there; kNoCall if the format does not scrub.
+  scrub @10 (target :Text) -> (checked :UInt64, repaired :UInt64, damaged :UInt64,
+                               single :UInt64, damage :List(Text));
 }
 
 # One mount, as the namespace made it.

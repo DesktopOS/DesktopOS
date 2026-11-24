@@ -312,8 +312,14 @@ struct Checkpoint {
   // the host writer or EmptyVolume writes. See services/storage.md#the-intent-log.
   uint64_t log = 0;
 
-  // kCheckpointDiscarded or not. Zero in a volume the host writer or EmptyVolume writes.
+  // kCheckpointDiscarded and kCheckpointDamaged, or neither. Zero in a volume the host writer or
+  // EmptyVolume writes.
   uint64_t flags = 0;
+
+  // When a scrub last went over the whole volume, in nanoseconds since the epoch, or zero for one
+  // never scrubbed, which is due as if scrubbed when it was made. See
+  // services/storage.md#scrubbing.
+  uint64_t scrubbed = 0;
 
   ObjectHeader table;
 
@@ -340,6 +346,10 @@ struct Checkpoint {
 // need not discard them all again; only the blocks that commit freed may not have been. See
 // services/storage.md#discarding-free-blocks.
 constexpr uint64_t kCheckpointDiscarded = 1;
+
+// A scrub found damage it could not repair: a block no copy of which matched its pointer. Every
+// mount logs it, until a scrub over the whole volume finds none. See services/storage.md#scrubbing.
+constexpr uint64_t kCheckpointDamaged = 2;
 
 // The intent log. Each block holds this header, then records, and is written whole, once, to the
 // block the one before named as `next`, so a torn write fails its check and ends the log.

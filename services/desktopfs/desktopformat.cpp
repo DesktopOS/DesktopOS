@@ -10,6 +10,7 @@
 #include "cipher.h"
 
 #include <algorithm>
+#include <base/clock.h>
 #include <base/log.h>
 #include <base/trace.h>
 #include <desktop/lz4.h>
@@ -368,6 +369,21 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
 
   if (!naming_) {
     naming_.emplace(reader.executor());
+  }
+  if (!scrubTurn_) {
+    scrubTurn_.emplace(reader.executor());
+  }
+
+  // Damage a scrub found and could not repair, which every mount reports until a scrub finds none.
+  mountedAt_ = static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count());
+  scrubbedAt_ = checkpoint_.scrubbed;
+  damaged_ = (checkpoint_.flags & desktopfs::kCheckpointDamaged) != 0;
+  background_ = {};
+  backgroundReport_ = {};
+  if (damaged_) {
+    desktop::base::logWarning("%s has damage a scrub found and could not repair. A scrub's report "
+                              "says where.",
+                              superblock_.label.c_str());
   }
 
   // The snapshots and the live volume's dead list, held as the map is, for the commits and snapshot
@@ -4182,7 +4198,9 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.shared = checkpoint_.shared;
   next.kept = transaction.keptWritten ? transaction.keptHeader : kept_.header;
   next.log = transaction.log;
-  next.flags = transaction.discarded ? desktopfs::kCheckpointDiscarded : 0;
+  next.flags = (transaction.discarded ? desktopfs::kCheckpointDiscarded : 0) |
+               (damaged_ ? desktopfs::kCheckpointDamaged : 0);
+  next.scrubbed = scrubbedAt_;
   next.key = key_;
 
   // What the map marks used, which the checkpoint records: the blocks of it this commit rewrote as

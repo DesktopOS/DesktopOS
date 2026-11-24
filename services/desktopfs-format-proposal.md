@@ -6,9 +6,9 @@ checkpoint](#the-checkpoint), [feature bits](#feature-bits), [roots at both
 ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent log's record kind;
 exact births and the header's generations; the object map; the kept list, commits that fail
 cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
-checked on every read; [compression](#compression) a chunk at a time, written by the host; and
-[mirrored metadata](#mirrored-metadata). The first two phases and part of the third are therefore
-done. Everything else here is proposed. Every existing volume is refused under a new version and
+checked on every read; [compression](#compression) a chunk at a time, written by the host;
+[mirrored metadata](#mirrored-metadata); and [the scrub](#repair-and-scrubbing). The first two
+phases and most of the third are therefore done. Everything else here is proposed. Every existing volume is refused under a new version and
 has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -252,24 +252,27 @@ detect the damage.
 
 ### Repair and scrubbing
 
-- **The scrub** runs in DesktopFs on a mounted volume. It runs one piece at a time when the volume
-  is [quiet](storage.md#discarding-free-blocks), as the discard pass does, and only on AC power, or
-  when asked. It:
-  - reads every block that the checkpoint, the snapshots and the lists reach, and checks it;
-  - rewrites damaged mirrored blocks from their copies;
-  - mirrors metadata that has one copy;
-  - logs every file holding damaged data, with the range;
-  - frees blocks that are marked used but reached by nothing and listed nowhere.
-- **`fsck VOLUME`** checks a volume that is not mounted, as `mkdesktopfs.py --check` does on the
-  host, and `--repair` fixes it. `mkdesktopfs.py --repair` does the same on the host. Beyond what
-  the scrub does, repair:
-  - rebuilds the free map, dead lists and object map from what is reachable;
+- **The scrub** is built, as [storage.md](storage.md#scrubbing) describes: it reads every block the
+  checkpoint, the snapshots and the lists reach, checks it, writes a damaged copy of a mirrored
+  block again from the good one, and reports every file holding damaged data, with the range. It
+  runs from `fsck` on a mounted volume, and in the background once a month while the volume is
+  quiet and the machine is on mains power. It does not, as first proposed:
+  - mirror metadata that has one copy, which whatever rewrites the block next does, given a free
+    pair;
+  - free blocks marked used that nothing reaches, since on a mounted volume a block can be in use
+    for a commit's span before any checkpoint names it. Repair does that, on a volume nothing has
+    mounted.
+- **`fsck VOLUME`** scrubs a mounted volume. Proposed: on a volume that is not mounted, it checks it,
+  as `mkdesktopfs.py --check` does on the host, and `--repair` fixes it. `mkdesktopfs.py --repair`
+  does the same on the host. Beyond what the scrub does, repair:
+  - rebuilds the free map, dead lists and object map from what is reachable, which frees what
+    nothing reaches;
   - falls back to an older checkpoint whose whole tree still checks;
   - puts each object that no directory names back in its recorded parent, named by its number, or in
     `Lost files` at the volume's root when the parent is gone too;
   - on request, turns a damaged range of a file into a hole, so the rest of the file reads.
-- **Damage nothing could repair** sets a flag in the checkpoint. Every mount then logs it, and
-  Settings shows it, until a repair clears it.
+- **Damage nothing could repair** sets a flag in the checkpoint, which every mount logs until a
+  scrub or a repair finds none. Proposed: Settings shows it.
 
 Today `--check` reports blocks that nothing reaches, and nothing reclaims them
 ([storage.md](storage.md#snapshots)).
@@ -666,10 +669,10 @@ Each can be tested and committed by itself:
 
    This is the last phase that changes the layout. The laptop's user volume is formatted again after
    it ([The reformat](#the-reformat)).
-3. **Mirrored metadata, the scrub and `fsck`.** Mirroring is built, with its test: a mirrored
-   block spoiled on `Format.disk` reads from its copy. Left: the scrub and `fsck`, tested by the
-   spoiled block being rewritten, and `fsck --repair` putting back an object whose directory block
-   was spoiled.
+3. **Mirrored metadata, the scrub and `fsck`.** Mirroring and the scrub are built, with their test:
+   a mirrored block spoiled on `Format.disk` reads from its copy and `fsck` writes it again. Left:
+   `fsck` and `mkdesktopfs.py --repair` on a volume nothing has mounted, tested by putting back an
+   object whose directory block was spoiled, and Settings showing damage.
 4. **Delayed allocation**, which removes unwritten and unsettled blocks. The suite's write tests,
    `measure=writes` and `measure=fsync` before and after.
 5. **Snapshots:** names, mounting, reverting, held counts and the `snapshot` command.

@@ -122,6 +122,9 @@ public:
   base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) override;
   base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) override;
 
+  // See services/storage.md#scrubbing and scrub.cpp.
+  base::Async<bool> scrub(Reader &reader, bool asked, bool writable, ScrubReport &into) override;
+
 private:
   // The node pointers of a published tree, by level, kept in memory for whatever a commit rewrites:
   // an object being changed, the object table and the free map. A commit then rewrites only the
@@ -775,6 +778,89 @@ private:
 
   // The directory entry for a name, in the form the library expects.
   base::Async<bool> describe(Reader &reader, Inode object, const std::string &name, Entry &into);
+
+  // Where a scrub has got to, between its pieces: the root it is going over, by generation, a
+  // snapshot's or kScrubLive for the live volume's, which comes after every snapshot's; what of it;
+  // and the structure or object, and the first data block of its tree left. Every block born no
+  // later than the snapshot before the root is in that snapshot, and was gone over with it.
+  struct ScrubPlace {
+    uint64_t root = 0;
+    uint32_t stage = 0;
+    uint64_t item = 0;
+    uint64_t index = 0;
+  };
+  static constexpr uint64_t kScrubLive = ~uint64_t{0};
+
+  // What a piece of a pass found it could not repair: what of a tree, for an object of the live
+  // volume by its number and type, which a path is found for once the piece is done, and for
+  // anything else, described already.
+  struct Loss {
+    Inode object = 0;
+    uint16_t type = desktopfs::kTypeNone;
+    std::string text;
+  };
+
+  // One piece of a pass, and then a description of each loss it found, in the report and the log.
+  base::Async<bool> scrubOnce(Reader &reader, ScrubPlace &place, ScrubReport &into, bool &ok);
+  base::Async<bool> reportLosses(Reader &reader, std::vector<Loss> &losses, ScrubReport &into);
+
+  // One piece of a pass from `place`, under committing_, which no commit can then free a block of:
+  // about kScrubPiece blocks read, or the last of a root. False once the pass has gone over every
+  // root, or if the volume could not be read (`ok`).
+  base::Async<bool> scrubPiece(Reader &reader, ScrubPlace &place, ScrubReport &into,
+                               std::vector<Loss> &losses, bool &ok);
+
+  // Goes over a tree from data block `from`: the nodes down to the one above it, checking each
+  // `from` is the first of, and then that node's data blocks from `from` on, all but those born no
+  // later than `bound`. `lowest` says the data and the nodes just above it are metadata, as a
+  // directory's are and a file's are not. A range that could not be read is added to `lost`, in
+  // data blocks. Answers the first data block left: the tree's count once it is done.
+  base::Async<uint64_t> scrubTree(Reader &reader, const desktopfs::ObjectHeader &header,
+                                  uint64_t bound, bool lowest, uint64_t from, ScrubReport &into,
+                                  std::vector<std::pair<uint64_t, uint64_t>> &lost);
+
+  // Reads blocks, both copies of a mirrored one, from the device rather than the reader's cache,
+  // checks each, and writes a copy that does not match again from one that does. `good` says
+  // whether some copy of each matched, and `contents`, if given, gets a block each of what they
+  // hold. False if no buffer could be had.
+  base::Async<bool> scrubBlocks(Reader &reader, const std::vector<desktopfs::Pointer> &pointers,
+                                bool metadata, std::vector<bool> &good, uint8_t *contents,
+                                ScrubReport &into);
+
+  // The data pointer at `index` of a tree, walked to from its root.
+  base::Async<bool> dataPointer(Reader &reader, const desktopfs::ObjectHeader &header,
+                                uint64_t index, desktopfs::Pointer &into);
+
+  // Whether a background pass is due: more than kScrubEvery since the last whole pass, or since the
+  // volume was made, at least kScrubSettle after the mount, on a volume that can be written. And
+  // whether the machine is on mains power, as a background pass also waits for.
+  bool scrubDue() const;
+  base::Async<bool> onMains(Reader &reader);
+
+  // Records a whole pass in the next checkpoint, on a volume it may write: when it ended, and
+  // whether it found damage it could not repair (kCheckpointDamaged), which a pass finding none
+  // clears.
+  void scrubbed(const ScrubReport &report);
+
+  // Whether the pass under way may write: repair copies and record itself. Set by scrub().
+  bool scrubWrites_ = false;
+
+  // Held by each pass, so an asked one and the background one take turns; the background one
+  // stops between pieces while scrubAsked_ says one waits. Made at probe.
+  std::optional<base::AsyncMutex> scrubTurn_;
+  size_t scrubAsked_ = 0;
+
+  // The background pass, which goes on where it stopped when next asked, within one mount.
+  ScrubPlace background_;
+  ScrubReport backgroundReport_;
+  bool backgroundRunning_ = false;
+
+  // When the volume was mounted, on the monotonic clock, in nanoseconds.
+  uint64_t mountedAt_ = 0;
+
+  // The checkpoint flag and scrub time the next commit writes. See scrubbed().
+  bool damaged_ = false;
+  uint64_t scrubbedAt_ = 0;
 
   // How many device blocks make one filesystem block, and where a filesystem block is.
   uint32_t perBlock_ = 0;

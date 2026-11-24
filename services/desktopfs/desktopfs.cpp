@@ -131,6 +131,7 @@ constexpr size_t kCheckNextObject = 48;
 constexpr size_t kCheckBlocksUsed = 56;
 constexpr size_t kCheckLog = 64;
 constexpr size_t kCheckFlags = 72;
+constexpr size_t kCheckScrubbed = 80;
 constexpr size_t kCheckTable = 128;
 constexpr size_t kCheckObjects = 256;
 constexpr size_t kCheckMap = 384;
@@ -563,6 +564,7 @@ bool readCheckpointBody(const uint8_t *block, Checkpoint &into) {
   into.blocksUsed = read64(block + kCheckBlocksUsed);
   into.log = read64(block + kCheckLog);
   into.flags = read64(block + kCheckFlags);
+  into.scrubbed = read64(block + kCheckScrubbed);
 
   return readObjectHeader(block + kCheckTable, into.table) &&
          readObjectHeader(block + kCheckObjects, into.objects) &&
@@ -600,6 +602,7 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write64(block + kCheckBlocksUsed, from.blocksUsed);
   write64(block + kCheckLog, from.log);
   write64(block + kCheckFlags, from.flags);
+  write64(block + kCheckScrubbed, from.scrubbed);
   writeObjectHeader(block + kCheckTable, from.table);
   writeObjectHeader(block + kCheckObjects, from.objects);
   writeObjectHeader(block + kCheckMap, from.map);

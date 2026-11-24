@@ -203,6 +203,33 @@ public:
     co_return;
   }
 
+  base::rpc::Handled scrub(ScrubContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    ScrubReport report;
+    if (!co_await known->volume->scrub(report)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto results = context.results();
+    results.setChecked(report.checked);
+    results.setRepaired(report.repaired);
+    results.setDamaged(report.damaged);
+    results.setSingle(report.single);
+    auto damage = results.initDamage(static_cast<unsigned>(report.damage.size()));
+    for (unsigned index = 0; index < report.damage.size(); ++index) {
+      damage.set(index, report.damage[index].c_str());
+    }
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled forget(ForgetContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

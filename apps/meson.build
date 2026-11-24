@@ -556,6 +556,12 @@ program_extra_flags += {'mkdesktopfs': openssl_include}
 tool_programs += ['mkdesktopfs']
 package_manifests += files('disks/mkdesktopfs.json')
 
+# Scrubs a mounted volume through the namespace; see services/storage.md#scrubbing.
+program_sources += {'fsck': files('disks/fsck.cpp')}
+program_schemas += {'fsck': ['vfs', 'filesystem', 'service_registry', 'logger']}
+tool_programs += ['fsck']
+package_manifests += files('disks/fsck.json')
+
 # Locks the session, sets the password through the Lock service, and unlocks an encrypted volume
 # with its password or recovery key; see services/lock.md.
 program_sources += {'lock': files('lock/lock.cpp') + lock_slots_source}
