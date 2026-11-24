@@ -39,10 +39,12 @@ size_t walkKernelFrames(uintptr_t framePointer, uintptr_t low, uintptr_t high, u
 // did, and records the objects every process has placed, so samples taken in them can be named.
 void startSampling();
 
-// Called on the processor that is switching when it goes from a thread to its idle thread
-// (`toIdle`) or back. An idle processor is not sampled, and its timer is not kept armed for it; the
-// part of the period it had left is kept for when it is next busy.
-void samplingSwitch(bool toIdle, uint64_t now);
+// Called on the processor that is switching, at every switch, before the current thread changes:
+// `wasIdle` and `toIdle` say whether it is leaving and going to its idle thread. An idle processor
+// is not sampled, and its timer is not kept armed for it; the part of the period it had left is
+// kept for when it is next busy. A sample that came due while the outgoing thread ran, and whose
+// interrupt has not arrived, is taken here for that thread.
+void samplingSwitch(bool wasIdle, bool toIdle, uint64_t now);
 
 // Called by the timer interrupt, at timer level, with the state it interrupted. Takes a sample if
 // one is due and returns when the next one is, or kNoDeadline if this processor is not sampling.

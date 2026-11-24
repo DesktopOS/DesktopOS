@@ -427,14 +427,30 @@ records the thread, its process and its stack ([sampling.cpp](../kernel/kernel/s
 An idle processor is not sampled, and its timer is not armed for sampling, so an idle
 machine still sleeps. The millisecond is of busy time: what was left of it when the
 processor went idle carries over to when it is next busy, so a service that runs for 50 µs
-and sleeps is sampled once in every twenty runs rather than never. The sampling deadline joins the scheduler's on each processor's own
-comparator, as the frequency governor's and the energy counters' do.
+and sleeps is sampled once in every twenty runs rather than never. The sampling deadline
+joins the scheduler's on each processor's own comparator, as the frequency governor's and
+the energy counters' do.
+
+A sample belongs to the thread running when it came due. When its interrupt has not
+arrived by the time that thread gives up the processor, the switch takes it for that
+thread, with the stack of the switch itself, rather than leaving it to land on the next
+thread or be lost to idle. On hardware that covers a deadline passing in the masked path
+into a wait. Under emulation it matters more: an x86_64 guest under TCG (QEMU 11.1.3 on an
+Apple M4, `tools/run.py test x86_64 --headless --tests useNamespace,sample`, 2026-11-24) took
+1,119 of 1,436 sampling interrupts 0.5 to 1 ms late, and up to 1.5 ms. There a thread that
+runs for less than that is sampled mostly at its switches, so its samples count its time but
+show where it stopped rather than what it was doing; the suite's thread running for 100 µs
+at a time, 69 ms of it by its own count, was sampled 11 times before samples were taken at
+the switch and 98 after, against the 122 ms the kernel charged it, which adds its time in
+the kernel waking and sleeping and covers more than the two seconds recorded.
 
 A sample's stack is the interrupted program counter, then each return address a walk of
 the [frame records](#frame-records) finds, at most 64. A sample in the kernel walks the
 thread's kernel stack, then, for a thread in a system call or fault, continues with the
 program's frames from the state it entered the kernel with, so a slow system call shows
-which code made it. The host tells the two apart by address.
+which code made it. The host tells the two apart by address. A sample taken at a switch
+has no interrupted program counter: its stack starts with the return address into the
+scheduler that is switching.
 
 The walk keeps to the stack it starts on: each record must lie above the last and below
 the stack's top, and within a megabyte of the one before. Program memory is read through
@@ -495,8 +511,8 @@ driver's defaults. Exceptions still use the unwind tables
 ### Limitations
 
 - **The interrupt is maskable.** Code running at timer level or above, such as a
-  spinlock's holder at a higher level, is sampled when it lowers the level, so its time
-  lands on the code after it.
+  spinlock's holder at a higher level, is sampled when it lowers the level, or at the
+  switch if it gives up the processor first, so its time lands on the code after it.
 - **Function entry and exit.** For the first instructions of a function, before it stores
   its record, and the last, after it loads its caller's, the frame pointer is still the
   caller's, and the sample skips the caller.
@@ -561,8 +577,9 @@ addresses from that build:
 tools/trace-report.py busy.trace --symbols build/x86_64 --kernel build/x86_64/kernel/production-Kernel.dbg
 ```
 
-The suite's `sample` test runs it for a second while a thread spins, and checks the file
-holds at least a hundred samples.
+The suite's `sample` test runs it for two seconds while one thread spins and another runs
+for 100 µs at a time, and checks the file holds at least a hundred samples, names the
+spinning thread, and samples the other at least once for every four milliseconds it ran.
 
 ### What wakes an idle machine
 

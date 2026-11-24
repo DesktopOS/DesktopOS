@@ -793,13 +793,16 @@ void Thread::selectThread() {
   }
 
   // The energy counters are read where the processor starts or stops being busy, so a core's total
-  // is current when it goes idle and its time idle is counted when it wakes. Sampling starts and
-  // stops there too, since only a busy processor is sampled.
+  // is current when it goes idle and its time idle is counted when it wakes.
   if (wasIdle != toIdle) {
     energySwitch(toIdle, now);
-    samplingSwitch(toIdle, now);
     lockupSwitch(toIdle, now);
   }
+
+  // Sampling starts and stops there too, since only a busy processor is sampled, and takes a sample
+  // the outgoing thread is owed at any switch. Before the current thread changes, while the
+  // processor is still on the outgoing thread's stack.
+  samplingSwitch(wasIdle, toIdle, now);
 
   // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted
   // partway through keeps its deadline and the remainder of its slice.

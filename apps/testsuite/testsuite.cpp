@@ -15071,9 +15071,11 @@ static int samplesARunningSystem() {
     }
   });
 
+  // Its own count of its runs, and its running time as the kernel charged it, which samples follow.
   std::atomic<uint64_t> burstyId{0};
   std::atomic<uint64_t> burstyBusy{0};
-  std::thread bursty([&busy, &burstyId, &burstyBusy] {
+  std::atomic<uint64_t> burstyCharged{0};
+  std::thread bursty([&busy, &burstyId, &burstyBusy, &burstyCharged] {
     desktop::ObjectInfo self{};
     if (desktop::base::objectInfo(desktop::kCurrentThread, &self) ==
         desktop::SystemCallError::kSuccess) {
@@ -15086,6 +15088,10 @@ static int samplesARunningSystem() {
       burstyBusy += nowMicroseconds() - start;
       timespec pause = {0, 2000000};
       nanosleep(&pause, nullptr);
+    }
+    if (desktop::base::objectInfo(desktop::kCurrentThread, &self) ==
+        desktop::SystemCallError::kSuccess) {
+      burstyCharged = self.thread.processorMicroseconds;
     }
   });
 
@@ -15160,9 +15166,15 @@ static int samplesARunningSystem() {
   }
 
   // A sample a millisecond of its running time, less those taken outside the two seconds recorded.
+  // The measure is the thread's own count of its runs, which does not rely on the kernel's
+  // accounting. The kernel's charge, logged beside it, is more, since it adds the thread's time in
+  // the kernel waking and sleeping, and samples follow the charge.
   auto burstyMilliseconds = burstyBusy / 1000;
-  debugf("  a thread running in 100 µs bursts ran %llu ms and was sampled %zu time(s).\n",
-         static_cast<unsigned long long>(burstyMilliseconds), burstySamples);
+  debugf(
+      "  a thread running in 100 µs bursts ran %llu ms, was charged %llu ms, and was sampled %zu "
+      "time(s).\n",
+      static_cast<unsigned long long>(burstyMilliseconds),
+      static_cast<unsigned long long>(burstyCharged / 1000), burstySamples);
   if (burstySamples < burstyMilliseconds / 4) {
     debugf("  the bursty thread was sampled fewer than a quarter as often as its running time.\n");
     ++failures;

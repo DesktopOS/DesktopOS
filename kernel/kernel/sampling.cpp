@@ -139,6 +139,21 @@ size_t walk(uintptr_t framePointer, uintptr_t low, uintptr_t high, Read &&read, 
   return count;
 }
 
+// Records a sample of `thread` from the frames in `stack`, which holds `count`, followed by the
+// program's frames from `user` if it is given: the walk of the program's stack, whose program
+// counter the caller has already put in `stack`. The loaded address space is the thread's, since
+// the processor is on its stack.
+void record(Thread &thread, uint64_t now, uint64_t *stack, size_t count, const TrapFrame *user) {
+  if (user) {
+    auto at = locateFrame(*user);
+    count += walk(at.framePointer, at.stackPointer, kUserAddressLimit,
+                  UserReader(currentPcb()->pageDirectory), stack + count, kMaxTraceValues - count);
+  }
+
+  traceRecord(TraceKind::kSample, TraceCategory::kSample, nullptr, thread.getId(),
+              thread.process()->getId(), now, stack, count);
+}
+
 // Records what `frame` interrupted on this processor, which is running `thread`.
 void sample(const TrapFrame &frame, Thread &thread, uint64_t now) {
   uint64_t stack[kMaxTraceValues];
@@ -168,15 +183,31 @@ void sample(const TrapFrame &frame, Thread &thread, uint64_t now) {
     }
   }
 
-  // The loaded address space is the thread's, since the processor is on its stack.
-  if (user) {
-    auto at = locateFrame(*user);
-    count += walk(at.framePointer, at.stackPointer, kUserAddressLimit,
-                  UserReader(currentPcb()->pageDirectory), stack + count, kMaxTraceValues - count);
+  record(thread, now, stack, count, user);
+}
+
+// Records `thread`, which is giving up this processor, as it switches: the kernel's frames from the
+// frame record at `framePointer`, which is samplingSwitch's, so the innermost is the scheduler that
+// called it, then the program's for a thread in a system call or fault. Nothing is recorded if the
+// processor is not on the thread's kernel stack, since none of what it is on is the thread's.
+void sampleSwitching(Thread &thread, uintptr_t framePointer, uint64_t now) {
+  auto top = reinterpret_cast<uintptr_t>(thread.kernelStackTop());
+  if ((framePointer < top - Thread::kernelStackBytes()) || (framePointer >= top)) {
+    return;
   }
 
-  traceRecord(TraceKind::kSample, TraceCategory::kSample, nullptr, thread.getId(),
-              thread.process()->getId(), now, stack, count);
+  uint64_t stack[kMaxTraceValues];
+  auto count = walk(framePointer, framePointer, top, readKernel, stack, kMaxTraceValues);
+  if (!count) {
+    return;
+  }
+
+  const auto *user = thread.userFrame();
+  if (user && (count < kMaxTraceValues)) {
+    stack[count++] = locateFrame(*user).pc;
+  }
+
+  record(thread, now, stack, count, user);
 }
 
 // Run on every processor when sampling starts. A processor running a thread starts sampling now,
@@ -207,10 +238,33 @@ void startSampling() {
   }
 }
 
-void samplingSwitch(bool toIdle, uint64_t now) {
+// Not inlined, so its frame record is its own and a sample taken here starts at its caller.
+[[gnu::noinline]] void samplingSwitch(bool wasIdle, bool toIdle, uint64_t now) {
+  auto *pcb = currentPcb();
+  auto overdue = [pcb, now] { return pcb->sampleDue && (now >= pcb->sampleDue); };
+
+  // A switch between threads with no sample owed, nearly every switch, has nothing to do. Read
+  // below timer level, so the timer may take the sample before the region below begins, which the
+  // second look then finds.
+  if ((wasIdle == toIdle) && !overdue()) {
+    return;
+  }
+
   // Above timer level, so neither the timer nor arm can run on this processor partway through.
   InterruptProtection::Region protection(Irql::kIpi);
-  auto *pcb = currentPcb();
+
+  // A sample belongs to the thread running when it came due. One whose interrupt has not arrived by
+  // the time that thread gives up the processor, held off by the thread's own masked path into the
+  // switch or by a late timer, is taken here for it, with the switch's stack; left for the
+  // interrupt, it would land on the next thread, or be lost if the processor went idle.
+  if (!wasIdle && overdue()) {
+    withdrawPreemption(pcb->sampleDue);
+    pcb->sampleDue = 0;
+    if (traceEnabled(TraceCategory::kSample)) {
+      sampleSwitching(*pcb->currentThread, reinterpret_cast<uintptr_t>(__builtin_frame_address(0)),
+                      now);
+    }
+  }
 
   // The period counts busy time, carried across idle, so a thread that runs briefly and sleeps is
   // sampled in proportion to its running time: one that runs for 50 µs at a time is sampled in one
@@ -219,10 +273,7 @@ void samplingSwitch(bool toIdle, uint64_t now) {
   if (toIdle) {
     if (pcb->sampleDue) {
       withdrawPreemption(pcb->sampleDue);
-
-      // A sample overdue here was held off by the switch and would land on another thread, so the
-      // next starts a whole period instead.
-      pcb->sampleLeft = (pcb->sampleDue > now) ? pcb->sampleDue - now : 0;
+      pcb->sampleLeft = pcb->sampleDue - now;
       pcb->sampleDue = 0;
     }
     return;
