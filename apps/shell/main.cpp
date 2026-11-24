@@ -1957,10 +1957,6 @@ private:
                                             ? title->asString()
                                             : name.substr(name.rfind('.') + 1)});
     }
-    std::ranges::sort(settingsDomains_,
-                      [](const SettingsDomain &left, const SettingsDomain &right) {
-                        return folded(left.title) < folded(right.title);
-                      });
   }
 
   // The Apps menu, from the catalog, and the Settings application's icon, which the Settings menu
@@ -2053,8 +2049,8 @@ private:
     return menu;
   }
 
-  // The system's settings domains and then the Privacy page, each opening the Settings window on
-  // itself.
+  // The system's settings domains and the Privacy page, in alphabetical order, each opening the
+  // Settings window on itself.
   launcher::Item settingsMenu() {
     launcher::Item menu;
     menu.kind = launcher::Item::Kind::kMenu;
@@ -2072,6 +2068,10 @@ private:
       menu.children.push_back(page(domain.title, domain.name, {}));
     }
     menu.children.push_back(page("Privacy", "privacy", {"permissions", "revoke"}));
+    std::ranges::stable_sort(menu.children,
+                             [](const launcher::Item &left, const launcher::Item &right) {
+                               return folded(left.name) < folded(right.name);
+                             });
     return menu;
   }
 
