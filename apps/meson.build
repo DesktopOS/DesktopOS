@@ -556,9 +556,12 @@ program_extra_flags += {'mkdesktopfs': openssl_include}
 tool_programs += ['mkdesktopfs']
 package_manifests += files('disks/mkdesktopfs.json')
 
-# Scrubs a mounted volume through the namespace; see services/storage.md#scrubbing.
-program_sources += {'fsck': files('disks/fsck.cpp')}
-program_schemas += {'fsck': ['vfs', 'filesystem', 'service_registry', 'logger']}
+# Scrubs a mounted volume through the namespace, and repairs one claimed from the partition layer
+# through desktopfs; see services/storage.md#scrubbing and #repairing.
+program_sources += {'fsck': files('disks/fsck.cpp', 'disks/partitions.cpp')}
+program_schemas += {
+  'fsck': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
+}
 tool_programs += ['fsck']
 package_manifests += files('disks/fsck.json')
 

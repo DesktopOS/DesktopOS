@@ -141,6 +141,20 @@ interface FileSystem {
   # that does not scrub, kNotFound for an unknown source. See services/storage.md#scrubbing.
   scrub @11 (source :Text) -> (checked :UInt64, repaired :UInt64, damaged :UInt64,
                                single :UInt64, damage :List(Text));
+
+  # Repairs the volume on `volume`, a channel to a partition the caller claimed from the partition
+  # layer, which nothing has mounted: goes over it as scrub does, from the newest checkpoint whose
+  # trees read whole (`generation`, and `fellBack` if that is not the newest), frees blocks marked
+  # used that nothing reaches and marks those reached that were marked free, corrects the object
+  # map, and puts back every object no directory names, named by its number, in its recorded parent
+  # or in "Lost files" at the volume's root. With `holes`, file data no copy of which matched becomes
+  # holes. Closes the channel when done, which returns the partition. kBadFormat for a volume this
+  # format does not read, or one locked, which has to be unlocked first; kNoCall for a format that
+  # does not repair. See services/storage.md#repairing.
+  repair @12 (volume :UInt32 $Rpc.handle(channel), holes :Bool) ->
+      (checked :UInt64, repaired :UInt64, damaged :UInt64, single :UInt64, damage :List(Text),
+       generation :UInt64, fellBack :Bool, freed :UInt64, claimed :UInt64, numbers :UInt64,
+       reattached :UInt64, holes :UInt64);
 }
 
 # Directory operations resolve one component relative to the supplied channel.

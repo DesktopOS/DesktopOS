@@ -78,6 +78,10 @@ public:
   // format that does not scrub. See Format::scrub.
   base::Async<bool> scrub(ScrubReport &into);
 
+  // Repairs a volume this has not mounted, and then lets go of its device, never having served it.
+  // See Format::repair.
+  base::Async<bool> repair(bool holes, ScrubReport &into);
+
   // Creates and lists snapshots. Formats without snapshots return false and an empty list; see
   // Format::snapshot.
   base::Async<bool> snapshot(const std::string &name);

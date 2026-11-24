@@ -122,8 +122,9 @@ public:
   base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) override;
   base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) override;
 
-  // See services/storage.md#scrubbing and scrub.cpp.
+  // See services/storage.md#scrubbing and scrub.cpp, and #repairing and repair.cpp.
   base::Async<bool> scrub(Reader &reader, bool asked, bool writable, ScrubReport &into) override;
+  base::Async<bool> repair(Reader &reader, bool holes, ScrubReport &into) override;
 
 private:
   // The node pointers of a published tree, by level, kept in memory for whatever a commit rewrites:
@@ -793,11 +794,15 @@ private:
 
   // What a piece of a pass found it could not repair: what of a tree, for an object of the live
   // volume by its number and type, which a path is found for once the piece is done, and for
-  // anything else, described already.
+  // anything else, described already. `ranges` are the data blocks lost, and `metadata` says the
+  // live volume lost one of its structures or its table, which a repair falls back to an older
+  // checkpoint for; a directory is written again from what records it as parent instead.
   struct Loss {
     Inode object = 0;
     uint16_t type = desktopfs::kTypeNone;
     std::string text;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    bool metadata = false;
   };
 
   // One piece of a pass, and then a description of each loss it found, in the report and the log.
@@ -844,6 +849,27 @@ private:
 
   // Whether the pass under way may write: repair copies and record itself. Set by scrub().
   bool scrubWrites_ = false;
+
+  // Every checkpoint whose check matched at probe, one for each generation, newest first, as stored
+  // and where, which a repair falls back through when one's structures do not read whole.
+  struct Candidate {
+    desktopfs::Checkpoint checkpoint;
+    std::vector<uint8_t> stored;
+    uint64_t at = 0;
+  };
+  std::vector<Candidate> candidates_;
+
+  // While a repair goes over the volume, a bit for each block it reaches, which scrubBlocks() sets.
+  std::vector<uint8_t> *reached_ = nullptr;
+
+  // Puts back every object of the live volume no directory names: in its recorded parent, rebuilt
+  // from them if its own records could not be read, which `rebuilt` gets, or in "Lost files" at the
+  // root, each named by its number.
+  base::Async<bool> reattach(Reader &reader, ScrubReport &into, std::unordered_set<Inode> &rebuilt);
+
+  // Makes the free map and the object map agree with what the volume reaches, a bit for each block
+  // in `reached`, and what its table holds.
+  base::Async<bool> rebuildMaps(Reader &reader, std::vector<uint8_t> &reached, ScrubReport &into);
 
   // Held by each pass, so an asked one and the background one take turns; the background one
   // stops between pieces while scrubAsked_ says one waits. Made at probe.

@@ -184,8 +184,8 @@ they are: whatever rewrites one next gives it a pair, if one is free. A pass tha
 could not repair sets `kCheckpointDamaged` in the checkpoint, every mount logs it, and `--check`
 notes it, until a whole pass finds none. A pass frees nothing. On a mounted volume a block can be
 in use for a commit's span before any checkpoint names it, as a directory's new block is, so
-telling a block nothing will name from one of those needs the volume unmounted, which the repair
-[proposed](desktopfs-format-proposal.md#repair-and-scrubbing) is for.
+telling a block nothing will name from one of those needs the volume unmounted, which
+[repair](#repairing) is for.
 
 `fsck VOLUME` ([fsck.cpp](../apps/disks/fsck.cpp)) asks for a pass at once through `Vfs.scrub`,
 which takes a mount the caller can see, as `Vfs.space` does, and `FileSystem.scrub`
@@ -210,6 +210,52 @@ block spoiled, which it reports by the file's path, exiting 1, until the file is
 background schedule is not tested, since a test run ends long before ten minutes: with its
 intervals shortened by hand on 2026-11-24, a pass started on the build's data volume during
 `measureManyFiles`.
+
+## Repairing
+
+`fsck --repair PARTITION` repairs a volume nothing has mounted. The partition is named as
+`mkdesktopfs --list` shows it, or by where it is mounted. `fsck` claims it from the partition
+layer, which withdraws its mount, as `mkdesktopfs` does, and hands the claim to DesktopFs
+(`FileSystem.repair`), which repairs the volume on it without serving it
+([repair.cpp](desktopfs/repair.cpp)) and then lets the partition go, and the VFS mounts it again.
+It refuses the running system's volume and the user volume, which nothing can let go of while the
+machine runs, and an encrypted volume, which it has no key for. It needs the partition layer and
+DesktopFs's own service, so it is run from the launcher's Run row, as `mkdesktopfs` is.
+
+A repair:
+
+- **Starts from the newest checkpoint that opens.** If the volume's own structures or its table
+  do not read whole there, it falls back to the one before, whose blocks, if they still match
+  their pointers, nothing since has reused; if no older one reads whole, it uses the newest that
+  opens. The commit that ends the repair supersedes every checkpoint on the volume.
+- **Goes over the volume as a scrub does,** writing damaged copies again, and keeps a bit for
+  every block it reaches. To those it adds both root areas, the intent log, what replaying the log
+  gave the files it names, and every block the dead and kept lists hold.
+- **Frees every block marked used that nothing reaches, and marks every block reached that was
+  marked free.** Nothing else has the volume, so a block nothing reaches cannot be one a commit is
+  about to name, as it can on a mounted volume.
+- **Makes the object map agree with the table.**
+- **Puts back every object no directory names.** A directory whose records do not read is written
+  again holding the objects whose headers name it as their parent, each named `#` and its number,
+  which is its inode. Any other object goes in its parent, named so too, or in `Lost files` at the
+  volume's root when its parent is gone.
+- **With `--holes`, makes a file's damaged data holes,** so the rest of the file reads and what was
+  lost reads as zeros.
+
+One commit writes all of it, recorded as a whole scrub. `fsck` prints what was found and done, and
+exits 1 if damage is left.
+
+On the build machine, `tools/mkdesktopfs.py --update IMAGE --repair` repairs an image by writing
+it again from what its live tree reads, as `--update` writes one: from an older checkpoint if the
+newest's object table does not read, with directories that do not read holding their objects by
+number, objects no directory names in their parents or in `Lost files`, and damaged file data as
+zeros. It keeps no snapshots, and what the intent log holds is lost, which it says.
+
+`readsFromCopies`, in the suite's `useFormatting`, spoils both copies of the root directory's block
+of `Format.disk`'s volume, which then does not mount, since its root does not read. `fsck --repair`
+puts back its three objects by number, which the test names again by their inodes, and `fsck`
+finds nothing after. [mkdesktopfs_test.py](../tools/mkdesktopfs_test.py) checks the build
+machine's repair.
 
 ## Transactions and free space
 
@@ -704,7 +750,8 @@ not have that room when it is taken. See `DesktopFormat::deadSpace`.
 
 A reachable block marked free is corruption, as is a block on a dead list that the
 live volume still uses or that is on two lists. A block marked used that nothing
-reaches or lists is wasted space, which nothing reclaims; no path known leaves one.
+reaches or lists is wasted space, which a [repair](#repairing) reclaims; no path known
+leaves one.
 The host checker reports
 blocks that only a kept root reaches, those that wait on a dead list with no kept root
 reaching them, as above, and those that nothing accounts for. Retained snapshots

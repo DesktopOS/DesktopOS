@@ -116,6 +116,19 @@ struct ScrubReport {
 
   // Whether the pass went over the whole volume. A background pass may stop part way.
   bool whole = false;
+
+  // What a repair (Format::repair) did besides: the generation of the checkpoint it repaired from,
+  // and whether that is older than the newest, which did not read whole; blocks marked used that
+  // nothing reached, freed, and blocks reached that were marked free, marked; object numbers the
+  // object map had wrong; objects put back in a directory, named by their numbers; and blocks of
+  // file data that were damaged, made holes.
+  uint64_t generation = 0;
+  bool fellBack = false;
+  uint64_t freed = 0;
+  uint64_t claimed = 0;
+  uint64_t numbers = 0;
+  uint64_t reattached = 0;
+  uint64_t holes = 0;
 };
 
 struct Extent {
@@ -792,6 +805,19 @@ public:
     (void)reader;
     (void)asked;
     (void)writable;
+    (void)into;
+    co_return false;
+  }
+
+  // Repairs a volume nothing has mounted, on a reader over its device, in place of probe(): goes
+  // over it as scrub() does, from the newest checkpoint whose trees read whole, and then makes what
+  // the checkpoint holds agree with what it reaches, and puts back in a directory every object no
+  // directory names. With `holes`, file data no copy of which matched becomes holes, so the rest of
+  // each file reads. Writes what it changed with a commit. False for a format that does not repair,
+  // or a volume it could not read, or that is locked.
+  virtual base::Async<bool> repair(Reader &reader, bool holes, ScrubReport &into) {
+    (void)reader;
+    (void)holes;
     (void)into;
     co_return false;
   }

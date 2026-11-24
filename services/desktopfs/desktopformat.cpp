@@ -199,7 +199,9 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   // The highest generation whose check matches, of the slots at both ends, which is all a mount
   // decides. A torn slot fails its check and the previous generation is used; a slot on a bad
   // sector has its copy at the other end. A volume with no valid slot is refused, not repaired.
+  // Every slot that checks is kept, newest first, for a repair to fall back through.
   found = false;
+  candidates_.clear();
   for (auto end : {false, true}) {
     for (uint32_t slot = 0; slot < desktopfs::kCheckpointCount; ++slot) {
       auto at =
@@ -212,6 +214,13 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
       desktopfs::Checkpoint candidate;
       if (!desktopfs::readCheckpoint(block.data(), candidate)) {
         continue;
+      }
+      if (std::none_of(candidates_.begin(), candidates_.end(), [&](const Candidate &known) {
+            return known.checkpoint.generation == candidate.generation;
+          })) {
+        candidates_.push_back(
+            {candidate, std::vector<uint8_t>(block.data(), block.data() + desktopfs::kBlockSize),
+             at});
       }
 
       if (!found || (candidate.generation > checkpoint_.generation)) {
@@ -227,6 +236,9 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     desktop::base::logError("No checkpoint on this volume is readable.");
     co_return false;
   }
+  std::stable_sort(candidates_.begin(), candidates_.end(), [](const auto &one, const auto &other) {
+    return one.checkpoint.generation > other.checkpoint.generation;
+  });
 
   label_ = superblock_.label;
   identifier_ = superblock_.identifier;
@@ -287,6 +299,14 @@ base::Async<bool> DesktopFormat::unlock(Reader &reader, uint16_t generation, con
 }
 
 base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
+  // Nothing from a checkpoint opened before, as a wrong key or a repair falling back leaves.
+  objects_.clear();
+  active_.clear();
+  leaves_.clear();
+  ++leafGeneration_;
+  freeObjects_.clear();
+  dirty_ = false;
+
   if (checkpoint_.features & ~desktopfs::kKnownFeatures) {
     desktop::base::logError(
         "%s uses features this system does not have (%llx); a newer system "

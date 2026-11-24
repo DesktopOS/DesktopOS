@@ -230,6 +230,54 @@ public:
     co_return;
   }
 
+  base::rpc::Handled repair(RepairContext context) override {
+    auto channel = context.paramHandles.volume.take();
+    if (!channel.valid()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    std::unique_ptr<Volume> volume;
+    try {
+      volume = std::make_unique<Volume>(executor_, make_(),
+                                        std::make_unique<Reader>(executor_, channel.release()));
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("Reading a volume to repair failed: %s.", thrown.what());
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    ScrubReport report;
+    auto repaired = co_await volume->repair(context.params().getHoles(), report);
+
+    // Held rather than destroyed, as a volume that would not mount is: its reader's client is read
+    // by a detached coroutine. Repairs are rare enough that keeping it costs nothing worth having.
+    retired_.push_back(std::move(volume));
+    if (!repaired) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    auto results = context.results();
+    results.setChecked(report.checked);
+    results.setRepaired(report.repaired);
+    results.setDamaged(report.damaged);
+    results.setSingle(report.single);
+    auto damage = results.initDamage(static_cast<unsigned>(report.damage.size()));
+    for (unsigned index = 0; index < report.damage.size(); ++index) {
+      damage.set(index, report.damage[index].c_str());
+    }
+    results.setGeneration(report.generation);
+    results.setFellBack(report.fellBack);
+    results.setFreed(report.freed);
+    results.setClaimed(report.claimed);
+    results.setNumbers(report.numbers);
+    results.setReattached(report.reattached);
+    results.setHoles(report.holes);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled forget(ForgetContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

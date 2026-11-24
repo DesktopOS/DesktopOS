@@ -7,8 +7,8 @@ ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent
 exact births and the header's generations; the object map; the kept list, commits that fail
 cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
 checked on every read; [compression](#compression) a chunk at a time, written by the host;
-[mirrored metadata](#mirrored-metadata); and [the scrub](#repair-and-scrubbing). The first two
-phases and most of the third are therefore done. Everything else here is proposed. Every existing volume is refused under a new version and
+[mirrored metadata](#mirrored-metadata); and [the scrub and repair](#repair-and-scrubbing). The
+first three phases are therefore done, but for Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
 has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -262,19 +262,19 @@ detect the damage.
   - free blocks marked used that nothing reaches, since on a mounted volume a block can be in use
     for a commit's span before any checkpoint names it. Repair does that, on a volume nothing has
     mounted.
-- **`fsck VOLUME`** scrubs a mounted volume. Proposed: on a volume that is not mounted, it checks it,
-  as `mkdesktopfs.py --check` does on the host, and `--repair` fixes it. `mkdesktopfs.py --repair`
-  does the same on the host. Beyond what the scrub does, repair:
-  - rebuilds the free map, dead lists and object map from what is reachable, which frees what
-    nothing reaches;
-  - falls back to an older checkpoint whose whole tree still checks;
-  - puts each object that no directory names back in its recorded parent, named by its number, or in
-    `Lost files` at the volume's root when the parent is gone too;
-  - on request, turns a damaged range of a file into a hole, so the rest of the file reads.
+- **`fsck --repair`** is built, as [storage.md](storage.md#repairing) describes, on a volume
+  nothing has mounted, and `mkdesktopfs.py --update --repair` on the build machine, which writes the
+  image again rather than repairing it in place, and so keeps no snapshots. Beyond what the scrub
+  does, repair rebuilds the free map and the object map from what is reachable, which frees what
+  nothing reaches; falls back to an older checkpoint whose structures still check; and puts back
+  each object that no directory names, by its number, in its recorded parent or in `Lost files`.
+  With `--holes` it turns a damaged range of a file into holes. It does not, as first proposed:
+  - rebuild the dead lists, whose blocks it only keeps;
+  - repair an encrypted volume, which it has no key for.
 - **Damage nothing could repair** sets a flag in the checkpoint, which every mount logs until a
   scrub or a repair finds none. Proposed: Settings shows it.
 
-Today `--check` reports blocks that nothing reaches, and nothing reclaims them
+`--check` reports blocks that nothing reaches, which a repair frees
 ([storage.md](storage.md#snapshots)).
 
 ### Nothing leaks
@@ -669,10 +669,9 @@ Each can be tested and committed by itself:
 
    This is the last phase that changes the layout. The laptop's user volume is formatted again after
    it ([The reformat](#the-reformat)).
-3. **Mirrored metadata, the scrub and `fsck`.** Mirroring and the scrub are built, with their test:
-   a mirrored block spoiled on `Format.disk` reads from its copy and `fsck` writes it again. Left:
-   `fsck` and `mkdesktopfs.py --repair` on a volume nothing has mounted, tested by putting back an
-   object whose directory block was spoiled, and Settings showing damage.
+3. **Mirrored metadata, the scrub and `fsck`.** Built, with their tests: a mirrored block spoiled on
+   `Format.disk` reads from its copy and `fsck` writes it again, and `fsck --repair` puts back the
+   objects of a directory both of whose copies were spoiled. Left: Settings showing damage.
 4. **Delayed allocation**, which removes unwritten and unsettled blocks. The suite's write tests,
    `measure=writes` and `measure=fsync` before and after.
 5. **Snapshots:** names, mounting, reverting, held counts and the `snapshot` command.

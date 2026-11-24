@@ -277,7 +277,7 @@ base::Async<bool> DesktopFormat::scrubPiece(Reader &reader, ScrubPlace &place, S
       const auto &[name, header] = structures[static_cast<size_t>(place.item)];
       auto next = co_await scrubTree(reader, header, 0, true, place.index, into, lost);
       if (!lost.empty()) {
-        losses.push_back({0, desktopfs::kTypeNone, name + ": " + lostText(0, lost)});
+        losses.push_back({0, desktopfs::kTypeNone, name + ": " + lostText(0, lost), lost, true});
       }
       place.index = (next >= header.blocks()) ? 0 : next;
       place.item += place.index ? 0 : 1;
@@ -289,7 +289,8 @@ base::Async<bool> DesktopFormat::scrubPiece(Reader &reader, ScrubPlace &place, S
       if (!lost.empty()) {
         losses.push_back({0, desktopfs::kTypeNone,
                           (where.empty() ? "" : where + ", ") + "the object table: " +
-                              lostText(0, lost) + ", whose objects are lost with them"});
+                              lostText(0, lost) + ", whose objects are lost with them",
+                          lost, live});
       }
       place.index = (next >= table.blocks()) ? 0 : next;
       if (!place.index) {
@@ -337,7 +338,8 @@ base::Async<bool> DesktopFormat::scrubPiece(Reader &reader, ScrubPlace &place, S
       losses.push_back({live ? number : 0, header.type,
                         live ? lostText(header.type, lost)
                              : (where + ", object " + std::to_string(number) + ": " +
-                                lostText(header.type, lost))});
+                                lostText(header.type, lost)),
+                        lost, false});
     }
     place.index = (next >= header.blocks()) ? 0 : next;
     place.item += place.index ? 0 : 1;
@@ -488,6 +490,16 @@ base::Async<bool> DesktopFormat::scrubBlocks(Reader &reader,
     for (auto at = first; at < end; ++at) {
       const auto &pointer = pointers[at];
       auto [slot, copySlot] = slotsOf[at - first];
+
+      // A repair keeps every block a tree names, matching or not.
+      if (reached_) {
+        eachBlock(pointer, [this](uint64_t block) {
+          if (block < superblock_.blockCount) {
+            (*reached_)[static_cast<size_t>(block / 8)] |= static_cast<uint8_t>(1u << (block % 8));
+          }
+        });
+      }
+
       auto matches = [&](size_t which, uint8_t *plain) {
         if ((which == kNone) || !read[which]) {
           return false;

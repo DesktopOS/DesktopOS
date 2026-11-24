@@ -749,10 +749,13 @@ class Volume:
         password: str | None = None,
         recovery: str | None = None,
         keys: dict[int, bytes] | None = None,
+        before: int | None = None,
     ) -> None:
         """An encrypted volume is unlocked with its password or recovery key, through its key area, or with `keys`, its
-        volume keys by generation."""
+        volume keys by generation. With `before`, the newest checkpoint older than that generation is used, as a repair
+        falls back to one."""
         self.image = image
+        self.before = before
         self.faults: list[str] = []
         self.seen_faults: set[str] = set()
 
@@ -791,8 +794,10 @@ class Volume:
         if self.mirror and (self.sealed or self.mirror & (self.mirror - 1) or self.mirror >= self.blocks):
             raise SystemExit(f"mkdesktopfs: a mirror distance of {self.mirror} blocks is not one a volume has")
 
-        # Blocks whose copies were read in their place, since they did not match their pointers.
+        # Blocks whose copies were read in their place, since they did not match their pointers, and blocks no copy of
+        # which matched, which read as zeros.
         self.copied: set[int] = set()
+        self.bad: set[int] = set()
 
         # A sealed volume's tree is a hash tree, and only a sealed volume's.
         if checks not in (CHECKS_XXH3, CHECKS_SHA256) or (checks == CHECKS_SHA256) != bool(self.sealed):
@@ -833,7 +838,9 @@ class Volume:
 
     def plain(self, number: int, key: int | None = None) -> bytes:
         """A block decrypted under `key`, or the key generation the pointer naming it records. A mirrored block that did
-        not match its pointer is read from its copy."""
+        not match its pointer is read from its copy, and one no copy of which did reads as zeros."""
+        if number in self.bad:
+            return bytes(BLOCK_SIZE)
         key = self.key_of.get(number, 0) if key is None else key
         stored = self.block(partner_of(number, self.mirror) if number in self.copied else number)
         if not key:
@@ -854,6 +861,8 @@ class Volume:
         else:
             good = True
         if not flags & POINTER_MIRRORED:
+            if not good:
+                self.bad.add(block)
             return data
 
         other = partner_of(block, self.mirror)
@@ -867,6 +876,8 @@ class Volume:
         if self.checked(copy) != digest:
             self.complain(f"the copy of {what} {block} at block {other} does not match its pointer")
             self.copied.discard(block)
+            if not good:
+                self.bad.add(block)
             return data
         if good:
             self.copied.discard(block)
@@ -927,6 +938,8 @@ class Volume:
                     )
                     continue
 
+                if self.before is not None and generation >= self.before:
+                    continue
                 if chosen is None or generation > chosen[0]:
                     chosen = (generation, at, bytes(data))
 
@@ -1345,6 +1358,85 @@ class Volume:
 
         return self.read(self.header(number))
 
+    def salvage(self) -> tuple[Entry, list[str]]:
+        """The volume's live tree as far as it reads, as entries the builder can write again, and what was lost, a line
+        each. A directory whose records do not read holds the objects that record it as parent, named by their numbers;
+        an object no directory names goes in its recorded parent, named so too, or in "Lost files" at the root when that
+        is gone; file data no copy of which matched reads as zeros. As DesktopFs repairs a volume, but by writing it
+        again, so snapshots are not carried. See services/storage.md#repairing."""
+        lost: list[str] = []
+        headers: dict[int, Header] = {}
+        for number in range(OBJECT_ROOT, len(self.table_data) // OBJECT_HEADER_SIZE):
+            header = unpack_header(self.table_data, number * OBJECT_HEADER_SIZE)
+            if header.kind != TYPE_NONE:
+                headers[number] = header
+        if OBJECT_ROOT not in headers or headers[OBJECT_ROOT].kind != TYPE_DIRECTORY:
+            raise SystemExit("mkdesktopfs: the volume's root is not a directory, so there is nothing to repair from")
+
+        def damaged(header: Header) -> tuple[list[tuple[int, int]], bool]:
+            """The runs of an object's data blocks that read as zeros, a block's index to the end of its run, and
+            whether a node of its tree did, which makes holes of what it named."""
+            runs: list[tuple[int, int]] = []
+            seen: set[int] = set()
+            for index, (block, _, _, _) in enumerate(self.pointers(header, seen)):
+                if block in self.bad:
+                    if runs and runs[-1][1] == index:
+                        runs[-1] = (runs[-1][0], index + 1)
+                    else:
+                        runs.append((index, index + 1))
+            return runs, bool(seen & self.bad - {block for block, _, _, _ in self.pointers(header)})
+
+        # Each directory's records, where every block of them reads; the rest are rebuilt from parents.
+        children: dict[int, dict[str, int]] = {}
+        for number, header in headers.items():
+            if header.kind != TYPE_DIRECTORY:
+                continue
+            found = self.entries(number)
+            runs, nodes = damaged(header)
+            if runs or nodes:
+                lost.append(f"directory {number}: its records did not read, so it holds its objects by number")
+                children[number] = {
+                    f"#{child}": child
+                    for child, below in headers.items()
+                    if below.parent == number and child != OBJECT_ROOT
+                }
+                continue
+            children[number] = {name: obj for name, obj, _, _ in found if obj in headers}
+
+        # Every object no directory names, in its recorded parent if that is a directory, or in Lost files.
+        named = {obj for names in children.values() for obj in names.values()} | {OBJECT_ROOT}
+        for number in sorted(set(headers) - named):
+            parent = headers[number].parent
+            if parent not in children or parent == number:
+                lost_files = next((obj for name, obj in children[OBJECT_ROOT].items() if name == "Lost files"), None)
+                if lost_files is None:
+                    lost_files = max(headers) + 1
+                    headers[lost_files] = Header(kind=TYPE_DIRECTORY, mode=DIRECTORY_MODE, parent=OBJECT_ROOT)
+                    children[lost_files] = {}
+                    children[OBJECT_ROOT]["Lost files"] = lost_files
+                parent = lost_files
+            children[parent][f"#{number}"] = number
+            lost.append(f"object {number}: no directory named it, so it is #{number} in directory {parent}")
+
+        def entry(number: int, path: str, depth: int) -> Entry:
+            header = headers[number]
+            made = Entry(header.kind, header.mode)
+            if header.kind == TYPE_DIRECTORY:
+                if depth > 64:
+                    return made
+                for name, child in sorted(children.get(number, {}).items()):
+                    made.children[name] = entry(child, f"{path}/{name}", depth + 1)
+                return made
+            made.data = self.read(header)
+            runs, nodes = damaged(header)
+            for first, end in runs:
+                lost.append(f"{path}: bytes {first * BLOCK_SIZE} to {end * BLOCK_SIZE} did not read, and are zeros")
+            if nodes:
+                lost.append(f"{path}: a node of its tree did not read, and what it named reads as zeros")
+            return made
+
+        return entry(OBJECT_ROOT, "", 0), lost
+
     def tree(self) -> Entry:
         """The volume's live tree, as entries the builder can write again. Snapshots are not carried."""
 
@@ -1418,6 +1510,14 @@ def main() -> int:
         help="rewrite an existing image, a bare volume or a disk this tool wrote, with the entries added. A file"
         " already at an entry's path is replaced. The volume keeps its label, identity and size, unless --grow"
         " enlarges it, and loses its snapshots",
+    )
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="with --update, write the volume again from what its live tree still reads, from an older checkpoint if"
+        " the newest's object table does not read: directories that do not read hold their objects by number, an object"
+        " no directory names goes in its parent or in Lost files, and damaged file data reads as zeros. Snapshots are"
+        " not kept",
     )
     parser.add_argument(
         "--grow",
@@ -1619,6 +1719,9 @@ def main() -> int:
     if options.grow and not options.update:
         sys.stderr.write("mkdesktopfs: --grow needs --update\n")
         return 1
+    if options.repair and not options.update:
+        sys.stderr.write("mkdesktopfs: --repair needs --update\n")
+        return 1
 
     # What an update starts from: the volume's live tree, and where in the file the volume is.
     existing = None
@@ -1634,15 +1737,27 @@ def main() -> int:
         elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
             base = DEFAULT_PARTITION_OFFSET
         existing = Volume(data[base:], password, recovery)
-        if complaints := existing.check():
+
+        # A repair falls back past a checkpoint whose object table does not read whole.
+        while options.repair and existing.bad:
+            sys.stderr.write(
+                f"mkdesktopfs: {options.update}: the object table of generation {existing.generation} does not read; "
+                "trying the checkpoint before it\n"
+            )
+            existing = Volume(data[base:], password, recovery, before=existing.generation)
+
+        complaints = existing.check()
+        if complaints and not options.repair:
             for complaint in complaints:
                 sys.stderr.write(f"mkdesktopfs: {options.update}: {complaint}\n")
             return 1
         if existing.sealed:
             sys.stderr.write(f"mkdesktopfs: {options.update} is sealed, and may not be written to\n")
             return 1
-        # Rebuilding from the checkpoint would lose what fsync made durable since it.
-        if records := existing.logged():
+        # Rebuilding from the checkpoint would lose what fsync made durable since it, which a repair says.
+        if (records := existing.logged()) and options.repair:
+            sys.stderr.write(f"mkdesktopfs: {options.update}: the {records} change(s) its intent log holds are lost\n")
+        elif records:
             sys.stderr.write(
                 f"mkdesktopfs: {options.update} holds {records} change(s) in its intent log that no checkpoint holds; "
                 "mount it once, which applies them, before updating it\n"
@@ -1682,7 +1797,12 @@ def main() -> int:
         return 1
 
     when = int(os.environ.get("SOURCE_DATE_EPOCH", FIXED_TIMESTAMP))
-    root = existing.tree() if existing else Entry(TYPE_DIRECTORY)
+    if existing and options.repair:
+        root, lost = existing.salvage()
+        for line in lost:
+            sys.stderr.write(f"mkdesktopfs: {options.update}: {line}\n")
+    else:
+        root = existing.tree() if existing else Entry(TYPE_DIRECTORY)
 
     for image_path in options.remove:
         if error := path_error(image_path):

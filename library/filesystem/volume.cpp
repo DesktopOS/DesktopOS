@@ -3621,6 +3621,16 @@ base::Async<bool> Volume::scrub(ScrubReport &into) {
   co_return co_await state_->format->scrub(*state_->reader, true, !state_->readOnly, into);
 }
 
+base::Async<bool> Volume::repair(bool holes, ScrubReport &into) {
+  auto repaired = co_await state_->reader->describe() &&
+                  co_await state_->format->repair(*state_->reader, holes, into);
+  if (repaired) {
+    (void)co_await state_->reader->flush();
+  }
+  detach();
+  co_return repaired;
+}
+
 base::Async<bool> Volume::listSnapshots(std::vector<std::string> &into) {
   if (state_->format->locked()) {
     co_return false;

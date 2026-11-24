@@ -1,1 +1,1 @@
-{ "program": "fsck" }
+{ "program": "fsck", "uses": ["volumes", "filesystem.desktopfs"] }

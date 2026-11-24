@@ -68,7 +68,12 @@ program_sources += {
   ),
   # The copy-on-write format used by this system's own volumes: desktopfs.cpp interprets the bytes
   # and desktopformat.cpp answers the library's questions. See services/storage.md.
-  'DesktopFs': files('desktopfs/desktopfs_service.cpp', 'desktopfs/desktopformat.cpp', 'desktopfs/scrub.cpp') + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
+  'DesktopFs': files(
+    'desktopfs/desktopfs_service.cpp',
+    'desktopfs/desktopformat.cpp',
+    'desktopfs/scrub.cpp',
+    'desktopfs/repair.cpp',
+  ) + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
   # The archive, a file system already in memory: its bytes are in a pageset before the program
   # starts, so a file is a window onto that pageset and the library is not needed.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,

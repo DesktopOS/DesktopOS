@@ -746,6 +746,45 @@ class UpdateTest(unittest.TestCase):
             number = {name: obj for name, obj, _, _ in volume.entries(number)}[part]
         return {name: volume.header(obj).mode for name, obj, _, _ in volume.entries(number)}
 
+    def spoil(self, block: int) -> None:
+        """Flips a byte of a block of the volume, as a bad sector would."""
+        data = bytearray(self.image.read_bytes())
+        data[self.OFFSET + block * desktopfs.BLOCK_SIZE + 100] ^= 0xFF
+        self.image.write_bytes(bytes(data))
+
+    def test_a_repair_puts_back_a_directory_both_copies_of_which_are_lost(self) -> None:
+        # The root's one block and its copy spoiled: its objects, recorded as the root's, come back by number.
+        volume = self.volume()
+        root = volume.header(desktopfs.OBJECT_ROOT).root[0]
+        numbers = {name: obj for name, obj, _, _ in volume.entries(desktopfs.OBJECT_ROOT)}
+        self.spoil(root)
+        self.spoil(desktopfs.partner_of(root, volume.mirror))
+        self.run_tool("--update", str(self.image), expect=1)
+        self.run_tool("--update", str(self.image), "--repair")
+
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(
+            sorted(name for name, _, _, _ in volume.entries(desktopfs.OBJECT_ROOT)),
+            sorted(f"#{number}" for number in numbers.values()),
+        )
+        self.assertEqual(volume.file(f"/#{numbers['Home']}/.zshrc"), b"setopt")
+
+    def test_a_repair_makes_damaged_file_data_zeros(self) -> None:
+        volume = self.volume()
+        number = {name: obj for name, obj, _, _ in volume.entries(desktopfs.OBJECT_ROOT)}["Home"]
+        held = {name: obj for name, obj, _, _ in volume.entries(number)}[".zshrc"]
+        self.spoil(volume.header(held).root[0])
+        tool = Path(__file__).with_name("mkdesktopfs.py")
+        result = subprocess.run(
+            [sys.executable, str(tool), "--update", str(self.image), "--repair"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/Home/.zshrc: bytes 0 to 4096 did not read", result.stderr)
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.file("/Home/.zshrc"), bytes(len(b"setopt")))
+
     def test_entries_join_what_the_volume_held(self) -> None:
         boot = self.image.read_bytes()[: self.OFFSET]
         program = self.source("bundle/Doom", b"program")

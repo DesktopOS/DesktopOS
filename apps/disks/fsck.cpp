@@ -3,11 +3,15 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   fsck: checks a volume
+ *   fsck: checks and repairs a volume
  *   Desktop Core Program
  **********************************************************/
+#include "partitions.h"
+
 #include <base/executor.h>
 #include <base/registry.h>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,18 +22,52 @@
 
 // Scrubs a mounted volume: every block its checkpoint and snapshots reach is read and checked
 // against the pointer naming it, a damaged copy of a mirrored block is written again from the good
-// one, and what nothing could repair is listed. See services/storage.md#scrubbing.
+// one, and what nothing could repair is listed. With --repair, repairs a volume instead, claiming
+// its partition from the partition layer so nothing has it mounted meanwhile. See
+// services/storage.md#scrubbing and #repairing.
 namespace {
 
+namespace partitions = desktop::partitions;
+
 constexpr const char *kProgram = "fsck";
+
+// How long the volume a repair let go of is waited for, mounted again, as mkdesktopfs waits.
+constexpr unsigned kMountAttempts = 300;
+constexpr long kMountPause = 100 * 1000 * 1000;
 
 int usage(int status) {
   fprintf(status ? stderr : stdout,
           "usage: fsck VOLUME\n"
+          "       fsck --repair [--holes] PARTITION\n"
           "Reads every block of the volume VOLUME is on, such as /User or /Volumes/Data, and\n"
           "checks it, writing a damaged copy of a block kept twice again from its other copy.\n"
+          "  --repair  repairs the volume PARTITION holds, named as mkdesktopfs --list shows it\n"
+          "            or by where it is mounted, which is not mounted meanwhile: frees what\n"
+          "            nothing reaches, and puts back what no directory names\n"
+          "  --holes   with --repair, makes damaged file data holes, so the rest reads\n"
           "Exits 1 if anything is damaged that could not be repaired.\n");
   return status;
+}
+
+// Prints what a pass found, from the results of Vfs.scrub or FileSystem.repair. True if nothing
+// was left damaged.
+template <typename Report> bool printReport(const Report &report) {
+  printf("  %llu block(s) read, and %llu written again from a good copy.\n",
+         static_cast<unsigned long long>(report.getChecked()),
+         static_cast<unsigned long long>(report.getRepaired()));
+  if (report.getSingle()) {
+    printf("  %llu block(s) of metadata have one copy, written where no pair was free.\n",
+           static_cast<unsigned long long>(report.getSingle()));
+  }
+  if (!report.getDamaged()) {
+    return true;
+  }
+  printf("  %llu block(s) are damaged and could not be repaired:\n",
+         static_cast<unsigned long long>(report.getDamaged()));
+  for (auto line : report.getDamage()) {
+    printf("    %s\n", line.cStr());
+  }
+  return false;
 }
 
 desktop::base::Task check(desktop::base::Executor &executor, std::string path, int &result) {
@@ -84,43 +122,129 @@ desktop::base::Task check(desktop::base::Executor &executor, std::string path, i
     co_return;
   }
 
-  auto report = answer.results();
-  printf("  %llu block(s) read, and %llu written again from a good copy.\n",
-         static_cast<unsigned long long>(report.getChecked()),
-         static_cast<unsigned long long>(report.getRepaired()));
-  if (report.getSingle()) {
-    printf("  %llu block(s) of metadata have one copy, written where no pair was free.\n",
-           static_cast<unsigned long long>(report.getSingle()));
-  }
-  if (report.getDamaged()) {
-    printf("  %llu block(s) are damaged and could not be repaired:\n",
-           static_cast<unsigned long long>(report.getDamaged()));
-    for (auto line : report.getDamage()) {
-      printf("    %s\n", line.cStr());
-    }
-  } else {
-    result = 0;
+  result = printReport(answer.results()) ? 0 : 1;
+  transport.close();
+  executor.stop();
+}
+
+desktop::base::Task repair(desktop::base::Executor &executor, std::string named, bool holes,
+                           int &result) {
+  result = 1;
+  partitions::Services services(executor, kProgram);
+  partitions::Survey survey;
+  if (!co_await services.connect() || !co_await partitions::survey(services, survey)) {
+    executor.stop();
+    co_return;
   }
 
+  const auto *partition = partitions::find(survey, named);
+  if (!partition) {
+    fprintf(stderr, "%s: no partition is %s; mkdesktopfs --list shows them.\n", kProgram,
+            named.c_str());
+    executor.stop();
+    co_return;
+  }
+  const auto &name = partition->name;
+
+  // Claiming a partition withdraws its mount, which the running system and the session's files
+  // cannot go without.
+  for (const auto *mount : {survey.system, survey.user}) {
+    if (mount && (name == mount->source)) {
+      fprintf(stderr,
+              "%s: %s is the %s volume, which cannot be let go of while it runs; repair it from "
+              "another system.\n",
+              kProgram, name.c_str(), (mount == survey.system) ? "running system's" : "user");
+      executor.stop();
+      co_return;
+    }
+  }
+
+  auto opened = co_await desktop::base::openService(executor, "filesystem.desktopfs");
+  if (!opened.ok()) {
+    fprintf(stderr, "%s: could not reach desktopfs (%ld); run it from the launcher's Run row.\n",
+            kProgram, static_cast<long>(opened.status()));
+    executor.stop();
+    co_return;
+  }
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       desktop::rpc::FileSystem::kInterfaceId);
+  desktop::rpc::FileSystem::Client fileSystem(transport);
+  transport.start();
+
+  auto claim = services.volumes().claimRequest();
+  claim.setName(name.c_str());
+  auto claimed = co_await claim.send();
+  if (!claimed.ok()) {
+    fprintf(stderr, "%s: claiming %s failed (%ld).\n", kProgram, name.c_str(),
+            static_cast<long>(claimed.status()));
+    transport.close();
+    executor.stop();
+    co_return;
+  }
+
+  printf("Repairing %s%s...\n", name.c_str(), holes ? ", damaged file data made holes" : "");
+  fflush(stdout);
+  auto request = fileSystem.repairRequest();
+  request.handles.volume = claimed.handles.volume.take();
+  request.setHoles(holes);
+  auto answer = co_await request.send();
   transport.close();
+  if (!answer.ok()) {
+    fprintf(stderr, "%s: %s could not be repaired (%ld); the log says why.\n", kProgram,
+            name.c_str(), static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  auto report = answer.results();
+  printf("  from the checkpoint of generation %llu%s.\n",
+         static_cast<unsigned long long>(report.getGeneration()),
+         report.getFellBack() ? ", an older one than the newest, which did not read whole" : "");
+  auto whole = printReport(report);
+  printf("  %llu block(s) freed that nothing reached, %llu marked used that were marked free.\n",
+         static_cast<unsigned long long>(report.getFreed()),
+         static_cast<unsigned long long>(report.getClaimed()));
+  if (report.getNumbers() || report.getReattached() || report.getHoles()) {
+    printf("  %llu object number(s) corrected, %llu object(s) put back, %llu block(s) made "
+           "holes.\n",
+           static_cast<unsigned long long>(report.getNumbers()),
+           static_cast<unsigned long long>(report.getReattached()),
+           static_cast<unsigned long long>(report.getHoles()));
+  }
+
+  // The partition comes back once the repair lets go of it, and the VFS mounts it again.
+  auto mount = co_await partitions::mountedAgain(services, *partition, kMountAttempts, kMountPause);
+  if (mount) {
+    printf("Mounted again at %s.\n", mount->target.c_str());
+  } else {
+    fprintf(stderr, "%s: %s was not mounted again.\n", kProgram, name.c_str());
+  }
+  result = ((whole || (holes && (report.getHoles() >= report.getDamaged()))) && mount) ? 0 : 1;
   executor.stop();
 }
 } // namespace
 
 int main(int argc, char *argv[], char *[]) {
-  if ((argc == 2) &&
-      ((std::string_view(argv[1]) == "-h") || (std::string_view(argv[1]) == "--help"))) {
-    return usage(0);
+  std::string volume;
+  auto repairing = false;
+  auto holes = false;
+  for (int index = 1; index < argc; ++index) {
+    std::string_view argument = argv[index];
+    if ((argument == "-h") || (argument == "--help")) {
+      return usage(0);
+    }
+    if (argument == "--repair") {
+      repairing = true;
+    } else if (argument == "--holes") {
+      holes = true;
+    } else if (!argument.starts_with("-") && volume.empty()) {
+      volume = argument;
+    } else {
+      return usage(2);
+    }
   }
-  if ((argc != 2) || std::string_view(argv[1]).starts_with("-")) {
+  if (volume.empty() || (holes && !repairing)) {
     return usage(2);
-  }
-
-  // The volume a link such as /User leads to.
-  char resolved[PATH_MAX];
-  if (!realpath(argv[1], resolved)) {
-    fprintf(stderr, "%s: %s does not exist.\n", kProgram, argv[1]);
-    return 2;
   }
 
   desktop::base::Executor executor;
@@ -130,6 +254,18 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   int result = 1;
+  if (repairing) {
+    executor.spawn(repair(executor, volume, holes, result));
+    executor.run();
+    return result;
+  }
+
+  // The volume a link such as /User leads to.
+  char resolved[PATH_MAX];
+  if (!realpath(volume.c_str(), resolved)) {
+    fprintf(stderr, "%s: %s does not exist.\n", kProgram, volume.c_str());
+    return 2;
+  }
   executor.spawn(check(executor, resolved, result));
   executor.run();
   return result;

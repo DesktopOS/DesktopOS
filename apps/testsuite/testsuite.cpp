@@ -30218,7 +30218,8 @@ static desktop::base::Async<bool> volumeBlock(desktop::rpc::Block::Client &block
 }
 
 // Spoils, through the claim on its partition, a block of a desktopfs volume: with `file` empty, the
-// block of its root directory, and otherwise the one data block of the file of that name in it,
+// block of its root directory, and its copy too with `copy`, and otherwise the one data block of
+// the file of that name in it,
 // reading the way there as services/desktopfs/desktopfs.h lays it out: the superblock's mirror
 // distance at byte 112, the newest of the four checkpoints at the start, each with its generation
 // at 0 and the object table's header at 128, a header's depth at byte 1 and its root pointer at
@@ -30227,7 +30228,7 @@ static desktop::base::Async<bool> volumeBlock(desktop::rpc::Block::Client &block
 // volume in the clear whose table and root directory are a block each, and whose root directory is
 // mirrored. False, having said why, if it is not one.
 static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transport,
-                                             std::string file) {
+                                             std::string file, bool copy = false) {
   desktop::rpc::Block::Client block(transport);
   auto info = co_await block.infoRequest().send();
   auto blockSize = info.ok() ? info.results().getBlockSize() : 0;
@@ -30312,12 +30313,17 @@ static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transpo
     }
   }
 
-  if (!co_await volumeBlock(block, per, spoiled, buffer, false)) {
-    co_return false;
-  }
-  buffer.bytes[100] ^= 0xff;
-  if (!co_await volumeBlock(block, per, spoiled, buffer, true)) {
-    co_return false;
+  for (auto at : {spoiled, spoiled ^ mirror}) {
+    if (!co_await volumeBlock(block, per, at, buffer, false)) {
+      co_return false;
+    }
+    buffer.bytes[100] ^= 0xff;
+    if (!co_await volumeBlock(block, per, at, buffer, true)) {
+      co_return false;
+    }
+    if (!copy || !file.empty()) {
+      break;
+    }
   }
   if (file.empty()) {
     desktop::base::logInfo("Formatting: spoiled the root directory's block %llu, whose copy is at "
@@ -30335,7 +30341,8 @@ static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transpo
 // writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
 // what is read afterward comes from the volume as it was left on the device. With `damageKeys`, the
 // start's copy of the key area is overwritten meanwhile, and with `spoil`, a block, as spoilBlock
-// takes it: "/" for the root directory's, and a name for that file's data.
+// takes it: "/" for the root directory's, "//" for that and its copy, and a name for that file's
+// data.
 static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
                                           desktop::rpc::VolumeRegistry::Client &volumes,
                                           desktop::rpc::Vfs::Client &vfs, std::string source,
@@ -30352,7 +30359,8 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
       ok = co_await damageKeyArea(transport);
     }
     if (ok && !spoil.empty()) {
-      ok = co_await spoilBlock(transport, (spoil == "/") ? std::string() : spoil);
+      ok = co_await spoilBlock(transport, spoil.starts_with("/") ? std::string() : spoil,
+                               spoil == "//");
     }
     transport.stop();
   }
@@ -30376,8 +30384,10 @@ static std::string sourceOf(const char *target) {
 // Withdraws the volume mounted at `target` without a flush, as withdrawVolume does, and waits for
 // it to be mounted there again. False, having logged why, if it could not be. With `damageKeys`,
 // the copy of its key area at the start is overwritten while it is withdrawn, and with `spoil`, a
-// block, as withdrawVolume takes it.
-static bool withdrawMount(const char *target, bool damageKeys = false, std::string spoil = {}) {
+// block, as withdrawVolume takes it. Without `again`, for a volume left so that it will not mount,
+// it is not waited for.
+static bool withdrawMount(const char *target, bool damageKeys = false, std::string spoil = {},
+                          bool again = true) {
   auto source = sourceOf(target);
   desktop::base::Channel volumesChannel;
   desktop::base::Channel vfsChannel;
@@ -30408,6 +30418,9 @@ static bool withdrawMount(const char *target, bool damageKeys = false, std::stri
     desktop::base::logError("Formatting: %s stayed mounted while its partition was claimed.",
                             target);
     return false;
+  }
+  if (!again) {
+    return true;
   }
 
   // Mounted again under a name the partition layer gives it on its return.
@@ -30641,7 +30654,7 @@ static std::string contentsOf(const std::string &path) {
 // it is listed and reads back as written. fsck's scrub (services/storage.md#scrubbing) then writes
 // the spoiled block again, so a second finds nothing to repair; and with the file's data block
 // spoiled, which has no copy, says the file is damaged, until the file is removed.
-static int readsFromCopies(const char *target) {
+static int readsFromCopies(const char *target, const std::string &partition) {
   constexpr char kName[] = "Copied.txt";
   auto path = std::string(target) + "/" + kName;
   std::string contents(3000, 'c');
@@ -30705,6 +30718,54 @@ static int readsFromCopies(const char *target) {
   logOutput("fsck", scrubbed);
   if (code != 0) {
     desktop::base::logError("Formatting: fsck still found damage once the file was removed.");
+    ++failures;
+  }
+
+  // Both copies of the root directory spoiled lose its names, and the volume does not mount, since
+  // its root does not read. Repair, of the partition, writes it again from the objects that record
+  // it as parent, each named by its number (services/storage.md#repairing).
+  std::vector<std::pair<std::string, uint64_t>> before;
+  for (const auto &entry : std::filesystem::directory_iterator(target, error)) {
+    struct stat status = {};
+    if (!lstat(entry.path().c_str(), &status)) {
+      before.emplace_back(entry.path().filename(), status.st_ino);
+    }
+  }
+  if (!withdrawMount(target, false, "//", false)) {
+    return failures + 1;
+  }
+  auto repaired = runToybox({"/Desktop/Tools/fsck", "--repair", partition}, code, failures);
+  logOutput("fsck --repair", repaired);
+  if ((code != 0) ||
+      (repaired.find(std::to_string(before.size()) + " object(s) put back") == std::string::npos)) {
+    desktop::base::logError("Formatting: fsck --repair did not put back the root's %zu objects.",
+                            before.size());
+    ++failures;
+  }
+
+  // Each by its number, which is its inode; given its name back, the volume is as it was.
+  size_t after = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(target, error)) {
+    (void)entry;
+    ++after;
+  }
+  for (const auto &[name, inode] : before) {
+    auto numbered = std::string(target) + "/#" + std::to_string(inode);
+    if (rename(numbered.c_str(), (std::string(target) + "/" + name).c_str())) {
+      desktop::base::logError("Formatting: %s, which was %s, is not there after the repair.",
+                              numbered.c_str(), name.c_str());
+      ++failures;
+    }
+  }
+  if (error || (after != before.size())) {
+    desktop::base::logError("Formatting: the repaired root holds %zu names, not the %zu it had.",
+                            after, before.size());
+    ++failures;
+  }
+  scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
+  logOutput("fsck", scrubbed);
+  if (code != 0) {
+    desktop::base::logError("Formatting: fsck found damage after the repair.");
     ++failures;
   }
   return failures;
@@ -30916,7 +30977,7 @@ static int useFormatting() {
 
   failures += keepsWhatFsyncLogged(kMount);
   failures += keepsWhatOrphansHeld(kMount);
-  failures += readsFromCopies(kMount);
+  failures += readsFromCopies(kMount, *partition);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
   logOutput("mkdesktopfs", again);
