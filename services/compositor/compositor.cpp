@@ -1887,6 +1887,12 @@ private:
   Rectangle toShared(const Output &output, const Rectangle &own) const;
   Rectangle toOwn(const Output &output, const Rectangle &shared) const;
   Rectangle sharedArea(const Output &output) const;
+  // An overlay's area in an output's own pixels, for `logical`, in the logical units every output
+  // shares: its corner through the shared space, and its size from its logical size at the
+  // output's scale, so the window is told at least the size it asked for. Converting its far edges
+  // as well, as toOwn does, rounds each down and can leave it a logical unit short, as at 125%
+  // under a system scale of 200%.
+  Rectangle overlayArea(const Output &output, const Rectangle &logical) const;
 
   // The scale an output's display is drawn at (displayScale), and a change of it applied: the
   // output's caption face, scene and windows done again at the new scale.
@@ -2601,6 +2607,14 @@ Rectangle Screen::toOwn(const Output &output, const Rectangle &shared) const {
   auto right = toOwn(output, shared.right() - static_cast<int32_t>(output.x));
   auto bottom = toOwn(output, shared.bottom() - static_cast<int32_t>(output.y));
   return {left, top, static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
+}
+
+Rectangle Screen::overlayArea(const Output &output, const Rectangle &logical) const {
+  using desktop::compositor::pixelsAt;
+  using desktop::compositor::pixelsFor;
+  auto own = toOwn(output, {pixelsAt(logical.x, scale_), pixelsAt(logical.y, scale_), 0, 0});
+  return {own.x, own.y, pixelsFor(logical.width, output.scale),
+          pixelsFor(logical.height, output.scale)};
 }
 
 Rectangle Screen::sharedArea(const Output &output) const {
@@ -3730,10 +3744,7 @@ void Screen::moveDragIcon() {
     return;
   }
   auto &output = outputAt(key);
-  auto frame = toOwn(output, {desktop::compositor::pixelsAt(area.x, scale_),
-                              desktop::compositor::pixelsAt(area.y, scale_),
-                              desktop::compositor::pixelsFor(area.width, scale_),
-                              desktop::compositor::pixelsFor(area.height, scale_)});
+  auto frame = overlayArea(output, area);
   output.scene.place(dragIcon_, frame, frame, Scene::Surface::kIcon);
   output.scene.raise(dragIcon_);
   wake();
@@ -6312,12 +6323,12 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     // pixelsFor(x + width): a content rectangle computed in logical units would not line up with
     // the border drawn around it. For the same reason a tile's edges are each converted, so that
     // neighbors meet without overlapping and each draws its own part of the splitter between them.
-    // An overlay's area is in the shared logical units, so it goes through the shared pixel space.
+    // An overlay's area is in the shared logical units, so its corner goes through the shared pixel
+    // space (overlayArea).
     auto left = pixelsAt(area.x, scale);
     auto top = pixelsAt(area.y, scale);
     desktop::compositor::Bounds sceneFrame{
-        inShared ? toOwn(output, {pixelsAt(area.x, scale_), pixelsAt(area.y, scale_),
-                                  pixelsFor(area.width, scale_), pixelsFor(area.height, scale_)})
+        inShared ? overlayArea(output, area)
         : tiled ? Rectangle{left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
                             static_cast<uint32_t>(pixelsAt(area.bottom(), scale) - top)}
                 : Rectangle{left, top, pixelsFor(area.width, scale), pixelsFor(area.height, scale)},
