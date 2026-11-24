@@ -4,9 +4,10 @@ The Volumes service discovers partitions on block devices. VFS probes their
 filesystems and mounts recognized volumes. Desktopfs is the native copy-on-write
 format; FAT supports boot and removable media, and ArchiveFs exposes the in-memory
 bootstrap archive. `/tmp` has no volume; see [Temporary files](files.md#temporary-files).
-See [files.md](files.md) for paging and filesystem service APIs. Nothing is encrypted;
-[encryption-proposal.md](encryption-proposal.md) proposes how desktopfs would encrypt volumes, and
-[desktopfs-format-proposal.md](desktopfs-format-proposal.md) the next version of the format.
+See [files.md](files.md) for paging and filesystem service APIs. A desktopfs volume other than the
+user volume can be [encrypted](#encryption); [encryption-proposal.md](encryption-proposal.md)
+proposes the rest of encryption, the user volume and the lock screen among it, and
+[desktopfs-format-proposal.md](desktopfs-format-proposal.md) the rest of the format's version 3.
 
 ## Desktopfs layout
 
@@ -17,7 +18,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), and optional seal |
 | Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
-| Blocks 5–8 | The key area, reserved for [encryption](encryption-proposal.md#the-key-area) and written as zeros |
+| Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
 | Object 2 | Root directory |
@@ -41,10 +42,10 @@ generation whose check matches among all eight slots.
 A pointer contains a block number, a 128-bit check of the block, its *birth*: the
 generation of the commit that first published it, so exactly the checkpoints from its
 birth on can name it (see [Snapshots](#snapshots)), and the generation of the key the
-block is encrypted under, always zero. Block numbers and births are 48 bits, with
+block is [encrypted](#encryption) under, zero for one in the clear. Block numbers and births are 48 bits, with
 sixteen bits of flags above the block number and the key generation above the birth.
 The check is XXH3-128, as `xxh128sum` computes it, or on a sealed volume SHA-256,
-and every read compares it, page fills included (`Format::checkRead`). A
+of what the block holds before any encryption, and every read compares it, page fills included (`Format::checkRead`). A
 pointer is 32 bytes, and a pointer block holds 128 of them. An object has a 128-byte
 header and a radix tree. Object n's header is at byte offset n × 128 within the object
 table, whose own header, like those of the volume's other structures, is in the
@@ -692,6 +693,112 @@ The seal detects changes relative to its stored digest. It is not authenticated:
 an attacker who can replace the image can also replace the digest. There is no
 trusted signing key or verified-boot chain in this implementation.
 
+## Encryption
+
+A desktopfs volume made by `mkdesktopfs --encrypt` ([Formatting a
+partition](#formatting-a-partition)) is encrypted, and stays so: nothing turns encryption on or off
+in place yet, and the host writer neither makes nor reads one. The user volume cannot be
+encrypted, since nothing unlocks one at boot. [encryption-proposal.md](encryption-proposal.md)
+plans what follows, and why the design is what it is.
+
+Every block is encrypted but the superblock, the [key area](#the-key-area) and the first 32 bytes of
+each checkpoint, which hold its generation, the key generation of the rest and its check: so a
+mount chooses the newest checkpoint before decrypting anything, and the namespace can name the
+volume while it is locked. The cipher is AES-256-XTS (IEEE 1619) on the processor's AES
+instructions, each 4096-byte block a data unit and its number in the volume the tweak
+([cipher.cpp](desktopfs/cipher.cpp)); a processor without them refuses to encrypt or unlock. The
+known answers in [cipher_vectors.h](desktopfs/cipher_vectors.h), IEEE 1619's and OpenSSL's, are
+checked on the build machine (`desktopfs cipher`) and by `useCipher` on each architecture the suite
+runs on.
+
+Each pointer records the key generation its block is under, and its check is of the plaintext, so
+every read decrypts and then checks, as it would read a block in the clear. A checkpoint is
+encrypted as a whole block, its first 32 bytes then put back in the clear, which XTS allows since
+it encrypts each 16 bytes apart under a tweak of their place, and its check covers it as stored. A
+volume encrypted when it is made is under generation 1 (`kFirstKey` in
+[desktopfs.h](desktopfs/desktopfs.h)); more than one generation at once is for changing the key,
+which nothing does yet.
+
+### Locked volumes
+
+Probing a volume whose newest checkpoint is under a key answers `locked`
+([filesystem.capnp](filesystem.capnp)), having read only the superblock and the checkpoints. The
+VFS lists it at its mount point with `Mount.locked` set, opens nothing there (`kAccessDenied`), and
+reports no space; `FileSystem.mount` fails with `kNotReady`, and a flush passes over it.
+`Vfs.unlock` gives it the key of a generation, which the file system service passes to the format
+(`Format::unlock`); `Vfs.keyArea` and `Vfs.setKeyArea` read and replace its key area, locked or
+not. All three need the `vfs:unlock` scope, which `lock`, `mkdesktopfs` and the suite declare, so
+they are run from the launcher's Run row ([bounded
+launches](../library/loader.md#bounded-launches)).
+
+Given the key its checkpoint is under, DesktopFs decrypts the checkpoint, then reads everything a
+probe of a volume in the clear reads, the intent log's replay included, each block checked against
+its pointer: a wrong key gives a checkpoint that does not parse or pointers that match nothing, and
+the volume stays locked. Keys of other generations are taken without a check, and are given first.
+The volume is locked again whenever it is next attached. While it is unlocked, its key is in
+DesktopFs's memory, expanded into AES round keys, and nowhere else.
+
+### Where it is encrypted
+
+In DesktopFs's process, as blocks pass between it and the block driver
+([desktopformat.cpp](desktopfs/desktopformat.cpp)):
+
+- The format's own reads, of nodes, tables, maps, directories, the intent log and compressed
+  chunks, decrypt the block read under its pointer's key, then check it. Its writes encrypt a copy
+  under the volume's current generation as they go to the device.
+- A page fill decrypts the buffer the driver lent in place, before it is checked and its pages go
+  to the file (`Format::checkRead`). Each run of a fill is under one key, which `Format::extent`
+  reports with where the run is (`Extent::key`) and the Volume passes on in the run's
+  `Reader::Segment`, so a fill decrypts correctly even when the file changes while it reads.
+- Writeback collects dirty pages into a lent buffer and hands each run to `Format::sending`, which
+  encrypts it in place; the Volume keeps a plaintext copy of what it collected, for `Format::wrote`
+  to check and for a write that has to be retried.
+
+The [Reader](../library/filesystem/reader.cpp)'s cache of small reads holds what the device holds,
+ciphertext. Discards are sent as for a volume in the clear, so the device and anyone who later reads
+it can tell which blocks are free.
+
+### The key area
+
+The key area is four blocks in each [root area](#desktopfs-layout), at the start and, reversed, at
+the end. Each copy begins with `DTOPKEYS`, a generation, the payload's length and its SHA-256, and
+the payload follows from byte 64, up to 16,320 bytes (`readKeyArea` in
+[desktopfs.cpp](desktopfs/desktopfs.cpp)). A read takes the newest copy whose digest matches; a
+change writes the start's copy one generation past the newest, flushes, then writes the end's and
+flushes, so either copy survives a bad sector or a stop part way.
+
+What the payload says is the slots' ([slots.cpp](lock/slots.cpp)): a version, then records, each a
+kind, a length and its bytes, every wrapped key under AES-256-GCM with the record's other fields as
+associated data, so a wrong secret or a changed record fails to unwrap rather than giving a wrong
+key.
+
+- **The password slot** wraps a random 256-bit *wrapping key* under HKDF-SHA256 of the password
+  stretched by Argon2id, with the salt and Argon2id's memory, passes and lanes beside it:
+  256 MiB, three passes and four lanes, run on one thread. They are checked against bounds when
+  read, up to 1 GiB, 16 passes and 16 lanes, since whoever holds a disk can write its key area.
+- **The recovery slot** wraps the same key under HKDF-SHA256 of a random 128-bit recovery key and
+  a salt. The recovery key is printed once, as eight groups of four hexadecimal digits, and read in
+  any case with any dashes and spaces.
+- **A volume slot** for each key generation wraps the volume's 512-bit XTS key under HKDF-SHA256 of
+  the wrapping key and a salt of its own.
+
+`lock unlock VOLUME`, or `lock unlock --recovery VOLUME`, reads the password or recovery key from
+standard input, with echo off at a terminal, opens the slot, and gives the volume each key it
+unwraps, oldest generation first ([lock.cpp](../apps/lock/lock.cpp)).
+
+### Testing and measuring
+
+`formatsEncrypted` in [testsuite.cpp](../apps/testsuite/testsuite.cpp), part of
+`useFormatting`, formats `Format.disk` with `--encrypt`, writes a file that only the intent log
+makes durable and a larger one truncated part way into a block, and then three times withdraws
+the volume without a flush, checks it comes back locked and refuses a wrong password, and unlocks
+it: with the password, with the recovery key, and with the start's copy of the key area
+overwritten, reading both files back each time. It leaves the volume locked for the end of the
+run.
+
+`tools/run.py test aarch64 --headless --command-line measure=crypto --tests measureCrypto` times
+the cipher on one thread over buffers of a block, 64 KiB and 1 MiB.
+
 ## FAT
 
 [fatformat.cpp](fatfs/fatformat.cpp) reads and writes FAT32 volumes, and
@@ -804,8 +911,10 @@ The partition is named as `--list` shows it, such as `volume/5`, by a GPT
 partition's unique GUID, or by the mount point of the volume it holds. `--label`
 names the mount point, and is at most 64 bytes of UTF-8; with none the volume is
 mounted as `Untitled`. `--uuid` gives the volume's identity, which `user=` names,
-and by default it is a new random one, printed as `desktopfs:…`. `--dry-run` says
-what would be formatted and writes nothing. `mkdesktopfs --help` lists the options.
+and by default it is a new random one, printed as `desktopfs:…`. `--encrypt`
+[encrypts](#encryption) it under a new key, wrapped under a password read from
+standard input, asked twice at a terminal, and under a recovery key it prints, then
+unlocks it. `--dry-run` says what would be formatted and writes nothing. `mkdesktopfs --help` lists the options.
 The partition table is not changed, so the partition keeps its type and name. See
 [mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp).
 
@@ -833,7 +942,8 @@ The volume is `EmptyVolume` in [desktopfs.h](desktopfs/desktopfs.h): what
 build machine, and checks with that tool's reader. It is both root areas, the root
 directory's block, the free map and its tree, the object map and the object table:
 twenty-two blocks for a 64 MB volume, and for a larger one, 32 KB more of map for every
-gigabyte. Slots the first checkpoint does not use, and the key area, are written as
+gigabyte; encrypted, every one of them is, and the key area holds its slots. Slots the
+first checkpoint does not use, and the key area of a volume in the clear, are written as
 zeros, since a stale checkpoint with a higher generation would be the one a mount
 chose. Nothing between those blocks is written: the map marks it free, and nothing
 reads a free block.

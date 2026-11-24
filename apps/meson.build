@@ -545,13 +545,24 @@ package_manifests += files('install/sysinstall.json')
 # Formats a partition as an empty desktopfs volume, laid out by the same file the DesktopFs
 # service reads volumes with; see services/storage.md#formatting-a-partition.
 program_sources += {
-  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/partitions.cpp') + desktopfs_layout_source + desktopfs_cipher_source,
+  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/partitions.cpp') + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source,
 }
 program_schemas += {
   'mkdesktopfs': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
 }
+program_libraries += {'mkdesktopfs': ['libcrypto']}
+program_extra_flags += {'mkdesktopfs': openssl_include}
 tool_programs += ['mkdesktopfs']
 package_manifests += files('disks/mkdesktopfs.json')
+
+# Unlocks an encrypted volume with its password or recovery key; see
+# services/encryption-proposal.md#phases.
+program_sources += {'lock': files('lock/lock.cpp') + lock_slots_source}
+program_schemas += {'lock': ['vfs', 'service_registry', 'logger']}
+program_libraries += {'lock': ['libcrypto']}
+program_extra_flags += {'lock': openssl_include}
+tool_programs += ['lock']
+package_manifests += files('lock/lock.json')
 
 # Reads the live kernel log ring through Logger, which holds the read-log right.
 program_sources += {'logview': files('logview/logview.cpp')}

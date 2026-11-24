@@ -50,6 +50,19 @@ public:
   // arriving while it runs wait for it. Mounting calls this before serving the volume's root.
   base::Async<bool> verify();
 
+  // Whether the volume is encrypted and has not been given its key; see Format::locked. A locked
+  // volume was probed but not opened: mount() recognized it and served nothing.
+  bool locked() const;
+
+  // Gives a locked volume the key of one of its generations, and once it has the one that opens
+  // it, opens it as mount() opens an unlocked one. False if the key does not open it, or it opens
+  // and its root cannot be read.
+  base::Async<bool> unlock(uint16_t generation, const std::vector<uint8_t> &key);
+
+  // The volume's key area, and replacing it; see Format::readKeyArea.
+  base::Async<bool> readKeyArea(std::vector<uint8_t> &into);
+  base::Async<bool> writeKeyArea(const std::vector<uint8_t> &from);
+
   // The format's name, as `mount` prints it. The format's own claim rather than the service's name;
   // they agree today, but this is the authoritative one.
   const char *format() const;
@@ -83,6 +96,9 @@ public:
   struct State;
 
 private:
+  // What mount() does once the volume can be read: reads its root and starts serving it.
+  base::Async<bool> open();
+
   std::unique_ptr<State> state_;
 };
 } // namespace desktop::filesystem

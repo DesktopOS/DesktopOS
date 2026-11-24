@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "desktopformat.h"
+#include "cipher.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -69,14 +70,40 @@ base::Async<bool> DesktopFormat::readBlock(Reader &reader, desktopfs::Pointer po
     co_return false;
   }
 
-  if (checkOf(held.data()) != pointer.check) {
+  memcpy(into, held.data(), desktopfs::kBlockSize);
+  if (!decipher(pointer.key, pointer.block, into)) {
+    co_return false;
+  }
+
+  if (checkOf(into) != pointer.check) {
     desktop::base::logError("Block %llu of the volume does not match the pointer that named it.",
                             static_cast<unsigned long long>(pointer.block));
     co_return false;
   }
-
-  memcpy(into, held.data(), desktopfs::kBlockSize);
   co_return true;
+}
+
+bool DesktopFormat::decipher(uint16_t key, uint64_t block, uint8_t *bytes) const {
+  if (!key) {
+    return true;
+  }
+
+  auto found = ciphers_.find(key);
+  if (found == ciphers_.end()) {
+    desktop::base::logError("Block %llu of the volume is under key generation %u, which this "
+                            "volume was not given.",
+                            static_cast<unsigned long long>(block), static_cast<unsigned>(key));
+    return false;
+  }
+
+  found->second->decrypt(block, bytes);
+  return true;
+}
+
+void DesktopFormat::encipher(uint64_t block, uint8_t *bytes) const {
+  if (key_) {
+    ciphers_.at(key_)->encrypt(block, bytes);
+  }
 }
 
 base::Async<bool> DesktopFormat::probe(Reader &reader) {
@@ -86,6 +113,9 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   }
 
   perBlock_ = desktopfs::kBlockSize / blockSize;
+  locked_ = false;
+  key_ = 0;
+  ciphers_.clear();
 
   // The superblock at the start, or its copy at the end, which is the partition's last block: every
   // writable volume fills its partition. The copy is read only when the start looks like a damaged
@@ -163,7 +193,8 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
       if (!found || (candidate.generation > checkpoint_.generation)) {
         checkpoint_ = candidate;
         found = true;
-        sealedCheckpoint_.assign(block.data(), block.data() + desktopfs::kBlockSize);
+        storedCheckpoint_.assign(block.data(), block.data() + desktopfs::kBlockSize);
+        storedCheckpointAt_ = at;
       }
     }
   }
@@ -173,6 +204,65 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     co_return false;
   }
 
+  label_ = superblock_.label;
+  identifier_ = superblock_.identifier;
+
+  // An encrypted volume is recognized, and read no further until unlock() is given its key.
+  if (checkpoint_.key) {
+    if (superblock_.sealed()) {
+      desktop::base::logError("%s is sealed and encrypted, which no writer makes.",
+                              superblock_.label.c_str());
+      co_return false;
+    }
+    locked_ = true;
+    co_return true;
+  }
+
+  co_return co_await openCheckpoint(reader);
+}
+
+base::Async<bool> DesktopFormat::unlock(Reader &reader, uint16_t generation, const uint8_t *key,
+                                        size_t length) {
+  if (!locked_ || !generation || (length != desktopfs::kCipherKeySize)) {
+    co_return false;
+  }
+
+  auto cipher = std::make_unique<desktopfs::Cipher>();
+  if (!cipher->setKey(key)) {
+    desktop::base::logError("%s is encrypted, and this processor has no AES instructions to "
+                            "decrypt it with.",
+                            superblock_.label.c_str());
+    co_return false;
+  }
+
+  // A generation the volume is partly under besides its checkpoint's, which nothing here can check.
+  // The caller gives those first. See services/encryption-proposal.md#pointers-and-checkpoints.
+  ciphers_[generation] = std::move(cipher);
+  if (generation != checkpoint_.key) {
+    co_return true;
+  }
+
+  // The checkpoint's body, decrypted, then everything a probe of a volume in the clear reads, all
+  // of it checked against the pointers the checkpoint names. A wrong key gives a body that does
+  // not parse, or pointers that match nothing.
+  std::vector<uint8_t> block = storedCheckpoint_;
+  desktopfs::decryptCheckpoint(block.data(), storedCheckpointAt_, *ciphers_[generation]);
+  auto checkpoint = checkpoint_;
+  key_ = generation;
+  locked_ = false;
+  if (desktopfs::readCheckpointBody(block.data(), checkpoint_) && co_await openCheckpoint(reader)) {
+    co_return true;
+  }
+
+  desktop::base::logError("%s did not open with the key it was given.", superblock_.label.c_str());
+  checkpoint_ = checkpoint;
+  key_ = 0;
+  locked_ = true;
+  ciphers_.erase(generation);
+  co_return false;
+}
+
+base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
   if (checkpoint_.features & ~desktopfs::kKnownFeatures) {
     desktop::base::logError(
         "%s uses features this system does not have (%llx); a newer system "
@@ -300,9 +390,6 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     desktop::base::logError("The volume's object map could not be read.");
     co_return false;
   }
-
-  label_ = superblock_.label;
-  identifier_ = superblock_.identifier;
 
   // What fsync made durable since the checkpoint, applied before anything else reads the volume.
   // The log's first block is marked used in the map; those after it, and the data they name, are
@@ -1185,11 +1272,12 @@ base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t block, cons
   }
 
   memcpy(held.data(), bytes, desktopfs::kBlockSize);
+  encipher(block, held.data());
   if (!co_await reader.write(deviceBlock(block), perBlock_, held)) {
     co_return false;
   }
 
-  into = {block, checkOf(bytes), (birth == kBorn) ? born() : birth};
+  into = {block, checkOf(bytes), (birth == kBorn) ? born() : birth, 0, key_};
   co_return true;
 }
 
@@ -1668,17 +1756,20 @@ base::Async<bool> DesktopFormat::readPointers(Reader &reader,
       co_return false;
     }
 
+    memcpy(into + at * desktopfs::kBlockSize, held.data(), run * desktopfs::kBlockSize);
     for (size_t which = 0; which < run; ++which) {
-      const auto *bytes = held.data() + which * desktopfs::kBlockSize;
-      if (checkOf(bytes) != pointers[at + which].check) {
+      auto *bytes = into + (at + which) * desktopfs::kBlockSize;
+      const auto &pointer = pointers[at + which];
+      if (!decipher(pointer.key, first + which, bytes)) {
+        co_return false;
+      }
+      if (checkOf(bytes) != pointer.check) {
         desktop::base::logError(
             "Block %llu of the volume does not match the pointer that named it.",
             static_cast<unsigned long long>(first + which));
         co_return false;
       }
     }
-
-    memcpy(into + at * desktopfs::kBlockSize, held.data(), run * desktopfs::kBlockSize);
     at += run;
   }
 
@@ -1952,13 +2043,20 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
         co_return false;
       }
 
+      // Moved to another block, so under the key in use and that block's tweak.
       memcpy(copy.data(), source.data(), desktopfs::kBlockSize);
+      if (!decipher(had.key, had.block, copy.data())) {
+        untake(where);
+        co_return false;
+      }
+      auto check = checkOf(copy.data());
+      encipher(where, copy.data());
       if (!co_await reader.write(deviceBlock(where), perBlock_, copy)) {
         untake(where);
         co_return false;
       }
 
-      object->blocks[static_cast<size_t>(index)] = {where, checkOf(copy.data()), 0};
+      object->blocks[static_cast<size_t>(index)] = {where, check, 0, 0, key_};
     }
 
     // The block replaced keeps being published until the new one settles. A replacement that had
@@ -2024,7 +2122,9 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
       object->unsettled.erase(replaced);
     }
 
+    // Writeback encrypted it with sending(), under the key in use.
     pointer.check = check;
+    pointer.key = key_;
     object->changed.insert(index);
   }
 
@@ -2081,22 +2181,28 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
       co_return false;
     }
 
-    auto source = co_await reader.read(
-        deviceBlock(contents(*object, static_cast<size_t>(wanted) - 1).block), perBlock_);
+    auto from = contents(*object, static_cast<size_t>(wanted) - 1);
+    auto source = co_await reader.read(deviceBlock(from.block), perBlock_);
     if (!source) {
       untake(where);
       co_return false;
     }
 
     memcpy(scratch.data(), source.data(), desktopfs::kBlockSize);
+    if (!decipher(from.key, from.block, scratch.data())) {
+      untake(where);
+      co_return false;
+    }
     memset(scratch.data() + tail, 0, desktopfs::kBlockSize - tail);
+    auto check = checkOf(scratch.data());
+    encipher(where, scratch.data());
 
     if (!co_await reader.write(deviceBlock(where), perBlock_, scratch)) {
       untake(where);
       co_return false;
     }
 
-    cleared = {where, checkOf(scratch.data()), 0};
+    cleared = {where, check, 0, 0, key_};
   }
 
   // Shrinking frees the blocks past the new end. Growing leaves holes, which read as zeroes and
@@ -2535,7 +2641,7 @@ base::Async<bool> DesktopFormat::verify(Reader &reader) {
   memset(bare.data() + desktopfs::kSuperDigestOffset, 0, desktopfs::kDigestSize);
   desktopfs::Digest digest;
   digest.add(bare.data(), bare.size());
-  digest.add(sealedCheckpoint_.data(), sealedCheckpoint_.size());
+  digest.add(storedCheckpoint_.data(), storedCheckpoint_.size());
   uint8_t found[desktopfs::kDigestSize];
   digest.finish(found);
 
@@ -3214,6 +3320,7 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
     untake(block.next);
     co_return false;
   }
+  encipher(into, scratch.data());
 
   // The data the record names was written before it, and one barrier puts both on the device. A
   // volume stopped before the barrier may hold the record and not the data, which replay finds by
@@ -3244,8 +3351,10 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
       co_return false;
     }
 
+    // Under the checkpoint's key, as everything written while that checkpoint was in use is.
     desktopfs::LogBlock block;
-    if (!desktopfs::readLogBlock(held.data(), checkpoint_.generation, logSequence_, block)) {
+    if (!decipher(checkpoint_.key, logNext_, held.data()) ||
+        !desktopfs::readLogBlock(held.data(), checkpoint_.generation, logSequence_, block)) {
       break;
     }
 
@@ -3271,7 +3380,8 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
           logNext_ = 0;
           co_return false;
         }
-        if (checkOf(data.data()) != entry.pointer.check) {
+        if (!decipher(entry.pointer.key, at, data.data()) ||
+            (checkOf(data.data()) != entry.pointer.check)) {
           whole = false;
           break;
         }
@@ -3967,6 +4077,7 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.kept = transaction.keptWritten ? transaction.keptHeader : kept_.header;
   next.log = transaction.log;
   next.flags = transaction.discarded ? desktopfs::kCheckpointDiscarded : 0;
+  next.key = key_;
 
   // What the map marks used, which the checkpoint records: the blocks of it this commit rewrote as
   // counted while writing them, and the rest as counted when they were last written.
@@ -3989,11 +4100,15 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
 
   // To the same slot in both root areas, behind the one barrier: either copy is enough, and a
   // torn write of both leaves the generation before in the other slots.
-  memcpy(held.data(), slot, desktopfs::kBlockSize);
+  // Each copy under its own block's tweak.
   transaction.checkpointing = true;
   auto at = desktopfs::kCheckpointFirst + (next.generation % desktopfs::kCheckpointCount);
   for (auto end : {false, true}) {
     auto where = desktopfs::rootBlock(superblock_.blockCount, at, end);
+    memcpy(held.data(), slot, desktopfs::kBlockSize);
+    if (key_) {
+      desktopfs::encryptCheckpoint(held.data(), where, *ciphers_.at(key_));
+    }
     if (!co_await reader.write(deviceBlock(where), perBlock_, held)) {
       co_return false;
     }
@@ -4469,7 +4584,19 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
 
 base::Async<bool> DesktopFormat::checkRead(Reader &reader, Inode file, uint64_t offset,
                                            const std::vector<Reader::Segment> &segments,
-                                           const uint8_t *bytes) {
+                                           uint8_t *bytes) {
+  // Every block first, under the key extent() said its run is under, since what follows may stop
+  // checking part way.
+  for (const auto &segment : segments) {
+    auto blocks = segment.count / perBlock_;
+    for (uint64_t which = 0; which < blocks; ++which) {
+      if (!decipher(segment.key, segment.block / perBlock_ + which,
+                    bytes + segment.offset + which * desktopfs::kBlockSize)) {
+        co_return false;
+      }
+    }
+  }
+
   std::shared_ptr<const Leaf> leaf;
   for (const auto &segment : segments) {
     auto blocks = segment.count / perBlock_;
@@ -4563,20 +4690,21 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
 
   // Only a loaded object has unwritten blocks, and only a read is sent elsewhere for them.
   auto reading = object->loaded && (use == ExtentUse::kRead) && !object->unwritten.empty();
-  auto blockAt = [&](size_t at) {
-    return reading ? contents(*object, at).block : (*pointers)[at].block;
+  auto pointerAt = [&](size_t at) -> const desktopfs::Pointer & {
+    return reading ? contents(*object, at) : (*pointers)[at];
   };
 
-  auto first = blockAt(slot);
+  auto first = pointerAt(slot).block;
+  auto key = pointerAt(slot).key;
 
-  // As far as the run extends: consecutive blocks, or consecutive holes. Either is a run the caller
-  // can handle in one step, and reporting one block at a time would be the slow read path this
-  // format avoids.
+  // As far as the run extends: consecutive blocks under one key, or consecutive holes. Either is a
+  // run the caller can handle in one step, and reporting one block at a time would be the slow read
+  // path this format avoids.
   auto blocks = uint64_t{1};
   auto limit = header.blocks() - index;
   while ((blocks < limit) && (slot + blocks < pointers->size())) {
-    auto next = blockAt(slot + blocks);
-    if (first ? (next != first + blocks) : (next != 0)) {
+    const auto &next = pointerAt(slot + blocks);
+    if (first ? ((next.block != first + blocks) || (next.key != key)) : (next.block != 0)) {
       break;
     }
     ++blocks;
@@ -4593,6 +4721,88 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
 
   answer.block = first ? deviceBlock(first) : 0;
   answer.length = length;
+  answer.key = first ? key : 0;
   co_return answer;
+}
+
+base::Async<bool> DesktopFormat::sending(Reader &, Inode, uint64_t block, uint8_t *bytes,
+                                         uint64_t length) {
+  if ((block % perBlock_) || (length % desktopfs::kBlockSize)) {
+    co_return false;
+  }
+
+  for (uint64_t done = 0; done < length; done += desktopfs::kBlockSize) {
+    encipher(block / perBlock_ + done / desktopfs::kBlockSize, bytes + done);
+  }
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::readKeys(Reader &reader, uint64_t &generation,
+                                          std::vector<uint8_t> &payload) {
+  // Both copies, block by block, since the end's runs backwards. The newest that checks.
+  auto found = false;
+  std::vector<uint8_t> area(desktopfs::kKeyAreaBlocks * desktopfs::kBlockSize);
+  for (auto end : {false, true}) {
+    auto whole = true;
+    for (uint32_t which = 0; whole && (which < desktopfs::kKeyAreaBlocks); ++which) {
+      auto at = desktopfs::rootBlock(superblock_.blockCount, desktopfs::kKeyAreaFirst + which, end);
+      auto held = co_await reader.read(deviceBlock(at), perBlock_);
+      if (held) {
+        memcpy(area.data() + which * desktopfs::kBlockSize, held.data(), desktopfs::kBlockSize);
+      }
+      whole = static_cast<bool>(held);
+    }
+
+    uint64_t copy = 0;
+    std::vector<uint8_t> holds;
+    if (whole && desktopfs::readKeyArea(area.data(), copy, holds) &&
+        (!found || (copy > generation))) {
+      generation = copy;
+      payload = std::move(holds);
+      found = true;
+    }
+  }
+  co_return found;
+}
+
+base::Async<bool> DesktopFormat::readKeyArea(Reader &reader, std::vector<uint8_t> &into) {
+  uint64_t generation = 0;
+  co_return co_await readKeys(reader, generation, into);
+}
+
+base::Async<bool> DesktopFormat::writeKeyArea(Reader &reader, const std::vector<uint8_t> &from) {
+  if (superblock_.sealed() || halted_ || (from.size() > desktopfs::kKeyAreaPayload)) {
+    co_return false;
+  }
+
+  // Past the newest copy either end holds, or the first if neither checks.
+  uint64_t generation = 0;
+  std::vector<uint8_t> held;
+  if (!co_await readKeys(reader, generation, held)) {
+    generation = 0;
+  }
+
+  std::vector<uint8_t> area(desktopfs::kKeyAreaBlocks * desktopfs::kBlockSize);
+  desktopfs::writeKeyArea(area.data(), generation + 1, from);
+
+  // The start's copy and then the end's, each behind a barrier, so one of them is whole whenever
+  // the volume stops.
+  auto scratch = co_await reader.claim();
+  if (!scratch) {
+    co_return false;
+  }
+  for (auto end : {false, true}) {
+    for (uint32_t which = 0; which < desktopfs::kKeyAreaBlocks; ++which) {
+      auto at = desktopfs::rootBlock(superblock_.blockCount, desktopfs::kKeyAreaFirst + which, end);
+      memcpy(scratch.data(), area.data() + which * desktopfs::kBlockSize, desktopfs::kBlockSize);
+      if (!co_await reader.write(deviceBlock(at), perBlock_, scratch)) {
+        co_return false;
+      }
+    }
+    if (!co_await reader.flush()) {
+      co_return false;
+    }
+  }
+  co_return true;
 }
 } // namespace desktop::filesystem

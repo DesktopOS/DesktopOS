@@ -16,6 +16,10 @@ desktopfs_layout_source = files('desktopfs/desktopfs.cpp')
 # suite to check it on each architecture.
 desktopfs_cipher_source = files('desktopfs/cipher.cpp')
 
+# The slots of an encrypted volume's key area, over libcrypto, which mkdesktopfs compiles to make
+# one and `lock` to open one; see services/encryption-proposal.md#the-key-area.
+lock_slots_source = files('lock/slots.cpp')
+
 program_sources += {
   'Loader': files(
     'loader/loader.cpp',
@@ -712,7 +716,7 @@ test('mount point naming', naming_test)
 # reader.
 emptyvolume_test = executable(
   'emptyvolume-test',
-  files('desktopfs/emptyvolume_test.cpp') + desktopfs_layout_source,
+  files('desktopfs/emptyvolume_test.cpp') + desktopfs_layout_source + desktopfs_cipher_source,
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )

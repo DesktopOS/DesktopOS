@@ -1,7 +1,8 @@
 # Volume encryption (proposal)
 
-This is a proposal: nothing in it is built. Every volume is stored in the clear, and there is no
-lock screen. It plans encrypting the user volume and others under the person's password, with the
+This is a proposal, of which the [first phase](#phases) is built: a volume other than the user
+volume can be made encrypted and unlocked with `lock unlock`, as [storage.md](storage.md#encryption)
+describes. The user volume is in the clear, and there is no lock screen. It plans encrypting the user volume and others under the person's password, with the
 machine's TPM where it has one, and the lock screen that takes the password. It builds on
 [storage.md](storage.md) for desktopfs and the system and user volumes, [keys.md](keys.md) for the
 key store, and [security.md](../security.md) for the trusted path. What it needs on the volume is
@@ -189,10 +190,9 @@ In DesktopFs's process, as blocks pass between the page cache and the block driv
 reads into a buffer the driver lends, then moves those pages into the file's pageset
 (`pagerSupplyPages`), so it decrypts the buffer in place in between. Writeback already copies dirty
 pages into such a buffer (`pagerCollectPages`), so it encrypts the buffer in place before the
-transfer; what the [Reader](../library/filesystem/reader.cpp) keeps in its cache, and what writeback
-keeps of a failed write to try again, stay plaintext. With each transfer the format tells the
-Reader which key generation the blocks are under, as it already tells it where they are
-(`Format::extent`).
+transfer, keeping a plaintext copy of what it collected for a write it has to try again. The
+format tells a fill which key generation each run is under, as it already tells it where the run
+is (`Format::extent`). [Where it is encrypted](storage.md#where-it-is-encrypted) has the details.
 
 A volume's key is in that process alone while the volume is mounted, is never on a disk unwrapped,
 and is kept out of crash reports.
@@ -212,7 +212,7 @@ password ──Argon2id──► P
 recovery key ─HKDF──► R
 
 W or R unwraps the person's key U (256 random bits)
-U ──HKDF("volume", identity)──► unwraps a volume's key V (512 random bits, for AES-256-XTS)
+U ──HKDF("volume", salt)──────► unwraps a volume's key V (512 random bits, for AES-256-XTS)
 U ──HKDF("key store")──────────► the key store's key, given to KeyAgent
 ```
 
@@ -220,7 +220,8 @@ U ──HKDF("key store")──────────► the key store's key, 
   no volume and no key store changes. The recovery key wraps another copy of U, so it recovers the
   key store along with the user volume.
 - **A volume's key, V,** is random, made when the volume is encrypted, and wrapped under a key
-  derived from U and the volume's identity. So every volume the person encrypts unlocks when they
+  derived from U and a salt kept beside it, rather than the volume's identity, which a stick's
+  data volume is given anew ([tools/deploy.py](../tools/deploy.py)). So every volume the person encrypts unlocks when they
   do, as BitLocker's auto-unlock does, with nothing more kept anywhere. A volume that will be used
   on another machine can have a password slot and a recovery key of its own, which wrap V directly.
 - **Wrapping** is AES-256-GCM with a random nonce: slots are written rarely, and one that was
@@ -284,7 +285,9 @@ Every version 3 volume reserves a key area in each of its [root
 areas](desktopfs-format-proposal.md#roots-at-both-ends), one at the start and one at the end. Each
 copy has a generation and a checksum, as the checkpoints have. A change writes the start's copy,
 flushes, then writes the end's, so a change of password is never half written and a bad sector
-loses neither. A mount takes the newest copy that checks. It holds:
+loses neither. A mount takes the newest copy that checks. [The key area](storage.md#the-key-area)
+describes the copies and the slots as built: a password slot and a recovery slot, each wrapping a
+key of the volume's own in place of U, and a volume slot wrapping V under it. It is to hold:
 
 - For each key generation the volume is under, or being converted to, its V wrapped under the key
   derived from U, and under any password and recovery key of the volume's own.
@@ -531,13 +534,11 @@ Each can be tested and committed by itself.
 These follow the second phase of [desktopfs version 3](desktopfs-format-proposal.md#phases), which
 lays out the key area and the pointers' key generations.
 
-1. **Encrypted volumes.** The cipher and its vectors; encryption in the Reader; `mkdesktopfs
-   --encrypt`, and `tools/mkdesktopfs.py --encrypt`, `--check`, `--read` and `--update` for
-   encrypted images, which need Python's `cryptography` package on the build machine; a first Lock
-   that unlocks a volume given its password on standard input; and `measure=crypto`. The suite
-   formats `Format.disk` encrypted, as [`useFormatting`](storage.md#formatting-a-partition) formats
-   it now, and checks reading and writing, remounting, a wrong password, the recovery key, a damaged
-   copy of the key area, and a volume withdrawn without a flush.
+1. **Encrypted volumes.** Built, as [storage.md](storage.md#encryption) describes: the cipher and
+   its vectors, encryption in DesktopFs as blocks pass to and from the driver, `mkdesktopfs
+   --encrypt`, `lock unlock` in place of a first Lock, `measure=crypto`, and the suite's test of
+   `Format.disk` encrypted. Still to come in it: `tools/mkdesktopfs.py --encrypt`, `--check`,
+   `--read` and `--update` for encrypted images, over libcrypto, which the build machine has.
 2. **The lock screen and the password.** The compositor's locked state, Lock's trusted window, the
    person's record, locking on Super+L and when idle, covering before sleeping, and `lock password`.
    This is useful without encryption. One golden image for the lock screen.

@@ -506,8 +506,8 @@ struct Volume::State {
   // Writes back dirty granted pages while retaining clean grants for later writes.
   base::Async<bool> writeBack(size_t index);
   base::Async<bool> writeBackLocked(size_t index);
-  base::Async<bool> writeCollected(File &file, const Held &scratch, uint64_t at, uint64_t length,
-                                   uint64_t dirty, uint64_t limit);
+  base::Async<bool> writeCollected(File &file, const Held &scratch, const uint8_t *plain,
+                                   uint64_t at, uint64_t length, uint64_t dirty, uint64_t limit);
 
   // Writes back every open file, as the timer below does.
   base::Async<bool> flushEverything();
@@ -2461,7 +2461,7 @@ base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t
       // Skip rather than stop: data can follow a hole in a sparse file, and stopping would deliver
       // the rest of the run as zeroes.
       if (where.block) {
-        segments.push_back({where.block, blocks, done});
+        segments.push_back({where.block, blocks, done, where.key});
       }
       done += uint64_t{blocks} * blockSize;
     }
@@ -3020,8 +3020,9 @@ base::Async<bool> Volume::State::writeBack(size_t index) {
   co_return co_await writeBackLocked(index);
 }
 
-base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch, uint64_t at,
-                                                uint64_t length, uint64_t dirty, uint64_t limit) {
+base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
+                                                const uint8_t *plain, uint64_t at, uint64_t length,
+                                                uint64_t dirty, uint64_t limit) {
   auto blockSize = reader->blockSize();
   auto pages = length / kPageSize;
   for (uint64_t page = 0; page < pages;) {
@@ -3078,7 +3079,14 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
         co_return false;
       }
 
+      // An encrypting format encrypts in the buffer, which goes to the device; `plain` keeps what
+      // the file holds for wrote() and for a retry.
       auto count = uint64_t{blocks} * blockSize;
+      if (format->encrypts() &&
+          !co_await format->sending(*reader, file.inode, where.block,
+                                    scratch.data() + page * kPageSize + moved, count)) {
+        co_return false;
+      }
       if (!co_await reader->writeFrom(where.block, blocks, scratch, page * kPageSize + moved)) {
         co_return false;
       }
@@ -3093,7 +3101,7 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
               return (run.offset <= offset) && (offset < run.offset + run.length);
             });
         if (!co_await format->wrote(*reader, file.inode, offset,
-                                    scratch.data() + page * kPageSize + moved + told,
+                                    plain + page * kPageSize + moved + told,
                                     std::min<uint64_t>(kPageSize, count - told), !granted)) {
           co_return false;
         }
@@ -3137,8 +3145,8 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   // grants, so a later write to the same page cannot be overwritten by an older snapshot.
   if (!file.pending.bytes.empty()) {
     memcpy(scratch.data(), file.pending.bytes.data(), file.pending.length);
-    if (!co_await writeCollected(file, scratch, file.pending.offset, file.pending.length,
-                                 file.pending.dirty, limit)) {
+    if (!co_await writeCollected(file, scratch, file.pending.bytes.data(), file.pending.offset,
+                                 file.pending.length, file.pending.dirty, limit)) {
       desktop::base::logError("Retrying a file write to its volume failed.");
       co_return false;
     }
@@ -3162,6 +3170,7 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   }
 
   // Where collection stopped if it failed: the run, and how far into it.
+  std::vector<uint8_t> plain;
   size_t which = 0;
   uint64_t done = 0;
   for (; which < runs.size(); ++which) {
@@ -3210,14 +3219,20 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
         continue;
       }
 
+      // What was collected, kept apart from the buffer when the format encrypts in it.
+      if (format->encrypts()) {
+        plain.assign(scratch.data(), scratch.data() + want);
+      }
+      const auto *collected = format->encrypts() ? plain.data() : scratch.data();
+
       wrote = true;
-      if (!co_await writeCollected(file, scratch, at, want, dirty, limit)) {
+      if (!co_await writeCollected(file, scratch, collected, at, want, dirty, limit)) {
         // Collection has already cleaned the cached pages, which may now be reclaimed. Keep the
         // exact bytes until a retry succeeds, including pages written before the failing block.
         file.pending.offset = at;
         file.pending.length = want;
         file.pending.dirty = dirty;
-        file.pending.bytes.assign(scratch.data(), scratch.data() + want);
+        file.pending.bytes.assign(collected, collected + want);
         done += want;
         ok = false;
         break;
@@ -3457,6 +3472,10 @@ base::Async<bool> Volume::verify() {
 const char *Volume::format() const { return state_->format->name(); }
 
 base::Async<bool> Volume::space(Space &into) {
+  // A locked volume was probed and not opened, so its format knows nothing of its space.
+  if (state_->format->locked()) {
+    co_return false;
+  }
   co_return co_await state_->format->space(*state_->reader, into);
 }
 
@@ -3473,6 +3492,41 @@ base::Async<bool> Volume::mount() {
     co_return false;
   }
 
+  // Recognized, and opened only once it is given its key.
+  if (state_->format->locked()) {
+    co_return true;
+  }
+
+  co_return co_await open();
+}
+
+bool Volume::locked() const { return state_->format->locked(); }
+
+base::Async<bool> Volume::unlock(uint16_t generation, const std::vector<uint8_t> &key) {
+  if (!state_->format->locked()) {
+    co_return false;
+  }
+  if (!co_await state_->format->unlock(*state_->reader, generation, key.data(), key.size())) {
+    co_return false;
+  }
+
+  // A generation the volume is partly under, given before the one that opens it.
+  if (state_->format->locked()) {
+    co_return true;
+  }
+  co_return co_await open();
+}
+
+base::Async<bool> Volume::readKeyArea(std::vector<uint8_t> &into) {
+  co_return co_await state_->format->readKeyArea(*state_->reader, into);
+}
+
+base::Async<bool> Volume::writeKeyArea(const std::vector<uint8_t> &from) {
+  co_return !state_->reader->readOnly() &&
+      co_await state_->format->writeKeyArea(*state_->reader, from);
+}
+
+base::Async<bool> Volume::open() {
   // The most this volume can allow: what the device and the volume itself permit. A mount wanting
   // less uses restrict().
   //
@@ -3509,8 +3563,8 @@ ChannelHandle Volume::serveRoot() {
 
 base::Async<bool> Volume::flush() {
   // A read-only volume has nothing dirty, and asking the device for an unneeded barrier would turn
-  // a stop into a wait.
-  if (state_->readOnly) {
+  // a stop into a wait. Nor has a locked one, which nothing has opened.
+  if (state_->readOnly || state_->format->locked()) {
     co_return true;
   }
 
@@ -3528,7 +3582,7 @@ base::Async<bool> Volume::flush() {
 }
 
 base::Async<bool> Volume::snapshot(const std::string &name) {
-  if (state_->readOnly) {
+  if (state_->readOnly || state_->format->locked()) {
     co_return false;
   }
 
@@ -3541,11 +3595,14 @@ base::Async<bool> Volume::snapshot(const std::string &name) {
 }
 
 base::Async<bool> Volume::listSnapshots(std::vector<std::string> &into) {
+  if (state_->format->locked()) {
+    co_return false;
+  }
   co_return co_await state_->format->listSnapshots(*state_->reader, into);
 }
 
 base::Async<bool> Volume::forgetSnapshot(const std::string &name) {
-  if (state_->readOnly) {
+  if (state_->readOnly || state_->format->locked()) {
     co_return false;
   }
 

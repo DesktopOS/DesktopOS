@@ -101,6 +101,10 @@ struct Extent {
   // zero length marks the end of the file.
   uint64_t block = 0;
   uint64_t length = 0;
+
+  // The key generation the run's blocks are under, on a format that encrypts: every block of a run
+  // is under the same one. Zero for blocks in the clear.
+  uint16_t key = 0;
 };
 
 // What an extent is asked for. They differ for a format that, like desktopfs, allocates a block
@@ -221,6 +225,10 @@ public:
     uint64_t block = 0;
     uint32_t count = 0;
     uint64_t offset = 0;
+
+    // Extent::key of the run it reads, which the Reader passes on untouched for the format to
+    // decrypt with.
+    uint16_t key = 0;
   };
 
   // The most segments readSegments() sends to the device at once.
@@ -341,6 +349,44 @@ public:
   // volume, not naming a mount point.
   virtual const std::string &identifier() const = 0;
 
+  // Whether a probe found the volume encrypted and has no key for it yet. Nothing on it can be read
+  // until unlock() is given one, so it is not mounted until then. See
+  // services/encryption-proposal.md#unlocking-at-boot.
+  virtual bool locked() const { return false; }
+
+  // Gives a locked volume the key of one of its key generations, and when that is the one its
+  // newest checkpoint is under, reads what a probe of an unlocked volume reads. False if the key
+  // does not open it, which a format can tell only by reading something with it.
+  virtual base::Async<bool> unlock(Reader &reader, uint16_t generation, const uint8_t *key,
+                                   size_t length) {
+    (void)reader, (void)generation, (void)key, (void)length;
+    co_return false;
+  }
+
+  // What the volume's key area holds, which is in the clear whether or not the volume is
+  // encrypted, and replacing it. A format with no key area answers false to both.
+  virtual base::Async<bool> readKeyArea(Reader &reader, std::vector<uint8_t> &into) {
+    (void)reader, (void)into;
+    co_return false;
+  }
+  virtual base::Async<bool> writeKeyArea(Reader &reader, const std::vector<uint8_t> &from) {
+    (void)reader, (void)from;
+    co_return false;
+  }
+
+  // Whether writeback must hand file data to sending() before it goes to the device.
+  virtual bool encrypts() const { return false; }
+
+  // Prepares a file's bytes for the device, in place: `bytes` are `length` of them, going to
+  // `block`, in the device's blocks, as extent() placed them. An encrypting format encrypts them.
+  // Writeback keeps its own copy of what was collected, so a retried transfer starts again from
+  // the file's bytes.
+  virtual base::Async<bool> sending(Reader &reader, Inode file, uint64_t block, uint8_t *bytes,
+                                    uint64_t length) {
+    (void)reader, (void)file, (void)block, (void)bytes, (void)length;
+    co_return true;
+  }
+
   // Checks the volume as a whole, once, before the first mount serves anything from it. True by
   // default; a sealed desktopfs volume compares itself with its digest here.
   //
@@ -404,13 +450,14 @@ public:
     co_return false;
   }
 
-  // Checks what a fill read from the device before a program sees it: `segments` are the runs
-  // extent() placed, each with its offset in `bytes`, which holds the file's bytes from `offset`.
-  // False if a block does not match what the format recorded of it, which fails the fill. A format
-  // with nothing to check against accepts everything, the default.
+  // Checks what a fill read from the device before a program sees it, decrypting it in place first
+  // on a format that encrypts: `segments` are the runs extent() placed, each with its offset in
+  // `bytes`, which holds the file's bytes from `offset`. False if a block does not match what the
+  // format recorded of it, which fails the fill. A format with nothing to check against accepts
+  // everything, the default.
   virtual base::Async<bool> checkRead(Reader &reader, Inode file, uint64_t offset,
                                       const std::vector<Reader::Segment> &segments,
-                                      const uint8_t *bytes) {
+                                      uint8_t *bytes) {
     (void)reader, (void)file, (void)offset, (void)segments, (void)bytes;
     co_return true;
   }

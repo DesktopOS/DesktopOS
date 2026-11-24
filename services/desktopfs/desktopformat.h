@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "cipher.h"
 #include "desktopfs.h"
 
 #include <filesystem/format.h>
@@ -53,6 +54,17 @@ public:
   // A sealed volume, which nothing may write. See Format::readOnly.
   bool readOnly() const override { return superblock_.sealed(); }
 
+  // An encrypted volume, whose newest checkpoint is under a key: everything but the superblock,
+  // the key area and the checkpoints' clear part. See services/encryption-proposal.md.
+  bool locked() const override { return locked_; }
+  base::Async<bool> unlock(Reader &reader, uint16_t generation, const uint8_t *key,
+                           size_t length) override;
+  base::Async<bool> readKeyArea(Reader &reader, std::vector<uint8_t> &into) override;
+  base::Async<bool> writeKeyArea(Reader &reader, const std::vector<uint8_t> &from) override;
+  bool encrypts() const override { return key_ != 0; }
+  base::Async<bool> sending(Reader &reader, Inode file, uint64_t block, uint8_t *bytes,
+                            uint64_t length) override;
+
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
   bool links() const override { return true; }
@@ -63,13 +75,13 @@ public:
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
 
-  // Each block a fill read, against the check of the pointer naming it, so a damaged block fails
-  // the fill rather than reaching a program. A pointer naming another block than the one read, as
-  // when the file changed while the read was under way, says nothing of these bytes and is passed
-  // over.
+  // Each block a fill read, decrypted under the key its segment names and then checked against the
+  // pointer naming it, so a damaged block fails the fill rather than reaching a program. A pointer
+  // naming another block than the one read, as when the file changed while the read was under
+  // way, says nothing of these bytes and is passed over.
   base::Async<bool> checkRead(Reader &reader, Inode file, uint64_t offset,
                               const std::vector<Reader::Segment> &segments,
-                              const uint8_t *bytes) override;
+                              uint8_t *bytes) override;
   // Nothing but this volume changes what a file holds, so a reader going through one in order is
   // always read ahead: in fewer, larger device reads, the next while it reads the last.
   uint64_t readAhead(Inode) const override { return 4 * 1024 * 1024; }
@@ -255,7 +267,22 @@ private:
     std::unordered_set<uint64_t> unwritten;
   };
 
-  // Reads one block and checks it against the hash its pointer carried.
+  // What a probe reads once the newest checkpoint can be read, in the clear or decrypted: the
+  // volume's own structures, its root and the intent log.
+  base::Async<bool> openCheckpoint(Reader &reader);
+
+  // Decrypts a block read from `block` under key generation `key`, in place; nothing for zero, a
+  // block in the clear. False for a generation this volume was not given.
+  bool decipher(uint16_t key, uint64_t block, uint8_t *bytes) const;
+
+  // Encrypts a block going to `block` under the key in use, key_, in place; nothing in the clear.
+  void encipher(uint64_t block, uint8_t *bytes) const;
+
+  // The newest copy of the key area that checks, and its generation. False if neither does.
+  base::Async<bool> readKeys(Reader &reader, uint64_t &generation, std::vector<uint8_t> &payload);
+
+  // Reads one block, decrypts it under its pointer's key, and checks it against the hash the
+  // pointer carried.
   //
   // Every read on this volume goes through here, which makes the tree a Merkle tree in practice: a
   // block that does not match its pointer is not returned, so a walk never descends into a bad
@@ -759,9 +786,20 @@ private:
   // The object map's bytes as the newest checkpoint has them.
   std::vector<uint8_t> objectBits_;
 
-  // A sealed volume's superblock and checkpoint as read, which its seal covers.
+  // A sealed volume's superblock as read, which its seal covers.
   std::vector<uint8_t> sealedSuperblock_;
-  std::vector<uint8_t> sealedCheckpoint_;
+
+  // The newest checkpoint as read, and the block it was read from: what a sealed volume's seal
+  // covers, and what unlock() decrypts.
+  std::vector<uint8_t> storedCheckpoint_;
+  uint64_t storedCheckpointAt_ = 0;
+
+  // The ciphers of the key generations unlock() was given, and the generation everything written
+  // now is under, the newest checkpoint's; zero and none for a volume in the clear. locked_ while
+  // an encrypted volume has not been given the key of its checkpoint's generation.
+  std::map<uint16_t, std::unique_ptr<desktopfs::Cipher>> ciphers_;
+  uint16_t key_ = 0;
+  bool locked_ = false;
 
   // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
   // MB volume, so holding it costs less than reading a page of it.

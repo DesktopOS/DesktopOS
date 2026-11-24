@@ -547,6 +547,10 @@ bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
   }
 
   into.key = read16(block + kCheckKey);
+  return into.key || readCheckpointBody(block, into);
+}
+
+bool readCheckpointBody(const uint8_t *block, Checkpoint &into) {
   into.time = read64(block + kCheckTime);
   into.features = read64(block + kCheckFeatures);
   into.nextObject = read64(block + kCheckNextObject);
@@ -600,6 +604,70 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
 
   // Over the block with the check field zeroed, as it already is.
   writeCheck(block + kCheckCheck, check(block));
+}
+
+// XTS encrypts each 16 bytes of a block apart from the others, under a tweak of its place, so
+// putting back the clear part leaves the rest decryptable.
+void encryptCheckpoint(uint8_t *block, uint64_t number, const Cipher &cipher) {
+  uint8_t clear[kCheckpointClear];
+  memcpy(clear, block, sizeof(clear));
+  cipher.encrypt(number, block);
+  memcpy(block, clear, sizeof(clear));
+  memset(block + kCheckCheck, 0, 16);
+  writeCheck(block + kCheckCheck, check(block));
+}
+
+void decryptCheckpoint(uint8_t *block, uint64_t number, const Cipher &cipher) {
+  uint8_t clear[kCheckpointClear];
+  memcpy(clear, block, sizeof(clear));
+  cipher.decrypt(number, block);
+  memcpy(block, clear, sizeof(clear));
+}
+
+namespace {
+
+constexpr size_t kKeyGeneration = 8;
+constexpr size_t kKeyLength = 16;
+constexpr size_t kKeyDigest = 32;
+} // namespace
+
+bool readKeyArea(const uint8_t *area, uint64_t &generation, std::vector<uint8_t> &payload) {
+  if (memcmp(area, kKeyAreaMagic, sizeof(kKeyAreaMagic))) {
+    return false;
+  }
+
+  auto length = read32(area + kKeyLength);
+  if (length > kKeyAreaPayload) {
+    return false;
+  }
+
+  Digest digest;
+  digest.add(area + kKeyAreaHeader, length);
+  uint8_t found[kDigestSize];
+  digest.finish(found);
+  if (memcmp(found, area + kKeyDigest, kDigestSize)) {
+    return false;
+  }
+
+  generation = read64(area + kKeyGeneration);
+  payload.assign(area + kKeyAreaHeader, area + kKeyAreaHeader + length);
+  return true;
+}
+
+bool writeKeyArea(uint8_t *area, uint64_t generation, const std::vector<uint8_t> &payload) {
+  if (payload.size() > kKeyAreaPayload) {
+    return false;
+  }
+
+  memset(area, 0, kKeyAreaBlocks * kBlockSize);
+  memcpy(area, kKeyAreaMagic, sizeof(kKeyAreaMagic));
+  write64(area + kKeyGeneration, generation);
+  write32(area + kKeyLength, static_cast<uint32_t>(payload.size()));
+  memcpy(area + kKeyAreaHeader, payload.data(), payload.size());
+  Digest digest;
+  digest.add(payload.data(), payload.size());
+  digest.finish(area + kKeyDigest);
+  return true;
 }
 
 bool writeLogBlock(uint8_t *block, const LogBlock &from) {
@@ -779,7 +847,17 @@ uint64_t blocksFor(uint64_t bytes) { return (bytes + kBlockSize - 1) / kBlockSiz
 } // namespace
 
 bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
-                         uint64_t time) {
+                         uint64_t time, const Cipher *cipher, const std::vector<uint8_t> &keys) {
+  cipher_ = cipher;
+  key_ = cipher ? kFirstKey : 0;
+  keyArea_.clear();
+  if (cipher) {
+    keyArea_.resize(kKeyAreaBlocks * kBlockSize);
+    if (!writeKeyArea(keyArea_.data(), 1, keys)) {
+      return false;
+    }
+  }
+
   // Allocated in the host writer's order: the root directory's block after the root area, then the
   // map's data and its nodes a level at a time from the bottom, then the object map and the table.
   auto mapSize = (blockCount + 7) / 8;
@@ -819,14 +897,14 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   auto zeros = check(block);
   for (uint64_t index = 0; index < mapBlocks; ++index) {
     fillMap(index, block);
-    levels_[0][static_cast<size_t>(index)] = {firstNode_[0] + index, check(block),
-                                              kFirstGeneration};
+    levels_[0][static_cast<size_t>(index)] = {firstNode_[0] + index, check(block), kFirstGeneration,
+                                              0, key_};
   }
 
   for (size_t level = 1; level < levels_.size(); ++level) {
     for (size_t index = 0; index < levels_[level].size(); ++index) {
-      fill(firstNode_[level] + index, block);
-      levels_[level][index] = {firstNode_[level] + index, check(block), kFirstGeneration};
+      fillClear(firstNode_[level] + index, block);
+      levels_[level][index] = {firstNode_[level] + index, check(block), kFirstGeneration, 0, key_};
     }
   }
 
@@ -841,10 +919,11 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   root_.parent = kObjectRoot;
   root_.contents = kFirstGeneration;
   root_.changed = kFirstGeneration;
-  root_.root = {rootBlock_, zeros, kFirstGeneration};
+  root_.root = {rootBlock_, zeros, kFirstGeneration, 0, key_};
 
   checkpoint_ = {};
   checkpoint_.generation = kFirstGeneration;
+  checkpoint_.key = key_;
   checkpoint_.nextObject = kObjectRoot + 1;
   checkpoint_.blocksUsed = used_ + kRootAreaBlocks;
   checkpoint_.time = nanoseconds;
@@ -859,29 +938,54 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   block[0] = 0x07;
   checkpoint_.objects.type = kTypeFile;
   checkpoint_.objects.size = 1;
-  checkpoint_.objects.root = {objectsBlock_, check(block), kFirstGeneration};
+  checkpoint_.objects.root = {objectsBlock_, check(block), kFirstGeneration, 0, key_};
 
   fillTable(block);
   checkpoint_.table.type = kTypeFile;
   checkpoint_.table.size = kEmptyTableSize;
-  checkpoint_.table.root = {tableBlock_, check(block), kFirstGeneration};
+  checkpoint_.table.root = {tableBlock_, check(block), kFirstGeneration, 0, key_};
   return true;
 }
 
 void EmptyVolume::fill(uint64_t block, uint8_t into[kBlockSize]) const {
-  memset(into, 0, kBlockSize);
   auto count = superblock_.blockCount;
   for (auto end : {false, true}) {
     if (block == rootBlock(count, kSuperblockBlock, end)) {
+      memset(into, 0, kBlockSize);
       writeSuperblock(into, superblock_);
       return;
     }
 
     if (block == rootBlock(count, kCheckpointFirst + (kFirstGeneration % kCheckpointCount), end)) {
+      memset(into, 0, kBlockSize);
       writeCheckpoint(into, checkpoint_);
+      if (cipher_) {
+        encryptCheckpoint(into, block, *cipher_);
+      }
+      return;
+    }
+
+    // The root area's other blocks, the other slots and the key area, in the clear.
+    for (uint64_t at = 0; at < kRootAreaBlocks; ++at) {
+      if (block != rootBlock(count, at, end)) {
+        continue;
+      }
+      memset(into, 0, kBlockSize);
+      if (!keyArea_.empty() && (at >= kKeyAreaFirst) && (at < kKeyAreaFirst + kKeyAreaBlocks)) {
+        memcpy(into, keyArea_.data() + (at - kKeyAreaFirst) * kBlockSize, kBlockSize);
+      }
       return;
     }
   }
+
+  fillClear(block, into);
+  if (cipher_) {
+    cipher_->encrypt(block, into);
+  }
+}
+
+void EmptyVolume::fillClear(uint64_t block, uint8_t into[kBlockSize]) const {
+  memset(into, 0, kBlockSize);
 
   if (block == tableBlock_) {
     fillTable(into);

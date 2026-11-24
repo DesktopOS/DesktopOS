@@ -8710,7 +8710,8 @@ static int useZle() {
 static desktop::base::Task
 toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
                desktop::ChannelHandle output, desktop::ChannelHandle errors,
-               const std::vector<std::string> &command, long &code, int &failures) {
+               desktop::ChannelHandle input, const std::vector<std::string> &command, long &code,
+               int &failures) {
   auto request = loader.launchRequest();
   request.setName(command.front().c_str());
 
@@ -8727,6 +8728,9 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
   environment.set(3, "SSH_AUTH_SOCK=/dev/ssh-agent");
   request.handles.standardOut = desktop::base::Channel(output);
   request.handles.standardError = desktop::base::Channel(errors);
+  if (input != desktop::ChannelHandle()) {
+    request.handles.standardIn = desktop::base::Channel(input);
+  }
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -8752,9 +8756,10 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
 // several, so this tests toybox and the Loader but not zsh.
 //
 // Returns both streams together, unless `errors` is given, which then receives standard error and
-// leaves only standard output in the result.
+// leaves only standard output in the result. `input`, if given, is what the command reads from
+// standard input, which otherwise has none.
 static std::string runToybox(const std::vector<std::string> &command, long &code, int &failures,
-                             std::string *errors = nullptr) {
+                             std::string *errors = nullptr, const std::string *input = nullptr) {
   desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     ++failures;
@@ -8786,12 +8791,22 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   outServer.start();
   errorServer.start();
 
+  CannedStream given(input ? *input : std::string());
+  std::unique_ptr<desktop::rpc::Stream::Server> inServer;
+  desktop::ChannelHandle inputHandle;
+  if (input) {
+    auto in = desktop::base::Channel::create();
+    inServer = std::make_unique<desktop::rpc::Stream::Server>(executor, std::move(in.first), given);
+    inServer->start();
+    inputHandle = in.second.release();
+  }
+
   desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(toyboxLauncher(executor, loader, out.second.release(), error.second.release(),
-                                command, code, failures));
+                                inputHandle, command, code, failures));
   executor.run();
   transport.close();
 
@@ -30144,10 +30159,35 @@ static void logOutput(const char *program, const std::string &output) {
 // Claims a partition and gives it back: the VFS withdraws its mount as it would a pulled disk's,
 // writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
 // what is read afterward comes from the volume as it was left on the device.
+// Overwrites the copy of the key area at the start of a desktopfs volume through the claim on its
+// partition, so a mount has only the copy at the end.
+static desktop::base::Async<bool> damageKeyArea(desktop::base::rpc::Client &transport) {
+  desktop::rpc::Block::Client block(transport);
+  auto info = co_await block.infoRequest().send();
+  auto blockSize = info.ok() ? info.results().getBlockSize() : 0;
+  constexpr uint32_t kBlock = 4096;
+  LentBuffer buffer;
+  if (!blockSize || (kBlock % blockSize) || !co_await borrowBuffer(block, kBlock, buffer)) {
+    co_return false;
+  }
+
+  // services/desktopfs/desktopfs.h: kKeyAreaFirst, a block past the four checkpoint slots.
+  constexpr uint64_t kKeyAreaFirst = 5;
+  memset(buffer.bytes, 0x5a, kBlock);
+  auto write = block.writeRequest();
+  write.setBlock(kKeyAreaFirst * kBlock / blockSize);
+  write.setCount(kBlock / blockSize);
+  write.setBuffer(buffer.id);
+  write.setOffset(0);
+  auto written = co_await write.send();
+  auto flushed = co_await block.flushRequest().send();
+  co_return written.ok() && flushed.ok();
+}
+
 static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
                                           desktop::rpc::VolumeRegistry::Client &volumes,
                                           desktop::rpc::Vfs::Client &vfs, std::string source,
-                                          bool &ok) {
+                                          bool &ok, bool damageKeys = false) {
   auto request = volumes.claimRequest();
   request.setName(source.c_str());
   auto claimed = co_await request.send();
@@ -30156,6 +30196,9 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
                                          desktop::rpc::Block::kInterfaceId);
     transport.start();
     ok = co_await awaitMounted(vfs, source, false);
+    if (ok && damageKeys) {
+      ok = co_await damageKeyArea(transport);
+    }
     transport.stop();
   }
 
@@ -30176,8 +30219,9 @@ static std::string sourceOf(const char *target) {
 }
 
 // Withdraws the volume mounted at `target` without a flush, as withdrawVolume does, and waits for
-// it to be mounted there again. False, having logged why, if it could not be.
-static bool withdrawMount(const char *target) {
+// it to be mounted there again. False, having logged why, if it could not be. With `damageKeys`,
+// the copy of its key area at the start is overwritten while it is withdrawn.
+static bool withdrawMount(const char *target, bool damageKeys = false) {
   auto source = sourceOf(target);
   desktop::base::Channel volumesChannel;
   desktop::base::Channel vfsChannel;
@@ -30199,7 +30243,7 @@ static bool withdrawMount(const char *target) {
     desktop::rpc::Vfs::Client vfs(vfsTransport);
     volumesTransport.start();
     vfsTransport.start();
-    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn));
+    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn, damageKeys));
     executor.run();
     volumesTransport.close();
     vfsTransport.close();
@@ -30430,6 +30474,135 @@ static int keepsWhatFsyncLogged(const char *target) {
   return failures;
 }
 
+// The bytes of `path`, or nothing if it cannot be read.
+static std::string contentsOf(const std::string &path) {
+  std::ifstream file(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+}
+
+// An encrypted volume, formatted with mkdesktopfs --encrypt and given a file fsync made durable
+// through the intent log and a larger one written back, truncated part way into a block and
+// synced. Withdrawn without a flush, it comes back locked; `lock unlock` refuses a wrong password
+// and opens it with the right one, then with the recovery key, then with the start's copy of the
+// key area overwritten, and every time the files read back as written, from the device, through the
+// cipher. It is left locked. See services/encryption-proposal.md#phases.
+static int formatsEncrypted(const char *program, const char *label, const char *mount,
+                            const char *uuid) {
+  constexpr const char *kLock = "/Desktop/Tools/lock";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Encrypted formatting: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+
+  const std::string password = "correct horse battery staple\n";
+  auto formatted =
+      runToybox({program, "--force", "--encrypt", "--label", label, "--uuid", uuid, mount}, code,
+                failures, nullptr, &password);
+  logOutput("mkdesktopfs --encrypt", formatted);
+  auto mounted = std::string("mounted at ") + mount;
+  if (!expect((code == 0) && (formatted.find(mounted) != std::string::npos),
+              "the partition was not formatted encrypted and mounted.")) {
+    return failures;
+  }
+
+  // The recovery key is the line after the one naming it.
+  std::string recovery;
+  constexpr std::string_view kNamed =
+      "recovery key, which unlocks it if the password is lost, is\n";
+  if (auto at = formatted.find(kNamed); at != std::string::npos) {
+    auto start = formatted.find_first_not_of(' ', at + kNamed.size());
+    auto end = formatted.find('\n', start);
+    if ((start != std::string::npos) && (end != std::string::npos)) {
+      recovery = formatted.substr(start, end - start) + "\n";
+    }
+  }
+  expect(recovery.size() == 40, "mkdesktopfs --encrypt printed no recovery key.");
+
+  // A small file made durable by fsync alone, and a larger one, every block of it different, cut
+  // short part way into a block and synced.
+  auto small = std::string(mount) + "/Logged.txt";
+  auto large = std::string(mount) + "/Large.bin";
+  const std::string kSmall = "an encrypted volume's intent log holds this\n";
+  std::string bytes(2 * 1024 * 1024 + 100, '\0');
+  for (size_t at = 0; at < bytes.size(); ++at) {
+    bytes[at] = static_cast<char>((at * 131 + at / 4096) & 0xff);
+  }
+  constexpr size_t kCut = 1024 * 1024 + 1234;
+  auto descriptor = open(small.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  auto wrote =
+      (descriptor >= 0) &&
+      (write(descriptor, kSmall.data(), kSmall.size()) == static_cast<ssize_t>(kSmall.size())) &&
+      !fsync(descriptor);
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  descriptor = open(large.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  wrote = wrote && (descriptor >= 0) &&
+          (write(descriptor, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size())) &&
+          !fsync(descriptor) && !ftruncate(descriptor, kCut) && !fsync(descriptor);
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  bytes.resize(kCut);
+  if (!expect(wrote, "writing to the encrypted volume failed.")) {
+    return failures;
+  }
+
+  // Withdrawn without a flush, then unlocked with `unlock` given `secret`, and read back.
+  auto cycle = [&](const char *what, bool damageKeys, std::vector<std::string> unlock,
+                   const std::string &secret) {
+    if (!withdrawMount(mount, damageKeys)) {
+      ++failures;
+      return;
+    }
+
+    std::error_code error;
+    if (std::filesystem::exists(small, error)) {
+      desktop::base::logError("Encrypted formatting: %s was readable before it was unlocked.",
+                              mount);
+      ++failures;
+    }
+
+    const std::string wrong = "wrong password\n";
+    auto refused = runToybox({kLock, "unlock", mount}, code, failures, nullptr, &wrong);
+    logOutput("lock unlock", refused);
+    expect((code != 0) && (refused.find("does not unlock") != std::string::npos),
+           "a wrong password was not refused.");
+
+    auto unlocked = runToybox(unlock, code, failures, nullptr, &secret);
+    logOutput("lock unlock", unlocked);
+    if ((code != 0) || (unlocked.find("is unlocked") == std::string::npos)) {
+      desktop::base::logError("Encrypted formatting: unlocking %s failed.", what);
+      ++failures;
+      return;
+    }
+
+    if ((contentsOf(small) != kSmall) || (contentsOf(large) != bytes)) {
+      desktop::base::logError("Encrypted formatting: the files did not read back as written "
+                              "after %s.",
+                              what);
+      ++failures;
+    }
+  };
+
+  cycle("the password", false, {kLock, "unlock", mount}, password);
+  cycle("the recovery key", false, {kLock, "unlock", "--recovery", mount}, recovery);
+  cycle("a damaged copy of the key area", true, {kLock, "unlock", mount}, password);
+
+  // Left locked, as a volume attached and never unlocked is: it reports no space, and the flush
+  // before the machine stops passes over it.
+  if (withdrawMount(mount)) {
+    struct statvfs space = {};
+    expect(statvfs(mount, &space) != 0, "a locked volume reported its space.");
+  }
+  return failures;
+}
+
 static int useFormatting() {
   auto partition = desktop::base::commandLineOption("formattest");
   if (!partition) {
@@ -30521,6 +30694,8 @@ static int useFormatting() {
          "formatting the volume by its mount point failed.");
   expect(!std::filesystem::exists(file, error) && std::filesystem::is_empty(kMount, error),
          "the file survived formatting.");
+
+  failures += formatsEncrypted(kProgram, kLabel, kMount, kUuid);
   return failures;
 }
 
@@ -31666,6 +31841,7 @@ int useSettingsFiles();
 int useSettingsFilesAtOnce();
 int useClock();
 int useCipher();
+int measureCrypto();
 int useTimeZones();
 int useUnicodeLocale();
 int useLocales();
@@ -31818,6 +31994,11 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (measuring("fatwrites")) {
     if (auto result = runTest("measureFatWrites", measureFatWrites)) {
+      return result;
+    }
+  }
+  if (measuring("crypto")) {
+    if (auto result = runTest("measureCrypto", measureCrypto)) {
       return result;
     }
   }

@@ -6,7 +6,9 @@
  *   mkdesktopfs
  *   Desktop System Utilities
  **********************************************************/
+#include "../../services/desktopfs/cipher.h"
 #include "../../services/desktopfs/desktopfs.h"
+#include "../../services/lock/slots.h"
 #include "partitions.h"
 
 #include <algorithm>
@@ -30,6 +32,9 @@
 // partition is claimed from the partition layer while it is written, which withdraws whatever the
 // VFS had mounted from it, and the VFS mounts the new volume once the claim is closed. See
 // services/storage.md#formatting-a-partition.
+//
+// --encrypt encrypts it under a new key, which a password read from standard input and a recovery
+// key it prints both unlock, and then unlocks it. See services/encryption-proposal.md.
 namespace {
 
 namespace desktopfs = desktop::filesystem::desktopfs;
@@ -91,6 +96,7 @@ struct Options {
   bool list = false;
   bool force = false;
   bool dryRun = false;
+  bool encrypt = false;
   std::string label;
   std::string uuid;
   std::string partition;
@@ -376,8 +382,8 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
          partitions::sizeText(partition->bytes()).c_str(), partition->disk.c_str(),
          partitions::mediumName(partition->medium), partition->gpt ? ", GPT partition " : "",
          partition->gpt ? partition->uniqueGuid.c_str() : "");
-  printf("  desktopfs, labeled \"%s\", identity %s\n", options.label.c_str(),
-         identity(uuid).c_str());
+  printf("  desktopfs, labeled \"%s\", identity %s%s\n", options.label.c_str(),
+         identity(uuid).c_str(), options.encrypt ? ", encrypted" : "");
   if (!held.empty()) {
     printf("  replacing what it holds: it %s\n", joined(held).c_str());
   }
@@ -388,6 +394,44 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     result = 0;
     executor.stop();
     co_return;
+  }
+
+  // The volume's key, under a password and a recovery key, and the volume laid out again under it.
+  desktopfs::Cipher cipher;
+  desktop::lock::Secret volumeKey;
+  std::string recovery;
+  if (options.encrypt) {
+    std::string password;
+    std::string again;
+    auto given = desktop::lock::readSecret("Password: ", password) && !password.empty();
+    if (given && isatty(STDIN_FILENO) &&
+        (!desktop::lock::readSecret("The same password again: ", again) || (again != password))) {
+      fprintf(stderr, "%s: the two passwords differ; nothing was written.\n", kProgram);
+      executor.stop();
+      co_return;
+    }
+    if (!given) {
+      fprintf(stderr,
+              "%s: a volume is encrypted under a password, and none was given; nothing "
+              "was written.\n",
+              kProgram);
+      executor.stop();
+      co_return;
+    }
+
+    std::vector<uint8_t> keys;
+    auto made =
+        desktop::lock::makeKeyArea(password, {}, desktopfs::kFirstKey, keys, volumeKey, recovery) &&
+        cipher.setKey(volumeKey.data()) &&
+        volume.layout(blocks, options.label, uuid, static_cast<uint64_t>(time(nullptr)), &cipher,
+                      keys);
+    std::fill(password.begin(), password.end(), '\0');
+    std::fill(again.begin(), again.end(), '\0');
+    if (!made) {
+      fprintf(stderr, "%s: making the volume's keys failed; nothing was written.\n", kProgram);
+      executor.stop();
+      co_return;
+    }
   }
 
   auto request = services.volumes().claimRequest();
@@ -431,8 +475,26 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     fprintf(stderr, "%s: %s was formatted, but the VFS mounted it as %s, not %s.\n", kProgram,
             name.c_str(), mount->identifier.c_str(), identity(uuid).c_str());
   } else {
-    printf("Formatted, and mounted at %s.\n", mount->target.c_str());
     result = 0;
+    if (options.encrypt) {
+      // Unlocked here, since this has the key; the volume is locked again whenever it is next
+      // attached.
+      auto unlock = services.vfs().unlockRequest();
+      unlock.setTarget(mount->target.c_str());
+      unlock.setGeneration(desktopfs::kFirstKey);
+      unlock.setKey(capnp::Data::Reader(volumeKey.data(), volumeKey.size()));
+      auto answer = co_await unlock.send();
+      if (!answer.ok()) {
+        fprintf(stderr, "%s: %s was formatted, but unlocking it failed (%ld).\n", kProgram,
+                name.c_str(), static_cast<long>(answer.status()));
+        result = 1;
+      }
+      printf("Its recovery key, which unlocks it if the password is lost, is\n  %s\n",
+             recovery.c_str());
+    }
+    if (!result) {
+      printf("Formatted, and mounted at %s.\n", mount->target.c_str());
+    }
   }
   executor.stop();
 }
@@ -441,7 +503,8 @@ int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out,
           "usage: mkdesktopfs --list\n"
-          "       mkdesktopfs [--label LABEL] [--uuid UUID] [--force] [--dry-run] PARTITION\n"
+          "       mkdesktopfs [--label LABEL] [--uuid UUID] [--encrypt] [--force] [--dry-run]\n"
+          "                   PARTITION\n"
           "Formats a partition as an empty desktopfs volume, which is then mounted under\n"
           "/Volumes. PARTITION is a name --list shows, such as volume/2, a GPT partition's\n"
           "unique GUID, or the mount point of the volume it holds.\n"
@@ -449,6 +512,8 @@ int usage(int status) {
           "  --label LABEL  the volume's label, which names its mount point: at most %zu\n"
           "                 bytes of UTF-8 (default: none, which is mounted as Untitled)\n"
           "  --uuid UUID    the volume's identity, which user= names (default: a new one)\n"
+          "  --encrypt      encrypt it under a password read from standard input, and print\n"
+          "                 a recovery key that also unlocks it\n"
           "  --force        format a partition that holds a volume or another system's\n"
           "                 file system, or is an EFI system partition\n"
           "  --dry-run      say what would be formatted, and write nothing\n",
@@ -467,6 +532,8 @@ int main(int argc, char *argv[], char *[]) {
       options.force = true;
     } else if (argument == "--dry-run") {
       options.dryRun = true;
+    } else if (argument == "--encrypt") {
+      options.encrypt = true;
     } else if ((argument == "--label") && (index + 1 < argc)) {
       options.label = argv[++index];
     } else if ((argument == "--uuid") && (index + 1 < argc)) {

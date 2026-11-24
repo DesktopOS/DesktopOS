@@ -167,6 +167,10 @@ public:
     std::string label;
     std::string identifier;
     std::string seal;
+
+    // An encrypted volume waiting for its key, which Vfs.unlock gives it. Its mount point opens
+    // nothing until then.
+    bool locked = false;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -294,6 +298,15 @@ public:
   // Everything here, including withdrawn points: a caller building a mount table filters them, and
   // usedNames() below answers whether a name is taken.
   const std::vector<Point> &points() const { return points_; }
+
+  // Marks the volume mounted from `source` as given its key.
+  void unlocked(const std::string &source) {
+    for (auto &point : points_) {
+      if (point.active && (point.source == source)) {
+        point.locked = false;
+      }
+    }
+  }
 
   const Point *bySource(const std::string &source) const {
     for (const auto &point : points_) {
@@ -493,6 +506,7 @@ public:
       volumes.back().label = found.label;
       volumes.back().identifier = found.identifier;
       volumes.back().seal = found.seal;
+      volumes.back().locked = found.locked;
     }
 
     std::vector<Mounts::Point> roots;
@@ -680,6 +694,7 @@ public:
       answer[index].setLabel(point.label.c_str());
       answer[index].setIdentifier(point.identifier.c_str());
       answer[index].setSeal(point.seal.c_str());
+      answer[index].setLocked(point.locked);
 
       if (point.format < formats_.size()) {
         answer[index].setService(formats_[point.format]->service.c_str());
@@ -836,6 +851,88 @@ public:
     co_return;
   }
 
+  // The source and format of the volume mounted at `target`, found as space() finds them. False for
+  // a target that is not a volume's mount point.
+  bool sourceOf(const std::string &target, std::string &source, size_t &format) {
+    if (!root_ || !volumes_) {
+      return false;
+    }
+    for (const auto &point : volumes_->points()) {
+      auto at = std::string("/") + kVolumesMount + "/" + point.name;
+      if (point.active && !point.source.empty() && (target == at)) {
+        source = point.source;
+        format = point.format;
+      }
+    }
+    return !source.empty() && (format < formats_.size());
+  }
+
+  // Vfs.unlock: gives the volume mounted at `target` a key, which its file system service checks.
+  base::Async<SystemCallError> unlockVolume(std::string target, uint16_t generation,
+                                            std::vector<uint8_t> key) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+
+    auto request = formats_[format]->client->unlockRequest();
+    request.setSource(source.c_str());
+    request.setGeneration(generation);
+    request.setKey(capnp::Data::Reader(key.data(), key.size()));
+    std::fill(key.begin(), key.end(), 0);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return answer.status();
+    }
+
+    if (!answer.results().getLocked()) {
+      volumes_->unlocked(source);
+      desktop::base::logInfo("%s is unlocked.", target.c_str());
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Vfs.keyArea and setKeyArea: the key area of the volume mounted at `target`.
+  base::Async<SystemCallError> keyAreaOf(std::string target, std::vector<uint8_t> &into) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    auto request = formats_[format]->client->keyAreaRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return answer.status();
+    }
+    auto area = answer.results().getArea();
+    into.assign(area.begin(), area.end());
+    co_return SystemCallError::kSuccess;
+  }
+
+  base::Async<SystemCallError> setKeyAreaOf(std::string target, std::vector<uint8_t> area) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    auto request = formats_[format]->client->setKeyAreaRequest();
+    request.setSource(source.c_str());
+    request.setArea(capnp::Data::Reader(area.data(), area.size()));
+    auto answer = co_await request.send();
+    co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
+  }
+
   base::rpc::Handled space(SpaceContext context) override {
     std::string wanted = context.params().getTarget().cStr();
     if (!root_ || !volumes_) {
@@ -965,6 +1062,7 @@ private:
     point.label = found.label;
     point.identifier = found.identifier;
     point.seal = found.seal;
+    point.locked = found.locked;
     volumes_->add(std::move(point));
 
     desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),
@@ -1248,6 +1346,9 @@ private:
     // from it, since the index identifies the answering service, whose name is not what should be
     // shown.
     std::string formatName;
+
+    // Whether it is encrypted and waits for its key.
+    bool locked = false;
   };
 
   // Every program whose manifest declares a file system, opened by its first service name.
@@ -1375,6 +1476,7 @@ private:
       found.identifier = probed.results().getIdentifier().cStr();
       found.seal = probed.results().getSeal().cStr();
       found.formatName = probed.results().getFormat().cStr();
+      found.locked = probed.results().getLocked();
       break;
     }
 
@@ -2077,6 +2179,10 @@ base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
     if (filesystem::sameName(selected.name, kTemporaryMount) && !view_->temporary.empty()) {
       selected.source = std::string(kTemporarySource) + "/" + view_->temporary;
     }
+    if (selected.locked) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
     opened = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
     device = selected.device;
     if (!opened.valid()) {
@@ -2227,6 +2333,29 @@ public:
 
   uint64_t session() const { return session_; }
 
+  // For a caller given vfs:unlock, which may unlock volumes and replace key areas whatever it sees;
+  // see UnlockingNamespace.
+  void allowUnlocking(rpc::Vfs::Service &unlocking) { unlocking_ = &unlocking; }
+
+  base::rpc::Handled unlock(UnlockContext context) override {
+    if (!unlocking_) {
+      return deny(std::move(context));
+    }
+    return unlocking_->unlock(std::move(context));
+  }
+  base::rpc::Handled keyArea(KeyAreaContext context) override {
+    if (!unlocking_) {
+      return deny(std::move(context));
+    }
+    return unlocking_->keyArea(std::move(context));
+  }
+  base::rpc::Handled setKeyArea(SetKeyAreaContext context) override {
+    if (!unlocking_) {
+      return deny(std::move(context));
+    }
+    return unlocking_->setKeyArea(std::move(context));
+  }
+
   // Adds grants to the view, which every directory served from it reads, so a walk from the root
   // sees them at once. A directory already handed out whole keeps the rights it was given with.
   void widen(const std::vector<filesystem::FileGrant> &grants) {
@@ -2283,6 +2412,14 @@ private:
     co_return;
   }
 
+  template <typename Context> static base::rpc::Handled deny(Context context) {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // UnlockingNamespace, for a caller given vfs:unlock.
+  rpc::Vfs::Service *unlocking_ = nullptr;
+
   Namespace &tree_;
   uint64_t session_;
 
@@ -2321,6 +2458,12 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   // A hot-add may grow the backing vector while remount waits. Copy the point so the coroutine
   // never retains a vector address across that await.
   auto selected = *point;
+
+  // A locked volume opens nothing until Vfs.unlock gives it its key.
+  if (selected.locked) {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
   auto root = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
   if (!root.valid()) {
     context.fail(SystemCallError::kUnexpected);
@@ -2438,10 +2581,69 @@ private:
   Namespace &tree_;
 };
 
+// What a caller given vfs:unlock reaches: the whole namespace, and giving a locked volume its key
+// and reading and replacing key areas. The Lock service and the `lock` command are the ones; see
+// services/encryption-proposal.md#unlocking-at-boot.
+class UnlockingNamespace : public rpc::Vfs::Service {
+public:
+  explicit UnlockingNamespace(Namespace &tree) : tree_(tree) {}
+
+  base::rpc::Handled root(RootContext context) override { return tree_.root(std::move(context)); }
+  base::rpc::Handled mounts(MountsContext context) override {
+    return tree_.mounts(std::move(context));
+  }
+  base::rpc::Handled space(SpaceContext context) override {
+    return tree_.space(std::move(context));
+  }
+  base::rpc::Handled flush(FlushContext context) override {
+    return tree_.flush(std::move(context));
+  }
+
+  base::rpc::Handled unlock(UnlockContext context) override {
+    auto given = context.params().getKey();
+    auto status = co_await tree_.unlockVolume(context.params().getTarget().cStr(),
+                                              context.params().getGeneration(),
+                                              std::vector<uint8_t>(given.begin(), given.end()));
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled keyArea(KeyAreaContext context) override {
+    std::vector<uint8_t> area;
+    auto status = co_await tree_.keyAreaOf(context.params().getTarget().cStr(), area);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setArea(capnp::Data::Reader(area.data(), area.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setKeyArea(SetKeyAreaContext context) override {
+    auto given = context.params().getArea();
+    auto status = co_await tree_.setKeyAreaOf(context.params().getTarget().cStr(),
+                                              std::vector<uint8_t>(given.begin(), given.end()));
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Namespace &tree_;
+};
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Namespace &tree)
-      : executor_(executor), tree_(tree), attaching_(tree),
+      : executor_(executor), tree_(tree), attaching_(tree), unlocking_(tree),
         loader_(tree, [this](uint64_t session, std::vector<filesystem::FileGrant> grants) {
           for (auto &caller : callers_) {
             if (caller.viewed && (caller.viewed->session() == session)) {
@@ -2459,9 +2661,11 @@ public:
     auto view = filesystem::view::fromScopes(context.params().getScopes());
     auto session = context.params().getSession();
     auto attaches = false;
+    auto unlocks = false;
     std::vector<std::string> scopes;
     for (auto scope : context.params().getScopes()) {
       attaches = attaches || (std::string_view(scope.cStr()) == "attach");
+      unlocks = unlocks || (std::string_view(scope.cStr()) == "unlock");
       scopes.emplace_back(scope.cStr());
     }
     auto whole = false;
@@ -2474,9 +2678,13 @@ public:
     Caller caller;
     rpc::Vfs::Service *answering = (session == 0) ? static_cast<rpc::Vfs::Service *>(&loader_)
                                    : attaches     ? static_cast<rpc::Vfs::Service *>(&attaching_)
+                                   : unlocks      ? static_cast<rpc::Vfs::Service *>(&unlocking_)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
       caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view), whole);
+      if (unlocks) {
+        caller.viewed->allowUnlocking(unlocking_);
+      }
       answering = caller.viewed.get();
     }
     caller.server = std::make_unique<rpc::Vfs::Server>(
@@ -2517,6 +2725,7 @@ private:
   base::Executor &executor_;
   Namespace &tree_;
   AttachingNamespace attaching_;
+  UnlockingNamespace unlocking_;
   LoaderNamespace loader_;
   std::vector<Caller> callers_;
   bool reaping_ = false;

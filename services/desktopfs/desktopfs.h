@@ -7,6 +7,8 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "cipher.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
@@ -53,6 +55,10 @@ constexpr uint32_t kCheckpointCount = 4;
 constexpr uint64_t kKeyAreaFirst = kCheckpointFirst + kCheckpointCount;
 constexpr uint32_t kKeyAreaBlocks = 4;
 constexpr uint64_t kRootAreaBlocks = kKeyAreaFirst + kKeyAreaBlocks;
+
+// The key generation a volume encrypted when it is made is under, and the first of one encrypted
+// later; zero is the clear.
+constexpr uint16_t kFirstKey = 1;
 
 // Where block `at` of the root area is, in the copy at the volume's start or the one at its end.
 inline uint64_t rootBlock(uint64_t blockCount, uint64_t at, bool end) {
@@ -400,9 +406,19 @@ struct Record {
 // result used to match volumes to formats, not a failure.
 bool readSuperblock(const uint8_t *block, Superblock &into);
 
-// Reads one checkpoint slot. False for a slot never written or with a bad check; either way a mount
-// cannot use it.
+// How many bytes a checkpoint keeps in the clear: its generation, the key generation of the rest,
+// and its check, which covers the block as stored, so a mount can choose the newest before
+// decrypting.
+constexpr size_t kCheckpointClear = 32;
+
+// Reads one checkpoint slot as stored. False for a slot never written or with a bad check; either
+// way a mount cannot use it. Of a checkpoint under a key, only the generation and the key are read:
+// readCheckpointBody reads the rest once it is decrypted.
 bool readCheckpoint(const uint8_t *block, Checkpoint &into);
+
+// Reads what follows a checkpoint's clear part, from a block holding it in the clear. False for
+// implausible structures, which is also what a wrong key gives.
+bool readCheckpointBody(const uint8_t *block, Checkpoint &into);
 
 // Reads an object header from an object table block. False for an implausible header: an unknown
 // type, or a depth that cannot hold the claimed size.
@@ -434,8 +450,27 @@ bool readRecord(const uint8_t *block, size_t &offset, Record &into);
 void writeObjectHeader(uint8_t *at, const ObjectHeader &from);
 
 // Fills a block with a checkpoint and computes its check. The caller chooses the slot from the
-// generation.
+// generation. A checkpoint under a key is then encrypted with encryptCheckpoint.
 void writeCheckpoint(uint8_t *block, const Checkpoint &from);
+
+// Encrypts all but the clear part of a checkpoint going to block `number`, and checks it again,
+// since the check covers it as stored. decryptCheckpoint undoes the first, so readCheckpointBody
+// can read it.
+void encryptCheckpoint(uint8_t *block, uint64_t number, const Cipher &cipher);
+void decryptCheckpoint(uint8_t *block, uint64_t number, const Cipher &cipher);
+
+// The key area: each copy begins with this, a generation, the length of what it holds and that
+// payload's SHA-256, and a mount takes the newest copy whose digest matches. What the payload says
+// is the Lock service's; see services/encryption-proposal.md#the-key-area.
+constexpr char kKeyAreaMagic[8] = {'D', 'T', 'O', 'P', 'K', 'E', 'Y', 'S'};
+constexpr size_t kKeyAreaHeader = 64;
+constexpr size_t kKeyAreaPayload = kKeyAreaBlocks * kBlockSize - kKeyAreaHeader;
+
+// Reads one copy of the key area, kKeyAreaBlocks blocks. False for one never written or damaged.
+bool readKeyArea(const uint8_t *area, uint64_t &generation, std::vector<uint8_t> &payload);
+
+// Fills kKeyAreaBlocks blocks with a copy of the key area. False if the payload does not fit.
+bool writeKeyArea(uint8_t *area, uint64_t generation, const std::vector<uint8_t> &payload);
 
 // Fills a block with a superblock of this version and computes its check. `from.identifier` is not
 // read: the UUID is the identity.
@@ -447,25 +482,34 @@ void writeSuperblock(uint8_t *block, const Superblock &from);
 // volume. Those are the blocks below used() and from tail() on, and the map marks every other block
 // free, so they are all a writer writes: nothing reads a free block.
 //
-// The slots generation 1 does not use, and the key area, are blocks of zeros rather than blocks to
-// skip, since a device can hold an earlier volume's checkpoints, and a mount would choose one with
-// a higher generation.
+// The slots generation 1 does not use are blocks of zeros rather than blocks to skip, since a
+// device can hold an earlier volume's checkpoints, and a mount would choose one with a higher
+// generation. So is the key area, but for an encrypted volume's, which holds what unlocks it.
+//
+// An encrypted volume is under key generation kFirstKey: every block but the superblock, the key
+// area and the checkpoint's clear part.
 class EmptyVolume {
 public:
   // False if `blockCount` blocks cannot hold the volume with a block to spare, which is the
   // smallest volume the host writer makes. `time` is every timestamp, in seconds since the epoch.
+  //
+  // With a cipher, which must outlive this, the volume is encrypted, and `keys` is what its key
+  // area holds; false if that does not fit.
   bool layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
-              uint64_t time);
+              uint64_t time, const Cipher *cipher = nullptr, const std::vector<uint8_t> &keys = {});
 
   uint64_t used() const { return used_; }
 
   // The first block of the root area's copy at the end, which runs to the volume's end.
   uint64_t tail() const { return superblock_.blockCount - kRootAreaBlocks; }
 
-  // The contents of a block below used() or from tail() on.
+  // The contents of a block below used() or from tail() on, as the device holds them.
   void fill(uint64_t block, uint8_t into[kBlockSize]) const;
 
 private:
+  // A block's contents before encryption.
+  void fillClear(uint64_t block, uint8_t into[kBlockSize]) const;
+
   // The map's blocks, each covering kBlockSize * 8 of the volume's, and the bits it sets.
   void fillMap(uint64_t index, uint8_t into[kBlockSize]) const;
 
@@ -483,6 +527,11 @@ private:
   // first of each level after the data is in. Those of a level are in consecutive blocks.
   std::vector<std::vector<Pointer>> levels_;
   std::vector<uint64_t> firstNode_;
+
+  // An encrypted volume's cipher and key generation, and its key area, kKeyAreaBlocks blocks.
+  const Cipher *cipher_ = nullptr;
+  uint16_t key_ = 0;
+  std::vector<uint8_t> keyArea_;
 };
 
 // The offsets of the two fields excluded from a seal, which every seal computation must agree on.

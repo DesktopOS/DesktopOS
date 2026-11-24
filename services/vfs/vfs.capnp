@@ -71,6 +71,14 @@ interface Vfs {
   # fail with kCanceled, and the service is asked to unmount it. kAccessDenied as for attach, and
   # for a source attach did not mount; kNotFound if it is not mounted.
   detach @6 (source :Text) -> ();
+
+  # Gives the locked volume mounted at `target`, such as /Volumes/Data, the key of one of its key
+  # generations, and reads and replaces its key area, as FileSystem.unlock, keyArea and setKeyArea
+  # do. Only a caller given `vfs:unlock` may ask, which only the Lock service and the `lock`
+  # command declare; kAccessDenied for any other. kNotFound if nothing is mounted there.
+  unlock @7 (target :Text, generation :UInt16, key :Data) -> ();
+  keyArea @8 (target :Text) -> (area :Data);
+  setKeyArea @9 (target :Text, area :Data) -> ();
 }
 
 # One mount, as the namespace made it.
@@ -108,4 +116,8 @@ struct Mount {
   # is not sealed. The system volume's is the seal the boot archive names, and another build's
   # system volume has its own. See services/storage.md.
   seal @8 :Text;
+
+  # Whether the volume is encrypted and waits for its key, which Vfs.unlock gives it. A locked
+  # volume's mount point opens nothing until then, failing with kAccessDenied.
+  locked @9 :Bool;
 }

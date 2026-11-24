@@ -87,6 +87,72 @@ public:
     context.results().setIdentifier(known ? known->volume->identifier().c_str() : "");
     context.results().setSeal(known ? known->volume->seal().c_str() : "");
     context.results().setFormat(known ? known->volume->format() : "");
+    context.results().setLocked(known && known->volume->locked());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled unlock(UnlockContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!known->volume->locked()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto given = context.params().getKey();
+    std::vector<uint8_t> key(given.begin(), given.end());
+    auto opened = co_await known->volume->unlock(context.params().getGeneration(), key);
+    std::fill(key.begin(), key.end(), 0);
+    if (!opened) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    auto locked = known->volume->locked();
+    if (!locked) {
+      desktop::base::logInfo("%s is unlocked.", wanted.c_str());
+    }
+    context.results().setLocked(locked);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled keyArea(KeyAreaContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::vector<uint8_t> area;
+    if (!co_await known->volume->readKeyArea(area)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.results().setArea(capnp::Data::Reader(area.data(), area.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setKeyArea(SetKeyAreaContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto given = context.params().getArea();
+    if (!co_await known->volume->writeKeyArea(std::vector<uint8_t>(given.begin(), given.end()))) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
     context.reply();
     co_return;
   }
@@ -161,6 +227,12 @@ public:
     const auto *known = co_await reach(wanted);
     if (!known) {
       context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    // An encrypted volume is mounted once it is given its key.
+    if (known->volume->locked()) {
+      context.fail(SystemCallError::kNotReady);
       co_return;
     }
 

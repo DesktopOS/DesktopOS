@@ -89,8 +89,11 @@ interface FileSystem {
   # seal is the hexadecimal digest a sealed volume claims to have been built with, empty if it is
   # not sealed. Probing reads only what identifies a volume and does not check the claim; the first
   # mount does, and fails with kBadFormat if the volume does not match it.
+  #
+  # locked says the volume is encrypted and has not been given its key: it is not mounted until
+  # unlock gives it one. See services/encryption-proposal.md#unlocking-at-boot.
   probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text, format :Text,
-                              seal :Text);
+                              seal :Text, locked :Bool);
 
   # Reports capacity in format blocks. kNotFound means an unknown source; kNoCall
   # means the format cannot report capacity. freeBlocks includes neither COW metadata
@@ -116,6 +119,19 @@ interface FileSystem {
   # kNotFound if this format never mounted the source; a read-only mount succeeds with nothing to
   # do; kUnexpected if a write failed.
   flush @7 (source :Text) -> ();
+
+  # Gives a locked volume the key of one of its key generations; once it has the one its newest
+  # checkpoint is under, it can be mounted, and `locked` is false. Those of other generations a
+  # volume is partly under come first. kAccessDenied if the key does not open it, kNotFound for an
+  # unknown source, and kNoCall for a volume that is not locked.
+  unlock @8 (source :Text, generation :UInt16, key :Data) -> (locked :Bool);
+
+  # What the volume's key area holds, and replacing it, as the Lock service reads and writes the
+  # wrapped keys and what unlocking needs; see services/encryption-proposal.md#the-key-area. The
+  # area is in the clear, and the same whether or not the volume is locked. kNoCall for a format
+  # with none.
+  keyArea @9 (source :Text) -> (area :Data);
+  setKeyArea @10 (source :Text, area :Data) -> ();
 }
 
 # Directory operations resolve one component relative to the supplied channel.

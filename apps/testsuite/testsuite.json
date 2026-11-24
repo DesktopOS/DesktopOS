@@ -30,6 +30,7 @@
     "open:give",
     "policy:manage",
     "vfs:policy",
+    "vfs:unlock",
     "loader:open",
     "loader:signal",
     "logger:levels",
