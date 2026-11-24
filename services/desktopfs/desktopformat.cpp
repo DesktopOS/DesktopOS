@@ -13,7 +13,6 @@
 #include <base/trace.h>
 #include <desktop/lz4.h>
 #include <filesystem/name.h>
-#include <limits>
 #include <set>
 #include <string.h>
 #include <unistd.h>
@@ -1111,7 +1110,7 @@ void DesktopFormat::give(const desktopfs::Pointer &pointer) {
   // this block. The map written in that commit has a reusable block clear, since the new checkpoint
   // does not reference it; the allocator cannot use it yet, since the previous checkpoint still
   // does.
-  if (pointer.birth <= newest_) {
+  if (pointer.birth && (pointer.birth <= newest_)) {
     deadPending_.push_back({pointer.block, pointer.birth});
     return;
   }
@@ -1163,7 +1162,7 @@ const desktopfs::Pointer &DesktopFormat::contents(const Object &object, size_t i
 }
 
 base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
-                                            desktopfs::Pointer &into) {
+                                            desktopfs::Pointer &into, uint64_t birth) {
   auto held = co_await reader.claim();
   if (!held) {
     co_return false;
@@ -1174,7 +1173,7 @@ base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t block, cons
     co_return false;
   }
 
-  into = {block, desktopfs::check(bytes), born()};
+  into = {block, desktopfs::check(bytes), (birth == kBorn) ? born() : birth};
   co_return true;
 }
 
@@ -1476,7 +1475,7 @@ base::Async<bool> DesktopFormat::changeRecords(Reader &reader, Inode directory,
   for (auto index : touched) {
     auto where = co_await obtain(reader, object, freeing);
     desktopfs::Pointer pointer;
-    if (!where || !co_await writeBlock(reader, where, edited.blocks[index].data(), pointer)) {
+    if (!where || !co_await writeBlock(reader, where, edited.blocks[index].data(), pointer, 0)) {
       if (where) {
         untake(where);
       }
@@ -1501,6 +1500,7 @@ base::Async<bool> DesktopFormat::changeRecords(Reader &reader, Inode directory,
   }
   object->header.size = bytes;
   object->loaded = true;
+  object->rewritten = true;
   changed(*object);
   co_return true;
 }
@@ -1578,7 +1578,7 @@ base::Async<bool> DesktopFormat::writeContents(Reader &reader, const Object &obj
     }
 
     desktopfs::Pointer pointer;
-    if (!co_await writeBlock(reader, where, block.data(), pointer)) {
+    if (!co_await writeBlock(reader, where, block.data(), pointer, 0)) {
       untake(where);
       abandon();
       co_return false;
@@ -1601,6 +1601,7 @@ void DesktopFormat::installContents(Object &object, std::vector<desktopfs::Point
 
   object.header.size = size;
   object.loaded = true;
+  object.rewritten = true;
   changed(object);
 }
 
@@ -1980,7 +1981,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     // settled: it is the only copy of what was written to it, and it is about to be freed, so its
     // contents are copied. A hole needs nothing, since it reads as zeroes.
     if (settled || unwritten) {
-      object->blocks[static_cast<size_t>(index)] = {where, {}, born()};
+      object->blocks[static_cast<size_t>(index)] = {where, {}, 0};
       object->unwritten.insert(index);
     } else {
       auto copy = co_await reader.claim();
@@ -2001,7 +2002,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
         co_return false;
       }
 
-      object->blocks[static_cast<size_t>(index)] = {where, desktopfs::check(copy.data()), born()};
+      object->blocks[static_cast<size_t>(index)] = {where, desktopfs::check(copy.data()), 0};
     }
 
     // The block replaced keeps being published until the new one settles. A replacement that had
@@ -2016,6 +2017,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
   }
 
   object->header.modified = modified * desktopfs::kNanoseconds;
+  object->rewritten = true;
   changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
@@ -2066,6 +2068,7 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     object->changed.insert(index);
   }
 
+  object->rewritten = true;
   changed(*object);
   co_return true;
 }
@@ -2129,7 +2132,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
       co_return false;
     }
 
-    cleared = {where, desktopfs::check(scratch.data()), born()};
+    cleared = {where, desktopfs::check(scratch.data()), 0};
   }
 
   // Shrinking frees the blocks past the new end. Growing leaves holes, which read as zeroes and
@@ -2153,6 +2156,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
 
   object->header.size = size;
   object->header.modified = modified * desktopfs::kNanoseconds;
+  object->rewritten = true;
   changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
@@ -3172,11 +3176,9 @@ base::Async<bool> DesktopFormat::sync(Reader &reader, Inode file) {
 }
 
 base::Async<uint64_t> DesktopFormat::version(Reader &reader, Inode file) {
-  // The root's birth is the generation of the commit that last published a change to the file's
-  // tree, which is every change to its bytes: no block is written in place once a commit names it,
-  // so a store takes a new block, born in the next generation, and its path up to the root is
-  // rewritten with it. A change not published yet is not in the root, so one commit publishes it
-  // first. A time or a mode leaves the tree as it is.
+  // The generation of the commit that last published a change to the file's bytes, which the
+  // header records: a write, a change of length, or the file being made. A change not published
+  // yet is not in it, so one commit publishes it first. A time or a mode leaves it as it is.
   auto unpublished = [](const Object &object) { return object.dirty || object.publishing; };
   auto *object = co_await objectAt(reader, file);
   if (!object || (object->header.type != desktopfs::kTypeFile)) {
@@ -3192,10 +3194,7 @@ base::Async<uint64_t> DesktopFormat::version(Reader &reader, Inode file) {
     }
   }
 
-  // A file with no blocks reads as zeros, however long it is and whenever it became so, so it has
-  // one number of its own, which no generation reaches.
-  const auto &root = object->header.root;
-  co_return root.block ? root.birth : std::numeric_limits<uint64_t>::max();
+  co_return object->header.contents;
 }
 
 base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
@@ -3228,7 +3227,7 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
     auto count = object.header.blocks();
     for (auto index : indices) {
       auto pointer = publishedAt(object, index);
-      if ((index < count) && (!pointer.block || (pointer.birth > checkpoint_.generation))) {
+      if ((index < count) && (!pointer.block || !pointer.birth)) {
         record.entries.push_back({index, pointer});
       }
     }
@@ -3299,7 +3298,7 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
     for (const auto &record : block.records) {
       for (const auto &entry : record.entries) {
         auto at = entry.pointer.block;
-        if (!at || (entry.pointer.birth <= checkpoint_.generation)) {
+        if (!at || entry.pointer.birth) {
           continue;
         }
 
@@ -3394,8 +3393,7 @@ base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::Lo
 
   for (const auto &entry : record.entries) {
     // A block born no later than the checkpoint is its own, where it already is.
-    if ((entry.index >= count) ||
-        (entry.pointer.block && (entry.pointer.birth <= checkpoint_.generation))) {
+    if ((entry.index >= count) || (entry.pointer.block && entry.pointer.birth)) {
       continue;
     }
 
@@ -3417,6 +3415,7 @@ base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::Lo
   }
 
   // Durable already, in the log, until the commit that publishes it.
+  object->rewritten = true;
   changed(*object);
   object->logged = object->changes;
   co_return true;
@@ -3429,7 +3428,7 @@ void DesktopFormat::retire(Transaction &transaction, const desktopfs::Pointer &p
 
   // As give(), except that what this commit stops using it can free itself: the checkpoint it
   // writes is the first not to name the block.
-  if (pointer.birth <= newest_) {
+  if (pointer.birth && (pointer.birth <= newest_)) {
     transaction.dead.push_back({pointer.block, pointer.birth});
   } else {
     transaction.stopped.push_back(pointer.block);
@@ -3461,6 +3460,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // the directory was written.
   Transaction transaction;
   transaction.objectCount = nextObject_;
+  auto generation = checkpoint_.generation + 1;
   for (auto at = active_.begin(); at != active_.end();) {
     auto number = at->first;
     auto *object = at->second;
@@ -3485,10 +3485,23 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       continue;
     }
 
+    // The generations the header records: the commit that first published the object, the last
+    // that changed its bytes, and the last that changed anything of it.
+    if (!object->header.born) {
+      object->header.born = generation;
+      object->rewritten = true;
+    }
+    if (object->rewritten) {
+      object->header.contents = generation;
+    }
+    object->header.changed = generation;
+
     Publication publication;
     publication.number = number;
     publication.identity = object->identity;
     publication.header = object->header;
+    publication.rewritten = object->rewritten;
+    object->rewritten = false;
 
     // An object changed without its block list loaded (only its time, say) keeps its tree.
     publication.edited = object->loaded;
@@ -3501,6 +3514,22 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       publication.changed.assign(object->changed.begin(), object->changed.end());
       std::sort(publication.changed.begin(), publication.changed.end());
       object->changed.clear();
+
+      // What this commit publishes for the first time is born in it. Stamped here, in memory, so
+      // a block replaced while the commit writes is freed with the birth the checkpoint gives it,
+      // and a commit that fails and is retried stamps the same generation again.
+      for (auto index : publication.changed) {
+        if (index >= count) {
+          continue;
+        }
+        auto replaced = object->unsettled.find(index);
+        auto &pointer = (replaced != object->unsettled.end())
+                            ? replaced->second
+                            : object->blocks[static_cast<size_t>(index)];
+        if (pointer.block && !pointer.birth) {
+          pointer.birth = generation;
+        }
+      }
 
       // Unsettled blocks are published as they were before allocate replaced them.
       const auto &from = *object;
@@ -3569,6 +3598,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
 
       if (object && (object->header.type != desktopfs::kTypeNone)) {
         object->dirty = true;
+        object->rewritten |= publication.rewritten;
         if (publication.edited) {
           object->tree = std::move(publication.tree);
           object->changed.insert(publication.changed.begin(), publication.changed.end());
@@ -3822,7 +3852,7 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
 
     if (waiting) {
       auto hold = [&](const desktopfs::Pointer &pointer) {
-        if (!object->orphaned || (pointer.birth > newest_)) {
+        if (!object->orphaned || !pointer.birth || (pointer.birth > newest_)) {
           holding.push_back(pointer.block);
         }
       };

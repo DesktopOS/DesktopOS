@@ -39,8 +39,8 @@ to the same slot in both copies before one barrier, and a mount takes the highes
 generation whose check matches among all eight slots.
 
 A pointer contains a block number, a 128-bit check of the block, its *birth*: the
-generation the next commit had when the block was taken, so no checkpoint older than
-its birth can name it (see [Snapshots](#snapshots)), and the generation of the key the
+generation of the commit that first published it, so exactly the checkpoints from its
+birth on can name it (see [Snapshots](#snapshots)), and the generation of the key the
 block is encrypted under, always zero. Block numbers and births are 48 bits, with
 sixteen bits of flags above the block number and the key generation above the birth.
 The check is XXH3-128, as `xxh128sum` computes it, which every read compares. A
@@ -54,11 +54,11 @@ An object's header holds its type, tree depth, flags, mode, length, modification
 creation times in nanoseconds since the epoch, its root pointer, and, for a
 [compressed](#compression-and-sealing) file, the length of what its tree holds. It
 also names its *parent*, the directory holding its one name, which a move rewrites in
-the same step as the two directories; the root names itself. Three generations are
-reserved for what [desktopfs version 3](desktopfs-format-proposal.md#object-headers)
-proposes: the commit that first published the object, and the last that changed its
-bytes or anything of it. The host writer gives them generation 1 and the running
-system leaves them as written.
+the same step as the two directories; the root names itself. Three generations record
+the commit that first published the object, and the last that changed its
+bytes or anything of it. Each commit stamps them as it takes what it publishes, and
+the host writer gives them generation 1. A fourth, for the commit that last gave the
+object another file's tree, is zero, since nothing does yet.
 
 The table is a dense array indexed by object number. A commit rewrites only the
 table blocks holding a slot it changes (see [What a commit writes](#what-a-commit-writes)).
@@ -566,11 +566,13 @@ may be in the snapshot before, so they stay on that list, with the forgotten
 snapshot's own list added. Forgetting therefore costs in proportion to what the
 volume stopped using while the snapshot was held, not to the size of the volume.
 
-A birth is the generation the next commit had when the block was taken, which can be
-earlier than the commit that first names it. A block taken while a snapshot's own
-commit wrote looks as if that snapshot might hold it, so freeing it waits for the
-snapshot to be forgotten. Erring that way only delays reuse; a birth later than the
-truth could let a block a snapshot holds be reused.
+A block's data is written before any commit names it, so its birth is zero until the
+commit that first publishes it stamps it, in memory as that commit takes what it
+publishes and in the node it writes. A block dropped before any commit named it has no
+birth, and is freed as one born after every snapshot is. The blocks a commit writes for
+itself, its nodes and the volume's own structures, are born in the generation it
+writes. A commit that fails is retried with the same generation, so what it stamped
+stays true.
 
 A dead list needs room to grow, and forgetting a snapshot writes the list it merges
 before the two it replaces are freed. Every entry is a block in use, so together the
@@ -626,18 +628,13 @@ frees the chain. See `FatFormat::orphan` in [fatformat.cpp](fatfs/fatformat.cpp)
 `File.version` ([filesystem.capnp](filesystem.capnp)) answers a number that
 changes whenever a file's bytes do and that no program can set, as
 `Directory.setModified` sets a modification time to anything. Desktopfs answers the
-birth of the file's root pointer: the generation of the commit that last published
-a change to its tree. A store never writes into a block a commit has published, so
-it takes a new block born in the next generation, and the commit publishing it
-rewrites the path up to the root. A change to the file's time or mode leaves the
-tree, and the number, as they were, and so can a change to its length alone, so the
-number is compared with the length. The library writes the file back first, and the
+generation its header records as the commit that last published a change to its
+bytes: a write, a change of length, or the file being made. A change to the file's
+time or mode leaves the number as it was. The library writes the file back first, and the
 format commits when the file has a change no commit has published yet, so an answer
 counts every store made before the call, at the cost of a commit for a file changed
 since the last one. A store made while the call runs, into a page already granted
-for writing, may be counted only by the next answer. A file with no blocks reads as
-zeros, so it answers the largest number, which no generation reaches. The other
-formats answer zero. See `DesktopFormat::version` in
+for writing, may be counted only by the next answer. The other formats answer zero. See `DesktopFormat::version` in
 [desktopformat.cpp](desktopfs/desktopformat.cpp); the Policy service stamps
 installed bundles with it ([changed applications](policy.md#changed-applications)).
 

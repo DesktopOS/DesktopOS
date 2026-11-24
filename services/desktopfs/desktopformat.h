@@ -216,6 +216,10 @@ private:
     // slot with its blocks free, but for those a snapshot may hold. See services/storage.md.
     bool orphaned = false;
 
+    // Whether its bytes changed since the commit that last took it, which stamps the generation of
+    // the commit publishing them in its header's `contents`. See version().
+    bool rewritten = false;
+
     // Tells this object from a later one given the same number, which a commit in progress must not
     // install its tree in. See install().
     uint64_t identity = 0;
@@ -469,6 +473,9 @@ private:
 
     // Blocks the object held that the publication does not name: the unsettled replacements.
     std::vector<uint64_t> unnamed;
+
+    // Whether its bytes changed, which goes back to the object if the commit fails.
+    bool rewritten = false;
   };
 
   // Everything one commit publishes and frees, taken before its first await. Changes made while it
@@ -581,16 +588,21 @@ private:
   // snapshot may hold it, adds it to the live volume's dead list with that commit.
   void give(const desktopfs::Pointer &pointer);
 
-  // The birth a block taken now has: the generation the next commit will have.
+  // The birth of a block a commit writes for itself: the generation of the checkpoint it writes.
+  // Every other block is born when the commit that first publishes it stamps it; until then its
+  // birth is zero.
   uint64_t born() const { return checkpoint_.generation + 1; }
 
   // Allocates `count` blocks without writing them, so a commit can mark in the map it writes the
   // blocks it is about to write. Takes nothing if it cannot take them all.
   bool reserve(uint64_t count, std::vector<uint64_t> &into);
 
-  // Writes one block and returns a pointer to it.
+  // Writes one block and returns a pointer to it, born in `birth`: kBorn for born(), which is what
+  // the blocks a commit writes for itself have, or zero for an object's data, which the commit that
+  // first publishes it stamps.
+  static constexpr uint64_t kBorn = ~uint64_t{0};
   base::Async<bool> writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
-                               desktopfs::Pointer &into);
+                               desktopfs::Pointer &into, uint64_t birth = kBorn);
 
   // The number of node blocks and depth of a tree over that many data blocks.
   static uint64_t nodesFor(uint64_t blocks, uint32_t &levels);

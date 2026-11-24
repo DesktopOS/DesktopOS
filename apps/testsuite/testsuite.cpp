@@ -26741,7 +26741,7 @@ static std::optional<uint64_t> versionOf(const std::string &path) {
 // File.version (services/storage.md#file-versions), which no program can set: on desktopfs it
 // changes with a file's bytes, written in place with the time set back after, and counts what a
 // writer stored before asking while it still has the file open; a change of mode leaves it. A file
-// with no blocks answers the largest number, and a file system that keeps none zero.
+// system that keeps none answers zero.
 static int useFileVersions() {
   int failures = 0;
   auto expect = [&](bool ok, const char *what) {
@@ -26763,13 +26763,12 @@ static int useFileVersions() {
     expect(false, "the file could not be made");
     return failures;
   }
-  expect(versionOf(path) == std::numeric_limits<uint64_t>::max(),
-         "an empty file did not answer the largest number");
+  auto empty = versionOf(path);
+  expect(empty && *empty, "an empty file answered no generation");
 
   expect(put(path, "first", O_TRUNC), "the file could not be written");
   auto first = versionOf(path);
-  expect(first && *first && (*first != std::numeric_limits<uint64_t>::max()),
-         "a written file answered no generation");
+  expect(first && *first && (first != empty), "a written file answered no new generation");
   expect(versionOf(path) == first, "asking again changed the version");
 
   // The same length, and the time set back, so only the version tells.

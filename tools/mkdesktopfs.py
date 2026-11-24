@@ -900,6 +900,14 @@ class Volume:
                 if header.parent != number:
                     self.complain(f"{path}/{name} records object {header.parent} as its parent, not {number}")
 
+                # Made, then changed, with its bytes changed no later than anything else and nothing after the
+                # checkpoint that names it.
+                if not 1 <= header.born <= header.contents <= header.changed <= self.generation:
+                    self.complain(
+                        f"{path}/{name} was made in generation {header.born}, last rewritten in {header.contents} and "
+                        f"last changed in {header.changed}, which the checkpoint, {self.generation}, cannot hold"
+                    )
+
                 if kind == TYPE_DIRECTORY:
                     descend(obj, f"{path}/{name}", depth + 1)
                 else:
@@ -998,8 +1006,7 @@ class Volume:
         # Allocated blocks nothing accounts for are wasted space, which nothing reclaims: what a volume stopped while a
         # commit wrote can leave, or one stopped while a file it had removed was still open and a snapshot held part
         # of it (services/storage.md#removed-open-files). Blocks a dead list holds that no snapshot reaches are counted
-        # too: a block's birth is the generation the next commit had when it was taken, so one taken while the
-        # snapshot's own commit wrote looks as if it might be in it.
+        # too.
         spare = sorted(claimed - used)
         waiting = listed - kept
         if spare or waiting:
