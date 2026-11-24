@@ -51,7 +51,7 @@ void note(base::LogLevel level, const char *format, ...) {
 }
 } // namespace
 
-void Keeper::submit(base::Delivery<bool>::Sender done, std::string path, bool open) {
+void Keeper::submit(base::Delivery<int>::Sender done, std::string path, bool open) {
   pthread_mutex_lock(&lock_);
   waiting_.push_back({std::move(done), std::move(path), open});
   pthread_mutex_unlock(&lock_);
@@ -90,11 +90,11 @@ void Keeper::loop() {
     pthread_mutex_unlock(&lock_);
 
     // Requests taken before storing are answered after, so each caller's earlier lines are in.
+    std::vector<int> results(answering.size(), 0);
     try {
-      for (const auto &request : answering) {
-        if (request.open && !opened_) {
-          opened_ = true;
-          open(request.path);
+      for (size_t index = 0; index < answering.size(); ++index) {
+        if (answering[index].open && (file_ < 0) && !kept_) {
+          results[index] = open(answering[index].path);
         }
       }
 
@@ -103,8 +103,8 @@ void Keeper::loop() {
       note(base::LogLevel::kError, "Keeping the log failed: %s.", thrown.what());
     }
 
-    for (const auto &request : answering) {
-      request.done(true);
+    for (size_t index = 0; index < answering.size(); ++index) {
+      answering[index].done(results[index]);
     }
 
     if (answering.empty()) {
@@ -113,27 +113,31 @@ void Keeper::loop() {
   }
 }
 
-void Keeper::open(const std::string &path) {
+int Keeper::open(const std::string &path) {
+  // Said by the caller, which knows whether it will ask again.
   if (path.empty() || path[0] != '/') {
-    note(base::LogLevel::kWarning, "The kept log needs an absolute path; the log is not kept.");
-    return;
+    return EINVAL;
+  }
+
+  // Moved aside first, since opening truncates, but reported only once the file opens: where the
+  // path cannot be reached yet, such as on a locked volume, neither can the last file.
+  auto previous = path + ".previous";
+  auto moved = (rename(path.c_str(), previous.c_str()) == 0) ? 0 : errno;
+
+  file_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (file_ < 0) {
+    return errno;
   }
 
   path_ = path;
-  auto previous = path_ + ".previous";
-  if ((rename(path_.c_str(), previous.c_str()) != 0) && (errno != ENOENT)) {
+  kept_ = true;
+  if (moved && (moved != ENOENT)) {
     note(base::LogLevel::kWarning, "Could not move the last kept log to %s (%d).", previous.c_str(),
-         errno);
-  }
-
-  file_ = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  if (file_ < 0) {
-    note(base::LogLevel::kWarning, "Could not open %s (%d); the log is not kept.", path_.c_str(),
-         errno);
-    return;
+         moved);
   }
 
   note(base::LogLevel::kInfo, "Keeping the log in %s.", path_.c_str());
+  return 0;
 }
 
 void Keeper::drain() {

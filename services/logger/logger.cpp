@@ -327,7 +327,8 @@ public:
     }
 
     auto path = context.params().getPath();
-    co_await logs_.keeper().keep(std::string(path.cStr(), path.size()));
+    auto error = co_await logs_.keeper().keep(std::string(path.cStr(), path.size()));
+    context.results().setError(error);
     context.reply();
   }
 

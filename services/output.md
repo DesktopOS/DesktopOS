@@ -137,13 +137,20 @@ wraps; `logview` reports the gap on standard error.
 
 On a boot whose command line names an absolute file path, such as
 `keeplog=/Volumes/USB/log.txt`, the Logger copies that text to the requested file.
-It moves an existing file to the same path with `.previous` appended. The parent
-directory and target volume must already be available when the Loader calls
-`Logger.keep`, which only the Loader's own connection may, after the system volume is mounted and before its additional drivers
-and the initial program start. If opening the file fails, the Logger reports a
-warning and keeps no file. Without `keeplog=`, the Loader does not request a file.
-On success, the Logger answers after opening the file and copying the bytes still
-in the kernel's ring. This includes the kernel's first line if it has not been overwritten.
+It moves an existing file to the same path with `.previous` appended. The Loader
+calls `Logger.keep`, which only the Loader's own connection may, once the system
+volume is mounted, before its additional drivers and the initial program start.
+`keep` answers after opening the file and copying the bytes still in the kernel's
+ring, which include the kernel's first line if it has not been overwritten, or
+with the errno opening failed with. If it failed, the Loader asks again just
+before the initial program starts, after an
+[encrypted user volume is unlocked](lock.md#unlocking-at-boot), so a path under
+`/Home` or `/User` on one is kept from then on, beginning with what the ring still
+holds of the boot so far: a machine that stops before the unlock keeps nothing
+there, and a ring that wrapped while the machine waited for its password leaves a
+note of the bytes lost. If the second attempt fails too, the Loader reports a
+warning and no file is kept. A path that is not absolute is refused with a
+warning at once. Without `keeplog=`, the Loader does not request a file.
 New text is stored every second, at most 16 MB per boot. Removing the target
 volume stops keeping for the rest of the boot.
 

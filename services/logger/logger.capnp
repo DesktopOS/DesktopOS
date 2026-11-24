@@ -64,9 +64,11 @@ interface Logger {
 
   # Starts keeping the kernel's copy of the debug port at an absolute path, moving an existing file
   # to path + ".previous". The Loader calls this once the system volume is mounted, when keeplog=
-  # names a path. Answers after attempting to open it and copy the retained bytes. Only the Loader's
-  # own connection may. See services/output.md.
-  keep @3 (path :Text) -> ();
+  # names a path. Answers after attempting to open it and copy the retained bytes, with 0, or the
+  # errno opening failed with (EINVAL for a path that is not absolute). Until a call opens the file,
+  # each tries again, as the Loader does once the user volume is unlocked; once one has, later
+  # calls change nothing. Only the Loader's own connection may. See services/output.md.
+  keep @3 (path :Text) -> (error :Int32);
 
   # Answers after attempting to store every line written before it on this channel, or at once
   # when the log is not being kept. The lines of one channel are handled in order, so this also

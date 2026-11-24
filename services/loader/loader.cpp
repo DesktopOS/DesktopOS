@@ -103,7 +103,8 @@ constexpr const char *kDeviceService = "devices";
 
 // The Logger, asked to keep the log at the path named by keeplog=. Asked as soon as the system
 // volume is mounted, before the drivers it adds and before the initial program, so a machine that
-// stops during either leaves a record when the target volume is already mounted. See
+// stops during either leaves a record when the target volume is already mounted, and asked again
+// just before the initial program if that failed, as it does on a locked user volume. See
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
 
@@ -1390,6 +1391,43 @@ public:
     }
   }
 
+  // Asks the Logger to keep the log at keeplog='s path. Returns 0 once it does, the errno opening
+  // the file failed with, or -1 when there is nothing to retry: the path is not absolute, or the
+  // Logger could not be asked, each said here. A warning rather than a failure: the system runs
+  // without a kept log.
+  desktop::base::Async<int> keepLog() {
+    if (keepLog_->empty() || ((*keepLog_)[0] != '/')) {
+      desktop::base::logWarning("keeplog= needs an absolute path, not \"%s\"; the log is not kept.",
+                                keepLog_->c_str());
+      co_return -1;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto logger = co_await connectTo(kLoggerService, status);
+    if (!logger.valid()) {
+      desktop::base::logWarning("Could not reach the logger to keep the log: %ld.",
+                                static_cast<long>(status));
+      co_return -1;
+    }
+
+    desktop::base::rpc::Client transport(executor_, std::move(logger),
+                                         desktop::rpc::Logger::kInterfaceId);
+    desktop::rpc::Logger::Client client(transport);
+    transport.start();
+
+    auto request = client.keepRequest();
+    request.setPath(*keepLog_);
+    auto kept = co_await request.send();
+    auto error = kept.ok() ? kept.results().getError() : -1;
+    if (!kept.ok()) {
+      desktop::base::logWarning("The logger could not keep the log: %ld.",
+                                static_cast<long>(kept.status()));
+    }
+
+    transport.stop();
+    co_return error;
+  }
+
   // Returns once the user volume the boot configuration names is not locked, which it is when it is
   // encrypted, until the Lock service unlocks it: at once for one in the clear, without a user
   // volume, or without a namespace to ask. See services/lock.md#unlocking-at-boot.
@@ -1459,30 +1497,9 @@ public:
       // loader opens its own namespace connection whenever it starts a program from the volume.
       auto mounted = std::move(namespaceChannel);
 
-      // Answers after attempting to open the file and copy the retained log. A warning rather than
-      // a failure: the system runs without a kept log.
-      if (keepLog_) {
-        auto logger = co_await connectTo(kLoggerService, status);
-        if (logger.valid()) {
-          desktop::base::rpc::Client transport(executor_, std::move(logger),
-                                               desktop::rpc::Logger::kInterfaceId);
-          desktop::rpc::Logger::Client client(transport);
-          transport.start();
-
-          auto request = client.keepRequest();
-          request.setPath(*keepLog_);
-          auto kept = co_await request.send();
-          if (!kept.ok()) {
-            desktop::base::logWarning("The logger could not keep the log: %ld.",
-                                      static_cast<long>(kept.status()));
-          }
-
-          transport.stop();
-        } else {
-          desktop::base::logWarning("Could not reach the logger to keep the log: %ld.",
-                                    static_cast<long>(status));
-        }
-      }
+      // As early as this, so a machine that stops before the session leaves a record wherever the
+      // path is already reachable. A path on a locked user volume is not; see below.
+      auto unkept = keepLog_ ? co_await keepLog() : 0;
 
       // Bind drivers the archive could not. The device manager's first pass only considered the
       // archive's drivers; the rest are on the volume just mounted, and this tells it so.
@@ -1518,6 +1535,16 @@ public:
 
       // The person's settings and files are on the user volume, so the session waits for it.
       co_await untilUserUnlocked();
+
+      // Asked again, since the path may be on the user volume just unlocked. The Logger then copies
+      // what the kernel's ring still holds of the boot so far.
+      if (unkept > 0) {
+        unkept = co_await keepLog();
+      }
+      if (unkept > 0) {
+        desktop::base::logWarning("Could not keep the log in %s (%d); the log is not kept.",
+                                  keepLog_->c_str(), unkept);
+      }
 
       if (co_await startNamed(initialProgram, false, {}, {}, {}, std::move(initialEnvironment))) {
         // Info level, since this is the line that says the system came up.
