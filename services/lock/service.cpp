@@ -892,6 +892,14 @@ public:
     caller.server->start();
     callers_.push_back(std::move(caller));
     context.reply();
+
+    // Only once a connection is accepted, the Loader's at boot: a service that opens another while
+    // the Loader waits in connect for it deadlocks with the Loader (services/power.md, Batteries
+    // and the AC adapter).
+    if (!started_) {
+      started_ = true;
+      executor_.spawn(lock_.start());
+    }
     co_return;
   }
 
@@ -905,6 +913,7 @@ private:
   base::Executor &executor_;
   Lock &lock_;
   std::vector<Caller> callers_;
+  bool started_ = false;
 };
 } // namespace
 } // namespace desktop::lock
@@ -927,7 +936,6 @@ int main(int, char *[], char *[]) {
     desktop::lock::ProviderImplementation provided(executor, lock);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
-    executor.spawn(lock.start());
     executor.run();
   } catch (const std::exception &thrown) {
     desktop::base::logError("The Lock service stopped: %s.", thrown.what());

@@ -19,7 +19,9 @@ covered. Super+L locks it without asking anyone. `Compositor.lock`, `unlock` and
 ## The Lock service
 
 [service.cpp](lock/service.cpp) is the program LockScreen, which provides the `lock` service and
-starts at boot ([lockscreen.json](lock/lockscreen.json)). It follows `Compositor.locked`, and
+starts at boot ([lockscreen.json](lock/lockscreen.json)). From its first connection, the Loader's
+at boot, and not before, since opening anything earlier deadlocks with the Loader, it follows
+`Compositor.locked`, and
 whenever the session locks it opens the lock window: "Locked", a password field, and Unlock, the
 default button, or with no password set, Unlock alone. A wrong password waits a second before the
 next is taken, twice as long after each one more, up to 30 s. The right one, or Enter without a
