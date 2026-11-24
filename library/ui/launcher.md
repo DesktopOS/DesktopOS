@@ -12,6 +12,11 @@ A launcher opens at the top of its tree, showing its menus and actions in the tr
 separators between the groups the tree divides them into. Choosing a menu, with the arrow keys and
 Enter or by clicking, replaces the list with that menu's contents.
 
+Inside a menu, a back button left of the search field goes up a level, as do a mouse's back button
+and a touchpad's two-finger swipe back ([commands.md](commands.md#standard-ids) says what makes
+one). Each leaves any search, clearing the field, since it was begun from the menu being left; the
+forward button and a swipe forward do nothing. The back button takes no focus from the field.
+
 Typing filters at any time and from any level: the search field always has the keyboard, and the
 list shows every match in the whole tree, each with the menu it lives in ("Power"). Menus match as
 well, so "pow" offers **Power ›**. Enter chooses the selected row, which is the top match until the
@@ -82,13 +87,14 @@ history's remembered commands are not offered either.
 | Piece | Header | What it is |
 |---|---|---|
 | Model | [model.h](../../user-include/ui/launcher/model.h) | The tree (`Item`), matching, ordering, history, confirmation and keys, and `place`, which makes a tree with submenus from a list naming each entry's menu. Pure policy, tested on the build machine (`launcher model`) |
-| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow; `SeparatorControl`; and `ScrollBarControl`, the flat scroll bar |
+| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow; `SeparatorControl`; `ScrollBarControl`, the flat scroll bar; and `BackControl`, the back button |
 | Panel | [panel.h](../../user-include/ui/launcher/panel.h) | The field over the rows, the height to ask for and the scrolling within what was given, the keys taken before the field sees them, and history's file |
 | Application menu | [menu.h](../../user-include/ui/launcher/menu.h) | A panel shown as a window's menu; see below |
 
 A `Panel` is what an owner shows. It builds its content each time the owner's view is built, for
 the height its surface was given, says the size the surface should ask for, and answers keys
-through `Panel::key`, which the owner installs as its surface's `intercept`. It asks its owner, through `Panel::Hooks`, to rebuild, to close, to run a
+through `Panel::accept`, which the owner installs as its surface's `intercept` and which also
+takes the side buttons and swipes. It asks its owner, through `Panel::Hooks`, to rebuild, to close, to run a
 command, and to give each row its picture, which only the owner knows. Its colors are the HUD
 palette of a surface over windows, `ui::hudColors` with `HudSurface::Popup`
 ([style.md](style.md#hud-surfaces)), and it is drawn into a
@@ -123,7 +129,7 @@ lists with the rest.
 
 The suite's `useApplicationMenu` opens, closes and chooses from one over a real window, built from
 commands, one of them disabled, one a toggle after a separator, and a submenu too tall for the
-screen, which scrolls.
+screen, which scrolls, and whose back button goes up to the top.
 
 ## Limitations
 

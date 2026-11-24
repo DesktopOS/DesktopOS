@@ -2162,7 +2162,7 @@ private:
     popup.padding = kPadding;
     popup.colors = surfaceColors_;
     popup.focus = true;
-    popup.intercept = [this](const window::Event &event) { return launcher_.key(event); };
+    popup.intercept = [this](const window::Event &event) { return launcher_.accept(event); };
     popup.failed = {model_.lifetime.token(), [this] {
                       launcherOpen_ = false;
                       status_ = "Could not open the launcher";

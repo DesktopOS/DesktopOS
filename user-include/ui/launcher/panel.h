@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <ui/controls.h>
+#include <ui/input.h>
 #include <ui/launcher/model.h>
 #include <ui/launcher/rows.h>
 #include <vector>
@@ -72,10 +73,14 @@ public:
   // What shows every row, with the padding on each side.
   float height() const;
 
-  // The keys the panel answers before its field sees them, for Popup::intercept or
-  // WindowHost::Options::intercept: what moves the selection, chooses, goes into and out of menus,
-  // and closes. True if it took the event.
-  bool key(const window::Event &event);
+  // The input the panel answers before its field sees it, for Popup::intercept or
+  // WindowHost::Options::intercept: the keys that move the selection, choose, go into and out of
+  // menus, and close, and a pointer's side buttons and a touchpad's swipe across, back of which
+  // goes up a level. True if it took the event.
+  bool accept(const window::Event &event);
+
+  // Up a level, leaving any search, as the back button beside the field does. Nothing at the top.
+  void back();
 
 private:
   void apply(const Outcome &outcome, bool chose);
@@ -103,6 +108,7 @@ private:
   float rows_ = 0;
   float granted_ = 0;
   bool historyRead_ = false;
+  BackForward going_;
   Lifetime lifetime_;
 };
 

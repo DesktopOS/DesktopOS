@@ -206,6 +206,49 @@ bool CommandExport::accept(const window::Event &event) {
   return true;
 }
 
+bool BackForward::side(const window::Event &event) {
+  return event.kind == window::Input::kButton &&
+         (event.button == static_cast<uint16_t>(::Button::BACK) ||
+          event.button == static_cast<uint16_t>(::Button::FORWARD));
+}
+
+// The side buttons act as they come up, as browsers have them. A touchpad's fingers moving mostly
+// across and far enough go back, to what is on the left, or forward, as they lift; coasting after
+// them goes nowhere. Natural scrolling turns the direction around with everything else that
+// scrolls.
+std::string_view BackForward::accept(const window::Event &event) {
+  if (side(event)) {
+    if (event.buttonAction != static_cast<uint8_t>(::ButtonAction::RELEASE)) {
+      return {};
+    }
+    return event.button == static_cast<uint16_t>(::Button::BACK) ? "back" : "forward";
+  }
+  if (event.kind == window::Input::kReset) {
+    swipe_.reset();
+    return {};
+  }
+  if (event.kind != window::Input::kScroll) {
+    return {};
+  }
+  using window::ScrollPhase;
+  if (event.scrollPhase == ScrollPhase::kBegan) {
+    swipe_.emplace(0, 0);
+  }
+  if (swipe_ &&
+      (event.scrollPhase == ScrollPhase::kBegan || event.scrollPhase == ScrollPhase::kChanged)) {
+    swipe_->first += event.scrollHorizontal;
+    swipe_->second += event.scrollVertical;
+  }
+  if (swipe_ && event.scrollPhase == ScrollPhase::kEnded) {
+    auto [across, down] = *swipe_;
+    swipe_.reset();
+    if (std::abs(across) >= kSwipeDistance && std::abs(across) >= 2 * std::abs(down)) {
+      return across < 0 ? "back" : "forward";
+    }
+  }
+  return {};
+}
+
 bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {
   unclaimed_.reset();
   unclaimedCommand_ = {};
@@ -313,14 +356,9 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   if (event.kind == window::Input::kLeave) {
     return tree.unhover();
   }
-  // The side buttons go back and forward as they come up, as browsers have them.
-  if (event.kind == window::Input::kButton &&
-      (event.button == static_cast<uint16_t>(::Button::BACK) ||
-       event.button == static_cast<uint16_t>(::Button::FORWARD))) {
-    if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::RELEASE)) {
-      unclaimedCommand_ =
-          event.button == static_cast<uint16_t>(::Button::BACK) ? "back" : "forward";
-    }
+  // The side buttons and a swipe across go back and forward; nothing in the tree takes either.
+  unclaimedCommand_ = going_.accept(event);
+  if (event.kind == window::Input::kButton && BackForward::side(event)) {
     return false;
   }
   // The right button is a secondary press, as for a text field's context menu. It ends a run of
@@ -363,26 +401,8 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     }
   }
   // Scrolling arrives in 120ths of a detent; see window.capnp. Nothing in the tree scrolls across,
-  // so a touchpad's fingers moving mostly across and far enough go back, to what is on the left,
-  // or forward, as they lift; coasting after them goes nowhere. Natural scrolling turns the
-  // direction around with everything else that scrolls.
+  // which leaves that to swipes.
   if (event.kind == window::Input::kScroll) {
-    using window::ScrollPhase;
-    if (event.scrollPhase == ScrollPhase::kBegan) {
-      swipe_.emplace(0, 0);
-    }
-    if (swipe_ &&
-        (event.scrollPhase == ScrollPhase::kBegan || event.scrollPhase == ScrollPhase::kChanged)) {
-      swipe_->first += event.scrollHorizontal;
-      swipe_->second += event.scrollVertical;
-    }
-    if (swipe_ && event.scrollPhase == ScrollPhase::kEnded) {
-      auto [across, down] = *swipe_;
-      swipe_.reset();
-      if (std::abs(across) >= kSwipeDistance && std::abs(across) >= 2 * std::abs(down)) {
-        unclaimedCommand_ = across < 0 ? "back" : "forward";
-      }
-    }
     if (!event.scrollVertical) {
       return false;
     }

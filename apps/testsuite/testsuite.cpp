@@ -18496,6 +18496,7 @@ static int useApplicationMenu() {
       check(wrap && wrap->checked == desktop::ui::CheckState::On, "a toggle's row has its state");
       check(more && more->name == "More" && !tree->semantics("scroll"),
             "a submenu has a row of its own, and every row fits");
+      check(!tree->semantics("back"), "the top has no back button");
       // The submenu is taller than the screen: the menu asks for all of it, is given less, and
       // scrolls.
       check(tree->act("row-4", desktop::ui::Act::Activate), "a submenu's row can be chosen");
@@ -18509,6 +18510,17 @@ static int useApplicationMenu() {
         (void)co_await desktop::base::Awaitable(executor, timer.handle());
       }
       check(scrolled, "a submenu taller than the room it is given scrolls");
+      check(tree->act("back", desktop::ui::Act::Activate), "a submenu has a back button");
+      bool up = false;
+      for (int turn = 0; turn < 200 && !up && menu.host(); ++turn) {
+        tree = &menu.host()->tree();
+        auto left = tree->semantics("row-4");
+        up = left && left->name == "More" && !tree->semantics("back");
+        auto timer = desktop::base::Timer::create();
+        timer.setAfter(std::chrono::microseconds(10000));
+        (void)co_await desktop::base::Awaitable(executor, timer.handle());
+      }
+      check(up, "which goes up to the menu it was opened from");
       menu.close();
       check(co_await settle(false), "it closes");
       menu.accept(request);

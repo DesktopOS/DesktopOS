@@ -6,6 +6,7 @@
 #include <limits>
 #include <settings/state.h>
 #include <sys/stat.h>
+#include <ui/input.h>
 #include <ui/launcher/panel.h>
 #include <utility>
 
@@ -71,6 +72,15 @@ Element Panel::content(float granted) {
     }
   }
   auto field = ui::field("search", hint, query_.bind(), {.compact = true, .maxLength = 256});
+  field.width = fill();
+  // Inside a menu, the back button before the field. The field is in the same row either way, so
+  // it keeps its focus as the button comes and goes.
+  std::vector<Element> above;
+  if (!path.empty()) {
+    above.push_back(launcher::back("back", kFieldHeight, {lifetime_.token(), [this] { back(); }}));
+  }
+  above.push_back(std::move(field));
+  auto heading = ui::row("top", std::move(above), {.gap = kBarGap});
 
   std::vector<Element> children;
   auto wheel = [this, token = lifetime_.token()](float distance) {
@@ -143,7 +153,7 @@ Element Panel::content(float granted) {
     list = ui::row("list", {std::move(list), std::move(bar)}, {.gap = kBarGap});
     list.height = room;
   }
-  return column("launcher", {std::move(field), std::move(list)}, {.gap = kGap});
+  return column("launcher", {std::move(heading), std::move(list)}, {.gap = kGap});
 }
 
 float Panel::height() const {
@@ -259,8 +269,22 @@ void Panel::apply(const Outcome &outcome, bool chose) {
   }
 }
 
-// Left, Right and Backspace are the field's unless nothing is typed.
-bool Panel::key(const window::Event &event) {
+void Panel::back() {
+  auto now = seconds();
+  model_.type(query_.get(), now);
+  apply(model_.key(Key::kBack, now), false);
+}
+
+// Left, Right and Backspace are the field's unless nothing is typed. A side button or swipe back
+// goes up a level as the back button does; forward has nowhere to go.
+bool Panel::accept(const window::Event &event) {
+  if (going_.accept(event) == "back") {
+    back();
+    return true;
+  }
+  if (BackForward::side(event)) {
+    return true;
+  }
   if (event.kind != window::Input::kKey ||
       event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
     return false;

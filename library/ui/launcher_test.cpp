@@ -121,6 +121,20 @@ int run() {
   outcome = launcher.key(Key::kEscape, 0);
   check(outcome.close, "Escape with nothing typed closes from inside a menu");
 
+  // The back button, a pointer's back button or a swipe.
+  {
+    Launcher fresh(tree());
+    outcome = fresh.key(Key::kBack, 0);
+    check(!outcome.changed && !outcome.close && !outcome.query, "Back at the top does nothing");
+    fresh.key(Key::kDown, 0);
+    fresh.key(Key::kEnter, 0); // Power
+    fresh.type("re", 0);
+    outcome = fresh.key(Key::kBack, 0);
+    check(outcome.changed && outcome.query == "" && fresh.query().empty() && fresh.path().empty() &&
+              fresh.selected() == 1 && names(fresh) == std::vector<std::string>{"Apps", "Power"},
+          "Back goes up whatever is typed, clearing it, to the menu left");
+  }
+
   // Searching from inside a menu searches everything.
   {
     Launcher fresh(tree());

@@ -131,7 +131,7 @@ void ApplicationMenu::open() {
       }
       return true;
     }
-    return panel_.key(event);
+    return panel_.accept(event);
   };
   options.ended = [this, &session](WindowHost::End) {
     if (session_.get() == &session) {

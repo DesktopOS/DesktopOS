@@ -13,9 +13,10 @@
 
 // How a launcher draws its list: each row a picture, the name, where a search result lives or the
 // keys that choose it, and an arrow on a menu, over the selection color when it is selected, and
-// grayed when it cannot be chosen; a separator between groups; and a scroll bar beside them when
-// they do not all fit. Rows never take keyboard focus, which stays in the search field; a click
-// chooses one and the wheel scrolls the list. See library/ui/launcher.md.
+// grayed when it cannot be chosen; a separator between groups; a scroll bar beside them when they
+// do not all fit; and the back button beside the search field inside a menu. Neither rows nor the
+// button take keyboard focus, which stays in the search field; a click chooses a row and the wheel
+// scrolls the list. See library/ui/launcher.md.
 namespace desktop::ui::launcher {
 
 // The picture at the start of a row.
@@ -226,6 +227,53 @@ private:
   std::function<bool(float)> wheel_;
 };
 
+// The button that goes up a level, left of the search field and as tall as it: the Controls set's
+// back arrow in the text color, on `latched` under the pointer and on the selection while held, as
+// a pressable icon is in a flat palette, but taking no focus from the field.
+class BackControl : public ui::Control {
+public:
+  ui::Role role() const override { return ui::Role::Button; }
+  bool focusable() const override { return false; }
+
+  // Pressed without taking focus from the field, by a click or by an accessibility provider.
+  ui::Semantics semantics(const ui::Tree &tree, const ui::Node &node) const override {
+    auto result = ui::Control::semantics(tree, node);
+    if (result.enabled) {
+      result.actions = {ui::Act::Activate};
+    }
+    return result;
+  }
+  bool act(ui::Tree &tree, ui::Node &node, ui::Act act) const override {
+    if (act != ui::Act::Activate || !enabled(node.element)) {
+      return false;
+    }
+    activate(tree, node);
+    return true;
+  }
+
+  void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
+             const ui::Shown &shown) const override {
+    const auto &colors = p.colors;
+    auto b = node.bounds;
+    auto ink = colors.text;
+    if (shown.held) {
+      p.box(b, colors.selection);
+      ink = colors.selectionText;
+    } else if (shown.pointed) {
+      p.box(b, colors.latched);
+    }
+    if (const auto *arrow = p.pictures.find(icons::controls::kBack)) {
+      p.picture(*arrow,
+                {b.x + std::floor((b.width - kPicture) / 2),
+                 b.y + std::floor((b.height - kPicture) / 2), kPicture, kPicture},
+                ink);
+    }
+  }
+
+private:
+  static constexpr float kPicture = 16;
+};
+
 // Where a list is scrolled, in logical units: how tall all its rows are, how much of that shows,
 // and how far down the first row shown starts.
 struct Scrolled {
@@ -333,6 +381,18 @@ inline ui::Element separator(std::string key, std::function<bool(float)> wheel) 
   element.key = std::move(key);
   element.height = kSeparatorHeight;
   element.control = std::make_shared<const SeparatorControl>(std::move(wheel));
+  return element;
+}
+
+// The back button, `size` units square. `pressed` runs when it is clicked.
+inline ui::Element back(std::string key, float size, ui::Action pressed) {
+  ui::Element element;
+  element.key = std::move(key);
+  element.label = "Back";
+  element.action = std::move(pressed);
+  element.width = size;
+  element.height = size;
+  element.control = std::make_shared<const BackControl>();
   return element;
 }
 

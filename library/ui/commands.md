@@ -104,7 +104,9 @@ the scrolling's, so natural scrolling turns it around with everything else that 
 fingers moving right go back, as content following them shows what was to the left. Nothing in a
 tree scrolls across, so no control takes a swipe first; one that comes to scroll across will have
 to claim the scrolling it uses. Coasting after the fingers lift adds nothing. Files' Back and
-Forward have these ids, as does anything else with history to go through.
+Forward have these ids, as does anything else with history to go through. A
+[launcher](launcher.md#behavior), whose panel takes its input before a tree does, recognizes them
+itself with the same `BackForward` and goes up a level on `back`.
 
 ### Chords
 

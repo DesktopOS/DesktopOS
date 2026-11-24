@@ -9,6 +9,24 @@
 #include <window/window.h>
 
 namespace desktop::ui {
+// Recognizes the input that asks to go back or forward (library/ui/commands.md#standard-ids): a
+// pointer's side button as it comes up, and a touchpad's fingers lifting from a swipe across. Input
+// uses one for its unclaimedCommand; a surface that takes its events before a tree does, as a
+// launcher's panel, keeps its own.
+class Export BackForward {
+public:
+  // "back" or "forward" if the event finishes asking for it, otherwise empty. Pass it every event.
+  std::string_view accept(const window::Event &event);
+
+  // Whether the event is a press or release of a side button.
+  static bool side(const window::Event &event);
+
+private:
+  // How far a touchpad's scroll has gone across and down since its fingers began it, in 120ths of
+  // a detent, while they are still on it.
+  std::optional<std::pair<int32_t, int32_t>> swipe_;
+};
+
 // Window input and standard editing requests, with US physical-key text entry.
 // Text composition needs a separate protocol.
 class Export Input {
@@ -80,9 +98,7 @@ private:
   bool leftControl_ = false, rightControl_ = false, leftAlt_ = false, rightAlt_ = false;
   std::optional<ChordPress> unclaimed_;
   std::string_view unclaimedCommand_;
-  // How far a touchpad's scroll has gone across and down since its fingers began it, in 120ths of
-  // a detent, while they are still on it.
-  std::optional<std::pair<int32_t, int32_t>> swipe_;
+  BackForward going_;
 };
 
 // The chords a window's input makes, for a program that draws itself and has no tree to offer them

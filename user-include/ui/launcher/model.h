@@ -271,8 +271,20 @@ struct Row {
   }
 };
 
-// The keys the launcher answers. Anything else is the search field's.
-enum class Key : uint8_t { kUp, kDown, kHome, kEnd, kEnter, kLeft, kRight, kBackspace, kEscape };
+// The keys the launcher answers. Anything else is the search field's. kBack is not a key but the
+// back button beside the field, a pointer's back button or a swipe back.
+enum class Key : uint8_t {
+  kUp,
+  kDown,
+  kHome,
+  kEnd,
+  kEnter,
+  kLeft,
+  kRight,
+  kBackspace,
+  kEscape,
+  kBack
+};
 
 // What an answer asks of the launcher's owner: to show the rows again, to put new text in the
 // field, to close the launcher, and to run an action or a command.
@@ -391,6 +403,17 @@ public:
     case Key::kBackspace:
       // Likewise, the field's when something is typed.
       return query_.empty() ? up() : Outcome{};
+    case Key::kBack: {
+      // Up a level whatever is typed, which it clears, since the search was begun from the menu
+      // being left. Nothing at the top.
+      if (path_.empty()) {
+        return {};
+      }
+      query_.clear();
+      auto outcome = up();
+      outcome.query = std::string();
+      return outcome;
+    }
     case Key::kEscape:
       // Clears what is typed, staying in the open menu; with nothing typed, closes from any level.
       if (!query_.empty()) {
