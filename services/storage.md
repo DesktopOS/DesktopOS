@@ -288,10 +288,9 @@ the start of a free run of at least 1 MB: the next after where the file stopped,
 for a new file the next past the megabyte ahead of the block data last took, and
 never one starting in that megabyte, so two files written at once each have room to
 grow before they meet. A small rewrite inside a file, as a database makes, takes the next free block
-instead, leaving long free runs for files that need them. A page granted again before
-anything was written to it keeps its block, so a file appended to a little at a time,
-whose growing length drops the library's grant over its last page at every write,
-stays in order too. Commits take their blocks
+instead, leaving long free runs for files that need them. Writeback takes a file's blocks, knowing
+how long a run it writes ([Writing a file](#writing-a-file)), so a file written in order, a little
+at a time or not, lies in order. Commits take their blocks
 one after another from a cursor of their own (`take`), passing over the megabyte
 after the block data last took while anything else is free, so they do not land in
 the path of a file being written. Neither position is stored: a mount starts
@@ -309,8 +308,8 @@ header and block list, the blocks those changes freed, and the table's length) a
 clears those objects' changed marks then. A change made while it writes is still
 marked afterward and belongs to the next commit, and a block freed then stays
 withheld until that commit too, since the checkpoint being written may still name
-it. A file whose writeback settles during a commit is therefore published by the
-next one, never with its new length over blocks that hold none of its bytes. An
+it. A file written back during a commit is therefore published by the next one,
+never with its new length over blocks that hold none of its bytes. An
 object removed during the commit that publishes it leaves the tree that commit
 builds for the commit to free. See `DesktopFormat::Transaction` in
 [desktopformat.h](desktopfs/desktopformat.h).
@@ -332,63 +331,58 @@ rewritten whole, as for any other change. See `DesktopFormat::rename` in
 [Renaming and moving](files.md#renaming-and-moving) for what the library checks
 first.
 
-First-write handling takes a replacement block for each page and leaves it
-*unwritten*: nothing is stored in it until writeback writes the page. An allocation
-grant does not guarantee that a page will later be collected dirty, so until then
-reads of the page go to the block it replaced, or read zeroes if it replaced a hole.
-`Format::extent` is asked either where to read a byte or where to write it, and the
-two differ only for unwritten blocks. The one copy is for a page granted again after
-writeback wrote its replacement but before that replacement settled (below): the
-replacement holds the only copy of what was written, and it is freed when replaced
-again. Shrinking a file also clears unused bytes in its final block.
+### Writing a file
 
-Write permission is granted only for pages within the file's length. The kernel
-extends a write request over the present pages after the faulting one, and after a
-truncation those include the old contents' pages past the new end. They are
-refused, and fault again if the file grows over them. A page granted without a
-block would accept a write that writeback had nowhere to put.
+A file's data never goes where anything may still read it. `File.allocate`, which `write()` asks
+before it stores and a store through `mmap` asks at its first fault, takes no block: desktopfs sets
+one aside for each page it grants that has none set aside yet (`Object::reserved`), a count that
+the free space reports and every other allocation leaves alone (`DesktopFormat::setAside`). So a
+full volume is ENOSPC at `write()`, rather than a refused fault that kills the process, and never
+at writeback, which has nowhere to report it. The library remembers granted runs until writeback
+collects them or a length change drops them, and grants a page in one again without calling the
+format.
 
-`write()` asks for space before it stores, through `File.allocate`, so a full
-volume is ENOSPC rather than a refused fault that kills the process. A store
-through `mmap` still asks at its first fault. The library remembers granted runs
-until writeback collects them or a length change drops them, and grants a page in
-one again without calling the format. Growing a file drops none on a format that
-backs whole pages (`Format::allocatesPages`, which desktopfs is), since the page the
-old length ended in is backed to its end; on another it drops the run over that
-page, writing the file back first. A dropped run's clean pages lose their kernel
-grants too (`pagerRevokeWrites`), since a granted page is written without asking and
-writeback collects only the runs the library remembers. That matters because the page `File.allocate`
-granted ahead may be reclaimed, or not yet read in, when the store reaches it:
-desktopfs's `allocate` keeps the block of a page granted again before anything was
-written to it, but takes another for a page written since, so a second allocation
-could cost a block and fail on the volume the first one just filled. A commit
-between the two revokes nothing, and needs to revoke nothing, as follows.
+Writeback places what it collected. For each run of pages it asks `Format::place` for new blocks,
+as many in a row as are free, writes the run there, and reports it written (`Format::wrote`),
+which puts each block in place of the one the file had, with the check of what it holds, and
+frees the one it replaces once the next commit no longer names it. So no block is written twice:
+a page granted again goes to new blocks at its next writeback, and every block a file names holds
+what was written to it. A read before writeback reads the block the page had, or zeroes for a
+hole. A transfer that fails leaves its blocks placed, and its retry writes them again.
 
-**A commit publishes no block that a grant can still write in place.** A granted
-page is written back into the block `allocate` took for it, in place, for as long
-as the grant lasts. So the replacement is *unsettled*: commits keep publishing the pointer
-it replaced, and that block stays allocated, until the library reports the copy
-written with no grant left over its page (`settled` in `Format::wrote`, which the
-library calls once a transfer has completed). Collecting a dirty page ends its
-grant, so writing it back settles it. A page granted and never written stays
-unsettled and unwritten, and reads still go to the published block. The map a commit
-writes leaves unsettled replacements clear, since its checkpoint does not reference
-them.
-A volume stopped at any point therefore holds, in every block its latest checkpoint
-names, what that checkpoint hashed: a write not settled before that commit is lost,
-not torn. A shrink's cleared final block is settled when written, since the
-library drops the grant over the page holding the new end, and withdraws it from
-the kernel before writing the file back. A file growing keeps its final block as
-it is, since the library keeps its grant over the page the old length ended in.
+A block placed and not yet written, and one written since the commit under way took what it
+publishes, is in no checkpoint, so the map a commit writes leaves it clear, and a volume stopped
+then has nothing using it. A volume stopped at any point therefore holds, in every block its
+latest checkpoint names, what that checkpoint hashed: a write neither committed nor recorded in the
+[intent log](#the-intent-log) before the stop is lost, not torn.
 
-The cost is space. An unsettled block keeps the block it replaced, and a page
-granted but never written keeps both for as long as its grant lasts. When
-allocation for a grant finds the volume full, the library writes the file back and
-tries once more. That settles the file's replacements, so the commit allocation
-makes can free the blocks they replaced. Another file's are freed only by that
-file's writeback. A writeback that fails does not grant its collected pages again:
-a store to one allocates a new block rather than writing into one that may have
-settled, and the retried transfer goes wherever the page's block is by then.
+Writeback, a change of length and the release of a removed file each hold the file's write lock in
+the library, so no transfer is under way to a block a change of length lets go of. Shrinking a file
+frees what lies past its new end, what was placed or set aside for it among that, and writes its new
+last block again, to a new block, with what lies past the end cleared, so the old bytes do not come
+back if the file grows. Growing leaves holes, which read as zeroes and cost nothing until written,
+and keeps the last block, whose slack the library writes back as zeroes.
+
+Write permission is granted only for pages within the file's length. The kernel extends a write
+request over the present pages after the faulting one, and after a truncation those include the old
+contents' pages past the new end. They are refused, and fault again if the file grows over them.
+Growing a file drops no grant on a format that backs whole pages (`Format::allocatesPages`, which
+desktopfs is), since the page the old length ended in is backed to its end; on another it drops the
+run over that page, writing the file back first. A dropped run's clean pages lose their kernel
+grants too (`pagerRevokeWrites`), since a granted page is written without asking and writeback
+collects only the runs the library remembers.
+
+When setting a block aside finds the volume full, the library writes the file back and tries once
+more, which places the file's pages, and the commit that setting aside then makes frees the blocks
+they replaced. A page granted and never written keeps what was set aside for it until the file is
+shortened past it or let go of.
+
+`tools/run.py test aarch64 --headless --fresh --command-line measure=writes,fsync --tests
+measureWrites,measureFsync`, on 2026-11-24 under Hypervisor.framework on an Apple M4 Mac mini, timed
+this against blocks taken at `allocate` as before: `write()` of 4 KB took 23 µs a write either way,
+and of 64 KB 34–37 µs against 35–36 µs; `fsync`'s medians were within a few percent of each other;
+writing back and committing 32 MB varied from run to run, by up to tenfold, more than between the
+two.
 
 At a flush point, the filesystem:
 
@@ -446,7 +440,7 @@ ends part way into.
 The free map describes its own blocks, so writing it changes it. A commit rewrites the
 map blocks with a bit changed since the last commit wrote the map, those with a bit it
 clears, and those in which the last commit's map has a bit clear that is still set in
-memory, such as an unsettled replacement's, which may have settled since. The blocks
+memory, such as a block placed for writeback, which may have been written since. The blocks
 it takes for those and the nodes above them are bits in the map too, as are the blocks
 they replace, and the map blocks holding those bits have to be rewritten as well. So it
 decides in one pass that nothing interrupts: it reserves and marks blocks for the map
@@ -566,8 +560,8 @@ forgets a file once it has it: the format keeps every object it has loaded, with
 block list once it has changed, and the library every file it has opened, until the
 volume is unmounted. So neither looks one up by walking what it holds. The format
 keeps its objects by number (`DesktopFormat::objects_`), and a commit walks only
-`active_`, the objects changed, being published, holding unsettled replacements or
-not yet named, which commits prune. The library finds an open file by inode or by
+`active_`, the objects changed, being published, holding blocks placed for writeback
+or not yet named, which commits prune. The library finds an open file by inode or by
 directory and name (`Volume::State::filesByInode` and `filesByPlace` in
 [volume.cpp](../library/filesystem/volume.cpp)), so relisting a changed directory
 looks up only its open files. A write, a length or a time is given to the format with
@@ -774,8 +768,8 @@ mount to find them, and they differ in what a volume stopped with one keeps.
 block list, removes the record, and marks the object with no await in between, so a
 commit takes either both or neither. The object then stays changed until released,
 and every commit that takes it publishes its slot cleared and clears its data blocks,
-its tree, and the blocks its unsettled replacements stand in for, in the map it
-writes, as for an object still being created; in memory they stay in use. The
+its tree, and the blocks placed for its writeback, in the map it writes, as for an
+object still being created; in memory they stay in use. The
 exception is a block born no later than the newest snapshot, which the snapshot may
 hold, so it stays marked, and goes on the checkpoint's *kept list*, which each
 commit writes afresh from the orphans open when it starts. A commit already writing

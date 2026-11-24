@@ -730,16 +730,6 @@ void DesktopFormat::giveTree(const Tree &tree) {
   }
 }
 
-desktopfs::Pointer DesktopFormat::publishedAt(const Object &object, uint64_t index) {
-  if (index >= object.blocks.size()) {
-    return {};
-  }
-
-  auto replaced = object.unsettled.find(index);
-  return (replaced != object.unsettled.end()) ? replaced->second
-                                              : object.blocks[static_cast<size_t>(index)];
-}
-
 base::Async<bool> DesktopFormat::headerAt(Reader &reader, Inode number,
                                           desktopfs::ObjectHeader &into) {
   auto at = number * desktopfs::kObjectHeaderSize;
@@ -907,11 +897,7 @@ base::Async<bool> DesktopFormat::readBytes(Reader &reader, Object &object,
   }
 
   // The pointers as they are now, since the list may be replaced while a read waits.
-  std::vector<desktopfs::Pointer> pointers;
-  pointers.reserve(object.blocks.size());
-  for (size_t index = 0; index < object.blocks.size(); ++index) {
-    pointers.push_back(contents(object, index));
-  }
+  auto pointers = object.blocks;
 
   into.assign(pointers.size() * desktopfs::kBlockSize, 0);
   for (size_t index = 0; index < pointers.size(); ++index) {
@@ -1218,8 +1204,7 @@ uint64_t DesktopFormat::deadSpace() const {
   return 2 * (lists + lists / (desktopfs::kFanout - 1) + desktopfs::kMaximumLevels) * copies();
 }
 
-uint64_t DesktopFormat::takeData(const Object *changing, bool freeing, uint64_t goal,
-                                 uint64_t wanted, bool mirrored) {
+bool DesktopFormat::roomFor(const Object *changing, bool freeing) const {
   // Counting every changed object's tree is linear in the objects changed, so it is skipped while
   // the volume is far from full. A tree needs at most one node per 127 blocks it covers plus one
   // per level, and five levels cover 128 TB. The changed objects, all of them in active_, cover no
@@ -1229,11 +1214,32 @@ uint64_t DesktopFormat::takeData(const Object *changing, bool freeing, uint64_t 
                                       desktopfs::kMaximumLevels * (active_.size() + 1)) *
                                          copies();
   bound += (newest_ && !freeing) ? std::max(deadNeeds(bound), deadSpace()) : deadNeeds(bound);
-  if ((free_ <= bound) && (free_ <= commitNeeds(changing, freeing))) {
+  return (available() > bound) || (available() > commitNeeds(changing, freeing));
+}
+
+uint64_t DesktopFormat::takeData(const Object *changing, bool freeing, uint64_t goal,
+                                 uint64_t wanted, bool mirrored) {
+  if (!roomFor(changing, freeing)) {
     return 0;
   }
-
   return (goal || wanted) ? takeNear(goal, wanted) : take(mirrored);
+}
+
+base::Async<bool> DesktopFormat::setAside(Reader &reader, const Object *changing) {
+  // As obtain() takes a block: a commit first when there is no room, since a commit is what makes
+  // the blocks this transaction freed free.
+  if (!roomFor(changing, false)) {
+    if (pendingFree_.empty() && !discarding_) {
+      co_return false;
+    }
+    auto held = co_await committing_->lock();
+    if (!roomFor(changing, false) &&
+        (!co_await commitLocked(reader) || !roomFor(changing, false))) {
+      co_return false;
+    }
+  }
+  ++reserved_;
+  co_return true;
 }
 
 base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changing, bool freeing,
@@ -1363,21 +1369,22 @@ void DesktopFormat::release(const std::vector<desktopfs::Pointer> &blocks) {
   }
 }
 
-void DesktopFormat::settle(Object &object, uint64_t index) {
-  auto replaced = object.unsettled.find(index);
-  if (replaced != object.unsettled.end()) {
-    give(replaced->second);
-    object.unsettled.erase(replaced);
-  }
-  object.unwritten.erase(index);
-  object.changed.insert(index);
-}
-
-const desktopfs::Pointer &DesktopFormat::contents(const Object &object, size_t index) {
-  if (!object.unwritten.empty() && object.unwritten.count(index)) {
-    return object.unsettled.at(index);
-  }
-  return object.blocks[index];
+void DesktopFormat::unplace(Object &object, uint64_t from) {
+  // A placed block no checkpoint and no record of the intent log names, so it is free at once.
+  std::erase_if(object.placed, [&](const auto &entry) {
+    if (entry.first < from) {
+      return false;
+    }
+    untake(placeOf(entry.second));
+    return true;
+  });
+  std::erase_if(object.reserved, [&](uint64_t index) {
+    if (index < from) {
+      return false;
+    }
+    --reserved_;
+    return true;
+  });
 }
 
 base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t place, const uint8_t *bytes,
@@ -1929,7 +1936,7 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
     auto logical = std::min<uint64_t>(desktopfs::kChunkBlocks, object->blocks.size() - firstBlock);
     std::vector<desktopfs::Pointer> pointers;
     for (uint64_t at = 0; at < logical; ++at) {
-      pointers.push_back(contents(*object, static_cast<size_t>(firstBlock + at)));
+      pointers.push_back(blockOf(*object, firstBlock + at));
     }
 
     auto chunkStart = index * desktopfs::kChunkSize;
@@ -2087,10 +2094,6 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     co_return false;
   }
 
-  if (!co_await load(reader, *object)) {
-    co_return false;
-  }
-
   // Only what the file covers. A run extends to the end of its last byte's page, and the volume has
   // nowhere to store writes into that slack: the length is what setSize was given, not a page
   // boundary.
@@ -2103,104 +2106,100 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     co_return co_await describe(reader, number, file.name, into);
   }
 
+  // A block set aside for each page granted that has none yet, which writeback takes its block
+  // against: a full volume is ENOSPC here, at write(), and never at writeback, which has nowhere
+  // to report it. A page granted again before writeback wrote it keeps what it had.
   auto first = offset / desktopfs::kBlockSize;
   auto last = (end + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
-
   for (auto index = first; index < last; ++index) {
-    // A page granted again before anything was written to it keeps the block it was given, which no
-    // checkpoint names and which holds nothing: taking another would only move the page, and a file
-    // appended to a little at a time, whose growing length drops the library's grant over its last
-    // page at every write, would otherwise lie a block per run.
-    if ((index < object->blocks.size()) && object->blocks[static_cast<size_t>(index)].block &&
-        object->unsettled.count(index) && object->unwritten.count(index)) {
-      object->changed.insert(index);
+    if (object->reserved.contains(index)) {
       continue;
     }
-
-    // Next to the block before it in the file, so a file written in order lies in order, which is
-    // what lets it be read in few requests. A hint only: it was read before the commit obtaining a
-    // block may make, and takeNear checks it is free. Only a file growing, or a write of a fault's
-    // worth or more, starts a run elsewhere when that block is taken: a small rewrite inside a
-    // file, as a database makes, would otherwise spend a long free run on each block.
-    uint64_t goal = 0;
-    if (index && (index - 1 < object->blocks.size()) && object->blocks[index - 1].block) {
-      goal = object->blocks[index - 1].block + 1;
-    }
-    auto streaming = (index >= object->blocks.size()) || (last - first >= kStreamingWrite);
-
-    // Before reading the block list, since obtaining a block may commit, and a commit trims it.
-    auto where = co_await obtain(reader, object, false, goal, streaming ? last - index : 0);
-    if (!where) {
+    if (!co_await setAside(reader, object)) {
       co_return false;
     }
-
-    if (index >= object->blocks.size()) {
-      object->blocks.resize(static_cast<size_t>(index) + 1);
-    }
-
-    auto had = object->blocks[static_cast<size_t>(index)];
-    auto settled = !object->unsettled.count(index);
-    auto unwritten = object->unwritten.count(index) != 0;
-
-    // A fresh block rather than writing in place, since the block may be in a durable checkpoint.
-    //
-    // Its contents are the file's existing bytes, since a page granted here may never come back
-    // dirty: it may be reclaimed, or written and collected by an earlier flush. Usually the new
-    // block is left unwritten and reads go to the one it replaces, which stays held until the new
-    // one settles, so nothing is copied. The exception is a replacement already written but not
-    // settled: it is the only copy of what was written to it, and it is about to be freed, so its
-    // contents are copied. A hole needs nothing, since it reads as zeroes.
-    if (settled || unwritten) {
-      object->blocks[static_cast<size_t>(index)] = {where, {}, 0};
-      object->unwritten.insert(index);
-    } else {
-      auto copy = co_await reader.claim();
-      if (!copy) {
-        untake(where);
-        co_return false;
-      }
-
-      auto source = co_await reader.read(deviceBlock(had.block), perBlock_);
-      if (!source) {
-        untake(where);
-        co_return false;
-      }
-
-      // Moved to another block, so under the key in use and that block's tweak.
-      memcpy(copy.data(), source.data(), desktopfs::kBlockSize);
-      if (!decipher(had.key, had.block, copy.data())) {
-        untake(where);
-        co_return false;
-      }
-      auto check = checkOf(copy.data());
-      encipher(where, copy.data());
-      if (!co_await reader.write(deviceBlock(where), perBlock_, copy)) {
-        untake(where);
-        co_return false;
-      }
-
-      object->blocks[static_cast<size_t>(index)] = {where, check, 0, 0, key_};
-    }
-
-    // The block replaced keeps being published until the new one settles. A replacement that had
-    // not settled was never published, so nothing still needs it.
-    if (settled) {
-      object->unsettled.emplace(index, had);
-      activate(*object);
-    } else {
-      give(had);
-    }
-    object->changed.insert(index);
+    object->reserved.insert(index);
   }
 
   object->header.modified = modified * desktopfs::kNanoseconds;
-  object->rewritten = true;
   changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
 
+base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t offset,
+                                         uint64_t length) {
+  Extent answer;
+  if (halted_ || (offset % desktopfs::kBlockSize)) {
+    co_return answer;
+  }
+
+  auto *object = co_await objectAt(reader, file);
+  if (!object || (object->header.type != desktopfs::kTypeFile) || !co_await load(reader, *object)) {
+    co_return answer;
+  }
+
+  // A run of new blocks, as long as the range when the blocks after the first are free. Next to
+  // the block before it in the file, so a file written in order lies in order and reads in few
+  // requests; a write of a fault's worth or more, or one growing the file, may start a run of its
+  // own (takeNear). A block placed before and never written, as by a transfer that failed, is
+  // placed again.
+  auto index = offset / desktopfs::kBlockSize;
+  auto count = std::max<uint64_t>(1, length / desktopfs::kBlockSize);
+  uint64_t start = 0;
+  uint64_t taken = 0;
+  for (; taken < count; ++taken) {
+    object = co_await objectAt(reader, file);
+    if (!object) {
+      co_return answer;
+    }
+
+    auto at = index + taken;
+    auto block = uint64_t{0};
+    if (auto known = object->placed.find(at); known != object->placed.end()) {
+      block = known->second.block;
+    } else {
+      auto goal = taken ? start + taken : uint64_t{0};
+      if (!taken && at && (blockOf(*object, at - 1).block)) {
+        goal = blockOf(*object, at - 1).block + 1;
+      }
+      auto streaming = (at >= object->blocks.size()) || (count >= kStreamingWrite);
+
+      // What allocate() set aside for the page, given back for this to take.
+      auto reservation = object->reserved.erase(at) != 0;
+      reserved_ -= reservation ? 1 : 0;
+      block = co_await obtain(reader, object, false, goal, streaming ? count - taken : 0);
+      object = co_await objectAt(reader, file);
+      if (!block || !object) {
+        if (block) {
+          untake(block);
+        } else if (object && reservation) {
+          object->reserved.insert(at);
+          ++reserved_;
+        }
+        break;
+      }
+      object->placed[at] = {block, {}, 0, 0, key_};
+      activate(*object);
+    }
+
+    // A block that does not go on from the run waits, placed, for the next.
+    if (!taken) {
+      start = block;
+    } else if (block != start + taken) {
+      break;
+    }
+  }
+
+  if (taken) {
+    answer.block = deviceBlock(start);
+    answer.length = taken * desktopfs::kBlockSize;
+    answer.key = key_;
+  }
+  co_return answer;
+}
+
 base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offset,
-                                       const uint8_t *bytes, uint64_t length, bool settled) {
+                                       const uint8_t *bytes, uint64_t length) {
   if (halted_) {
     co_return false;
   }
@@ -2214,40 +2213,29 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     co_return false;
   }
 
-  // The check of the data written, recorded against its block. The library moves the bytes; this
-  // is the only place the format sees them, and without it the pointer would carry the check of the
-  // block's previous contents.
+  // Each block written goes where place() put it, with the check of what it holds, and frees the
+  // one it replaces once the next commit no longer names it. The library moves the bytes; this is
+  // the only place the format sees them.
   for (uint64_t done = 0; done < length; done += desktopfs::kBlockSize) {
     auto index = (offset + done) / desktopfs::kBlockSize;
-    if (index >= object->blocks.size()) {
+    auto placed = object->placed.find(index);
+    if (placed == object->placed.end()) {
+      desktop::base::logError("A block of object %llu was written where nothing was placed.",
+                              static_cast<unsigned long long>(file));
       co_return false;
     }
 
-    auto &pointer = object->blocks[static_cast<size_t>(index)];
-    auto check = checkOf(bytes + done);
-
-    // The block holds the file's bytes now, so reads come to it.
-    object->unwritten.erase(index);
-
-    // A settled block may already be in a durable checkpoint, which a write in place would leave
-    // naming different contents. Only a library bug writes one, and rewriting identical bytes, as a
-    // retried transfer can, changes nothing.
-    auto replaced = object->unsettled.find(index);
-    if (replaced == object->unsettled.end()) {
-      if (check != pointer.check) {
-        desktop::base::logError("Block %llu of the volume was written in place after it settled.",
-                                static_cast<unsigned long long>(pointer.block));
-      }
-    } else if (settled) {
-      // The replacement is final, so commits publish it from now on, and the block it replaced is
-      // freed once one has.
-      give(replaced->second);
-      object->unsettled.erase(replaced);
-    }
-
     // Writeback encrypted it with sending(), under the key in use.
-    pointer.check = check;
+    auto pointer = placed->second;
+    object->placed.erase(placed);
+    pointer.check = checkOf(bytes + done);
     pointer.key = key_;
+
+    if (index >= object->blocks.size()) {
+      object->blocks.resize(static_cast<size_t>(index) + 1);
+    }
+    give(object->blocks[static_cast<size_t>(index)]);
+    object->blocks[static_cast<size_t>(index)] = pointer;
     object->changed.insert(index);
   }
 
@@ -2282,16 +2270,13 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
   // here) with its tail cleared. A last block that is a hole already reads as zeroes.
   //
   // A file growing, or set to the length it has, has no old contents past its length to clear, and
-  // keeps its last block as it is. The library keeps its grant over the page the old length ended
-  // in (Format::allocatesPages), so writeback may still write that block in place: a cleared block
-  // settled here would be written over after a commit had published it.
+  // keeps its last block as it is: what the library writes back is zeros past the length.
   //
   // Done before anything changes, since obtaining a block may commit, and the commit must find the
   // object as it was.
   auto tail = static_cast<size_t>(size % desktopfs::kBlockSize);
   desktopfs::Pointer cleared;
-  if (tail && (size < object->header.size) && (wanted <= object->blocks.size()) &&
-      contents(*object, static_cast<size_t>(wanted) - 1).block) {
+  if (tail && (size < object->header.size) && blockOf(*object, wanted - 1).block) {
     // Before claiming a buffer, since a commit made while obtaining it claims one too.
     auto where = co_await obtain(reader, object, false);
     if (!where) {
@@ -2304,7 +2289,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
       co_return false;
     }
 
-    auto from = contents(*object, static_cast<size_t>(wanted) - 1);
+    auto from = blockOf(*object, wanted - 1);
     auto source = co_await reader.read(deviceBlock(from.block), perBlock_);
     if (!source) {
       untake(where);
@@ -2328,23 +2313,23 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
     cleared = {where, check, 0, 0, key_};
   }
 
-  // Shrinking frees the blocks past the new end. Growing leaves holes, which read as zeroes and
-  // cost nothing until written.
-  if (wanted < object->blocks.size()) {
-    for (auto index = wanted; index < object->blocks.size(); ++index) {
-      give(object->blocks[static_cast<size_t>(index)]);
-      settle(*object, index);
-    }
+  // Shrinking frees the blocks past the new end, and what was placed or set aside for them, since
+  // no writeback is under way: the library's write lock keeps them apart. Growing leaves holes,
+  // which read as zeroes and cost nothing until written.
+  for (auto index = wanted; index < object->blocks.size(); ++index) {
+    give(object->blocks[static_cast<size_t>(index)]);
+    object->changed.insert(index);
   }
-
+  if (size < object->header.size) {
+    unplace(*object, wanted);
+  }
   object->blocks.resize(static_cast<size_t>(wanted));
 
-  // The cleared block is written here and settled: the library ends its grant on the page holding
-  // the new end, so nothing writes it in place.
+  // The cleared block, written here, in place of the last.
   if (cleared.block) {
     give(object->blocks.back());
     object->blocks.back() = cleared;
-    settle(*object, wanted - 1);
+    object->changed.insert(wanted - 1);
   }
 
   object->header.size = size;
@@ -2594,15 +2579,11 @@ void DesktopFormat::forgetObject(Inode number, Object &object) {
   // finds the object gone. See commitLocked.
   release(object.blocks);
   giveTree(object.tree);
-  for (const auto &[index, unsettled] : object.unsettled) {
-    give(unsettled);
-  }
+  unplace(object, 0);
 
   object.blocks.clear();
   object.listing.reset();
   object.tree = {};
-  object.unsettled.clear();
-  object.unwritten.clear();
   object.changed.clear();
   object.header = desktopfs::ObjectHeader{};
   object.loaded = true;
@@ -3134,7 +3115,7 @@ base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
   // that needs them waits for it in obtain(), and a pass after mount can hold most of the volume
   // for as long as the device takes. Less what is kept for committing and, with a snapshot held,
   // for the dead lists, which nothing else can use.
-  auto kept = commitNeeds(nullptr, false);
+  auto kept = commitNeeds(nullptr, false) + reserved_;
   auto free = free_ + discarding_;
   into.freeBlocks = (free > kept) ? (free - kept) : 0;
   into.discardedBlocks = discarded_;
@@ -3404,15 +3385,14 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
   record.flags = object.header.flags;
   record.mode = object.header.mode();
   if (object.loaded) {
-    // As a commit would publish them: an unsettled replacement's place holds what it replaced. Of
-    // those, only a block taken since the checkpoint, born after it, or a hole put where data was:
-    // a block born no later is the checkpoint's own, still where the checkpoint has it, since a
-    // block never moves to another place.
+    // As a commit would publish them, but only a block written since the checkpoint, which has no
+    // birth yet, or a hole put where data was: a block with a birth is the checkpoint's own, still
+    // where the checkpoint has it, since a block never moves to another place.
     std::vector<uint64_t> indices(object.changed.begin(), object.changed.end());
     std::sort(indices.begin(), indices.end());
     auto count = object.header.blocks();
     for (auto index : indices) {
-      auto pointer = publishedAt(object, index);
+      auto pointer = blockOf(object, index);
       if ((index < count) && (!pointer.block || !pointer.birth)) {
         record.entries.push_back({index, pointer});
       }
@@ -3667,7 +3647,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
 
     // Nothing is publishing, since commits take turns, so an object neither changed nor waiting on
     // a write or a name has nothing for this commit or the next.
-    if (!object->dirty && object->unsettled.empty() && object->named) {
+    if (!object->dirty && object->placed.empty() && object->named) {
       at = active_.erase(at);
       continue;
     }
@@ -3722,31 +3702,17 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
         if (index >= count) {
           continue;
         }
-        auto replaced = object->unsettled.find(index);
-        auto &pointer = (replaced != object->unsettled.end())
-                            ? replaced->second
-                            : object->blocks[static_cast<size_t>(index)];
+        auto &pointer = object->blocks[static_cast<size_t>(index)];
         if (pointer.block && !pointer.birth) {
           pointer.birth = generation;
         }
       }
 
-      // Unsettled blocks are published as they were before allocate replaced them.
       const auto &from = *object;
       publication.edit = plan(object->tree, count, publication.changed,
-                              [&from](uint64_t index) { return publishedAt(from, index); });
+                              [&from](uint64_t index) { return blockOf(from, index); });
       publication.tree = std::move(object->tree);
       object->tree = {};
-
-      for (const auto &[index, replaced] : object->unsettled) {
-        if (index >= count) {
-          continue;
-        }
-        const auto &pointer = object->blocks[static_cast<size_t>(index)];
-        if (pointer.block && (pointer.block != replaced.block)) {
-          eachBlock(pointer, [&](uint64_t block) { publication.unnamed.push_back(block); });
-        }
-      }
     }
 
     object->dirty = false;
@@ -3781,9 +3747,6 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
 
     for (const auto &pointer : object->blocks) {
       keep(pointer);
-    }
-    for (const auto &[index, replaced] : object->unsettled) {
-      keep(replaced);
     }
     for (const auto &level : object->tree.levels) {
       for (const auto &pointer : level) {
@@ -4089,29 +4052,26 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
 
   // From here until publishMap has decided what it writes, nothing awaits.
   //
-  // Blocks the map leaves clear that stay in use: unsettled replacements, which the checkpoint does
-  // not reference, so a volume stopped before they settle has nothing using them. Both those the
-  // transaction took and those allocated since, which settling or replacing may have made
-  // different blocks.
+  // Blocks the map leaves clear that stay in use, which the checkpoint does not name, so a volume
+  // stopped before the next commit has nothing using them: those placed for a writeback under way,
+  // and those written since this commit took what it publishes, which have no birth yet, at the
+  // indices changed since.
   std::vector<uint64_t> holding;
-  for (const auto &publication : transaction.objects) {
-    holding.insert(holding.end(), publication.unnamed.begin(), publication.unnamed.end());
-  }
 
   // And the blocks of objects this commit publishes as cleared, because no name reached them when
   // it started, whether or not one has since, and those of objects being created since. Not an
   // object orphaned since: this commit publishes it with the name it had when it started, and its
-  // blocks with it. An orphan's blocks include its tree and those its unsettled blocks replaced,
-  // which no published tree names either, but not those born no later than the newest snapshot:
-  // they were published under the orphan's name, so the snapshot may hold them, and release() puts
-  // them on the dead list.
+  // blocks with it. An orphan's blocks include its tree, which no published tree names either, but
+  // not those born no later than the newest snapshot: they were published under the orphan's
+  // name, so the snapshot may hold them, and release() puts them on the dead list.
   for (const auto &[number, object] : active_) {
-    for (const auto &[index, replaced] : object->unsettled) {
-      if (index < object->blocks.size()) {
-        const auto &pointer = object->blocks[static_cast<size_t>(index)];
-        if (pointer.block && (pointer.block != replaced.block)) {
-          eachBlock(pointer, [&](uint64_t block) { holding.push_back(block); });
-        }
+    for (const auto &[index, pointer] : object->placed) {
+      eachBlock(pointer, [&](uint64_t block) { holding.push_back(block); });
+    }
+    for (auto index : object->changed) {
+      auto pointer = blockOf(*object, index);
+      if (pointer.block && !pointer.birth) {
+        eachBlock(pointer, [&](uint64_t block) { holding.push_back(block); });
       }
     }
 
@@ -4129,10 +4089,6 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
 
       for (const auto &pointer : object->blocks) {
         hold(pointer);
-      }
-
-      for (const auto &[index, replaced] : object->unsettled) {
-        hold(replaced);
       }
 
       for (const auto &level : object->tree.levels) {
@@ -4742,8 +4698,7 @@ base::Async<bool> DesktopFormat::checkRead(Reader &reader, Inode file, uint64_t 
       auto block = segment.block / perBlock_ + which;
 
       // Found again for each block, since finding a leaf awaits, as extent() found the block: from
-      // this session's copy of a loaded object, where an unwritten block reads from the one it
-      // replaced, and otherwise from the volume's tree.
+      // this session's copy of a loaded object, and otherwise from the volume's tree.
       auto *object = co_await objectAt(reader, file);
       if (!object) {
         co_return true;
@@ -4754,7 +4709,7 @@ base::Async<bool> DesktopFormat::checkRead(Reader &reader, Inode file, uint64_t 
         if (index >= object->blocks.size()) {
           continue;
         }
-        pointer = contents(*object, static_cast<size_t>(index));
+        pointer = object->blocks[static_cast<size_t>(index)];
       } else {
         if (!leaf || (index < leaf->first) || (index - leaf->first >= leaf->pointers.size())) {
           auto header = object->header;
@@ -4785,8 +4740,7 @@ base::Async<bool> DesktopFormat::checkRead(Reader &reader, Inode file, uint64_t 
   co_return true;
 }
 
-base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset,
-                                          ExtentUse use) {
+base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset) {
   Extent answer;
 
   auto *object = co_await objectAt(reader, file);
@@ -4824,11 +4778,7 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
     co_return answer;
   }
 
-  // Only a loaded object has unwritten blocks, and only a read is sent elsewhere for them.
-  auto reading = object->loaded && (use == ExtentUse::kRead) && !object->unwritten.empty();
-  auto pointerAt = [&](size_t at) -> const desktopfs::Pointer & {
-    return reading ? contents(*object, at) : (*pointers)[at];
-  };
+  auto pointerAt = [&](size_t at) -> const desktopfs::Pointer & { return (*pointers)[at]; };
 
   auto first = pointerAt(slot).block;
   auto key = pointerAt(slot).key;

@@ -62,7 +62,7 @@ public:
   base::Async<bool> list(filesystem::Reader &reader, filesystem::Inode directory,
                          std::vector<filesystem::Entry> &into) override;
   base::Async<filesystem::Extent> extent(filesystem::Reader &reader, filesystem::Inode file,
-                                         uint64_t offset, filesystem::ExtentUse use) override;
+                                         uint64_t offset) override;
   base::Async<bool> fetch(filesystem::Reader &reader, filesystem::Inode file, uint64_t offset,
                           uint64_t length, uint8_t *into) override;
   base::Async<bool> store(filesystem::Reader &reader, filesystem::Inode file, uint64_t offset,

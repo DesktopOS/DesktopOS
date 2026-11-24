@@ -219,7 +219,7 @@ base::Async<bool> DesktopFormat::rebuildMaps(Reader &reader, std::vector<uint8_t
     for (const auto &pointer : object->blocks) {
       reachPointer(pointer);
     }
-    for (const auto &[index, pointer] : object->unsettled) {
+    for (const auto &[index, pointer] : object->placed) {
       reachPointer(pointer);
     }
   }

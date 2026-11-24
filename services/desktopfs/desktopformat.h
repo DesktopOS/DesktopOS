@@ -66,7 +66,13 @@ public:
                             uint64_t length) override;
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
-  base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
+  base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
+
+  // A file's data goes to new blocks each time it is written back, which place() takes and
+  // wrote() installs, so nothing a checkpoint or a reader may have is ever written over. See
+  // services/storage.md#writing-a-file.
+  bool places() const override { return true; }
+  base::Async<Extent> place(Reader &reader, Inode file, uint64_t offset, uint64_t length) override;
   bool links() const override { return true; }
 
   // Blocks are a page, so allocate() backs whole pages.
@@ -110,7 +116,7 @@ public:
                            const std::string &to, bool replace, Entry &renamed,
                            Inode &displaced) override;
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
-                          uint64_t length, bool settled) override;
+                          uint64_t length) override;
   base::Async<bool> commit(Reader &reader) override;
   base::Async<bool> sync(Reader &reader, Inode file) override;
   base::Async<uint64_t> version(Reader &reader, Inode file) override;
@@ -258,17 +264,14 @@ private:
     // intent log names an object by number, which only a checkpoint holding it can apply.
     bool checkpointed = false;
 
-    // Data blocks allocate() replaced whose replacements are not settled, by index, each with the
-    // pointer a commit publishes in place of the one in `blocks`. A replacement may still be
-    // written in place, so publishing it would let a later write change a block a durable
-    // checkpoint names. The replaced block is held until wrote() reports the replacement settled.
-    std::unordered_map<uint64_t, desktopfs::Pointer> unsettled;
+    // Data blocks place() took for writeback to write, by index, which wrote() puts in `blocks`
+    // once they hold what the file does. Until then nothing names them, so a commit leaves them
+    // clear in the map it writes.
+    std::unordered_map<uint64_t, desktopfs::Pointer> placed;
 
-    // Indices whose block allocate() took but nothing has written yet. The block holds whatever
-    // the volume last put there, so the file's bytes are still those of the pointer it replaced,
-    // which `unsettled` holds: every index here is there too. Reads go to that pointer, and
-    // writeback to the new block. See contents().
-    std::unordered_set<uint64_t> unwritten;
+    // Indices whose page allocate() set a block aside for, a count in reserved_, which place()
+    // takes the block against, so a full volume refuses the write rather than its writeback.
+    std::unordered_set<uint64_t> reserved;
   };
 
   // What a probe reads once the newest checkpoint can be read, in the clear or decrypted: the
@@ -325,9 +328,11 @@ private:
   // Frees every node of a tree.
   void giveTree(const Tree &tree);
 
-  // The pointer a commit would publish for an object's block at `index`: the block, or the one an
-  // unsettled replacement stands in for. A hole past the block list.
-  static desktopfs::Pointer publishedAt(const Object &object, uint64_t index);
+  // An object's block at `index`, a hole past its block list.
+  static desktopfs::Pointer blockOf(const Object &object, uint64_t index) {
+    return (index < object.blocks.size()) ? object.blocks[static_cast<size_t>(index)]
+                                          : desktopfs::Pointer{};
+  }
 
   // An object's header from the table on the volume.
   base::Async<bool> headerAt(Reader &reader, Inode number, desktopfs::ObjectHeader &into);
@@ -498,6 +503,17 @@ private:
   base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing,
                                uint64_t goal = 0, uint64_t wanted = 0, bool mirrored = false);
 
+  // Whether takeData would find a block for `changing`: the blocks free but those set aside
+  // (reserved_) are more than a commit may need. And setting one aside, as allocate() does for a
+  // page, committing first when there is none, as obtain() does.
+  bool roomFor(const Object *changing, bool freeing) const;
+  base::Async<bool> setAside(Reader &reader, const Object *changing);
+
+  // Blocks allocate() set aside for pages no writeback has written yet, which nothing else may
+  // take; see Object::reserved.
+  uint64_t reserved_ = 0;
+  uint64_t available() const { return (free_ > reserved_) ? free_ - reserved_ : 0; }
+
   // The blocks a commit could allocate if it ran now and `changing` had one more block. A commit
   // rewrites only the paths to what changed, but a bound has to allow for everything having
   // changed: a whole tree for each changed object, the whole object table and free map with their
@@ -527,8 +543,7 @@ private:
                                   const std::vector<std::pair<uint64_t, uint64_t>> &runs,
                                   bool whole, bool now);
 
-  // One object as a commit publishes it: as it was when the commit started, with unsettled blocks
-  // replaced by what they replaced.
+  // One object as a commit publishes it: as it was when the commit started.
   struct Publication {
     Inode number = 0;
     uint64_t identity = 0;
@@ -546,9 +561,6 @@ private:
 
     // The indices taken from Object::changed, which go back to it if the commit fails.
     std::vector<uint64_t> changed;
-
-    // Blocks the object held that the publication does not name: the unsettled replacements.
-    std::vector<uint64_t> unnamed;
 
     // Whether its bytes changed, which goes back to the object if the commit fails.
     bool rewritten = false;
@@ -714,13 +726,9 @@ private:
   // frees what it replaced only once the replacement is written.
   void release(const std::vector<desktopfs::Pointer> &blocks);
 
-  // Frees the block an unsettled replacement at `index` replaced, if there is one, for a change
-  // that stops publishing it: the replacement is going, or the format wrote its successor itself.
-  void settle(Object &object, uint64_t index);
-
-  // The pointer to read an object's block at `index` from: the block, or, while it is unwritten,
-  // the one it replaced. For a loaded object, and an index inside its block list.
-  static const desktopfs::Pointer &contents(const Object &object, size_t index);
+  // Lets go of what an object holds for its indices from `from` on that no block of it names yet:
+  // the blocks placed for them, which nothing has written, and the blocks set aside for them.
+  void unplace(Object &object, uint64_t from);
 
   // The object a change is to: the one its record names, or for an orphan the one its inode
   // names, which must still be an orphan. Null if there is none.
@@ -910,10 +918,10 @@ private:
   std::map<Inode, std::unique_ptr<Object>> objects_;
 
   // The objects a commit has to look at, by number: those changed, being published, holding
-  // unsettled replacements or not yet named. A superset, pruned by commits, so that what a commit
-  // costs follows what changed rather than everything loaded. Added to with every such change (see
-  // activate()), and kept pointing at what objects_ holds: install() replaces an entry with the
-  // object it installs, and trimming the table drops both.
+  // blocks placed for writeback or not yet named. A superset, pruned by commits, so that what a
+  // commit costs follows what changed rather than everything loaded. Added to with every such
+  // change (see activate()), and kept pointing at what objects_ holds: install() replaces an entry
+  // with the object it installs, and trimming the table drops both.
   std::map<Inode, Object *> active_;
 
   void activate(Object &object) { active_.insert_or_assign(object.number, &object); }
@@ -975,8 +983,8 @@ private:
   std::vector<bool> mapDirty_;
   std::vector<uint32_t> mapUsed_;
 
-  // Map blocks in which the last commit's map has bits clear that are set here: unsettled
-  // replacements and the blocks of objects it published as cleared slots. The next commit rewrites
+  // Map blocks in which the last commit's map has bits clear that are set here: blocks placed for
+  // writeback and the blocks of objects it published as cleared slots. The next commit rewrites
   // them, since what kept those bits clear may have ended.
   std::vector<uint64_t> mapCleared_;
 

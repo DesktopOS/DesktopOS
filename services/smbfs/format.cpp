@@ -288,7 +288,7 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
 }
 
 base::Async<filesystem::Extent> ShareFormat::extent(filesystem::Reader &, filesystem::Inode,
-                                                    uint64_t, filesystem::ExtentUse) {
+                                                    uint64_t) {
   // Never asked: a format that moves bytes itself is read through fetch() and written through
   // store().
   co_return filesystem::Extent{};

@@ -7,8 +7,9 @@ ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent
 exact births and the header's generations; the object map; the kept list, commits that fail
 cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
 checked on every read; [compression](#compression) a chunk at a time, written by the host;
-[mirrored metadata](#mirrored-metadata); and [the scrub and repair](#repair-and-scrubbing). The
-first three phases are therefore done, but for Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
+[mirrored metadata](#mirrored-metadata); [the scrub and repair](#repair-and-scrubbing); and
+[delayed allocation](#delayed-allocation). The first four phases are therefore done, but for
+Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
 has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -567,28 +568,14 @@ today, but has never been compared with an uncompressed one on the laptop.
 
 ### Delayed allocation
 
-This needs no format change, but compression of writable files depends on it, and it removes the
-part of desktopfs that has had the most bugs.
-
-Today `File.allocate` takes a block for each page it grants, and writeback writes into that block,
-possibly several times, in place. Hence:
-
-- **unwritten blocks**, whose reads go to the block they replaced;
-- **unsettled blocks**, which a commit must not publish;
-- **the settled report** from the library;
-- **the bugs that followed**, such as blocks written in place after they settled
-  ([storage.md](storage.md#transactions-and-free-space)).
-
-With delayed allocation:
-
-- **`allocate` reserves** a block for each page it grants, as a count. A full volume is still
-  `ENOSPC` at `write()`, never at writeback.
-- **Writeback takes the blocks** when it writes, knowing how long the run is, which places data
-  better than block-at-a-time grants.
-- **No block is written twice.** Each writeback goes to new blocks, and a commit publishes the last
-  writeback that completed. Unwritten and unsettled blocks are gone.
-- **Freeing is as now.** A block that no commit published is freed at once; any other is freed
-  through `give`, as now.
+Built, as [storage.md](storage.md#writing-a-file) describes. `File.allocate` sets a block aside for
+each page it grants, as a count, so a full volume is still `ENOSPC` at `write()`; writeback takes
+new blocks for each run it writes (`Format::place`), knowing how long the run is, and `wrote()`
+installs them, so no block is written twice. Unwritten and unsettled blocks, the settled report from
+the library, and the bugs that followed them, such as blocks written in place after they settled,
+are gone. A block written and then replaced before any commit published it is freed by the next
+commit rather than at once, since a record of the intent log may name it. It needs no format change.
+Compression of writable files depends on it.
 
 ext4, XFS, Btrfs and ZFS all allocate this way.
 
@@ -672,8 +659,8 @@ Each can be tested and committed by itself:
 3. **Mirrored metadata, the scrub and `fsck`.** Built, with their tests: a mirrored block spoiled on
    `Format.disk` reads from its copy and `fsck` writes it again, and `fsck --repair` puts back the
    objects of a directory both of whose copies were spoiled. Left: Settings showing damage.
-4. **Delayed allocation**, which removes unwritten and unsettled blocks. The suite's write tests,
-   `measure=writes` and `measure=fsync` before and after.
+4. **Delayed allocation**, which removes unwritten and unsettled blocks. Built, with
+   `measure=writes` and `measure=fsync` before and after in storage.md.
 5. **Snapshots:** names, mounting, reverting, held counts and the `snapshot` command.
 6. **Exchange and drafts:** `File.exchange`, `File.draft`, the C library's calls, saving in the
    Editor, and intent log kinds for making, removing, renaming and exchanging, with

@@ -2442,7 +2442,7 @@ base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t
         break;
       }
 
-      auto where = co_await format->extent(*reader, file.inode, at, ExtentUse::kRead);
+      auto where = co_await format->extent(*reader, file.inode, at);
       if (!where.length) {
         break;
       }
@@ -3064,7 +3064,10 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
     }
 
     for (uint64_t moved = 0; moved < bytes;) {
-      auto where = co_await format->extent(*reader, file.inode, from + moved, ExtentUse::kWrite);
+      // New blocks, for a format that places its writes, or where the bytes are.
+      auto where = format->places()
+                       ? co_await format->place(*reader, file.inode, from + moved, bytes - moved)
+                       : co_await format->extent(*reader, file.inode, from + moved);
 
       // A format may stop at the file's last byte, but must cover every byte in the file for
       // which the pager granted a write.
@@ -3097,17 +3100,11 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
       }
 
       // Formats whose pointers include a checksum see the exact bytes sent to the device, once
-      // they are there. A page a grant still covers is not settled: a retried transfer can write a
-      // page a store has since been granted again, and that store will be written in place.
+      // they are there.
       for (uint64_t told = 0; told < count; told += kPageSize) {
-        auto offset = from + moved + told;
-        auto granted = std::any_of(
-            file.granted.begin(), file.granted.end(), [offset](const File::Granted &run) {
-              return (run.offset <= offset) && (offset < run.offset + run.length);
-            });
-        if (!co_await format->wrote(*reader, file.inode, offset,
+        if (!co_await format->wrote(*reader, file.inode, from + moved + told,
                                     plain + page * kPageSize + moved + told,
-                                    std::min<uint64_t>(kPageSize, count - told), !granted)) {
+                                    std::min<uint64_t>(kPageSize, count - told))) {
           co_return false;
         }
       }
@@ -3252,9 +3249,8 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   }
 
   // What was not collected keeps its grant. What was is not granted again, even though its
-  // transfer failed: its pages are write-protected, and a store to one asks for a new block rather
-  // than writing in place into one the format may have settled. The retry writes the pending copy
-  // to wherever the page's block is by then.
+  // transfer failed: its pages are write-protected, and a store to one asks the format again. The
+  // retry writes the pending copy to wherever the format puts the page by then.
   if (!ok) {
     const auto &run = runs[which];
     if (done < run.length) {

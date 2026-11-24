@@ -142,11 +142,6 @@ struct Extent {
   uint16_t key = 0;
 };
 
-// What an extent is asked for. They differ for a format that, like desktopfs, allocates a block
-// before anything is written to it: until writeback writes it, the file's bytes are still where
-// they were before, and that is where a read must go.
-enum class ExtentUse { kRead, kWrite };
-
 class Reader;
 
 // One buffer from a volume's pool, held for the lifetime of this object.
@@ -466,10 +461,24 @@ public:
     co_return false;
   }
 
-  // Where the byte at `offset` of a file is stored, to read it, or where writeback is to write it.
-  // A zero length marks the end of the file, which ends the fetch loop.
-  virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset,
-                                     ExtentUse use) = 0;
+  // Where the byte at `offset` of a file is stored, to read it, or, for a format that does not
+  // place() its writes, where writeback is to write it. A zero length marks the end of the file,
+  // which ends the fetch loop.
+  virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) = 0;
+
+  // Whether the format chooses where a file's data goes when writeback writes it, rather than when
+  // allocate() grants it, as desktopfs does: writeback then asks place() where to write, and never
+  // writes over anything a reader may still be given. See services/storage.md.
+  virtual bool places() const { return false; }
+
+  // New blocks for writeback to write bytes [offset, offset + length) of a file into, which wrote()
+  // installs once they are written: a run from `offset`, as much of the range as one run holds.
+  // Blocks placed for a range before and never written, as by a transfer that failed, are placed
+  // again. A zero length if there is nowhere to put them. Asked only of a format that places().
+  virtual base::Async<Extent> place(Reader &reader, Inode file, uint64_t offset, uint64_t length) {
+    (void)reader, (void)file, (void)offset, (void)length;
+    co_return Extent{};
+  }
 
   // The bytes of a range of a file whose contents are not stored as-is on the volume.
   //
@@ -600,8 +609,8 @@ public:
   // whose inode is its first block (FAT) changes the file's inode. `into` receives the updated
   // entry, with the inode the file is known by afterwards, and with no name for an orphan.
 
-  // Ensures the volume has space for bytes [offset, offset + length) of a file, allocating it if
-  // needed.
+  // Ensures the volume has space for bytes [offset, offset + length) of a file: allocates it, or
+  // for a format that places() its writes, sets it aside for writeback to take.
   //
   // Called before a write is allowed rather than at writeback, so running out of space is
   // discovered before the data is written. The range ends within the file's last page: the library
@@ -683,23 +692,19 @@ public:
     co_return false;
   }
 
-  // Reports data written to a file, once the write to where extent() said has completed.
+  // Reports data written to a file, once the write to where extent() or place() said has
+  // completed.
   //
   // Formats that record nothing about contents ignore this (the default, and what FAT does). A
   // format whose pointers carry checksums of their targets needs it: the library moves the bytes,
-  // so the format would otherwise record hashes of data it never saw. This is the only place a
-  // format sees file contents, and it is informed rather than asked; it still does not decide where
-  // or when the data is written.
-  //
-  // `settled` says no write grant covers the range any longer, so nothing will be written to these
-  // blocks in place again: the next write to them is allocated first. A format that publishes
-  // blocks in commits publishes these only once settled; see services/storage.md.
+  // so the format would otherwise record hashes of data it never saw. A format that places() its
+  // writes installs the blocks it placed here, in place of the ones the file had.
   //
   // `offset` is the data's position in the file, `bytes` is valid only for the call, and `length`
   // is a whole number of format blocks.
   virtual base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
-                                  uint64_t length, bool settled) {
-    (void)reader, (void)file, (void)offset, (void)bytes, (void)length, (void)settled;
+                                  uint64_t length) {
+    (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
     co_return true;
   }
 
