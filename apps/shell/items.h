@@ -239,10 +239,10 @@ inline std::string levelText(double value, const bar::Level &level) {
   return text + level.unit;
 }
 
-// A level's surface: its value over a vertical slider, which the arrow keys move a step and Page Up
-// and Down a page, its toggles centered below it, and below them its choices' heading and radio
-// buttons at the left. Surfaces use kPadding on every side, the value's 18-unit label sits 4 above
-// the slider, and every row below it is 18 units, 4 below the one before.
+// A level's surface: its value over a vertical slider, which the arrow keys and the wheel move a
+// step and Page Up and Down a page, its toggles centered below it, and below them its choices'
+// heading and radio buttons at the left. Surfaces use kPadding on every side, the value's 18-unit
+// label sits 4 above the slider, and every row below it is 18 units, 4 below the one before.
 inline constexpr float kPadding = 8;
 inline constexpr float kSliderHeight = 131;
 inline constexpr float kLevelWidth = 60;
@@ -257,10 +257,11 @@ inline ui::Element levelView(Item &item, std::weak_ptr<bool> owner, std::functio
   auto width = measure ? std::ceil(measure(value)) : 0.0f;
   auto shown = ui::label("value", std::move(value));
   shown.width = width;
-  auto slider = ui::slider("level", level.name, item.level.bind(),
-                           static_cast<float>(level.minimum), static_cast<float>(level.maximum),
-                           static_cast<float>(level.step), static_cast<float>(level.page),
-                           {owner, std::move(moved)}, ui::Orientation::Vertical);
+  auto slider =
+      ui::slider("level", level.name, item.level.bind(), static_cast<float>(level.minimum),
+                 static_cast<float>(level.maximum), static_cast<float>(level.step),
+                 static_cast<float>(level.page), {owner, std::move(moved)},
+                 ui::Orientation::Vertical, ui::SliderWheel::Step);
   slider.height = kSliderHeight;
   // Spacers either side center the value once it has a width.
   std::vector<ui::Element> children{

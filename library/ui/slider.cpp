@@ -8,10 +8,12 @@
 // library/ui/README.md#sliders.
 namespace desktop::ui {
 namespace {
-// A slider's range, how far an arrow key and Page Up or Down move it, and which way it runs.
+// A slider's range, how far an arrow key and Page Up or Down move it, which way it runs, and
+// whether the wheel moves it.
 struct Track {
   float minimum, maximum, step, page;
   Orientation orientation;
+  SliderWheel wheel;
 };
 
 // A slider's value kept to its range and to whole steps from its minimum.
@@ -165,8 +167,12 @@ public:
     return slide(node, Trackbar::valueAt(node.element, Trackbar::of(node),
                                          position - stateOf<SliderState>(node)->grab));
   }
-  // Each detent is a step: away from the user is up.
+  // Each detent is a step, away from the user up, where it takes the wheel; otherwise the wheel
+  // goes on to the region around it.
   std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
+    if (track_.wheel != SliderWheel::Step) {
+      return {};
+    }
     auto moved = tree.wheelSteps(node.id, distance, kWheelDetent);
     return moved != 0 && slide(node, value_.get() - static_cast<float>(moved) * track_.step);
   }
@@ -244,14 +250,15 @@ float Trackbar::valueAt(const Element &element, const Trackbar &bar, float posit
 }
 
 Element slider(std::string key, std::string name, Binding<float> value, float minimum,
-               float maximum, float step, float page, Action changed, Orientation orientation) {
+               float maximum, float step, float page, Action changed, Orientation orientation,
+               SliderWheel wheel) {
   Element result;
   result.key = std::move(key);
   result.label = std::move(name);
   step = step > 0 ? step : 1;
   result.control = std::make_shared<const SliderControl>(
       std::move(value),
-      Track{minimum, std::max(minimum, maximum), step, page > 0 ? page : step, orientation});
+      Track{minimum, std::max(minimum, maximum), step, page > 0 ? page : step, orientation, wheel});
   result.action = std::move(changed);
   return result;
 }

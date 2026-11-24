@@ -372,8 +372,8 @@ presses are drawn as [the visual style](style.md#controls) describes.
 Up/Down and Page Up/Down that the focused control has no use for scroll the nearest enclosing
 region. Wheel input targets the innermost region under the pointer, which moves by the distance scrolled: `kWheelDetent`, 40 units, for a
 wheel's notch, and the fraction a touchpad's fingers moved for each of its frames.
-An open list moves a row for each row's height and a slider a step for each detent,
-adding up the fractions until they make one; what is left over carries to the next
+An open list moves a row for each row's height and a slider that takes the wheel a step for each
+detent, adding up the fractions until they make one; what is left over carries to the next
 scroll over the same control.
 
 ### Checkboxes and radio groups
@@ -521,7 +521,10 @@ thumb takes hold of it, and a press beside it moves the thumb there and takes ho
 its middle; either way the thumb follows the pointer until the release, wherever the
 pointer goes, which the compositor's grab keeps sending. Up and Right move a step,
 Down and Left a step back, Page Up and Page Down a page, and Home and End go to the
-minimum and maximum; Space does nothing. The wheel over it moves a step a detent. Its action
+minimum and maximum; Space does nothing. The wheel passes over it to the region around it, so
+that scrolling a form past a slider never changes it, unless it is declared with
+`SliderWheel::Step`, as a slider with nothing around it to scroll is, such as the bar's volume:
+then the wheel over it moves a step a detent. Its action
 runs after writing each changed value, however it was made, and may rebuild the
 tree. Endpoints remain reachable when the range is not an exact multiple of the
 step. Matching declaration updates retain a drag; changing its binding or

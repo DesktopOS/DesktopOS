@@ -613,8 +613,8 @@ void horizontalSliders() {
   tree.hover(bar.thumb.x + 26, bar.thumb.y + 1);
   check(value.get() == -0.5f, "grabbing a horizontal thumb preserves the grabbed offset");
   tree.release(bar.thumb.x + 26, bar.thumb.y + 1);
-  check(tree.wheel(bounds.x + 20, bounds.y + 10, -40) && value.get() == -0.25f,
-        "wheel input increases a horizontal slider by its fractional step");
+  check(!tree.wheel(bounds.x + 20, bounds.y + 10, -40) && value.get() == -0.5f,
+        "the wheel leaves a slider alone unless it is declared to take it");
   auto disabled = view();
   disabled.children.front().enabled = false;
   tree.update(std::move(disabled));
@@ -5911,14 +5911,44 @@ int tests(const char *output) {
           "the wheel over a disabled slider scrolls the region");
   }
   {
-    // A slider from 0 to 100 in whole steps, operated by keys, pointer and wheel.
+    // So does the wheel over an enabled slider, which only one declared to take it steps.
+    ui::Lifetime owner;
+    ui::State<float> level(5);
+    auto view = [&](ui::SliderWheel wheel) {
+      std::vector<ui::Element> rows;
+      rows.push_back(ui::slider("level", "Level", level.bind(), 0, 10, 1, 1, {},
+                                ui::Orientation::Horizontal, wheel));
+      for (int index = 0; index < 40; ++index) {
+        rows.push_back(ui::button("row" + std::to_string(index), "Row", {owner.token(), [] {}}));
+      }
+      return ui::scroll("list", std::move(rows), 200);
+    };
+    ui::Tree tree;
+    tree.update(view(ui::SliderWheel::Ignore));
+    tree.layout(300, 216);
+    auto offset = [&] { return ui::ScrollRegion::offset(*tree.find("list")); };
+    auto slider = tree.find("level")->bounds;
+    check(tree.wheel(slider.x + 4, slider.y + 4, 40) && offset() == 40 && level.get() == 5,
+          "the wheel over a slider scrolls the region and leaves the slider alone");
+    tree.wheel(slider.x + 4, 100, -40);
+    tree.update(view(ui::SliderWheel::Step));
+    tree.layout(300, 216);
+    slider = tree.find("level")->bounds;
+    check(offset() == 0 && tree.wheel(slider.x + 4, slider.y + 4, 40) && offset() == 0 &&
+              level.get() == 4,
+          "and one declared to take it moves a step a detent instead");
+  }
+  {
+    // A slider from 0 to 100 in whole steps, operated by keys, pointer and, as it is declared to
+    // take it, the wheel.
     ui::Lifetime owner;
     ui::State<float> value(50);
     int changes = 0;
     ui::Tree tree;
     auto view = [&] {
       auto slider = ui::slider("level", "Level", value.bind(), 0, 100, 1, 10,
-                               {owner.token(), [&] { ++changes; }}, ui::Orientation::Vertical);
+                               {owner.token(), [&] { ++changes; }}, ui::Orientation::Vertical,
+                               ui::SliderWheel::Step);
       slider.height = 111;
       return ui::column("root", {std::move(slider)});
     };

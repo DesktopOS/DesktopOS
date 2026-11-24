@@ -726,14 +726,21 @@ struct Export ColorHSV {
 Export std::optional<uint32_t> parseColor(std::string_view hex);
 Export std::string formatColor(uint32_t rgb);
 
+// Whether the wheel over a slider moves it. Ignored by default, so that scrolling what holds a
+// slider, such as a form, never changes it on the way past; a slider with nothing around it to
+// scroll, such as the one alone in the bar's volume popup, may move a step a detent instead.
+enum class SliderWheel : uint8_t { Ignore, Step };
+
 // A trackbar in whole steps of `step` from `minimum`: horizontal by default, minimum at the left
 // and maximum at the right, or vertical with maximum at the top. Arrow keys move it a step and Page
 // Up and Down a page. Horizontal sliders are 22 units tall and fill the available width; vertical
 // ones are 100 tall by default. Element::height overrides either height. `name` describes it but is
-// not drawn. `changed` runs after each value change, whether by pointer, keyboard or wheel.
+// not drawn. `changed` runs after each value change, whether by pointer, keyboard or, as `wheel`
+// allows, the wheel.
 Export Element slider(std::string key, std::string name, Binding<float> value, float minimum,
                       float maximum, float step, float page, Action changed = {},
-                      Orientation orientation = Orientation::Horizontal);
+                      Orientation orientation = Orientation::Horizontal,
+                      SliderWheel wheel = SliderWheel::Ignore);
 
 // A splitter's axis and limits: Horizontal for a bar between the parts of a row, dragged across,
 // or Vertical between the parts of a column, dragged up and down; the least and most its part may
@@ -1153,11 +1160,12 @@ public:
   bool drop(float x, float y, uint8_t action, std::vector<window::ClipboardItem> items);
   const Id &dropTarget() const { return dropTarget_; }
   // The wheel, `distance` units down, or up for a negative distance, given to the innermost enabled
-  // control under the pointer that takes it (Control::wheel): a slider, or the scroll region around
-  // what does not. A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region
-  // moves by exactly. What moves in steps adds them up first: an open list a row for each row's
-  // height, and a slider a step for each detent. Distance left over is kept for the next call on
-  // the same control and dropped when the pointer reaches another.
+  // control under the pointer that takes it (Control::wheel): a slider declared to, a focused spin
+  // box, or the scroll region around what does not. A touchpad scrolls by fractions of a detent
+  // (kWheelDetent units), which a region moves by exactly. What moves in steps adds them up first:
+  // an open list a row for each row's height, and a slider a step for each detent. Distance left
+  // over is kept for the next call on the same control and dropped when the pointer reaches
+  // another.
   bool wheel(float x, float y, float distance);
 
   // The left button. A press focuses the control under it; a text field places its caret by
