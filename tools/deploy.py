@@ -55,7 +55,7 @@ from contextlib import contextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from desktopfs import BLOCK_SIZE, with_identity
+from desktopfs import BLOCK_SIZE, SUPERBLOCK, with_identity
 from gpt import GPT_RESERVED_SECTORS, SECTOR_SIZE, read_partitions
 from layout import ARCHITECTURES, MODES, output_directory
 from mkdesktopfs import Volume
@@ -375,14 +375,25 @@ def renew_user(identifier: str, entry: dict) -> str:
     except ValueError as error:
         raise SystemExit(f"deploy: the {entry['label']} partition is {error}.") from None
 
+    # Both copies: the superblock is at the volume's first block and its last.
+    (_, _, _, blocks, *_) = SUPERBLOCK.unpack_from(renamed, 0)
     with tempfile.NamedTemporaryFile() as held:
         held.write(renamed)
         held.flush()
-        subprocess.run(
-            ["sudo", "dd", f"if={held.name}", f"of={raw(identifier)}", f"bs={BLOCK_SIZE}", f"oseek={block}", "count=1"],
-            capture_output=True,
-            check=True,
-        )
+        for at in (block, block + blocks - 1):
+            subprocess.run(
+                [
+                    "sudo",
+                    "dd",
+                    f"if={held.name}",
+                    f"of={raw(identifier)}",
+                    f"bs={BLOCK_SIZE}",
+                    f"oseek={at}",
+                    "count=1",
+                ],
+                capture_output=True,
+                check=True,
+            )
 
     return f"desktopfs:{identity}"
 

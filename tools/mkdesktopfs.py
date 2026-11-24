@@ -3,7 +3,7 @@
 Write a directory tree with sequential allocation and an initial checkpoint.
 --update writes an existing image's live tree again with entries added, which is how files reach a
 user volume from the host.
---check validates checksums, records, object headers, reachability and allocation.
+--check validates checks, records, object headers, reachability and allocation.
 Allocation follows input order; timestamps use SOURCE_DATE_EPOCH. A sealed volume is as large as what it holds unless
 --size says otherwise, since nothing will ever use its free space.
 See services/storage.md and tools/desktopfs.py for the format."""
@@ -24,15 +24,17 @@ import lz4
 from desktopfs import (
     BLOCK_SIZE,
     CHECKPOINT,
-    CHECKPOINT_CHECKSUM_OFFSET,
+    CHECKPOINT_CHECK_OFFSET,
     CHECKPOINT_COUNT,
     CHECKPOINT_DEAD_OFFSET,
     CHECKPOINT_FIRST,
-    CHECKPOINT_LOG,
-    CHECKPOINT_LOG_OFFSET,
+    CHECKPOINT_KEPT_OFFSET,
     CHECKPOINT_MAP_OFFSET,
+    CHECKPOINT_OBJECTS_OFFSET,
+    CHECKPOINT_SHARED_OFFSET,
     CHECKPOINT_SNAPSHOTS_OFFSET,
     CHECKPOINT_TABLE_OFFSET,
+    CHECKS_XXH3,
     CHUNK_COUNT,
     CHUNK_LENGTH,
     CHUNK_SIZE,
@@ -45,33 +47,40 @@ from desktopfs import (
     FLAG_COMPRESSED,
     FREED,
     LABEL_SIZE,
-    LOG_CHECKSUM_OFFSET,
+    LOG_CHECK_OFFSET,
     LOG_HEADER,
     LOG_MAGIC,
     MAGIC,
-    OBJECT_HEADER,
+    NANOSECONDS,
     OBJECT_HEADER_SIZE,
     OBJECT_ROOT,
-    POINTER,
+    POINTER_SIZE,
+    ROOT_AREA_BLOCKS,
     SNAPSHOT_DEAD_OFFSET,
     SNAPSHOT_HEAD,
     SNAPSHOT_NAME_OFFSET,
     SNAPSHOT_RECORD_SIZE,
     SNAPSHOT_TABLE_OFFSET,
     SUPERBLOCK,
-    SUPERBLOCK_CHECKSUM_OFFSET,
+    SUPERBLOCK_BLOCK,
+    SUPERBLOCK_CHECK_OFFSET,
     SUPERBLOCK_DIGEST_OFFSET,
     TYPE_DIRECTORY,
     TYPE_FILE,
     TYPE_NONE,
     TYPE_SYMLINK,
     VERSION,
-    checksum,
+    Header,
+    check,
+    check_bytes,
+    check_except,
     levels_for,
-    mode_flags,
-    mode_of,
+    pack_pointer,
     record_length,
+    root_block,
     seal,
+    unpack_header,
+    unpack_pointer,
 )
 from gpt import PARTITION_TYPE_DESKTOPFS, master_boot_record
 from mkdisk import SECTOR, sector
@@ -82,8 +91,9 @@ DEFAULT_SIZE = 64 * 1024 * 1024
 # What --grow enlarges a volume by a whole number of.
 GROWTH = 64 * 1024 * 1024
 
-# The smallest volume: the superblock, the checkpoint slots, and room for the root directory, free map and object table.
-MINIMUM_BLOCKS = FIRST_FREE_BLOCK + 4
+# The smallest volume: the root area at both ends, and room for the root directory, free map, object map and object
+# table with a block to spare.
+MINIMUM_BLOCKS = 2 * ROOT_AREA_BLOCKS + 5
 
 # The volume's starting offset when writing a whole disk, where partitioning tools have placed the first partition since
 # about 2009: aligned to any likely erase block, with room before it for a boot loader. tools/mkfatimage.py explains
@@ -97,7 +107,7 @@ FIXED_TIMESTAMP = 946684800
 # The generation of the one checkpoint a volume is written with, which is every block's birth.
 GENERATION = 1
 
-# A pointer: block, checksum and birth.
+# A pointer: block, check and birth.
 Pointer = tuple[int, int, int]
 
 
@@ -121,6 +131,8 @@ class Entry:
         self.data = b""
         self.children: dict[str, Entry] = {}
         self.object = 0
+        # The object number of the directory naming it.
+        self.parent = OBJECT_ROOT
         # The bytes compressed_stream made of `data`, once asked for: every layout pass stores the same stream.
         self.stream: bytes | None = None
         self.compressed = False
@@ -259,14 +271,15 @@ class SparseImage:
         return joined[start - first * BLOCK_SIZE : stop - first * BLOCK_SIZE]
 
     def write_to(self, handle, base: int) -> None:
-        """Writes every written block, and the superblock and checkpoint slots whether written or not, at `base`.
+        """Writes every written block, and both root areas whether written or not, at `base`.
 
-        The slots are written as zeros when empty because a device may hold an earlier volume, and a stale checkpoint
-        with a higher generation would be the one a mount chose. Every other stale block is unreachable: the free map
-        says it is free, and nothing is read that no pointer names.
+        The checkpoint slots and key area are written as zeros when empty because a device may hold an earlier volume,
+        and a stale checkpoint with a higher generation would be the one a mount chose. Every other stale block is
+        unreachable: the free map says it is free, and nothing is read that no pointer names.
         """
         zero = bytes(BLOCK_SIZE)
-        for block in sorted(set(self.written) | set(range(FIRST_FREE_BLOCK))):
+        roots = set(range(ROOT_AREA_BLOCKS)) | set(range(self.blocks - ROOT_AREA_BLOCKS, self.blocks))
+        for block in sorted(set(self.written) | roots):
             handle.seek(base + block * BLOCK_SIZE)
             handle.write(self.written.get(block, zero))
 
@@ -279,8 +292,9 @@ class Builder:
     pass's map allocates every block at the same number and writes the correct bytes. The fixed point is reached in one
     step, which the second pass asserts.
 
-    An unbounded builder allocates past `blocks` rather than refusing, so fitted_blocks can learn what a layout uses.
-    It writes no blocks, so what it returns is not a volume.
+    An unbounded builder allocates past `blocks` rather than refusing, so fitted_blocks can learn what a layout uses,
+    and leaves out the root area at the end, whose place depends on the size being found. It writes no blocks, so what
+    it returns is not a volume.
     """
 
     def __init__(self, blocks: int, occupancy: bytearray | None, bounded: bool = True) -> None:
@@ -289,16 +303,20 @@ class Builder:
         self.image = SparseImage(blocks)
         self.used = bytearray(blocks)
         self.cursor = FIRST_FREE_BLOCK
+        self.end = blocks - ROOT_AREA_BLOCKS
 
         for block in range(FIRST_FREE_BLOCK):
             self.used[block] = 1
+        if bounded:
+            for block in range(self.end, blocks):
+                self.used[block] = 1
 
         # The map from the previous pass, or nothing on the first pass.
         self.occupancy = occupancy
 
     def allocate(self, count: int) -> int:
         first = self.cursor
-        if first + count > self.blocks and self.bounded:
+        if first + count > self.end and self.bounded:
             raise SystemExit(
                 f"mkdesktopfs: the image is too small: {self.blocks} blocks of {BLOCK_SIZE} "
                 f"cannot hold what was asked for"
@@ -317,7 +335,7 @@ class Builder:
             return block, 0, GENERATION
         padded = data + bytes(BLOCK_SIZE - len(data))
         self.image.put(block, padded)
-        return block, checksum(padded), GENERATION
+        return block, check(padded), GENERATION
 
     def put(self, data: bytes) -> Pointer:
         return self.write(self.allocate(1), data)
@@ -339,8 +357,8 @@ class Builder:
             for start in range(0, len(pointers), FANOUT):
                 group = pointers[start : start + FANOUT]
                 node = bytearray(BLOCK_SIZE)
-                for slot, (block, digest, birth) in enumerate(group):
-                    POINTER.pack_into(node, slot * POINTER.size, block, digest, birth, bytes(8))
+                for slot, pointer in enumerate(group):
+                    node[slot * POINTER_SIZE : (slot + 1) * POINTER_SIZE] = pack_pointer(*pointer)
                 above.append(self.put(bytes(node)))
             pointers = above
             levels += 1
@@ -356,10 +374,11 @@ class Builder:
         return bytes((self.blocks + 7) // 8)
 
     def occupancy_now(self) -> bytearray:
-        # Allocation is sequential from the cursor, so nothing past it is used. A volume the size of a disk partition
-        # has millions of blocks past it.
+        # Allocation is sequential from the cursor, so nothing past it is used but the root area at the end. A volume
+        # the size of a disk partition has millions of blocks between.
         data = bytearray((max(self.blocks, self.cursor) + 7) // 8)
-        for block in range(max(self.cursor, FIRST_FREE_BLOCK)):
+        ending = range(self.end, self.blocks) if self.bounded else range(0)
+        for block in list(range(max(self.cursor, FIRST_FREE_BLOCK))) + list(ending):
             if self.used[block]:
                 data[block // 8] |= 1 << (block % 8)
         return data
@@ -431,6 +450,7 @@ def number_objects(root: Entry) -> list[Entry]:
         for name in sorted(at.children):
             below = at.children[name]
             below.object = next_object
+            below.parent = at.object
             next_object += 1
             objects.append(below)
             if below.kind == TYPE_DIRECTORY:
@@ -452,16 +472,29 @@ def build(
 ) -> tuple[SparseImage, bytearray]:
     builder = Builder(blocks, occupancy, bounded)
     objects = number_objects(root)
+    moment = when * NANOSECONDS
 
     headers: dict[int, bytes] = {}
 
-    def header(kind: int, flags: int, levels: int, root: Pointer, size: int, stored: int = 0) -> bytes:
-        return OBJECT_HEADER.pack(kind, flags, levels, size, when, when, stored, *root)
-
     def entry_header(entry: Entry, levels: int, root: Pointer, size: int, stored: int = 0) -> bytes:
-        flags = mode_flags(entry.mode)
-        flags |= FLAG_COMPRESSED if stored else 0
-        return header(entry.kind, flags, levels, root, size, stored)
+        return Header(
+            kind=entry.kind,
+            levels=levels,
+            flags=FLAG_COMPRESSED if stored else 0,
+            mode=entry.mode,
+            size=size,
+            modified=moment,
+            created=moment,
+            born=GENERATION,
+            parent=entry.parent,
+            contents=GENERATION,
+            changed=GENERATION,
+            root=root,
+            stored=stored,
+        ).pack()
+
+    def structure(levels: int, root: Pointer, size: int) -> bytes:
+        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root).pack()
 
     # Files and symlinks first, so their bytes are contiguous and in input order; then directories, whose records need
     # every object number settled.
@@ -490,59 +523,74 @@ def build(
     # The free map, whose contents come from the previous pass and whose size never depends on them.
     map_data = builder.free_map()
     map_levels, map_pointer = builder.store(map_data)
-    map_header = header(TYPE_FILE, 0, map_levels, map_pointer, len(map_data))
+    map_header = structure(map_levels, map_pointer, len(map_data))
 
+    # The object map: a bit for each number in use, and for 0 and 1, which never are.
     highest = max(headers)
+    numbers = bytearray((highest + 1 + 7) // 8)
+    for number in [0, 1, *headers]:
+        numbers[number // 8] |= 1 << (number % 8)
+    objects_levels, objects_pointer = builder.store(bytes(numbers))
+    objects_header = structure(objects_levels, objects_pointer, len(numbers))
+
     table = bytearray((highest + 1) * OBJECT_HEADER_SIZE)
     for number, encoded in headers.items():
         table[number * OBJECT_HEADER_SIZE : (number + 1) * OBJECT_HEADER_SIZE] = encoded
 
     table_levels, table_pointer = builder.store(bytes(table))
-    table_header = header(TYPE_FILE, 0, table_levels, table_pointer, len(table))
+    table_header = structure(table_levels, table_pointer, len(table))
 
-    superblock = bytearray(BLOCK_SIZE)
-    SUPERBLOCK.pack_into(
-        superblock,
-        0,
-        MAGIC,
-        VERSION,
-        BLOCK_SIZE,
-        blocks,
-        identity.bytes,
-        label.encode()[:LABEL_SIZE].ljust(LABEL_SIZE, b"\0"),
-        CHECKPOINT_FIRST,
-        CHECKPOINT_COUNT,
-        0,
-        bytes(DIGEST_SIZE),
-    )
-    digest = checksum(bytes(superblock))
-    superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
-    builder.image.put(0, superblock)
+    def place_superblock(digest: bytes) -> None:
+        superblock = bytearray(BLOCK_SIZE)
+        SUPERBLOCK.pack_into(
+            superblock,
+            0,
+            MAGIC,
+            VERSION,
+            BLOCK_SIZE,
+            blocks,
+            identity.bytes,
+            label.encode()[:LABEL_SIZE].ljust(LABEL_SIZE, b"\0"),
+            CHECKS_XXH3,
+            0,
+            0,
+            0,
+            bytes(8),
+            bytes(16),
+            digest,
+        )
+        superblock[SUPERBLOCK_CHECK_OFFSET : SUPERBLOCK_CHECK_OFFSET + 16] = check_bytes(check(bytes(superblock)))
+        for end in (False, True):
+            builder.image.put(root_block(blocks, SUPERBLOCK_BLOCK, end), bytes(superblock))
 
-    # The volume has no snapshots, so the snapshot table's and dead list's headers stay zero.
+    if bounded:
+        place_superblock(bytes(DIGEST_SIZE))
+
+    # The volume has no snapshots, so the snapshot table's, the lists' and the shared blocks' headers stay zero.
     checkpoint = bytearray(BLOCK_SIZE)
-    CHECKPOINT.pack_into(checkpoint, 0, GENERATION, 0, highest + 1, sum(builder.used), when)
-    checkpoint[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE] = table_header
-    checkpoint[CHECKPOINT_MAP_OFFSET : CHECKPOINT_MAP_OFFSET + OBJECT_HEADER_SIZE] = map_header
-    digest = checksum(bytes(checkpoint))
-    checkpoint[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+    CHECKPOINT.pack_into(
+        checkpoint, 0, GENERATION, 0, bytes(6), bytes(16), moment, 0, highest + 1, sum(builder.used), 0, 0
+    )
+    for offset, encoded in (
+        (CHECKPOINT_TABLE_OFFSET, table_header),
+        (CHECKPOINT_OBJECTS_OFFSET, objects_header),
+        (CHECKPOINT_MAP_OFFSET, map_header),
+    ):
+        checkpoint[offset : offset + OBJECT_HEADER_SIZE] = encoded
+    checkpoint[CHECKPOINT_CHECK_OFFSET : CHECKPOINT_CHECK_OFFSET + 16] = check_bytes(check(bytes(checkpoint)))
 
-    # Generation one goes in slot one (`generation mod CHECKPOINT_COUNT`). The other three stay zero, meaning never
-    # written.
-    slot = CHECKPOINT_FIRST + (GENERATION % CHECKPOINT_COUNT)
-    builder.image.put(slot, checkpoint)
+    # Generation one goes in slot one (`generation mod CHECKPOINT_COUNT`), at both ends. The other slots stay zero,
+    # meaning never written.
+    if bounded:
+        for end in (False, True):
+            slot = root_block(blocks, CHECKPOINT_FIRST + (GENERATION % CHECKPOINT_COUNT), end)
+            builder.image.put(slot, bytes(checkpoint))
 
-    # The seal, last, since it covers everything above. Written into the superblock, whose checksum is then recomputed;
-    # the digest treats both fields as zero, so neither must be final before it is computed.
-    if sealed:
+    # The seal, last, since it covers everything above. Written into both superblocks, whose checks are then
+    # recomputed; the digest treats both fields as zero, so neither must be final before it is computed.
+    if sealed and bounded:
         bits = builder.occupancy_now()
-        digest = seal(builder.image, blocks, lambda block: bits[block // 8] & (1 << (block % 8)))
-
-        superblock[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = digest
-        superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
-        again = checksum(bytes(superblock))
-        superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = again.to_bytes(8, "little")
-        builder.image.put(0, superblock)
+        place_superblock(seal(builder.image, blocks, lambda block: bits[block // 8] & (1 << (block % 8))))
 
     return builder.image, builder.occupancy_now()
 
@@ -557,7 +605,7 @@ def fitted_blocks(root: Entry, compress: bool) -> int:
     blocks = MINIMUM_BLOCKS
     while True:
         _, occupancy = build(blocks, root, "", uuidlib.UUID(int=0), 0, None, compress=compress, bounded=False)
-        used = sum(bin(byte).count("1") for byte in occupancy)
+        used = sum(bin(byte).count("1") for byte in occupancy) + ROOT_AREA_BLOCKS
         if used <= blocks:
             return blocks
         blocks = used
@@ -575,38 +623,51 @@ class Volume:
         self.faults: list[str] = []
         self.seen_faults: set[str] = set()
 
-        # A checkpoint slot failing its checksum is not damage: it is what an interrupted write leaves, and falling back
-        # to the previous generation is what a mount should do. So it is reported but not counted as an error.
+        # A checkpoint slot failing its check is not damage: it is what an interrupted write leaves, and falling back to
+        # the previous generation is what a mount should do. So it is reported but not counted as an error.
         self.notes: list[str] = []
 
-        if len(image) < BLOCK_SIZE * FIRST_FREE_BLOCK:
-            raise SystemExit("mkdesktopfs: the image is too small to hold a superblock")
+        if len(image) < BLOCK_SIZE * MINIMUM_BLOCKS:
+            raise SystemExit("mkdesktopfs: the image is too small to hold a volume")
 
-        (magic, version, block_size, self.blocks, identity, label, first, count, digest, sealed) = (
-            SUPERBLOCK.unpack_from(image, 0)
-        )
+        # The superblock at the start, or its copy at the image's last block, which is the volume's last when the volume
+        # fills the image, as every writable one does.
+        superblock = None
+        for at in (SUPERBLOCK_BLOCK, len(image) // BLOCK_SIZE - 1):
+            data = image[at * BLOCK_SIZE : (at + 1) * BLOCK_SIZE]
+            fields = SUPERBLOCK.unpack_from(data, 0)
+            if fields[0] != MAGIC:
+                continue
+            if fields[1] != VERSION:
+                raise SystemExit(f"mkdesktopfs: version {fields[1]} is not one this understands")
+            if fields[2] != BLOCK_SIZE:
+                raise SystemExit(f"mkdesktopfs: a block of {fields[2]} bytes is not one this understands")
+            if check_except(data, SUPERBLOCK_CHECK_OFFSET) != int.from_bytes(fields[11], "little"):
+                self.complain(f"the superblock at block {at} does not match its check")
+                continue
+            superblock = fields
+            break
 
-        if magic != MAGIC:
+        if superblock is None:
             raise SystemExit("mkdesktopfs: not a desktopfs volume")
-        if version != VERSION:
-            raise SystemExit(f"mkdesktopfs: version {version} is not one this understands")
-        if block_size != BLOCK_SIZE:
-            raise SystemExit(f"mkdesktopfs: a block of {block_size} bytes is not one this understands")
 
-        bare = bytearray(image[0:BLOCK_SIZE])
-        bare[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
-        if checksum(bytes(bare)) != digest:
-            self.complain("the superblock's checksum does not match its contents")
+        (_, _, _, self.blocks, identity, label, checks, _, _, self.mirror, _, _, digest) = superblock
+        if checks != CHECKS_XXH3:
+            raise SystemExit(f"mkdesktopfs: checks of kind {checks} are not ones this understands")
 
-        self.sealed = sealed if any(sealed) else b""
+        self.sealed = digest if any(digest) else b""
         self.uuid = uuidlib.UUID(bytes=identity)
         self.label = label.rstrip(b"\0").decode(errors="replace")
-        self.checkpoint_first = first
-        self.checkpoint_count = count
 
-        self.checkpoint = self.newest()
-        self.generation, self.next_object, self.blocks_used, self.log = self.checkpoint[:4]
-        self.table, self.map, self.snapshot_table, self.dead = self.checkpoint[4:]
+        # The other copy must be there and agree.
+        for end in (False, True):
+            at = root_block(self.blocks, SUPERBLOCK_BLOCK, end)
+            if self.block(at)[: SUPERBLOCK.size] != SUPERBLOCK.pack(*superblock):
+                self.complain(f"the superblock at block {at} differs from the one in use")
+
+        checkpoint = self.newest()
+        (self.generation, self.next_object, self.blocks_used, self.log, self.features) = checkpoint[:5]
+        (self.table, self.objects, self.map, self.snapshot_table, self.dead, self.shared, self.kept) = checkpoint[5:]
         self.table_data = self.read(self.table)
 
     def complain(self, what: str) -> None:
@@ -619,96 +680,97 @@ class Volume:
             raise SystemExit(f"mkdesktopfs: block {number} is outside the volume")
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
 
-    def newest(self) -> tuple[int, int, int, int, bytes, bytes, bytes, bytes]:
-        """The highest generation whose checksum validates, which is what a mount uses: its generation, next object,
-        blocks used and intent log, and the headers of the object table, free map, snapshot table and dead list."""
+    def newest(self) -> tuple:
+        """The highest generation whose check matches, in either root area, which is what a mount uses: its generation,
+        next object, blocks used, intent log and features, and the headers of the object table, object map, free map,
+        snapshot table, dead list, shared blocks and kept list."""
         best = None
-        for slot in range(self.checkpoint_count):
-            data = self.block(self.checkpoint_first + slot)
-            generation, digest, next_object, used, _ = CHECKPOINT.unpack_from(data, 0)
-            if generation == 0:
-                continue
+        for end in (False, True):
+            for slot in range(CHECKPOINT_COUNT):
+                at = root_block(self.blocks, CHECKPOINT_FIRST + slot, end)
+                data = self.block(at)
+                (generation, _, _, recorded, _, features, next_object, used, log, _) = CHECKPOINT.unpack_from(data, 0)
+                if generation == 0:
+                    continue
 
-            bare = bytearray(data)
-            bare[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
-            if checksum(bytes(bare)) != digest:
-                self.notes.append(
-                    f"checkpoint slot {slot} claims generation {generation} and does not match "
-                    f"its checksum; the volume falls back past it"
-                )
-                continue
-
-            if best is None or generation > best[0]:
-                headers = (
-                    data[offset : offset + OBJECT_HEADER_SIZE]
-                    for offset in (
-                        CHECKPOINT_TABLE_OFFSET,
-                        CHECKPOINT_MAP_OFFSET,
-                        CHECKPOINT_SNAPSHOTS_OFFSET,
-                        CHECKPOINT_DEAD_OFFSET,
+                if check_except(data, CHECKPOINT_CHECK_OFFSET) != int.from_bytes(recorded, "little"):
+                    self.notes.append(
+                        f"the checkpoint at block {at} claims generation {generation} and does not match its check; "
+                        f"the volume falls back past it"
                     )
-                )
-                (log,) = CHECKPOINT_LOG.unpack_from(data, CHECKPOINT_LOG_OFFSET)
-                best = (generation, next_object, used, log, *headers)
+                    continue
+
+                if best is None or generation > best[0]:
+                    headers = (
+                        unpack_header(data, offset)
+                        for offset in (
+                            CHECKPOINT_TABLE_OFFSET,
+                            CHECKPOINT_OBJECTS_OFFSET,
+                            CHECKPOINT_MAP_OFFSET,
+                            CHECKPOINT_SNAPSHOTS_OFFSET,
+                            CHECKPOINT_DEAD_OFFSET,
+                            CHECKPOINT_SHARED_OFFSET,
+                            CHECKPOINT_KEPT_OFFSET,
+                        )
+                    )
+                    best = (generation, next_object, used, log, features, *headers)
 
         if best is None:
             raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
+
+        if best[4]:
+            raise SystemExit(f"mkdesktopfs: the volume uses features this does not understand ({best[4]:x})")
 
         return best
 
     def logged(self) -> int:
         """How many records the intent log holds: changes fsync made durable that no checkpoint holds yet, which only a
         mount, replaying them, applies. Its blocks are followed as a mount follows them, until one that does not
-        carry this checkpoint's generation and its place in the log, or fails its checksum."""
+        carry this checkpoint's generation and its place in the log, or fails its check."""
         records = 0
         block = self.log
         sequence = 0
         while 0 < block < self.blocks:
             data = self.block(block)
-            magic, generation, place, following, digest, count, _ = LOG_HEADER.unpack_from(data, 0)
-            bare = bytearray(data)
-            bare[LOG_CHECKSUM_OFFSET : LOG_CHECKSUM_OFFSET + 8] = bytes(8)
+            magic, generation, place, following, recorded, count, _ = LOG_HEADER.unpack_from(data, 0)
             if (magic != LOG_MAGIC) or (generation != self.generation) or (place != sequence):
                 break
-            if checksum(bytes(bare)) != digest:
+            if check_except(data, LOG_CHECK_OFFSET) != int.from_bytes(recorded, "little"):
                 break
             records += count
             block = following
             sequence += 1
         return records
 
-    def walk(self, header: bytes, seen: set[int] | None = None, generation: int | None = None) -> list[int]:
+    def walk(self, header: Header, seen: set[int] | None = None, generation: int | None = None) -> list[int]:
         """Every data block of an object, in order, checking every pointer on the way down.
 
         No pointer may be born after the node above it, since a commit that changes a block rewrites every node above
         it, nor the root after `generation`, the checkpoint naming it, which defaults to the newest.
         """
-        (_, flags, levels, size, _, _, stored, block, digest, birth) = OBJECT_HEADER.unpack(header)
-
-        # What the tree holds, which for a compressed object is the stream, not the file.
-        held = stored if flags & FLAG_COMPRESSED else size
-        count = (held + BLOCK_SIZE - 1) // BLOCK_SIZE
+        count = (header.held + BLOCK_SIZE - 1) // BLOCK_SIZE
         if count == 0:
             return []
 
+        block, digest, birth = header.root
         limit = self.generation if generation is None else generation
         if block and birth > limit:
             self.complain(f"block {block} was born in generation {birth}, after the checkpoint naming it ({limit})")
 
         pointers = [(block, digest, birth)]
-        for _ in range(levels):
+        for _ in range(header.levels):
             below: list[tuple[int, int, int]] = []
             for node_block, node_digest, node_birth in pointers:
                 if node_block == 0:
                     below.extend([(0, 0, 0)] * FANOUT)
                     continue
                 data = self.block(node_block)
-                if checksum(data) != node_digest:
+                if check(data) != node_digest:
                     self.complain(f"node block {node_block} does not match its pointer")
                 if seen is not None:
                     seen.add(node_block)
                 for slot in range(FANOUT):
-                    child, child_digest, child_birth, _ = POINTER.unpack_from(data, slot * POINTER.size)
+                    child, child_digest, child_birth, _, _ = unpack_pointer(data, slot * POINTER_SIZE)
                     if child and child_birth > node_birth:
                         self.complain(
                             f"block {child} was born in generation {child_birth}, after the node above it "
@@ -721,28 +783,27 @@ class Volume:
         for data_block, data_digest, _ in pointers:
             if data_block == 0:
                 continue
-            if checksum(self.block(data_block)) != data_digest:
+            if check(self.block(data_block)) != data_digest:
                 self.complain(f"data block {data_block} does not match its pointer")
             if seen is not None:
                 seen.add(data_block)
 
         return [pointer[0] for pointer in pointers]
 
-    def read(self, header: bytes, seen: set[int] | None = None, generation: int | None = None) -> bytes:
-        (_, flags, _, size, _, _, stored, _, _, _) = OBJECT_HEADER.unpack(header)
+    def read(self, header: Header, seen: set[int] | None = None, generation: int | None = None) -> bytes:
         data = b"".join(
             self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen, generation)
         )
 
         # Compressed objects are not decompressed here: the checker verifies block placement, and interpreting contents
         # is the running system's job.
-        return data[: stored if flags & FLAG_COMPRESSED else size]
+        return data[: header.held]
 
-    def header(self, number: int) -> bytes:
+    def header(self, number: int) -> Header:
         at = number * OBJECT_HEADER_SIZE
         if at + OBJECT_HEADER_SIZE > len(self.table_data):
             raise SystemExit(f"mkdesktopfs: object {number} is past the end of the object table")
-        return self.table_data[at : at + OBJECT_HEADER_SIZE]
+        return unpack_header(self.table_data, at)
 
     def entries(self, number: int, seen: set[int] | None = None) -> list[tuple[str, int, int, int]]:
         """A directory's records: name, object, type, flags."""
@@ -766,50 +827,52 @@ class Volume:
 
         return found
 
-    def snapshots(self) -> list[tuple[str, int, bytes, bytes]]:
+    def snapshots(self) -> list[tuple[str, int, Header, Header]]:
         """The volume's snapshots, oldest first: a name, a generation, the root it refers to, and its dead list."""
         data = self.read(self.snapshot_table)
         found = []
 
         for at in range(0, len(data) - SNAPSHOT_RECORD_SIZE + 1, SNAPSHOT_RECORD_SIZE):
             record = data[at : at + SNAPSHOT_RECORD_SIZE]
-            generation, _, length = SNAPSHOT_HEAD.unpack_from(record, 0)
+            generation, _, _, _, length, _, _, _ = SNAPSHOT_HEAD.unpack_from(record, 0)
             if not generation:
                 continue
 
             name = record[SNAPSHOT_NAME_OFFSET : SNAPSHOT_NAME_OFFSET + length]
-            table = record[SNAPSHOT_TABLE_OFFSET : SNAPSHOT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
-            dead = record[SNAPSHOT_DEAD_OFFSET : SNAPSHOT_DEAD_OFFSET + OBJECT_HEADER_SIZE]
+            table = unpack_header(record, SNAPSHOT_TABLE_OFFSET)
+            dead = unpack_header(record, SNAPSHOT_DEAD_OFFSET)
             found.append((name.decode(errors="replace"), generation, table, dead))
 
         return sorted(found, key=lambda snapshot: snapshot[1])
 
-    def dead_list(self, header: bytes, seen: set[int]) -> list[tuple[int, int]]:
+    def dead_list(self, header: Header, seen: set[int]) -> list[tuple[int, int]]:
         """A dead list's entries, each a block and its birth."""
         data = self.read(header, seen)
         entries = [FREED.unpack_from(data, at) for at in range(0, len(data) - FREED.size + 1, FREED.size)]
         return [(block, birth) for block, birth in entries if block]
 
-    def reachable(self, table: bytes, seen: set[int], generation: int) -> None:
+    def reachable(self, table: Header, seen: set[int], generation: int) -> None:
         """Everything one kept root reaches: its object table, every object in it, and their trees."""
         table_data = self.read(table, seen, generation)
 
         for number in range(len(table_data) // OBJECT_HEADER_SIZE):
-            at = number * OBJECT_HEADER_SIZE
-            header = table_data[at : at + OBJECT_HEADER_SIZE]
-            (kind, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
-            if kind == TYPE_NONE:
+            header = unpack_header(table_data, number * OBJECT_HEADER_SIZE)
+            if header.kind == TYPE_NONE:
                 continue
 
             self.walk(header, seen, generation)
 
     def check(self) -> list[str]:
-        """Validate what the newest checkpoint and the snapshots reach, the dead lists, and the allocation bitmap."""
-        seen: set[int] = set(range(FIRST_FREE_BLOCK))
+        """Validate what the newest checkpoint and the snapshots reach, the dead lists, the object map and the
+        allocation bitmap."""
+        seen: set[int] = set(range(FIRST_FREE_BLOCK)) | set(range(self.blocks - ROOT_AREA_BLOCKS, self.blocks))
         self.walk(self.table, seen)
 
         # Every object reachable by name, so unreachable ones can be found below.
         named: set[int] = {OBJECT_ROOT}
+
+        if self.header(OBJECT_ROOT).parent != OBJECT_ROOT:
+            self.complain("the root does not name itself as its parent")
 
         def descend(number: int, path: str, depth: int) -> None:
             if depth > 64:
@@ -831,30 +894,44 @@ class Volume:
                     self.complain(f"{path}/{name} names object {obj}, past the last one")
                     continue
 
-                (recorded, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
-                if recorded != kind:
-                    self.complain(f"{path}/{name} is type {kind} in its directory and {recorded} in its header")
+                header = self.header(obj)
+                if header.kind != kind:
+                    self.complain(f"{path}/{name} is type {kind} in its directory and {header.kind} in its header")
+                if header.parent != number:
+                    self.complain(f"{path}/{name} records object {header.parent} as its parent, not {number}")
 
                 if kind == TYPE_DIRECTORY:
                     descend(obj, f"{path}/{name}", depth + 1)
                 else:
-                    self.walk(self.header(obj), seen)
+                    self.walk(header, seen)
 
         descend(OBJECT_ROOT, "", 0)
 
         # An object with a type that no name reaches. Its blocks stay allocated and its number stays off the free list,
         # so it keeps the object table at its length forever. This is what an interrupted write leaves.
+        in_use: set[int] = {0, 1}
         for number in range(len(self.table_data) // OBJECT_HEADER_SIZE):
-            at = number * OBJECT_HEADER_SIZE
-            (kind, _, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.table_data[at : at + OBJECT_HEADER_SIZE])
+            kind = self.header(number).kind
+            if kind != TYPE_NONE:
+                in_use.add(number)
             if (kind != TYPE_NONE) and (number not in named):
                 self.complain(f"object {number} is type {kind} and no name reaches it")
 
         # The volume's own structures, which the checkpoint names and no snapshot holds.
         structures: set[int] = set()
         self.walk(self.map, structures)
+        numbers = self.read(self.objects, structures)
         snapshots = self.snapshots()
         self.walk(self.snapshot_table, structures)
+
+        # The object map has a number's bit set exactly when the table has its slot filled, for every number in the
+        # table, and is the table's length.
+        if len(numbers) != (self.next_object + 7) // 8:
+            self.complain(f"the object map is {len(numbers)} bytes and the table needs {(self.next_object + 7) // 8}")
+        for number in range(len(numbers) * 8):
+            marked = bool(numbers[number // 8] & (1 << (number % 8)))
+            if marked != (number in in_use):
+                self.complain(f"the object map has number {number} {'in use' if marked else 'free'}, and the table not")
 
         # The first block of the intent log, which the commit that wrote the checkpoint took for it. The blocks after
         # it, and the data its records name, are free in this map: a mount that replays them takes them.
@@ -951,8 +1028,7 @@ class Volume:
             number = found[0][0]
 
         header = self.header(number)
-        (_, flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
-        if flags & FLAG_COMPRESSED:
+        if header.compressed:
             raise SystemExit(f"mkdesktopfs: {path} is compressed, which this does not read")
 
         return self.read(header)
@@ -961,17 +1037,15 @@ class Volume:
         """The volume's live tree, as entries the builder can write again. Snapshots are not carried."""
 
         def descend(number: int) -> Entry:
-            (_, flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(number))
-            directory = Entry(TYPE_DIRECTORY, mode_of(flags))
+            directory = Entry(TYPE_DIRECTORY, self.header(number).mode)
             for name, obj, kind, _ in self.entries(number):
                 if kind == TYPE_DIRECTORY:
                     directory.children[name] = descend(obj)
                     continue
                 header = self.header(obj)
-                (_, object_flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
-                if object_flags & FLAG_COMPRESSED:
+                if header.compressed:
                     raise SystemExit(f"mkdesktopfs: {name} is compressed, which this does not read")
-                entry = Entry(kind, mode_of(object_flags))
+                entry = Entry(kind, header.mode)
                 entry.data = self.read(header)
                 directory.children[name] = entry
             return directory
@@ -983,18 +1057,16 @@ class Volume:
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
 
         for name, generation, table, dead in self.snapshots():
-            (_, _, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(table)
-            (_, _, _, entries, _, _, _, _, _, _) = OBJECT_HEADER.unpack(dead)
             print(
-                f'  kept as "{name}" at generation {generation}, {size // OBJECT_HEADER_SIZE} objects, '
-                f"{entries // FREED.size} on its dead list"
+                f'  kept as "{name}" at generation {generation}, {table.size // OBJECT_HEADER_SIZE} objects, '
+                f"{dead.size // FREED.size} on its dead list"
             )
 
         def descend(number: int, indent: str) -> None:
             for name, obj, kind, _ in self.entries(number):
-                (_, flags, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
+                header = self.header(obj)
                 mark = "/" if kind == TYPE_DIRECTORY else ("@" if kind == TYPE_SYMLINK else "")
-                print(f"{indent}{name}{mark}  {mode_of(flags):04o}  {size}  #{obj}")
+                print(f"{indent}{name}{mark}  {header.mode:04o}  {header.size}  #{obj}")
                 if kind == TYPE_DIRECTORY:
                     descend(obj, indent + "  ")
 

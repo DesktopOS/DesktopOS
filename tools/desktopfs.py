@@ -7,27 +7,40 @@ from __future__ import annotations
 
 import hashlib
 import struct
+from typing import NamedTuple
 
 MAGIC = b"DTOPFS\0\0"
-VERSION = 2
+VERSION = 3
 
 BLOCK_SIZE = 4096
 
-# A pointer is a block number, the hash of its contents, which makes the tree a Merkle tree, and its birth: the
-# generation the next commit had when the block was taken, which no older checkpoint can name. Eight bytes written as
-# zero keep the fanout a power of two. A node block holds exactly this many pointers with no header: a header would make
-# the fanout 127, turning each tree-walk index step from a shift into a division.
+# A pointer is a block number with its flags in the top sixteen bits, a birth with the key generation it is encrypted
+# under in the top sixteen, and a 128-bit check of the block, low half first. The birth is the generation the next
+# commit had when the block was taken, which no older checkpoint can name. A node block holds exactly this many
+# pointers with no header: a header would make the fanout 127, turning each tree-walk index step from a shift into a
+# division.
 POINTER_SIZE = 32
 FANOUT = BLOCK_SIZE // POINTER_SIZE
-POINTER = struct.Struct("<QQQ8s")
+POINTER = struct.Struct("<QQQQ")
 assert POINTER.size == POINTER_SIZE
+FIELD_MASK = (1 << 48) - 1
 
-# Block 0 is the superblock, written once. The checkpoint slots follow, one block each, so writing one cannot damage the
-# one it replaces.
+# The root area: the superblock, the checkpoint slots, one block each so writing one cannot damage the one it replaces,
+# and the key area. A volume holds it twice, at its start and, reversed, at its end, so each copy's superblock is at
+# one end of the volume.
 SUPERBLOCK_BLOCK = 0
 CHECKPOINT_FIRST = 1
 CHECKPOINT_COUNT = 4
-FIRST_FREE_BLOCK = CHECKPOINT_FIRST + CHECKPOINT_COUNT
+KEY_AREA_FIRST = CHECKPOINT_FIRST + CHECKPOINT_COUNT
+KEY_AREA_BLOCKS = 4
+ROOT_AREA_BLOCKS = KEY_AREA_FIRST + KEY_AREA_BLOCKS
+FIRST_FREE_BLOCK = ROOT_AREA_BLOCKS
+
+
+def root_block(blocks: int, at: int, end: bool) -> int:
+    """Where block `at` of the root area is, in the copy at a volume's start or the one at its end."""
+    return blocks - 1 - at if end else at
+
 
 # Object 0 is never allocated: DirectoryEntry.inode must be nonzero, since zero inodes make programs such as zsh
 # misidentify directories (zsh concluded it was in $HOME everywhere). Nor is object 1, so the root has the number 2
@@ -41,34 +54,17 @@ TYPE_FILE = 1
 TYPE_DIRECTORY = 2
 TYPE_SYMLINK = 3
 
-# What an object written before modes were stored records instead of one. Neither is written any more.
-FLAG_EXECUTABLE = 1 << 0
-FLAG_READ_ONLY = 1 << 1
-
 # Whether the object's bytes are stored compressed. Its tree then covers the compressed stream rather than the file,
 # which is why the header carries both lengths.
-FLAG_COMPRESSED = 1 << 2
+FLAG_COMPRESSED = 1 << 0
 
-# Whether the flags' top twelve bits hold the object's permission bits (0o7777), as st_mode has them below its type.
-# An object without it was written before modes were stored and has LEGACY_MODE, less the owner's write bit if it is
-# marked read-only. See services/storage.md#metadata-and-images.
-FLAG_MODE = 1 << 3
-MODE_SHIFT = 4
 MODE_MASK = 0o7777
-LEGACY_MODE = 0o700
 
+# Times are recorded in nanoseconds since the epoch.
+NANOSECONDS = 1_000_000_000
 
-def mode_flags(mode: int) -> int:
-    """The header flags recording `mode`."""
-    return FLAG_MODE | ((mode & MODE_MASK) << MODE_SHIFT)
-
-
-def mode_of(flags: int) -> int:
-    """The mode header flags record."""
-    if flags & FLAG_MODE:
-        return (flags >> MODE_SHIFT) & MODE_MASK
-    return LEGACY_MODE & ~0o200 if flags & FLAG_READ_ONLY else LEGACY_MODE
-
+# How every pointer checks its block: XXH3-128.
+CHECKS_XXH3 = 1
 
 # How much of a file one compressed chunk covers.
 CHUNK_SIZE = 16 * BLOCK_SIZE
@@ -78,47 +74,132 @@ CHUNK_SIZE = 16 * BLOCK_SIZE
 CHUNK_COUNT = struct.Struct("<I")
 CHUNK_LENGTH = struct.Struct("<I")
 
-# type, flags, levels, size, modified, created, stored, and the root pointer without its reserved bytes: block,
-# checksum and birth
-OBJECT_HEADER = struct.Struct("<HHIQQQQQQQ")
-OBJECT_HEADER_SIZE = 64
+# type, levels, flags, mode, two reserved bytes, size, modified, created, born, parent, contents, changed, grafted, the
+# root pointer, stored, and sixteen reserved bytes.
+OBJECT_HEADER = struct.Struct("<BBHHHQQQQQQQQ32sQ16s")
+OBJECT_HEADER_SIZE = 128
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
 
-# magic, version, blockSize, blockCount, uuid, label, checkpointFirst, checkpointCount, checksum, and the volume's
-# digest as built (all zeros if unsealed).
-SUPERBLOCK = struct.Struct("<8sIIQ16s64sIIQ32s")
+
+class Header(NamedTuple):
+    """One object table entry, or the header of one of the volume's own structures."""
+
+    kind: int = TYPE_NONE
+    levels: int = 0
+    flags: int = 0
+    mode: int = 0
+    size: int = 0
+    modified: int = 0
+    created: int = 0
+    born: int = 0
+    parent: int = 0
+    contents: int = 0
+    changed: int = 0
+    grafted: int = 0
+    root: tuple[int, int, int] = (0, 0, 0)
+    stored: int = 0
+
+    def pack(self) -> bytes:
+        return OBJECT_HEADER.pack(
+            self.kind,
+            self.levels,
+            self.flags,
+            self.mode & MODE_MASK,
+            0,
+            self.size,
+            self.modified,
+            self.created,
+            self.born,
+            self.parent,
+            self.contents,
+            self.changed,
+            self.grafted,
+            pack_pointer(*self.root),
+            self.stored,
+            bytes(16),
+        )
+
+    @property
+    def compressed(self) -> bool:
+        return bool(self.flags & FLAG_COMPRESSED)
+
+    @property
+    def held(self) -> int:
+        """What the tree holds, which for a compressed object is the stream, not the file."""
+        return self.stored if self.compressed else self.size
+
+
+def unpack_header(data: bytes, at: int = 0) -> Header:
+    fields = OBJECT_HEADER.unpack_from(data, at)
+    (kind, levels, flags, mode, _, size, modified, created, born, parent, contents, changed, grafted) = fields[:13]
+    block, check, birth, _, _ = unpack_pointer(fields[13])
+    return Header(
+        kind,
+        levels,
+        flags,
+        mode & MODE_MASK,
+        size,
+        modified,
+        created,
+        born,
+        parent,
+        contents,
+        changed,
+        grafted,
+        (block, check, birth),
+        fields[14],
+    )
+
+
+def pack_pointer(block: int, check: int, birth: int, flags: int = 0, key: int = 0) -> bytes:
+    return POINTER.pack(
+        (block & FIELD_MASK) | (flags << 48),
+        (birth & FIELD_MASK) | (key << 48),
+        check & MASK,
+        check >> 64,
+    )
+
+
+def unpack_pointer(data: bytes, at: int = 0) -> tuple[int, int, int, int, int]:
+    """A pointer's block, check, birth, flags and key generation."""
+    placed, born, low, high = POINTER.unpack_from(data, at)
+    return placed & FIELD_MASK, low | (high << 64), born & FIELD_MASK, placed >> 48, born >> 48
+
+
+# magic, version, blockSize, blockCount, uuid, label, how pointers check their blocks, the distance between a mirrored
+# block and its copy, the check, and the volume's digest as built (all zeros if unsealed).
+SUPERBLOCK = struct.Struct("<8sIIQ16s64sHHIQ8s16s32s")
 SUPERBLOCK_UUID_OFFSET = 24
-SUPERBLOCK_CHECKSUM_OFFSET = 112
+SUPERBLOCK_CHECK_OFFSET = 128
 DIGEST_SIZE = 32
-SUPERBLOCK_DIGEST_OFFSET = 120
+SUPERBLOCK_DIGEST_OFFSET = 144
 assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 
-# generation, checksum, nextObject, blocksUsed and time, then the headers of the volume's own structures: the object
-# table, the free map, the snapshot table and the live volume's dead list. A structure the volume does not have yet has
-# a header of zeros.
-CHECKPOINT = struct.Struct("<QQQQQ")
-CHECKPOINT_CHECKSUM_OFFSET = 8
-CHECKPOINT_TABLE_OFFSET = 64
-CHECKPOINT_MAP_OFFSET = 128
-CHECKPOINT_SNAPSHOTS_OFFSET = 192
-CHECKPOINT_DEAD_OFFSET = 256
-
-# The first block of the checkpoint's intent log, or zero for none: what fsync made durable since the checkpoint, which
-# a mount replays. Zero in every checkpoint this writes. See services/storage.md, The intent log.
-CHECKPOINT_LOG = struct.Struct("<Q")
-CHECKPOINT_LOG_OFFSET = 40
+# generation, the key generation the rest is encrypted under, the check, then time, features, nextObject, blocksUsed,
+# the first block of the intent log and flags, then the headers of the volume's own structures: the object table, the
+# object map, the free map, the snapshot table, the live volume's dead list, the shared blocks and the kept list. A
+# structure the volume does not have yet has a header of zeros.
+CHECKPOINT = struct.Struct("<QH6s16sQQQQQQ")
+CHECKPOINT_CHECK_OFFSET = 16
+CHECKPOINT_TABLE_OFFSET = 128
+CHECKPOINT_OBJECTS_OFFSET = 256
+CHECKPOINT_MAP_OFFSET = 384
+CHECKPOINT_SNAPSHOTS_OFFSET = 512
+CHECKPOINT_DEAD_OFFSET = 640
+CHECKPOINT_SHARED_OFFSET = 768
+CHECKPOINT_KEPT_OFFSET = 896
 
 # The checkpoint's flags. Bit 0 says every block free before the commit that wrote it had been discarded, so a mount
 # need not discard them all. Zero in every checkpoint this writes. See services/storage.md, Discarding free blocks.
-CHECKPOINT_FLAGS_OFFSET = 48
+CHECKPOINT_FLAGS_OFFSET = 72
 
 # One block of an intent log: magic, the generation of the checkpoint it extends, its place in the log, the block the
-# next is written to, its checksum, and the records and bytes after this header it holds. A block that does not carry
-# its checkpoint's generation and its place, or fails its checksum, ends the log.
+# next is written to, its check, and the records and bytes after this header it holds. A block that does not carry its
+# checkpoint's generation and its place, or fails its check, ends the log.
 LOG_MAGIC = b"DTOPLOG\0"
-LOG_HEADER = struct.Struct("<8sQQQQII")
-LOG_CHECKSUM_OFFSET = 32
+LOG_HEADER = struct.Struct("<8sQQQ16sII")
+LOG_CHECK_OFFSET = 32
 
 # object, recordLength, nameLength, type, flags. A recordLength of zero ends the block, and an object of zero is a
 # removed record whose space may be reused.
@@ -128,14 +209,14 @@ assert DIRECTORY_RECORD.size == DIRECTORY_RECORD_SIZE
 
 LABEL_SIZE = 64
 
-# One snapshot: a kept root, its dead list and its name. generation, time and the name's length, then the object
-# table's header, the dead list's header and the name.
-SNAPSHOT_RECORD_SIZE = 512
-MAXIMUM_SNAPSHOT_NAME = 168
-SNAPSHOT_HEAD = struct.Struct("<QQH")
+# One snapshot: generation, time, the blocks only it holds, who took it and its name's length, then its UUID and the
+# UUID of the snapshot it was received from, then the object table's header, the dead list's header and the name.
+SNAPSHOT_RECORD_SIZE = 1024
+MAXIMUM_SNAPSHOT_NAME = 255
+SNAPSHOT_HEAD = struct.Struct("<QQQHH4s16s16s")
 SNAPSHOT_TABLE_OFFSET = 64
-SNAPSHOT_DEAD_OFFSET = 128
-SNAPSHOT_NAME_OFFSET = 192
+SNAPSHOT_DEAD_OFFSET = 192
+SNAPSHOT_NAME_OFFSET = 320
 assert SNAPSHOT_NAME_OFFSET + MAXIMUM_SNAPSHOT_NAME <= SNAPSHOT_RECORD_SIZE
 
 # One dead list entry: a block the volume stopped using while a snapshot may still hold it, and its birth.
@@ -143,106 +224,126 @@ FREED = struct.Struct("<QQ")
 
 MASK = (1 << 64) - 1
 
-_P1 = 0x9E3779B185EBCA87
-_P2 = 0xC2B2AE3D27D4EB4F
-_P3 = 0x165667B19E3779F9
-_P4 = 0x85EBCA77C2B2AE63
-_P5 = 0x27D4EB2F165667C5
+# XXH3's default secret, from the reference implementation.
+_SECRET = bytes.fromhex(
+    "b8fe6c3923a44bbe7c01812cf721ad1cded46de9839097db7240a4a4b7b3671f"
+    "cb79e64eccc0e578825ad07dccff7221b8084674f743248ee03590e6813a264c"
+    "3c2852bb91c300cb88d0658b1b532ea371644897a20df94e3819ef46a9deacd8"
+    "a8fa763fe39c343ff9dcbbc7c70b4f1d8a51e04bcdb45931c89f7ec9d9787364"
+    "eac5ac8334d3ebc3c581a0fffa1363eb170ddd51b7f0da49d316552629d4689e"
+    "2b16be587d47a1fc8ff8b8d17ad031ce45cb3a8f95160428afd7fbcabb4b407e"
+)
+_P32_1 = 0x9E3779B1
+_P32_2 = 0x85EBCA77
+_P32_3 = 0xC2B2AE3D
+_P64_1 = 0x9E3779B185EBCA87
+_P64_2 = 0xC2B2AE3D27D4EB4F
+_P64_3 = 0x165667B19E3779F9
+_P64_4 = 0x85EBCA77C2B2AE63
+_P64_5 = 0x27D4EB2F165667C5
 
 
-def _rotl(value: int, count: int) -> int:
-    return ((value << count) | (value >> (64 - count))) & MASK
+def _keys(offset: int) -> tuple[int, ...]:
+    return struct.unpack_from("<8Q", _SECRET, offset)
 
 
-def _round(accumulator: int, lane: int) -> int:
-    accumulator = (accumulator + lane * _P2) & MASK
-    return (_rotl(accumulator, 31) * _P1) & MASK
+_STRIPE_KEYS = [_keys(8 * stripe) for stripe in range(16)]
+_SCRAMBLE = _keys(len(_SECRET) - 64)
+_LAST = _keys(len(_SECRET) - 64 - 7)
+_LOW = _keys(11)
+_HIGH = _keys(len(_SECRET) - 64 - 11)
 
 
-def _merge(accumulator: int, lane: int) -> int:
-    accumulator ^= _round(0, lane)
-    return ((accumulator * _P1) + _P4) & MASK
+def _avalanche(value: int) -> int:
+    value ^= value >> 37
+    value = (value * 0x165667919E3779F9) & MASK
+    return value ^ (value >> 32)
 
 
-def checksum(data: bytes, seed: int = 0) -> int:
-    """xxHash64.
+def _merge(accumulators: list[int], keys: tuple[int, ...], start: int) -> int:
+    result = start
+    for pair in range(4):
+        product = (accumulators[2 * pair] ^ keys[2 * pair]) * (accumulators[2 * pair + 1] ^ keys[2 * pair + 1])
+        result = (result + ((product & MASK) ^ (product >> 64))) & MASK
+    return _avalanche(result)
+
+
+def _accumulate(accumulators: list[int], lanes, keys: tuple[int, ...]) -> None:
+    for lane in range(8):
+        value = lanes[lane]
+        keyed = value ^ keys[lane]
+        accumulators[lane ^ 1] = (accumulators[lane ^ 1] + value) & MASK
+        accumulators[lane] = (accumulators[lane] + (keyed & 0xFFFFFFFF) * (keyed >> 32)) & MASK
+
+
+def check(data: bytes) -> int:
+    """XXH3-128 of a block, with the default secret and no seed, as `xxh128sum` computes it: the low half in the low 64
+    bits.
 
     Chosen for speed and for being easy to verify across implementations rather than for cryptographic strength: it
-    detects bad sectors and misdirected writes, which is a pointer checksum's job. Sealing an install uses a different
-    hash over different data; see services/storage.md.
+    detects bad sectors and misdirected writes, which is a pointer check's job. Sealing an install uses a different hash
+    over different data; see services/storage.md. Only XXH3's path for inputs over 240 bytes is here, which every block
+    takes.
     """
     length = len(data)
-    index = 0
+    assert length > 240, "only blocks are checked"
+    accumulators = [_P32_3, _P64_1, _P64_2, _P64_3, _P64_4, _P32_2, _P64_5, _P32_1]
+    lanes = struct.unpack_from(f"<{length // 8}Q", data, 0)
 
-    if length >= 32:
-        v1 = (seed + _P1 + _P2) & MASK
-        v2 = (seed + _P2) & MASK
-        v3 = seed
-        v4 = (seed - _P1) & MASK
+    rounds = (length - 1) // 1024
+    for round_ in range(rounds):
+        for stripe in range(16):
+            at = round_ * 128 + stripe * 8
+            _accumulate(accumulators, lanes[at : at + 8], _STRIPE_KEYS[stripe])
+        for lane in range(8):
+            value = accumulators[lane]
+            value ^= value >> 47
+            value ^= _SCRAMBLE[lane]
+            accumulators[lane] = (value * _P32_1) & MASK
 
-        while index + 32 <= length:
-            lanes = struct.unpack_from("<QQQQ", data, index)
-            v1 = _round(v1, lanes[0])
-            v2 = _round(v2, lanes[1])
-            v3 = _round(v3, lanes[2])
-            v4 = _round(v4, lanes[3])
-            index += 32
+    for stripe in range(((length - 1) - 1024 * rounds) // 64):
+        at = rounds * 128 + stripe * 8
+        _accumulate(accumulators, lanes[at : at + 8], _STRIPE_KEYS[stripe])
+    _accumulate(accumulators, struct.unpack_from("<8Q", data, length - 64), _LAST)
 
-        result = (_rotl(v1, 1) + _rotl(v2, 7) + _rotl(v3, 12) + _rotl(v4, 18)) & MASK
-        result = _merge(result, v1)
-        result = _merge(result, v2)
-        result = _merge(result, v3)
-        result = _merge(result, v4)
-    else:
-        result = (seed + _P5) & MASK
+    low = _merge(accumulators, _LOW, (length * _P64_1) & MASK)
+    high = _merge(accumulators, _HIGH, ~((length * _P64_2) & MASK) & MASK)
+    return low | (high << 64)
 
-    result = (result + length) & MASK
 
-    while index + 8 <= length:
-        (lane,) = struct.unpack_from("<Q", data, index)
-        result ^= _round(0, lane)
-        result = ((_rotl(result, 27) * _P1) + _P4) & MASK
-        index += 8
+def check_bytes(value: int) -> bytes:
+    """A check as a structure stores it: the low half, then the high, each little-endian."""
+    return value.to_bytes(16, "little")
 
-    if index + 4 <= length:
-        (lane,) = struct.unpack_from("<I", data, index)
-        result ^= (lane * _P1) & MASK
-        result = ((_rotl(result, 23) * _P2) + _P3) & MASK
-        index += 4
 
-    while index < length:
-        result ^= (data[index] * _P5) & MASK
-        result = (_rotl(result, 11) * _P1) & MASK
-        index += 1
-
-    result ^= result >> 33
-    result = (result * _P2) & MASK
-    result ^= result >> 29
-    result = (result * _P3) & MASK
-    result ^= result >> 32
-    return result
+def check_except(block: bytes, offset: int) -> int:
+    """The check of a block with its own 16-byte check field read as zeros."""
+    bare = bytearray(block)
+    bare[offset : offset + 16] = bytes(16)
+    return check(bytes(bare))
 
 
 def seal(image: bytes, blocks: int, used) -> bytes:
     """SHA-256 over the blocks a volume uses, in order.
 
-    What xxHash64 cannot do: a pointer checksum detects bad sectors and misdirected writes but is not collision
-    resistant. This answers a different question (is this the volume that was built?), once, of a volume written once,
-    so it can afford to be expensive.
+    What XXH3 cannot do: a pointer check detects bad sectors and misdirected writes but is not collision resistant. This
+    answers a different question (is this the volume that was built?), once, of a volume written once, so it can afford
+    to be expensive.
 
-    Block zero is hashed with its checksum and digest fields read as zeros, so the digest does not depend on the two
-    fields written after it is computed.
+    Both copies of the superblock are hashed with their check and digest fields read as zeros, so the digest does not
+    depend on the two fields written after it is computed.
     """
     digest = hashlib.sha256()
+    copies = {root_block(blocks, SUPERBLOCK_BLOCK, False), root_block(blocks, SUPERBLOCK_BLOCK, True)}
     for block in range(blocks):
         if not used(block):
             continue
 
         at = block * BLOCK_SIZE
         data = image[at : at + BLOCK_SIZE]
-        if block == 0:
+        if block in copies:
             bare = bytearray(data)
-            bare[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
+            bare[SUPERBLOCK_CHECK_OFFSET : SUPERBLOCK_CHECK_OFFSET + 16] = bytes(16)
             bare[SUPERBLOCK_DIGEST_OFFSET : SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE] = bytes(DIGEST_SIZE)
             data = bytes(bare)
 
@@ -275,7 +376,8 @@ def record_length(name: bytes) -> int:
 
 
 def with_identity(superblock: bytes, identity: bytes) -> bytes:
-    """A superblock giving its volume another UUID, with its checksum recomputed.
+    """A superblock giving its volume another UUID, with its check recomputed. Both copies, at the volume's first block
+    and its last, are to be replaced with it.
 
     The UUID appears nowhere else on the volume, so this renames it. A sealed volume is refused: its digest covers the
     superblock, so the renamed volume would no longer match it.
@@ -287,7 +389,7 @@ def with_identity(superblock: bytes, identity: bytes) -> bytes:
 
     renamed = bytearray(superblock[:BLOCK_SIZE])
     renamed[SUPERBLOCK_UUID_OFFSET : SUPERBLOCK_UUID_OFFSET + 16] = identity
-    renamed[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = bytes(8)
-    digest = checksum(bytes(renamed))
-    renamed[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+    renamed[SUPERBLOCK_CHECK_OFFSET : SUPERBLOCK_CHECK_OFFSET + 16] = check_bytes(
+        check_except(bytes(renamed), SUPERBLOCK_CHECK_OFFSET)
+    )
     return bytes(renamed)

@@ -16,6 +16,7 @@
 #include <limits>
 #include <set>
 #include <string.h>
+#include <unistd.h>
 #include <utility>
 
 namespace desktop::filesystem {
@@ -69,7 +70,7 @@ base::Async<bool> DesktopFormat::readBlock(Reader &reader, desktopfs::Pointer po
     co_return false;
   }
 
-  if (desktopfs::checksum(held.data(), desktopfs::kBlockSize) != pointer.hash) {
+  if (desktopfs::check(held.data()) != pointer.check) {
     desktop::base::logError("Block %llu of the volume does not match the pointer that named it.",
                             static_cast<unsigned long long>(pointer.block));
     co_return false;
@@ -87,18 +88,51 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
 
   perBlock_ = desktopfs::kBlockSize / blockSize;
 
-  auto held = co_await reader.read(deviceBlock(desktopfs::kSuperblockBlock), perBlock_);
-  if (!held) {
-    co_return false;
-  }
+  // The superblock at the start, or its copy at the end, which is the partition's last block: every
+  // writable volume fills its partition. The copy is read only when the start looks like a damaged
+  // desktopfs volume, unreadable or with the magic and a bad check, since an earlier volume's copy
+  // can outlive the partition being formatted as something else.
+  auto found = false;
+  for (auto end : {false, true}) {
+    auto at = desktopfs::kSuperblockBlock;
+    if (end) {
+      auto blocks = reader.blockCount() / perBlock_;
+      if (!blocks) {
+        break;
+      }
+      at = blocks - 1;
+    }
 
-  if (!desktopfs::readSuperblock(held.data(), superblock_)) {
+    auto held = co_await reader.read(deviceBlock(at), perBlock_);
+    if (!held) {
+      continue;
+    }
+
+    superblock_ = {};
+    if (desktopfs::readSuperblock(held.data(), superblock_)) {
+      found = true;
+      if (end) {
+        desktop::base::logWarning("%s's superblock is damaged; its copy at the end of the volume "
+                                  "is used.",
+                                  superblock_.label.c_str());
+      }
+      break;
+    }
+
     if (superblock_.version && (superblock_.version != desktopfs::kVersion)) {
       desktop::base::logError("The volume is desktopfs version %u and this system reads only "
                               "version %u; reformat it to use it.",
                               static_cast<unsigned>(superblock_.version),
                               static_cast<unsigned>(desktopfs::kVersion));
+      co_return false;
     }
+
+    if (!end && memcmp(held.data(), desktopfs::kMagic, sizeof(desktopfs::kMagic))) {
+      co_return false;
+    }
+  }
+
+  if (!found) {
     co_return false;
   }
 
@@ -108,29 +142,42 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     co_return false;
   }
 
-  // The highest generation whose checksum validates, which is all a mount decides. A torn slot
-  // fails its checksum and the previous generation is used; a volume with no valid slot is refused,
-  // not repaired.
-  auto found = false;
-  for (uint32_t slot = 0; slot < superblock_.checkpointCount; ++slot) {
-    auto block = co_await reader.read(deviceBlock(superblock_.checkpointFirst + slot), perBlock_);
-    if (!block) {
-      co_return false;
-    }
+  // The highest generation whose check matches, of the slots at both ends, which is all a mount
+  // decides. A torn slot fails its check and the previous generation is used; a slot on a bad
+  // sector has its copy at the other end. A volume with no valid slot is refused, not repaired.
+  found = false;
+  for (auto end : {false, true}) {
+    for (uint32_t slot = 0; slot < desktopfs::kCheckpointCount; ++slot) {
+      auto at =
+          desktopfs::rootBlock(superblock_.blockCount, desktopfs::kCheckpointFirst + slot, end);
+      auto block = co_await reader.read(deviceBlock(at), perBlock_);
+      if (!block) {
+        continue;
+      }
 
-    desktopfs::Checkpoint candidate;
-    if (!desktopfs::readCheckpoint(block.data(), candidate)) {
-      continue;
-    }
+      desktopfs::Checkpoint candidate;
+      if (!desktopfs::readCheckpoint(block.data(), candidate)) {
+        continue;
+      }
 
-    if (!found || (candidate.generation > checkpoint_.generation)) {
-      checkpoint_ = candidate;
-      found = true;
+      if (!found || (candidate.generation > checkpoint_.generation)) {
+        checkpoint_ = candidate;
+        found = true;
+      }
     }
   }
 
   if (!found) {
     desktop::base::logError("No checkpoint on this volume is readable.");
+    co_return false;
+  }
+
+  if (checkpoint_.features & ~desktopfs::kKnownFeatures) {
+    desktop::base::logError(
+        "%s uses features this system does not have (%llx); a newer system "
+        "wrote it.",
+        superblock_.label.c_str(),
+        static_cast<unsigned long long>(checkpoint_.features & ~desktopfs::kKnownFeatures));
     co_return false;
   }
 
@@ -235,7 +282,7 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   // Object numbers freed by earlier mounts, handed out before the table grows. A volume where files
   // have been created and removed for years mounts with the resulting holes.
   if (!superblock_.sealed() && !co_await readFreeObjects(reader)) {
-    desktop::base::logError("The volume's object table could not be read.");
+    desktop::base::logError("The volume's object map could not be read.");
     co_return false;
   }
 
@@ -879,10 +926,12 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
       desktopfs::kBlockSize;
   auto mapBlocks =
       ((superblock_.blockCount + 7) / 8 + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+  auto objectBlocks =
+      ((nextObject_ + kNewObjects + 7) / 8 + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
 
   uint32_t levels = 0;
-  auto needs =
-      tableBlocks + nodesFor(tableBlocks, levels) + mapBlocks + nodesFor(mapBlocks, levels);
+  auto needs = tableBlocks + nodesFor(tableBlocks, levels) + mapBlocks +
+               nodesFor(mapBlocks, levels) + objectBlocks + nodesFor(objectBlocks, levels);
 
   // The next checkpoint's first log block.
   needs += 1;
@@ -1028,47 +1077,24 @@ void DesktopFormat::giveObject(Inode number) {
 
 base::Async<bool> DesktopFormat::readFreeObjects(Reader &reader) {
   freeObjects_.clear();
-
-  auto count = checkpoint_.table.size / desktopfs::kObjectHeaderSize;
-  if (count > nextObject_) {
-    count = nextObject_;
+  objectMap_ = {};
+  objectMap_.header = checkpoint_.objects;
+  objectBits_.clear();
+  if (!co_await readTree(reader, objectMap_.header, objectMap_.header.blocks(), objectMap_.tree,
+                         objectMap_.blocks) ||
+      !co_await readData(reader, objectMap_.blocks, objectBits_)) {
+    co_return false;
   }
+  objectBits_.resize(static_cast<size_t>(objectMap_.header.size));
 
-  // A block at a time, since 64 slots share one and reading the table per slot is the cost this
-  // avoids.
-  constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kObjectHeaderSize;
-  uint8_t block[desktopfs::kBlockSize];
-
-  for (uint64_t index = 0; (index * kPerBlock < count) && (index < table_.blocks.size()); ++index) {
-    auto pointer = table_.blocks[static_cast<size_t>(index)];
-    if (!pointer.block || !co_await readBlock(reader, pointer, block)) {
-      // An unreadable table block is damage, but the volume still mounts: the numbers in that block
-      // stay unavailable rather than being reused over whatever they describe.
-      continue;
-    }
-
-    auto first = index * kPerBlock;
-    auto last = first + kPerBlock;
-    if (last > count) {
-      last = count;
-    }
-
-    for (auto number = (first < desktopfs::kFirstObject) ? desktopfs::kFirstObject : first;
-         number < last; ++number) {
-      // Free means a cleared header only. readObjectHeader also rejects a header whose depth cannot
-      // hold its length, which is damage rather than a free number; reusing it would overwrite what
-      // it describes.
-      desktopfs::ObjectHeader header;
-      desktopfs::readObjectHeader(
-          block + (number * desktopfs::kObjectHeaderSize) % desktopfs::kBlockSize, header);
-      if (header.type == desktopfs::kTypeNone) {
-        freeObjects_.push_back(number);
-      }
+  // Largest first, as takeObject and the trim at commit both expect. A number past the map is in
+  // no table either.
+  for (auto number = nextObject_; number-- > desktopfs::kFirstObject;) {
+    auto byte = static_cast<size_t>(number / 8);
+    if ((byte >= objectBits_.size()) || !(objectBits_[byte] & (1u << (number % 8)))) {
+      freeObjects_.push_back(number);
     }
   }
-
-  // Largest first, as takeObject and the trim at commit both expect.
-  std::reverse(freeObjects_.begin(), freeObjects_.end());
   co_return true;
 }
 
@@ -1148,9 +1174,7 @@ base::Async<bool> DesktopFormat::writeBlock(Reader &reader, uint64_t block, cons
     co_return false;
   }
 
-  into.block = block;
-  into.hash = desktopfs::checksum(bytes, desktopfs::kBlockSize);
-  into.birth = born();
+  into = {block, desktopfs::check(bytes), born()};
   co_return true;
 }
 
@@ -1594,7 +1618,7 @@ base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const st
       .kind = kindOf(found->header.type),
       .mode = found->header.mode(),
       .compressed = found->header.compressed(),
-      .modified = found->header.modified,
+      .modified = found->header.modified / desktopfs::kNanoseconds,
 
       // The tree of a compressed file covers its stream, which writes do not make.
       .readOnly = found->header.compressed(),
@@ -1652,8 +1676,7 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
     // descends into a bad sector's contents.
     for (uint64_t which = 0; which < run; ++which) {
       auto *bytes = held.data() + which * desktopfs::kBlockSize;
-      if (desktopfs::checksum(bytes, desktopfs::kBlockSize) !=
-          pointers[static_cast<size_t>(which)].hash) {
+      if (desktopfs::check(bytes) != pointers[static_cast<size_t>(which)].check) {
         desktop::base::logError(
             "Block %llu of the volume does not match the pointer that named it.",
             static_cast<unsigned long long>(first + which));
@@ -1957,7 +1980,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     // settled: it is the only copy of what was written to it, and it is about to be freed, so its
     // contents are copied. A hole needs nothing, since it reads as zeroes.
     if (settled || unwritten) {
-      object->blocks[static_cast<size_t>(index)] = {where, 0, born()};
+      object->blocks[static_cast<size_t>(index)] = {where, {}, born()};
       object->unwritten.insert(index);
     } else {
       auto copy = co_await reader.claim();
@@ -1978,8 +2001,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
         co_return false;
       }
 
-      object->blocks[static_cast<size_t>(index)] = {
-          where, desktopfs::checksum(copy.data(), desktopfs::kBlockSize), born()};
+      object->blocks[static_cast<size_t>(index)] = {where, desktopfs::check(copy.data()), born()};
     }
 
     // The block replaced keeps being published until the new one settles. A replacement that had
@@ -1993,7 +2015,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     object->changed.insert(index);
   }
 
-  object->header.modified = modified;
+  object->header.modified = modified * desktopfs::kNanoseconds;
   changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
@@ -2009,8 +2031,8 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     co_return false;
   }
 
-  // The hash of the data written, recorded against its block. The library moves the bytes; this is
-  // the only place the format sees them, and without it the pointer would carry the hash of the
+  // The check of the data written, recorded against its block. The library moves the bytes; this
+  // is the only place the format sees them, and without it the pointer would carry the check of the
   // block's previous contents.
   for (uint64_t done = 0; done < length; done += desktopfs::kBlockSize) {
     auto index = (offset + done) / desktopfs::kBlockSize;
@@ -2019,7 +2041,7 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     }
 
     auto &pointer = object->blocks[static_cast<size_t>(index)];
-    auto hash = desktopfs::checksum(bytes + done, desktopfs::kBlockSize);
+    auto check = desktopfs::check(bytes + done);
 
     // The block holds the file's bytes now, so reads come to it.
     object->unwritten.erase(index);
@@ -2029,7 +2051,7 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     // retried transfer can, changes nothing.
     auto replaced = object->unsettled.find(index);
     if (replaced == object->unsettled.end()) {
-      if (hash != pointer.hash) {
+      if (check != pointer.check) {
         desktop::base::logError("Block %llu of the volume was written in place after it settled.",
                                 static_cast<unsigned long long>(pointer.block));
       }
@@ -2040,7 +2062,7 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
       object->unsettled.erase(replaced);
     }
 
-    pointer.hash = hash;
+    pointer.check = check;
     object->changed.insert(index);
   }
 
@@ -2107,7 +2129,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
       co_return false;
     }
 
-    cleared = {where, desktopfs::checksum(scratch.data(), desktopfs::kBlockSize), born()};
+    cleared = {where, desktopfs::check(scratch.data()), born()};
   }
 
   // Shrinking frees the blocks past the new end. Growing leaves holes, which read as zeroes and
@@ -2130,7 +2152,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
   }
 
   object->header.size = size;
-  object->header.modified = modified;
+  object->header.modified = modified * desktopfs::kNanoseconds;
   changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
@@ -2143,7 +2165,7 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
     co_return false;
   }
 
-  object->header.modified = modified;
+  object->header.modified = modified * desktopfs::kNanoseconds;
   changed(*object);
   co_return co_await describe(reader, number, target.name, into);
 }
@@ -2201,8 +2223,9 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
   auto made = std::make_unique<Object>();
   made->header.type = type;
   made->header.setMode(mode);
-  made->header.modified = modified;
-  made->header.created = modified;
+  made->header.modified = modified * desktopfs::kNanoseconds;
+  made->header.created = made->header.modified;
+  made->header.parent = directory;
   made->loaded = true;
   made->dirty = true;
   made->named = false;
@@ -2455,6 +2478,13 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
     co_return false;
   }
 
+  // The object moved, whose header names the directory it is in. naming_ keeps its name, and so the
+  // object, in place while this waits.
+  auto *moved = moving ? co_await objectAt(reader, number) : nullptr;
+  if (moving && !moved) {
+    co_return false;
+  }
+
   std::vector<std::vector<uint8_t>> fromBlocks;
   std::vector<std::vector<uint8_t>> intoBlocks;
   if (!packRecords(source, fromBlocks) || (moving && !packRecords(destination, intoBlocks))) {
@@ -2482,6 +2512,8 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   installContents(*from, std::move(fromWritten), fromBlocks.size() * desktopfs::kBlockSize);
   if (moving) {
     installContents(*receiving, std::move(intoWritten), intoBlocks.size() * desktopfs::kBlockSize);
+    moved->header.parent = into;
+    changed(*moved);
   }
 
   if (replaced && (replaced->header.type == desktopfs::kTypeFile)) {
@@ -2559,21 +2591,22 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
       co_return false;
     }
 
-    // The superblock is hashed with its checksum and digest fields read as zeros, so the digest
-    // does not depend on the two fields written after it was computed.
-    if (!block) {
+    // Both copies of the superblock are hashed with their check and digest fields read as zeros,
+    // so the digest does not depend on the two fields written after it was computed.
+    for (uint64_t which = 0; which < run; ++which) {
+      const auto *bytes = held.data() + which * desktopfs::kBlockSize;
+      auto at = block + which;
+      if ((at != desktopfs::kSuperblockBlock) &&
+          (at != desktopfs::rootBlock(superblock_.blockCount, desktopfs::kSuperblockBlock, true))) {
+        digest.add(bytes, desktopfs::kBlockSize);
+        continue;
+      }
+
       uint8_t bare[desktopfs::kBlockSize];
-      memcpy(bare, held.data(), sizeof(bare));
-      memset(bare + desktopfs::kSuperChecksumOffset, 0, 8);
+      memcpy(bare, bytes, sizeof(bare));
+      memset(bare + desktopfs::kSuperCheckOffset, 0, 16);
       memset(bare + desktopfs::kSuperDigestOffset, 0, desktopfs::kDigestSize);
       digest.add(bare, sizeof(bare));
-
-      if (run > 1) {
-        digest.add(held.data() + desktopfs::kBlockSize,
-                   static_cast<size_t>(run - 1) * desktopfs::kBlockSize);
-      }
-    } else {
-      digest.add(held.data(), static_cast<size_t>(run) * desktopfs::kBlockSize);
     }
 
     block += run;
@@ -2764,11 +2797,17 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
   // starts a new one. Nothing changes it meanwhile, since only commits do.
   kept.push_back(desktopfs::Snapshot{
       .generation = checkpoint_.generation,
-      .time = when,
+      .time = when * desktopfs::kNanoseconds,
+      .kind = desktopfs::kSnapshotTaken,
       .table = checkpoint_.table,
       .dead = dead_.header,
       .name = name,
   });
+
+  // An identity of its own, which a stream sent from it names.
+  if (getentropy(kept.back().uuid, sizeof(kept.back().uuid))) {
+    co_return false;
+  }
 
   Structure table;
   if (!co_await writeStructure(reader, encodeSnapshots(kept), false, table)) {
@@ -3178,6 +3217,7 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
   record.size = object.header.size;
   record.modified = object.header.modified;
   record.flags = object.header.flags;
+  record.mode = object.header.mode();
   if (object.loaded) {
     // As a commit would publish them: an unsettled replacement's place holds what it replaced. Of
     // those, only a block taken since the checkpoint, born after it, or a hole put where data was:
@@ -3219,7 +3259,7 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
 
   // The data the record names was written before it, and one barrier puts both on the device. A
   // volume stopped before the barrier may hold the record and not the data, which replay finds by
-  // the data's checksums; the fsync waiting here had not returned.
+  // the data's checks; the fsync waiting here had not returned.
   if (!co_await reader.write(deviceBlock(into), perBlock_, scratch) || !co_await reader.flush()) {
     untake(block.next);
     co_return false;
@@ -3252,7 +3292,7 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
     }
 
     // Each record's data was written before it, with no barrier between, so a block whose
-    // checksum does not match was lost with the volume, and so was the fsync that wrote the record:
+    // check does not match was lost with the volume, and so was the fsync that wrote the record:
     // it was waiting for the barrier after. That record and those after it are dropped. A block
     // the map gives to anything but an earlier record is damage, and ends the log too.
     auto whole = true;
@@ -3273,7 +3313,7 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
           logNext_ = 0;
           co_return false;
         }
-        if (desktopfs::checksum(data.data(), desktopfs::kBlockSize) != entry.pointer.hash) {
+        if (desktopfs::check(data.data()) != entry.pointer.check) {
           whole = false;
           break;
         }
@@ -3329,6 +3369,10 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
 
 base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::LogRecord &record,
                                              std::unordered_set<uint64_t> &named) {
+  if (record.kind != desktopfs::kLogData) {
+    co_return false;
+  }
+
   auto *object = co_await objectAt(reader, record.object);
   if (!object || (object->header.type != desktopfs::kTypeFile) || object->header.compressed() ||
       !co_await load(reader, *object)) {
@@ -3340,6 +3384,7 @@ base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::Lo
   object->header.size = record.size;
   object->header.modified = record.modified;
   object->header.flags = record.flags;
+  object->header.setMode(record.mode);
   auto count = object->header.blocks();
   for (auto index = count; index < object->blocks.size(); ++index) {
     give(object->blocks[static_cast<size_t>(index)]);
@@ -3579,6 +3624,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   };
 
   adopt(table_, transaction.tableHeader, transaction.tableEdit);
+  adopt(objectMap_, transaction.objectsHeader, transaction.objectsEdit);
+  objectBits_ = std::move(transaction.objectBits);
   adopt(map_, transaction.mapHeader, transaction.mapEdit);
   if (!transaction.dead.empty()) {
     adopt(dead_, transaction.deadHeader, transaction.deadEdit);
@@ -3729,6 +3776,11 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     retire(transaction, node);
   }
 
+  // The object map's bits for the slots the table is about to hold.
+  if (!co_await publishObjects(reader, transaction, slots)) {
+    co_return false;
+  }
+
   // Everything this commit retires is known now, so the dead list can take what a snapshot may
   // hold.
   if (!co_await publishDead(reader, transaction)) {
@@ -3856,10 +3908,14 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.generation = checkpoint_.generation + 1;
   next.nextObject = transaction.objectCount;
   next.time = checkpoint_.time;
+  next.features = checkpoint_.features;
   next.table = transaction.tableHeader;
+  next.objects = transaction.objectsHeader;
   next.map = transaction.mapHeader;
   next.snapshots = snapshots_.header;
   next.dead = transaction.deadHeader;
+  next.shared = checkpoint_.shared;
+  next.kept = checkpoint_.kept;
   next.log = transaction.log;
   next.flags = transaction.discarded ? desktopfs::kCheckpointDiscarded : 0;
 
@@ -3882,13 +3938,137 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     co_return false;
   }
 
+  // To the same slot in both root areas, behind the one barrier: either copy is enough, and a
+  // torn write of both leaves the generation before in the other slots.
   memcpy(held.data(), slot, desktopfs::kBlockSize);
-  auto where = superblock_.checkpointFirst + (next.generation % superblock_.checkpointCount);
-  if (!co_await reader.write(deviceBlock(where), perBlock_, held)) {
-    co_return false;
+  auto at = desktopfs::kCheckpointFirst + (next.generation % desktopfs::kCheckpointCount);
+  for (auto end : {false, true}) {
+    auto where = desktopfs::rootBlock(superblock_.blockCount, at, end);
+    if (!co_await reader.write(deviceBlock(where), perBlock_, held)) {
+      co_return false;
+    }
   }
 
   co_return co_await reader.flush();
+}
+
+base::Async<bool>
+DesktopFormat::publishObjects(Reader &reader, Transaction &transaction,
+                              const std::vector<std::pair<Inode, desktopfs::ObjectHeader>> &slots) {
+  // The map as the last commit wrote it, with the bits of the slots this one writes, sized to the
+  // table, so a number is in use exactly when the table this checkpoint names fills its slot.
+  auto &bits = transaction.objectBits;
+  bits = objectBits_;
+  bits.resize(static_cast<size_t>((transaction.objectCount + 7) / 8), 0);
+  auto set = [&bits](uint64_t number, bool on) {
+    auto &byte = bits[static_cast<size_t>(number / 8)];
+    auto mask = static_cast<uint8_t>(1u << (number % 8));
+    byte = static_cast<uint8_t>(on ? (byte | mask) : (byte & ~mask));
+  };
+
+  for (uint64_t number = 0; number < desktopfs::kFirstObject; ++number) {
+    if (number < transaction.objectCount) {
+      set(number, true);
+    }
+  }
+
+  for (const auto &[number, header] : slots) {
+    if (number < transaction.objectCount) {
+      set(number, header.type != desktopfs::kTypeNone);
+    }
+  }
+
+  for (auto number = transaction.objectCount; number % 8; ++number) {
+    set(number, false);
+  }
+
+  // The blocks whose bytes changed, or whose part of the map grew or shrank.
+  constexpr size_t kBlock = desktopfs::kBlockSize;
+  auto count = (bits.size() + kBlock - 1) / kBlock;
+  auto had = objectMap_.blocks.size();
+  std::vector<uint64_t> changed;
+  for (size_t index = 0; index < count; ++index) {
+    auto first = index * kBlock;
+    auto end = std::min(first + kBlock, bits.size());
+    auto ended = std::min(first + kBlock, std::max(objectBits_.size(), first));
+    if ((index >= had) || (end != ended) ||
+        memcmp(bits.data() + first, objectBits_.data() + first, end - first)) {
+      changed.push_back(index);
+    }
+  }
+
+  auto &edit = transaction.objectsEdit;
+  edit = plan(objectMap_.tree, count, changed, [this](uint64_t index) {
+    return (index < objectMap_.blocks.size()) ? objectMap_.blocks[static_cast<size_t>(index)]
+                                              : desktopfs::Pointer{};
+  });
+
+  std::vector<uint64_t> data;
+  std::vector<uint64_t> nodes;
+  if (!reserve(changed.size(), data)) {
+    co_return false;
+  }
+  if (!reserve(edit.nodes.size(), nodes)) {
+    for (auto block : data) {
+      untake(block);
+    }
+    co_return false;
+  }
+
+  // What the map stops using, which no snapshot holds, since the object map is in no object table:
+  // the blocks rewritten, those past a shorter map's end, and the nodes above them. Still readable
+  // until the commit finishes.
+  for (auto index : changed) {
+    if ((index < had) && objectMap_.blocks[static_cast<size_t>(index)].block) {
+      transaction.stopped.push_back(objectMap_.blocks[static_cast<size_t>(index)].block);
+    }
+  }
+
+  for (auto index = count; index < had; ++index) {
+    if (objectMap_.blocks[static_cast<size_t>(index)].block) {
+      transaction.stopped.push_back(objectMap_.blocks[static_cast<size_t>(index)].block);
+    }
+  }
+
+  for (const auto &node : edit.nodes) {
+    if (node.was.block) {
+      transaction.stopped.push_back(node.was.block);
+    }
+  }
+
+  for (const auto &node : edit.dropped) {
+    transaction.stopped.push_back(node.block);
+  }
+
+  uint8_t block[desktopfs::kBlockSize];
+  for (size_t at = 0; at < changed.size(); ++at) {
+    auto first = static_cast<size_t>(changed[at]) * kBlock;
+    memset(block, 0, sizeof(block));
+    memcpy(block, bits.data() + first, std::min(kBlock, bits.size() - first));
+
+    desktopfs::Pointer written;
+    if (!co_await writeBlock(reader, data[at], block, written)) {
+      co_return false;
+    }
+    edit.data.emplace_back(changed[at], written);
+  }
+
+  size_t used = 0;
+  if (!co_await writeEdit(reader, edit, nodes, used)) {
+    co_return false;
+  }
+
+  for (auto index = used; index < nodes.size(); ++index) {
+    untake(nodes[index]);
+  }
+  transaction.written += changed.size() + used;
+
+  transaction.objectsHeader = desktopfs::ObjectHeader{};
+  transaction.objectsHeader.type = desktopfs::kTypeFile;
+  transaction.objectsHeader.size = bits.size();
+  transaction.objectsHeader.levels = edit.levels;
+  transaction.objectsHeader.root = edit.root;
+  co_return true;
 }
 
 base::Async<bool> DesktopFormat::publishDead(Reader &reader, Transaction &transaction) {
@@ -4207,7 +4387,7 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
     ++blocks;
   }
 
-  // Whole blocks, which is what a run consists of and what a checksum covers. The last block of a
+  // Whole blocks, which is what a run consists of and what a check covers. The last block of a
   // file extends past its last byte; that slack is read with the rest and zeroed by the library,
   // and written with the rest, since a block with an untouched tail would no longer match its hash.
   auto length = blocks * desktopfs::kBlockSize;

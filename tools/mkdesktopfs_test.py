@@ -29,22 +29,24 @@ desktopfs = load("desktopfs.py")
 writer = load("mkdesktopfs.py")
 
 
-class ChecksumTest(unittest.TestCase):
-    """xxHash64 against the published vectors.
+class CheckTest(unittest.TestCase):
+    """XXH3-128 of whole blocks, against what `xxh128sum` prints for them, high half first.
 
-    The running system verifies these checksums as it reads, so a disagreeing C++ side would fail to
-    mount rather than read wrong bytes, but without saying which side was wrong. These pin this side.
+    The running system verifies these checks as it reads, so a disagreeing C++ side would fail to mount rather than read
+    wrong bytes, but without saying which side was wrong. These pin this side.
     """
 
     def test_vectors(self) -> None:
-        self.assertEqual(desktopfs.checksum(b""), 0xEF46DB3751D8E999)
-        self.assertEqual(desktopfs.checksum(b"a"), 0xD24EC4F1A98C6E5B)
-        self.assertEqual(desktopfs.checksum(b"abc"), 0x44BC2CF5AD770999)
+        self.assertEqual(desktopfs.check(bytes(desktopfs.BLOCK_SIZE)), 0x3EE8DC4F9E7EE49593D76FE148C689BA)
+        self.assertEqual(desktopfs.check(bytes(range(256)) * 16), 0x03916578969F7A66EB4B7C3707879151)
 
-    def test_long_input_takes_the_striped_path(self) -> None:
-        # Thirty-nine bytes, so this is the only vector here that runs the thirty-two byte loop and
-        # the merge after it, the path every block checksum takes.
-        self.assertEqual(desktopfs.checksum(b"Nobody inspects the spammish repetition"), 0xFBCEA83C8A378BF1)
+    def test_the_halves_are_stored_low_first(self) -> None:
+        value = desktopfs.check(bytes(desktopfs.BLOCK_SIZE))
+        self.assertEqual(desktopfs.check_bytes(value)[:8], (value & desktopfs.MASK).to_bytes(8, "little"))
+
+    def test_a_pointer_keeps_its_flags_and_key_apart(self) -> None:
+        packed = desktopfs.pack_pointer(12345, (7 << 64) | 9, 678, flags=0xABCD, key=3)
+        self.assertEqual(desktopfs.unpack_pointer(packed), (12345, (7 << 64) | 9, 678, 0xABCD, 3))
 
 
 class LayoutTest(unittest.TestCase):
@@ -104,7 +106,7 @@ class ImageTest(unittest.TestCase):
         return entry
 
     def mode(self, volume: writer.Volume, number: int) -> int:
-        return desktopfs.mode_of(desktopfs.OBJECT_HEADER.unpack(volume.header(number))[1])
+        return volume.header(number).mode
 
     def test_an_empty_volume_is_sound(self) -> None:
         volume = self.build()
@@ -136,13 +138,15 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(volume.read(volume.header(inside["one"][0])), b"first")
         self.assertEqual(volume.read(volume.header(inside["two"][0])), b"second")
 
-    def test_an_object_written_before_modes_reads_as_its_owners(self) -> None:
-        self.assertEqual(desktopfs.mode_of(0), 0o700)
-        self.assertEqual(desktopfs.mode_of(desktopfs.FLAG_EXECUTABLE), 0o700)
-        self.assertEqual(desktopfs.mode_of(desktopfs.FLAG_READ_ONLY), 0o500)
-        flags = desktopfs.mode_flags(0o4751) | desktopfs.FLAG_COMPRESSED
-        self.assertEqual(desktopfs.mode_of(flags), 0o4751)
-        self.assertTrue(flags & desktopfs.FLAG_COMPRESSED)
+    def test_each_object_names_its_parent(self) -> None:
+        volume = self.build(entries=[("/Apps/one", self.file(b"first"))])
+        apps = volume.entries(desktopfs.OBJECT_ROOT)[0][1]
+        one = volume.entries(apps)[0][1]
+        self.assertEqual(volume.header(desktopfs.OBJECT_ROOT).parent, desktopfs.OBJECT_ROOT)
+        self.assertEqual(volume.header(apps).parent, desktopfs.OBJECT_ROOT)
+        self.assertEqual(volume.header(one).parent, apps)
+        self.assertEqual(volume.header(one).born, 1)
+        self.assertEqual(volume.header(one).modified, 0)
 
     def test_a_file_is_found_by_path_as_the_volume_matches_names(self) -> None:
         volume = self.build(entries=[("/Logs/System.log", self.file(b"kept"))])
@@ -162,7 +166,7 @@ class ImageTest(unittest.TestCase):
         (name, obj, _, _) = volume.entries(desktopfs.OBJECT_ROOT)[0]
         self.assertEqual(name, "big")
         header = volume.header(obj)
-        self.assertEqual(desktopfs.OBJECT_HEADER.unpack(header)[2], 2)
+        self.assertEqual(header.levels, 2)
         self.assertEqual(volume.read(header), data)
 
     def test_a_directory_larger_than_one_block_round_trips(self) -> None:
@@ -229,7 +233,7 @@ class ImageTest(unittest.TestCase):
 
 
 class SealTest(ImageTest):
-    """The digest, which answers the one question a pointer's checksum cannot."""
+    """The digest, which answers the one question a pointer's check cannot."""
 
     def sealed_image(self, sealed: bool = True) -> bytes:
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
@@ -253,7 +257,7 @@ class SealTest(ImageTest):
     def test_the_seal_catches_a_block_no_pointer_covers(self) -> None:
         # A checkpoint slot that was never written: marked in use, covered by the digest, and named
         # by no pointer at all. Nothing else here can see a change to it, which is the whole reason
-        # the digest is a different question from the checksums.
+        # the digest is a different question from the checks.
         image = bytearray(self.sealed_image())
         image[3 * desktopfs.BLOCK_SIZE + 64] ^= 0xFF
 
@@ -261,7 +265,7 @@ class SealTest(ImageTest):
         self.assertTrue(any("sealed with" in fault for fault in faults), faults)
 
     def test_the_seal_does_not_cover_itself(self) -> None:
-        # The digest is computed with its own field and the superblock's checksum read as zeroes, so
+        # The digest is computed with its own field and the superblock's check read as zeroes, so
         # writing the digest does not invalidate it, which is what makes sealing possible.
         image = self.sealed_image()
         volume = writer.Volume(image)
@@ -302,9 +306,9 @@ class FitTest(ImageTest):
 
     def test_a_free_map_longer_than_a_block_is_counted(self) -> None:
         # Past this many blocks the map takes a second block, which the volume has to hold too. The
-        # file is zeros, so remembering the checksum of a block keeps this quick.
+        # file is zeros, so remembering the check of a block keeps this quick.
         root = self.tree(bytes(desktopfs.BLOCK_SIZE * desktopfs.BLOCK_SIZE * 8))
-        with mock.patch.object(writer, "checksum", functools.lru_cache(maxsize=None)(writer.checksum)):
+        with mock.patch.object(writer, "check", functools.lru_cache(maxsize=None)(writer.check)):
             volume = self.fitted(root)
             self.assertEqual(volume.check(), [])
         self.assertEqual(volume.blocks_used, volume.blocks)
@@ -338,21 +342,37 @@ class CheckerTest(ImageTest):
     def test_a_sound_image_is_accepted(self) -> None:
         self.assertEqual(writer.Volume(self.sound_image()).check(), [])
 
-    def test_a_torn_checkpoint_falls_back_and_is_not_a_fault(self) -> None:
-        # What a machine that stopped in the middle of writing a checkpoint leaves behind. There is
-        # only one generation on a freshly written image, so this checks the other half: that the
-        # slot is reported and not counted against the volume.
+    @staticmethod
+    def newest(volume: writer.Volume) -> list[int]:
+        """The byte offsets of the newest checkpoint's two copies, at the start and at the end."""
+        slot = desktopfs.CHECKPOINT_FIRST + (volume.generation % desktopfs.CHECKPOINT_COUNT)
+        return [desktopfs.root_block(volume.blocks, slot, end) * desktopfs.BLOCK_SIZE for end in (False, True)]
+
+    def test_a_torn_checkpoint_falls_back_to_its_copy_and_is_not_a_fault(self) -> None:
+        # What a machine that stopped in the middle of writing a checkpoint, or a bad sector under one, leaves behind:
+        # the copy in the other root area is used, and the slot is reported, not counted against the volume.
         image = bytearray(self.sound_image())
         volume = writer.Volume(bytes(image))
-        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
-        image[at + 40] ^= 0xFF
+        image[self.newest(volume)[0] + 40] ^= 0xFF
 
-        with self.assertRaises(SystemExit):
-            writer.Volume(bytes(image))
+        volume = writer.Volume(bytes(image))
+        self.assertEqual(volume.check(), [])
+        self.assertTrue(any("does not match its check" in note for note in volume.notes), volume.notes)
 
     def test_a_damaged_superblock_is_caught(self) -> None:
         volume = self.corrupted(self.sound_image(), desktopfs.SUPERBLOCK_BLOCK, 40)
         self.assertTrue(any("superblock" in fault for fault in volume.check()))
+
+    def test_a_damaged_start_is_read_from_the_end(self) -> None:
+        # The superblock and every checkpoint slot at the start spoiled, as one bad patch of a device would: the
+        # copies at the end hold the volume.
+        image = bytearray(self.sound_image())
+        for block in range(desktopfs.ROOT_AREA_BLOCKS):
+            image[block * desktopfs.BLOCK_SIZE + 16] ^= 0xFF
+
+        volume = writer.Volume(bytes(image))
+        self.assertEqual(volume.label, "T")
+        self.assertEqual(volume.file("/Apps/one"), b"first")
 
     def test_a_damaged_data_block_is_caught(self) -> None:
         image = self.sound_image()
@@ -362,9 +382,8 @@ class CheckerTest(ImageTest):
         self.assertTrue(any("does not match its pointer" in fault for fault in damaged.check()))
 
     def test_a_free_map_that_disagrees_is_caught(self) -> None:
-        # Built with a map that says nothing is in use and every checksum above it correct, so only
-        # the accounting is wrong. Corrupting the map's bytes in place would only test the pointer
-        # checksums, which are tested above.
+        # Built with a map that says nothing is in use and every check above it correct, so only the accounting is
+        # wrong. Corrupting the map's bytes in place would only test the pointer checks, which are tested above.
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
         writer.place(root, "/Apps/one", self.file(b"first"))
         blocks = self.SIZE // desktopfs.BLOCK_SIZE
@@ -373,64 +392,68 @@ class CheckerTest(ImageTest):
         faults = writer.Volume(bytes(image)).check()
         self.assertTrue(any("the free map calls it free" in fault for fault in faults), faults)
 
-    def recounted(self, data: bytes, change: int) -> bytes:
-        """The image with its newest checkpoint's count of used blocks changed and its checksum made to match."""
+    def checkpointed(self, data: bytes, change) -> bytes:
+        """The image with `change(image, checkpoint)` applied to both copies of the newest checkpoint, where
+        `checkpoint` is the copy's offset, and each copy's check made to match."""
         image = bytearray(data)
         volume = writer.Volume(data)
-        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
-
-        image[at + 24 : at + 32] = (volume.blocks_used + change).to_bytes(8, "little")
-        block = bytearray(image[at : at + desktopfs.BLOCK_SIZE])
-        block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
-        digest = desktopfs.checksum(bytes(block))
-        image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
-            digest.to_bytes(8, "little")
-        )
+        for at in self.newest(volume):
+            change(image, at)
+            block = bytes(image[at : at + desktopfs.BLOCK_SIZE])
+            check = desktopfs.check_except(block, desktopfs.CHECKPOINT_CHECK_OFFSET)
+            image[at + desktopfs.CHECKPOINT_CHECK_OFFSET : at + desktopfs.CHECKPOINT_CHECK_OFFSET + 16] = (
+                desktopfs.check_bytes(check)
+            )
         return bytes(image)
+
+    # Where a checkpoint keeps its count of used blocks and the first block of its intent log.
+    USED = 56
+    LOG = 64
+
+    def recounted(self, data: bytes, change: int) -> bytes:
+        """The image with its newest checkpoint's count of used blocks changed and its check made to match."""
+        volume = writer.Volume(data)
+
+        def recount(image: bytearray, at: int) -> None:
+            image[at + self.USED : at + self.USED + 8] = (volume.blocks_used + change).to_bytes(8, "little")
+
+        return self.checkpointed(data, recount)
 
     def with_log(self, data: bytes, records: int) -> bytes:
         """The image with its newest checkpoint naming an intent log, as a commit leaves it: a block marked used in the
-        map, the map's checksum and the count of used blocks to match. With `records`, the block holds a log block
-        of that many records changing nothing; without, it holds what it held."""
+        map, the map's check and the count of used blocks to match. With `records`, the block holds a log block of that
+        many records changing nothing; without, it holds what it held."""
         image = bytearray(data)
         volume = writer.Volume(data)
         size = desktopfs.BLOCK_SIZE
-        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * size
 
         # The map is one block at this size, named by the root of its header.
-        fields = list(desktopfs.OBJECT_HEADER.unpack(volume.map))
-        levels, root = fields[2], fields[7]
-        self.assertEqual(levels, 0)
+        self.assertEqual(volume.map.levels, 0)
+        root, _, birth = volume.map.root
         bitmap = bytearray(image[root * size : (root + 1) * size])
         head = max(block for block in range(volume.blocks) if not bitmap[block // 8] & (1 << (block % 8)))
         bitmap[head // 8] |= 1 << (head % 8)
         image[root * size : (root + 1) * size] = bitmap
-        fields[8] = desktopfs.checksum(bytes(bitmap))
-        image[at + desktopfs.CHECKPOINT_MAP_OFFSET : at + desktopfs.CHECKPOINT_MAP_OFFSET + 64] = (
-            desktopfs.OBJECT_HEADER.pack(*fields)
-        )
+        mapped = volume.map._replace(root=(root, desktopfs.check(bytes(bitmap)), birth)).pack()
 
-        image[at + 24 : at + 32] = (volume.blocks_used + 1).to_bytes(8, "little")
-        image[at + desktopfs.CHECKPOINT_LOG_OFFSET : at + desktopfs.CHECKPOINT_LOG_OFFSET + 8] = head.to_bytes(
-            8, "little"
-        )
-        block = bytearray(image[at : at + size])
-        block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
-        image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
-            desktopfs.checksum(bytes(block)).to_bytes(8, "little")
-        )
+        def naming(image: bytearray, at: int) -> None:
+            image[at + desktopfs.CHECKPOINT_MAP_OFFSET : at + desktopfs.CHECKPOINT_MAP_OFFSET + 128] = mapped
+            image[at + self.USED : at + self.USED + 8] = (volume.blocks_used + 1).to_bytes(8, "little")
+            image[at + self.LOG : at + self.LOG + 8] = head.to_bytes(8, "little")
+
+        image = bytearray(self.checkpointed(bytes(image), naming))
 
         if records:
-            # object, size, modified, flags and an empty list of pointers, each
-            record = (desktopfs.OBJECT_ROOT).to_bytes(8, "little") + bytes(24)
+            # object, size, modified, kind, flags, mode, count, each with no pointers
+            record = desktopfs.OBJECT_ROOT.to_bytes(8, "little") + bytes(32)
             body = record * records
             log = bytearray(size)
             desktopfs.LOG_HEADER.pack_into(
-                log, 0, desktopfs.LOG_MAGIC, volume.generation, 0, head - 1, 0, records, len(body)
+                log, 0, desktopfs.LOG_MAGIC, volume.generation, 0, head - 1, bytes(16), records, len(body)
             )
             log[desktopfs.LOG_HEADER.size : desktopfs.LOG_HEADER.size + len(body)] = body
-            digest = desktopfs.checksum(bytes(log))
-            log[desktopfs.LOG_CHECKSUM_OFFSET : desktopfs.LOG_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+            check = desktopfs.check_except(bytes(log), desktopfs.LOG_CHECK_OFFSET)
+            log[desktopfs.LOG_CHECK_OFFSET : desktopfs.LOG_CHECK_OFFSET + 16] = desktopfs.check_bytes(check)
             image[head * size : (head + 1) * size] = log
 
         return bytes(image)
@@ -470,7 +493,7 @@ class CheckerTest(ImageTest):
         writer.place(root, "/Apps/one", self.file(b"first"))
         blocks = self.SIZE // desktopfs.BLOCK_SIZE
         _, occupancy = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, None)
-        spare = blocks - 1
+        spare = blocks - desktopfs.ROOT_AREA_BLOCKS - 1
         occupancy[spare // 8] |= 1 << (spare % 8)
         image, _ = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy)
 
@@ -478,24 +501,26 @@ class CheckerTest(ImageTest):
         self.assertEqual(volume.check(), [])
         self.assertTrue(any("1 more are reached by nothing" in note for note in volume.notes), volume.notes)
 
-    def test_a_damaged_checkpoint_is_not_believed(self) -> None:
+    def test_a_checkpoint_damaged_in_both_copies_is_not_believed(self) -> None:
         image = bytearray(self.sound_image())
         volume = writer.Volume(bytes(image))
-        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
 
-        # The generation stays, so the slot still claims to be the newest; only its contents rot.
-        image[at + 40] ^= 0xFF
+        # The generation stays, so each copy still claims to be the newest; only their contents rot.
+        for at in self.newest(volume):
+            image[at + 40] ^= 0xFF
 
-        # There is no older generation on a freshly written volume, so the only checkpoint is now
-        # unreadable and the mount has to refuse rather than use it.
+        # There is no older generation on a freshly written volume, so the only checkpoint is now unreadable and the
+        # mount has to refuse rather than use it.
         with self.assertRaises(SystemExit):
             writer.Volume(bytes(image))
 
     def test_an_image_with_no_readable_checkpoint_is_refused(self) -> None:
         image = bytearray(self.sound_image())
-        for slot in range(desktopfs.CHECKPOINT_COUNT):
-            at = (desktopfs.CHECKPOINT_FIRST + slot) * desktopfs.BLOCK_SIZE
-            image[at : at + 8] = (0).to_bytes(8, "little")
+        blocks = len(image) // desktopfs.BLOCK_SIZE
+        for end in (False, True):
+            for slot in range(desktopfs.CHECKPOINT_COUNT):
+                at = desktopfs.root_block(blocks, desktopfs.CHECKPOINT_FIRST + slot, end) * desktopfs.BLOCK_SIZE
+                image[at : at + 8] = (0).to_bytes(8, "little")
 
         with self.assertRaises(SystemExit):
             writer.Volume(bytes(image))
@@ -504,33 +529,35 @@ class CheckerTest(ImageTest):
         with self.assertRaises(SystemExit):
             writer.Volume(bytes(self.SIZE))
 
-    def checkpointed(self, data: bytes, change) -> bytes:
-        """The image with `change(image, checkpoint)` applied, where `checkpoint` is the offset of the newest
-        checkpoint, and that checkpoint's checksum made to match."""
-        image = bytearray(data)
-        volume = writer.Volume(data)
-        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
-        change(image, at)
-
-        block = bytearray(image[at : at + desktopfs.BLOCK_SIZE])
-        block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
-        digest = desktopfs.checksum(bytes(block))
-        image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
-            digest.to_bytes(8, "little")
-        )
-        return bytes(image)
-
     def test_every_block_is_born_in_the_first_generation(self) -> None:
         volume = writer.Volume(self.sound_image())
-        headers = [volume.table, volume.map] + [volume.header(obj) for _, obj, _, _ in volume.entries(2)]
-        self.assertEqual({desktopfs.OBJECT_HEADER.unpack(header)[9] for header in headers}, {1})
+        headers = [volume.table, volume.objects, volume.map] + [
+            volume.header(obj) for _, obj, _, _ in volume.entries(2)
+        ]
+        self.assertEqual({header.root[2] for header in headers}, {1})
+
+    def test_an_object_map_that_disagrees_with_the_table_is_caught(self) -> None:
+        data = self.sound_image()
+        volume = writer.Volume(data)
+        block, _, birth = volume.objects.root
+        numbers = bytearray(data[block * desktopfs.BLOCK_SIZE : (block + 1) * desktopfs.BLOCK_SIZE])
+        numbers[0] &= ~(1 << desktopfs.OBJECT_ROOT)
+        image = bytearray(data)
+        image[block * desktopfs.BLOCK_SIZE : (block + 1) * desktopfs.BLOCK_SIZE] = numbers
+        mapped = volume.objects._replace(root=(block, desktopfs.check(bytes(numbers)), birth)).pack()
+
+        def remapping(image: bytearray, at: int) -> None:
+            image[at + desktopfs.CHECKPOINT_OBJECTS_OFFSET : at + desktopfs.CHECKPOINT_OBJECTS_OFFSET + 128] = mapped
+
+        faults = writer.Volume(self.checkpointed(bytes(image), remapping)).check()
+        self.assertTrue(any("object map has number 2 free" in fault for fault in faults), faults)
 
     def test_a_block_born_after_its_checkpoint_is_caught(self) -> None:
         # The object table is one block on a volume this small, so its root is its data block, and a later birth there
-        # is in no node a checksum covers but the checkpoint's.
+        # is in no node a check covers but the checkpoint's.
         def later(image: bytearray, at: int) -> None:
-            birth = at + desktopfs.CHECKPOINT_TABLE_OFFSET + desktopfs.OBJECT_HEADER_SIZE - 8
-            image[birth : birth + 8] = (7).to_bytes(8, "little")
+            birth = at + desktopfs.CHECKPOINT_TABLE_OFFSET + 72 + 8
+            image[birth : birth + 6] = (7).to_bytes(6, "little")
 
         faults = writer.Volume(self.checkpointed(self.sound_image(), later)).check()
         self.assertTrue(any("born in generation 7, after the checkpoint" in fault for fault in faults), faults)
@@ -541,27 +568,27 @@ class CheckerTest(ImageTest):
         data = self.sound_image()
         volume = writer.Volume(data)
         listed = volume.walk(volume.header(volume.entries(2)[1][1]))[0]
-        holder = volume.blocks - 1
+        holder = volume.blocks - desktopfs.ROOT_AREA_BLOCKS - 1
 
         list_block = bytearray(desktopfs.BLOCK_SIZE)
         desktopfs.FREED.pack_into(list_block, 0, listed, 1)
 
         recorded = bytearray(volume.read(volume.map).ljust(desktopfs.BLOCK_SIZE, b"\0"))
         recorded[holder // 8] |= 1 << (holder % 8)
-        (_, _, _, _, _, _, _, map_block, _, _) = desktopfs.OBJECT_HEADER.unpack(volume.map)
+        map_block, _, map_birth = volume.map.root
 
         image = bytearray(data)
         image[holder * desktopfs.BLOCK_SIZE : (holder + 1) * desktopfs.BLOCK_SIZE] = list_block
         image[map_block * desktopfs.BLOCK_SIZE : (map_block + 1) * desktopfs.BLOCK_SIZE] = recorded
+        mapped = volume.map._replace(root=(map_block, desktopfs.check(bytes(recorded)), map_birth)).pack()
+        dead = desktopfs.Header(
+            kind=desktopfs.TYPE_FILE, size=desktopfs.FREED.size, root=(holder, desktopfs.check(bytes(list_block)), 1)
+        ).pack()
 
         def listing(image: bytearray, at: int) -> None:
-            mapped = at + desktopfs.CHECKPOINT_MAP_OFFSET
-            image[mapped + 48 : mapped + 56] = desktopfs.checksum(bytes(recorded)).to_bytes(8, "little")
-            image[at + 24 : at + 32] = (volume.blocks_used + 1).to_bytes(8, "little")
-            dead = at + desktopfs.CHECKPOINT_DEAD_OFFSET
-            image[dead : dead + desktopfs.OBJECT_HEADER_SIZE] = desktopfs.OBJECT_HEADER.pack(
-                desktopfs.TYPE_FILE, 0, 0, desktopfs.FREED.size, 0, 0, 0, holder, desktopfs.checksum(list_block), 1
-            )
+            image[at + desktopfs.CHECKPOINT_MAP_OFFSET : at + desktopfs.CHECKPOINT_MAP_OFFSET + 128] = mapped
+            image[at + self.USED : at + self.USED + 8] = (volume.blocks_used + 1).to_bytes(8, "little")
+            image[at + desktopfs.CHECKPOINT_DEAD_OFFSET : at + desktopfs.CHECKPOINT_DEAD_OFFSET + 128] = dead
 
         faults = writer.Volume(self.checkpointed(bytes(image), listing)).check()
         self.assertTrue(any("is on a dead list and in use" in fault for fault in faults), faults)
@@ -606,10 +633,7 @@ class UpdateTest(unittest.TestCase):
         number = desktopfs.OBJECT_ROOT
         for part in path.split("/")[1:]:
             number = {name: obj for name, obj, _, _ in volume.entries(number)}[part]
-        return {
-            name: desktopfs.mode_of(desktopfs.OBJECT_HEADER.unpack(volume.header(obj))[1])
-            for name, obj, _, _ in volume.entries(number)
-        }
+        return {name: volume.header(obj).mode for name, obj, _, _ in volume.entries(number)}
 
     def test_entries_join_what_the_volume_held(self) -> None:
         boot = self.image.read_bytes()[: self.OFFSET]

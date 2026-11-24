@@ -26983,7 +26983,7 @@ static desktop::base::Task askDataDiscards(desktop::base::Executor &executor, in
 
 // The flags of the newest checkpoint on the build's data volume, read from the partition it is
 // mounted from (services/desktopfs/desktopfs.h: four slots from block 1, the generation at 0 and
-// the flags at 48 of each). `found` stays false if they could not be read.
+// the flags at 72 of each). `found` stays false if they could not be read.
 static desktop::base::Task readDataCheckpointFlags(desktop::base::Executor &executor,
                                                    uint64_t &flags, bool &found) {
   desktop::base::Channel volumes;
@@ -27023,7 +27023,7 @@ static desktop::base::Task readDataCheckpointFlags(desktop::base::Executor &exec
         uint64_t generation = 0;
         uint64_t slotFlags = 0;
         memcpy(&generation, slot.bytes, sizeof(generation));
-        memcpy(&slotFlags, slot.bytes + 48, sizeof(slotFlags));
+        memcpy(&slotFlags, slot.bytes + 72, sizeof(slotFlags));
         if (generation > newest) {
           newest = generation;
           flags = slotFlags;

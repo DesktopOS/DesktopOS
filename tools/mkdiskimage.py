@@ -75,7 +75,7 @@ class Volume_:
         if len(superblock) < SUPERBLOCK.size or superblock[:8] != MAGIC:
             raise SystemExit(f"mkdiskimage: {path} holds no desktopfs volume at {offset}, so --volume-offset is wrong")
 
-        _, _, block_size, blocks, identity, label, _, _, _, sealed = SUPERBLOCK.unpack(superblock)
+        _, _, block_size, blocks, identity, label, *_, sealed = SUPERBLOCK.unpack(superblock)
         if block_size != BLOCK_SIZE:
             raise SystemExit(f"mkdiskimage: {path} uses {block_size}-byte blocks, not {BLOCK_SIZE}")
 

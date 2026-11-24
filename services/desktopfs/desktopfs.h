@@ -19,31 +19,45 @@
 // not, so the awaits live in one file and the byte layout in another.
 //
 // The structures are described in services/storage.md. tools/desktopfs.py implements the same
-// layout in Python, and the two must agree byte for byte. The writer there computes every checksum
+// layout in Python, and the two must agree byte for byte. The writer there computes every check
 // and the reader here recomputes them, so a disagreement produces a volume that fails to mount
 // rather than one that reads wrongly. EmptyVolume is the one volume written here whole, and
 // tools/emptyvolume_test.py checks it against what the writer there makes.
 namespace desktop::filesystem::desktopfs {
 
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'F', 'S', '\0', '\0'};
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 
 // Equal to a page, since the cache is page-granular and a mismatched block size would make every
 // fill straddle blocks.
 constexpr uint32_t kBlockSize = 4096;
 
-// A pointer is a block number, the hash of its contents and the generation it was born in, then
-// eight bytes written as zero that keep the fanout a power of two. A node block holds exactly this
-// many pointers with no header: a header would make the fanout 127, turning each tree-walk index
-// step from a shift into a division.
+// A pointer is a block number and flags, a birth and a key generation, then a 128-bit check of the
+// block. A node block holds exactly this many pointers with no header: a header would make the
+// fanout 127, turning each tree-walk index step from a shift into a division.
 constexpr uint32_t kPointerSize = 32;
 constexpr uint32_t kFanout = kBlockSize / kPointerSize;
 constexpr unsigned kFanoutShift = 7;
 static_assert(kFanout == (1u << kFanoutShift));
 
+// Block numbers and births are 48 bits, which leaves the top sixteen of each eight bytes for the
+// pointer's flags and its key generation. 2^48 blocks of 4 KiB is 1 EiB.
+constexpr uint64_t kPointerFieldMask = (uint64_t{1} << 48) - 1;
+
+// The root area: the superblock, the checkpoint slots and the key area, which the volume holds
+// twice, at its start and, reversed, at its end, so each copy's superblock is at one end of the
+// volume. A bad sector in one copy leaves the other. See rootBlock().
 constexpr uint64_t kSuperblockBlock = 0;
 constexpr uint64_t kCheckpointFirst = 1;
 constexpr uint32_t kCheckpointCount = 4;
+constexpr uint64_t kKeyAreaFirst = kCheckpointFirst + kCheckpointCount;
+constexpr uint32_t kKeyAreaBlocks = 4;
+constexpr uint64_t kRootAreaBlocks = kKeyAreaFirst + kKeyAreaBlocks;
+
+// Where block `at` of the root area is, in the copy at the volume's start or the one at its end.
+inline uint64_t rootBlock(uint64_t blockCount, uint64_t at, bool end) {
+  return end ? blockCount - 1 - at : at;
+}
 
 // Object zero is never allocated: DirectoryEntry.inode must be nonzero, since zero inodes make
 // programs such as zsh misidentify directories (zsh concluded it was in $HOME everywhere). Nor is
@@ -59,39 +73,34 @@ constexpr uint16_t kTypeFile = 1;
 constexpr uint16_t kTypeDirectory = 2;
 constexpr uint16_t kTypeSymlink = 3;
 
-// What an object written before modes were stored records instead of one: whether it may be run
-// and whether it may be written. Neither is written any more; see ObjectHeader::mode.
-constexpr uint16_t kFlagExecutable = 1 << 0;
-constexpr uint16_t kFlagReadOnly = 1 << 1;
-
 // Whether this object's bytes are stored compressed. Its tree then covers the compressed stream
 // rather than the file, which is why the header carries both lengths.
-constexpr uint16_t kFlagCompressed = 1 << 2;
+constexpr uint16_t kFlagCompressed = 1 << 0;
 
-// Whether the flags' top twelve bits hold the object's permission bits (07777), as st_mode has them
-// below its type. See services/storage.md#metadata-and-images.
-constexpr uint16_t kFlagMode = 1 << 3;
-constexpr unsigned kModeShift = 4;
+// The permission bits an object header records, as st_mode has them below its type.
 constexpr uint16_t kModeMask = 07777;
-
-// The mode of an object written before modes were stored: the owner's alone, readable, writable
-// and runnable, as everything was, and private, as nothing said otherwise. The legacy read-only
-// flag, which no writer set, takes the write bit away.
-constexpr uint16_t kLegacyMode = 0700;
 
 // How much of a file one compressed chunk covers. Equal to a read buffer, so a chunk is one
 // transfer and one decompression, and equal to what a page fault requests from the pager, so the
 // cache's run and the format's run coincide.
 constexpr uint64_t kChunkSize = 16 * kBlockSize;
 
-constexpr size_t kObjectHeaderSize = 64;
+constexpr size_t kObjectHeaderSize = 128;
 
-// One snapshot: a kept root, its dead list and its name. Fixed width rather than packed like a
-// directory record, since there are few and nothing gains from packing them.
-constexpr size_t kSnapshotRecordSize = 512;
-constexpr size_t kMaximumSnapshotName = 168;
+// Times are recorded in nanoseconds since the epoch.
+constexpr uint64_t kNanoseconds = 1000000000;
 
-// One dead list entry: a block and the generation it was born in.
+// One snapshot: a kept root, its dead list, its name and its identity. Fixed width rather than
+// packed like a directory record, since there are few and nothing gains from packing them.
+constexpr size_t kSnapshotRecordSize = 1024;
+constexpr size_t kMaximumSnapshotName = 255;
+
+// Who took a snapshot.
+constexpr uint16_t kSnapshotTaken = 1;
+constexpr uint16_t kSnapshotAutomatic = 2;
+constexpr uint16_t kSnapshotReceived = 3;
+
+// One dead list or kept list entry: a block and the generation it was born in.
 constexpr size_t kFreedSize = 16;
 
 constexpr size_t kDirectoryRecordSize = 16;
@@ -106,12 +115,20 @@ constexpr uint32_t kMaximumLevels = 5;
 // The size of the volume's cryptographic digest in bytes.
 constexpr size_t kDigestSize = 32;
 
-// SHA-256, for what xxHash64 cannot do.
+// How a volume checks its blocks: what the superblock records, and what every pointer's check is.
+constexpr uint16_t kChecksXxh3 = 1;
+
+// The features a volume may use, which the checkpoint records. A build mounts no volume that uses
+// one it does not know, so a fallback to an older build refuses a volume rather than misreading it.
+// None is defined yet.
+constexpr uint64_t kKnownFeatures = 0;
+
+// SHA-256, for what XXH3 cannot do.
 //
-// A pointer's checksum catches bad sectors and misdirected writes, but not deliberate tampering,
-// since xxHash64 is not collision resistant. Sealing an install asks a different question (is this
-// the volume that was built?), once, of a volume written once, so it can afford a much more
-// expensive hash.
+// A pointer's check catches bad sectors and misdirected writes, but not deliberate tampering, since
+// XXH3 is not collision resistant. Sealing an install asks a different question (is this the
+// volume that was built?), once, of a volume written once, so it can afford a much more expensive
+// hash.
 class Digest {
 public:
   Digest();
@@ -128,24 +145,34 @@ private:
   size_t holding_ = 0;
 };
 
-// xxHash64 over a whole block.
+// A block's 128-bit check.
+struct Check {
+  uint64_t low = 0;
+  uint64_t high = 0;
+
+  bool operator==(const Check &) const = default;
+};
+
+// XXH3-128 of one block, with the default secret and no seed, as `xxh128sum` computes it.
 //
 // Chosen for speed and for being easy to match across two implementations, not for cryptographic
-// strength: it detects bad sectors and misdirected writes, which is a pointer checksum's job.
-// Sealing uses a different hash over different data.
-uint64_t checksum(const uint8_t *data, size_t length);
+// strength: it detects bad sectors and misdirected writes, which is a pointer check's job. Sealing
+// uses a different hash over different data.
+Check check(const uint8_t block[kBlockSize]);
 
-// One pointer: the block, the hash of its contents, and its birth, the generation the next commit
-// had when the block was taken. No checkpoint older than its birth can name it. Block zero is a
-// hole.
+// One pointer: the block and the check of its contents, its birth, the generation the next commit
+// had when the block was taken, and the key generation it is encrypted under, zero for the clear.
+// No checkpoint older than its birth can name it. Block zero is a hole.
 //
 // A snapshot is a checkpoint, so a block born after the newest snapshot is in none, and the volume
 // can reuse it as soon as it stops using it; one born no later may be held by a snapshot, and goes
 // on a dead list instead. See services/storage.md.
 struct Pointer {
   uint64_t block = 0;
-  uint64_t hash = 0;
+  Check check;
   uint64_t birth = 0;
+  uint16_t flags = 0;
+  uint16_t key = 0;
 };
 
 // A dead list entry: a block the volume stopped using while a snapshot may still hold it, and its
@@ -160,9 +187,25 @@ struct ObjectHeader {
   uint16_t type = kTypeNone;
   uint16_t flags = 0;
   uint32_t levels = 0;
+  uint16_t permissions = 0;
   uint64_t size = 0;
+
+  // In nanoseconds since the epoch.
   uint64_t modified = 0;
   uint64_t created = 0;
+
+  // The generation of the commit that first published the object; with its number, its identity.
+  uint64_t born = 0;
+
+  // The directory that names it. The root names itself.
+  uint64_t parent = 0;
+
+  // The generations of the commits that last changed its bytes, last changed anything of it, and
+  // last gave it another file's tree.
+  uint64_t contents = 0;
+  uint64_t changed = 0;
+  uint64_t grafted = 0;
+
   Pointer root;
 
   // The number of bytes the tree holds, which differs from the file length when compressed. Zero
@@ -171,19 +214,8 @@ struct ObjectHeader {
 
   bool compressed() const { return (flags & kFlagCompressed) != 0; }
 
-  // The permission bits, recorded or, for an object written before they were, kLegacyMode.
-  uint16_t mode() const {
-    if (flags & kFlagMode) {
-      return static_cast<uint16_t>((flags >> kModeShift) & kModeMask);
-    }
-    return (flags & kFlagReadOnly) ? (kLegacyMode & ~0200) : kLegacyMode;
-  }
-
-  // Records `mode`, replacing the legacy flags it supersedes.
-  void setMode(uint16_t mode) {
-    flags = static_cast<uint16_t>((flags & kFlagCompressed) | kFlagMode |
-                                  ((mode & kModeMask) << kModeShift));
-  }
+  uint16_t mode() const { return permissions & kModeMask; }
+  void setMode(uint16_t mode) { permissions = mode & kModeMask; }
 
   // The number of data blocks the object covers, which bounds every walk. The tree covers what is
   // stored, not the file length, and the two differ for compressed objects.
@@ -193,21 +225,27 @@ struct ObjectHeader {
   }
 };
 
-// The contents of block 0, written once; everything that changes is in a checkpoint.
+// The contents of the superblock, written once, at both ends of the volume; everything that
+// changes is in a checkpoint.
 struct Superblock {
   // The format version the volume was written in, set whenever the magic matches, even when
   // readSuperblock then refuses it. Only kVersion is read: there is no compatibility with other
   // versions, and a volume written in one is reformatted rather than converted.
   uint32_t version = 0;
   uint64_t blockCount = 0;
-  uint64_t checkpointFirst = 0;
-  uint32_t checkpointCount = 0;
   std::string label;
 
   // The volume's UUID, in the order its canonical text names the bytes, and that text as the
   // volume's identity: `desktopfs:` and the UUID.
   uint8_t uuid[kUuidSize] = {};
   std::string identifier;
+
+  // How every pointer checks its block.
+  uint16_t checks = kChecksXxh3;
+
+  // The distance between a mirrored block and its copy, a power of two; see
+  // services/desktopfs-format-proposal.md#mirrored-metadata. Nothing is mirrored yet.
+  uint64_t mirror = 0;
 
   // The digest of the volume as built, or all zeros if unsealed.
   //
@@ -220,19 +258,21 @@ struct Superblock {
 
 // One checkpoint slot. The headers of the volume's own structures are stored here rather than in
 // the object table, which is where the recursion stops. A snapshot keeps an object table and what
-// it reaches, so the free map, the snapshot table and the dead lists are in none.
+// it reaches, so the object map, the free map, the snapshot table and the lists are in none.
 struct Checkpoint {
   uint64_t generation = 0;
+
+  // The key generation the rest of the checkpoint is encrypted under, zero for the clear.
+  uint16_t key = 0;
+
+  // When the volume was made, in nanoseconds since the epoch, which every commit carries forward.
+  uint64_t time = 0;
+
+  // Which kKnownFeatures the volume uses.
+  uint64_t features = 0;
+
   uint64_t nextObject = 0;
   uint64_t blocksUsed = 0;
-  uint64_t time = 0;
-  ObjectHeader table;
-  ObjectHeader map;
-  ObjectHeader snapshots;
-
-  // The live volume's dead list: blocks it stopped using since the newest snapshot that were born
-  // no later than it, which that snapshot may hold.
-  ObjectHeader dead;
 
   // The first block of this checkpoint's intent log, which the commit that wrote it took and marked
   // used, or zero for none: what fsync made durable since, which a mount replays. Zero in a volume
@@ -241,6 +281,26 @@ struct Checkpoint {
 
   // kCheckpointDiscarded or not. Zero in a volume the host writer or EmptyVolume writes.
   uint64_t flags = 0;
+
+  ObjectHeader table;
+
+  // A bit for each object number, set when the number is in use or is never allocated (0 and 1), so
+  // a mount finds the free numbers without reading the table.
+  ObjectHeader objects;
+
+  ObjectHeader map;
+  ObjectHeader snapshots;
+
+  // The live volume's dead list: blocks it stopped using since the newest snapshot that were born
+  // no later than it, which that snapshot may hold.
+  ObjectHeader dead;
+
+  // Runs of blocks more than one file names. None yet.
+  ObjectHeader shared;
+
+  // Blocks open orphans hold that a snapshot may hold too, entries as the dead list's, which a
+  // mount moves onto the live dead list. None yet.
+  ObjectHeader kept;
 };
 
 // Every block free before the commit that wrote this checkpoint had been discarded, so a mount
@@ -249,14 +309,17 @@ struct Checkpoint {
 constexpr uint64_t kCheckpointDiscarded = 1;
 
 // The intent log. Each block holds this header, then records, and is written whole, once, to the
-// block the one before named as `next`, so a torn write fails its checksum and ends the log.
+// block the one before named as `next`, so a torn write fails its check and ends the log.
 constexpr char kLogMagic[8] = {'D', 'T', 'O', 'P', 'L', 'O', 'G', '\0'};
-constexpr size_t kLogHeaderSize = 48;
+constexpr size_t kLogHeaderSize = 56;
 
-// A record: one file's length, time and flags, then each data pointer it changed since the
-// checkpoint, by index. 32 bytes, then 40 per pointer.
-constexpr size_t kLogRecordSize = 32;
+// A record: what it records, then one file's length, time, flags and mode, then each data pointer
+// it changed since the checkpoint, by index. 40 bytes, then 40 per pointer.
+constexpr size_t kLogRecordSize = 40;
 constexpr size_t kLogEntrySize = 8 + kPointerSize;
+
+// The one kind of record: a file's data and length.
+constexpr uint16_t kLogData = 1;
 
 struct LogEntry {
   uint64_t index = 0;
@@ -264,10 +327,12 @@ struct LogEntry {
 };
 
 struct LogRecord {
+  uint16_t kind = kLogData;
   uint64_t object = 0;
   uint64_t size = 0;
   uint64_t modified = 0;
   uint16_t flags = 0;
+  uint16_t mode = 0;
   std::vector<LogEntry> entries;
 
   size_t bytes() const { return kLogRecordSize + (entries.size() * kLogEntrySize); }
@@ -283,18 +348,27 @@ struct LogBlock {
   std::vector<LogRecord> records;
 };
 
-// Fills a block with a log block and computes its checksum. False, writing nothing, if the records
-// do not fit.
+// Fills a block with a log block and computes its check. False, writing nothing, if the records do
+// not fit.
 bool writeLogBlock(uint8_t *block, const LogBlock &from);
 
 // Reads a log block. False for anything but the block `sequence` of the log of checkpoint
-// `generation` whose checksum matches, which is where a log ends.
+// `generation` whose check matches, which is where a log ends.
 bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, LogBlock &into);
 
 // One snapshot. A generation of zero is an unused slot.
 struct Snapshot {
   uint64_t generation = 0;
+
+  // In nanoseconds since the epoch.
   uint64_t time = 0;
+
+  uint16_t kind = kSnapshotTaken;
+
+  // Names the snapshot across volumes, and for a received one, the snapshot it was received from.
+  uint8_t uuid[kUuidSize] = {};
+  uint8_t source[kUuidSize] = {};
+
   ObjectHeader table;
 
   // Blocks the volume stopped using between the snapshot before this one and this one that were
@@ -313,12 +387,12 @@ struct Record {
   std::string name;
 };
 
-// Reads block zero. False for anything that is not a volume of this format, which is a normal
+// Reads a superblock. False for anything that is not a volume of this format, which is a normal
 // result used to match volumes to formats, not a failure.
 bool readSuperblock(const uint8_t *block, Superblock &into);
 
-// Reads one checkpoint slot. False for a slot never written or with a bad checksum; either way a
-// mount cannot use it.
+// Reads one checkpoint slot. False for a slot never written or with a bad check; either way a mount
+// cannot use it.
 bool readCheckpoint(const uint8_t *block, Checkpoint &into);
 
 // Reads an object header from an object table block. False for an implausible header: an unknown
@@ -350,23 +424,23 @@ bool readRecord(const uint8_t *block, size_t &offset, Record &into);
 // about to be written. Nothing here reads a disk either.
 void writeObjectHeader(uint8_t *at, const ObjectHeader &from);
 
-// Fills a block with a checkpoint and computes its checksum. The caller chooses the slot from the
+// Fills a block with a checkpoint and computes its check. The caller chooses the slot from the
 // generation.
 void writeCheckpoint(uint8_t *block, const Checkpoint &from);
 
-// Fills block 0 with a superblock of this version and computes its checksum. `from.identifier` is
-// not read: the UUID is the identity.
+// Fills a block with a superblock of this version and computes its check. `from.identifier` is not
+// read: the UUID is the identity.
 void writeSuperblock(uint8_t *block, const Superblock &from);
 
 // A volume holding nothing but an empty root directory, laid out as tools/mkdesktopfs.py lays out
-// one made with no entries, byte for byte: the superblock, the checkpoint slots with generation 1
-// in its slot, the root directory's one block, the free map, its tree, and the object table. Those
-// are the volume's first used() blocks, and the map marks every block after them free, so they are
-// all a writer writes: nothing reads a free block.
+// one made with no entries, byte for byte: the root area, the root directory's one block, the free
+// map, its tree, the object map and the object table, then the root area's copy at the end of the
+// volume. Those are the blocks below used() and from tail() on, and the map marks every other block
+// free, so they are all a writer writes: nothing reads a free block.
 //
-// The slots generation 1 does not use are blocks of zeros rather than blocks to skip, since a
-// device can hold an earlier volume's checkpoints, and a mount would choose one with a higher
-// generation.
+// The slots generation 1 does not use, and the key area, are blocks of zeros rather than blocks to
+// skip, since a device can hold an earlier volume's checkpoints, and a mount would choose one with
+// a higher generation.
 class EmptyVolume {
 public:
   // False if `blockCount` blocks cannot hold the volume with a block to spare, which is the
@@ -376,7 +450,10 @@ public:
 
   uint64_t used() const { return used_; }
 
-  // The contents of a block below used().
+  // The first block of the root area's copy at the end, which runs to the volume's end.
+  uint64_t tail() const { return superblock_.blockCount - kRootAreaBlocks; }
+
+  // The contents of a block below used() or from tail() on.
   void fill(uint64_t block, uint8_t into[kBlockSize]) const;
 
 private:
@@ -391,6 +468,7 @@ private:
   uint64_t used_ = 0;
   uint64_t rootBlock_ = 0;
   uint64_t tableBlock_ = 0;
+  uint64_t objectsBlock_ = 0;
 
   // The free map's tree, from its data blocks up: the pointers at each level, and the block the
   // first of each level after the data is in. Those of a level are in consecutive blocks.
@@ -399,8 +477,8 @@ private:
 };
 
 // The offsets of the two fields excluded from a seal, which every seal computation must agree on.
-constexpr size_t kSuperChecksumOffset = 112;
-constexpr size_t kSuperDigestOffset = 120;
+constexpr size_t kSuperCheckOffset = 128;
+constexpr size_t kSuperDigestOffset = 144;
 
 // Which slot of a level-`level` node covers data block `index` of an object. Level one is the node
 // whose pointers name data blocks.

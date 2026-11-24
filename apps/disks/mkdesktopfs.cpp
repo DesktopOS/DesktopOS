@@ -266,11 +266,11 @@ desktop::base::Async<bool> flush(partitions::Disk &disk, const char *name) {
   co_return true;
 }
 
-// Writes the volume's blocks after the first, then the first, each followed by a flush, so a
-// superblock naming the new volume is on the device only once everything it describes is. Until
-// then block 0 is as it was, or discarded, and a mount accepts nothing, or, over a desktopfs volume
-// of the same size, this empty one under that one's label and identity. Pointer checksums refuse a
-// checkpoint whose blocks were not all written.
+// Writes the volume's blocks but its two superblocks, then the superblocks, each followed by a
+// flush, so a superblock naming the new volume is on the device only once everything it describes
+// is. Until then the superblocks are as they were, or discarded, and a mount accepts nothing, or,
+// over a desktopfs volume of the same size, this empty one under that one's label and identity.
+// Pointer checks refuse a checkpoint whose blocks were not all written.
 desktop::base::Async<bool> writeVolume(partitions::Disk &disk, const desktopfs::EmptyVolume &volume,
                                        const char *name) {
   auto buffer = co_await partitions::borrow(disk, kChunk);
@@ -278,24 +278,35 @@ desktop::base::Async<bool> writeVolume(partitions::Disk &disk, const desktopfs::
     co_return false;
   }
 
+  // The blocks from the root area to used(), and the copy of the root area at the end but its last
+  // block, which is the superblock's copy.
+  auto last = volume.tail() + desktopfs::kRootAreaBlocks - 1;
+  const std::pair<uint64_t, uint64_t> runs[] = {{1, volume.used()}, {volume.tail(), last}};
   constexpr uint64_t kPerChunk = kChunk / desktopfs::kBlockSize;
-  for (uint64_t first = 1; first < volume.used(); first += kPerChunk) {
-    auto count = std::min(kPerChunk, volume.used() - first);
-    for (uint64_t block = 0; block < count; ++block) {
-      volume.fill(first + block, buffer->bytes + block * desktopfs::kBlockSize);
-    }
-    if (!co_await partitions::transfer(disk, true, first * desktopfs::kBlockSize,
-                                       count * desktopfs::kBlockSize, *buffer)) {
-      co_return false;
+  for (const auto &[from, to] : runs) {
+    for (auto first = from; first < to; first += kPerChunk) {
+      auto count = std::min(kPerChunk, to - first);
+      for (uint64_t block = 0; block < count; ++block) {
+        volume.fill(first + block, buffer->bytes + block * desktopfs::kBlockSize);
+      }
+      if (!co_await partitions::transfer(disk, true, first * desktopfs::kBlockSize,
+                                         count * desktopfs::kBlockSize, *buffer)) {
+        co_return false;
+      }
     }
   }
   if (!co_await flush(disk, name)) {
     co_return false;
   }
 
-  volume.fill(desktopfs::kSuperblockBlock, buffer->bytes);
-  co_return co_await partitions::transfer(disk, true, 0, desktopfs::kBlockSize, *buffer) &&
-      co_await flush(disk, name);
+  for (auto block : {desktopfs::kSuperblockBlock, last}) {
+    volume.fill(block, buffer->bytes);
+    if (!co_await partitions::transfer(disk, true, block * desktopfs::kBlockSize,
+                                       desktopfs::kBlockSize, *buffer)) {
+      co_return false;
+    }
+  }
+  co_return co_await flush(disk, name);
 }
 
 desktop::base::Task run(desktop::base::Executor &executor, const Options &options, int &result) {
@@ -404,7 +415,8 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
       executor.stop();
       co_return;
     }
-    printf("  wrote %llu blocks.\n", static_cast<unsigned long long>(volume.used()));
+    printf("  wrote %llu blocks.\n",
+           static_cast<unsigned long long>(volume.used() + desktopfs::kRootAreaBlocks));
     fflush(stdout);
 
     // Closing the claim returns the partition, and the VFS mounts what was written.

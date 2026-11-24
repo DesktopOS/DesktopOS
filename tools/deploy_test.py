@@ -409,14 +409,22 @@ class RenewUserTest(unittest.TestCase):
 
         return user, commands, written
 
+    @staticmethod
+    def superblock(blocks: int = 1000) -> bytes:
+        head = desktopfs.MAGIC + bytes(8) + blocks.to_bytes(8, "little")
+        return head + bytes(desktopfs.BLOCK_SIZE - len(head))
+
     def test_the_superblock_is_rewritten_in_place_with_the_identity_returned(self) -> None:
-        superblock = desktopfs.MAGIC + bytes(desktopfs.BLOCK_SIZE - len(desktopfs.MAGIC))
+        superblock = self.superblock()
         user, commands, written = self.renew(superblock)
 
-        block = f"{PARTITIONS[2]['offset'] // desktopfs.BLOCK_SIZE}"
+        block = PARTITIONS[2]["offset"] // desktopfs.BLOCK_SIZE
         self.assertIn(f"iseek={block}", commands[0])
         self.assertIn(f"oseek={block}", commands[1])
         self.assertIn("of=/dev/rdisk4", commands[1])
+
+        # And its copy at the volume's last block.
+        self.assertIn(f"oseek={block + 999}", commands[2])
 
         self.assertTrue(user.startswith("desktopfs:"))
         identity = uuid.UUID(user.removeprefix("desktopfs:"))
@@ -425,7 +433,7 @@ class RenewUserTest(unittest.TestCase):
         self.assertEqual(written[offset : offset + 16], identity.bytes)
 
     def test_each_renewal_is_a_different_identity(self) -> None:
-        superblock = desktopfs.MAGIC + bytes(desktopfs.BLOCK_SIZE - len(desktopfs.MAGIC))
+        superblock = self.superblock()
         self.assertNotEqual(self.renew(superblock)[0], self.renew(superblock)[0])
 
     def test_a_partition_that_is_not_desktopfs_is_left_alone(self) -> None:

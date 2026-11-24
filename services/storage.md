@@ -15,8 +15,10 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 
 | Location | Contents |
 |---|---|
-| Block 0 | Superblock: geometry, label, UUID and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, checksum, the first block of its [intent log](#the-intent-log), and the headers of the object table, free-space bitmap, snapshot table and the live volume's dead list |
+| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks, and optional seal |
+| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, and two lists not yet used (shared blocks and kept blocks) |
+| Blocks 5–8 | The key area, reserved for [encryption](encryption-proposal.md#the-key-area) and written as zeros |
+| The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
 | Object 2 | Root directory |
 | Remaining objects | Files, directories and symlinks |
@@ -25,21 +27,45 @@ The superblock records the format version, `kVersion` in
 [desktopfs.h](desktopfs/desktopfs.h). A volume written in any other version is
 refused when probed, with an error naming both versions. Nothing converts between
 versions, including a persistent data volume: changing the format means
-reformatting it.
+reformatting it. A checkpoint records the features the volume uses, and a mount
+refuses a volume using one it does not know; none is defined yet.
 
-A pointer contains a block number, its xxHash64 checksum and its *birth*: the
+The root area is kept twice so a bad sector in one copy leaves the other. Probing
+reads block 0, and reads the superblock's copy in the partition's last block only
+when block 0 cannot be read or carries the magic with a check that does not match:
+every writable volume fills its partition, and an earlier volume's copy can outlive
+the partition being formatted as something else. Every commit writes its checkpoint
+to the same slot in both copies before one barrier, and a mount takes the highest
+generation whose check matches among all eight slots.
+
+A pointer contains a block number, a 128-bit check of the block, its *birth*: the
 generation the next commit had when the block was taken, so no checkpoint older than
-its birth can name it (see [Snapshots](#snapshots)). With eight reserved bytes a
-pointer is 32 bytes, and a pointer block holds 128 of them. An object has a 64-byte
-header and a radix tree. Object n's header is at byte offset n × 64 within the object
+its birth can name it (see [Snapshots](#snapshots)), and the generation of the key the
+block is encrypted under, always zero. Block numbers and births are 48 bits, with
+sixteen bits of flags above the block number and the key generation above the birth.
+The check is XXH3-128, as `xxh128sum` computes it, which every read compares. A
+pointer is 32 bytes, and a pointer block holds 128 of them. An object has a 128-byte
+header and a radix tree. Object n's header is at byte offset n × 128 within the object
 table, whose own header, like those of the volume's other structures, is in the
 checkpoint. Those structures are therefore in no object table, so no snapshot keeps
 them.
 
+An object's header holds its type, tree depth, flags, mode, length, modification and
+creation times in nanoseconds since the epoch, its root pointer, and, for a
+[compressed](#compression-and-sealing) file, the length of what its tree holds. It
+also names its *parent*, the directory holding its one name, which a move rewrites in
+the same step as the two directories; the root names itself. Three generations are
+reserved for what [desktopfs version 3](desktopfs-format-proposal.md#object-headers)
+proposes: the commit that first published the object, and the last that changed its
+bytes or anything of it. The host writer gives them generation 1 and the running
+system leaves them as written.
+
 The table is a dense array indexed by object number. A commit rewrites only the
-table blocks holding a slot it changes (see [What a commit writes](#what-a-commit-writes)),
-but mount reads the whole table to find the numbers earlier mounts left free, so its
-cost is the highest number in use, not the number of live objects. Removal therefore
+table blocks holding a slot it changes (see [What a commit writes](#what-a-commit-writes)).
+The *object map* holds a bit for each number, set when its slot in the table the
+checkpoint names is filled, and for 0 and 1, which never are; a commit rewrites the
+map blocks holding a bit it changes. Mount reads the map, a block for every 32,768
+numbers, to find the numbers earlier mounts left free, rather than the table. Removal
 frees the number as well as the blocks: `create` takes the lowest free number, and
 commit drops any run of free numbers off the end of the table. A number may be
 reused by the transaction that freed it, and reused numbers mean an inode identifies
@@ -220,9 +246,9 @@ volume-wide flush is what `Vfs.flush` reaches on every mount, and `sync()` and t
 Power service are its callers; see [power.md](power.md).
 
 Mount reads the checkpoint slots and selects the highest generation with a valid
-checksum, then applies its intent log. Torn checkpoint writes can fall back to the
+check, then applies its intent log. Torn checkpoint writes can fall back to the
 preceding committed state, and that checkpoint's log.
-Pointer checksums detect damaged referenced blocks; they do not provide recovery
+Pointer checks detect damaged referenced blocks; they do not provide recovery
 from every form of corruption. The host tool's `--check` validates images.
 
 ### What a commit writes
@@ -280,23 +306,25 @@ device flushes once. Anything else commits:
 - a volume too full to take the log's next block.
 
 Each checkpoint names the first block of its log, which the commit writing it took
-and marked used in the map it wrote. A log block holds a header, then records. The
+and marked used in the map it wrote. A log block holds a header, then records, each
+starting with its kind; there is one, a file's data and length, and replay stops at a
+record of any other kind. The
 header carries the checkpoint's generation, the block's place in the log, the block
-the next one goes to, which is taken before this one is written, and a checksum.
+the next one goes to, which is taken before this one is written, and a check.
 Each block is written once, to the block the one before named, so a torn write fails
-its checksum and ends the log there. A commit frees the blocks of the log before it,
+its check and ends the log there. A commit frees the blocks of the log before it,
 since it publishes everything they recorded: records are written holding
 `committing_`, so none is written while a commit is. Writing a record does not free
 anything, so a block a record names cannot be reused before the commit that
 publishes it (see `give`).
 
 Mount follows the newest checkpoint's log while each block carries that generation,
-its place and a matching checksum, and applies each record to the object it names
+its place and a matching check, and applies each record to the object it names
 as truncation and writeback would leave it: what lies past the new length freed,
 and each pointer put in place of the one there (`DesktopFormat::replay`). A record's
 data was written before it, with no barrier between, so a volume stopped before the
 barrier may hold the record but not the data. Replay checks each data block against
-its pointer's checksum and stops at the first that does not match: that fsync never
+its pointer's check and stops at the first that does not match: that fsync never
 returned. It also stops at a record naming anything but a file the checkpoint holds,
 and says so. What it applied stays in memory, marked changed, until the next commit
 publishes it, and a mount before then applies it again. The blocks after the first,
@@ -458,7 +486,7 @@ held is the commit that forgets the snapshot. That is the point at which the blo
 could be overwritten anyway, so a discard loses nothing that a durable checkpoint
 or a snapshot reaches. A discarded block reads as
 unspecified contents, and desktopfs never reads a free one. If a bug made it read
-one, the pointer's checksum would catch it, but nothing would recover the data.
+one, the pointer's check would catch it, but nothing would recover the data.
 
 The pass starts after the writeback timer's commit, as a task of its own, one at a
 time (`flusher` and `discardPass` in
@@ -512,8 +540,10 @@ timer starts with the first change. FAT discards nothing.
 
 ## Snapshots
 
-A snapshot retains an object-table header with a name, generation and timestamp.
-`FileSystem.snapshot`, `snapshots` and `forget` take, list and drop them
+A snapshot retains an object-table header with a name, generation, timestamp, a random
+UUID of its own and who took it; the UUID and a source UUID are for
+[send and receive](desktopfs-format-proposal.md#send-and-receive), which do not exist
+yet. `FileSystem.snapshot`, `snapshots` and `forget` take, list and drop them
 ([filesystem.capnp](filesystem.capnp)). A retained root cannot be mounted, read-only
 or as a writable clone.
 
@@ -620,7 +650,7 @@ The object tree addresses an encoded stream containing chunk lengths and data.
 files, and compressed files are read-only.
 
 [tools/lz4.py](../tools/lz4.py) and the guest decoder must agree independently of the
-volume checksums: valid checksums on compressed bytes cannot prove that a decoder
+volume checks: valid checks on compressed bytes cannot prove that a decoder
 produces the intended file. Integration tests therefore read compressed content
 through the running filesystem.
 
@@ -629,7 +659,7 @@ Since nothing will ever use its free space, the writer sizes it to the blocks it
 uses unless `--size` says otherwise. A partition holding one may be larger: the
 volume's extent is the block count in its superblock, which a mount requires the
 partition to hold.
-Digest calculation treats the superblock checksum and seal fields as zero. See the
+Digest calculation treats both superblock copies' check and seal fields as zero. See the
 writer and reader for the exact covered block range. Probing a sealed volume reads
 the digest it claims without checking it; the first mount reads and hashes that
 range before serving anything, and fails with `kBadFormat` if it does not match
@@ -724,11 +754,8 @@ Writes of 4 KB, which toybox's `cp` makes, are bound by each write's
 
 Desktopfs stores file type, permission bits and timestamps, but no ownership, since every
 file belongs to the one user ([permissions](files.md#permissions)). An object's mode is
-in its header's flags, which hold the compressed flag in bit 2: bit 3 says the twelve bits
-above it are the mode (07777, as `st_mode` holds it below the type). An object written
-before modes were stored lacks bit 3 and reads as 0700, less the owner's write bit if the
-read-only flag in bit 1 is set; bit 0, which marked a program, is ignored. Setting a mode
-writes bit 3 and clears bits 0 and 1. Symlink targets are object contents, one block,
+a field of its header, 07777 as `st_mode` holds it below the type. Times are recorded in
+nanoseconds and reported in seconds. Symlink targets are object contents, one block,
 made by `Directory.createLink` or by the host writer, which creates the links used for
 Toybox command names; see [files.md](files.md#symbolic-links). Hard links, quotas,
 extended attributes and atime are unsupported.
@@ -789,13 +816,13 @@ it recognizes on each partition nothing has mounted.
 The volume is `EmptyVolume` in [desktopfs.h](desktopfs/desktopfs.h): what
 `tools/mkdesktopfs.py` writes for a volume with no entries, which
 [emptyvolume_test.py](../tools/emptyvolume_test.py) checks byte for byte on the
-build machine, and checks with that tool's reader. It is the superblock, all four
-checkpoint slots, the root directory's block, the free map and its tree, and the
-object table: eight blocks for a 64 MB volume, and for a larger one, 32 KB more of
-map for every gigabyte. Slots the first checkpoint does not use are written as zeros, since a
-stale checkpoint with a higher generation would be the one a mount chose. Nothing
-after those blocks is written: the map marks it free, and nothing reads a free
-block.
+build machine, and checks with that tool's reader. It is both root areas, the root
+directory's block, the free map and its tree, the object map and the object table:
+twenty-two blocks for a 64 MB volume, and for a larger one, 32 KB more of map for every
+gigabyte. Slots the first checkpoint does not use, and the key area, are written as
+zeros, since a stale checkpoint with a higher generation would be the one a mount
+chose. Nothing between those blocks is written: the map marks it free, and nothing
+reads a free block.
 
 Formatting claims the partition through `VolumeRegistry.claim`, which withdraws
 any mount of it, then:
@@ -803,12 +830,12 @@ any mount of it, then:
 1. Discards the whole partition, on a device that
    [discards](../drivers/README.md#discarding-blocks), so an SSD stops keeping what
    it held.
-2. Writes every block of the volume but the superblock, and flushes.
-3. Writes the superblock, and flushes, so a superblock naming the new volume is
+2. Writes every block of the volume but its two superblocks, and flushes.
+3. Writes the superblocks, and flushes, so a superblock naming the new volume is
    on the device only once what it describes is. An interrupted format leaves
    nothing a mount accepts, or, over a desktopfs volume of the same size whose
    block 0 was not discarded, the new empty volume under the old one's label and
-   identity. Pointer checksums refuse a checkpoint whose blocks were not all
+   identity. Pointer checks refuse a checkpoint whose blocks were not all
    written.
 4. Closes the claim, waits for the VFS to mount the partition, and checks the
    mount's identity is the one written.

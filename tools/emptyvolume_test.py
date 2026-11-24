@@ -66,28 +66,37 @@ class EmptyVolumeTest(unittest.TestCase):
         written = Path(output).read_bytes()
         expected = self.expected(blocks, label)
         self.assertEqual(len(written) % desktopfs.BLOCK_SIZE, 0)
-        used = len(written) // desktopfs.BLOCK_SIZE
+        root = desktopfs.ROOT_AREA_BLOCKS
+        used = len(written) // desktopfs.BLOCK_SIZE - root
+        tail = blocks - root
 
-        # Every block either writer wrote, compared, and nothing past those the C++ side says it uses.
-        self.assertLess(max(expected.written), used)
-        for block in range(used):
+        # Every block either writer wrote, compared: the C++ side writes its used() blocks, then the root area's copy at
+        # the end of the volume, and nothing else.
+        self.assertTrue(all(block < used or block >= tail for block in expected.written))
+        places = list(range(used)) + list(range(tail, blocks))
+        for index, block in enumerate(places):
             at = block * desktopfs.BLOCK_SIZE
             self.assertEqual(
-                written[at : at + desktopfs.BLOCK_SIZE],
+                written[index * desktopfs.BLOCK_SIZE : (index + 1) * desktopfs.BLOCK_SIZE],
                 expected[at : at + desktopfs.BLOCK_SIZE],
                 f"block {block} of a {blocks}-block volume differs",
             )
 
-        # Read back as the running system reads it, from a volume of the full size with the rest free: the file grown
-        # to that size, which leaves it sparse, and mapped rather than read.
+        # Read back as the running system reads it, from a volume of the full size with the rest free: the blocks put
+        # where they belong in a file grown to that size, which leaves it sparse, and mapped rather than read.
         with open(output, "r+b") as handle:
+            ending = written[used * desktopfs.BLOCK_SIZE :]
+            handle.truncate(used * desktopfs.BLOCK_SIZE)
             handle.truncate(blocks * desktopfs.BLOCK_SIZE)
+            handle.seek(tail * desktopfs.BLOCK_SIZE)
+            handle.write(ending)
+            handle.flush()
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as volume:
                 reader = writer.Volume(volume)
                 self.assertEqual(reader.check(), [])
                 self.assertEqual(reader.uuid, IDENTITY)
                 self.assertEqual(reader.label, label)
-                self.assertEqual(reader.blocks_used, used)
+                self.assertEqual(reader.blocks_used, used + root)
                 del reader
 
     def test_the_smallest_volume(self) -> None:

@@ -17,8 +17,9 @@
 //
 //   emptyvolume-test OUTPUT BLOCKS LABEL UUID TIME
 //
-// with the UUID as 32 hexadecimal digits. Only the blocks the volume uses are written, so OUTPUT is
-// used() blocks long however large the volume is.
+// with the UUID as 32 hexadecimal digits. Only the blocks the volume uses are written: the used()
+// blocks at its start, then the copy of the root area at its end, so OUTPUT is used() +
+// kRootAreaBlocks blocks long however large the volume is.
 int main(int argc, char **argv) {
   using namespace desktop::filesystem::desktopfs;
 
@@ -46,9 +47,20 @@ int main(int argc, char **argv) {
   }
 
   uint8_t block[kBlockSize];
-  for (uint64_t at = 0; at < volume.used(); ++at) {
+  auto write = [&](uint64_t at) {
     volume.fill(at, block);
-    if (fwrite(block, kBlockSize, 1, output) != 1) {
+    return fwrite(block, kBlockSize, 1, output) == 1;
+  };
+
+  for (uint64_t at = 0; at < volume.used(); ++at) {
+    if (!write(at)) {
+      perror(argv[1]);
+      return 1;
+    }
+  }
+
+  for (auto at = volume.tail(); at < volume.tail() + kRootAreaBlocks; ++at) {
+    if (!write(at)) {
       perror(argv[1]);
       return 1;
     }

@@ -1,7 +1,10 @@
 # Desktopfs version 3 (proposal)
 
-This is a proposal: nothing in it is built. [storage.md](storage.md) describes desktopfs as it is,
-version 2. Every existing volume is refused under a new version and has to be formatted again, so
+This is a proposal, built in part. [storage.md](storage.md) describes desktopfs as it is, version
+3 with the layout of [pointers](#pointers), [object headers](#object-headers), [the
+checkpoint](#the-checkpoint), [feature bits](#feature-bits), [roots at both
+ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent log's record kind,
+and the object map in use. Everything else here is proposed. Every existing volume is refused under a new version and has to be formatted again, so
 this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -194,8 +197,10 @@ A snapshot record grows to 1 KiB. Besides the generation, time, table and dead l
 - **a kind**: taken by a person, automatic, or received;
 - **the source snapshot's UUID**, for a received snapshot;
 - **the blocks only it holds**, kept current as dead lists merge, so the volume can say what
-  forgetting it would free;
-- **its object map**, so [reverting](#snapshots) to it restores the live map too.
+  forgetting it would free.
+
+The object map is one of the volume's own structures, which no snapshot keeps, so
+[reverting](#snapshots) makes it again from the snapshot's table.
 
 ### The intent log
 
@@ -319,7 +324,8 @@ Today `--check` reports blocks that nothing reaches, and nothing reclaims them
   user volume that means a restart. Reverting:
   - frees the blocks born after the snapshot that the live volume uses, found by a walk that skips
     every node born no later than the snapshot;
-  - drops the live dead list, whose blocks the snapshot holds and the live volume now uses again.
+  - drops the live dead list, whose blocks the snapshot holds and the live volume now uses again;
+  - makes the object map again from the snapshot's table.
 - **A `snapshot` command** takes, lists, forgets, mounts, unmounts and reverts, and sends and
   receives. Only the test suite takes snapshots today.
 - **Encryption.** Snapshots hold blocks under the key generations they were written in. A generation

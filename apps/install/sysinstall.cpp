@@ -116,7 +116,7 @@ constexpr size_t kRamDiskTrailer = 16;
 constexpr char kDesktopFsMagic[8] = {'D', 'T', 'O', 'P', 'F', 'S', '\0', '\0'};
 constexpr size_t kSuperBlockSize = 12;
 constexpr size_t kSuperBlockCount = 16;
-constexpr size_t kSuperDigest = 120;
+constexpr size_t kSuperDigest = 144;
 constexpr size_t kDigestSize = 32;
 
 // Where an install remembers its source, for --update.

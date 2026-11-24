@@ -511,6 +511,11 @@ private:
     desktopfs::ObjectHeader deadHeader;
     Edit deadEdit;
 
+    // The object map as written: its bytes, which become objectBits_, its header and its edit.
+    std::vector<uint8_t> objectBits;
+    desktopfs::ObjectHeader objectsHeader;
+    Edit objectsEdit;
+
     // The map blocks this commit rewrote, each with how many blocks it marks used, and those in
     // which the map it wrote has bits clear that stay set in memory; see mapCleared_.
     std::vector<std::pair<uint64_t, uint32_t>> mapUsed;
@@ -561,6 +566,12 @@ private:
 
   // Adds a transaction's dead blocks to the end of the live volume's dead list.
   base::Async<bool> publishDead(Reader &reader, Transaction &transaction);
+
+  // Writes the object map's blocks holding a bit that the table this commit writes changes: set for
+  // a number whose slot it fills, clear for one it clears, and nothing past the table's end.
+  base::Async<bool>
+  publishObjects(Reader &reader, Transaction &transaction,
+                 const std::vector<std::pair<Inode, desktopfs::ObjectHeader>> &slots);
 
   // Frees a node or table block the commit in progress stopped using, as give() does for every
   // other change.
@@ -633,9 +644,9 @@ private:
   // The table at the start of a compressed object, read once and kept.
   base::Async<bool> readChunks(Reader &reader, Inode number, Object &object);
 
-  // Reads the object table once and records every cleared slot, so numbers freed by earlier mounts
-  // can be reused. Done up front rather than on demand, since the table is one run of blocks and
-  // each slot is 64 bytes.
+  // Reads the object map and records every number it has clear, so numbers freed by earlier mounts
+  // can be reused. A bit per number, so this reads one block for 32,768 objects rather than the
+  // table's 256.
   base::Async<bool> readFreeObjects(Reader &reader);
 
   // An unused object number: the lowest freed one, or a new one past the end of the table.
@@ -695,9 +706,13 @@ private:
   // The volume's own structures as the newest checkpoint has them, apart from an installed snapshot
   // table or dead list the next commit will publish. The table's header is checkpoint_.table.
   Structure table_;
+  Structure objectMap_;
   Structure map_;
   Structure snapshots_;
   Structure dead_;
+
+  // The object map's bytes as the newest checkpoint has them.
+  std::vector<uint8_t> objectBits_;
 
   // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
   // MB volume, so holding it costs less than reading a page of it.

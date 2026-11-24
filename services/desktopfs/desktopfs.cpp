@@ -8,6 +8,7 @@
  **********************************************************/
 #include "desktopfs.h"
 
+#include <algorithm>
 #include <string.h>
 
 namespace desktop::filesystem::desktopfs {
@@ -28,22 +29,81 @@ uint64_t read64(const uint8_t *at) {
   return static_cast<uint64_t>(read32(at)) | (static_cast<uint64_t>(read32(at + 4)) << 32);
 }
 
-constexpr uint64_t kPrime1 = 0x9e3779b185ebca87ull;
-constexpr uint64_t kPrime2 = 0xc2b2ae3d27d4eb4full;
-constexpr uint64_t kPrime3 = 0x165667b19e3779f9ull;
-constexpr uint64_t kPrime4 = 0x85ebca77c2b2ae63ull;
-constexpr uint64_t kPrime5 = 0x27d4eb2f165667c5ull;
-
-uint64_t rotate(uint64_t value, unsigned count) {
-  return (value << count) | (value >> (64 - count));
+void write16(uint8_t *at, uint16_t value) {
+  at[0] = static_cast<uint8_t>(value);
+  at[1] = static_cast<uint8_t>(value >> 8);
 }
 
-uint64_t mix(uint64_t accumulator, uint64_t lane) {
-  return rotate(accumulator + lane * kPrime2, 31) * kPrime1;
+void write32(uint8_t *at, uint32_t value) {
+  for (unsigned byte = 0; byte < 4; ++byte) {
+    at[byte] = static_cast<uint8_t>(value >> (8 * byte));
+  }
 }
 
-uint64_t merge(uint64_t accumulator, uint64_t lane) {
-  return (accumulator ^ mix(0, lane)) * kPrime1 + kPrime4;
+void write64(uint8_t *at, uint64_t value) {
+  for (unsigned byte = 0; byte < 8; ++byte) {
+    at[byte] = static_cast<uint8_t>(value >> (8 * byte));
+  }
+}
+
+// XXH3's default secret, from the reference implementation.
+constexpr uint8_t kSecret[192] = {
+    0xb8, 0xfe, 0x6c, 0x39, 0x23, 0xa4, 0x4b, 0xbe, 0x7c, 0x01, 0x81, 0x2c, 0xf7, 0x21, 0xad, 0x1c,
+    0xde, 0xd4, 0x6d, 0xe9, 0x83, 0x90, 0x97, 0xdb, 0x72, 0x40, 0xa4, 0xa4, 0xb7, 0xb3, 0x67, 0x1f,
+    0xcb, 0x79, 0xe6, 0x4e, 0xcc, 0xc0, 0xe5, 0x78, 0x82, 0x5a, 0xd0, 0x7d, 0xcc, 0xff, 0x72, 0x21,
+    0xb8, 0x08, 0x46, 0x74, 0xf7, 0x43, 0x24, 0x8e, 0xe0, 0x35, 0x90, 0xe6, 0x81, 0x3a, 0x26, 0x4c,
+    0x3c, 0x28, 0x52, 0xbb, 0x91, 0xc3, 0x00, 0xcb, 0x88, 0xd0, 0x65, 0x8b, 0x1b, 0x53, 0x2e, 0xa3,
+    0x71, 0x64, 0x48, 0x97, 0xa2, 0x0d, 0xf9, 0x4e, 0x38, 0x19, 0xef, 0x46, 0xa9, 0xde, 0xac, 0xd8,
+    0xa8, 0xfa, 0x76, 0x3f, 0xe3, 0x9c, 0x34, 0x3f, 0xf9, 0xdc, 0xbb, 0xc7, 0xc7, 0x0b, 0x4f, 0x1d,
+    0x8a, 0x51, 0xe0, 0x4b, 0xcd, 0xb4, 0x59, 0x31, 0xc8, 0x9f, 0x7e, 0xc9, 0xd9, 0x78, 0x73, 0x64,
+    0xea, 0xc5, 0xac, 0x83, 0x34, 0xd3, 0xeb, 0xc3, 0xc5, 0x81, 0xa0, 0xff, 0xfa, 0x13, 0x63, 0xeb,
+    0x17, 0x0d, 0xdd, 0x51, 0xb7, 0xf0, 0xda, 0x49, 0xd3, 0x16, 0x55, 0x26, 0x29, 0xd4, 0x68, 0x9e,
+    0x2b, 0x16, 0xbe, 0x58, 0x7d, 0x47, 0xa1, 0xfc, 0x8f, 0xf8, 0xb8, 0xd1, 0x7a, 0xd0, 0x31, 0xce,
+    0x45, 0xcb, 0x3a, 0x8f, 0x95, 0x16, 0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e,
+};
+
+constexpr uint64_t kPrime32One = 0x9e3779b1u;
+constexpr uint64_t kPrime32Two = 0x85ebca77u;
+constexpr uint64_t kPrime32Three = 0xc2b2ae3du;
+constexpr uint64_t kPrime64One = 0x9e3779b185ebca87ull;
+constexpr uint64_t kPrime64Two = 0xc2b2ae3d27d4eb4full;
+constexpr uint64_t kPrime64Three = 0x165667b19e3779f9ull;
+constexpr uint64_t kPrime64Four = 0x85ebca77c2b2ae63ull;
+constexpr uint64_t kPrime64Five = 0x27d4eb2f165667c5ull;
+
+constexpr size_t kStripe = 64;
+
+// How many stripes go between scrambles: a round of 1 KiB.
+constexpr size_t kStripesPerRound = (sizeof(kSecret) - kStripe) / 8;
+
+// One 64-byte stripe into the eight accumulators, keyed by the secret at `key`.
+void accumulate(uint64_t accumulators[8], const uint8_t *stripe, const uint8_t *key) {
+  for (unsigned lane = 0; lane < 8; ++lane) {
+    auto value = read64(stripe + 8 * lane);
+    auto keyed = value ^ read64(key + 8 * lane);
+    accumulators[lane ^ 1] += value;
+    accumulators[lane] += (keyed & 0xffffffffu) * (keyed >> 32);
+  }
+}
+
+uint64_t foldedProduct(uint64_t one, uint64_t other) {
+  auto product = static_cast<unsigned __int128>(one) * other;
+  return static_cast<uint64_t>(product) ^ static_cast<uint64_t>(product >> 64);
+}
+
+uint64_t avalanche(uint64_t value) {
+  value ^= value >> 37;
+  value *= 0x165667919e3779f9ull;
+  return value ^ (value >> 32);
+}
+
+uint64_t mergeAccumulators(const uint64_t accumulators[8], const uint8_t *key, uint64_t start) {
+  auto result = start;
+  for (unsigned pair = 0; pair < 4; ++pair) {
+    result += foldedProduct(accumulators[2 * pair] ^ read64(key + 16 * pair),
+                            accumulators[2 * pair + 1] ^ read64(key + 16 * pair + 8));
+  }
+  return avalanche(result);
 }
 
 // Field offsets, written out rather than as a packed struct so the layout is one list that can be
@@ -54,51 +114,66 @@ constexpr size_t kSuperBlockSize = 12;
 constexpr size_t kSuperBlockCount = 16;
 constexpr size_t kSuperUuid = 24;
 constexpr size_t kSuperLabel = 40;
-constexpr size_t kSuperCheckpointFirst = 104;
-constexpr size_t kSuperCheckpointCount = 108;
-constexpr size_t kSuperChecksum = kSuperChecksumOffset;
+constexpr size_t kSuperChecks = 104;
+constexpr size_t kSuperMirror = 112;
+constexpr size_t kSuperCheck = kSuperCheckOffset;
 constexpr size_t kSuperDigest = kSuperDigestOffset;
 constexpr size_t kSuperSize = kSuperDigest + kDigestSize;
 
+// The first 32 bytes are in the clear on an encrypted volume, so a mount can choose the newest
+// checkpoint before it decrypts the rest.
 constexpr size_t kCheckGeneration = 0;
-constexpr size_t kCheckChecksum = 8;
-constexpr size_t kCheckNextObject = 16;
-constexpr size_t kCheckBlocksUsed = 24;
+constexpr size_t kCheckKey = 8;
+constexpr size_t kCheckCheck = 16;
 constexpr size_t kCheckTime = 32;
-constexpr size_t kCheckLog = 40;
-constexpr size_t kCheckFlags = 48;
-constexpr size_t kCheckTable = 64;
-constexpr size_t kCheckMap = 128;
-constexpr size_t kCheckSnapshots = 192;
-constexpr size_t kCheckDead = 256;
+constexpr size_t kCheckFeatures = 40;
+constexpr size_t kCheckNextObject = 48;
+constexpr size_t kCheckBlocksUsed = 56;
+constexpr size_t kCheckLog = 64;
+constexpr size_t kCheckFlags = 72;
+constexpr size_t kCheckTable = 128;
+constexpr size_t kCheckObjects = 256;
+constexpr size_t kCheckMap = 384;
+constexpr size_t kCheckSnapshots = 512;
+constexpr size_t kCheckDead = 640;
+constexpr size_t kCheckShared = 768;
+constexpr size_t kCheckKept = 896;
+static_assert(kCheckKept + kObjectHeaderSize <= kBlockSize);
 
 constexpr size_t kHeaderType = 0;
+constexpr size_t kHeaderLevels = 1;
 constexpr size_t kHeaderFlags = 2;
-constexpr size_t kHeaderLevels = 4;
+constexpr size_t kHeaderMode = 4;
 constexpr size_t kHeaderSize = 8;
 constexpr size_t kHeaderModified = 16;
 constexpr size_t kHeaderCreated = 24;
-constexpr size_t kHeaderStored = 32;
+constexpr size_t kHeaderBorn = 32;
+constexpr size_t kHeaderParent = 40;
+constexpr size_t kHeaderContents = 48;
+constexpr size_t kHeaderChanged = 56;
+constexpr size_t kHeaderGrafted = 64;
+constexpr size_t kHeaderRoot = 72;
+constexpr size_t kHeaderStored = 104;
+static_assert(kHeaderStored + 8 <= kObjectHeaderSize);
 
-// The root pointer, without the reserved eight bytes a node's pointers have.
-constexpr size_t kHeaderRootBlock = 40;
-constexpr size_t kHeaderRootHash = 48;
-constexpr size_t kHeaderRootBirth = 56;
-static_assert(kHeaderRootBirth + 8 == kObjectHeaderSize);
-
+// A pointer: the block with the flags in its top sixteen bits, the birth with the key generation in
+// its top sixteen, then the check, low half first.
 constexpr size_t kPointerBlock = 0;
-constexpr size_t kPointerHash = 8;
-constexpr size_t kPointerBirth = 16;
+constexpr size_t kPointerBirth = 8;
+constexpr size_t kPointerCheck = 16;
 
 constexpr size_t kFreedBlock = 0;
 constexpr size_t kFreedBirth = 8;
 
 constexpr size_t kSnapshotGeneration = 0;
 constexpr size_t kSnapshotTime = 8;
-constexpr size_t kSnapshotNameLength = 16;
+constexpr size_t kSnapshotKind = 24;
+constexpr size_t kSnapshotNameLength = 26;
+constexpr size_t kSnapshotUuid = 32;
+constexpr size_t kSnapshotSource = 48;
 constexpr size_t kSnapshotTable = 64;
-constexpr size_t kSnapshotDead = 128;
-constexpr size_t kSnapshotName = 192;
+constexpr size_t kSnapshotDead = 192;
+constexpr size_t kSnapshotName = 320;
 static_assert(kSnapshotName + kMaximumSnapshotName <= kSnapshotRecordSize);
 
 constexpr size_t kRecordObject = 0;
@@ -107,13 +182,52 @@ constexpr size_t kRecordNameLength = 12;
 constexpr size_t kRecordType = 14;
 constexpr size_t kRecordFlags = 15;
 
-// The hash of a block with one 8-byte field treated as zero, for checking structures that contain
-// their own checksum.
-uint64_t checksumExcept(const uint8_t *block, size_t at) {
+constexpr size_t kLogMagicAt = 0;
+constexpr size_t kLogGeneration = 8;
+constexpr size_t kLogSequence = 16;
+constexpr size_t kLogNext = 24;
+constexpr size_t kLogCheck = 32;
+constexpr size_t kLogRecords = 48;
+constexpr size_t kLogLength = 52;
+static_assert(kLogLength + 4 == kLogHeaderSize);
+
+constexpr size_t kLogObjectAt = 0;
+constexpr size_t kLogSizeAt = 8;
+constexpr size_t kLogModifiedAt = 16;
+constexpr size_t kLogKindAt = 24;
+constexpr size_t kLogFlagsAt = 26;
+constexpr size_t kLogModeAt = 28;
+constexpr size_t kLogCountAt = 32;
+
+Check readCheck(const uint8_t *at) { return {read64(at), read64(at + 8)}; }
+
+void writeCheck(uint8_t *at, const Check &from) {
+  write64(at, from.low);
+  write64(at + 8, from.high);
+}
+
+Pointer pointerAt(const uint8_t *at) {
+  auto block = read64(at + kPointerBlock);
+  auto birth = read64(at + kPointerBirth);
+  return {block & kPointerFieldMask, readCheck(at + kPointerCheck), birth & kPointerFieldMask,
+          static_cast<uint16_t>(block >> 48), static_cast<uint16_t>(birth >> 48)};
+}
+
+void putPointer(uint8_t *at, const Pointer &from) {
+  write64(at + kPointerBlock,
+          (from.block & kPointerFieldMask) | (static_cast<uint64_t>(from.flags) << 48));
+  write64(at + kPointerBirth,
+          (from.birth & kPointerFieldMask) | (static_cast<uint64_t>(from.key) << 48));
+  writeCheck(at + kPointerCheck, from.check);
+}
+
+// The check of a block with its own 16-byte check field treated as zero, for the structures that
+// carry one.
+Check checkExcept(const uint8_t *block, size_t at) {
   uint8_t copy[kBlockSize];
   memcpy(copy, block, kBlockSize);
-  memset(copy + at, 0, 8);
-  return checksum(copy, kBlockSize);
+  memset(copy + at, 0, 16);
+  return check(copy);
 }
 
 // The volume UUID in hexadecimal, as identifier() returns it. Formatted here rather than with
@@ -139,6 +253,43 @@ std::string formatUuid(const uint8_t *at) {
   return text;
 }
 } // namespace
+
+Check check(const uint8_t block[kBlockSize]) {
+  // XXH3's path for inputs longer than 240 bytes, which every block is: rounds of 16 stripes, each
+  // round scrambled, then the stripes left and the block's last 64 bytes, then the accumulators
+  // merged twice for the two halves.
+  constexpr size_t kLength = kBlockSize;
+  uint64_t accumulators[8] = {kPrime32Three, kPrime64One, kPrime64Two,  kPrime64Three,
+                              kPrime64Four,  kPrime32Two, kPrime64Five, kPrime32One};
+
+  constexpr size_t kRound = kStripe * kStripesPerRound;
+  constexpr size_t kRounds = (kLength - 1) / kRound;
+  for (size_t round = 0; round < kRounds; ++round) {
+    for (size_t stripe = 0; stripe < kStripesPerRound; ++stripe) {
+      accumulate(accumulators, block + round * kRound + stripe * kStripe, kSecret + stripe * 8);
+    }
+
+    const auto *key = kSecret + sizeof(kSecret) - kStripe;
+    for (unsigned lane = 0; lane < 8; ++lane) {
+      auto value = accumulators[lane];
+      value ^= value >> 47;
+      value ^= read64(key + 8 * lane);
+      accumulators[lane] = value * kPrime32One;
+    }
+  }
+
+  constexpr size_t kLeft = ((kLength - 1) - kRound * kRounds) / kStripe;
+  for (size_t stripe = 0; stripe < kLeft; ++stripe) {
+    accumulate(accumulators, block + kRounds * kRound + stripe * kStripe, kSecret + stripe * 8);
+  }
+  accumulate(accumulators, block + kLength - kStripe, kSecret + sizeof(kSecret) - kStripe - 7);
+
+  Check result;
+  result.low = mergeAccumulators(accumulators, kSecret + 11, kLength * kPrime64One);
+  result.high = mergeAccumulators(accumulators, kSecret + sizeof(kSecret) - kStripe - 11,
+                                  ~(kLength * kPrime64Two));
+  return result;
+}
 
 namespace {
 
@@ -279,55 +430,6 @@ bool Superblock::sealed() const {
   return false;
 }
 
-uint64_t checksum(const uint8_t *data, size_t length) {
-  uint64_t result = 0;
-  size_t at = 0;
-
-  if (length >= 32) {
-    uint64_t v1 = kPrime1 + kPrime2;
-    uint64_t v2 = kPrime2;
-    uint64_t v3 = 0;
-    uint64_t v4 = 0 - kPrime1;
-
-    for (; at + 32 <= length; at += 32) {
-      v1 = mix(v1, read64(data + at));
-      v2 = mix(v2, read64(data + at + 8));
-      v3 = mix(v3, read64(data + at + 16));
-      v4 = mix(v4, read64(data + at + 24));
-    }
-
-    result = rotate(v1, 1) + rotate(v2, 7) + rotate(v3, 12) + rotate(v4, 18);
-    result = merge(result, v1);
-    result = merge(result, v2);
-    result = merge(result, v3);
-    result = merge(result, v4);
-  } else {
-    result = kPrime5;
-  }
-
-  result += length;
-
-  for (; at + 8 <= length; at += 8) {
-    result = rotate(result ^ mix(0, read64(data + at)), 27) * kPrime1 + kPrime4;
-  }
-
-  if (at + 4 <= length) {
-    result = rotate(result ^ (read32(data + at) * kPrime1), 23) * kPrime2 + kPrime3;
-    at += 4;
-  }
-
-  for (; at < length; ++at) {
-    result = rotate(result ^ (data[at] * kPrime5), 11) * kPrime1;
-  }
-
-  result ^= result >> 33;
-  result *= kPrime2;
-  result ^= result >> 29;
-  result *= kPrime3;
-  result ^= result >> 32;
-  return result;
-}
-
 bool levelsHold(uint32_t levels, uint64_t blocks) {
   if (levels > kMaximumLevels) {
     return false;
@@ -357,22 +459,16 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
     return false;
   }
 
-  if (checksumExcept(block, kSuperChecksum) != read64(block + kSuperChecksum)) {
+  if (!(checkExcept(block, kSuperCheck) == readCheck(block + kSuperCheck))) {
     return false;
   }
 
   into.blockCount = read64(block + kSuperBlockCount);
-  into.checkpointFirst = read32(block + kSuperCheckpointFirst);
-  into.checkpointCount = read32(block + kSuperCheckpointCount);
+  into.checks = read16(block + kSuperChecks);
+  into.mirror = read64(block + kSuperMirror);
 
-  if (!into.blockCount || !into.checkpointCount) {
-    return false;
-  }
-
-  // The slots must be inside the volume and after the superblock, since a mount reads them by these
-  // numbers before it has anything to check them against.
-  if ((into.checkpointFirst == kSuperblockBlock) ||
-      (into.checkpointCount > into.blockCount - into.checkpointFirst)) {
+  // Both root areas, and something between them.
+  if ((into.blockCount <= 2 * kRootAreaBlocks) || (into.checks != kChecksXxh3)) {
     return false;
   }
 
@@ -392,16 +488,20 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
 }
 
 bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
-  into.type = read16(at + kHeaderType);
+  into.type = at[kHeaderType];
+  into.levels = at[kHeaderLevels];
   into.flags = read16(at + kHeaderFlags);
-  into.levels = read32(at + kHeaderLevels);
+  into.permissions = read16(at + kHeaderMode) & kModeMask;
   into.size = read64(at + kHeaderSize);
   into.modified = read64(at + kHeaderModified);
   into.created = read64(at + kHeaderCreated);
+  into.born = read64(at + kHeaderBorn);
+  into.parent = read64(at + kHeaderParent);
+  into.contents = read64(at + kHeaderContents);
+  into.changed = read64(at + kHeaderChanged);
+  into.grafted = read64(at + kHeaderGrafted);
+  into.root = pointerAt(at + kHeaderRoot);
   into.stored = read64(at + kHeaderStored);
-  into.root.block = read64(at + kHeaderRootBlock);
-  into.root.hash = read64(at + kHeaderRootHash);
-  into.root.birth = read64(at + kHeaderRootBirth);
 
   if ((into.type != kTypeFile) && (into.type != kTypeDirectory) && (into.type != kTypeSymlink)) {
     return false;
@@ -431,89 +531,66 @@ bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
     return false;
   }
 
-  if (checksumExcept(block, kCheckChecksum) != read64(block + kCheckChecksum)) {
+  if (!(checkExcept(block, kCheckCheck) == readCheck(block + kCheckCheck))) {
     return false;
   }
 
+  into.key = read16(block + kCheckKey);
+  into.time = read64(block + kCheckTime);
+  into.features = read64(block + kCheckFeatures);
   into.nextObject = read64(block + kCheckNextObject);
   into.blocksUsed = read64(block + kCheckBlocksUsed);
-  into.time = read64(block + kCheckTime);
   into.log = read64(block + kCheckLog);
   into.flags = read64(block + kCheckFlags);
 
   return readObjectHeader(block + kCheckTable, into.table) &&
+         readObjectHeader(block + kCheckObjects, into.objects) &&
          readObjectHeader(block + kCheckMap, into.map) &&
          readStructure(block + kCheckSnapshots, into.snapshots) &&
-         readStructure(block + kCheckDead, into.dead);
+         readStructure(block + kCheckDead, into.dead) &&
+         readStructure(block + kCheckShared, into.shared) &&
+         readStructure(block + kCheckKept, into.kept);
 }
-
-namespace {
-
-void write16(uint8_t *at, uint16_t value) {
-  at[0] = static_cast<uint8_t>(value);
-  at[1] = static_cast<uint8_t>(value >> 8);
-}
-
-void write32(uint8_t *at, uint32_t value) {
-  for (unsigned byte = 0; byte < 4; ++byte) {
-    at[byte] = static_cast<uint8_t>(value >> (8 * byte));
-  }
-}
-
-void write64(uint8_t *at, uint64_t value) {
-  for (unsigned byte = 0; byte < 8; ++byte) {
-    at[byte] = static_cast<uint8_t>(value >> (8 * byte));
-  }
-}
-} // namespace
 
 void writeObjectHeader(uint8_t *at, const ObjectHeader &from) {
   memset(at, 0, kObjectHeaderSize);
-  write16(at + kHeaderType, from.type);
+  at[kHeaderType] = static_cast<uint8_t>(from.type);
+  at[kHeaderLevels] = static_cast<uint8_t>(from.levels);
   write16(at + kHeaderFlags, from.flags);
-  write32(at + kHeaderLevels, from.levels);
+  write16(at + kHeaderMode, from.permissions & kModeMask);
   write64(at + kHeaderSize, from.size);
   write64(at + kHeaderModified, from.modified);
   write64(at + kHeaderCreated, from.created);
+  write64(at + kHeaderBorn, from.born);
+  write64(at + kHeaderParent, from.parent);
+  write64(at + kHeaderContents, from.contents);
+  write64(at + kHeaderChanged, from.changed);
+  write64(at + kHeaderGrafted, from.grafted);
+  putPointer(at + kHeaderRoot, from.root);
   write64(at + kHeaderStored, from.stored);
-  write64(at + kHeaderRootBlock, from.root.block);
-  write64(at + kHeaderRootHash, from.root.hash);
-  write64(at + kHeaderRootBirth, from.root.birth);
 }
 
 void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   memset(block, 0, kBlockSize);
   write64(block + kCheckGeneration, from.generation);
+  write16(block + kCheckKey, from.key);
+  write64(block + kCheckTime, from.time);
+  write64(block + kCheckFeatures, from.features);
   write64(block + kCheckNextObject, from.nextObject);
   write64(block + kCheckBlocksUsed, from.blocksUsed);
-  write64(block + kCheckTime, from.time);
   write64(block + kCheckLog, from.log);
   write64(block + kCheckFlags, from.flags);
   writeObjectHeader(block + kCheckTable, from.table);
+  writeObjectHeader(block + kCheckObjects, from.objects);
   writeObjectHeader(block + kCheckMap, from.map);
   writeObjectHeader(block + kCheckSnapshots, from.snapshots);
   writeObjectHeader(block + kCheckDead, from.dead);
+  writeObjectHeader(block + kCheckShared, from.shared);
+  writeObjectHeader(block + kCheckKept, from.kept);
 
-  // Over the block with the checksum field zeroed, as it already is.
-  write64(block + kCheckChecksum, checksum(block, kBlockSize));
+  // Over the block with the check field zeroed, as it already is.
+  writeCheck(block + kCheckCheck, check(block));
 }
-
-namespace {
-
-constexpr size_t kLogMagicAt = 0;
-constexpr size_t kLogGeneration = 8;
-constexpr size_t kLogSequence = 16;
-constexpr size_t kLogNext = 24;
-constexpr size_t kLogChecksum = 32;
-constexpr size_t kLogRecords = 40;
-constexpr size_t kLogLength = 44;
-
-constexpr size_t kLogObjectAt = 0;
-constexpr size_t kLogSizeAt = 8;
-constexpr size_t kLogModifiedAt = 16;
-constexpr size_t kLogFlagsAt = 24;
-constexpr size_t kLogCountAt = 28;
-} // namespace
 
 bool writeLogBlock(uint8_t *block, const LogBlock &from) {
   size_t length = 0;
@@ -537,21 +614,21 @@ bool writeLogBlock(uint8_t *block, const LogBlock &from) {
     write64(at + kLogObjectAt, record.object);
     write64(at + kLogSizeAt, record.size);
     write64(at + kLogModifiedAt, record.modified);
+    write16(at + kLogKindAt, record.kind);
     write16(at + kLogFlagsAt, record.flags);
+    write16(at + kLogModeAt, record.mode);
     write32(at + kLogCountAt, static_cast<uint32_t>(record.entries.size()));
     at += kLogRecordSize;
 
     for (const auto &entry : record.entries) {
       write64(at, entry.index);
-      write64(at + 8 + kPointerBlock, entry.pointer.block);
-      write64(at + 8 + kPointerHash, entry.pointer.hash);
-      write64(at + 8 + kPointerBirth, entry.pointer.birth);
+      putPointer(at + 8, entry.pointer);
       at += kLogEntrySize;
     }
   }
 
-  // Over the block with the checksum field zeroed, as it already is.
-  write64(block + kLogChecksum, checksum(block, kBlockSize));
+  // Over the block with the check field zeroed, as it already is.
+  writeCheck(block + kLogCheck, check(block));
   return true;
 }
 
@@ -559,7 +636,7 @@ bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, 
   if (memcmp(block + kLogMagicAt, kLogMagic, sizeof(kLogMagic)) ||
       (read64(block + kLogGeneration) != generation) ||
       (read64(block + kLogSequence) != sequence) ||
-      (checksumExcept(block, kLogChecksum) != read64(block + kLogChecksum))) {
+      !(checkExcept(block, kLogCheck) == readCheck(block + kLogCheck))) {
     return false;
   }
 
@@ -585,7 +662,9 @@ bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, 
     record.object = read64(at + kLogObjectAt);
     record.size = read64(at + kLogSizeAt);
     record.modified = read64(at + kLogModifiedAt);
+    record.kind = read16(at + kLogKindAt);
     record.flags = read16(at + kLogFlagsAt);
+    record.mode = read16(at + kLogModeAt) & kModeMask;
     auto entries = read32(at + kLogCountAt);
     at += kLogRecordSize;
 
@@ -596,8 +675,7 @@ bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, 
     record.entries.resize(entries);
     for (auto &entry : record.entries) {
       entry.index = read64(at);
-      entry.pointer = {read64(at + 8 + kPointerBlock), read64(at + 8 + kPointerHash),
-                       read64(at + 8 + kPointerBirth)};
+      entry.pointer = pointerAt(at + 8);
       at += kLogEntrySize;
     }
 
@@ -616,10 +694,10 @@ void writeSuperblock(uint8_t *block, const Superblock &from) {
   memcpy(block + kSuperUuid, from.uuid, kUuidSize);
   memcpy(block + kSuperLabel, from.label.data(),
          from.label.size() < kLabelSize ? from.label.size() : kLabelSize);
-  write32(block + kSuperCheckpointFirst, static_cast<uint32_t>(from.checkpointFirst));
-  write32(block + kSuperCheckpointCount, from.checkpointCount);
+  write16(block + kSuperChecks, from.checks);
+  write64(block + kSuperMirror, from.mirror);
   memcpy(block + kSuperDigest, from.digest, kDigestSize);
-  write64(block + kSuperChecksum, checksum(block, kBlockSize));
+  writeCheck(block + kSuperCheck, check(block));
 }
 
 bool readSnapshot(const uint8_t *at, Snapshot &into) {
@@ -634,6 +712,9 @@ bool readSnapshot(const uint8_t *at, Snapshot &into) {
   }
 
   into.time = read64(at + kSnapshotTime);
+  into.kind = read16(at + kSnapshotKind);
+  memcpy(into.uuid, at + kSnapshotUuid, kUuidSize);
+  memcpy(into.source, at + kSnapshotSource, kUuidSize);
   into.name.assign(reinterpret_cast<const char *>(at + kSnapshotName), length);
   return readObjectHeader(at + kSnapshotTable, into.table) &&
          readStructure(at + kSnapshotDead, into.dead);
@@ -643,24 +724,22 @@ void writeSnapshot(uint8_t *at, const Snapshot &from) {
   memset(at, 0, kSnapshotRecordSize);
   write64(at + kSnapshotGeneration, from.generation);
   write64(at + kSnapshotTime, from.time);
+  write16(at + kSnapshotKind, from.kind);
+  memcpy(at + kSnapshotUuid, from.uuid, kUuidSize);
+  memcpy(at + kSnapshotSource, from.source, kUuidSize);
   writeObjectHeader(at + kSnapshotTable, from.table);
   writeObjectHeader(at + kSnapshotDead, from.dead);
-  write16(at + kSnapshotNameLength, static_cast<uint16_t>(from.name.size()));
-  memcpy(at + kSnapshotName, from.name.data(),
-         from.name.size() < kMaximumSnapshotName ? from.name.size() : kMaximumSnapshotName);
+  auto length = from.name.size() < kMaximumSnapshotName ? from.name.size() : kMaximumSnapshotName;
+  write16(at + kSnapshotNameLength, static_cast<uint16_t>(length));
+  memcpy(at + kSnapshotName, from.name.data(), length);
 }
 
 Pointer readPointer(const uint8_t *block, uint32_t slot) {
-  const auto *at = block + static_cast<size_t>(slot) * kPointerSize;
-  return {read64(at + kPointerBlock), read64(at + kPointerHash), read64(at + kPointerBirth)};
+  return pointerAt(block + static_cast<size_t>(slot) * kPointerSize);
 }
 
 void writePointer(uint8_t *block, uint32_t slot, const Pointer &from) {
-  auto *at = block + static_cast<size_t>(slot) * kPointerSize;
-  memset(at, 0, kPointerSize);
-  write64(at + kPointerBlock, from.block);
-  write64(at + kPointerHash, from.hash);
-  write64(at + kPointerBirth, from.birth);
+  putPointer(block + static_cast<size_t>(slot) * kPointerSize, from);
 }
 
 Freed readFreed(const uint8_t *block, uint32_t slot) {
@@ -691,11 +770,11 @@ uint64_t blocksFor(uint64_t bytes) { return (bytes + kBlockSize - 1) / kBlockSiz
 
 bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
                          uint64_t time) {
-  // Allocated in the host writer's order: the root directory's block after the slots, then the
-  // map's data and its nodes a level at a time from the bottom, then the table.
+  // Allocated in the host writer's order: the root directory's block after the root area, then the
+  // map's data and its nodes a level at a time from the bottom, then the object map and the table.
   auto mapSize = (blockCount + 7) / 8;
   auto mapBlocks = blocksFor(mapSize);
-  rootBlock_ = kCheckpointFirst + kCheckpointCount;
+  rootBlock_ = kRootAreaBlocks;
   auto cursor = rootBlock_ + 1;
 
   levels_.assign(1, std::vector<Pointer>(static_cast<size_t>(mapBlocks)));
@@ -707,87 +786,100 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
     firstNode_.push_back(cursor);
     cursor += count;
   }
+  objectsBlock_ = cursor++;
   tableBlock_ = cursor++;
   used_ = cursor;
 
-  if ((used_ >= blockCount) || (levels_.size() - 1 > kMaximumLevels)) {
+  if ((blockCount < kRootAreaBlocks) || (used_ >= blockCount - kRootAreaBlocks) ||
+      (levels_.size() - 1 > kMaximumLevels)) {
     return false;
   }
 
+  superblock_ = {};
+  superblock_.version = kVersion;
+  superblock_.blockCount = blockCount;
+  superblock_.label = std::string(label.substr(0, kLabelSize));
+  memcpy(superblock_.uuid, uuid, kUuidSize);
+
   // Every block's contents now depend only on what was placed, so each pointer can be made from
-  // the block it names, bottom up. Map blocks past the used ones are all zeros, so most hash alike.
+  // the block it names, bottom up. Map blocks past the used ones are all zeros, so most check
+  // alike.
   uint8_t block[kBlockSize];
   memset(block, 0, sizeof(block));
-  auto zeros = checksum(block, kBlockSize);
+  auto zeros = check(block);
   for (uint64_t index = 0; index < mapBlocks; ++index) {
-    auto hash = zeros;
-    if (index * kMapSpan < used_) {
-      fillMap(index, block);
-      hash = checksum(block, kBlockSize);
-    }
-    levels_[0][static_cast<size_t>(index)] = {firstNode_[0] + index, hash, kFirstGeneration};
+    fillMap(index, block);
+    levels_[0][static_cast<size_t>(index)] = {firstNode_[0] + index, check(block),
+                                              kFirstGeneration};
   }
 
   for (size_t level = 1; level < levels_.size(); ++level) {
     for (size_t index = 0; index < levels_[level].size(); ++index) {
       fill(firstNode_[level] + index, block);
-      levels_[level][index] = {firstNode_[level] + index, checksum(block, kBlockSize),
-                               kFirstGeneration};
+      levels_[level][index] = {firstNode_[level] + index, check(block), kFirstGeneration};
     }
   }
 
+  auto nanoseconds = time * kNanoseconds;
   root_ = {};
   root_.type = kTypeDirectory;
   root_.setMode(0755);
   root_.size = kBlockSize;
-  root_.modified = time;
-  root_.created = time;
+  root_.modified = nanoseconds;
+  root_.created = nanoseconds;
+  root_.born = kFirstGeneration;
+  root_.parent = kObjectRoot;
+  root_.contents = kFirstGeneration;
+  root_.changed = kFirstGeneration;
   root_.root = {rootBlock_, zeros, kFirstGeneration};
 
   checkpoint_ = {};
   checkpoint_.generation = kFirstGeneration;
   checkpoint_.nextObject = kObjectRoot + 1;
-  checkpoint_.blocksUsed = used_;
-  checkpoint_.time = time;
+  checkpoint_.blocksUsed = used_ + kRootAreaBlocks;
+  checkpoint_.time = nanoseconds;
 
   checkpoint_.map.type = kTypeFile;
   checkpoint_.map.levels = static_cast<uint32_t>(levels_.size() - 1);
   checkpoint_.map.size = mapSize;
-  checkpoint_.map.modified = time;
-  checkpoint_.map.created = time;
   checkpoint_.map.root = levels_.back().front();
+
+  // Numbers 0 and 1, never allocated, and the root's.
+  memset(block, 0, sizeof(block));
+  block[0] = 0x07;
+  checkpoint_.objects.type = kTypeFile;
+  checkpoint_.objects.size = 1;
+  checkpoint_.objects.root = {objectsBlock_, check(block), kFirstGeneration};
 
   fillTable(block);
   checkpoint_.table.type = kTypeFile;
   checkpoint_.table.size = kEmptyTableSize;
-  checkpoint_.table.modified = time;
-  checkpoint_.table.created = time;
-  checkpoint_.table.root = {tableBlock_, checksum(block, kBlockSize), kFirstGeneration};
-
-  superblock_ = {};
-  superblock_.version = kVersion;
-  superblock_.blockCount = blockCount;
-  superblock_.checkpointFirst = kCheckpointFirst;
-  superblock_.checkpointCount = kCheckpointCount;
-  superblock_.label = std::string(label.substr(0, kLabelSize));
-  memcpy(superblock_.uuid, uuid, kUuidSize);
+  checkpoint_.table.root = {tableBlock_, check(block), kFirstGeneration};
   return true;
 }
 
 void EmptyVolume::fill(uint64_t block, uint8_t into[kBlockSize]) const {
   memset(into, 0, kBlockSize);
-  if (block == kSuperblockBlock) {
-    writeSuperblock(into, superblock_);
-    return;
-  }
+  auto count = superblock_.blockCount;
+  for (auto end : {false, true}) {
+    if (block == rootBlock(count, kSuperblockBlock, end)) {
+      writeSuperblock(into, superblock_);
+      return;
+    }
 
-  if (block == kCheckpointFirst + (kFirstGeneration % kCheckpointCount)) {
-    writeCheckpoint(into, checkpoint_);
-    return;
+    if (block == rootBlock(count, kCheckpointFirst + (kFirstGeneration % kCheckpointCount), end)) {
+      writeCheckpoint(into, checkpoint_);
+      return;
+    }
   }
 
   if (block == tableBlock_) {
     fillTable(into);
+    return;
+  }
+
+  if (block == objectsBlock_) {
+    into[0] = 0x07;
     return;
   }
 
@@ -815,22 +907,24 @@ void EmptyVolume::fill(uint64_t block, uint8_t into[kBlockSize]) const {
     return;
   }
 
-  // The other checkpoint slots, and the root directory's block, which holds no records.
+  // The other checkpoint slots, the key area, and the root directory's block, which holds no
+  // records.
 }
 
 void EmptyVolume::fillMap(uint64_t index, uint8_t into[kBlockSize]) const {
   memset(into, 0, kBlockSize);
-  auto first = index * kMapSpan;
-  if (first >= used_) {
-    return;
-  }
 
-  // Every block below used() is in use, and no other.
-  auto count = used_ - first < kMapSpan ? used_ - first : kMapSpan;
-  memset(into, 0xff, static_cast<size_t>(count / 8));
-  if (count % 8) {
-    into[count / 8] = static_cast<uint8_t>((1u << (count % 8)) - 1);
-  }
+  // Every block below used() is in use, and the root area at the end, and no other.
+  auto mark = [&](uint64_t from, uint64_t to) {
+    for (auto block = std::max(from, index * kMapSpan);
+         block < std::min(to, (index + 1) * kMapSpan); ++block) {
+      auto bit = block - index * kMapSpan;
+      into[bit / 8] |= static_cast<uint8_t>(1u << (bit % 8));
+    }
+  };
+
+  mark(0, used_);
+  mark(tail(), superblock_.blockCount);
 }
 
 void EmptyVolume::fillTable(uint8_t into[kBlockSize]) const {
