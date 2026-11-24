@@ -4,9 +4,9 @@ Write a directory tree with sequential allocation and an initial checkpoint.
 --update writes an existing image's live tree again with entries added, which is how files reach a
 user volume from the host.
 --check validates checks, records, object headers, reachability and allocation.
---encrypt encrypts a new volume under a password read from --password-file, and prints a recovery key; --check, --list,
---read and --update read an encrypted one with --password-file or --recovery-file. That needs OpenSSL's libcrypto
-(tools/crypto.py).
+--encrypt encrypts a new volume, or with --update one in the clear, under a password read from --password-file, and
+prints a recovery key; --check, --list, --read and --update read an encrypted one with --password-file or
+--recovery-file. That needs OpenSSL's libcrypto (tools/crypto.py).
 Allocation follows input order; timestamps use SOURCE_DATE_EPOCH. A sealed volume is as large as what it holds unless
 --size says otherwise, since nothing will ever use its free space.
 See services/storage.md and tools/desktopfs.py for the format."""
@@ -1367,7 +1367,7 @@ def main() -> int:
         "--encrypt",
         action="store_true",
         help="encrypt the volume under a new key, wrapped under the password --password-file holds and a recovery key"
-        " this prints. Needs OpenSSL's libcrypto",
+        " this prints, or with --update, one in the clear. Needs OpenSSL's libcrypto",
     )
     parser.add_argument(
         "--password-file",
@@ -1497,10 +1497,8 @@ def main() -> int:
         sys.stderr.write("mkdesktopfs: one of --output, --update, --check or --list is required\n")
         return 1
 
-    if options.encrypt and (options.seal or options.update or password is None):
-        sys.stderr.write(
-            "mkdesktopfs: --encrypt makes a new, unsealed volume under the password --password-file holds\n"
-        )
+    if options.encrypt and (options.seal or password is None):
+        sys.stderr.write("mkdesktopfs: --encrypt makes an unsealed volume under the password --password-file holds\n")
         return 1
 
     if options.seal_output and not options.seal:
@@ -1659,7 +1657,7 @@ def main() -> int:
         import crypto
         import keyslots
 
-        if existing:
+        if existing and existing.checkpoint_key:
             key, volume_key = existing.volume_keys[0]
             keys = existing.key_area or b""
         else:

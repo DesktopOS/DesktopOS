@@ -1,0 +1,9 @@
+[
+  {"wait": "Asking for the password"},
+  {"resize": [1280, 800]},
+  {"sleep": 1},
+  {"golden": "unlock"},
+  {"type": "correct horse\n"},
+  {"wait": "Desktop shell is ready", "timeout": 60},
+  {"golden": "desktop", "ignore": [[1080, 0, 200, 56]]}
+]

@@ -1390,6 +1390,47 @@ public:
     }
   }
 
+  // Returns once the user volume the boot configuration names is not locked, which it is when it is
+  // encrypted, until the Lock service unlocks it: at once for one in the clear, without a user
+  // volume, or without a namespace to ask. See services/lock.md#unlocking-at-boot.
+  desktop::base::Async<bool> untilUserUnlocked() {
+    auto status = SystemCallError::kSuccess;
+    auto service = co_await connectTo(kNamespaceService, status);
+    if (!service.valid()) {
+      co_return false;
+    }
+    desktop::base::rpc::Client transport(executor_, std::move(service),
+                                         desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client namespaces(transport);
+    transport.start();
+
+    // Polled, since nothing announces a volume unlocking: a quarter of a second at most is added
+    // to a boot that has waited for a person to type.
+    constexpr auto kPoll = std::chrono::milliseconds(250);
+    auto timer = desktop::base::TimerRef::create();
+    auto said = false;
+    for (;;) {
+      auto mounts = co_await namespaces.mountsRequest().send();
+      auto locked = false;
+      if (mounts.ok()) {
+        for (auto mount : mounts.results().getMounts()) {
+          locked = locked || (mount.getUser() && mount.getLocked());
+        }
+      }
+      if (!locked) {
+        break;
+      }
+      if (!std::exchange(said, true)) {
+        desktop::base::logInfo("The user volume is locked; the session starts once it is "
+                               "unlocked.");
+      }
+      timer.setAfter(kPoll);
+      co_await desktop::base::Awaitable(executor_, timer.handle());
+    }
+    transport.stop();
+    co_return true;
+  }
+
   desktop::base::Task bootstrap(std::string initialProgram,
                                 std::vector<std::string> initialEnvironment) {
     initialEnvironment_ = initialEnvironment;
@@ -1474,6 +1515,9 @@ public:
           executor_.spawn(startService(declaration.services.front()));
         }
       }
+
+      // The person's settings and files are on the user volume, so the session waits for it.
+      co_await untilUserUnlocked();
 
       if (co_await startNamed(initialProgram, false, {}, {}, {}, std::move(initialEnvironment))) {
         // Info level, since this is the line that says the system came up.

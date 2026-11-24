@@ -204,10 +204,15 @@ public:
 class Lock;
 
 // The lock screen, in the compositor's lock window, which shows only while the session is locked.
+//
+// At boot, while the user volume is locked, it asks for the password of `volume`, that volume's
+// label, which unlocks the volume as well as the session. Either way the recovery key may be typed
+// in place of the password.
 class LockScreen : public Form {
 public:
-  LockScreen(base::Executor &executor, Look &look, Lock &lock, bool password)
-      : Form(executor, look, [this] { return view(); }), lock_(lock), password_(password) {}
+  LockScreen(base::Executor &executor, Look &look, Lock &lock, bool password, std::string volume)
+      : Form(executor, look, [this] { return view(); }), lock_(lock), password_(password),
+        volume_(std::move(volume)) {}
 
   uint32_t height() const {
     return 2 * kPadding + kHeading + kLine + (password_ ? kField : 0) + kLine + kButtons + 5 * kGap;
@@ -224,6 +229,8 @@ private:
 
   Lock &lock_;
   bool password_;
+  std::string volume_;
+  bool recovery_ = false;
   ui::State<std::string> typed_{std::string()};
   std::string message_;
 };
@@ -310,17 +317,19 @@ public:
   base::Async<SystemCallError> sleeping();
   base::Async<SystemCallError> woke();
 
-  // Whether `typed` opens the person's record: their password, or with none set, anything. Called
-  // by the lock screen, which then unlocks.
-  bool opens(const std::string &typed);
-  void unlockSession();
-  LockScreen *screen() { return screen_.get(); }
+  // Unlocks with what was typed at the lock screen, the password or with `recovery` the recovery
+  // key, which opens the person's record: the user volume first, at boot, then the session. With
+  // no password set, anything unlocks the session.
+  void attempt(std::string typed, bool recovery);
 
 private:
   base::Task followLocked();
   base::Task followIdle();
   base::Task showScreen();
-  base::Task sendUnlock();
+  base::Task tryUnlock(std::string typed, bool recovery);
+
+  // The user volume, if it is locked, by its mount point and label, which unlocking at boot opens.
+  base::Async<bool> findLockedUser();
 
   // The user volume's mount point, from /User, or empty without one.
   std::string userTarget() const;
@@ -344,8 +353,11 @@ private:
   std::unique_ptr<LockScreen> screen_;
   bool showing_ = false;
 
-  // The person's record as the lock screen read it.
+  // The person's record as the lock screen read it, and at boot the locked user volume it is on.
   std::vector<uint8_t> record_;
+  std::string volumeTarget_;
+  std::string volumeLabel_;
+  bool attempting_ = false;
 
   // Wrong passwords since the last right one, and when the next is taken.
   unsigned wrong_ = 0;
@@ -370,29 +382,41 @@ private:
 
 ui::Element LockScreen::view() {
   std::vector<ui::Element> rows;
-  rows.push_back(ui::label("title", "Locked", ui::LabelStyle::Heading));
+  auto booting = !volume_.empty();
+  rows.push_back(
+      ui::label("title", booting ? "Unlock " + volume_ : "Locked", ui::LabelStyle::Heading));
   rows.push_back(ui::label("introduction",
-                           password_ ? "Type your password to unlock the session."
-                                     : "No password is set. Press Enter to unlock the session."));
+                           !password_  ? "No password is set. Press Enter to unlock the session."
+                           : recovery_ ? "Type your recovery key."
+                           : booting   ? "Type your password to unlock your files."
+                                       : "Type your password to unlock the session."));
   if (password_) {
-    auto field = ui::field("password", "Password", typed_.bind(), {.secret = true});
-    rows.push_back(std::move(field));
+    rows.push_back(ui::field("password", recovery_ ? "Recovery key" : "Password", typed_.bind(),
+                             {.secret = !recovery_}));
   }
   rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
-  rows.push_back(ui::row(
-      "answer", {ui::spacer("gap"), ui::defaultButton("unlock", "Unlock",
-                                                      {lifetime.token(), [this] { attempt(); }})}));
+  std::vector<ui::Element> answer;
+  if (password_) {
+    answer.push_back(ui::button("recovery", recovery_ ? "Use the Password" : "Use the Recovery Key",
+                                {lifetime.token(), [this] {
+                                   recovery_ = !recovery_;
+                                   typed_.set({});
+                                   message_.clear();
+                                   host.invalidate();
+                                 }}));
+  }
+  answer.push_back(ui::spacer("gap"));
+  answer.push_back(
+      ui::defaultButton("unlock", "Unlock", {lifetime.token(), [this] { attempt(); }}));
+  rows.push_back(ui::row("answer", std::move(answer)));
   return ui::column("screen", std::move(rows));
 }
 
 void LockScreen::attempt() {
   auto typed = typed_.get();
   typed_.set({});
-  auto opened = lock_.opens(typed);
-  std::fill(typed.begin(), typed.end(), '\0');
-  if (opened) {
-    lock_.unlockSession();
-  }
+  host.invalidate();
+  lock_.attempt(std::move(typed), recovery_);
 }
 
 ui::Element PasswordSheet::view() {
@@ -459,6 +483,27 @@ base::Task Lock::start() {
   lastInput_ = clockNow(Clock::kRealtime);
   executor_.spawn(followLocked());
   executor_.spawn(followIdle());
+
+  // At boot an encrypted user volume holds the session back until its password is typed here.
+  if (co_await findLockedUser()) {
+    base::logInfo("Asking for the password of %s before the session starts.", volumeLabel_.c_str());
+    (void)co_await lockNow();
+  }
+}
+
+base::Async<bool> Lock::findLockedUser() {
+  volumeTarget_.clear();
+  volumeLabel_.clear();
+  auto mounts = co_await vfs_->mountsRequest().send();
+  if (mounts.ok()) {
+    for (auto mount : mounts.results().getMounts()) {
+      if (mount.getUser() && mount.getLocked()) {
+        volumeTarget_ = mount.getTarget().cStr();
+        volumeLabel_ = mount.getLabel().cStr();
+      }
+    }
+  }
+  co_return !volumeTarget_.empty();
 }
 
 base::Task Lock::followLocked() {
@@ -484,8 +529,10 @@ base::Task Lock::followLocked() {
 
 base::Task Lock::showScreen() {
   showing_ = true;
-  record_ = co_await readRecord(userTarget());
-  screen_ = std::make_unique<LockScreen>(executor_, look_, *this, hasPassword(record_));
+  auto booting = co_await findLockedUser();
+  record_ = co_await readRecord(booting ? volumeTarget_ : userTarget());
+  screen_ = std::make_unique<LockScreen>(executor_, look_, *this, booting || hasPassword(record_),
+                                         booting ? volumeLabel_ : std::string());
   auto shown = !locked_ ||
                co_await screen_->run("Locked", window::Role::kLock, screen_->height(), "password");
   if (!shown) {
@@ -502,44 +549,79 @@ base::Task Lock::showScreen() {
   }
 }
 
-bool Lock::opens(const std::string &typed) {
-  auto now = clockNow(Clock::kMonotonic);
-  if (now < retryAt_) {
-    screen_->tell("Wait " + std::to_string((retryAt_ - now + 999'999) / 1'000'000) +
-                  " s before trying again.");
-    return false;
+void Lock::attempt(std::string typed, bool recovery) {
+  if (attempting_) {
+    return;
   }
-  if (!hasPassword(record_)) {
-    return true;
-  }
-
-  Secret wrapping;
-  auto opened = openPassword(record_, typed, wrapping);
-  if (opened == Opened::kOpened) {
-    wrong_ = 0;
-    return true;
-  }
-  if (opened != Opened::kRefused) {
-    base::logError("The person's record could not be read (%d); the session stays locked.",
-                   static_cast<int>(opened));
-    screen_->tell("The password could not be checked.");
-    return false;
-  }
-
-  auto backoff = std::min(kMostBackoff, kFirstBackoff << std::min(wrong_, 5u));
-  ++wrong_;
-  retryAt_ = clockNow(Clock::kMonotonic) + backoff;
-  screen_->tell("That is not the password.");
-  return false;
+  attempting_ = true;
+  executor_.spawn(tryUnlock(std::move(typed), recovery));
 }
 
-void Lock::unlockSession() { executor_.spawn(sendUnlock()); }
+base::Task Lock::tryUnlock(std::string typed, bool recovery) {
+  auto tell = [this](std::string message) {
+    if (screen_) {
+      screen_->tell(std::move(message));
+    }
+  };
+  auto booting = !volumeTarget_.empty();
+  auto now = clockNow(Clock::kMonotonic);
+  if (now < retryAt_) {
+    tell("Wait " + std::to_string((retryAt_ - now + 999'999) / 1'000'000) +
+         " s before trying again.");
+  } else if (!booting && !hasPassword(record_)) {
+    (void)co_await compositor_->unlockRequest().send();
+  } else {
+    Secret wrapping;
+    auto opened =
+        recovery ? openRecovery(record_, typed, wrapping) : openPassword(record_, typed, wrapping);
+    std::fill(typed.begin(), typed.end(), '\0');
+    if (opened == Opened::kRefused) {
+      auto backoff = std::min(kMostBackoff, kFirstBackoff << std::min(wrong_, 5u));
+      ++wrong_;
+      retryAt_ = clockNow(Clock::kMonotonic) + backoff;
+      tell(recovery ? "That is not the recovery key." : "That is not the password.");
+    } else if (opened != Opened::kOpened) {
+      base::logError("The person's record could not be read (%d); the session stays locked.",
+                     static_cast<int>(opened));
+      tell("The password could not be checked.");
+    } else {
+      wrong_ = 0;
+      auto unlocked = true;
 
-base::Task Lock::sendUnlock() {
-  auto answered = co_await compositor_->unlockRequest().send();
-  if (!answered.ok()) {
-    base::logError("Unlocking the session failed with %ld.", static_cast<long>(answered.status()));
+      // At boot, the user volume's keys, oldest generation first, then the session.
+      if (booting) {
+        std::vector<VolumeKey> keys;
+        unlocked = (volumeKeys(record_, wrapping, keys) == Opened::kOpened) && !keys.empty();
+        for (const auto &key : keys) {
+          auto request = vfs_->unlockRequest();
+          request.setTarget(volumeTarget_.c_str());
+          request.setGeneration(key.generation);
+          request.setKey(capnp::Data::Reader(key.key.data(), key.key.size()));
+          auto answered = co_await request.send();
+          if (!answered.ok()) {
+            base::logError("%s did not take its key (%ld).", volumeTarget_.c_str(),
+                           static_cast<long>(answered.status()));
+            unlocked = false;
+            break;
+          }
+        }
+        if (!unlocked) {
+          tell("Your files could not be unlocked.");
+        } else {
+          base::logInfo("%s is unlocked.", volumeLabel_.c_str());
+          volumeTarget_.clear();
+        }
+      }
+      if (unlocked) {
+        auto answered = co_await compositor_->unlockRequest().send();
+        if (!answered.ok()) {
+          base::logError("Unlocking the session failed with %ld.",
+                         static_cast<long>(answered.status()));
+        }
+      }
+    }
   }
+  attempting_ = false;
 }
 
 base::Async<SystemCallError> Lock::lockNow() {

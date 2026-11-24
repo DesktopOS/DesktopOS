@@ -1029,6 +1029,9 @@ boot command line names another, or none (see
 - Removing the user volume withdraws both links and the system carries on. Files
   open on it fail with `kCanceled`, and a later volume with the user identity
   establishes them again.
+- An [encrypted](#encryption) match leaves both absent until it is unlocked, and
+  the session does not start until then; see [lock.md](lock.md#unlocking-at-boot).
+  `Mount.user` marks it in `Vfs.mounts`.
 
 ### What the user volume adds
 

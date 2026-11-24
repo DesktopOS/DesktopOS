@@ -70,7 +70,9 @@ draw with Vulkan. Keys and the pointer reach it as they reach ordinary QEMU, but
 it has no VNC server, so the screenshot, golden and resize steps fail there; see tools/utm/README.md.
 
 "Desktop shell is ready" in the log is how to know the desktop is up. Writes the guest made in the last few seconds
-before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made."""
+before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made. --encrypt PASSWORD
+encrypts Data.img under PASSWORD first, if it is in the clear, so the machine asks for it at boot before the desktop
+starts; "Asking for the password" in the log is how to know it is asking (services/lock.md)."""
 
 from __future__ import annotations
 
@@ -942,8 +944,35 @@ def prepare(arguments) -> None:
             raise SystemExit("--fresh needs the build, which --no-build leaves alone.")
         if not os.path.exists(os.path.join(output_directory(arguments.architecture, MODE), "Boot.disk")):
             raise SystemExit("out/" + arguments.architecture + "/production holds nothing for --no-build to boot.")
-        return
-    run.prepare(MODE, arguments.architecture, fresh=arguments.fresh)
+    else:
+        run.prepare(MODE, arguments.architecture, fresh=arguments.fresh)
+    if arguments.encrypt:
+        encrypt_data(arguments.architecture, arguments.encrypt)
+
+
+def encrypt_data(architecture: str, password: str) -> None:
+    """Rewrites the staged Data.img encrypted under `password`, or under the key it is already under, which the same
+    password must open."""
+    image = os.path.join(output_directory(architecture, MODE), "Data.img")
+    with tempfile.NamedTemporaryFile("w", suffix=".password") as written:
+        written.write(password + "\n")
+        written.flush()
+        result = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(ROOT, "tools", "mkdesktopfs.py"),
+                "--update",
+                image,
+                "--encrypt",
+                "--password-file",
+                written.name,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if result.returncode:
+        raise SystemExit("Encrypting Data.img failed: " + result.stderr.strip())
 
 
 def start(arguments) -> int:
@@ -1063,6 +1092,11 @@ def main() -> int:
     def build_options(command) -> None:
         command.add_argument("--fresh", action="store_true", help="start from the data volume the build made")
         command.add_argument("--no-build", action="store_true", help="boot what out/<arch>/production holds")
+        command.add_argument(
+            "--encrypt",
+            metavar="PASSWORD",
+            help="encrypt Data.img under PASSWORD before booting, which the machine then asks for",
+        )
 
     once = commands.add_parser("run", help="boot, run step files, and end QEMU")
     machine_options(once)

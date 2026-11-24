@@ -2,8 +2,9 @@
 
 The session locks on Super+L, from the launcher's Power menu, with `lock`, after
 `system.lock.idle` minutes without input, and around sleep. A locked session shows nothing of
-itself until the person's password is typed, or, with none set, until Enter is pressed. The plan
-this is the second phase of, and what follows it, is
+itself until the person's password is typed, or, with none set, until Enter is pressed. An
+[encrypted](storage.md#encryption) user volume is unlocked the same way at boot, before the
+session starts. The plan this is the second and third phases of, and what follows them, is
 [encryption-proposal.md](encryption-proposal.md#the-lock-screen).
 
 ## The compositor's half
@@ -46,6 +47,25 @@ runs Argon2id at 256 MiB on LockScreen's one thread, so its windows do not draw 
 a second that takes. Without a user volume (`user=none`), there is no record, and so no password:
 `setPassword` fails with `kNotFound` and the lock screen takes Enter.
 
+### Unlocking at boot
+
+An encrypted user volume is probed locked, and the VFS keeps it under `/Volumes` with
+`Mount.locked` and `Mount.user` set, and `/User` and `/Home` absent
+([storage.md](storage.md#the-system-and-user-volumes)). The Loader holds the initial program while
+it is: it asks `Vfs.mounts` every quarter of a second, so the session starts with the person's
+settings rather than the system's, and logs once that it is waiting.
+
+LockScreen finds the volume the same way when it starts, at boot, and locks the session, which has
+no windows yet; opening the compositor starts it. The lock screen asks for the volume's password,
+"Unlock" and its label, and offers the recovery key in its place. The password opens the volume's
+key area, which is the person's record, and gives the volume's keys, which go to `Vfs.unlock`,
+oldest generation first; once the volume opens, the VFS links `/User` and `/Home` to it, the
+session is unlocked, and the Loader starts the initial program. A wrong password or recovery key
+waits as at the lock screen.
+
+The keyboard layout is the system's, US English: the record does not yet name the person's, which
+the unlock screen would need to use theirs. Without a user volume, `user=none`, nothing is asked.
+
 ### Locking when idle
 
 Every 15 seconds LockScreen asks `Compositor.idle`, and locks the session once there has been no
@@ -73,5 +93,8 @@ focused, refuses a second lock window, and unlocks it, which gives the other win
 focus. LockScreen then finds the lock window taken and shows none of its own.
 
 The `locked` [golden image](../tools/drive/README.md) is the lock screen with no password set,
-from Super+L, and pressing Enter brings back the session the `launcher` image shows. Nothing types
-a password at the lock screen in a test: the suite cannot reach it, which is the point of it.
+from Super+L, and pressing Enter brings back the session the `launcher` image shows. The `unlock`
+image is the boot's unlock screen, from `tools/drive.py run aarch64 --fresh --encrypt "correct
+horse" tools/drive/encrypted.json`, which encrypts the data volume, types the password and sees the
+desktop the `desktop` image shows. The suite cannot reach the lock screen, which is the point of
+it, and a test run boots with its data volume in the clear.

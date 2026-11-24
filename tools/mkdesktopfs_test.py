@@ -813,6 +813,17 @@ class EncryptTest(unittest.TestCase):
         self.assertEqual(more, "added later")
         self.assertNotIn(b"added later", self.image.read_bytes())
 
+    def test_an_update_encrypts_a_volume_in_the_clear(self) -> None:
+        clear = self.root / "Clear.img"
+        self.run_tool(
+            "--output", str(clear), "--size", str(self.SIZE), "--entry", "/Note.txt", str(self.root / "note"),
+        )  # fmt: skip
+        printed = self.run_tool("--update", str(clear), "--encrypt", "--password-file", str(self.password))
+        self.assertTrue(printed.startswith("recovery key: "))
+        self.assertNotIn(b"in the clear only here", clear.read_bytes())
+        read = self.run_tool("--read", str(clear), "/Note.txt", "--password-file", str(self.password))
+        self.assertEqual(read, "in the clear only here")
+
     def test_a_sealed_volume_is_not_encrypted(self) -> None:
         self.run_tool(
             "--output", str(self.root / "Sealed.img"), "--seal", "--encrypt", "--password-file", str(self.password),

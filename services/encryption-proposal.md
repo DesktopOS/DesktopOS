@@ -542,11 +542,12 @@ lays out the key area and the pointers' key generations.
 2. **The lock screen and the password.** Built, as [lock.md](lock.md) describes: the compositor's
    locked state, the Lock service's lock window, the person's record in the user volume's key area,
    locking on Super+L, from the launcher and when idle, covering before sleeping, `lock` and
-   `lock password`, and the `locked` golden image. The keyboard layout is not in the record yet;
-   phase 3 needs it, for the unlock screen at boot.
-3. **The encrypted user volume at boot.** Locked volumes in the namespace, the unlock screen, the
-   Loader holding the initial program, and the keyboard layout. `tools/drive.py` boots a machine
-   with an encrypted user volume and types the password.
+   `lock password`, and the `locked` golden image.
+3. **The encrypted user volume at boot.** Built, as [lock.md](lock.md#unlocking-at-boot)
+   describes: locked volumes in the namespace, the unlock screen, the Loader holding the initial
+   program, and `tools/drive.py --encrypt`, which boots a machine with an encrypted user volume and
+   types the password. Not built: the keyboard layout in the record, so the unlock screen types
+   with the system's.
 4. **Conversion**: on, off and a new key, in place and resumable, snapshots forgotten and free space
    discarded; the Settings page. The suite converts a volume each way while writing to it, withdraws
    it without a flush partway, and checks what the next mount reads.

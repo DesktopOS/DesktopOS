@@ -35,6 +35,7 @@
 #include <filesystem/view.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <settings/archived.h>
@@ -462,6 +463,7 @@ public:
     std::string userSource;
     size_t userFormat = 0;
     size_t userMatches = 0;
+    bool userLocked = false;
 
     // Whether another volume named here has the same label, which decides whether each says what
     // it is on. Asked only of those that share one, since answering costs a message each.
@@ -498,6 +500,7 @@ public:
         userName = point;
         userSource = name;
         userFormat = found.format;
+        userLocked = found.locked;
         ++userMatches;
       }
 
@@ -525,6 +528,12 @@ public:
                               static_cast<unsigned long long>(userMatches), userVolume_.c_str(),
                               kUserMount);
       userRefused_ = true;
+    } else if (!userSource.empty() && userLocked) {
+      // Encrypted: the links wait for Vfs.unlock, and the Loader holds the initial program until
+      // then. See services/lock.md#unlocking-at-boot.
+      lockedUser_ = LockedUser{userSource, userName, userFormat};
+      desktop::base::logInfo("/%s waits for /%s/%s to be unlocked.", kUserMount, kVolumesMount,
+                             userName.c_str());
     } else if (!userSource.empty() && co_await ensureHome(userSource, userFormat)) {
       for (auto &link : userLinks(userName)) {
         roots.push_back(std::move(link));
@@ -695,6 +704,8 @@ public:
       answer[index].setIdentifier(point.identifier.c_str());
       answer[index].setSeal(point.seal.c_str());
       answer[index].setLocked(point.locked);
+      answer[index].setUser(!userVolume_.empty() && !userRefused_ &&
+                            (point.identifier == userVolume_));
 
       if (point.format < formats_.size()) {
         answer[index].setService(formats_[point.format]->service.c_str());
@@ -892,8 +903,31 @@ public:
     if (!answer.results().getLocked()) {
       volumes_->unlocked(source);
       desktop::base::logInfo("%s is unlocked.", target.c_str());
+      co_await establishUser(source);
     }
     co_return SystemCallError::kSuccess;
+  }
+
+  // Links /User and /Home to the user volume once it is unlocked, as addVolume does when it is
+  // attached in the clear.
+  base::Async<bool> establishUser(const std::string &source) {
+    if (!lockedUser_ || (lockedUser_->source != source) || !userSource_.empty()) {
+      co_return false;
+    }
+    auto user = *lockedUser_;
+    lockedUser_.reset();
+    if (!co_await ensureHome(user.source, user.format)) {
+      desktop::base::logError("/%s could not be established from %s once it was unlocked.",
+                              kUserMount, user.source.c_str());
+      co_return false;
+    }
+    for (auto &link : userLinks(user.name)) {
+      link.inode = nextInode_++;
+      root_->add(std::move(link));
+    }
+    userSource_ = user.source;
+    desktop::base::logInfo("/%s is /%s/%s.", kUserMount, kVolumesMount, user.name.c_str());
+    co_return true;
   }
 
   // Vfs.keyArea and setKeyArea: the key area of the volume mounted at `target`.
@@ -1080,6 +1114,10 @@ private:
       desktop::base::logWarning("%s also claims the configured user volume %s; /%s stays on %s.",
                                 source.c_str(), userVolume_.c_str(), kUserMount,
                                 userSource_.c_str());
+    } else if (isUser && found.locked) {
+      lockedUser_ = LockedUser{source, pointName, found.format};
+      desktop::base::logInfo("/%s waits for newly attached %s to be unlocked.", kUserMount,
+                             source.c_str());
     } else if (isUser && co_await ensureHome(source, found.format)) {
       for (auto &link : userLinks(pointName)) {
         link.inode = nextInode_++;
@@ -1130,6 +1168,9 @@ private:
     // withdrawn. Open files on the volume fail with kCanceled as on any removed volume, and
     // watchers of paths under either see the link go and wait for it to return, which addVolume
     // does when a volume with the user identity next appears.
+    if (lockedUser_ && (lockedUser_->source == source)) {
+      lockedUser_.reset();
+    }
     if (!userSource_.empty() && (source == userSource_)) {
       root_->withdrawName(kHomeMount);
       root_->withdrawName(kUserMount);
@@ -1591,6 +1632,14 @@ private:
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
   std::string userSource_;
+
+  // The user volume while it is locked, which /User links to once Vfs.unlock opens it.
+  struct LockedUser {
+    std::string source;
+    std::string name;
+    size_t format = 0;
+  };
+  std::optional<LockedUser> lockedUser_;
 
   // Set when several volumes claimed the user identity at assembly. /User is then not established
   // for the rest of the boot, whichever of them comes or goes.
