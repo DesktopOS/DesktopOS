@@ -45,6 +45,12 @@ public:
       : executor_(executor), start_(std::move(start)), smoke_(smoke),
         browser_({.load =
                       [this](std::string path, uint64_t request) {
+                        // Which folders are shares matters in /Volumes and below, and is learned
+                        // again with each listing there, so a share mounted while /Volumes is
+                        // shown gets its picture when the watch lists the folder again.
+                        if (ui::files::within(path, "/Volumes")) {
+                          shares_.refresh();
+                        }
                         ui::files::load(executor_, host, browser_, lifetime_, std::move(path),
                                         request);
                       },
@@ -54,14 +60,7 @@ public:
                         titled();
                         preview_.follow(browser_.selection());
                       },
-                  .shown =
-                      [this](const std::string &folder) {
-                        folders_.follow(browser_, folder);
-                        // Which folders are shares matters in /Volumes and below.
-                        if ((folder == "/") || ui::files::within(folder, "/Volumes")) {
-                          shares_.refresh();
-                        }
-                      },
+                  .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); },
                   .outline = true,
                   .multiple = true,
                   .outlined = [this] { folders_.outline(browser_); },

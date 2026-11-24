@@ -80,8 +80,9 @@ Whatever stops a step is said in the dialog in a person's terms, such as a serve
 reached or a share it does not have.
 
 The namespace's mounts (`Vfs.mounts`) say which folders are shares: those whose sources are
-`smb://` URLs, learned again whenever the window shows `/`, `/Volumes` or a folder below it. A share's
-mount point shows a network drive rather than a folder. **Disconnect**, in the window's menu and,
+`smb://` URLs, learned again whenever the window lists `/Volumes` or a folder below it, as it
+does again when a name there changes, so a share connected at startup after the window opened is
+drawn as one. A share's mount point shows a network drive rather than a folder. **Disconnect**, in the window's menu and,
 for a share selected, the table's context menu, has SmbFs write the share back and unmount it, and
 the window leaves it for `/Volumes`. SmbFs is opened only to connect, log on or disconnect, so a
 window that does none of those starts nothing. Files declares `smb` to open it
