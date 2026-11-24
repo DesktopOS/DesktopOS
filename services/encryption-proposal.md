@@ -536,9 +536,9 @@ lays out the key area and the pointers' key generations.
 
 1. **Encrypted volumes.** Built, as [storage.md](storage.md#encryption) describes: the cipher and
    its vectors, encryption in DesktopFs as blocks pass to and from the driver, `mkdesktopfs
-   --encrypt`, `lock unlock` in place of a first Lock, `measure=crypto`, and the suite's test of
-   `Format.disk` encrypted. Still to come in it: `tools/mkdesktopfs.py --encrypt`, `--check`,
-   `--read` and `--update` for encrypted images, over libcrypto, which the build machine has.
+   --encrypt`, `lock unlock` in place of a first Lock, `tools/mkdesktopfs.py --encrypt`, `--check`,
+   `--read` and `--update` for encrypted images over the build machine's libcrypto,
+   `measure=crypto`, and the suite's test of `Format.disk` encrypted.
 2. **The lock screen and the password.** The compositor's locked state, Lock's trusted window, the
    person's record, locking on Super+L and when idle, covering before sleeping, and `lock password`.
    This is useful without encryption. One golden image for the lock screen.

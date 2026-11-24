@@ -11,31 +11,56 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 
 // Writes the volume EmptyVolume lays out, for tools/emptyvolume_test.py to compare with what
 // tools/mkdesktopfs.py makes and to check with its reader:
 //
-//   emptyvolume-test OUTPUT BLOCKS LABEL UUID TIME
+//   emptyvolume-test OUTPUT BLOCKS LABEL UUID TIME [KEY]
 //
-// with the UUID as 32 hexadecimal digits. Only the blocks the volume uses are written: the used()
+// with the UUID as 32 hexadecimal digits. With KEY, 128 hexadecimal digits, the volume is encrypted
+// under it, and its key area holds kKeys. Only the blocks the volume uses are written: the used()
 // blocks at its start, then the copy of the root area at its end, so OUTPUT is used() +
 // kRootAreaBlocks blocks long however large the volume is.
+namespace {
+
+// What an encrypted volume's key area holds here, which tools/emptyvolume_test.py writes too.
+constexpr char kKeys[] = "the key area of an empty volume";
+
+void parseHex(const char *text, uint8_t *into, size_t length) {
+  for (size_t index = 0; index < length; ++index) {
+    char digits[3] = {text[2 * index], text[2 * index + 1], 0};
+    into[index] = static_cast<uint8_t>(strtoul(digits, nullptr, 16));
+  }
+}
+} // namespace
+
 int main(int argc, char **argv) {
   using namespace desktop::filesystem::desktopfs;
 
-  if ((argc != 6) || (strlen(argv[4]) != 2 * kUuidSize)) {
-    fprintf(stderr, "usage: emptyvolume-test OUTPUT BLOCKS LABEL UUID TIME\n");
+  if (((argc != 6) && (argc != 7)) || (strlen(argv[4]) != 2 * kUuidSize) ||
+      ((argc == 7) && (strlen(argv[6]) != 2 * kCipherKeySize))) {
+    fprintf(stderr, "usage: emptyvolume-test OUTPUT BLOCKS LABEL UUID TIME [KEY]\n");
     return 2;
   }
 
   uint8_t uuid[kUuidSize];
-  for (size_t index = 0; index < kUuidSize; ++index) {
-    char digits[3] = {argv[4][2 * index], argv[4][2 * index + 1], 0};
-    uuid[index] = static_cast<uint8_t>(strtoul(digits, nullptr, 16));
+  parseHex(argv[4], uuid, kUuidSize);
+
+  Cipher cipher;
+  if (argc == 7) {
+    uint8_t key[kCipherKeySize];
+    parseHex(argv[6], key, kCipherKeySize);
+    if (!cipher.setKey(key)) {
+      fprintf(stderr, "emptyvolume-test: this machine has no AES instructions.\n");
+      return 1;
+    }
   }
 
   EmptyVolume volume;
-  if (!volume.layout(strtoull(argv[2], nullptr, 0), argv[3], uuid, strtoull(argv[5], nullptr, 0))) {
+  std::vector<uint8_t> keys(kKeys, kKeys + sizeof(kKeys) - 1);
+  if (!volume.layout(strtoull(argv[2], nullptr, 0), argv[3], uuid, strtoull(argv[5], nullptr, 0),
+                     cipher.keyed() ? &cipher : nullptr, keys)) {
     fprintf(stderr, "emptyvolume-test: %s blocks cannot hold a volume.\n", argv[2]);
     return 1;
   }

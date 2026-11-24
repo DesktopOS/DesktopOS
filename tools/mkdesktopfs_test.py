@@ -751,5 +751,74 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(self.volume().file("/Home/.zshrc"), b"setopt")
 
 
+@unittest.skipUnless(load("crypto.py").available(), "OpenSSL's libcrypto is not on this machine")
+class EncryptTest(unittest.TestCase):
+    """--encrypt, and reading, checking and updating an encrypted volume, run as the command line runs them."""
+
+    SIZE = 4 * 1024 * 1024
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.addCleanup(self.directory.cleanup)
+        self.image = self.root / "Secret.img"
+        self.password = self.root / "password"
+        self.password.write_text("correct horse\n")
+        (self.root / "note").write_bytes(b"in the clear only here")
+        printed = self.run_tool(
+            "--output", str(self.image), "--size", str(self.SIZE), "--encrypt", "--password-file",
+            str(self.password), "--entry", "/Note.txt", str(self.root / "note"),
+        )  # fmt: skip
+        self.recovery = self.root / "recovery"
+        self.recovery.write_text(printed.removeprefix("recovery key: ").strip() + "\n")
+
+    def run_tool(self, *arguments: str, expect: int = 0) -> str:
+        tool = Path(__file__).with_name("mkdesktopfs.py")
+        result = subprocess.run([sys.executable, str(tool), *arguments], capture_output=True, text=True)
+        self.assertEqual(result.returncode, expect, result.stderr)
+        return result.stdout
+
+    def read(self, *unlock: str) -> str:
+        return self.run_tool("--read", str(self.image), "/Note.txt", *unlock)
+
+    def test_nothing_is_in_the_clear(self) -> None:
+        self.assertNotIn(b"in the clear only here", self.image.read_bytes())
+
+    def test_the_password_and_the_recovery_key_both_unlock_it(self) -> None:
+        self.assertEqual(self.read("--password-file", str(self.password)), "in the clear only here")
+        self.assertEqual(self.read("--recovery-file", str(self.recovery)), "in the clear only here")
+        checked = self.run_tool("--check", str(self.image), "--password-file", str(self.password))
+        self.assertIn("encrypted, sound", checked)
+
+    def test_a_wrong_password_and_none_are_refused(self) -> None:
+        wrong = self.root / "wrong"
+        wrong.write_text("incorrect horse\n")
+        self.run_tool("--read", str(self.image), "/Note.txt", "--password-file", str(wrong), expect=1)
+        self.run_tool("--read", str(self.image), "/Note.txt", expect=1)
+
+    def test_one_damaged_copy_of_the_key_area_is_survived(self) -> None:
+        with open(self.image, "r+b") as handle:
+            handle.seek(desktopfs.KEY_AREA_FIRST * desktopfs.BLOCK_SIZE + 100)
+            handle.write(b"damage")
+        self.assertEqual(self.read("--password-file", str(self.password)), "in the clear only here")
+
+    def test_an_update_keeps_the_key_and_its_slots(self) -> None:
+        (self.root / "more").write_bytes(b"added later")
+        self.run_tool(
+            "--update", str(self.image), "--password-file", str(self.password),
+            "--entry", "/More.txt", str(self.root / "more"),
+        )  # fmt: skip
+        self.assertEqual(self.read("--recovery-file", str(self.recovery)), "in the clear only here")
+        more = self.run_tool("--read", str(self.image), "/More.txt", "--password-file", str(self.password))
+        self.assertEqual(more, "added later")
+        self.assertNotIn(b"added later", self.image.read_bytes())
+
+    def test_a_sealed_volume_is_not_encrypted(self) -> None:
+        self.run_tool(
+            "--output", str(self.root / "Sealed.img"), "--seal", "--encrypt", "--password-file", str(self.password),
+            expect=1,
+        )  # fmt: skip
+
+
 if __name__ == "__main__":
     unittest.main()

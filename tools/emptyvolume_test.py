@@ -31,11 +31,16 @@ def load(name: str):
 
 desktopfs = load("desktopfs.py")
 writer = load("mkdesktopfs.py")
+crypto = load("crypto.py")
 
 PROGRAM = ""
 
 IDENTITY = uuidlib.UUID("0f1e2d3c-4b5a-4968-8796-a5b4c3d2e1f0")
 WHEN = 1798761600
+
+# An encrypted volume's key, and what emptyvolume_test.cpp puts in its key area.
+KEY = bytes((at * 37 + 11) & 0xFF for at in range(crypto.XTS_KEY_SIZE))
+KEYS = b"the key area of an empty volume"
 
 
 class EmptyVolumeTest(unittest.TestCase):
@@ -45,26 +50,28 @@ class EmptyVolumeTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.directory.cleanup()
 
-    def written(self, blocks: int, label: str) -> str:
+    def written(self, blocks: int, label: str, encrypted: bool) -> str:
         output = os.path.join(self.directory.name, "volume")
         subprocess.run(
-            [PROGRAM, output, str(blocks), label, IDENTITY.hex, str(WHEN)],
+            [PROGRAM, output, str(blocks), label, IDENTITY.hex, str(WHEN)] + ([KEY.hex()] if encrypted else []),
             check=True,
         )
         return output
 
-    def expected(self, blocks: int, label: str):
+    def expected(self, blocks: int, label: str, encrypted: bool):
         # As mkdesktopfs.py's main makes a volume: twice, since the free map describes the volume holding it.
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
-        _, occupancy = writer.build(blocks, root, label, IDENTITY, WHEN, None)
-        image, settled = writer.build(blocks, root, label, IDENTITY, WHEN, occupancy)
+        cipher = crypto.Xts(KEY) if encrypted else None
+        shared = (False, False, True, cipher, 1, KEYS)
+        _, occupancy = writer.build(blocks, root, label, IDENTITY, WHEN, None, *shared)
+        image, settled = writer.build(blocks, root, label, IDENTITY, WHEN, occupancy, *shared)
         self.assertEqual(settled, occupancy)
         return image
 
-    def check(self, blocks: int, label: str = "FORMATTED") -> None:
-        output = self.written(blocks, label)
+    def check(self, blocks: int, label: str = "FORMATTED", encrypted: bool = False) -> None:
+        output = self.written(blocks, label, encrypted)
         written = Path(output).read_bytes()
-        expected = self.expected(blocks, label)
+        expected = self.expected(blocks, label, encrypted)
         self.assertEqual(len(written) % desktopfs.BLOCK_SIZE, 0)
         root = desktopfs.ROOT_AREA_BLOCKS
         used = len(written) // desktopfs.BLOCK_SIZE - root
@@ -92,8 +99,9 @@ class EmptyVolumeTest(unittest.TestCase):
             handle.write(ending)
             handle.flush()
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as volume:
-                reader = writer.Volume(volume)
+                reader = writer.Volume(volume, keys={1: KEY} if encrypted else None)
                 self.assertEqual(reader.check(), [])
+                self.assertEqual(reader.key_area, KEYS if encrypted else None)
                 self.assertEqual(reader.uuid, IDENTITY)
                 self.assertEqual(reader.label, label)
                 self.assertEqual(reader.blocks_used, used + root)
@@ -111,6 +119,11 @@ class EmptyVolumeTest(unittest.TestCase):
 
     def test_a_map_two_levels_deep(self) -> None:
         self.check(desktopfs.FANOUT * 32768 + 1)
+
+    @unittest.skipUnless(crypto.available(), "OpenSSL's libcrypto is not on this machine")
+    def test_encrypted(self) -> None:
+        self.check(writer.MINIMUM_BLOCKS, encrypted=True)
+        self.check(32768 + 5, encrypted=True)
 
     def test_labels(self) -> None:
         self.check(1024, "")

@@ -118,6 +118,9 @@ class Header(NamedTuple):
     grafted: int = 0
     root: tuple[int, int, int] = (0, 0, 0)
 
+    # The key generation the root pointer's block is under, zero in the clear.
+    key: int = 0
+
     def pack(self) -> bytes:
         return OBJECT_HEADER.pack(
             self.kind,
@@ -133,7 +136,7 @@ class Header(NamedTuple):
             self.contents,
             self.changed,
             self.grafted,
-            pack_pointer(*self.root),
+            pack_pointer(*self.root, key=self.key),
             bytes(24),
         )
 
@@ -145,7 +148,7 @@ class Header(NamedTuple):
 def unpack_header(data: bytes, at: int = 0) -> Header:
     fields = OBJECT_HEADER.unpack_from(data, at)
     (kind, levels, flags, mode, _, size, modified, created, born, parent, contents, changed, grafted) = fields[:13]
-    block, check, birth, _, _ = unpack_pointer(fields[13])
+    block, check, birth, _, key = unpack_pointer(fields[13])
     return Header(
         kind,
         levels,
@@ -160,6 +163,7 @@ def unpack_header(data: bytes, at: int = 0) -> Header:
         changed,
         grafted,
         (block, check, birth),
+        key,
     )
 
 
@@ -193,6 +197,10 @@ assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 # structure the volume does not have yet has a header of zeros.
 CHECKPOINT = struct.Struct("<QH6s16sQQQQQQ")
 CHECKPOINT_CHECK_OFFSET = 16
+
+# How much of a checkpoint stays in the clear on an encrypted volume: its generation, the key generation of the rest
+# and its check, which covers the block as stored.
+CHECKPOINT_CLEAR = 32
 CHECKPOINT_TABLE_OFFSET = 128
 CHECKPOINT_OBJECTS_OFFSET = 256
 CHECKPOINT_MAP_OFFSET = 384
@@ -390,3 +398,47 @@ def with_identity(superblock: bytes, identity: bytes) -> bytes:
         check_except(bytes(renamed), SUPERBLOCK_CHECK_OFFSET)
     )
     return bytes(renamed)
+
+
+# The key area: each copy holds this magic, a generation, the payload's length and its SHA-256, then from byte 64 the
+# payload, which tools/keyslots.py reads. See services/storage.md#the-key-area.
+KEY_AREA_MAGIC = b"DTOPKEYS"
+KEY_AREA_HEAD = struct.Struct("<8sQI12s32s")
+KEY_AREA_HEADER = 64
+KEY_AREA_PAYLOAD = KEY_AREA_BLOCKS * BLOCK_SIZE - KEY_AREA_HEADER
+
+
+def key_area_copy(generation: int, payload: bytes) -> bytes:
+    """One copy of the key area, KEY_AREA_BLOCKS blocks."""
+    if len(payload) > KEY_AREA_PAYLOAD:
+        raise ValueError("the key area's payload is too large")
+    head = KEY_AREA_HEAD.pack(KEY_AREA_MAGIC, generation, len(payload), bytes(12), hashlib.sha256(payload).digest())
+    return (head + bytes(KEY_AREA_HEADER - len(head)) + payload).ljust(KEY_AREA_BLOCKS * BLOCK_SIZE, b"\0")
+
+
+def read_key_area_copy(area: bytes) -> tuple[int, bytes] | None:
+    """A copy's generation and payload, or None for one never written or damaged."""
+    magic, generation, length, _, digest = KEY_AREA_HEAD.unpack_from(area, 0)
+    if magic != KEY_AREA_MAGIC or length > KEY_AREA_PAYLOAD:
+        return None
+    payload = bytes(area[KEY_AREA_HEADER : KEY_AREA_HEADER + length])
+    if hashlib.sha256(payload).digest() != digest:
+        return None
+    return generation, payload
+
+
+def encrypt_checkpoint(block: bytes, number: int, cipher) -> bytes:
+    """A checkpoint going to block `number` under `cipher`: all but its clear part encrypted, then checked again as
+    stored. XTS encrypts each sixteen bytes apart under a tweak of their place, so the clear part can be put back."""
+    stored = bytearray(cipher.encrypt(number, bytes(block)))
+    stored[:CHECKPOINT_CLEAR] = block[:CHECKPOINT_CLEAR]
+    stored[CHECKPOINT_CHECK_OFFSET : CHECKPOINT_CHECK_OFFSET + 16] = bytes(16)
+    stored[CHECKPOINT_CHECK_OFFSET : CHECKPOINT_CHECK_OFFSET + 16] = check_bytes(check(bytes(stored)))
+    return bytes(stored)
+
+
+def decrypt_checkpoint(block: bytes, number: int, cipher) -> bytes:
+    """What encrypt_checkpoint encrypted, with the clear part as stored."""
+    plain = bytearray(cipher.decrypt(number, bytes(block)))
+    plain[:CHECKPOINT_CLEAR] = block[:CHECKPOINT_CLEAR]
+    return bytes(plain)

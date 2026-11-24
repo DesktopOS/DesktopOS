@@ -696,9 +696,9 @@ trusted signing key or verified-boot chain in this implementation.
 ## Encryption
 
 A desktopfs volume made by `mkdesktopfs --encrypt` ([Formatting a
-partition](#formatting-a-partition)) is encrypted, and stays so: nothing turns encryption on or off
-in place yet, and the host writer neither makes nor reads one. The user volume cannot be
-encrypted, since nothing unlocks one at boot. [encryption-proposal.md](encryption-proposal.md)
+partition](#formatting-a-partition)), or by the host writer's `--encrypt`, is encrypted, and stays
+so: nothing turns encryption on or off in place yet. The user volume cannot be encrypted, since
+nothing unlocks one at boot. [encryption-proposal.md](encryption-proposal.md)
 plans what follows, and why the design is what it is.
 
 Every block is encrypted but the superblock, the [key area](#the-key-area) and the first 32 bytes of
@@ -785,6 +785,20 @@ key.
 `lock unlock VOLUME`, or `lock unlock --recovery VOLUME`, reads the password or recovery key from
 standard input, with echo off at a terminal, opens the slot, and gives the volume each key it
 unwraps, oldest generation first ([lock.cpp](../apps/lock/lock.cpp)).
+
+### On the build machine
+
+`tools/mkdesktopfs.py --encrypt --password-file FILE` makes an encrypted volume under the password
+on FILE's first line, and prints its recovery key. `--check`, `--list`, `--read` and `--update`
+read one given `--password-file` or `--recovery-file`; `--update` writes it again under the same
+key, with its key area as it was. They reach OpenSSL's libcrypto through ctypes
+([crypto.py](../tools/crypto.py), [keyslots.py](../tools/keyslots.py)): Homebrew's on the Mac, or the
+one `DESKTOP_LIBCRYPTO` names. A volume in the clear needs none.
+
+[emptyvolume_test.py](../tools/emptyvolume_test.py) checks that `EmptyVolume` encrypted under a
+known key is byte for byte what the host writer makes under it, and
+[mkdesktopfs_test.py](../tools/mkdesktopfs_test.py) checks the command line: both secrets, a wrong
+one, a damaged copy of the key area, and an update.
 
 ### Testing and measuring
 

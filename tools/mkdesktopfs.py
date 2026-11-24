@@ -4,6 +4,9 @@ Write a directory tree with sequential allocation and an initial checkpoint.
 --update writes an existing image's live tree again with entries added, which is how files reach a
 user volume from the host.
 --check validates checks, records, object headers, reachability and allocation.
+--encrypt encrypts a new volume under a password read from --password-file, and prints a recovery key; --check, --list,
+--read and --update read an encrypted one with --password-file or --recovery-file. That needs OpenSSL's libcrypto
+(tools/crypto.py).
 Allocation follows input order; timestamps use SOURCE_DATE_EPOCH. A sealed volume is as large as what it holds unless
 --size says otherwise, since nothing will ever use its free space.
 See services/storage.md and tools/desktopfs.py for the format."""
@@ -48,6 +51,8 @@ from desktopfs import (
     FIRST_OBJECT,
     FLAG_COMPRESSED,
     FREED,
+    KEY_AREA_BLOCKS,
+    KEY_AREA_FIRST,
     LABEL_SIZE,
     LOG_CHECK_OFFSET,
     LOG_HEADER,
@@ -78,8 +83,12 @@ from desktopfs import (
     check_bytes,
     check_except,
     chunk_flags,
+    decrypt_checkpoint,
+    encrypt_checkpoint,
+    key_area_copy,
     levels_for,
     pack_pointer,
+    read_key_area_copy,
     record_length,
     root_block,
     seal,
@@ -302,9 +311,21 @@ class Builder:
     it returns is not a volume.
     """
 
-    def __init__(self, blocks: int, occupancy: bytearray | None, bounded: bool = True, sealed: bool = False) -> None:
+    def __init__(
+        self,
+        blocks: int,
+        occupancy: bytearray | None,
+        bounded: bool = True,
+        sealed: bool = False,
+        cipher=None,
+        key: int = 0,
+    ) -> None:
         self.blocks = blocks
         self.check = seal_check if sealed else check
+
+        # An encrypted volume's cipher, a crypto.Xts, and the key generation its pointers record.
+        self.cipher = cipher
+        self.key = key if cipher else 0
         self.bounded = bounded
         self.image = SparseImage(blocks)
         self.used = bytearray(blocks)
@@ -340,7 +361,7 @@ class Builder:
             # Counting blocks, which no block's contents change.
             return block, 0, GENERATION, 0
         padded = data + bytes(BLOCK_SIZE - len(data))
-        self.image.put(block, padded)
+        self.image.put(block, self.cipher.encrypt(block, padded) if self.cipher else padded)
         return block, self.check(padded), GENERATION, 0
 
     def put(self, data: bytes) -> Pointer:
@@ -390,7 +411,9 @@ class Builder:
                 group = pointers[start : start + FANOUT]
                 node = bytearray(BLOCK_SIZE)
                 for slot, pointer in enumerate(group):
-                    node[slot * POINTER_SIZE : (slot + 1) * POINTER_SIZE] = pack_pointer(*pointer)
+                    node[slot * POINTER_SIZE : (slot + 1) * POINTER_SIZE] = pack_pointer(
+                        *pointer, key=self.key if pointer[0] else 0
+                    )
                 above.append(self.put(bytes(node)))
             pointers = above
             levels += 1
@@ -495,8 +518,13 @@ def build(
     sealed: bool = False,
     compress: bool = False,
     bounded: bool = True,
+    cipher=None,
+    key: int = 1,
+    keys: bytes = b"",
 ) -> tuple[SparseImage, bytearray]:
-    builder = Builder(blocks, occupancy, bounded, sealed)
+    """With a cipher, every block but the superblock, the key area and the checkpoint's first 32 bytes is encrypted
+    under it, as key generation `key`, and the key area holds `keys`. See services/storage.md#encryption."""
+    builder = Builder(blocks, occupancy, bounded, sealed, cipher, key)
     objects = number_objects(root)
     moment = when * NANOSECONDS
 
@@ -516,10 +544,11 @@ def build(
             contents=GENERATION,
             changed=GENERATION,
             root=root[:3],
+            key=builder.key if root[0] else 0,
         ).pack()
 
     def structure(levels: int, root: Pointer, size: int) -> bytes:
-        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root[:3]).pack()
+        return Header(kind=TYPE_FILE, levels=levels, size=size, root=root[:3], key=builder.key if root[0] else 0).pack()
 
     # Files and symlinks first, so their bytes are contiguous and in input order; then directories, whose records need
     # every object number settled.
@@ -591,7 +620,7 @@ def build(
     # The volume has no snapshots, so the snapshot table's, the lists' and the shared blocks' headers stay zero.
     checkpoint = bytearray(BLOCK_SIZE)
     CHECKPOINT.pack_into(
-        checkpoint, 0, GENERATION, 0, bytes(6), bytes(16), moment, 0, highest + 1, sum(builder.used), 0, 0
+        checkpoint, 0, GENERATION, builder.key, bytes(6), bytes(16), moment, 0, highest + 1, sum(builder.used), 0, 0
     )
     for offset, encoded in (
         (CHECKPOINT_TABLE_OFFSET, table_header),
@@ -603,10 +632,21 @@ def build(
 
     # Generation one goes in slot one (`generation mod CHECKPOINT_COUNT`), at both ends. The other slots stay zero,
     # meaning never written.
+    # Each copy under its own block's tweak.
     if bounded:
         for end in (False, True):
             slot = root_block(blocks, CHECKPOINT_FIRST + (GENERATION % CHECKPOINT_COUNT), end)
-            builder.image.put(slot, bytes(checkpoint))
+            stored = encrypt_checkpoint(bytes(checkpoint), slot, cipher) if cipher else bytes(checkpoint)
+            builder.image.put(slot, stored)
+
+        # The key area, in the clear, at both ends, the end's reversed as the rest of its root area is.
+        if cipher:
+            area = key_area_copy(1, keys)
+            for end in (False, True):
+                for at in range(KEY_AREA_BLOCKS):
+                    builder.image.put(
+                        root_block(blocks, KEY_AREA_FIRST + at, end), area[at * BLOCK_SIZE : (at + 1) * BLOCK_SIZE]
+                    )
 
     # The seal, last: over the superblock and the checkpoint, below which every block is checked against a SHA-256 in
     # the pointer naming it. Written into both superblocks, whose checks are then recomputed; the seal treats both
@@ -640,7 +680,15 @@ class Volume:
     agree with the writer merely by sharing its assumptions.
     """
 
-    def __init__(self, image: bytes) -> None:
+    def __init__(
+        self,
+        image: bytes,
+        password: str | None = None,
+        recovery: str | None = None,
+        keys: dict[int, bytes] | None = None,
+    ) -> None:
+        """An encrypted volume is unlocked with its password or recovery key, through its key area, or with `keys`, its
+        volume keys by generation."""
         self.image = image
         self.faults: list[str] = []
         self.seen_faults: set[str] = set()
@@ -690,6 +738,13 @@ class Volume:
             if self.block(at)[: SUPERBLOCK.size] != SUPERBLOCK.pack(*superblock):
                 self.complain(f"the superblock at block {at} differs from the one in use")
 
+        # Each block's key generation, as the pointers naming it record it, and the ciphers of those this was given.
+        self.key_of: dict[int, int] = {}
+        self.ciphers: dict[int, object] = {}
+        self.volume_keys: list[tuple[int, bytes]] = []
+        self.key_area = self.read_key_area()
+        self.unlock = (password, recovery, keys)
+
         checkpoint = self.newest()
         (self.generation, self.next_object, self.blocks_used, self.log, self.features) = checkpoint[:5]
         (self.table, self.objects, self.map, self.snapshot_table, self.dead, self.shared, self.kept) = checkpoint[5:]
@@ -701,20 +756,65 @@ class Volume:
             self.faults.append(what)
 
     def block(self, number: int) -> bytes:
+        """A block as the device holds it."""
         if number >= self.blocks or (number + 1) * BLOCK_SIZE > len(self.image):
             raise SystemExit(f"mkdesktopfs: block {number} is outside the volume")
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
+
+    def plain(self, number: int, key: int | None = None) -> bytes:
+        """A block decrypted under `key`, or the key generation the pointer naming it records."""
+        key = self.key_of.get(number, 0) if key is None else key
+        if not key:
+            return self.block(number)
+        if key not in self.ciphers:
+            raise SystemExit(f"mkdesktopfs: block {number} is under key generation {key}, which this was not given")
+        return self.ciphers[key].decrypt(number, bytes(self.block(number)))
+
+    def read_key_area(self) -> bytes | None:
+        """The payload of the newest copy of the key area that checks, or None if neither does."""
+        best = None
+        for end in (False, True):
+            area = b"".join(
+                self.block(root_block(self.blocks, KEY_AREA_FIRST + at, end)) for at in range(KEY_AREA_BLOCKS)
+            )
+            if (found := read_key_area_copy(area)) and (best is None or found[0] > best[0]):
+                best = found
+        return best[1] if best else None
+
+    def open_keys(self) -> None:
+        """Takes the volume keys from what __init__ was given."""
+        import crypto
+        import keyslots
+
+        password, recovery, keys = self.unlock
+        if keys is None:
+            if self.key_area is None:
+                raise SystemExit("mkdesktopfs: the volume is encrypted and neither copy of its key area is readable")
+            if password is None and recovery is None:
+                raise SystemExit("mkdesktopfs: the volume is encrypted; give --password-file or --recovery-file")
+            try:
+                if password is not None:
+                    found = keyslots.open_with_password(self.key_area, password)
+                else:
+                    found = keyslots.open_with_recovery(self.key_area, recovery or "")
+            except keyslots.Refused as refused:
+                raise SystemExit(f"mkdesktopfs: {refused}") from None
+            except ValueError as error:
+                raise SystemExit(f"mkdesktopfs: {error}") from None
+            keys = dict(found)
+        self.volume_keys = sorted(keys.items())
+        self.ciphers = {generation: crypto.Xts(key) for generation, key in keys.items()}
 
     def newest(self) -> tuple:
         """The highest generation whose check matches, in either root area, which is what a mount uses: its generation,
         next object, blocks used, intent log and features, and the headers of the object table, object map, free map,
         snapshot table, dead list, shared blocks and kept list."""
-        best = None
+        chosen = None
         for end in (False, True):
             for slot in range(CHECKPOINT_COUNT):
                 at = root_block(self.blocks, CHECKPOINT_FIRST + slot, end)
                 data = self.block(at)
-                (generation, _, _, recorded, _, features, next_object, used, log, _) = CHECKPOINT.unpack_from(data, 0)
+                (generation, _, _, recorded, *_) = CHECKPOINT.unpack_from(data, 0)
                 if generation == 0:
                     continue
 
@@ -725,24 +825,41 @@ class Volume:
                     )
                     continue
 
-                if best is None or generation > best[0]:
-                    headers = (
-                        unpack_header(data, offset)
-                        for offset in (
-                            CHECKPOINT_TABLE_OFFSET,
-                            CHECKPOINT_OBJECTS_OFFSET,
-                            CHECKPOINT_MAP_OFFSET,
-                            CHECKPOINT_SNAPSHOTS_OFFSET,
-                            CHECKPOINT_DEAD_OFFSET,
-                            CHECKPOINT_SHARED_OFFSET,
-                            CHECKPOINT_KEPT_OFFSET,
-                        )
-                    )
-                    best = (generation, next_object, used, log, features, *headers)
-                    self.checkpoint_block = bytes(data)
+                if chosen is None or generation > chosen[0]:
+                    chosen = (generation, at, bytes(data))
 
-        if best is None:
+        if chosen is None:
             raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
+
+        # Its clear part says which key the rest is under, which the volume must be unlocked to read.
+        _, at, data = chosen
+        self.checkpoint_block = data
+        (generation, self.checkpoint_key, *_) = CHECKPOINT.unpack_from(data, 0)
+        if self.checkpoint_key:
+            if self.sealed:
+                raise SystemExit("mkdesktopfs: the volume is sealed and encrypted, which no writer makes")
+            self.open_keys()
+            if self.checkpoint_key not in self.ciphers:
+                raise SystemExit(
+                    f"mkdesktopfs: the checkpoint is under key generation {self.checkpoint_key}, "
+                    "which the key area does not hold"
+                )
+            data = decrypt_checkpoint(data, at, self.ciphers[self.checkpoint_key])
+
+        (_, _, _, _, _, features, next_object, used, log, _) = CHECKPOINT.unpack_from(data, 0)
+        headers = (
+            unpack_header(data, offset)
+            for offset in (
+                CHECKPOINT_TABLE_OFFSET,
+                CHECKPOINT_OBJECTS_OFFSET,
+                CHECKPOINT_MAP_OFFSET,
+                CHECKPOINT_SNAPSHOTS_OFFSET,
+                CHECKPOINT_DEAD_OFFSET,
+                CHECKPOINT_SHARED_OFFSET,
+                CHECKPOINT_KEPT_OFFSET,
+            )
+        )
+        best = (generation, next_object, used, log, features, *headers)
 
         if best[4]:
             raise SystemExit(f"mkdesktopfs: the volume uses features this does not understand ({best[4]:x})")
@@ -757,7 +874,7 @@ class Volume:
         block = self.log
         sequence = 0
         while 0 < block < self.blocks:
-            data = self.block(block)
+            data = self.plain(block, self.checkpoint_key)
             magic, generation, place, following, recorded, count, _ = LOG_HEADER.unpack_from(data, 0)
             if (magic != LOG_MAGIC) or (generation != self.generation) or (place != sequence):
                 break
@@ -786,6 +903,7 @@ class Volume:
             return []
 
         block, digest, birth = header.root
+        self.key_of[block] = header.key
         limit = self.generation if generation is None else generation
         if block and birth > limit:
             self.complain(f"block {block} was born in generation {birth}, after the checkpoint naming it ({limit})")
@@ -797,13 +915,15 @@ class Volume:
                 if node_block == 0:
                     below.extend([(0, 0, 0, 0)] * FANOUT)
                     continue
-                data = self.block(node_block)
+                data = self.plain(node_block)
                 if self.checked(data) != node_digest:
                     self.complain(f"node block {node_block} does not match its pointer")
                 if seen is not None:
                     seen.add(node_block)
                 for slot in range(FANOUT):
-                    child, child_digest, child_birth, child_flags, _ = unpack_pointer(data, slot * POINTER_SIZE)
+                    child, child_digest, child_birth, child_flags, child_key = unpack_pointer(data, slot * POINTER_SIZE)
+                    if child:
+                        self.key_of[child] = child_key
                     if child and child_birth > node_birth:
                         self.complain(
                             f"block {child} was born in generation {child_birth}, after the node above it "
@@ -816,7 +936,7 @@ class Volume:
         for data_block, data_digest, _, _ in pointers:
             if data_block == 0:
                 continue
-            if self.checked(self.block(data_block)) != data_digest:
+            if self.checked(self.plain(data_block)) != data_digest:
                 self.complain(f"data block {data_block} does not match its pointer")
             if seen is not None:
                 seen.add(data_block)
@@ -847,7 +967,7 @@ class Volume:
         """An object's bytes, with compressed chunks decompressed."""
         pointers = self.pointers(header, seen, generation)
         if not header.compressed:
-            data = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number, _, _, _ in pointers)
+            data = b"".join(self.plain(number) if number else bytes(BLOCK_SIZE) for number, _, _, _ in pointers)
             return data[: header.size]
 
         pieces = []
@@ -856,10 +976,10 @@ class Volume:
             covers = min(CHUNK_SIZE, header.size - first * BLOCK_SIZE)
             stored = stored_of(chunk[0][3])
             if not stored:
-                raw = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number, _, _, _ in chunk)
+                raw = b"".join(self.plain(number) if number else bytes(BLOCK_SIZE) for number, _, _, _ in chunk)
                 pieces.append(raw[:covers])
                 continue
-            packed = b"".join(self.block(number) for number, _, _, _ in chunk[:stored])
+            packed = b"".join(self.plain(number) for number, _, _, _ in chunk[:stored])
             (length,) = CHUNK_LENGTH.unpack_from(packed, 0)
             try:
                 pieces.append(lz4.decompress(packed[CHUNK_LENGTH.size : CHUNK_LENGTH.size + length], covers))
@@ -1063,6 +1183,18 @@ class Volume:
 
         recorded = self.read(self.map, set())
 
+        # An encrypted volume's key area: both copies, which a change writes one after the other, so one may be a
+        # generation behind or damaged without anything being lost.
+        if self.checkpoint_key:
+            copies = []
+            for end in (False, True):
+                area = b"".join(
+                    self.block(root_block(self.blocks, KEY_AREA_FIRST + at, end)) for at in range(KEY_AREA_BLOCKS)
+                )
+                copies.append(read_key_area_copy(area))
+            if None in copies or copies[0] != copies[1]:
+                self.notes.append("the two copies of the key area differ, or one is damaged; the newer is used")
+
         # The seal, over the superblock and the checkpoint, whose tree every block below it is checked against. It
         # detects changed content but is not authenticated: someone who can replace the image can also replace it.
         if self.sealed and seal(self.superblock, self.checkpoint_block) != self.sealed:
@@ -1231,6 +1363,23 @@ def main() -> int:
         help="store files compressed. Only worth it for a volume that is read far more often than"
         " it is built, which is what an install is",
     )
+    parser.add_argument(
+        "--encrypt",
+        action="store_true",
+        help="encrypt the volume under a new key, wrapped under the password --password-file holds and a recovery key"
+        " this prints. Needs OpenSSL's libcrypto",
+    )
+    parser.add_argument(
+        "--password-file",
+        metavar="FILE",
+        help="the password of an encrypted volume, the first line of FILE: the one --encrypt sets, or the one that"
+        " unlocks the volume --check, --list, --read or --update is given",
+    )
+    parser.add_argument(
+        "--recovery-file",
+        metavar="FILE",
+        help="the recovery key that unlocks an encrypted volume, in place of --password-file",
+    )
     parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
     parser.add_argument(
         "--partition-offset",
@@ -1296,6 +1445,15 @@ def main() -> int:
     )
     options = parser.parse_args()
 
+    def first_line(name: str | None) -> str | None:
+        if name is None:
+            return None
+        with open(name, encoding="utf-8") as handle:
+            return handle.readline().rstrip("\r\n")
+
+    password = first_line(options.password_file)
+    recovery = first_line(options.recovery_file)
+
     if options.check or options.list or options.read:
         name = options.check or options.list or options.read[0]
         with open(name, "rb") as handle:
@@ -1308,7 +1466,7 @@ def main() -> int:
         elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
             data = data[DEFAULT_PARTITION_OFFSET:]
 
-        volume = Volume(data)
+        volume = Volume(data, password, recovery)
 
         if options.list:
             volume.show()
@@ -1331,11 +1489,18 @@ def main() -> int:
         kept = len(volume.snapshots())
         held = f", {kept} snapshot(s)" if kept else ""
         held += ", sealed" if volume.sealed else ""
+        held += ", encrypted" if volume.checkpoint_key else ""
         print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}{held}, sound")
         return 0
 
     if bool(options.output) == bool(options.update):
         sys.stderr.write("mkdesktopfs: one of --output, --update, --check or --list is required\n")
+        return 1
+
+    if options.encrypt and (options.seal or options.update or password is None):
+        sys.stderr.write(
+            "mkdesktopfs: --encrypt makes a new, unsealed volume under the password --password-file holds\n"
+        )
         return 1
 
     if options.seal_output and not options.seal:
@@ -1367,7 +1532,7 @@ def main() -> int:
             base = options.offset
         elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
             base = DEFAULT_PARTITION_OFFSET
-        existing = Volume(data[base:])
+        existing = Volume(data[base:], password, recovery)
         if complaints := existing.check():
             for complaint in complaints:
                 sys.stderr.write(f"mkdesktopfs: {options.update}: {complaint}\n")
@@ -1381,6 +1546,10 @@ def main() -> int:
                 f"mkdesktopfs: {options.update} holds {records} change(s) in its intent log that no checkpoint holds; "
                 "mount it once, which applies them, before updating it\n"
             )
+            return 1
+        # Written again under the key it was under, with its key area as it was.
+        if existing.checkpoint_key and len(existing.volume_keys) != 1:
+            sys.stderr.write(f"mkdesktopfs: {options.update} is under more than one key generation\n")
             return 1
         options.output = options.update
         options.uuid = str(existing.uuid)
@@ -1481,9 +1650,26 @@ def main() -> int:
             grown = True
     blocks = options.size // BLOCK_SIZE
 
+    # The key an encrypted volume is under, its key generation and what its key area holds.
+    cipher = None
+    key = 1
+    keys = b""
+    printed = None
+    if options.encrypt or (existing and existing.checkpoint_key):
+        import crypto
+        import keyslots
+
+        if existing:
+            key, volume_key = existing.volume_keys[0]
+            keys = existing.key_area or b""
+        else:
+            keys, volume_key, printed = keyslots.make(password or "", key)
+        cipher = crypto.Xts(volume_key)
+
     # Twice, for the reason Builder gives: the free map describes the volume containing it.
-    _, occupancy = build(blocks, root, options.label, identity, when, None, options.seal, options.compress)
-    image, settled = build(blocks, root, options.label, identity, when, occupancy, options.seal, options.compress)
+    shared = (options.seal, options.compress, True, cipher, key, keys)
+    _, occupancy = build(blocks, root, options.label, identity, when, None, *shared)
+    image, settled = build(blocks, root, options.label, identity, when, occupancy, *shared)
     if settled != occupancy:
         sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
         return 1
@@ -1530,6 +1716,9 @@ def main() -> int:
 
     if options.uuid == "random":
         print(f"desktopfs:{identity}")
+
+    if printed:
+        print(f"recovery key: {printed}")
 
     if options.seal_output:
         with open(options.seal_output, "w") as handle:
