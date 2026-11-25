@@ -2,6 +2,7 @@
 #include "displays.h"
 #include "encryption.h"
 #include "media.h"
+#include "mice.h"
 #include "privacy.h"
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
@@ -208,32 +209,34 @@ int run(int argc, char **argv) {
   if (!openRegistry(registry)) {
     return 1;
   }
-  // The Privacy, Encryption, Display, Media Extensions and Default Apps pages, listed with the
-  // domains; settings:privacy, settings:encryption, settings:displays, settings:media and
-  // settings:defaults open on them.
+  // The Privacy, Encryption, Display, Mouse, Media Extensions and Default Apps pages, listed with
+  // the domains; settings:privacy, settings:encryption, settings:displays, settings:mouse,
+  // settings:media and settings:defaults open on them.
   PrivacyPage privacy(executor);
   EncryptionPage encryption(executor);
   DisplaysPage displays(executor);
+  MousePage mouse(executor);
   MediaPage media;
   DefaultsPage defaults;
-  FormWindow application(
-      executor, std::move(registry),
-      {.name = "Settings",
-       .smoke = smoke,
-       .domain = std::move(domain),
-       .pages = {privacy.page(), encryption.page(), displays.page(), media.page(), defaults.page()},
-       .applications = [] {
-         applications::Catalog catalog;
-         catalog.read();
-         std::vector<Form::Choice> choices;
-         for (const auto &handler : catalog.handlers()) {
-           choices.push_back({handler.name, handler.application()});
-         }
-         return choices;
-       }});
+  FormWindow application(executor, std::move(registry),
+                         {.name = "Settings",
+                          .smoke = smoke,
+                          .domain = std::move(domain),
+                          .pages = {privacy.page(), encryption.page(), displays.page(),
+                                    mouse.page(), media.page(), defaults.page()},
+                          .applications = [] {
+                            applications::Catalog catalog;
+                            catalog.read();
+                            std::vector<Form::Choice> choices;
+                            for (const auto &handler : catalog.handlers()) {
+                              choices.push_back({handler.name, handler.application()});
+                            }
+                            return choices;
+                          }});
   privacy.attach(application.host);
   encryption.attach(application.host);
   displays.attach(application.host);
+  mouse.attach(application.host);
   media.attach(application.host);
   defaults.attach(application.host);
   executor.spawn(application.start());

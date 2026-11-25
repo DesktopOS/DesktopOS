@@ -2946,9 +2946,10 @@ int testWindowPresentation() {
       ++failures;
     }
   }
-  // The Settings window opened on one domain, as the launcher's Settings menu opens it.
-  {
-    const char *arguments[] = {"Settings", "--domain", "system.display", "--smoke"};
+  // The Settings window opened on one domain, as the launcher's Settings menu opens it: the
+  // Display and Mouse pages, which stand in for theirs.
+  for (const char *domain : {"system.display", "system.mouse"}) {
+    const char *arguments[] = {"Settings", "--domain", domain, "--smoke"};
     base::SpawnRequest request;
     request.name = "Settings";
     request.arguments = arguments;
@@ -2957,7 +2958,7 @@ int testWindowPresentation() {
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
         status != 0) {
-      base::logError("Settings failed its smoke test on one domain.");
+      base::logError("Settings failed its smoke test on %s.", domain);
       ++failures;
     }
   }

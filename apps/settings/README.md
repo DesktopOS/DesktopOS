@@ -17,8 +17,8 @@ and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
-[Privacy](#privacy), [Encryption](#encryption), [Display](#display),
-[Media Extensions](#media-extensions) and [Default Apps](#default-apps) pages, the last three in
+[Privacy](#privacy), [Encryption](#encryption), [Display](#display), [Mouse](#mouse),
+[Media Extensions](#media-extensions) and [Default Apps](#default-apps) pages, the last four in
 place of the domains they stand in for.
 Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
@@ -225,6 +225,22 @@ chosen and after each change, waiting up to a second for the compositor to take 
 and five for it to light the display at a mode; a display plugged in while it is shown appears the
 next time. It acts at once, as the Privacy page does, and Settings declares
 `windows:displays` for it.
+
+## Mouse
+
+The Mouse page stands in for the `system.mouse` domain, which the list does not name, so
+`Settings --domain system.mouse` and a `settings:system.mouse` intent open on it, as do
+`Settings --domain mouse` and `settings:mouse`. It shows the mice, pointing sticks and tablets the
+compositor reads, as `Compositor.pointers` reports them ([mice.cpp](mice.cpp)), each under its name,
+mice and sticks first: a mouse or stick has a Speed slider and an Acceleration check box, and a
+pointer with a wheel has Natural scrolling and Wheel acceleration check boxes. A tablet without a
+wheel has nothing to set and is not shown. Each control writes its value in the pointer's entry in
+`system.mouse.devices`, by identity
+([windows.md](../../services/windows.md#mouse-and-touchpad-settings)): a check box at once, and the
+slider once it has stopped moving for half a second, as the form's are. A pointer without an entry
+shows the domain's own values, which the page leaves alone. The page reads the pointers each time
+it is chosen; one plugged in while it is shown appears the next time. Touchpads keep their own
+domain, `system.touchpad`, shown as a form.
 
 ## Privacy
 

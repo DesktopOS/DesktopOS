@@ -1157,6 +1157,7 @@ program_sources += {
     'settings/privacy.cpp',
     'settings/encryption.cpp',
     'settings/displays.cpp',
+    'settings/mice.cpp',
     'settings/media.cpp',
     'settings/defaults.cpp',
   ),
