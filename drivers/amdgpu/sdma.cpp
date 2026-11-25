@@ -219,6 +219,24 @@ bool Sdma::fill(const CarveOutRange &target, uint32_t pattern) {
 
 void Sdma::enableTrap() { mmio_.write(kSdmaCntl, mmio_.read(kSdmaCntl) | kSdmaCntlTrapEnable); }
 
+bool Sdma::stop() {
+  // sdma_v4_0_wait_for_idle's test.
+  auto deadline = std::chrono::steady_clock::now() + kTimeout;
+  while (!(mmio_.read(kSdmaStatus) & kSdmaStatusIdle)) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    usleep(1);
+  }
+
+  // sdma_v4_0_ctx_switch_enable(false), then sdma_v4_0_enable(false), which stops the ring first.
+  mmio_.modify(kSdmaCntl, kSdmaCntlAutoContextSwitch, 0);
+  mmio_.modify(kSdmaRbCntl, kSdmaRbEnable, 0);
+  mmio_.modify(kSdmaIbCntl, kSdmaIbEnable, 0);
+  mmio_.modify(kSdmaF32Cntl, 0, kSdmaF32Halt);
+  return true;
+}
+
 uint32_t Sdma::signal() {
   auto fence = writeback_.gpu + kFenceOffset;
   emit(header(kOpFence));

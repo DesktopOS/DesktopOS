@@ -14,10 +14,11 @@
 
 namespace desktop::amdgpu {
 
-// SDMA 4.1's graphics queue, as sdma_v4_0.c drives it but without doorbells or interrupts: the
-// driver writes packets into a ring in the carve-out, moves the write pointer register, and polls
-// memory for what the engine writes back. Every address given to the engine is a GPU address in the
-// frame buffer, which reaches memory through the MMHUB's system aperture.
+// SDMA 4.1's graphics queue, as sdma_v4_0.c drives it but without a doorbell: the driver writes
+// packets into a ring in the carve-out, moves the write pointer register, and polls memory for what
+// the engine writes back, or takes the trap it raises through the IH. Every address given to the
+// engine is a GPU address in the frame buffer, which reaches memory through the MMHUB's system
+// aperture. Only bring-up's checks use it; see the README's Current behavior.
 class Sdma {
 public:
   // `ring` is the ring buffer, a power-of-two number of dwords. `writeback` is a page the engine
@@ -41,6 +42,11 @@ public:
 
   // Lets the engine raise interrupts through the IH (SDMA0_CNTL's TRAP_ENABLE).
   void enableTrap();
+
+  // sdma_v4_0_hw_fini up to its PowerDownSdma: once the engine reports itself idle, context
+  // switching off, the ring and its indirect buffers off, and the engine halted. False, with
+  // nothing changed, if it is not idle within amdgpu's usual 100 ms.
+  bool stop();
 
   // Writes a fence and then a TRAP packet, as sdma_v4_0_ring_emit_fence does, so the IH receives an
   // SDMA trap once the fence is in memory. Returns the fence's value.

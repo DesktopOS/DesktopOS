@@ -13,9 +13,9 @@ the screen. It then reads the video BIOS and learns from it and the panel what
 lighting the panel again after a suspend takes ([Suspend and resume](#suspend-and-resume)),
 asks the SMU what it is running, reads the firmware the PSP will
 load, starts the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
-memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
-compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
-in a translated address space and the kernel rings' work in it, and starts and checks the
+memory, takes SDMA's interrupts through the IH and powers SDMA down, starts the CP's graphics
+ring and one compute queue, and takes their end-of-pipe interrupts, then runs a second compute
+queue in a translated address space and the kernel rings' work in it, and starts and checks the
 video engine and powers it down again. It then serves clients
 Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp), reached as the
 `gpu` device the display presents or as the display's accelerator (see
@@ -112,7 +112,13 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     next. It logs how long each took from submission to the pump taking the entry, which
     the pump timestamps, and on a timeout whether the fence was written and the IH's
     pointers and status. Entries other than those the checks wait for are logged, the
-    first sixteen only.
+    first sixteen only. Once the traps have arrived, nothing uses SDMA again: the driver
+    writes page tables and clears memory with the CPU. So once the engine reports itself idle
+    it is stopped as `sdma_v4_0_hw_fini` stops it (context switching, the ring and its
+    indirect buffers off, the engine halted), and the SMU is sent `PowerDownSdma` (`0x0d`),
+    as amdgpu does before a suspend. amdgpu instead keeps SDMA running for its own copies
+    and page table updates, with the hardware power gating `sdma_v4_1_init_power_gating`
+    turns on powering it down while it is idle. This has not been run on the laptop yet.
 13. Once SDMA's traps have arrived, clears the flip status firmware's flips left on the
     first pipe, enables its flip interrupt and flips it to the surface it already shows, as amdgpu does when it first programs the
     plane, calling `logSync` first. Nothing on the screen changes; the flip waits for
@@ -1087,7 +1093,7 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
    timing generator stopped.
 4. Keeps the graphics engine on (GFXOFF disallowed), turns clock gating off as amdgpu's
    first suspend phase ungates it, halts the CP and the MECs, stops the RLC and the IH, and
-   takes the PSP's ring back.
+   takes the PSP's ring back. SDMA has been powered down since bring-up.
 
 ### Waking the display
 
@@ -1164,7 +1170,8 @@ First, as `amdgpu_device_resume` posts the chip before any engine, the video BIO
 on: until it runs, the memory controller's view of the frame buffer is at its reset value
 (GPU address 0) and the PSP refuses its ring. Then, before the display: the PSP's ring,
 trusted region and the firmware images, as at
-bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
+bind, then `PowerDownSdma` again, since whether the SMU keeps SDMA powered down through a suspend
+is not known; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
 PSP did, and every client's VMID on it with its own tables; the SMU's
 [clock limits](#clock-limits); the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
 graphics engines as at bind, with their ring test, their interrupts, and the three
@@ -1658,10 +1665,11 @@ The trace shows that firmware leaves the graphics block powered, and Linux never
 sends `AllowGfxOff` (`0x07`). amdgpu does so about 100 ms after its init has gone idle,
 and sends `DisallowGfxOff` (`0x08`) around its own register accesses. This driver does
 the same once it serves clients.
-The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before starting
-it. Firmware leaves every engine halted with no firmware loaded: amdgpu's PSP ring traffic
-starts before its first SMU message, and it touches no SDMA register until the PSP has
-loaded firmware, which is why the PSP comes first here too.
+The one power message SDMA needs before it starts is `PowerUpSdma`, which amdgpu sends just
+before starting it; `PowerDownSdma` (`0x0d`) powers it down again once it has stopped. Firmware
+leaves every engine halted with no firmware loaded: amdgpu's PSP ring traffic starts before its
+first SMU message, and it touches no SDMA register until the PSP has loaded firmware, which is
+why the PSP comes first here too.
 
 ### The display engine
 
@@ -1892,8 +1900,7 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   every context on every ring, not only the one at fault, and switches the panel off and on.
   Nothing resets a single queue, as amdgpu's `gfx_v9_0_reset_kgq` and `gfx_v9_0_reset_kcq` do,
   and nothing resubmits the work of contexts that did not cause the hang. Clock gating outside
-  the graphics and video engines (memory hubs, ATHUB, HDP, NBIO, SDMA), SDMA power gating and
-  RAS are left out.
+  the graphics and video engines (memory hubs, ATHUB, HDP, NBIO) and RAS are left out.
 - **GPU memory is not charged to its client.** The driver enforces a fixed quota per
   context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). GTT pages are charged to
   the driver, which allocates them, so the client's page limit does not count them and

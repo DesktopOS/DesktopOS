@@ -889,6 +889,12 @@ private:
       auto ring = psp();
       engines = startPspRing(ring, true) && loadFirmware(ring, work);
     }
+    // Whether the SMU keeps SDMA powered down through a suspend to RAM is not known, so once the
+    // PSP has given it its firmware again it is powered down again, as amdgpu's suspend leaves it.
+    // After a reset, which the SMU itself carries out, this repeats a message it has acted on.
+    if (sdmaPoweredDown_) {
+      (void)sendPowerDownSdma(after);
+    }
     // The display reaches memory through the MMHUB, so it is set up whatever the PSP did, and with
     // it every client's VMID, which the video engine reaches memory through.
     if (hub_ && !startMmhub(work)) {
@@ -2161,6 +2167,35 @@ private:
     return true;
   }
 
+  // Nothing uses SDMA once its traps have arrived, so it is stopped and powered down as
+  // sdma_v4_0_hw_fini leaves it before a suspend. amdgpu keeps it running instead, for its own
+  // copies and page table updates, and lets it power itself down while idle.
+  void powerDownSdma() {
+    base::logInfo("Stopping SDMA, which nothing uses after its checks, and powering it down.");
+    base::logSync();
+    if (!sdma_->stop()) {
+      base::logWarning("SDMA did not go idle (SDMA0_STATUS_REG %08x); leaving it running.",
+                       read(kSdmaStatus));
+      return;
+    }
+    sdma_.reset();
+    sdmaPoweredDown_ = true;
+    if (sendPowerDownSdma()) {
+      base::logInfo("SDMA is halted and powered down.");
+    }
+  }
+
+  // True if the SMU answered OK. `when`, if given, says in a warning when it was sent: "after
+  // waking", say.
+  bool sendPowerDownSdma(const char *when = nullptr) {
+    auto answer = Smu(mmio_).send(smu10::kPowerDownSdma);
+    if (!answer.ok()) {
+      base::logWarning("The SMU answered PowerDownSdma%s%s with %s (%x).", when ? " " : "",
+                       when ? when : "", Smu::describe(answer.response), answer.response);
+    }
+    return answer.ok();
+  }
+
   // Gives the function a message interrupt, programs its first MSI-X vector with it, and starts the
   // IH's ring, then starts the pump and the check. The vector is in the register BAR, already
   // mapped. False, with `reason` set, if there is no interrupt to take.
@@ -2423,6 +2458,7 @@ private:
     if (!sdmaWorks) {
       co_return;
     }
+    powerDownSdma();
     (void)co_await checkFlip();
     if (!startGraphics()) {
       co_return;
@@ -4407,7 +4443,9 @@ private:
   base::Vmar doorbellMapping_;
   // Where the driver's structures start in the carve-out; see kTmrSize.
   uint64_t work_ = 0;
+  // SDMA, until its checks have passed; it is then powered down for good (sdmaPoweredDown_).
   std::optional<Sdma> sdma_;
+  bool sdmaPoweredDown_ = false;
   // Where the PSP last loaded the video firmware, or zero if it did not.
   uint64_t vcnFirmware_ = 0;
   // The video engine, once its check has passed; powered down between uses.

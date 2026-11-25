@@ -1057,6 +1057,9 @@ inline constexpr uint16_t kGetMinGfxclkFrequency = 0x2c;
 inline constexpr uint16_t kGetMaxGfxclkFrequency = 0x2d;
 inline constexpr uint16_t kAllowGfxOff = 0x07;
 inline constexpr uint16_t kDisallowGfxOff = 0x08;
+// SDMA's power, which smu10_powergate_sdma switches on before the engine starts and off once it
+// has stopped.
+inline constexpr uint16_t kPowerDownSdma = 0x0d;
 inline constexpr uint16_t kPowerUpSdma = 0x0e;
 // VCN's power, which smu10_powergate_vcn switches around the engine's start and stop.
 inline constexpr uint16_t kPowerDownVcn = 0x0b;
