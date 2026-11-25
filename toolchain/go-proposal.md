@@ -2,12 +2,11 @@
 
 This is a proposal for what is not built yet. What is built, the toolchain's port to
 `GOOS=desktopos` with cgo, `golang.org/x/sys`, `desktop-go` and the suite's `GoFixture` and
-`XSysTest`, is described in [README.md#go](README.md#go) and [the SDK](../library/sdk.md#go).
+`XSysTest`, is described in [README.md#go](README.md#go) and [the SDK](../library/sdk.md#go), and
+the ports repository's Go ports, fzf first, in its README.
 
 ## Decisions
 
-- **The first port is fzf**, in the ports repository: it exercises terminals, `os/exec`
-  through `sh -c`, `SIGWINCH` and the poller without a large dependency tree.
 - **The `go` command on DesktopOS** ([later](#later)) is deferred.
 - **Go stays out of the OS tree's own build** until something there needs it.
 
@@ -26,17 +25,6 @@ system's configuration. A program built with cgo calls it only when `net` would 
 ([README.md#go](README.md#the-standard-library)). Preferring it on DesktopOS, and calling it through
 trampolines in programs without cgo, as Go on macOS does (`net/cgo_unix_syscall.go`), would make it
 the default.
-
-## The SDK and ports
-
-- **Ports.** `port.go` in `ports.py` vendors the port's modules with `go mod vendor` through a
-  module cache in the ports repository's build directory, the one step that needs the network,
-  replaces the vendored `golang.org/x/sys` with the SDK's (keeping the version
-  `vendor/modules.txt` names), applies `modules/<module>@<version>/*.patch`, and builds offline with
-  `-mod=vendor`. `module-edit` and `module-save` work as `crate-edit` and `crate-save` do. A port
-  that locks a newer `x/sys` than the SDK carries moves the SDK's forward.
-- **fzf**, built by `port.go`. Done when `./ports.py test fzf --arch all` builds it and it runs in a
-  terminal on aarch64.
 
 ## Diagnostics
 
@@ -63,7 +51,11 @@ The `go` command on DesktopOS. It needs a linker on the system, or the internal 
   and a preemption is a suspension, a register read and write and a resumption. Neither has been
   measured.
 - **The rebase.** A new `GOOS` reaches across the standard library and the toolchain, and has to
-  be carried to each release, as Rust's port is.
+  be carried to each release, as Rust's port is, and `golang.org/x/sys`'s to each release a port
+  locks that is newer than the SDK's.
 - **Modules with lists of systems.** Packages such as `golang.org/x/term` and `go-isatty` pick an
-  implementation by `GOOS` and need `desktopos` added, as many crates did. If most terminal
-  programs need the same `x/term` change, the SDK should carry that module as it carries `x/sys`.
+  implementation by `GOOS` and need `desktopos` added, as many crates did; fzf's patches in the
+  ports repository's `modules` do. If most terminal programs need the same `x/term` change, the SDK
+  should carry that module as it carries `x/sys`.
+- **Linux's API where DesktopOS has none.** Code that calls what `golang.org/x/sys/unix` has only for
+  Linux, such as inotify or `Statfs`, does not compile, and each such port is patched.
