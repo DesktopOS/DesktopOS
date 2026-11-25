@@ -71,7 +71,9 @@ What upstream forks a copy of the shell to run, the shell runs itself, to comple
 goes on: a subshell, `( ... )`, a command or process substitution, and a builtin, function or
 compound command in the background or before a pipe. Each runs as a subshell would, with what a
 subshell keeps to itself put back once it is done: the working directory, the options, descriptors
-0, 1 and 2, `$pipestatus`, and parameters it declares with `typeset` or `local`. An `exit`,
+0, 1 and 2, `$pipestatus`, the terminal settings the shell keeps as its own, and parameters it
+declares with `typeset` or `local`. The line editor is not active in it, as in a forked child, so a
+widget can run `$(fc -l)`, as fzf's Ctrl-R does. An `exit`,
 `ERR_EXIT`, `exec` of a builtin, `return`, `break` or error ends it, with its status, rather than
 the shell or the loop around it. Anything else it changes stays changed, unlike upstream:
 parameters it assigns without declaring them, functions, aliases, traps, the directory stack, and

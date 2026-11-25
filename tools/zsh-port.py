@@ -310,7 +310,8 @@ static int desktop_subshells;
  * shell instead, and put back once it is done.
  */
 struct desktop_subshell {
-    int breaks, contflag, retflag, emulation;
+    int breaks, contflag, retflag, emulation, zleactive;
+    struct ttyinfo tty;
     int numpipestats, pipestats[MAX_PIPESTATS];
     int fds[3], table[3];
     char opts[OPT_SIZE];
@@ -322,6 +323,11 @@ struct desktop_subshell {
  * options, descriptors 0, 1 and 2, $pipestatus and the loop and return flags are saved, to be put
  * back by desktop_subshell_leave(), and parameters declared from here on are local. Job control is
  * off, as in a subshell, so an exit does not stop to warn about jobs.
+ *
+ * The line editor is not active in it, as entersubsh() makes it not in a forked child, so a widget's
+ * $(fc -l) lists history rather than being refused. The terminal settings the shell keeps as its
+ * own are saved too: with the editor inactive, a foreground job that ends records the terminal's
+ * settings as the shell's (update_job()), which while a widget runs are the editor's raw mode.
  *
  * No prototype from makepro.awk, which would name the struct before it is declared.
  */
@@ -346,8 +352,12 @@ desktop_subshell_enter(struct desktop_subshell *saved)
     saved->contflag = contflag;
     saved->retflag = retflag;
     saved->emulation = emulation;
+    saved->zleactive = zleactive;
+    saved->tty = shttyinfo;
 
     opts[MONITOR] = 0;
+    opts[USEZLE] = 0;
+    zleactive = 0;
     breaks = contflag = retflag = 0;
     desktop_subshells++;
     zsh_subshell++;
@@ -389,6 +399,8 @@ desktop_subshell_leave(struct desktop_subshell *saved)
     saved->opts[RESTRICTED] = opts[RESTRICTED];
     memcpy(opts, saved->opts, OPT_SIZE);
     emulation = saved->emulation;
+    zleactive = saved->zleactive;
+    shttyinfo = saved->tty;
 
     if (strcmp(pwd, saved->pwd) ||
 	(oldpwd && saved->oldpwd && strcmp(oldpwd, saved->oldpwd))) {

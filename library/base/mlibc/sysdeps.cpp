@@ -187,6 +187,50 @@ uid_t Sysdeps<GetEuid>::operator()() { return kUser; }
 gid_t Sysdeps<GetGid>::operator()() { return kGroup; }
 gid_t Sysdeps<GetEgid>::operator()() { return kGroup; }
 
+int Sysdeps<GetResuid>::operator()(uid_t *real, uid_t *effective, uid_t *saved) {
+  *real = *effective = *saved = kUser;
+  return 0;
+}
+
+int Sysdeps<GetResgid>::operator()(gid_t *real, gid_t *effective, gid_t *saved) {
+  *real = *effective = *saved = kGroup;
+  return 0;
+}
+
+// Setting an ID succeeds when it is already the process's, as it does for an unprivileged process
+// on Unix, so a program that drops privileges it does not have, as zsh does when `privileged` is
+// turned off, carries on. Any other ID is refused with EPERM: there is no other user to become.
+// -1 leaves an ID as it is, in the forms that take several.
+namespace {
+template <typename Id> bool ownId(Id id, Id own) {
+  return (id == own) || (id == static_cast<Id>(-1));
+}
+
+template <typename Id, typename... Ids> int setIds(Id own, Ids... ids) {
+  return (ownId(static_cast<Id>(ids), own) && ...) ? 0 : EPERM;
+}
+} // namespace
+
+int Sysdeps<SetUid>::operator()(uid_t id) { return (id == kUser) ? 0 : EPERM; }
+int Sysdeps<SetEuid>::operator()(uid_t id) { return (id == kUser) ? 0 : EPERM; }
+int Sysdeps<SetReuid>::operator()(uid_t real, uid_t effective) {
+  return setIds(kUser, real, effective);
+}
+
+int Sysdeps<SetResuid>::operator()(uid_t real, uid_t effective, uid_t saved) {
+  return setIds(kUser, real, effective, saved);
+}
+
+int Sysdeps<SetGid>::operator()(gid_t id) { return (id == kGroup) ? 0 : EPERM; }
+int Sysdeps<SetEgid>::operator()(gid_t id) { return (id == kGroup) ? 0 : EPERM; }
+int Sysdeps<SetRegid>::operator()(gid_t real, gid_t effective) {
+  return setIds(kGroup, real, effective);
+}
+
+int Sysdeps<SetResgid>::operator()(gid_t real, gid_t effective, gid_t saved) {
+  return setIds(kGroup, real, effective, saved);
+}
+
 // There is one group, every process's own (see GetGid), so none has a supplementary group.
 int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *count) {
   *count = 0;

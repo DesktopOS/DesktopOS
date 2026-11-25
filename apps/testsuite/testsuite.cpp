@@ -8038,6 +8038,13 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "( print -- first; /Desktop/Tools/printf 'second\\n' ) | /Desktop/Tools/sed "
       "'s/^/subshell-first:/'; "
       "print -- subshell-nested:$( (print inner) ); "
+      // A function before a pipe that execs a program, as fzf's shell integration runs awk, ends
+      // with the program rather than ending the shell.
+      "execstage() { exec /Desktop/Tools/sed 's/^/exec-stage:/' }; "
+      "print -- piped | execstage | /Desktop/Tools/cat; print -- exec-stage-after:$?; "
+      // Putting every option back, as scripts that save them do, turns PRIVILEGED off, which drops
+      // the IDs the shell already has.
+      "options=(${(kv)options[@]}); print -- options-restored:$?; "
       // A builtin, function or compound command before a pipe joins the pipeline's job as an
       // ended process, so its status is in $pipestatus and the last stage's is $?.
       "print -- x | /Desktop/Tools/false; print -- pipeline-cursh-status:${(j:,:)pipestatus}:$?; "
@@ -8264,6 +8271,9 @@ static int useZsh() {
       "subshell-first:first",
       "subshell-first:second",
       "subshell-nested:inner",
+      "exec-stage:piped",
+      "exec-stage-after:0",
+      "options-restored:0",
       "pipeline-cursh-status:0,1:1",
       "pipeline-cursh-first:1,0:0",
       "nested-function-piped",
@@ -8543,6 +8553,17 @@ static int useZle() {
           // Alt-Left and Control-Right move by words, as a Mac's and a PC's do.
           Step{"echo one three\33[1;3Dtwo \r"},
           Step{"echo xb\33[H\33[1;5Ca\r"},
+          // A widget's command substitution runs without the editor active, as in upstream's
+          // forked child, so fc lists history there, as fzf's Ctrl-R does. The external command
+          // in it ends while the editor has the terminal raw, which the shell does not take as
+          // its own settings: the command after it gets a canonical terminal.
+          Step{"fcwidget() { local listed=$(fc -rln -1 | /Desktop/Tools/sed 's/^/widget-/'); "
+               "BUFFER=\"print -r -- ${(q)listed}\"; zle accept-line }; zle -N fcwidget; "
+               "bindkey '^Xh' fcwidget\r"},
+          Step{": fc-target\r"},
+          Step{"\030h"},
+          Step{"[[ $(/Desktop/Tools/stty -a) == *' -icanon'* ]] && print -- after-widget:raw || "
+               "print -- after-widget:cooked\r"},
           // compinit's function library: an option name is what only its _setopt
           // completes, and the dump it writes is what later shells start from.
           Step{"autoload -Uz compinit && compinit -d /tmp/zcompdump\r"},
@@ -8691,6 +8712,14 @@ static int useZle() {
   }
   if (!hasOutputLine("system-zshrc")) {
     debugf("  /Desktop/Data/Zsh/zshrc is not there for a .zshrc to source, or does not parse.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("widget-: fc-target")) {
+    debugf("  a widget's command substitution could not list history with fc.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("after-widget:cooked")) {
+    debugf("  after a widget ran a command, the next command did not get a canonical terminal.\n");
     ++failures;
   }
   if (!hasOutputLine("first-last")) {
@@ -11254,6 +11283,15 @@ static int usePosixAdditions() {
   }
   if (const auto *group = getgrgid(getgid()); !group || strcmp(group->gr_name, "user")) {
     desktop::base::logError("getgrgid(%u) found no group.", static_cast<unsigned>(getgid()));
+    ++failures;
+  }
+
+  // A process may set its IDs to the ones it has, as one dropping privileges does, and to no other.
+  if (setuid(getuid()) || setegid(getegid()) || setregid(static_cast<gid_t>(-1), getgid()) ||
+      setreuid(getuid(), static_cast<uid_t>(-1)) || (setgid(0) != -1) || (errno != EPERM) ||
+      (setreuid(getuid(), 0) != -1) || (errno != EPERM)) {
+    desktop::base::logError("Setting the user's own IDs failed, or setting root's did not: %d.",
+                            errno);
     ++failures;
   }
   return failures;

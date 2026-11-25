@@ -77,11 +77,15 @@
 #define HAVE_REALPATH 1
 #define HAVE_SETENV 1
 #define HAVE_SETPGID 1
+// Setting the user and group IDs succeeds for the one user's own (library/base/mlibc/sysdeps.cpp),
+// so unsetting PRIVILEGED, as a script restoring every option does, drops nothing and carries on.
 #define HAVE_SETEGID 1
 #define HAVE_SETEUID 1
 #define HAVE_SETLOCALE 1
 #define HAVE_SETGID 1
 #define HAVE_SETUID 1
+#define HAVE_SETREGID 1
+#define HAVE_SETREUID 1
 #define HAVE_STDARG_H 1
 #define HAVE_STDDEF_H 1
 #define HAVE_STDINT_H 1
