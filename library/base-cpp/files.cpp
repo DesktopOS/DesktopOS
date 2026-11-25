@@ -3999,17 +3999,23 @@ int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *us
       break;
     }
 
-    auto *record = reinterpret_cast<struct dirent *>(bytes + written);
+    // The caller's buffer may be at any address, as Linux's getdents64 allows, and a Go program's
+    // byte slice often is, so each field is copied in rather than stored through a dirent.
+    auto *record = bytes + written;
     memset(record, 0, recordSize);
-    record->d_ino = static_cast<ino_t>(source.inode ? source.inode : directory.position + 1);
-    record->d_off = static_cast<off_t>(directory.position + 1);
-    record->d_reclen = static_cast<reclen_t>(recordSize);
-    record->d_type = (source.kind == ::Kind::DIRECTORY) ? DT_DIR
-                     : (source.kind == ::Kind::SYMLINK) ? DT_LNK
-                     : (source.kind == ::Kind::STREAM)  ? DT_CHR
-                     : (source.kind == ::Kind::SOCKET)  ? DT_SOCK
-                                                        : DT_REG;
-    memcpy(record->d_name, source.name.c_str(), source.name.size() + 1);
+    auto inode = static_cast<ino_t>(source.inode ? source.inode : directory.position + 1);
+    auto offset = static_cast<off_t>(directory.position + 1);
+    auto length = static_cast<reclen_t>(recordSize);
+    unsigned char type = (source.kind == ::Kind::DIRECTORY) ? DT_DIR
+                         : (source.kind == ::Kind::SYMLINK) ? DT_LNK
+                         : (source.kind == ::Kind::STREAM)  ? DT_CHR
+                         : (source.kind == ::Kind::SOCKET)  ? DT_SOCK
+                                                            : DT_REG;
+    memcpy(record + offsetof(struct dirent, d_ino), &inode, sizeof(inode));
+    memcpy(record + offsetof(struct dirent, d_off), &offset, sizeof(offset));
+    memcpy(record + offsetof(struct dirent, d_reclen), &length, sizeof(length));
+    memcpy(record + offsetof(struct dirent, d_type), &type, sizeof(type));
+    memcpy(record + offsetof(struct dirent, d_name), source.name.c_str(), source.name.size() + 1);
 
     ++directory.position;
     written += recordSize;
