@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Build the compiler, linker and binary tools the system is built with, from external/llvm-project, and rustc and
-cargo against them.
+"""Build the compiler, linker and binary tools the system is built with, from external/llvm-project, rustc and cargo
+against them, and Go's toolchain.
 
     tools/toolchain.py build              configure and build what is out of date, then install it
     tools/toolchain.py build --jobs 6     the same with fewer compile jobs
     tools/toolchain.py check              exit non-zero, saying why, if the installed toolchain is stale
     tools/toolchain.py check --rust       the same for rustc and cargo
+    tools/toolchain.py go                 build and install Go alone
+    tools/toolchain.py check --go         exit non-zero, saying why, if Go is stale
     tools/toolchain.py check --lldb       the same for the debugger's source, build/toolchain/lldb-src
-    tools/toolchain.py prepare            apply the patches to both worktrees without building
+    tools/toolchain.py prepare            apply the patches to both worktrees and Go's source without building
     tools/toolchain.py lldb               build lldb for this machine from the debugger's source
     tools/toolchain.py bindgen            build libclang and bindgen, for ports that bind C++ from Rust
     tools/toolchain.py check --bindgen    exit non-zero, saying why, if they are stale
@@ -36,7 +38,11 @@ tools/check-toolchain.py) refuses a toolchain left behind by a submodule bump.
 Rust is built from a release's source archive, pinned by version and hash below, with toolchain/patches/rust applied,
 and linked against the LLVM libraries of the build above rather than Rust's own copy of LLVM. It is installed in the
 same directory and recorded in build/toolchain/install/rust.json, apart from toolchain.json, so building Rust or
-changing its patches leaves the C toolchain, and every build directory configured with it, current."""
+changing its patches leaves the C toolchain, and every build directory configured with it, current.
+
+Go is built the same way from its release's source archive, with toolchain/patches/go applied, by make.bash and the
+same release's build for this machine, and installed as build/toolchain/install/go, recorded in go.json. It uses
+nothing of LLVM's."""
 
 from __future__ import annotations
 
@@ -211,6 +217,38 @@ LIBC_SOURCE_STAMP = os.path.join(WORK, "libc-source.json")
 CARGO_PACKAGES = ["toolchain/libc-test", "apps/testsuite/sdk/rust"]
 CRATES = os.path.join(WORK, "crates")
 CRATES_STAMP = os.path.join(WORK, "crates.json")
+
+# Go. The release's source archive, pinned by version and hash, with toolchain/patches/go applied, built by make.bash
+# with the same release's build for this machine, which is at least as new as any release Go asks to be built with. Go
+# does not use LLVM, so it is built and recorded apart from it, in build/toolchain/install/go.json. See
+# toolchain/README.md#go.
+GO_VERSION = "1.27.4"
+GO_SOURCE_URL = f"https://go.dev/dl/go{GO_VERSION}.src.tar.gz"
+GO_SOURCE_SHA256 = "73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099"
+GO_BOOTSTRAP_SHA256 = {
+    "arm64": "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4",
+    "amd64": "2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43",
+}
+GO_PATCHES = os.path.join(ROOT, "toolchain", "patches", "go")
+GO_SOURCE = os.path.join(WORK, "go-src")
+GO_SOURCE_STAMP = os.path.join(WORK, "go-source.json")
+GO_BOOTSTRAP = os.path.join(WORK, "go-bootstrap")
+GO_INSTALL = os.path.join(INSTALL, "go")
+GO_INSTALL_STAMP = os.path.join(INSTALL, "go.json")
+
+# What make.bash leaves in the source tree, which Go's repository ignores in a .gitignore its release archives lack.
+GO_UNTRACKED = [
+    "/bin/",
+    "/pkg/",
+    "/src/cmd/cgo/zdefaultcc.go",
+    "/src/cmd/dist/dist",
+    "/src/cmd/go/internal/cfg/zdefaultcc.go",
+    "/src/cmd/internal/objabi/zbootstrap.go",
+    "/src/go/build/zcgo.go",
+    "/src/internal/buildcfg/zbootstrap.go",
+    "/src/internal/runtime/sys/zversion.go",
+    "/src/time/tzdata/zzipdata.go",
+]
 
 # Who commits the patches git am applies; their authors stay the patches' own. The repositories are inside this one's
 # build/toolchain, and git must not look further up for them.
@@ -517,14 +555,14 @@ def rust_host() -> str:
     return arch + ("-apple-darwin" if sys.platform == "darwin" else "-unknown-linux-gnu")
 
 
-def fetch_rust_source() -> str:
-    """The release's source archive, downloaded once and checked against its hash every time."""
-    path = os.path.join(DOWNLOADS, os.path.basename(RUST_SOURCE_URL))
+def fetch(url: str, sha256: str) -> str:
+    """An archive in build/toolchain/downloads, downloaded once and checked against its hash every time."""
+    path = os.path.join(DOWNLOADS, os.path.basename(url))
     if not os.path.exists(path):
         os.makedirs(DOWNLOADS, exist_ok=True)
-        print("Downloading " + RUST_SOURCE_URL, flush=True)
+        print("Downloading " + url, flush=True)
         partial = path + ".partial"
-        with urllib.request.urlopen(RUST_SOURCE_URL) as response, open(partial, "wb") as destination:
+        with urllib.request.urlopen(url) as response, open(partial, "wb") as destination:
             shutil.copyfileobj(response, destination)
         os.replace(partial, path)
 
@@ -532,33 +570,24 @@ def fetch_rust_source() -> str:
     with open(path, "rb") as source:
         for block in iter(lambda: source.read(1 << 20), b""):
             digest.update(block)
-    if digest.hexdigest() != RUST_SOURCE_SHA256:
-        raise SystemExit(
-            f"{path} does not have the expected SHA-256 {RUST_SOURCE_SHA256}; delete it to download again."
-        )
+    if digest.hexdigest() != sha256:
+        raise SystemExit(f"{path} does not have the expected SHA-256 {sha256}; delete it to download again.")
     return path
 
 
-def prepare_rust_source() -> None:
-    """Make build/toolchain/rust-src the release's source with the patches applied, if it is not already.
-
-    The source is a git repository whose first commit is the release and whose later commits are the patches, applied
-    with git am, so that a patch is changed by committing there and exporting the commits again. Extracted afresh
-    whenever the release or a patch changes, which rebuilds the compiler, as a patch to it would anyway."""
-    wanted = rust_source_identity()
-    if read_json(RUST_SOURCE_STAMP) == wanted and os.path.isdir(RUST_SOURCE):
-        return
-
-    refuse_to_discard(RUST_SOURCE)
-    archive = fetch_rust_source()
-    if os.path.exists(RUST_SOURCE):
-        shutil.rmtree(RUST_SOURCE)
-    staging = tempfile.mkdtemp(prefix="rust-src.", dir=WORK)
+def extract_patched(
+    archive: str, top: str, destination: str, excludes: list[str], untracked: list[str], name: str, patches: list[str]
+) -> None:
+    """Make `destination` the archive's `top` directory as a git repository whose first commit, tagged `upstream`, is
+    the release and whose later commits are the patches, applied with git am, so that a patch is changed by committing
+    there and exporting the commits again."""
+    refuse_to_discard(destination)
+    if os.path.exists(destination):
+        shutil.rmtree(destination)
+    staging = tempfile.mkdtemp(prefix=os.path.basename(destination) + ".", dir=WORK)
     print("Extracting " + os.path.basename(archive), flush=True)
-    top = f"rustc-{RUST_VERSION}-src"
-    excludes = ["--exclude=" + top + "/" + path for path in RUST_SOURCE_EXCLUDES]
-    run(["tar", "-xJf", archive, "-C", staging, *excludes])
-    os.replace(os.path.join(staging, top), RUST_SOURCE)
+    run(["tar", "-xf", archive, "-C", staging, *("--exclude=" + top + "/" + path for path in excludes)])
+    os.replace(os.path.join(staging, top), destination)
     os.rmdir(staging)
 
     environment = {
@@ -567,17 +596,30 @@ def prepare_rust_source() -> None:
         "GIT_AUTHOR_NAME": "toolchain.py",
         "GIT_AUTHOR_EMAIL": "toolchain@desktopos",
     }
-    git = ["git", "-C", RUST_SOURCE]
+    git = ["git", "-C", destination]
     run([*git, "init", "--quiet"], env=environment)
-    with open(os.path.join(RUST_SOURCE, ".git", "info", "exclude"), "a", encoding="utf-8") as exclude:
-        exclude.write("\n".join(RUST_UNTRACKED) + "\n")
+    with open(os.path.join(destination, ".git", "info", "exclude"), "a", encoding="utf-8") as exclude:
+        exclude.write("\n".join(untracked) + "\n")
     run([*git, "add", "--all"], env=environment)
-    run([*git, "commit", "--quiet", "--no-verify", "-m", "Rust " + RUST_VERSION], env=environment)
+    run([*git, "commit", "--quiet", "--no-verify", "-m", name], env=environment)
     run([*git, "tag", "upstream"], env=environment)
-    for patch in rust_patch_files():
+    for patch in patches:
         print("Applying " + os.path.relpath(patch, ROOT), flush=True)
         run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
 
+
+def prepare_rust_source() -> None:
+    """Make build/toolchain/rust-src the release's source with the patches applied, if it is not already. Extracted
+    afresh whenever the release or a patch changes, which rebuilds the compiler, as a patch to it would anyway."""
+    wanted = rust_source_identity()
+    if read_json(RUST_SOURCE_STAMP) == wanted and os.path.isdir(RUST_SOURCE):
+        return
+
+    archive = fetch(RUST_SOURCE_URL, RUST_SOURCE_SHA256)
+    top = f"rustc-{RUST_VERSION}-src"
+    extract_patched(
+        archive, top, RUST_SOURCE, RUST_SOURCE_EXCLUDES, RUST_UNTRACKED, "Rust " + RUST_VERSION, rust_patch_files()
+    )
     write_json(RUST_SOURCE_STAMP, wanted)
 
 
@@ -746,6 +788,88 @@ def build_rust(jobs: int | None) -> None:
 
     write_json(RUST_INSTALL_STAMP, built_from)
     print("Installed rustc and cargo in " + os.path.relpath(bin_directory(), ROOT))
+
+
+def go_patch_files() -> list[str]:
+    return patches_in(GO_PATCHES)
+
+
+def go_identity() -> dict[str, str]:
+    """What installed Go is built from: the release and the patches applied to it. It uses nothing of LLVM's."""
+    return {"go": GO_VERSION, "patches": digest_files(go_patch_files())}
+
+
+def prepare_go_source() -> None:
+    """Make build/toolchain/go-src the release's source with the patches applied, if it is not already."""
+    wanted = go_identity()
+    if read_json(GO_SOURCE_STAMP) == wanted and os.path.isdir(GO_SOURCE):
+        return
+
+    archive = fetch(GO_SOURCE_URL, GO_SOURCE_SHA256)
+    extract_patched(archive, "go", GO_SOURCE, [], GO_UNTRACKED, "Go " + GO_VERSION, go_patch_files())
+    write_json(GO_SOURCE_STAMP, wanted)
+
+
+def prepare_go_bootstrap() -> str:
+    """The release's own build for this machine, which builds the patched release, extracted once."""
+    if sys.platform != "darwin":
+        raise SystemExit("Go is built only on a Mac: its bootstrap is pinned for darwin.")
+    arch = {"arm64": "arm64", "x86_64": "amd64"}[platform.machine()]
+    try:
+        with open(os.path.join(GO_BOOTSTRAP, "VERSION"), encoding="utf-8") as version:
+            if version.readline().strip() == "go" + GO_VERSION:
+                return GO_BOOTSTRAP
+    except OSError:
+        pass
+
+    archive = fetch(f"https://go.dev/dl/go{GO_VERSION}.darwin-{arch}.tar.gz", GO_BOOTSTRAP_SHA256[arch])
+    if os.path.exists(GO_BOOTSTRAP):
+        shutil.rmtree(GO_BOOTSTRAP)
+    staging = tempfile.mkdtemp(prefix="go-bootstrap.", dir=WORK)
+    run(["tar", "-xf", archive, "-C", staging])
+    os.replace(os.path.join(staging, "go"), GO_BOOTSTRAP)
+    os.rmdir(staging)
+    return GO_BOOTSTRAP
+
+
+def go_build_environment() -> dict[str, str]:
+    """The environment make.bash runs in: none of the caller's Go settings, which would reach the toolchain's defaults,
+    and a build cache of its own."""
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if not (name.startswith("GO") or name.startswith("CGO_") or name in ("CC", "CXX"))
+    }
+    environment["GOROOT_BOOTSTRAP"] = prepare_go_bootstrap()
+    environment["GOTOOLCHAIN"] = "local"
+    environment["GOCACHE"] = os.path.join(WORK, "go-cache")
+    return environment
+
+
+def build_go() -> None:
+    built_from = go_identity()
+    if read_json(GO_INSTALL_STAMP) == built_from and os.path.isdir(GO_INSTALL):
+        return
+    prepare_go_source()
+    run(["bash", "make.bash", "--no-banner"], cwd=os.path.join(GO_SOURCE, "src"), env=go_build_environment())
+
+    if os.path.exists(GO_INSTALL):
+        shutil.rmtree(GO_INSTALL)
+    shutil.copytree(GO_SOURCE, GO_INSTALL, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    write_json(GO_INSTALL_STAMP, built_from)
+    print("Installed Go in " + os.path.relpath(GO_INSTALL, ROOT))
+
+
+def go_stale_reason() -> str | None:
+    """Why installed Go does not match what it would be built from now, or None if it does."""
+    installed = read_json(GO_INSTALL_STAMP)
+    if installed is None or not os.path.isdir(GO_INSTALL):
+        return "Go is not installed in " + os.path.relpath(GO_INSTALL, ROOT) + "."
+    if installed.get("go") != GO_VERSION:
+        return "Go {} is installed, and tools/toolchain.py builds {}.".format(installed.get("go", "?"), GO_VERSION)
+    if installed.get("patches") != go_identity()["patches"]:
+        return "toolchain/patches/go changed since Go was built."
+    return None
 
 
 def lldb_host_identity() -> dict[str, str]:
@@ -1027,7 +1151,9 @@ def main() -> int:
         "--lldb", action="store_true", help="check the debugger's source, build/toolchain/lldb-src, instead"
     )
     check_command.add_argument("--bindgen", action="store_true", help="check bindgen and libclang instead")
-    commands.add_parser("prepare", help="apply the patches to both worktrees, building nothing")
+    check_command.add_argument("--go", action="store_true", help="check Go instead")
+    commands.add_parser("prepare", help="apply the patches to both worktrees and Go's source, building nothing")
+    commands.add_parser("go", help="build and install Go alone")
     commands.add_parser("bin", help="print the directory the tools are installed in")
     lldb_command = commands.add_parser("lldb", help="build lldb for this machine from the debugger's source")
     lldb_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
@@ -1045,6 +1171,11 @@ def main() -> int:
         prepare_libc_source()
         build_rust(options.jobs)
         vendor_crates()
+        build_go()
+        return 0
+
+    if options.command == "go":
+        build_go()
         return 0
 
     if options.command == "lldb":
@@ -1058,9 +1189,16 @@ def main() -> int:
     if options.command == "prepare":
         prepare_source()
         prepare_lldb_source()
+        prepare_go_source()
         return 0
 
     if options.command == "check":
+        if options.go:
+            reason = go_stale_reason()
+            if reason:
+                print(reason + "\nBuild it with:  tools/toolchain.py go", file=sys.stderr)
+                return 1
+            return 0
         if options.bindgen:
             reason = bindgen_stale_reason()
             if reason:

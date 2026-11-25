@@ -26,8 +26,8 @@ of the program loop), so the two describe one build. It is the same for both mod
 | `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, `libcapnp-<schema>.a` for each interface no shared library carries, and empty `libm.a`, `libpthread.a`, `libdl.a` and `librt.a`, since `libbase.so` is all of the C library, for builds that link those unconditionally |
 | `lib/pkgconfig/` | A package per library and per interface; see below |
-| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), [`desktop-pkg-config`](#pkg-config), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
-| `share/desktop-sdk.json` | Architecture, target triple, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, and Rust's cargo, rustc and stamp |
+| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), [`desktop-go`](#go), [`desktop-pkg-config`](#pkg-config), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
+| `share/desktop-sdk.json` | Architecture, target triple, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, Rust's cargo, rustc and stamp, and Go's root and stamp |
 | `share/rust/libc/` | The libc crate with DesktopOS's module, the one the toolchain's standard library was built with |
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
@@ -137,6 +137,21 @@ The toolchain also has rustc's own libraries and the standard library's source, 
 compile the standard library themselves or drive the compiler, such as Chromium's; see
 [For Chromium](../toolchain/README.md#for-chromium).
 
+## Go
+
+[tools/desktop-go.py](../tools/desktop-go.py), installed as `bin/desktop-go`, is the toolchain's
+`go` command set up for the SDK: `desktop-go build` builds a Go package for DesktopOS. It sets
+`GOOS=desktopos`, `GOARCH` for the SDK's architecture (with `GOAMD64=v3`, the system's baseline,
+unless the caller chose a level), the SDK's `desktop-cc` and `desktop-c++` as `CC` and `CXX`, since
+`desktop-cc` links every Go program, `desktop-pkg-config` as `PKG_CONFIG`, `GOTOOLCHAIN=local`, so
+a `go.mod` naming a newer Go fails rather than downloading a toolchain without DesktopOS, and
+`CGO_ENABLED=0` unless the caller set it, since cgo is not supported yet. These are environment
+variables, so the caller's other Go settings still apply. See [Go](../toolchain/README.md#go) for
+the port and what it does not do.
+
+`desktop-go` refuses to run when Go has been rebuilt since the SDK was exported. `DESKTOP_GO_ROOT`
+names another Go tree to run instead, for work on the port itself.
+
 ## pkg-config
 
 Each `.pc` file locates the SDK through `${pcfiledir}`. The Meson cross file and the CMake
@@ -199,6 +214,13 @@ test bundles the suite's `useBundles` runs:
   unwinding, clocks, and starting itself again as a child.
 - `LibcTest`, the [libc crate's check](../toolchain/README.md#the-libc-crate), built the same
   way from `toolchain/libc-test`.
+- `GoFixture`, a Go module, [apps/testsuite/sdk/go](../apps/testsuite/sdk/go), built by
+  [build-with-go.py](../tools/build-with-go.py) with `desktop-go`, offline. It checks the
+  [runtime and standard library](../toolchain/README.md#go)'s fundamentals: arguments, the
+  environment, goroutines on several threads, timers, the collector, a nil dereference recovered as
+  a panic, a loop without calls preempted, files and directories, starting itself as a child with
+  pipes, an interrupt it asked for and one ending a busy child that did not, TCP over loopback, a time
+  zone and the system's certificates.
 
 `tools/sdk_test.py` checks the driver's reading of command lines and the export's
 rewriting of include flags without a toolchain.

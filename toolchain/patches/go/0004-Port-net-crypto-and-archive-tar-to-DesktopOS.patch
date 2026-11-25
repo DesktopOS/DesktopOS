@@ -1,0 +1,243 @@
+From 38e7401e569505937af3c1771b49587a8b1cef54 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 25 Nov 2026 08:58:38 -0500
+Subject: [PATCH 4/4] Port net, crypto and archive/tar to DesktopOS
+
+Sockets are Linux's through the C library, with SOMAXCONN as the backlog
+and no interfaces listed. Randomness is getentropy, and the root
+certificates are the system's OpenSSL trust store.
+---
+ src/archive/tar/stat_actime1.go               |  2 +-
+ src/crypto/internal/sysrand/rand_desktopos.go | 21 +++++++++++
+ src/crypto/x509/root_desktopos.go             | 14 +++++++
+ src/crypto/x509/root_unix.go                  |  2 +-
+ src/net/interface_desktopos.go                | 20 ++++++++++
+ src/net/sock_cloexec.go                       |  2 +-
+ src/net/sock_desktopos.go                     | 13 +++++++
+ src/net/sockopt_desktopos.go                  | 37 +++++++++++++++++++
+ src/net/sockoptip4_bsdvar.go                  |  2 +-
+ src/net/tcpsockopt_unix.go                    |  2 +-
+ src/net/unixsock_readmsg_cmsg_cloexec.go      |  2 +-
+ 11 files changed, 111 insertions(+), 6 deletions(-)
+ create mode 100644 src/crypto/internal/sysrand/rand_desktopos.go
+ create mode 100644 src/crypto/x509/root_desktopos.go
+ create mode 100644 src/net/interface_desktopos.go
+ create mode 100644 src/net/sock_desktopos.go
+ create mode 100644 src/net/sockopt_desktopos.go
+
+diff --git a/src/archive/tar/stat_actime1.go b/src/archive/tar/stat_actime1.go
+index c4c2480f..fa66fc86 100644
+--- a/src/archive/tar/stat_actime1.go
++++ b/src/archive/tar/stat_actime1.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || linux || dragonfly || openbsd || solaris
++//go:build aix || desktopos || dragonfly || linux || openbsd || solaris
+ 
+ package tar
+ 
+diff --git a/src/crypto/internal/sysrand/rand_desktopos.go b/src/crypto/internal/sysrand/rand_desktopos.go
+new file mode 100644
+index 00000000..d7f102b4
+--- /dev/null
++++ b/src/crypto/internal/sysrand/rand_desktopos.go
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package sysrand
++
++import "internal/syscall/unix"
++
++// getentropy gives at most 256 bytes a call, from the kernel's generator.
++const maxGetEntropy = 256
++
++func read(b []byte) error {
++	for len(b) > 0 {
++		n := min(len(b), maxGetEntropy)
++		if err := unix.GetEntropy(b[:n]); err != nil {
++			return err
++		}
++		b = b[n:]
++	}
++	return nil
++}
+diff --git a/src/crypto/x509/root_desktopos.go b/src/crypto/x509/root_desktopos.go
+new file mode 100644
+index 00000000..e30fd6cc
+--- /dev/null
++++ b/src/crypto/x509/root_desktopos.go
+@@ -0,0 +1,14 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package x509
++
++// Possible certificate files; stop after finding one.
++var certFiles = []string{
++	"/Desktop/Data/ssl/cert.pem", // the trust store the system's OpenSSL reads
++}
++
++// Possible directories with certificate files; all will be read. There are
++// none: the trust store is the one file.
++var certDirectories = []string{}
+diff --git a/src/crypto/x509/root_unix.go b/src/crypto/x509/root_unix.go
+index 3f84b55f..e582dae2 100644
+--- a/src/crypto/x509/root_unix.go
++++ b/src/crypto/x509/root_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris || wasip1
++//go:build aix || desktopos || dragonfly || freebsd || linux || netbsd || openbsd || solaris || wasip1 || (js && wasm)
+ 
+ package x509
+ 
+diff --git a/src/net/interface_desktopos.go b/src/net/interface_desktopos.go
+new file mode 100644
+index 00000000..35f9c15b
+--- /dev/null
++++ b/src/net/interface_desktopos.go
+@@ -0,0 +1,20 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package net
++
++// The network service does not list its interfaces through the C library, so
++// there are none to report.
++
++func interfaceTable(ifindex int) ([]Interface, error) {
++	return nil, nil
++}
++
++func interfaceAddrTable(ifi *Interface) ([]Addr, error) {
++	return nil, nil
++}
++
++func interfaceMulticastAddrTable(ifi *Interface) ([]Addr, error) {
++	return nil, nil
++}
+diff --git a/src/net/sock_cloexec.go b/src/net/sock_cloexec.go
+index 043522f0..be5d2f39 100644
+--- a/src/net/sock_cloexec.go
++++ b/src/net/sock_cloexec.go
+@@ -5,7 +5,7 @@
+ // This file implements sysSocket for platforms that provide a fast path for
+ // setting SetNonblock and CloseOnExec.
+ 
+-//go:build dragonfly || freebsd || linux || netbsd || openbsd
++//go:build desktopos || dragonfly || freebsd || linux || netbsd || openbsd
+ 
+ package net
+ 
+diff --git a/src/net/sock_desktopos.go b/src/net/sock_desktopos.go
+new file mode 100644
+index 00000000..9901eabd
+--- /dev/null
++++ b/src/net/sock_desktopos.go
+@@ -0,0 +1,13 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package net
++
++import "syscall"
++
++// maxListenerBacklog is the C library's SOMAXCONN; nothing here publishes a
++// different limit.
++func maxListenerBacklog() int {
++	return syscall.SOMAXCONN
++}
+diff --git a/src/net/sockopt_desktopos.go b/src/net/sockopt_desktopos.go
+new file mode 100644
+index 00000000..981ba8f4
+--- /dev/null
++++ b/src/net/sockopt_desktopos.go
+@@ -0,0 +1,37 @@
++// Copyright 2011 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++// The C library's socket options are Linux's.
++
++package net
++
++import (
++	"os"
++	"syscall"
++)
++
++func setDefaultSockopts(s, family, sotype int, ipv6only bool) error {
++	if family == syscall.AF_INET6 && sotype != syscall.SOCK_RAW {
++		// Allow both IP versions even if the OS default
++		// is otherwise. Note that some operating systems
++		// never admit this option.
++		syscall.SetsockoptInt(s, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, boolint(ipv6only))
++	}
++	if (sotype == syscall.SOCK_DGRAM || sotype == syscall.SOCK_RAW) && family != syscall.AF_UNIX {
++		// Allow broadcast.
++		return os.NewSyscallError("setsockopt", syscall.SetsockoptInt(s, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1))
++	}
++	return nil
++}
++
++func setDefaultListenerSockopts(s int) error {
++	// Allow reuse of recently-used addresses.
++	return os.NewSyscallError("setsockopt", syscall.SetsockoptInt(s, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
++}
++
++func setDefaultMulticastSockopts(s int) error {
++	// Allow multicast UDP and raw IP datagram sockets to listen
++	// concurrently across multiple listeners.
++	return os.NewSyscallError("setsockopt", syscall.SetsockoptInt(s, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
++}
+diff --git a/src/net/sockoptip4_bsdvar.go b/src/net/sockoptip4_bsdvar.go
+index 3e9ba1ee..800a28d6 100644
+--- a/src/net/sockoptip4_bsdvar.go
++++ b/src/net/sockoptip4_bsdvar.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || netbsd || openbsd || solaris
++//go:build aix || darwin || desktopos || dragonfly || freebsd || netbsd || openbsd || solaris
+ 
+ package net
+ 
+diff --git a/src/net/tcpsockopt_unix.go b/src/net/tcpsockopt_unix.go
+index 1f761789..75d124c0 100644
+--- a/src/net/tcpsockopt_unix.go
++++ b/src/net/tcpsockopt_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || dragonfly || freebsd || illumos || linux || netbsd
++//go:build aix || desktopos || dragonfly || freebsd || illumos || linux || netbsd
+ 
+ package net
+ 
+diff --git a/src/net/unixsock_readmsg_cmsg_cloexec.go b/src/net/unixsock_readmsg_cmsg_cloexec.go
+index 6b0de875..a88f92e3 100644
+--- a/src/net/unixsock_readmsg_cmsg_cloexec.go
++++ b/src/net/unixsock_readmsg_cmsg_cloexec.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build dragonfly || linux || netbsd || openbsd
++//go:build desktopos || dragonfly || linux || netbsd || openbsd
+ 
+ package net
+ 
+-- 
+2.54.0 (Apple Git-157)
+

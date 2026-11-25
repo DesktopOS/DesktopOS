@@ -1,0 +1,649 @@
+From 2f01f0b27ef55ca6c10c0c36709d5ead673d0150 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 25 Nov 2026 08:58:38 -0500
+Subject: [PATCH 1/4] Add the desktopos GOOS to the toolchain
+
+DesktopOS joins Go's systems, in the unix family, for arm64 and amd64.
+Every program links externally, through the SDK's desktop-cc, as a
+position-independent executable: mlibc's startup is in an archive of LLVM
+bitcode, which Go's linker cannot read. The C library's functions are
+dynamic imports the C linker resolves, as on OpenBSD and macOS, and
+external linking does not pull in runtime/cgo, since the runtime starts
+its threads through the C library. Calls into the C library get the
+larger stack guard OpenBSD's do.
+---
+ src/cmd/dist/build.go                |  4 ++++
+ src/cmd/go/internal/load/pkg.go      |  6 ++++--
+ src/cmd/internal/obj/x86/asm6.go     |  8 ++++----
+ src/cmd/internal/obj/x86/obj6.go     |  2 +-
+ src/cmd/internal/objabi/head.go      |  5 +++++
+ src/cmd/internal/objabi/stack.go     |  5 +++--
+ src/cmd/link/internal/amd64/obj.go   |  1 +
+ src/cmd/link/internal/arm64/asm.go   |  2 +-
+ src/cmd/link/internal/arm64/obj.go   |  1 +
+ src/cmd/link/internal/ld/asmb.go     |  1 +
+ src/cmd/link/internal/ld/data.go     |  4 ++--
+ src/cmd/link/internal/ld/lib.go      |  4 +++-
+ src/cmd/link/internal/ld/sym.go      |  1 +
+ src/cmd/link/internal/ld/target.go   |  7 ++++++-
+ src/internal/goos/zgoos_aix.go       |  1 +
+ src/internal/goos/zgoos_android.go   |  1 +
+ src/internal/goos/zgoos_darwin.go    |  1 +
+ src/internal/goos/zgoos_desktopos.go | 27 +++++++++++++++++++++++++++
+ src/internal/goos/zgoos_dragonfly.go |  1 +
+ src/internal/goos/zgoos_freebsd.go   |  1 +
+ src/internal/goos/zgoos_hurd.go      |  1 +
+ src/internal/goos/zgoos_illumos.go   |  1 +
+ src/internal/goos/zgoos_ios.go       |  1 +
+ src/internal/goos/zgoos_js.go        |  1 +
+ src/internal/goos/zgoos_linux.go     |  1 +
+ src/internal/goos/zgoos_netbsd.go    |  1 +
+ src/internal/goos/zgoos_openbsd.go   |  1 +
+ src/internal/goos/zgoos_plan9.go     |  1 +
+ src/internal/goos/zgoos_solaris.go   |  1 +
+ src/internal/goos/zgoos_wasip1.go    |  1 +
+ src/internal/goos/zgoos_windows.go   |  1 +
+ src/internal/goos/zgoos_zos.go       |  1 +
+ src/internal/platform/supported.go   |  6 +++++-
+ src/internal/platform/zosarch.go     |  4 ++++
+ src/internal/runtime/sys/consts.go   |  4 ++--
+ src/internal/syslist/syslist.go      |  2 ++
+ 36 files changed, 94 insertions(+), 17 deletions(-)
+ create mode 100644 src/internal/goos/zgoos_desktopos.go
+
+diff --git a/src/cmd/dist/build.go b/src/cmd/dist/build.go
+index 78d55bec..a22688cc 100644
+--- a/src/cmd/dist/build.go
++++ b/src/cmd/dist/build.go
+@@ -104,6 +104,7 @@ var okgoos = []string{
+ 	"plan9",
+ 	"windows",
+ 	"aix",
++	"desktopos",
+ }
+ 
+ // xinit handles initialization of the various global state, like goroot and goarch.
+@@ -1082,6 +1083,7 @@ var unixOS = map[string]bool{
+ 	"aix":       true,
+ 	"android":   true,
+ 	"darwin":    true,
++	"desktopos": true,
+ 	"dragonfly": true,
+ 	"freebsd":   true,
+ 	"hurd":      true,
+@@ -1785,6 +1787,8 @@ var cgoEnabled = map[string]bool{
+ 	"aix/ppc64":       true,
+ 	"darwin/amd64":    true,
+ 	"darwin/arm64":    true,
++	"desktopos/amd64": true,
++	"desktopos/arm64": true,
+ 	"dragonfly/amd64": true,
+ 	"freebsd/386":     true,
+ 	"freebsd/amd64":   true,
+diff --git a/src/cmd/go/internal/load/pkg.go b/src/cmd/go/internal/load/pkg.go
+index 2985cff6..ace8a45e 100644
+--- a/src/cmd/go/internal/load/pkg.go
++++ b/src/cmd/go/internal/load/pkg.go
+@@ -2685,8 +2685,10 @@ func LinkerDeps(s *modload.Loader, p *Package) ([]string, error) {
+ 	// Everything links runtime.
+ 	deps := []string{"runtime"}
+ 
+-	// External linking mode forces an import of runtime/cgo.
+-	if what := externalLinkingReason(s, p); what != "" && cfg.BuildContext.Compiler != "gccgo" {
++	// External linking mode forces an import of runtime/cgo, except on
++	// DesktopOS, which always links externally and whose runtime starts
++	// threads and finds its thread-local storage through the C library.
++	if what := externalLinkingReason(s, p); what != "" && cfg.BuildContext.Compiler != "gccgo" && cfg.Goos != "desktopos" {
+ 		if !cfg.BuildContext.CgoEnabled {
+ 			return nil, fmt.Errorf("%s requires external (cgo) linking, but cgo is not enabled", what)
+ 		}
+diff --git a/src/cmd/internal/obj/x86/asm6.go b/src/cmd/internal/obj/x86/asm6.go
+index 64617303..a7f5318c 100644
+--- a/src/cmd/internal/obj/x86/asm6.go
++++ b/src/cmd/internal/obj/x86/asm6.go
+@@ -2548,13 +2548,13 @@ func prefixof(ctxt *obj.Link, a *obj.Addr) int {
+ 			default:
+ 				log.Fatalf("unknown TLS base register for %v", ctxt.Headtype)
+ 
+-			case objabi.Hlinux:
++			case objabi.Hlinux, objabi.Hdesktopos:
+ 				if isAndroid {
+ 					return 0x64 // FS
+ 				}
+ 
+ 				if ctxt.Flag_shared {
+-					log.Fatalf("unknown TLS base register for linux with -shared")
++					log.Fatalf("unknown TLS base register for %v with -shared", ctxt.Headtype)
+ 				} else {
+ 					return 0x64 // FS
+ 				}
+@@ -5085,7 +5085,7 @@ func (ab *AsmBuf) doasm(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog) {
+ 						default:
+ 							log.Fatalf("unknown TLS base location for %v", ctxt.Headtype)
+ 
+-						case objabi.Hlinux, objabi.Hfreebsd:
++						case objabi.Hlinux, objabi.Hfreebsd, objabi.Hdesktopos:
+ 							if ctxt.Flag_shared {
+ 								// Note that this is not generating the same insns as the other cases.
+ 								//     MOV TLS, dst
+@@ -5146,7 +5146,7 @@ func (ab *AsmBuf) doasm(ctxt *obj.Link, cursym *obj.LSym, p *obj.Prog) {
+ 					default:
+ 						log.Fatalf("unknown TLS base location for %v", ctxt.Headtype)
+ 
+-					case objabi.Hlinux, objabi.Hfreebsd:
++					case objabi.Hlinux, objabi.Hfreebsd, objabi.Hdesktopos:
+ 						if !ctxt.Flag_shared {
+ 							log.Fatalf("unknown TLS base location for linux/freebsd without -shared")
+ 						}
+diff --git a/src/cmd/internal/obj/x86/obj6.go b/src/cmd/internal/obj/x86/obj6.go
+index 8125acfa..c9b47d8a 100644
+--- a/src/cmd/internal/obj/x86/obj6.go
++++ b/src/cmd/internal/obj/x86/obj6.go
+@@ -62,7 +62,7 @@ func CanUse1InsnTLS(ctxt *obj.Link) bool {
+ 	switch ctxt.Headtype {
+ 	case objabi.Hplan9, objabi.Hwindows:
+ 		return false
+-	case objabi.Hlinux, objabi.Hfreebsd:
++	case objabi.Hlinux, objabi.Hfreebsd, objabi.Hdesktopos:
+ 		return !ctxt.Flag_shared
+ 	}
+ 
+diff --git a/src/cmd/internal/objabi/head.go b/src/cmd/internal/objabi/head.go
+index 3109b5cb..4c84b904 100644
+--- a/src/cmd/internal/objabi/head.go
++++ b/src/cmd/internal/objabi/head.go
+@@ -49,6 +49,7 @@ const (
+ 	Hwasip1
+ 	Hwindows
+ 	Haix
++	Hdesktopos
+ )
+ 
+ func (h *HeadType) Set(s string) error {
+@@ -57,6 +58,8 @@ func (h *HeadType) Set(s string) error {
+ 		*h = Haix
+ 	case "darwin", "ios":
+ 		*h = Hdarwin
++	case "desktopos":
++		*h = Hdesktopos
+ 	case "dragonfly":
+ 		*h = Hdragonfly
+ 	case "freebsd":
+@@ -89,6 +92,8 @@ func (h HeadType) String() string {
+ 		return "aix"
+ 	case Hdarwin:
+ 		return "darwin"
++	case Hdesktopos:
++		return "desktopos"
+ 	case Hdragonfly:
+ 		return "dragonfly"
+ 	case Hfreebsd:
+diff --git a/src/cmd/internal/objabi/stack.go b/src/cmd/internal/objabi/stack.go
+index 6a1edd46..b040d68b 100644
+--- a/src/cmd/internal/objabi/stack.go
++++ b/src/cmd/internal/objabi/stack.go
+@@ -20,8 +20,9 @@ func StackNosplit(race bool) int {
+ func stackGuardMultiplier(race bool) int {
+ 	// This arithmetic must match that in internal/runtime/sys/consts.go:StackGuardMultiplier.
+ 	n := 1
+-	// On AIX and OpenBSD, a larger stack is needed for syscalls.
+-	if buildcfg.GOOS == "aix" || buildcfg.GOOS == "openbsd" {
++	// On AIX, DesktopOS and OpenBSD, a larger stack is needed for syscalls,
++	// which call the C library.
++	if buildcfg.GOOS == "aix" || buildcfg.GOOS == "desktopos" || buildcfg.GOOS == "openbsd" {
+ 		n += 1
+ 	}
+ 	// The race build also needs more stack.
+diff --git a/src/cmd/link/internal/amd64/obj.go b/src/cmd/link/internal/amd64/obj.go
+index 3a6141b9..3a2c681d 100644
+--- a/src/cmd/link/internal/amd64/obj.go
++++ b/src/cmd/link/internal/amd64/obj.go
+@@ -103,6 +103,7 @@ func archinit(ctxt *ld.Link) {
+ 		}
+ 
+ 	case objabi.Hlinux, /* elf64 executable */
++		objabi.Hdesktopos, /* desktopos */
+ 		objabi.Hfreebsd,   /* freebsd */
+ 		objabi.Hnetbsd,    /* netbsd */
+ 		objabi.Hopenbsd,   /* openbsd */
+diff --git a/src/cmd/link/internal/arm64/asm.go b/src/cmd/link/internal/arm64/asm.go
+index 9864788e..4ff9f023 100644
+--- a/src/cmd/link/internal/arm64/asm.go
++++ b/src/cmd/link/internal/arm64/asm.go
+@@ -956,7 +956,7 @@ func archreloc(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, r loade
+ 			// We are linking the final executable, so we
+ 			// can optimize any TLS IE relocation to LE.
+ 
+-			if !target.IsLinux() {
++			if !target.IsLinux() && !target.IsDesktopos() {
+ 				ldr.Errorf(s, "TLS reloc on unsupported OS %v", target.HeadType)
+ 			}
+ 
+diff --git a/src/cmd/link/internal/arm64/obj.go b/src/cmd/link/internal/arm64/obj.go
+index 3d358155..df8f4ed5 100644
+--- a/src/cmd/link/internal/arm64/obj.go
++++ b/src/cmd/link/internal/arm64/obj.go
+@@ -94,6 +94,7 @@ func archinit(ctxt *ld.Link) {
+ 		}
+ 
+ 	case objabi.Hlinux, /* arm64 elf */
++		objabi.Hdesktopos,
+ 		objabi.Hfreebsd,
+ 		objabi.Hnetbsd,
+ 		objabi.Hopenbsd:
+diff --git a/src/cmd/link/internal/ld/asmb.go b/src/cmd/link/internal/ld/asmb.go
+index 2088e13b..46f23eec 100644
+--- a/src/cmd/link/internal/ld/asmb.go
++++ b/src/cmd/link/internal/ld/asmb.go
+@@ -107,6 +107,7 @@ func asmb2(ctxt *Link) {
+ 
+ 	// Elf
+ 	case objabi.Hdragonfly,
++		objabi.Hdesktopos,
+ 		objabi.Hfreebsd,
+ 		objabi.Hlinux,
+ 		objabi.Hnetbsd,
+diff --git a/src/cmd/link/internal/ld/data.go b/src/cmd/link/internal/ld/data.go
+index 4a27db5a..b144f99b 100644
+--- a/src/cmd/link/internal/ld/data.go
++++ b/src/cmd/link/internal/ld/data.go
+@@ -251,8 +251,8 @@ func (st *relocSymState) relocsym(s loader.Sym, P []byte) {
+ 		}
+ 
+ 		// We need to be able to reference dynimport symbols when linking against
+-		// shared libraries, and AIX, Darwin, OpenBSD and Solaris always need it.
+-		if !target.IsAIX() && !target.IsDarwin() && !target.IsSolaris() && !target.IsOpenbsd() && rs != 0 && rst == sym.SDYNIMPORT && !target.IsDynlinkingGo() && !ldr.AttrSubSymbol(rs) {
++		// shared libraries, and AIX, Darwin, DesktopOS, OpenBSD and Solaris always need it.
++		if !target.IsAIX() && !target.IsDarwin() && !target.IsDesktopos() && !target.IsSolaris() && !target.IsOpenbsd() && rs != 0 && rst == sym.SDYNIMPORT && !target.IsDynlinkingGo() && !ldr.AttrSubSymbol(rs) {
+ 			if !(target.IsPPC64() && target.IsExternal() && ldr.SymName(rs) == ".TOC.") {
+ 				st.err.Errorf(s, "unhandled relocation for %s (type %d (%s) rtype %d (%s))", ldr.SymName(rs), rst, rst, rt, sym.RelocName(target.Arch, rt))
+ 			}
+diff --git a/src/cmd/link/internal/ld/lib.go b/src/cmd/link/internal/ld/lib.go
+index cb88f496..189117d8 100644
+--- a/src/cmd/link/internal/ld/lib.go
++++ b/src/cmd/link/internal/ld/lib.go
+@@ -490,6 +490,8 @@ func (ctxt *Link) extld() []string {
+ 		switch buildcfg.GOOS {
+ 		case "darwin", "freebsd", "openbsd":
+ 			flagExtld = []string{"clang"}
++		case "desktopos":
++			flagExtld = []string{"desktop-cc"}
+ 		default:
+ 			flagExtld = []string{"gcc"}
+ 		}
+@@ -584,7 +586,7 @@ func (ctxt *Link) loadlib() {
+ 	// We now have enough information to determine the link mode.
+ 	determineLinkMode(ctxt)
+ 
+-	if ctxt.LinkMode == LinkExternal && !iscgo && !(buildcfg.GOOS == "darwin" && ctxt.BuildMode != BuildModePlugin && ctxt.Arch.Family == sys.AMD64) {
++	if ctxt.LinkMode == LinkExternal && !iscgo && !(buildcfg.GOOS == "darwin" && ctxt.BuildMode != BuildModePlugin && ctxt.Arch.Family == sys.AMD64) && buildcfg.GOOS != "desktopos" {
+ 		// This indicates a user requested -linkmode=external.
+ 		// The startup code uses an import of runtime/cgo to decide
+ 		// whether to initialize the TLS.  So give it one. This could
+diff --git a/src/cmd/link/internal/ld/sym.go b/src/cmd/link/internal/ld/sym.go
+index 6ae11060..4b657e4e 100644
+--- a/src/cmd/link/internal/ld/sym.go
++++ b/src/cmd/link/internal/ld/sym.go
+@@ -79,6 +79,7 @@ func (ctxt *Link) computeTLSOffset() {
+ 		break
+ 
+ 	case objabi.Hlinux,
++		objabi.Hdesktopos,
+ 		objabi.Hfreebsd,
+ 		objabi.Hnetbsd,
+ 		objabi.Hopenbsd,
+diff --git a/src/cmd/link/internal/ld/target.go b/src/cmd/link/internal/ld/target.go
+index d0ce99f3..44054242 100644
+--- a/src/cmd/link/internal/ld/target.go
++++ b/src/cmd/link/internal/ld/target.go
+@@ -176,6 +176,11 @@ func (t *Target) IsOpenbsd() bool {
+ 	return t.HeadType == objabi.Hopenbsd
+ }
+ 
++func (t *Target) IsDesktopos() bool {
++	t.mustSetHeadType()
++	return t.HeadType == objabi.Hdesktopos
++}
++
+ func (t *Target) IsFreebsd() bool {
+ 	t.mustSetHeadType()
+ 	return t.HeadType == objabi.Hfreebsd
+@@ -198,7 +203,7 @@ func (t *Target) IsBigEndian() bool {
+ func (t *Target) UsesLibc() bool {
+ 	t.mustSetHeadType()
+ 	switch t.HeadType {
+-	case objabi.Haix, objabi.Hdarwin, objabi.Hopenbsd, objabi.Hsolaris, objabi.Hwindows:
++	case objabi.Haix, objabi.Hdarwin, objabi.Hdesktopos, objabi.Hopenbsd, objabi.Hsolaris, objabi.Hwindows:
+ 		// platforms where we use libc for syscalls.
+ 		return true
+ 	}
+diff --git a/src/internal/goos/zgoos_aix.go b/src/internal/goos/zgoos_aix.go
+index 24e05c93..153b855b 100644
+--- a/src/internal/goos/zgoos_aix.go
++++ b/src/internal/goos/zgoos_aix.go
+@@ -9,6 +9,7 @@ const GOOS = `aix`
+ const IsAix = 1
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_android.go b/src/internal/goos/zgoos_android.go
+index 3c4a3185..741b2495 100644
+--- a/src/internal/goos/zgoos_android.go
++++ b/src/internal/goos/zgoos_android.go
+@@ -9,6 +9,7 @@ const GOOS = `android`
+ const IsAix = 0
+ const IsAndroid = 1
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_darwin.go b/src/internal/goos/zgoos_darwin.go
+index 10b14998..4292056b 100644
+--- a/src/internal/goos/zgoos_darwin.go
++++ b/src/internal/goos/zgoos_darwin.go
+@@ -9,6 +9,7 @@ const GOOS = `darwin`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 1
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_desktopos.go b/src/internal/goos/zgoos_desktopos.go
+new file mode 100644
+index 00000000..02be3b02
+--- /dev/null
++++ b/src/internal/goos/zgoos_desktopos.go
+@@ -0,0 +1,27 @@
++// Code generated by gengoos.go using 'go generate'. DO NOT EDIT.
++
++//go:build desktopos
++
++package goos
++
++const GOOS = `desktopos`
++
++const IsAix = 0
++const IsAndroid = 0
++const IsDarwin = 0
++const IsDesktopos = 1
++const IsDragonfly = 0
++const IsFreebsd = 0
++const IsHurd = 0
++const IsIllumos = 0
++const IsIos = 0
++const IsJs = 0
++const IsLinux = 0
++const IsNacl = 0
++const IsNetbsd = 0
++const IsOpenbsd = 0
++const IsPlan9 = 0
++const IsSolaris = 0
++const IsWasip1 = 0
++const IsWindows = 0
++const IsZos = 0
+diff --git a/src/internal/goos/zgoos_dragonfly.go b/src/internal/goos/zgoos_dragonfly.go
+index b92d1269..e214ec7b 100644
+--- a/src/internal/goos/zgoos_dragonfly.go
++++ b/src/internal/goos/zgoos_dragonfly.go
+@@ -9,6 +9,7 @@ const GOOS = `dragonfly`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 1
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_freebsd.go b/src/internal/goos/zgoos_freebsd.go
+index f547591a..33a62087 100644
+--- a/src/internal/goos/zgoos_freebsd.go
++++ b/src/internal/goos/zgoos_freebsd.go
+@@ -9,6 +9,7 @@ const GOOS = `freebsd`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 1
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_hurd.go b/src/internal/goos/zgoos_hurd.go
+index 1189d65d..e0d30094 100644
+--- a/src/internal/goos/zgoos_hurd.go
++++ b/src/internal/goos/zgoos_hurd.go
+@@ -9,6 +9,7 @@ const GOOS = `hurd`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 1
+diff --git a/src/internal/goos/zgoos_illumos.go b/src/internal/goos/zgoos_illumos.go
+index 4f025408..204c59b5 100644
+--- a/src/internal/goos/zgoos_illumos.go
++++ b/src/internal/goos/zgoos_illumos.go
+@@ -9,6 +9,7 @@ const GOOS = `illumos`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_ios.go b/src/internal/goos/zgoos_ios.go
+index 02f3586f..1927e3d3 100644
+--- a/src/internal/goos/zgoos_ios.go
++++ b/src/internal/goos/zgoos_ios.go
+@@ -9,6 +9,7 @@ const GOOS = `ios`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_js.go b/src/internal/goos/zgoos_js.go
+index 48187418..463965be 100644
+--- a/src/internal/goos/zgoos_js.go
++++ b/src/internal/goos/zgoos_js.go
+@@ -9,6 +9,7 @@ const GOOS = `js`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_linux.go b/src/internal/goos/zgoos_linux.go
+index 6f4d4e07..f68b986f 100644
+--- a/src/internal/goos/zgoos_linux.go
++++ b/src/internal/goos/zgoos_linux.go
+@@ -9,6 +9,7 @@ const GOOS = `linux`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_netbsd.go b/src/internal/goos/zgoos_netbsd.go
+index 948603df..09c55da0 100644
+--- a/src/internal/goos/zgoos_netbsd.go
++++ b/src/internal/goos/zgoos_netbsd.go
+@@ -9,6 +9,7 @@ const GOOS = `netbsd`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_openbsd.go b/src/internal/goos/zgoos_openbsd.go
+index f4b20145..2204e7b8 100644
+--- a/src/internal/goos/zgoos_openbsd.go
++++ b/src/internal/goos/zgoos_openbsd.go
+@@ -9,6 +9,7 @@ const GOOS = `openbsd`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_plan9.go b/src/internal/goos/zgoos_plan9.go
+index 95572dff..77ecc561 100644
+--- a/src/internal/goos/zgoos_plan9.go
++++ b/src/internal/goos/zgoos_plan9.go
+@@ -9,6 +9,7 @@ const GOOS = `plan9`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_solaris.go b/src/internal/goos/zgoos_solaris.go
+index c7058260..3b06d715 100644
+--- a/src/internal/goos/zgoos_solaris.go
++++ b/src/internal/goos/zgoos_solaris.go
+@@ -9,6 +9,7 @@ const GOOS = `solaris`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_wasip1.go b/src/internal/goos/zgoos_wasip1.go
+index ae35eeba..62f67b71 100644
+--- a/src/internal/goos/zgoos_wasip1.go
++++ b/src/internal/goos/zgoos_wasip1.go
+@@ -9,6 +9,7 @@ const GOOS = `wasip1`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_windows.go b/src/internal/goos/zgoos_windows.go
+index f89f4cf8..d2d64892 100644
+--- a/src/internal/goos/zgoos_windows.go
++++ b/src/internal/goos/zgoos_windows.go
+@@ -9,6 +9,7 @@ const GOOS = `windows`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/goos/zgoos_zos.go b/src/internal/goos/zgoos_zos.go
+index 29fb0f8b..879b9053 100644
+--- a/src/internal/goos/zgoos_zos.go
++++ b/src/internal/goos/zgoos_zos.go
+@@ -9,6 +9,7 @@ const GOOS = `zos`
+ const IsAix = 0
+ const IsAndroid = 0
+ const IsDarwin = 0
++const IsDesktopos = 0
+ const IsDragonfly = 0
+ const IsFreebsd = 0
+ const IsHurd = 0
+diff --git a/src/internal/platform/supported.go b/src/internal/platform/supported.go
+index 321733a4..dbfbb173 100644
+--- a/src/internal/platform/supported.go
++++ b/src/internal/platform/supported.go
+@@ -125,6 +125,9 @@ func MustLinkExternal(goos, goarch string, withCgo bool) bool {
+ 	}
+ 
+ 	switch goos {
++	case "desktopos":
++		// Every program links the C library's startup archive, which is LLVM bitcode.
++		return true
+ 	case "android":
+ 		if goarch != "arm64" {
+ 			return true
+@@ -202,6 +205,7 @@ func BuildModeSupported(compiler, buildmode, goos, goarch string) bool {
+ 			"darwin/amd64", "darwin/arm64",
+ 			"ios/amd64", "ios/arm64",
+ 			"aix/ppc64",
++			"desktopos/amd64", "desktopos/arm64",
+ 			"openbsd/arm64",
+ 			"windows/386", "windows/amd64", "windows/arm64":
+ 			return true
+@@ -255,7 +259,7 @@ func DefaultPIE(goos, goarch string, isRace bool) bool {
+ 			return false
+ 		}
+ 		return true
+-	case "darwin":
++	case "darwin", "desktopos":
+ 		return true
+ 	}
+ 	return false
+diff --git a/src/internal/platform/zosarch.go b/src/internal/platform/zosarch.go
+index ec6368e8..586df543 100644
+--- a/src/internal/platform/zosarch.go
++++ b/src/internal/platform/zosarch.go
+@@ -15,6 +15,8 @@ var List = []OSArch{
+ 	{"android", "arm64"},
+ 	{"darwin", "amd64"},
+ 	{"darwin", "arm64"},
++	{"desktopos", "amd64"},
++	{"desktopos", "arm64"},
+ 	{"dragonfly", "amd64"},
+ 	{"freebsd", "386"},
+ 	{"freebsd", "amd64"},
+@@ -67,6 +69,8 @@ var distInfo = map[OSArch]osArchInfo{
+ 	{"android", "arm64"}:   {CgoSupported: true},
+ 	{"darwin", "amd64"}:    {CgoSupported: true, FirstClass: true},
+ 	{"darwin", "arm64"}:    {CgoSupported: true, FirstClass: true},
++	{"desktopos", "amd64"}: {CgoSupported: true},
++	{"desktopos", "arm64"}: {CgoSupported: true},
+ 	{"dragonfly", "amd64"}: {CgoSupported: true},
+ 	{"freebsd", "386"}:     {CgoSupported: true},
+ 	{"freebsd", "amd64"}:   {CgoSupported: true},
+diff --git a/src/internal/runtime/sys/consts.go b/src/internal/runtime/sys/consts.go
+index 96e630ed..c44a3146 100644
+--- a/src/internal/runtime/sys/consts.go
++++ b/src/internal/runtime/sys/consts.go
+@@ -9,10 +9,10 @@ import (
+ 	"internal/goos"
+ )
+ 
+-// AIX and OpenBSD require a larger stack for syscalls.
++// AIX, DesktopOS and OpenBSD require a larger stack for syscalls.
+ // The race build also needs more stack. See issue 54291.
+ // This arithmetic must match that in cmd/internal/objabi/stack.go:stackGuardMultiplier.
+-const StackGuardMultiplier = 1 + goos.IsAix + goos.IsOpenbsd + isRace
++const StackGuardMultiplier = 1 + goos.IsAix + goos.IsDesktopos + goos.IsOpenbsd + isRace
+ 
+ // DefaultPhysPageSize is the default physical page size.
+ const DefaultPhysPageSize = goarch.DefaultPhysPageSize
+diff --git a/src/internal/syslist/syslist.go b/src/internal/syslist/syslist.go
+index 2349b6ea..cd20227c 100644
+--- a/src/internal/syslist/syslist.go
++++ b/src/internal/syslist/syslist.go
+@@ -18,6 +18,7 @@ var KnownOS = map[string]bool{
+ 	"aix":       true,
+ 	"android":   true,
+ 	"darwin":    true,
++	"desktopos": true,
+ 	"dragonfly": true,
+ 	"freebsd":   true,
+ 	"hurd":      true,
+@@ -42,6 +43,7 @@ var UnixOS = map[string]bool{
+ 	"aix":       true,
+ 	"android":   true,
+ 	"darwin":    true,
++	"desktopos": true,
+ 	"dragonfly": true,
+ 	"freebsd":   true,
+ 	"hurd":      true,
+-- 
+2.54.0 (Apple Git-157)
+

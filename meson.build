@@ -83,12 +83,14 @@ toolchain_bin = meson.project_source_root() / 'build' / 'toolchain' / 'install' 
 
 # Checked before anything is looked up, so a missing or stale toolchain is one error naming the command that builds it.
 # find_program('ar') resolves to the cross file's entry, so what is checked is what writes the static libraries.
-# rustc and cargo are checked too, since the SDK exports them and the test media hold its Rust fixture.
+# rustc and cargo are checked too, since the SDK exports them and the test media hold its Rust fixture, and Go,
+# which the SDK runs and builds the Go fixture with.
 toolchain_check = run_command(
   find_program(meson.project_source_root() / 'tools' / 'check-toolchain.py'),
   '--toolchain-bin',
   toolchain_bin,
   '--rust',
+  '--go',
   meson.get_compiler('c').cmd_array()[0],
   meson.get_compiler('cpp').cmd_array()[0],
   find_program('ar').full_path(),
@@ -1247,6 +1249,13 @@ sdk_command = [
   toolchain_bin / '..' / 'rust.json',
   '--rust-libc',
   src_root / 'build' / 'toolchain' / 'libc-src',
+  # Go: the go driver and the toolchain it runs. See toolchain/README.md#go.
+  '--go-driver',
+  src_root / 'tools' / 'desktop-go.py',
+  '--go-root',
+  toolchain_bin / '..' / 'go',
+  '--go-stamp',
+  toolchain_bin / '..' / 'go.json',
 ]
 foreach flag : sdk_compile_flags
   sdk_command += '--compile-flag=' + flag
@@ -1438,11 +1447,13 @@ sdk_export = custom_target(
   depend_files: files(
     'tools/desktop-cc.py',
     'tools/desktop-cargo.py',
+    'tools/desktop-go.py',
     'tools/link-and-split.py',
     'tools/mkicons.py',
     'ports/skia/fonts.cpp',
     'user-include/skia/fonts.h',
     toolchain_bin / '..' / 'rust.json',
+    toolchain_bin / '..' / 'go.json',
   ),
   command: sdk_command,
   build_by_default: false,
@@ -1532,6 +1543,34 @@ rust_fixtures = custom_target(
     '--build',
     meson.current_build_dir() / 'rust-fixtures',
     'RustFixture=@OUTPUT0@',
+  ],
+  build_by_default: true,
+)
+
+# The Go fixture, a Go module built by the SDK's desktop-go and linked by its driver. See
+# toolchain/README.md#go.
+go_fixtures = custom_target(
+  'go-fixtures',
+  output: ['GoFixture'],
+  input: sdk_export,
+  depend_files: files(
+    'apps/testsuite/sdk/go/go.mod',
+    'apps/testsuite/sdk/go/main.go',
+    'tools/build-with-go.py',
+    toolchain_bin / '..' / 'go.json',
+  ),
+  command: [
+    find_program(src_root / 'tools' / 'build-with-go.py'),
+    '--sdk',
+    sdk_directory,
+    '--stamp',
+    '@INPUT@',
+    '--module',
+    src_root / 'apps' / 'testsuite' / 'sdk' / 'go',
+    '--build',
+    meson.current_build_dir() / 'go-fixtures',
+    '--output',
+    '@OUTPUT0@',
   ],
   build_by_default: true,
 )
@@ -2655,8 +2694,8 @@ data_command = [
 # UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib, JpegFixture, which
 # uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, CompressionFixture,
 # which uses zstd and brotli, ImageFixture, which uses libwebp, libavif, dav1d and Skia's codecs over
-# them, with two of libavif's test images beside it, OpusFixture, which uses opus, and RustFixture,
-# which cargo builds, with LibcTest, the libc crate's check.
+# them, with two of libavif's test images beside it, OpusFixture, which uses opus, RustFixture,
+# which cargo builds, with LibcTest, the libc crate's check, and GoFixture, which desktop-go builds.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
 # The media extension fixture's manifest, declaring what it reads and decodes.
 media_fixture_manifest = files('apps/testsuite/sdk/media.json')[0]
@@ -2750,6 +2789,9 @@ test_data_command = [
   '--executable',
   '/Apps/LibcTest/LibcTest',
   libc_test[0],
+  '--executable',
+  '/Apps/GoFixture/GoFixture',
+  go_fixtures[0],
 ]
 foreach name, clip : media_test_clips
   test_data_command += ['--entry', '/Media/' + name, clip]
@@ -2757,6 +2799,7 @@ endforeach
 test_data_inputs = [
   rust_fixtures[0],
   libc_test[0],
+  go_fixtures[0],
   sdk_fixtures[0],
   sdk_fixtures[2],
   sdk_fixtures[3],

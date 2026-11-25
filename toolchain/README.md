@@ -3,8 +3,8 @@
 The system is compiled and linked by clang, lld and the LLVM binary tools built from
 [external/llvm-project](../external/llvm-project), the same submodule the runtimes
 (libc++, libc++abi, libunwind, compiler-rt and the kernel's llvm-libc) are compiled from.
-[tools/toolchain.py](../tools/toolchain.py) builds them, and then [rustc and cargo](#rust)
-against the same LLVM:
+[tools/toolchain.py](../tools/toolchain.py) builds them, then [rustc and cargo](#rust)
+against the same LLVM, and then [Go](#go):
 
 ```bash
 tools/toolchain.py build
@@ -17,8 +17,6 @@ the [cross files](../cross) name relative to themselves. The installed tools fin
 need relative to themselves, so the directory can move with the checkout; the builds beside
 `install/` cannot, and `tools/toolchain.py` builds one made elsewhere again from nothing the
 next time it needs it.
-
-Go is not built here yet; [go-proposal.md](go-proposal.md) proposes a port of its toolchain.
 
 ## Why it is built here
 
@@ -307,3 +305,145 @@ patch to Chromium's build leaves bindings unformatted.
 Nothing builds them by default, since the system's own build does not use them. On 2026-10-21, on
 a 10-core Mac with 16 GB, `tools/toolchain.py bindgen --jobs 8` took 46 seconds with the compiler
 already built, and the first run fetches bindgen-cli's crates through cargo's registry cache.
+
+## Go
+
+`tools/toolchain.py go`, which `build` also runs last, builds Go's own toolchain, the `gc` compiler,
+linker and standard library, with a port to DesktopOS: `GOOS=desktopos`, for `GOARCH=arm64` and
+`amd64`. It is installed as `build/toolchain/install/go`, a Go root the SDK's
+[`desktop-go`](../library/sdk.md#go) runs. Go programs are cross-compiled on the Mac; the `go`
+command does not run on DesktopOS. What is still to come is in [go-proposal.md](go-proposal.md).
+
+- **Source.** The release's source archive, `go<version>.src.tar.gz` from go.dev, pinned by version
+  and SHA-256 in `tools/toolchain.py`, extracted to `build/toolchain/go-src` as a git repository
+  whose first commit, tagged `upstream`, is the release, with [patches/go](patches/go) applied with
+  `git am`, as Rust's are.
+- **Bootstrap.** Go is built by an earlier Go: the same release's build for the Mac, pinned the
+  same way and extracted to `build/toolchain/go-bootstrap`, which is at least as new as any
+  release Go asks to be built with.
+- **Build.** `make.bash`, in an environment without the caller's Go settings and with a build cache
+  of its own, `build/toolchain/go-cache`; the tree is then copied to `install/go`. What it built
+  from is recorded in `build/toolchain/install/go.json`, apart from `toolchain.json`, and
+  `tools/toolchain.py check --go` says whether it is current, which configuring a build directory
+  requires, since the SDK runs it and the test media hold its fixture. Go uses nothing of LLVM's,
+  so rebuilding LLVM leaves it current.
+
+On 2026-11-25, on a 10-core M4 Mac mini with 16 GB, `tools/toolchain.py go` took 54 seconds with the
+source and bootstrap already downloaded, and the installed tree is 272 MB.
+
+To change a patch, commit in `build/toolchain/go-src` and export every commit after the release
+over the patch files. Preparing the source again refuses to run over uncommitted changes there, but
+not over commits that were never exported:
+
+```bash
+git -C build/toolchain/go-src format-patch --output-directory "$PWD/toolchain/patches/go" upstream
+```
+
+Working on the port, run `make.bash` in `build/toolchain/go-src/src` with `GOROOT_BOOTSTRAP` naming
+`build/toolchain/go-bootstrap` when the toolchain itself changed, and set `DESKTOP_GO_ROOT` to
+`build/toolchain/go-src`: `desktop-go` and the SDK fixture then use that tree without installing it,
+and configuring does not ask for the installed one to be current.
+Ninja does not see that tree, so delete `build/<arch>/GoFixture` to have the fixture built again.
+
+| Patch | What it does |
+|---|---|
+| [0001](patches/go/0001-Add-the-desktopos-GOOS-to-the-toolchain.patch) | Adds `desktopos` to Go's systems, in the `unix` family, and teaches the toolchain to link it: always externally, as a position-independent executable, with the C library's calls left for the C linker. See [linking](#linking). |
+| [0002](patches/go/0002-Port-the-runtime-to-DesktopOS.patch) | Ports the runtime. See [the runtime](#the-runtime). |
+| [0003](patches/go/0003-Port-syscall-and-os-to-DesktopOS.patch) | Ports `syscall`, `internal/syscall/unix`, `internal/poll` and `os`. See [the standard library](#the-standard-library). |
+| [0004](patches/go/0004-Port-net-crypto-and-archive-tar-to-DesktopOS.patch) | Ports `net`, `crypto/x509`'s and `crypto/rand`'s sources and `archive/tar`. |
+
+### Calling the system
+
+Files, directories, pipes, sockets and processes are the C library's work, done through services,
+rather than the kernel's, and the kernel's call numbers change with each of its builds
+([systemcall.h](../common-include/base/system/systemcall.h)). So Go calls `libbase.so` by name, as
+its ports to OpenBSD and macOS call their C libraries: each function is a `//go:cgo_import_dynamic`
+import and an assembly trampoline, which the runtime calls on the system stack (`libcCall`). The
+kernel's own calls the runtime needs, futexes, attention, suspension and thread state, are the
+`__desktop_<name>` exports `tools/syscalls.py` generates for them, bound the same way.
+
+mlibc's headers carry Linux's numbers and layouts, so the `syscall` package's API is Linux's where
+DesktopOS has the call, and its tables are generated from the SDK's headers rather than written:
+[tools/go-tables.py](../tools/go-tables.py) runs `cgo -godefs` through `desktop-cc` over
+`syscall/types_desktopos.go` and over the names of Linux's constants that the headers define, and
+Go's own `mksyscall.pl` (given a `-desktopos` mode) and `mkasm.go` over the `//sys` lines of
+`syscall/syscall_desktopos.go`. Run it in the prepared source after changing either, or after the
+headers change, then commit there and export the patches.
+
+### Linking
+
+Every program is linked by the SDK's `desktop-cc` (`internal/platform.MustLinkExternal`), because
+mlibc's startup and the `__dlapi_*` hooks are in the startup archive every program links
+([runtime support](../library/loader.md#runtime-support-inside-the-process)), and that archive is
+ThinLTO bitcode, which Go's own linker cannot read. The C startup calls the runtime's `main`. Programs
+are position-independent (`internal/platform.DefaultPIE`) with no `PT_INTERP`, linked `-z now`, as
+the system's are. External linking does not pull in `runtime/cgo` for `desktopos`, since the runtime
+starts its threads and finds its thread-local storage through the C library itself.
+
+`desktop-cc` keeps Go's `.go.buildinfo` and `.note.go.buildid` sections, so `go version -m` reads a
+program. Go links in a temporary directory, so the `.dbg` file `desktop-cc` writes beside an image is
+lost; a Go program carries its own symbols for its tracebacks.
+
+### The runtime
+
+- **Threads.** Each M is a pthread, so it has mlibc's control block and the thread pointer stays the
+  C library's. The current goroutine is in an initial-exec TLS variable of the program, which lld
+  relaxes to local-exec. Calls into the C library use a larger stack guard, as on OpenBSD.
+- **Memory** is `mmap`, `munmap` and `madvise` through the C library, whose anonymous mappings are in
+  its one reservation ([the C library](../library/README.md#the-c-library)); Go's address hints fall
+  outside it and are dropped.
+- **Locks** are the kernel's futexes, whose waits take a deadline on the monotonic clock
+  `clock_gettime` reads.
+- **Faults.** The C library's `sigaction` serves `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL` and
+  `SIGTRAP` ([exceptions](../kernel/exceptions.md#the-c-library)): Go's handler runs on the faulting
+  thread, on its signal stack, with Linux's context, and the thread resumes from what the handler
+  left, so a nil dereference becomes a panic. Only these five get Go's handler.
+- **Crash reports.** Standard error is a channel written under the file layer's locks, which a fault
+  inside that layer leaves held. So what the runtime prints while crashing also goes to the kernel's
+  debug port (`debugWrite`), and a fault's report, printed on the signal stack, goes only there.
+- **Asynchronous signals.** An interrupt, a request to terminate, a hang-up, a window change, an
+  alarm, a child that ended and a request to stop are [attention](../kernel/attention.md) events,
+  which nothing delivers to a thread. They keep the kernel's default action, so Ctrl-C ends a busy Go
+  program as it ends a C one, until `os/signal` asks for one: the runtime then has the kernel catch
+  it, and a thread of its own, started at the first request, waits on the attention object and passes
+  each event it takes to `os/signal`. Other signals arrive only when the program raises them.
+- **Preemption.** Nothing interrupts a thread with a signal, but a thread may suspend another of its
+  process and read and write its registers
+  ([suspension](../kernel/exceptions.md#suspension-and-thread-state)). `preemptM` suspends the M's
+  thread, through a handle each M opens to itself, and if it is at an asynchronous safe point makes
+  it call `asyncPreempt`, as Go's Windows port does. A thread stopped in the C library is never at a
+  safe point and resumes as it was.
+- **The network poller** is Linux's, over the C library's epoll and `eventfd`. An edge-triggered
+  registration there reports a readiness bit rising, not more data arriving; Go waits only after
+  `EAGAIN`, so it does not need more.
+- **Processor features** on arm64 come from `AT_HWCAP`, as on Linux, since the ID registers trap at
+  EL0. `os.Executable` is `AT_EXECFN`. Randomness is `getentropy`.
+
+### The standard library
+
+- **Processes** start with `posix_spawn`: there is no `fork` and no `exec`. `os/exec` and
+  `syscall.ForkExec` give the child the descriptors `ProcAttr.Files` names and its working directory.
+  `SysProcAttr` has Linux's common fields so programs compile, but only `Setpgid` with a `Pgid` of
+  zero, which every process already is, and `Noctty` are accepted; the rest fail with `EOPNOTSUPP`.
+  `syscall.Exec` fails with `ENOSYS`.
+- **Files and directories** go through the `*at` calls; a directory is read with `posix_getdents`,
+  which writes Linux's records.
+- **Names** are resolved by Go's own resolver from the `/etc/resolv.conf` and `/etc/hosts` PosixFs
+  serves ([settings files](../services/files.md#settings-files)), not by the C library's.
+- **Time zones** come from `/etc/localtime` and `/usr/share/zoneinfo`, which name the installed
+  database ([time zones](../services/time.md#the-database)).
+- **Root certificates** are `/Desktop/Data/ssl/cert.pem`, the trust store the system's OpenSSL reads.
+
+Limitations:
+
+- `syscall.Syscall` and its relatives fail with `ENOSYS`: there is no call by number.
+- cgo is not supported yet; `desktop-go` builds with `CGO_ENABLED=0`.
+- CPU profiling has no source of samples: `ITIMER_PROF` is not implemented.
+- `net.Interfaces` lists nothing, since the network service does not list its interfaces through the
+  C library.
+- `syscall.EpollEvent` on arm64 is aligned to 4 bytes where the C library's `epoll_event` is aligned
+  to 8, so a test build's undefined-behavior checks can trap in `syscall.EpollCtl`; the runtime's own
+  poller uses an aligned copy.
+
+`GoFixture`, built by [build-with-go.py](../tools/build-with-go.py), checks the runtime and standard
+library in the suite; see [keeping it honest](../library/sdk.md#keeping-it-honest).

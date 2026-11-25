@@ -11874,6 +11874,19 @@ static int useBundles() {
     }
   }
 
+  // Go: desktop-go builds GoFixture with the port of Go's toolchain and the SDK's driver links it.
+  // It checks the runtime's and standard library's fundamentals itself, a line each, and exits 0 if
+  // all of them passed (toolchain/README.md#go).
+  {
+    long code = -1;
+    const auto output = runToybox({"GoFixture", "given"}, code, failures);
+    if (code != 0 || output.find("GoFixture: all checks passed\n") == std::string::npos) {
+      desktop::base::logError("  a program built with desktop-go exited %ld and printed: %s", code,
+                              output.c_str());
+      ++failures;
+    }
+  }
+
   // The libc crate's DesktopOS module against the C library's headers: ctest's program compares
   // every type, field, constant and function the crate declares with what the headers say, and
   // prints PASSED only if all of them agree (toolchain/libc-test).

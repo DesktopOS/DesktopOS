@@ -392,6 +392,9 @@ def main() -> int:
     parser.add_argument("--cargo-driver", required=True, help="tools/desktop-cargo.py")
     parser.add_argument("--rust-stamp", required=True, help="what tools/toolchain.py built Rust from")
     parser.add_argument("--rust-libc", required=True, help="the libc crate the standard library was built with")
+    parser.add_argument("--go-driver", required=True, help="tools/desktop-go.py")
+    parser.add_argument("--go-root", required=True, help="the Go tree tools/toolchain.py installed")
+    parser.add_argument("--go-stamp", required=True, help="what tools/toolchain.py built Go from")
     options = parser.parse_args()
 
     source_root = os.path.normpath(options.source_root)
@@ -452,6 +455,15 @@ def main() -> int:
         raise SystemExit(
             f"mksdk: Rust is not built ({options.rust_stamp}). Build it with:  tools/toolchain.py build"
         ) from error
+    # Go: the go driver, which runs the installed toolchain for the SDK's architecture.
+    export.copy(options.go_driver, os.path.join("bin", "desktop-go"))
+    try:
+        with open(options.go_stamp, encoding="utf-8") as handle:
+            go_identity = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise SystemExit(
+            f"mksdk: Go is not built ({options.go_stamp}). Build it with:  tools/toolchain.py go"
+        ) from error
     # GNU format for the reason cross/aarch64-elf.ini gives.
     # ranlib is llvm-ar's s operation: a host ranlib cannot index bitcode members either.
     wrappers = (
@@ -483,6 +495,11 @@ def main() -> int:
             "rustc": tools["rustc"],
             "stamp": os.path.realpath(options.rust_stamp),
             "identity": rust_identity,
+        },
+        "go": {
+            "root": os.path.realpath(options.go_root),
+            "stamp": os.path.realpath(options.go_stamp),
+            "identity": go_identity,
         },
         "compile": {
             "common": options.compile_flag,
