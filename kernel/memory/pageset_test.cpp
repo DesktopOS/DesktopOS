@@ -409,6 +409,9 @@ void pagesetSelfTest() {
   checkContiguous(bytesInOrder(kMaxAllocationOrder), kNoAddressLimit);
   checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit);
 
+  // As many pages as a 4K window's GPU buffer, whose sort once overflowed a kernel stack.
+  checkScatter(size_t{32} << 20, kNoAddressLimit);
+
   // Below 4 GB, where the regions are split so the limit is exact.
   checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
   checkScatter(size_t{3} * kPageSize, physaddr_t{1} << 32);

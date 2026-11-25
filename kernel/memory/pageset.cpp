@@ -8,6 +8,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <algorithm>
 #include <cstring>
 #include <kernel/address_space.h>
 #include <kernel/compress.h>
@@ -447,7 +448,12 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
     addresses[index] = created->slots_.get(index);
   }
 
-  std::sort(addresses.begin(), addresses.end());
+  // A heap sort, whose stack use does not grow with the count. std::sort's introsort recurses up to
+  // twice the count's base-2 logarithm deep, and each of its frames here is about 670 bytes: the
+  // pages of one 4K window's GPU buffer, about 8,000, allow 24 levels, the whole of a 16 KB kernel
+  // stack. A GPU driver allocating such buffers for Chromium overflowed one on the laptop.
+  std::ranges::make_heap(addresses);
+  std::ranges::sort_heap(addresses);
   for (size_t index = 0; index < pages; ++index) {
     created->slots_.set(index, addresses[index]);
   }
