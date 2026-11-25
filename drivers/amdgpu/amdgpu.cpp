@@ -27,6 +27,7 @@
 #include "sdma.h"
 #include "server.h"
 #include "smu.h"
+#include "socgating.h"
 #include "submitter.h"
 #include "vbios.h"
 #include "vcn.h"
@@ -260,6 +261,9 @@ constexpr const char *kFaultCheckOption = "amdgpufault";
 constexpr const char *kGfxOffOption = "gfxoff";
 // gfxcg=0 leaves graphics clock gating off while still letting the engine power off.
 constexpr const char *kGfxCgOption = "gfxcg";
+// soccg=0 leaves the clock gating outside the graphics and video engines as firmware set it. See
+// socgating.h.
+constexpr const char *kSocCgOption = "soccg";
 
 // The boot option that has the driver, once bring-up has settled, suspend the device and resume it
 // as if the machine had slept, without the power going: amdgpucycle=1. The panel goes dark and
@@ -830,6 +834,9 @@ private:
       }
       gfx_->stop();
     }
+    // Ungated after the graphics engine, as amdgpu orders it, and before a reset turns the hubs off
+    // and starts them again.
+    socGating_.disable();
     if (ih_) {
       ih_->stop();
     }
@@ -4042,12 +4049,14 @@ private:
     }
   }
 
-  // What amdgpu's late init turns on, at bind once the checks are done and again after a suspend
-  // to RAM: the graphics ring moved to its doorbell, graphics clock gating, power gating and
-  // GFXOFF. Not with gfxoff=0, nor while the engines run as a reset or amdgpucycle=1 restarted
-  // them, with the power kept: on the laptop the graphics engine then went off and answered no
-  // register once these were on, until a suspend to RAM. See Resetting the GPU in the README.
+  // What amdgpu's late init turns on, at bind once the checks are done and again whenever the
+  // engines start again: the clock gating outside the engines, then the graphics ring moved to its
+  // doorbell, graphics clock gating, power gating and GFXOFF. The graphics engine's part not with
+  // gfxoff=0, nor while the engines run as a reset or amdgpucycle=1 restarted them, with the power
+  // kept: on the laptop the graphics engine then went off and answered no register once these were
+  // on, until a suspend to RAM. See Resetting the GPU in the README.
   void startPowerSaving() {
+    startSocClockGating();
     if (base::commandLineOption(kGfxOffOption) == "0") {
       return;
     }
@@ -4091,6 +4100,22 @@ private:
     } else {
       gfxOff_.reset();
     }
+  }
+
+  // amdgpu's late init gates the bus interface, HDP and the memory hubs before the graphics engine.
+  // Nothing outside the graphics core is involved, so unlike the graphics engine's gating this is
+  // turned on again after a reset too.
+  void startSocClockGating() {
+    if (base::commandLineOption(kSocCgOption) == "0") {
+      base::logInfo("Clock gating outside the engines stays as firmware set it (soccg=0).");
+      return;
+    }
+    base::logInfo("Turning clock gating on in the bus interface, HDP and memory hubs.");
+    base::logSync();
+    socGating_.enable();
+    base::logInfo("Clock gating is on outside the engines: %s; it found %s.",
+                  SocClockGating::describe(socGating_.read()).c_str(),
+                  SocClockGating::describe(*socGating_.ungated()).c_str());
   }
 
   // RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which GFXOFF needs and the SMU sets on SetGfxCGPG while
@@ -4525,6 +4550,9 @@ private:
   bool computePolling_ = false;
   // Whether graphics clock gating is on, which a suspend or reset turns off.
   bool clockGating_ = false;
+  // The clock gating outside the engines, which startPowerSaving turns on and a suspend or reset
+  // turns off.
+  SocClockGating socGating_{mmio_};
   bool suspended_ = false;
   // Whether the engines were last started again with the power kept, by a reset or
   // amdgpucycle=1, which keeps power saving off until a suspend to RAM (startPowerSaving).

@@ -333,7 +333,27 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     work never completes, as after a CPC fault, holds its memory and VMID until the GPU is
     reset (see [Resetting the GPU](#resetting-the-gpu)).
 
-Once it serves clients, the driver turns on graphics clock gating as amdgpu's late
+Once it serves clients, the driver turns on the clock gating amdgpu's late init turns on for
+Picasso outside the graphics and video engines ([socgating.cpp](socgating.cpp)), before the
+graphics engine's and in amdgpu's order: light sleep for the PCIe interface's slave, master and
+replay memories (`PCIE_CNTL2`, reached through `PCIE_INDEX2` and `PCIE_DATA2`) and for HDP's
+(`HDP_MEM_POWER_LS`), then the MMHUB's address translation cache's medium-grain gating and light
+sleep (`ATC_L2_MISC_CG`), with the bits that would keep its arbiter's clocks ungated cleared
+(`DAGB0_CNTL_MISC2`), then the ATHUB's gating and light sleep (`ATHUB_MISC_CNTL`). It logs the
+five registers before and after. `soccg=0` on the boot command line leaves them as firmware set
+them. None of them is in the graphics core, so unlike the graphics engine's gating this is turned
+on again after a reset. A suspend or a reset turns it off, after the graphics engine's, by writing
+back what the registers held before, rather than clearing every enable as amdgpu's ungating does,
+so the hubs are set up again as they were at bind. This has not been run on the laptop yet.
+
+In the laptop's Linux trace (lines 14941-14952) firmware had already turned on HDP's light sleep
+and the ATHUB's gating, and amdgpu turned on the rest; `PCIE_CNTL2` goes through the index pair,
+which the trace does not record. amdgpu also turned off gating firmware had turned on that
+Picasso's flags leave out: the bus interface's medium-grain gating (`SYSHUB_MGCG_CTRL_SOCCLK` and
+`SYSHUB_MGCG_CTRL_SHUBCLK`, lines 14933-14940) and the PSP's (`MP0_MISC_CGTT_CTRL0`, line 14943).
+The driver leaves those as firmware set them.
+
+Then the driver turns on graphics clock gating as amdgpu's late
 init does on this laptop (`Graphics::enableClockGating` in [gfx.cpp](gfx.cpp)). In
 RLC safe mode it clears the medium-grain gating overrides, turns on the CP's memory
 light sleep and 3D light sleep, sets the CP's idle poll count to `0x00900100`, and
@@ -379,11 +399,11 @@ On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log o
 `ui-demo` animated, it was on in every sample. With the screen blanked it was off in
 every sample. If 50 wakes in a row find it on, it logs
 that GFXOFF has not been seen to switch the engine off. `gfxoff=0` on the boot
-command line keeps the engine powered, and skips the clock gating and the doorbell
-switch too. `gfxcg=0` skips only the clock gating. After a reset, all of it stays off until
+command line keeps the engine powered, and skips its clock gating and the doorbell
+switch too. `gfxcg=0` skips only its clock gating. After a reset, all of it stays off until
 the next suspend to RAM, as `gfxoff=0` leaves it (see [Resetting the GPU](#resetting-the-gpu)).
-A suspend turns power gating off before the RLC stops, as amdgpu's does, and clock gating off
-by writing back what the registers held before it was first turned on: amdgpu's own disable
+A suspend turns power gating off before the RLC stops, as amdgpu's does, and graphics clock gating
+off by writing back what the registers held before it was first turned on: amdgpu's own disable
 leaves the coarse-grain overrides cleared, and a reset that started the CP again over them
 failed its ring test the way a gated CP misses a write pointer moved by register.
 
@@ -1092,8 +1112,9 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
    its encoder reset, the stream's front end disconnected, the panel's power off, and the
    timing generator stopped.
 4. Keeps the graphics engine on (GFXOFF disallowed), turns clock gating off as amdgpu's
-   first suspend phase ungates it, halts the CP and the MECs, stops the RLC and the IH, and
-   takes the PSP's ring back. SDMA has been powered down since bring-up.
+   first suspend phase ungates it, the graphics engine's and then the hubs', HDP's and the
+   PCIe interface's, halts the CP and the MECs, stops the RLC and the IH, and takes the PSP's
+   ring back. SDMA has been powered down since bring-up.
 
 ### Waking the display
 
@@ -1177,7 +1198,8 @@ PSP did, and every client's VMID on it with its own tables; the SMU's
 graphics engines as at bind, with their ring test, their interrupts, and the three
 end-of-pipe fences bind checks them with; every client's
 VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
-as at bind, the graphics ring's doorbell, clock gating and GFXOFF. GFXOFF needs
+as at bind, the clock gating outside the engines, then the graphics ring's doorbell, clock
+gating and GFXOFF. GFXOFF needs
 `RLC_PG_CNTL`'s `GFX_POWER_GATING_ENABLE`, which the SMU sets on `SetGfxCGPG`; at bind
 firmware has left the RLC running when that message goes, but after a suspend to RAM it
 goes while the RLC is stopped, and the bit stays clear, even when the message is sent again
@@ -1250,7 +1272,8 @@ amdgpu likewise suspends every block, resets, and resumes them:
 
 1. Clients are held as for a suspend, but the rings are not drained.
 2. What a suspend stops is stopped: the video engine, the pipe blanked and the panel switched
-   off, then the graphics engines, the IH and the PSP's ring. Before the RLC stops, graphics
+   off, then the graphics engines, the clock gating outside the engines, the IH and the PSP's
+   ring. Before the RLC stops, graphics
    power gating is turned off (`RLC_PG_CNTL`'s `GFX_POWER_GATING_ENABLE` and
    `GFX_PIPELINE_PG_ENABLE`), as amdgpu's suspend ungates it. Before the CP halts, each compute
    queue is dequeued, as `gfx_v9_0_kiq_fini_register` does, made inactive by hand if its MEC does
@@ -1267,9 +1290,10 @@ amdgpu likewise suspends every block, resets, and resumes them:
    the resets and after each.
 4. What the rings had not finished is dropped, then everything waking starts is started again,
    with two differences: the video BIOS's `asic_init` runs whatever its scratch register says, as
-   `amdgpu_device_reinit_after_reset` posts the chip after every reset; and clock gating, power
-   gating and GFXOFF stay off, as with `gfxoff=0`, until the next suspend to RAM, after which
-   they are turned on again. With the power kept they left the graphics engine off and
+   `amdgpu_device_reinit_after_reset` posts the chip after every reset; and the graphics engine's
+   clock gating, power gating and GFXOFF stay off, as with `gfxoff=0`, until the next suspend to
+   RAM, after which they are turned on again. The clock gating outside the engines is turned on
+   again at once. With the power kept they left the graphics engine off and
    unreachable (below), so a reset costs the idle power GFXOFF saves until then. The graphics
    ring starts on its doorbell if that had been rung, as it is once power saving is on:
    `CP_RB_DOORBELL_CONTROL`'s `DOORBELL_HIT` survives the reset, and a ring started on its write
@@ -1899,8 +1923,7 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   resets the whole GPU (see [Resetting the GPU](#resetting-the-gpu)), which drops the work of
   every context on every ring, not only the one at fault, and switches the panel off and on.
   Nothing resets a single queue, as amdgpu's `gfx_v9_0_reset_kgq` and `gfx_v9_0_reset_kcq` do,
-  and nothing resubmits the work of contexts that did not cause the hang. Clock gating outside
-  the graphics and video engines (memory hubs, ATHUB, HDP, NBIO) and RAS are left out.
+  and nothing resubmits the work of contexts that did not cause the hang. RAS is left out.
 - **GPU memory is not charged to its client.** The driver enforces a fixed quota per
   context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). GTT pages are charged to
   the driver, which allocates them, so the client's page limit does not count them and

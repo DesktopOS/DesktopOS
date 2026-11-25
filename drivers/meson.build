@@ -170,6 +170,7 @@ if arch == 'x86_64'
       'amdgpu/sdma.cpp',
       'amdgpu/server.cpp',
       'amdgpu/smu.cpp',
+      'amdgpu/socgating.cpp',
       'amdgpu/submitter.cpp',
       'amdgpu/vbios.cpp',
       'amdgpu/vcn.cpp',

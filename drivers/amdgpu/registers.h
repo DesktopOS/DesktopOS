@@ -37,7 +37,20 @@
 // byte offset in the register BAR is four times the sum. Only registers this driver uses are here.
 namespace desktop::amdgpu {
 
-enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys, kPwr, kDce, kUvd };
+enum class Block {
+  kGc,
+  kMmhub,
+  kAthub,
+  kHdp,
+  kNbio,
+  kMp0,
+  kMp1,
+  kSdma0,
+  kOsssys,
+  kPwr,
+  kDce,
+  kUvd
+};
 
 struct Register {
   Block block;
@@ -51,6 +64,8 @@ struct Register {
 struct IpBases {
   uint32_t gc[2];
   uint32_t mmhub[1];
+  uint32_t athub[1];
+  uint32_t hdp[1];
   uint32_t nbio[4];
   uint32_t mp0[1];
   uint32_t mp1[1];
@@ -64,6 +79,8 @@ struct IpBases {
 inline constexpr IpBases kVega10Bases{
     .gc = {0x00002000, 0x0000A000},
     .mmhub = {0x0001A000},
+    .athub = {0x00000C20},
+    .hdp = {0x00000F20},
     .nbio = {0x00000000, 0x00000014, 0x00000D20, 0x00010400},
     .mp0 = {0x00016000},
     .mp1 = {0x00016000},
@@ -82,6 +99,12 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
     break;
   case Block::kMmhub:
     base = bases.mmhub[reg.segment];
+    break;
+  case Block::kAthub:
+    base = bases.athub[reg.segment];
+    break;
+  case Block::kHdp:
+    base = bases.hdp[reg.segment];
     break;
   case Block::kNbio:
     base = bases.nbio[reg.segment];
@@ -343,6 +366,24 @@ inline constexpr Register kInterruptCntl{Block::kNbio, 2, 0x00f1, "INTERRUPT_CNT
 inline constexpr Register kInterruptCntl2{Block::kNbio, 2, 0x00f2, "INTERRUPT_CNTL2"};
 inline constexpr uint32_t kInterruptDummyReadOverride = 0x00000001;
 inline constexpr uint32_t kInterruptRequestNonSnoop = 0x00000008;
+
+// The PCIe interface's own registers, reached by their SMN address through an index and data pair
+// (nbio_v7_0_get_pcie_index_offset), and PCIE_CNTL2's light sleep for its slave, master and replay
+// memories (nbio_7_0_smn.h).
+inline constexpr Register kPcieIndex2{Block::kNbio, 0, 0x000e, "PCIE_INDEX2"};
+inline constexpr Register kPcieData2{Block::kNbio, 0, 0x000f, "PCIE_DATA2"};
+inline constexpr uint32_t kSmnPcieCntl2 = 0x11180070;
+inline constexpr uint32_t kPcieCntl2MemoryLightSleep = 0x000d0000;
+
+// HDP 4.0 (hdp_4_0_offset.h, hdp_4_0_sh_mask.h): light sleep for the host data path's memories.
+inline constexpr Register kHdpMemPowerLs{Block::kHdp, 0, 0x00d4, "HDP_MEM_POWER_LS"};
+inline constexpr uint32_t kHdpMemLightSleep = 0x00000001;
+
+// ATHUB 1.0 (athub_1_0_offset.h, athub_1_0_sh_mask.h): its medium-grain clock gating and memory
+// light sleep.
+inline constexpr Register kAthubMiscCntl{Block::kAthub, 0, 0x000a, "ATHUB_MISC_CNTL"};
+inline constexpr uint32_t kAthubClockGating = 0x00040000;
+inline constexpr uint32_t kAthubMemoryLightSleep = 0x00080000;
 
 // GC 9.1 (gc_9_1_offset.h, gc_9_1_sh_mask.h).
 inline constexpr Register kGrbmStatus{Block::kGc, 0, 0x0004, "GRBM_STATUS"};
@@ -716,6 +757,15 @@ inline constexpr Register kMmMxL1TlbCntl{Block::kMmhub, 0, 0x0833, "MM MC_VM_MX_
 inline constexpr Register kMmVmL2Cntl{Block::kMmhub, 0, 0x0680, "MM VM_L2_CNTL"};
 inline constexpr Register kMmVmContext0Cntl{Block::kMmhub, 0, 0x06c0, "MM VM_CONTEXT0_CNTL"};
 inline constexpr uint32_t kFbLocationMask = 0x00ffffff;
+
+// The MMHUB's clock gating (mmhub_9_1_offset.h, mmhub_1_0_sh_mask.h): the address translation
+// cache's medium-grain gating and memory light sleep, and the bits that keep the arbiter's request
+// and return paths ungated, which mmhub_v1_0.c reaches on Raven as DAGB0_CNTL_MISC2_RV.
+inline constexpr Register kMmAtcL2MiscCg{Block::kMmhub, 0, 0x064a, "ATC_L2_MISC_CG"};
+inline constexpr Register kMmDagb0CntlMisc2{Block::kMmhub, 0, 0x008f, "DAGB0_CNTL_MISC2"};
+inline constexpr uint32_t kAtcL2ClockGating = 0x00040000;
+inline constexpr uint32_t kAtcL2MemoryLightSleep = 0x00080000;
+inline constexpr uint32_t kDagbClockGatingDisables = 0x000000fc;
 
 // The rest of the MMHUB's VMID 0 setup, as mmhub_v1_0.c's gart_enable programs it
 // (mmhub_9_1_offset.h, mmhub_9_1_sh_mask.h). The AGP window is in 16 MB units and the default
