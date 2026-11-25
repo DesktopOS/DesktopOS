@@ -235,21 +235,41 @@ private:
   std::string message_;
 };
 
-// Setting or changing the password, in the trusted window: the current one, if any, and the new one
-// twice, then for a first password the recovery key, once.
+// Setting or changing the password, or encrypting, decrypting or giving the user volume a new key,
+// in the trusted window: the current password, if there is one, and a new one twice where one is
+// chosen, then for a first password the recovery key, once.
 class PasswordSheet : public Form {
 public:
   enum class Answer { kNone, kSubmitted, kCanceled, kDone };
+  enum class Purpose { kPassword, kEncrypt, kDecrypt, kRekey };
 
-  PasswordSheet(base::Executor &executor, Look &look, bool current)
-      : Form(executor, look, [this] { return view(); }), current_(current), waiters_(executor) {}
+  PasswordSheet(base::Executor &executor, Look &look, Purpose purpose, bool current)
+      : Form(executor, look, [this] { return view(); }), purpose_(purpose), current_(current),
+        waiters_(executor) {}
+
+  // Whether it asks for a new password: to set or change one, or to encrypt with none set.
+  bool choosing() const { return (purpose_ == Purpose::kPassword) || !current_; }
+
+  const char *title() const {
+    switch (purpose_) {
+    case Purpose::kPassword:
+      return current_ ? "Change your password" : "Set a password";
+    case Purpose::kEncrypt:
+      return "Encrypt your files";
+    case Purpose::kDecrypt:
+      return "Decrypt your files";
+    case Purpose::kRekey:
+      return "Give your files a new key";
+    }
+    return "";
+  }
 
   uint32_t height() const {
     if (!recovery_.empty()) {
       return 2 * kPadding + kHeading + 3 * kLine + kLine + kButtons + 4 * kGap;
     }
-    return 2 * kPadding + kHeading + kLine + (current_ ? 3 : 2) * kField + kLine + kButtons +
-           6 * kGap;
+    auto fields = (current_ ? 1u : 0u) + (choosing() ? 2u : 0u);
+    return 2 * kPadding + kHeading + kLine + fields * kField + kLine + kButtons + 6 * kGap;
   }
 
   // The next thing the person did.
@@ -295,6 +315,7 @@ private:
     waiters_.notify();
   }
 
+  Purpose purpose_;
   bool current_;
   base::Waiters waiters_;
   Answer answer_ = Answer::kNone;
@@ -317,6 +338,10 @@ public:
   base::Async<SystemCallError> sleeping();
   base::Async<SystemCallError> woke();
 
+  // Encrypts, decrypts or gives the user volume a new key, asking on the trusted path. See
+  // services/lock.md#encrypting-the-user-volume.
+  base::Async<SystemCallError> convert(::VolumeConversion conversion);
+
   // Unlocks with what was typed at the lock screen, the password or with `recovery` the recovery
   // key, which opens the person's record: the user volume first, at boot, then the session. With
   // no password set, anything unlocks the session.
@@ -327,6 +352,12 @@ private:
   base::Task followIdle();
   base::Task showScreen();
   base::Task tryUnlock(std::string typed, bool recovery);
+
+  // Follows a conversion of the user volume until it finishes, asking every ten seconds, and then
+  // drops the key area's slots of the generations it left, as it does at once for one finished
+  // already. One at a time.
+  base::Task followConversion();
+  bool following_ = false;
 
   // The user volume, if it is locked, by its mount point and label, which unlocking at boot opens.
   base::Async<bool> findLockedUser();
@@ -376,7 +407,7 @@ private:
   std::unique_ptr<settings::Watcher> settingsWatcher_;
   bool settingsOpened_ = false;
 
-  // Setting the password is one at a time.
+  // Setting the password, and converting the user volume, are one at a time.
   bool settingPassword_ = false;
 };
 
@@ -435,31 +466,53 @@ ui::Element PasswordSheet::view() {
     return ui::column("sheet", std::move(rows));
   }
 
-  rows.push_back(ui::label("title", current_ ? "Change your password" : "Set a password",
-                           ui::LabelStyle::Heading));
-  rows.push_back(ui::label("introduction", "It unlocks the session and your files."));
-  if (current_) {
-    rows.push_back(
-        ui::field("current", "Current password", currentTyped_.bind(), {.secret = true}));
+  const char *introduction = "";
+  const char *action = "";
+  switch (purpose_) {
+  case Purpose::kPassword:
+    introduction = "It unlocks the session and your files.";
+    action = current_ ? "Change" : "Set";
+    break;
+  case Purpose::kEncrypt:
+    introduction = current_ ? "They stay usable while they are encrypted."
+                            : "It unlocks the session and your files.";
+    action = "Encrypt";
+    break;
+  case Purpose::kDecrypt:
+    introduction = "Anyone with the disk can then read them.";
+    action = "Decrypt";
+    break;
+  case Purpose::kRekey:
+    introduction = "If your password or recovery key leaked.";
+    action = "New Key";
+    break;
   }
-  rows.push_back(ui::field("chosen", "New password", chosen_.bind(), {.secret = true}));
-  rows.push_back(ui::field("again", "New password again", again_.bind(), {.secret = true}));
+  rows.push_back(ui::label("title", title(), ui::LabelStyle::Heading));
+  rows.push_back(ui::label("introduction", introduction));
+  if (current_) {
+    rows.push_back(ui::field("current",
+                             (purpose_ == Purpose::kPassword) ? "Current password" : "Password",
+                             currentTyped_.bind(), {.secret = true}));
+  }
+  if (choosing()) {
+    rows.push_back(ui::field("chosen", "New password", chosen_.bind(), {.secret = true}));
+    rows.push_back(ui::field("again", "New password again", again_.bind(), {.secret = true}));
+  }
   rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
   rows.push_back(ui::row(
       "answer",
       {ui::spacer("gap"),
        ui::button("cancel", "Cancel", {lifetime.token(), [this] { answer(Answer::kCanceled); }}),
-       ui::defaultButton("change", current_ ? "Change" : "Set", {lifetime.token(), [this] {
-                                                                   if (chosen_.get().empty()) {
-                                                                     tell("Type the new password.");
-                                                                   } else if (chosen_.get() !=
-                                                                              again_.get()) {
-                                                                     tell("The two new passwords "
-                                                                          "differ.");
-                                                                   } else {
-                                                                     answer(Answer::kSubmitted);
-                                                                   }
-                                                                 }})}));
+       ui::defaultButton("change", action, {lifetime.token(), [this] {
+                                              if (choosing() && chosen_.get().empty()) {
+                                                tell("Type the new password.");
+                                              } else if (choosing() &&
+                                                         (chosen_.get() != again_.get())) {
+                                                tell("The two new passwords differ.");
+                                              } else {
+                                                answer(Answer::kSubmitted);
+                                              }
+                                            }})}));
   return ui::column("sheet", std::move(rows));
 }
 
@@ -610,6 +663,7 @@ base::Task Lock::tryUnlock(std::string typed, bool recovery) {
         } else {
           base::logInfo("%s is unlocked.", volumeLabel_.c_str());
           volumeTarget_.clear();
+          executor_.spawn(followConversion());
         }
       }
       if (unlocked) {
@@ -771,10 +825,10 @@ base::Async<SystemCallError> Lock::setPassword() {
 
   auto record = co_await readRecord(target);
   auto had = hasPassword(record);
-  PasswordSheet sheet(executor_, look_, had);
+  PasswordSheet sheet(executor_, look_, PasswordSheet::Purpose::kPassword, had);
   auto status = SystemCallError::kBusy;
-  if (co_await sheet.show(had ? "Change your password" : "Set a password", window::Role::kTrusted,
-                          sheet.height(), had ? "current" : "chosen")) {
+  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, sheet.height(),
+                          had ? "current" : "chosen")) {
     status = SystemCallError::kCanceled;
     for (;;) {
       auto answer = co_await sheet.next();
@@ -834,6 +888,187 @@ base::Async<SystemCallError> Lock::setPassword() {
   co_return status;
 }
 
+base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
+  if (!vfs_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto target = userTarget();
+  if (target.empty()) {
+    co_return SystemCallError::kNotFound;
+  }
+  if (settingPassword_) {
+    co_return SystemCallError::kBusy;
+  }
+
+  auto asked = vfs_->encryptionRequest();
+  asked.setTarget(target.c_str());
+  auto state = co_await asked.send();
+  if (!state.ok()) {
+    co_return state.status();
+  }
+  auto key = state.results().getKey();
+  if (state.results().getConverting()) {
+    co_return SystemCallError::kBusy;
+  }
+  auto encrypting = conversion == ::VolumeConversion::ENCRYPT;
+  if (encrypting != !key) {
+    co_return SystemCallError::kExists;
+  }
+
+  settingPassword_ = true;
+  auto record = co_await readRecord(target);
+  auto had = hasPassword(record);
+  PasswordSheet sheet(executor_, look_,
+                      encrypting ? PasswordSheet::Purpose::kEncrypt
+                      : (conversion == ::VolumeConversion::DECRYPT)
+                          ? PasswordSheet::Purpose::kDecrypt
+                          : PasswordSheet::Purpose::kRekey,
+                      had);
+  auto status = SystemCallError::kBusy;
+  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, sheet.height(),
+                          had ? "current" : "chosen")) {
+    status = SystemCallError::kCanceled;
+    for (;;) {
+      auto answer = co_await sheet.next();
+      if (answer == PasswordSheet::Answer::kCanceled) {
+        break;
+      }
+      if (answer == PasswordSheet::Answer::kDone) {
+        status = SystemCallError::kSuccess;
+        break;
+      }
+
+      // The person's key, under the password, or for a first one a new record with a recovery key.
+      auto current = sheet.current();
+      auto chosen = sheet.chosen();
+      sheet.clear();
+      Secret wrapping;
+      std::vector<uint8_t> area = record;
+      std::string recovery;
+      auto opened = false;
+      if (had) {
+        auto how = openPassword(record, current, wrapping);
+        opened = how == Opened::kOpened;
+        if (how == Opened::kRefused) {
+          sheet.tell("That is not your password.");
+        } else if (!opened) {
+          sheet.tell("Your record could not be read.");
+        }
+      } else {
+        opened = makeRecord(chosen, {}, area, wrapping, recovery);
+        if (!opened) {
+          sheet.tell("Your keys could not be made.");
+        }
+      }
+      std::fill(current.begin(), current.end(), '\0');
+      std::fill(chosen.begin(), chosen.end(), '\0');
+      if (!opened) {
+        continue;
+      }
+
+      // A slot for a new generation, past every one the record has, written before the volume is
+      // given it, so a stop part way leaves the volume under keys the record holds.
+      uint16_t generation = 0;
+      Secret volumeKey;
+      if (conversion != ::VolumeConversion::DECRYPT) {
+        auto generations = volumeGenerations(area);
+        generation = static_cast<uint16_t>(
+            std::max<uint16_t>(key, generations.empty() ? 0 : generations.back()) + 1);
+        std::vector<uint8_t> added;
+        if (!addVolumeKey(area, wrapping, generation, added, volumeKey)) {
+          sheet.tell("A key could not be made.");
+          continue;
+        }
+        area = std::move(added);
+      }
+      if ((area != record) && !co_await writeRecord(target, area)) {
+        sheet.tell("Your keys could not be saved.");
+        continue;
+      }
+      record = area;
+      had = true;
+
+      auto request = vfs_->convertRequest();
+      request.setTarget(target.c_str());
+      request.setGeneration(generation);
+      request.setKey(capnp::Data::Reader(volumeKey.data(), volumeKey.size()));
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logError("%s could not be converted (%ld).", target.c_str(),
+                       static_cast<long>(answered.status()));
+        sheet.tell("Your files could not be converted.");
+        continue;
+      }
+      base::logInfo("%s is being %s.", target.c_str(),
+                    encrypting                                    ? "encrypted"
+                    : (conversion == ::VolumeConversion::DECRYPT) ? "decrypted"
+                                                                  : "given a new key");
+      executor_.spawn(followConversion());
+      status = SystemCallError::kSuccess;
+      if (recovery.empty()) {
+        break;
+      }
+
+      // Shown once, until Done.
+      sheet.showRecovery(recovery);
+      std::fill(recovery.begin(), recovery.end(), '\0');
+      co_await sheet.host.window().setSize(kWidth, sheet.height());
+    }
+  }
+  sheet.clear();
+  co_await sheet.close();
+  settingPassword_ = false;
+  co_return status;
+}
+
+base::Task Lock::followConversion() {
+  if (following_ || !vfs_) {
+    co_return;
+  }
+  following_ = true;
+  base::Timer timer;
+  try {
+    timer = base::Timer::create();
+  } catch (const std::exception &thrown) {
+    base::logWarning("Could not make the conversion's timer (%s).", thrown.what());
+    following_ = false;
+    co_return;
+  }
+
+  for (;;) {
+    auto target = userTarget();
+    if (target.empty()) {
+      break;
+    }
+    auto asked = vfs_->encryptionRequest();
+    asked.setTarget(target.c_str());
+    auto state = co_await asked.send();
+    if (!state.ok()) {
+      break;
+    }
+
+    // Finished: the generations nothing on the volume is under any longer leave the record.
+    auto results = state.results();
+    if (!results.getConverting()) {
+      auto below = neededFrom(results.getKey(), false, 0);
+      auto record = co_await readRecord(target);
+      auto generations = volumeGenerations(record);
+      std::vector<uint8_t> pruned;
+      if (below && !generations.empty() && (generations.front() < below) &&
+          dropVolumeKeys(record, below, pruned) && co_await writeRecord(target, pruned)) {
+        base::logInfo("The keys %s no longer uses are gone from its key area.", target.c_str());
+      }
+      break;
+    }
+
+    timer.setAfter(std::chrono::seconds(10), std::chrono::seconds(2));
+    if (co_await base::Awaitable(executor_, timer.handle()) != SystemCallError::kSuccess) {
+      break;
+    }
+  }
+  following_ = false;
+}
+
 class Connection : public rpc::Lock::Service {
 public:
   Connection(Lock &lock, bool power) : lock_(lock), power_(power) {}
@@ -863,6 +1098,11 @@ public:
       co_return;
     }
     auto status = co_await lock_.woke();
+    status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
+  }
+
+  base::rpc::Handled convert(ConvertContext context) override {
+    auto status = co_await lock_.convert(context.params().getConversion());
     status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
   }
 

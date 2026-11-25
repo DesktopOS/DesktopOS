@@ -36,6 +36,9 @@ Its calls ([lock.capnp](lock/lock.capnp)):
   is one, then the new one twice. A first password also makes a recovery key, which the window
   shows once until Done. `lock password` asks it. A program that may open the service may ask, but
   only the person can answer, and only with the current password.
+- **`convert`** encrypts, decrypts or gives the user volume a new key, on the trusted path, as
+  [Encrypting the user volume](#encrypting-the-user-volume) describes. The Settings window's
+  [Encryption page](../apps/settings/README.md#encryption) asks it.
 - **`sleeping`** and **`woke`** are Power's (`lock:power`), described under [Sleeping](#sleeping).
 
 ### The person's record
@@ -67,6 +70,21 @@ waits as at the lock screen.
 
 The keyboard layout is the system's, US English: the record does not yet name the person's, which
 the unlock screen would need to use theirs. Without a user volume, `user=none`, nothing is asked.
+
+### Encrypting the user volume
+
+`Lock.convert` [converts](storage.md#converting) the user volume in place: encrypts it, decrypts it,
+or gives it a new key. The trusted window asks for the password, or to encrypt with none set yet,
+for a new one twice, as `setPassword` does for a first password, and then shows the recovery key
+once. With the person's key it adds a volume slot for a new generation to the record, writes the
+record, and asks `Vfs.convert`; decrypting adds nothing. It answers once the conversion has
+started, which goes on in the background.
+
+LockScreen then asks `Vfs.encryption` every ten seconds until the conversion has finished, and drops
+from the record the slots of generations the volume is no longer under. It does the same once the
+user volume is unlocked at boot, which goes on with a conversion a stop interrupted, so a stop part
+way leaves no key behind. A decrypted volume keeps the slot of the key it had, as
+[storage.md](storage.md#the-key-area) explains.
 
 ### Locking when idle
 
@@ -100,3 +118,9 @@ image is the boot's unlock screen, from `tools/drive.py run aarch64 --fresh --en
 horse" tools/drive/encrypted.json`, which encrypts the data volume, types the password and sees the
 desktop the `desktop` image shows. The suite cannot reach the lock screen, which is the point of
 it, and a test run boots with its data volume in the clear.
+
+Converting the user volume from the Encryption page was tried on 2026-11-24 with `tools/drive.py`
+on an aarch64 production machine started `--fresh`: Encrypt set a password and showed the recovery
+key, the next boot asked for that password, New Key gave the volume a new key and dropped the first
+key's slot, and Decrypt left a volume the boot after did not ask for. The volume is small, so each
+finished within a second, and the page's progress was not seen.

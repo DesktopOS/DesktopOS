@@ -1148,13 +1148,16 @@ program_sources += {
   'Settings': files(
     'settings/main.cpp',
     'settings/privacy.cpp',
+    'settings/encryption.cpp',
     'settings/displays.cpp',
     'settings/media.cpp',
     'settings/defaults.cpp',
   ),
 }
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
-program_schemas += {'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry', 'window']}
+program_schemas += {
+  'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry', 'window', 'lock', 'vfs'],
+}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Terminal']
 package_manifests += files('settings/settings.json')

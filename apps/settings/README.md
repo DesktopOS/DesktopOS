@@ -17,8 +17,9 @@ and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
-[Privacy](#privacy), [Display](#display), [Media Extensions](#media-extensions) and
-[Default Apps](#default-apps) pages, the last three in place of the domains they stand in for.
+[Privacy](#privacy), [Encryption](#encryption), [Display](#display),
+[Media Extensions](#media-extensions) and [Default Apps](#default-apps) pages, the last three in
+place of the domains they stand in for.
 Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
@@ -259,6 +260,22 @@ status bar says what was done. What is taken away applies from the application's
 next start. The page reads the list again each time it is chosen and after each change, so what
 changed while another page was shown appears then, and keeps the same row selected. Settings holds
 `policy:manage` and `open:folders` for it, which no bundle may declare.
+
+## Encryption
+
+The Encryption page is listed with the domains, but is not one: how the user volume and the other
+volumes the namespace has mounted are encrypted ([encryption.cpp](encryption.cpp)).
+`Settings --domain encryption`, or a `settings:encryption` intent, opens on it. It asks
+`Vfs.encryption` of each mount that answers, and shows each locked, encrypted, not encrypted, or how
+far a conversion has got and why it stopped, if it has, reading them again every two seconds while
+one converts ([storage.md](../../services/storage.md#converting)).
+
+Under the user volume's state, Encrypt, or New Key and Decrypt, and Password each have the
+[Lock service](../../services/lock.md#encrypting-the-user-volume) ask the person on the trusted
+path, and are disabled while a conversion goes on. The other volumes are listed only: `lock encrypt`,
+`decrypt` and `rekey` convert them, under their own passwords. Settings holds `lock` for it, which
+any program may open. What each button does is its tooltip, and the status bar says what was not
+done.
 
 ## Media Extensions
 

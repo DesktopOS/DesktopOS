@@ -1017,9 +1017,12 @@ The `lock` command ([lock.cpp](../apps/lock/lock.cpp)) reads a volume's password
 - **`lock status [VOLUME]`** says whether each volume, or one, is locked, encrypted or in the clear,
   and how far a conversion has got.
 
-Each answers once a conversion has started. A volume slot of a generation below the lowest the
-volume is under is of no use to it, and `lock unlock`, `lock status` and each conversion drop such
-slots from the area, which needs no secret, since a slot's generation is in the clear. So the key a
+Each answers once a conversion has started. The [Lock service](lock.md#encrypting-the-user-volume)
+converts the user volume on the trusted path instead, for the Settings window's Encryption page. A
+volume slot of a generation below the lowest the volume is under is of no use to it, and `lock
+unlock`, `lock status` and each conversion drop such slots from the area, as the Lock service does
+once a conversion of the user volume finishes; that needs no secret, since a slot's generation is in
+the clear. So the key a
 volume was given a new key in place of goes once that conversion has finished. A decrypted volume
 keeps the slot of the key it had, which opens nothing on it: with the volume in the clear, `lock`
 cannot tell that slot from one a conversion about to start has just added.

@@ -1,5 +1,6 @@
 #include "defaults.h"
 #include "displays.h"
+#include "encryption.h"
 #include "media.h"
 #include "privacy.h"
 #include <ui/settings/text.h>
@@ -207,27 +208,31 @@ int run(int argc, char **argv) {
   if (!openRegistry(registry)) {
     return 1;
   }
-  // The Privacy, Display, Media Extensions and Default Apps pages, listed with the domains;
-  // settings:privacy, settings:displays, settings:media and settings:defaults open on them.
+  // The Privacy, Encryption, Display, Media Extensions and Default Apps pages, listed with the
+  // domains; settings:privacy, settings:encryption, settings:displays, settings:media and
+  // settings:defaults open on them.
   PrivacyPage privacy(executor);
+  EncryptionPage encryption(executor);
   DisplaysPage displays(executor);
   MediaPage media;
   DefaultsPage defaults;
-  FormWindow application(executor, std::move(registry),
-                         {.name = "Settings",
-                          .smoke = smoke,
-                          .domain = std::move(domain),
-                          .pages = {privacy.page(), displays.page(), media.page(), defaults.page()},
-                          .applications = [] {
-                            applications::Catalog catalog;
-                            catalog.read();
-                            std::vector<Form::Choice> choices;
-                            for (const auto &handler : catalog.handlers()) {
-                              choices.push_back({handler.name, handler.application()});
-                            }
-                            return choices;
-                          }});
+  FormWindow application(
+      executor, std::move(registry),
+      {.name = "Settings",
+       .smoke = smoke,
+       .domain = std::move(domain),
+       .pages = {privacy.page(), encryption.page(), displays.page(), media.page(), defaults.page()},
+       .applications = [] {
+         applications::Catalog catalog;
+         catalog.read();
+         std::vector<Form::Choice> choices;
+         for (const auto &handler : catalog.handlers()) {
+           choices.push_back({handler.name, handler.application()});
+         }
+         return choices;
+       }});
   privacy.attach(application.host);
+  encryption.attach(application.host);
   displays.attach(application.host);
   media.attach(application.host);
   defaults.attach(application.host);
@@ -245,6 +250,7 @@ int run(int argc, char **argv) {
   // Openings from now on start another Settings rather than reaching one that is closing.
   open::leave();
   privacy.stop();
+  encryption.stop();
   application.stop();
   executor.drain();
   application.close();

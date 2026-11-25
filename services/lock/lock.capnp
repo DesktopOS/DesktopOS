@@ -2,6 +2,13 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
+# What Lock.convert does to the user volume.
+enum VolumeConversion {
+  encrypt @0;
+  decrypt @1;
+  rekey @2;
+}
+
 # The Lock service: the lock screen, and the person's password, which it keeps in the user volume's
 # key area. A program reaches it as the `lock` service; `lock:power` is Power's, for the calls around
 # sleeping. See services/lock.md.
@@ -24,4 +31,13 @@ interface Lock {
   # slept or no input came for system.lock.idle minutes of wall-clock time, sleep included, when
   # the lock screen asks for the password. kAccessDenied without `lock:power`.
   woke @3 () -> ();
+
+  # Encrypts the user volume in place, decrypts it, or gives it a new key, on the trusted path: the
+  # trusted window asks for the person's password, or to encrypt with none set yet, for a new one
+  # twice, and then shows the recovery key once. The conversion goes on in the background, as
+  # Vfs.encryption reports, and once it has finished, the key it left goes from the key area.
+  # Answers once it has started. kCanceled if the person cancels, kBusy if the trusted window is in
+  # use or the volume is converting already, kExists if it is already as asked, and kNotFound
+  # without a user volume. See services/lock.md#encrypting-the-user-volume.
+  convert @4 (conversion :VolumeConversion) -> ();
 }
