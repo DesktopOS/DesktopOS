@@ -18,6 +18,8 @@ need relative to themselves, so the directory can move with the checkout; the bu
 `install/` cannot, and `tools/toolchain.py` builds one made elsewhere again from nothing the
 next time it needs it.
 
+Go is not built here yet; [go-proposal.md](go-proposal.md) proposes a port of its toolchain.
+
 ## Why it is built here
 
 - **One revision.** Every object the build produces is ThinLTO bitcode, so the compiler,
