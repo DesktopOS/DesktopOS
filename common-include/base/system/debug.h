@@ -71,8 +71,9 @@ SystemCall SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *
 // is the highest-numbered one that is not the caller's, where there is one. kStack instead
 // overflows the caller's own kernel stack, which panics at once. See kernel/watchdog.md.
 //
-// Test builds only; production kernels return kNoCall. Returns kInvalid for an unknown kind, and
-// kSuccess once the processor has been asked to stop.
+// Refused with kAccessDenied unless the boot command line has debughang=1, since any program could
+// otherwise stop the machine. Returns kInvalid for an unknown kind, and kSuccess once the processor
+// has been asked to stop.
 SystemCall SystemCallError debugHang(desktop::Hang kind);
 } // namespace desktop::base
 

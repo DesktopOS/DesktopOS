@@ -2068,7 +2068,9 @@ def main() -> int:
     if arguments.install:
         line = (line + " installtest=write").strip()
     if arguments.lockup:
-        line = f"{line} tests=lockup lockuptest={arguments.lockup} watchdog={LOCKUP_WATCHDOG_SECONDS}".strip()
+        line = (
+            f"{line} tests=lockup lockuptest={arguments.lockup} watchdog={LOCKUP_WATCHDOG_SECONDS} debughang=1"
+        ).strip()
 
     if arguments.memory:
         set_memory(command, arguments.memory)
@@ -2135,7 +2137,7 @@ def main() -> int:
         expected = "Restarting-the-machine."
         again_console = ("Panic record: the last boot ended without a panic.",)
     if expected:
-        kept = re.sub(r"\b(?:tests|power|lockuptest|watchdog)=\S*", "", line).split()
+        kept = re.sub(r"\b(?:tests|power|lockuptest|watchdog|debughang)=\S*", "", line).split()
         again_line = " ".join([*kept, "tests=previous-log", "power=off", "previouslog=" + expected])
         again = functools.partial(set_command_line, directory, arguments.architecture, command, again_line, medium)
 

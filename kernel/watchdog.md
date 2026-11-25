@@ -229,8 +229,9 @@ x86-64 only.
 ## Testing
 
 `tools/run.py test x86_64 --headless --lockup soft` and `--lockup hard` hang a
-processor through `debugHang`, which exists only in test builds, at dispatch
-level or with every interrupt masked, by a deferred call queued to the
+processor through `debugHang`, which the kernel refuses unless the boot command
+line has `debughang=1`, as these runs' does, at dispatch level or with every
+interrupt masked, by a deferred call queued to the
 highest-numbered processor other than the caller's. Before it hangs, that
 processor hands any promise of the timer queue's next look to the caller's, so
 the run tests the checks rather than the gap above. The first boot must panic,
@@ -262,3 +263,9 @@ interprocessor interrupt panics, which comes before the twenty seconds a hard
 lockup takes to find whenever a program has the hung processor sent one in that
 time. A hard lockup run whose first boot panics with `IPI wait:` has lost that
 race; it says nothing about the watchdog.
+
+On a real machine, booted with `debughang=1`, `logview --hang soft`, `hard` or
+`stack` does the same as these runs' first boots, so the whole path can be
+checked there: the panic, the hardware watchdog's reset, and the panic's text
+in `logview -p` on the next boot. Without the option the kernel refuses, which
+the suite's `hang refused` test checks.

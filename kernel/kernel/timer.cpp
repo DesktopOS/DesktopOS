@@ -213,7 +213,6 @@ void timerQueueIdle() {
   }
 }
 
-#ifdef DBG
 void leaveTimerQueue(unsigned to) {
   {
     Spinlock::Region queue(TimerQueueLock);
@@ -224,7 +223,6 @@ void leaveTimerQueue(unsigned to) {
   // Its look promises again for whatever the queue still needs.
   pcb(static_cast<int>(to))->timerQueueDpc.queue(static_cast<int>(to));
 }
-#endif
 
 void sleep(uint64_t duration, uint64_t slack) {
   auto timer = currentThread()->timer_;

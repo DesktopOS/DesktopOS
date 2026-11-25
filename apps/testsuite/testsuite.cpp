@@ -6866,6 +6866,23 @@ static int hangProcessor() {
   }
 }
 
+// debugHang stops the machine, so the kernel refuses it unless the boot command line has
+// debughang=1, which only tools/run.py --lockup gives. A kernel that took it here would hang a
+// processor, and the run would end in a panic. See kernel/watchdog.md#testing.
+static int refuseHang() {
+  if (bootOption("debughang", "") == "1") {
+    return 0;
+  }
+
+  auto error = desktop::base::debugHang(desktop::Hang::kDispatch);
+  if (error != desktop::SystemCallError::kAccessDenied) {
+    debugf("  debugHang without debughang=1 returned %ld rather than kAccessDenied.\n",
+           static_cast<long>(error));
+    return 1;
+  }
+  return 0;
+}
+
 // The utility reads the ring through Logger and writes its bytes to the stream supplied by its
 // caller. A direct debug-port line is included even when the Logger's level drops info messages.
 static int useLogview() {
@@ -33202,6 +33219,8 @@ int main(int argc, char *argv[], char *[]) {
     if (auto result = runTest("lockup", hangProcessor)) {
       return result;
     }
+  } else if (auto result = runTest("hang refused", refuseHang)) {
+    return result;
   }
 
   if (auto result = runTest("process memory information", useProcessMemoryInfo)) {

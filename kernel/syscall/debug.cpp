@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "syscall_int.h"
+#include <kernel/commandline.h>
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -138,7 +139,6 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
   space.copyIn(length, &count, sizeof(count));
   return SystemCallError::kSuccess;
 }
-#ifdef DBG
 namespace {
 // The processor that called debugHang, which takes over this one's part in the timer queue.
 std::atomic_uint HangCaller;
@@ -178,10 +178,13 @@ void hangMasked(void *) { hang(Irql::kHigh); }
 Dpc HangAtDispatch(hangAtDispatch);
 Dpc HangMasked(hangMasked);
 } // namespace
-#endif
 
 SystemCallError debugHang(desktop::Hang kind) {
-#ifdef DBG
+  // Any program could otherwise stop the machine.
+  if (!commandLineNumber("debughang", 0)) {
+    return SystemCallError::kAccessDenied;
+  }
+
   Dpc *hanging = nullptr;
   switch (kind) {
   case desktop::Hang::kDispatch:
@@ -219,12 +222,6 @@ SystemCallError debugHang(desktop::Hang kind) {
   HangCaller.store(self);
   hanging->queue(static_cast<int>(target));
   return SystemCallError::kSuccess;
-#else
-  // Production kernels never hang on request. The call exists in both builds so later call numbers
-  // do not shift.
-  (void)kind;
-  return SystemCallError::kNoCall;
-#endif
 }
 
 SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *pageset, size_t *length) {

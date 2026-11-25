@@ -122,9 +122,7 @@ void timerQueueInterrupt(uint64_t now);
 // promise to look at the queue that nothing in it needs any more.
 void timerQueueIdle();
 
-#ifdef DBG
 // Gives up this processor's promise to look at the timer queue and has processor `to` look
-// instead, for debugHang, which stops this processor from taking interrupts. Test builds only.
+// instead, for debugHang, which stops this processor from taking interrupts.
 void leaveTimerQueue(unsigned to);
-#endif
 } // namespace desktop::kernel
