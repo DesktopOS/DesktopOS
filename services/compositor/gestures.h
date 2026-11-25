@@ -7,6 +7,8 @@
  *   Desktop Compositor
  **********************************************************/
 #pragma once
+#include "pointer-acceleration.h"
+
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -16,10 +18,6 @@
 // and workspace steps through its commands. It has no schema or clock of its own, so recorded
 // frames can drive it on the build machine. See services/windows.md#input-devices.
 namespace desktop::compositor {
-
-// One wheel detent in the units scrolling is reported in: windows receive 120ths of a detent, so a
-// touchpad can scroll by less than one. See window.capnp's InputEvent.
-constexpr int32_t kScrollDetent = 120;
 
 // Where a scroll is in the gesture that made it, as window.capnp's ScrollPhase, by ordinal. A
 // wheel's has none. Fingers on a touchpad begin, change and end, and then any coasting a flick left
@@ -94,6 +92,10 @@ struct GestureSettings {
   // A multiplier on pointer motion, system.touchpad.speed.
   double speed = 1.0;
 
+  // Whether a quick stroke moves the pointer further than a slow one over the same distance,
+  // system.touchpad.acceleration.
+  bool acceleration = true;
+
   // Whether a quick touch without movement clicks.
   bool tapToClick = true;
 
@@ -157,11 +159,11 @@ private:
 
   std::vector<Tracked> tracked_;
   unsigned lastFingers_ = 0;
-  uint64_t lastTime_ = 0;
 
-  // Fractions of a pixel and of a 120th of a detent not yet reported.
-  double remainderX_ = 0;
-  double remainderY_ = 0;
+  // One finger's movement, as pointer motion.
+  PointerMotion pointer_;
+
+  // Fractions of a 120th of a detent not yet reported.
   double scrollRemainderX_ = 0;
   double scrollRemainderY_ = 0;
 

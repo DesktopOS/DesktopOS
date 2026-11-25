@@ -8,7 +8,7 @@
     "speed": {
       "type": "number",
       "title": "Pointer speed",
-      "description": "How far the pointer moves for a given movement of the mouse or stick. 1.0 moves it one pixel per count the device reports. Tablets and other devices that report a position are not affected.",
+      "description": "How far the pointer moves for a given movement of the mouse or stick, at every speed: 2.0 moves it twice as far. With acceleration off, 1.0 moves it one pixel at 100% scale for each count the device reports. Tablets and other devices that report a position are not affected.",
       "minimum": 0.25,
       "maximum": 4.0,
       "default": 1.0,
@@ -16,11 +16,23 @@
       "x-ui-control": "slider",
       "x-ui-step": 0.05
     },
+    "acceleration": {
+      "type": "boolean",
+      "title": "Acceleration",
+      "description": "A quick movement takes the pointer further than a slow one over the same distance, so a careful movement is precise and a quick one crosses the screen. Off, the distance is the same at any speed.",
+      "default": true
+    },
     "naturalScrolling": {
       "type": "boolean",
       "title": "Natural scrolling",
       "description": "Reverses the wheel, so content moves the way the wheel's top edge does, as with natural scrolling on a touchpad.",
       "default": false
+    },
+    "wheelAcceleration": {
+      "type": "boolean",
+      "title": "Wheel acceleration",
+      "description": "A quick spin of the wheel scrolls further than a slow one. A detent at a time, or a slow turn, scrolls a detent each.",
+      "default": true
     }
   }
 }

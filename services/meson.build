@@ -54,6 +54,7 @@ program_sources += {
     'compositor/seat.cpp',
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
+    'compositor/pointer-acceleration.cpp',
     'compositor/wallpaper.cpp',
     'compositor/profile.cpp',
   ) + compositor_frame_source,
@@ -889,7 +890,11 @@ test('idle blanking', idle_test)
 # Touchpad gestures: pointer input and workspace swipes, from frames with their times passed in.
 gestures_test = executable(
   'gestures-test',
-  files('compositor/gestures_test.cpp', 'compositor/gestures.cpp'),
+  files(
+    'compositor/gestures_test.cpp',
+    'compositor/gestures.cpp',
+    'compositor/pointer-acceleration.cpp',
+  ),
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -897,6 +902,19 @@ gestures_test = executable(
   ] + first_party_warning_flags,
 )
 test('touchpad gestures', gestures_test)
+
+# Pointer and wheel acceleration: speed measured from report times, the curves, and what the
+# settings do, with reports passed in.
+pointer_acceleration_test = executable(
+  'pointer-acceleration-test',
+  files('compositor/pointer-acceleration_test.cpp', 'compositor/pointer-acceleration.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('pointer acceleration', pointer_acceleration_test)
 
 # GPU pass pacing: when a pass starts relative to the refreshes, with the clock passed in.
 pacing_test = executable(

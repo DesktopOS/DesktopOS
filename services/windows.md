@@ -1602,10 +1602,12 @@ is idempotent and affects only the calling window. The native
 While captured, the compositor hides the desktop cursor and freezes its position.
 All pointer buttons and scrolling go to the owner, bypassing frame hit testing.
 Relative reports produce `relativeMotion` with signed `dx`/`dy`, positive right/down,
-in device counts, without mouse speed, output scaling or screen clamping. Captured
+in device counts, without mouse speed, [acceleration](#pointer-acceleration), output
+scaling or screen clamping, and scrolling in whole detents without wheel acceleration. Captured
 button/scroll events have no meaningful pointer position. Absolute motion is ignored:
 an absolute tablet cannot provide unbounded relative movement. Touchpad motion remains
-processed by the gesture recognizer and its speed settings before capture routing.
+processed by the gesture recognizer and its speed and acceleration settings before capture
+routing.
 
 `captureChanged` reports each transition on the same ordered queue as motion and
 buttons, before the first captured report and before `unfocused` on focus loss.
@@ -1667,9 +1669,8 @@ receive its pointer input as from a mouse with a wheel, but for the phases of it
 [scrolling](#scrolling); workspace swipes are compositor commands. It is tested on the build
 machine. What it does:
 
-- One finger moves the pointer, measured in millimeters of finger travel: four logical pixels a
-  millimeter while slow, rising with speed to sixteen, times the speed setting and the screen's
-  scale.
+- One finger moves the pointer, measured in millimeters of finger travel, with the touchpad's
+  [acceleration](#pointer-acceleration).
 - Two fingers scroll, a wheel detent every 3 mm in either direction, reported each frame as the
   fraction of a detent the fingers moved. Scrolling starts once they have moved farther than a tap
   may, so the unsteadiness of a two-finger tap does not scroll or cancel it; the distance before
@@ -1717,6 +1718,41 @@ A mouse's side buttons are the pointer's `back` and `forward` buttons
 ([pointer.capnp](../drivers/pointer.capnp)), which reach windows as any other button does and
 focus them as a right press does.
 
+### Pointer acceleration
+
+How far the pointer moves depends on how fast the device moves, as on other desktop systems: a
+careful movement is fine enough to place the pointer on a pixel, and a quick one crosses the screen
+([pointer-acceleration.h](compositor/pointer-acceleration.h), tested on the build machine). Each
+kind of device has a curve of gain against speed in millimeters a second, linear between its points,
+whose gain never falls, so a quicker movement always goes further. The speed setting multiplies the
+result at every speed, so doubling it doubles every movement, and acceleration off replaces the
+curve with one fixed gain. Both apply in logical pixels, times the screen's scale, so the pointer
+crosses the same share of the screen at every scale. A fraction of a pixel left over is carried into
+the next report.
+
+Speed is measured from the reports' own times over about the last 30 ms of movement, so a mouse
+reporting a thousand times a second moves as one reporting 125 times does, and a finger's
+unsteadiness from one frame to the next does not make the gain jump. A pause of 50 ms or a turn of
+more than a right angle starts the measurement again, and the first report after one is taken as
+slow, since its own interval is unknown.
+
+| Device | Unit | Gain with acceleration | Without |
+|---|---|---|---|
+| Mouse | One logical pixel a count | 0.5 at 4 mm/s and below, 1 at 40 mm/s, 2.5 at 300 mm/s and above | 1 |
+| Touchpad | Four logical pixels a millimeter | 1 at 25 mm/s and below, 4 at 225 mm/s and above | 2 |
+
+A mouse does not say how many counts it reports to the inch, so its speed is measured as if it
+reported 1000 (`kNominalCountsPerInch`), as libinput assumes; most mice count 800 to 1600. Only
+where a movement falls on the curve depends on this: a count is worth the same pixels whatever the
+resolution, as on Windows, so a mouse's own resolution button changes its speed. The mouse curve's
+points are starting values to tune by feel; the touchpad's were chosen by feel on the HP EliteBook
+745 G6.
+
+A wheel's detents are worth more the faster it turns: one at a time, or up to 12 a second, a detent
+each, so careful scrolling is exact; rising to four detents each at 60 a second and above, measured
+over the last 150 ms of turning. A turn the other way starts again at one. Wheel acceleration
+leaves a touchpad's scrolling alone, which already follows the fingers.
+
 ### Mouse and touchpad settings
 
 Mice and touchpads are set separately, in two domains whose schemas are beside the compositor:
@@ -1725,15 +1761,18 @@ is `system.touchpad`. A pointing stick reports as a mouse, so it follows `system
 
 | Key | Default | Meaning |
 |---|---|---|
-| `system.mouse.speed` | 1.0 | Multiplies relative motion; one pixel per count at 1.0 |
+| `system.mouse.speed` | 1.0 | Multiplies relative motion at every speed |
+| `system.mouse.acceleration` | true | Quick movements go further than slow ones |
 | `system.mouse.naturalScrolling` | false | Reverses the wheel |
-| `system.touchpad.speed` | 1.0 | Multiplies the touchpad's motion, after acceleration |
+| `system.mouse.wheelAcceleration` | true | Quick spins of the wheel scroll further than slow ones |
+| `system.touchpad.speed` | 1.0 | Multiplies the touchpad's motion at every speed |
+| `system.touchpad.acceleration` | true | Quick strokes go further than slow ones |
 | `system.touchpad.tapToClick` | true | Taps click |
 | `system.touchpad.tapSensitivity` | 1.0 | Multiplies how long and how far a tap may last and move, from 0.5 to 2.0 |
 | `system.touchpad.naturalScrolling` | true | Two-finger scrolling moves content with the fingers |
 
-Mouse speed leaves absolute pointers alone, and the fraction of a pixel it leaves is carried into
-the next report, so a slow speed still moves. The Compositor follows both domains with a settings
+Mouse speed and acceleration leave absolute pointers alone, since a position is where the pointer
+is. The Compositor follows both domains with a settings
 watcher and reads the current values with each batch of reports, so a change made in the Settings
 window or with `Settings set` applies from the next report.
 

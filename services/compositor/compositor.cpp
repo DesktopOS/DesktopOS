@@ -22,6 +22,7 @@
 #include "night.h"
 #include "pacing.h"
 #include "placements.h"
+#include "pointer-acceleration.h"
 #include "popup.h"
 #include "profile.h"
 #include "recovery.h"
@@ -92,6 +93,7 @@
 #include <text/utf8.h>
 #include <touchpad.capnp.h>
 #include <touchpad.rpc.h>
+#include <tuple>
 #include <ui/appearance.h>
 #include <ui/fonts.h>
 #include <utility>
@@ -467,11 +469,14 @@ class InputSettings {
 public:
   struct Mouse {
     double speed = 1.0;
+    bool acceleration = true;
     bool naturalScrolling = false;
+    bool wheelAcceleration = true;
   };
 
   struct Touchpad {
     double speed = 1.0;
+    bool acceleration = true;
     bool tapToClick = true;
     double tapSensitivity = 1.0;
     bool naturalScrolling = true;
@@ -541,10 +546,13 @@ private:
   void read() {
     mouse_ = {};
     number(mouseStore_.get(), "speed", mouse_.speed);
+    flag(mouseStore_.get(), "acceleration", mouse_.acceleration);
     flag(mouseStore_.get(), "naturalScrolling", mouse_.naturalScrolling);
+    flag(mouseStore_.get(), "wheelAcceleration", mouse_.wheelAcceleration);
 
     touchpad_ = {};
     number(touchpadStore_.get(), "speed", touchpad_.speed);
+    flag(touchpadStore_.get(), "acceleration", touchpad_.acceleration);
     flag(touchpadStore_.get(), "tapToClick", touchpad_.tapToClick);
     number(touchpadStore_.get(), "tapSensitivity", touchpad_.tapSensitivity);
     flag(touchpadStore_.get(), "naturalScrolling", touchpad_.naturalScrolling);
@@ -9466,8 +9474,8 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
   auto height = axes.results().getHeight();
   desktop::base::logInfo("%s is %s in %ux%u.", name.c_str(), absolute ? "absolute" : "relative",
                          width, height);
-  double remainderX = 0;
-  double remainderY = 0;
+  desktop::compositor::PointerMotion motion(desktop::compositor::mouseProfile());
+  desktop::compositor::WheelMotion wheel;
 
   for (;;) {
     auto request = pointer.readRequest();
@@ -9483,30 +9491,36 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
     screen.touched();
     screen.axes(absolute, width, height);
     const auto &mouse = settings.mouse();
+    const desktop::compositor::MotionSettings chosen = {
+        .speed = mouse.speed, .acceleration = mouse.acceleration, .scale = screen.scale() / 120.0};
     // Devices report whole detents and windows receive 120ths of one; see window.capnp.
-    auto direction = (mouse.naturalScrolling ? -1 : 1) * desktop::compositor::kScrollDetent;
+    auto direction = mouse.naturalScrolling ? -1 : 1;
     for (auto event : received.results().getEvents()) {
       auto x = event.getX();
       auto y = event.getY();
+      auto vertical = event.getScrollVertical();
+      auto horizontal = event.getScrollHorizontal();
 
-      // Speed scales distance moved, so only relative motion; the fraction left over is carried
-      // into the next report so a slow speed still moves.
+      // Relative capture takes the device's own counts and detents, so a game sees what the mouse
+      // did; otherwise speed and acceleration apply to relative motion only, since a position is
+      // where the pointer is.
       if (screen.relativePointerCaptured()) {
-        remainderX = remainderY = 0;
-      } else if (event.getMotion() == ::Motion::RELATIVE) {
-        remainderX += x * mouse.speed;
-        remainderY += y * mouse.speed;
-        x = static_cast<int32_t>(remainderX);
-        y = static_cast<int32_t>(remainderY);
-        remainderX -= x;
-        remainderY -= y;
+        motion.reset();
+        wheel.reset();
+        vertical *= desktop::compositor::kScrollDetent;
+        horizontal *= desktop::compositor::kScrollDetent;
+      } else {
+        if (event.getMotion() == ::Motion::RELATIVE) {
+          std::tie(x, y) = motion.move(x, y, event.getTime(), chosen);
+        }
+        std::tie(vertical, horizontal) =
+            wheel.turn(vertical, horizontal, event.getTime(), mouse.wheelAcceleration);
       }
 
       screen.arrived(event.getTime());
-      screen.pointer(static_cast<uint8_t>(event.getMotion()), x, y,
-                     static_cast<uint16_t>(event.getButton()),
-                     static_cast<uint8_t>(event.getAction()), direction * event.getScrollVertical(),
-                     direction * event.getScrollHorizontal());
+      screen.pointer(
+          static_cast<uint8_t>(event.getMotion()), x, y, static_cast<uint16_t>(event.getButton()),
+          static_cast<uint8_t>(event.getAction()), direction * vertical, direction * horizontal);
     }
     screen.arrived(0);
   }
@@ -9578,6 +9592,7 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
     desktop::compositor::GestureSettings gesture;
     gesture.scale = screen.scale() / 120.0;
     gesture.speed = chosen.speed;
+    gesture.acceleration = chosen.acceleration;
     gesture.tapToClick = chosen.tapToClick;
     gesture.tapSensitivity = chosen.tapSensitivity;
     gesture.naturalScrolling = chosen.naturalScrolling;

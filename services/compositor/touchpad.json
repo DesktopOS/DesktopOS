@@ -8,13 +8,19 @@
     "speed": {
       "type": "number",
       "title": "Pointer speed",
-      "description": "How far the pointer moves for a given finger movement. 1.0 is the default; 2.0 moves it twice as far. Acceleration still applies, so a quick stroke goes further than a slow one.",
+      "description": "How far the pointer moves for a given finger movement, at every speed: 2.0 moves it twice as far.",
       "minimum": 0.25,
       "maximum": 4.0,
       "default": 1.0,
       "x-ui-unit": "x",
       "x-ui-control": "slider",
       "x-ui-step": 0.05
+    },
+    "acceleration": {
+      "type": "boolean",
+      "title": "Acceleration",
+      "description": "A quick stroke takes the pointer further than a slow one over the same distance, so a careful movement is precise and a quick one crosses the screen. Off, the distance is the same at any speed.",
+      "default": true
     },
     "tapToClick": {
       "type": "boolean",

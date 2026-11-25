@@ -24,17 +24,6 @@ constexpr uint8_t kPress = 1;
 // this is a guess at a typical resolution rather than a measured value.
 constexpr double kFallbackMillimetersPerUnit = 0.025;
 
-// Pointer acceleration, in logical pixels per millimeter of finger travel: a constant gain while
-// the finger moves slowly, for precision, rising with speed so a quick stroke crosses the screen.
-// Chosen by feel on the HP EliteBook 745 G6, whose surface is 106 mm wide.
-constexpr double kSlowGain = 4.0;
-constexpr double kFastGain = 16.0;
-constexpr double kSlowSpeed = 25.0;    // mm/s at and below which the gain is kSlowGain
-constexpr double kGainPerSpeed = 0.06; // gain added per mm/s above kSlowSpeed
-
-// A frame interval longer than this means the finger rested, so its speed is not measured.
-constexpr uint64_t kLongestInterval = 50 * 1000;
-
 // Finger travel per wheel detent while scrolling with two fingers.
 constexpr double kDetentMillimeters = 3.0;
 
@@ -62,7 +51,7 @@ constexpr double kCoastStopSpeed = 4.0;
 } // namespace
 
 Gestures::Gestures(const TouchSurface &surface, const GestureSettings &settings)
-    : surface_(surface), settings_(settings) {
+    : surface_(surface), settings_(settings), pointer_(touchpadProfile()) {
   millimetersPerUnitX_ = (surface.width && surface.widthMicrometers)
                              ? surface.widthMicrometers / 1000.0 / surface.width
                              : kFallbackMillimetersPerUnit;
@@ -294,7 +283,6 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   }
 
   lastFingers_ = fingers;
-  lastTime_ = frame.time;
   return output;
 }
 
@@ -312,21 +300,9 @@ void Gestures::endTouch(uint64_t time, GestureOutput &output) {
 }
 
 void Gestures::move(double dx, double dy, uint64_t time, GestureOutput &output) {
-  auto gain = kSlowGain;
-  auto interval = time - lastTime_;
-  if (lastTime_ && interval && (interval <= kLongestInterval)) {
-    auto speed = std::hypot(dx, dy) / (interval / 1e6);
-    if (speed > kSlowSpeed) {
-      gain = std::min(kFastGain, kSlowGain + (speed - kSlowSpeed) * kGainPerSpeed);
-    }
-  }
-
-  remainderX_ += dx * gain * settings_.speed * settings_.scale;
-  remainderY_ += dy * gain * settings_.speed * settings_.scale;
-  auto x = static_cast<int32_t>(remainderX_);
-  auto y = static_cast<int32_t>(remainderY_);
-  remainderX_ -= x;
-  remainderY_ -= y;
+  auto [x, y] = pointer_.move(
+      dx, dy, time,
+      {.speed = settings_.speed, .acceleration = settings_.acceleration, .scale = settings_.scale});
   output.dx += x;
   output.dy += y;
 }
