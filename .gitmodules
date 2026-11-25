@@ -190,3 +190,6 @@
 [submodule "external/alac"]
 	path = external/alac
 	url = https://github.com/macosforge/alac.git
+[submodule "external/go-sys"]
+	path = external/go-sys
+	url = https://go.googlesource.com/sys

@@ -2,10 +2,14 @@
 """Generate the Go port's syscall tables from the SDK's headers.
 
     tools/go-tables.py [--go-src build/toolchain/go-src]
+    tools/go-tables.py --x-sys build/toolchain/x-sys-src
 
 Writes ztypes_desktopos_<arch>.go, zerrors_desktopos_<arch>.go and zsyscall_desktopos_<arch>.go and .s in the Go
 tree's src/syscall for both architectures, from the SDK each architecture's build exported (out/<arch>/sdk). Run it in
 the prepared Go source (tools/toolchain.py prepare), commit there, and export the patches; see toolchain/README.md#go.
+With --x-sys, it writes the same files for golang.org/x/sys/unix in the prepared x/sys worktree instead, from its
+types_desktopos.go and syscall_desktopos.go and with its own generators, and checks that libbase.so exports every
+function they bind; see toolchain/README.md#golangorgxsys.
 
 The C library is mlibc, whose headers carry Linux's numbers and layouts. Types come from cgo -godefs over
 syscall/types_desktopos.go. Constants are the names Linux's syscall package has that the SDK's headers define, each
@@ -17,6 +21,7 @@ which binds each to the C library function of its name, and mkasm.go's trampolin
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -53,6 +58,27 @@ HEADERS = [
     "dirent.h",
 ]
 
+# golang.org/x/sys/unix's constants also come from these, where the SDK has them.
+X_SYS_HEADERS = [
+    *HEADERS,
+    "sys/select.h",
+    "sys/statvfs.h",
+    "sys/uio.h",
+    "sys/utsname.h",
+    "sys/times.h",
+    "sys/sysmacros.h",
+    "time.h",
+    "sched.h",
+    "arpa/inet.h",
+    "netinet/icmp6.h",
+    "netinet/in_systm.h",
+    "sys/xattr.h",
+    "sys/random.h",
+]
+
+# As Linux's golang.org/x/sys is generated: char is signed on every architecture, so a C array of char is an [n]int8.
+X_SYS_FLAGS = ["-fsigned-char"]
+
 CONST_LINE = re.compile(r"^\t(\w+)\s*=\s*(.+)$")
 
 
@@ -72,9 +98,9 @@ def linux_tables(go_src: str, arch: str) -> tuple[list[str], list[str], list[str
     return names, errnos, signals, table("errors"), table("signals")
 
 
-def defined(cc: str, names: list[str], work: str) -> list[str]:
+def defined(cc: str, names: list[str], work: str, headers: list[str] = HEADERS) -> list[str]:
     """The names the headers define, as macros or enumerators, in the order given."""
-    include = "".join(f"#include <{header}>\n" for header in HEADERS)
+    include = "".join(f"#include <{header}>\n" for header in headers)
     program = "#define _GNU_SOURCE\n" + include
     path = os.path.join(work, "probe.c")
     remaining = list(dict.fromkeys(names))
@@ -102,11 +128,11 @@ def defined(cc: str, names: list[str], work: str) -> list[str]:
         remaining = [name for name in remaining if name not in drop]
 
 
-def godefs(go: str, cc: str, arch: str, source: str, work: str) -> str:
+def godefs(go: str, cc: str, arch: str, source: str, work: str, flags: list[str] = ()) -> str:
     environment = {**os.environ, "CC": cc, "GOOS": "linux", "GOARCH": arch, "GOTOOLCHAIN": "local"}
     environment.pop("GOFLAGS", None)
     result = subprocess.run(
-        [go, "tool", "cgo", "-godefs", "--", "-D_GNU_SOURCE", source],
+        [go, "tool", "cgo", "-godefs", "--", "-D_GNU_SOURCE", *flags, source],
         cwd=work,
         env=environment,
         capture_output=True,
@@ -117,17 +143,19 @@ def godefs(go: str, cc: str, arch: str, source: str, work: str) -> str:
     return result.stdout
 
 
-def values(go: str, cc: str, arch: str, names: list[str], work: str) -> dict[str, str]:
+def values(
+    go: str, cc: str, arch: str, names: list[str], work: str, headers: list[str] = HEADERS, flags: list[str] = ()
+) -> dict[str, str]:
     """Each name's value, by cgo -godefs."""
     path = os.path.join(work, "_const.go")
     with open(path, "w", encoding="utf-8") as source:
         source.write("package syscall\n\n/*\n#define _GNU_SOURCE\n")
-        source.write("".join(f"#include <{header}>\n" for header in HEADERS))
+        source.write("".join(f"#include <{header}>\n" for header in headers))
         source.write('*/\nimport "C"\n\nconst (\n')
         for name in names:
             source.write(f"\t{name} = C.{name}\n")
         source.write(")\n")
-    output = godefs(go, cc, arch, path, work)
+    output = godefs(go, cc, arch, path, work, flags)
     result = {}
     for line in output.splitlines():
         m = re.match(r"^\t(\w+)\s*=\s*(\S+)$", line)
@@ -224,9 +252,156 @@ def write_calls(go_src: str, go: str, arch: str) -> None:
     print(os.path.relpath(path, ROOT) + " and .s")
 
 
+def host_environment() -> dict[str, str]:
+    """For go run of a generator on the Mac."""
+    environment = {**os.environ, "GOTOOLCHAIN": "local"}
+    for name in ("GOOS", "GOARCH", "GOFLAGS"):
+        environment.pop(name, None)
+    return environment
+
+
+def x_sys_linux_tables(unix: str, arch: str) -> tuple[list[str], list[str], list[str], dict, dict]:
+    """The names of the constants, errors and signals golang.org/x/sys/unix defines for Linux, and its error and
+    signal tables by number, as (name, description)."""
+    names: list[str] = []
+    errnos: list[str] = []
+    signals: list[str] = []
+    for file in ("zerrors_linux.go", f"zerrors_linux_{arch}.go", "ztypes_linux.go", f"ztypes_linux_{arch}.go"):
+        with open(os.path.join(unix, file), encoding="utf-8") as source:
+            text = source.read()
+        for block in re.finditer(r"(?ms)^(?:// (\w+)\n)?const \(\n(.*?)^\)", text):
+            found = [CONST_LINE.match(line).group(1) for line in block.group(2).splitlines() if CONST_LINE.match(line)]
+            if block.group(1) == "Errors":
+                errnos += found
+            elif block.group(1) == "Signals":
+                signals += found
+            else:
+                names += found
+
+    with open(os.path.join(unix, f"zerrors_linux_{arch}.go"), encoding="utf-8") as source:
+        text = source.read()
+
+    def table(name: str) -> dict[int, tuple[str, str]]:
+        body = re.search(r"(?ms)^var " + name + r" = \[\.\.\.\]struct \{.*?\}\{\n(.*?)^\}", text).group(1)
+        return {int(m.group(1)): (m.group(2), m.group(3)) for m in re.finditer(r'\{(\d+), "(\w+)", (".*")\},', body)}
+
+    return names, errnos, signals, table("errorList"), table("signalList")
+
+
+def write_x_sys_errors(unix: str, go: str, cc: str, arch: str, work: str) -> None:
+    sdk = os.path.dirname(os.path.dirname(cc))
+    headers = [h for h in X_SYS_HEADERS if os.path.exists(os.path.join(sdk, "include", h))]
+    names, errnos, signals, error_table, signal_table = x_sys_linux_tables(unix, arch)
+    # The types file defines its own, from the C types rather than macros.
+    names = [name for name in names if not name.startswith("Sizeof")]
+    present = defined(cc, names + errnos + signals, work, headers)
+    found = values(go, cc, arch, present, work, headers, X_SYS_FLAGS)
+
+    lines = [
+        "// tools/go-tables.py --x-sys, in the DesktopOS repository",
+        "// Code generated by the command above; DO NOT EDIT.",
+        "",
+        f"//go:build {arch} && desktopos",
+        "",
+        "package unix",
+        "",
+        'import "syscall"',
+        "",
+        "const (",
+    ]
+    lines += [f"\t{name} = {found[name]}" for name in dict.fromkeys(names) if name in found]
+    lines += [")", "", "// Errors", "const ("]
+    lines += [f"\t{name} = syscall.Errno({found[name]})" for name in dict.fromkeys(errnos) if name in found]
+    lines += [")", "", "// Signals", "const ("]
+    lines += [f"\t{name} = syscall.Signal({found[name]})" for name in dict.fromkeys(signals) if name in found]
+    lines += [")", ""]
+
+    numbers = {int(found[name], 0) for name in errnos if name in found}
+    lines += ["// Error table", "var errorList = [...]struct {", "\tnum  syscall.Errno", "\tname string"]
+    lines += ["\tdesc string", "}{"]
+    lines += [f'\t{{{n}, "{error_table[n][0]}", {error_table[n][1]}}},' for n in sorted(numbers) if n in error_table]
+    lines += ["}", ""]
+    numbers = {int(found[name], 0) for name in signals if name in found}
+    lines += ["// Signal table", "var signalList = [...]struct {", "\tnum  syscall.Signal", "\tname string"]
+    lines += ["\tdesc string", "}{"]
+    lines += [f'\t{{{n}, "{signal_table[n][0]}", {signal_table[n][1]}}},' for n in sorted(numbers) if n in signal_table]
+    lines += ["}", ""]
+
+    path = os.path.join(unix, f"zerrors_desktopos_{arch}.go")
+    with open(path, "w", encoding="utf-8") as output:
+        output.write(gofmt(go, "\n".join(lines)))
+    print(f"{os.path.relpath(path, ROOT)}: {len(found)} constants of Linux's")
+
+
+def write_x_sys_types(unix: str, go: str, cc: str, arch: str, work: str) -> None:
+    output = godefs(go, cc, arch, os.path.join(unix, "types_desktopos.go"), work, X_SYS_FLAGS)
+    # The signal set's words, which mkpost.go would hide, as Linux's golang.org/x/sys names them.
+    output = re.sub(r"(type Sigset_t struct \{\s+)X__sig(\s)", r"\1Val\2", output)
+    environment = {**host_environment(), "GOOS_TARGET": "desktopos", "GOARCH_TARGET": arch}
+    posted = subprocess.run(
+        [go, "run", "mkpost.go"], cwd=unix, input=output, capture_output=True, text=True, env=environment
+    )
+    if posted.returncode != 0:
+        raise SystemExit(f"go-tables: mkpost.go failed:\n{posted.stderr}")
+    text = re.sub(
+        r"(?m)^// cgo -godefs .*$",
+        "// cgo -godefs types_desktopos.go, run by tools/go-tables.py --x-sys in the DesktopOS repository",
+        posted.stdout,
+        count=1,
+    )
+    # The C library's padding, and the speeds Linux's golang.org/x/sys names Ispeed and Ospeed.
+    text = re.sub(r"(?m)^(\t)(?:X__\w*(?:pad|unused|reserved)\w*|PadFd)(\s)", r"\1_\2", text)
+    text = re.sub(r"(?m)^(\t)(I|O)baud(\s)", r"\1\2speed\3", text)
+    path = os.path.join(unix, f"ztypes_desktopos_{arch}.go")
+    with open(path, "w", encoding="utf-8") as destination:
+        destination.write(gofmt(go, text))
+    print(os.path.relpath(path, ROOT))
+
+
+def write_x_sys_calls(unix: str, go: str, arch: str, exported: set[str]) -> None:
+    sources = ["syscall_desktopos.go", f"syscall_desktopos_{arch}.go"]
+    environment = {**host_environment(), "GOOS_TARGET": "desktopos", "GOARCH_TARGET": arch}
+    generated = subprocess.run(
+        [go, "run", "mksyscall.go", "-tags", f"desktopos,{arch}", *sources],
+        cwd=unix,
+        capture_output=True,
+        text=True,
+        env=environment,
+    )
+    if generated.returncode != 0 or not generated.stdout:
+        raise SystemExit(f"go-tables: mksyscall.go failed for {arch}:\n{generated.stderr}")
+    text = generated.stdout.replace(
+        "// go run mksyscall.go -tags", "// go run mksyscall.go, run by tools/go-tables.py --x-sys, -tags", 1
+    )
+    bound = set(re.findall(r'(?m)^//go:cgo_import_dynamic libc_\w+ (\w+) "libbase.so"$', text))
+    missing = sorted(bound - exported)
+    if missing:
+        raise SystemExit(f"go-tables: libbase.so does not export {', '.join(missing)}")
+    path = os.path.join(unix, f"zsyscall_desktopos_{arch}.go")
+    with open(path, "w", encoding="utf-8") as destination:
+        destination.write(gofmt(go, text))
+    subprocess.run([go, "run", "mkasm.go", "desktopos", arch], cwd=unix, env=host_environment(), check=True)
+    print(f"{os.path.relpath(path, ROOT)} and .s: {len(bound)} functions of libbase.so")
+
+
+def exports(sdk: str) -> set[str]:
+    """The functions libbase.so exports."""
+    with open(os.path.join(sdk, "share", "desktop-sdk.json"), encoding="utf-8") as handle:
+        description = json.load(handle)
+    nm = os.path.join(os.path.dirname(description["tools"]["ar"]["resolved"]), "llvm-nm")
+    listed = subprocess.run(
+        [nm, "-D", "--defined-only", os.path.join(sdk, "lib", "libbase.so")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return {fields[2] for fields in (line.split() for line in listed.splitlines()) if len(fields) == 3}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--go-src", default=os.path.join(ROOT, "build", "toolchain", "go-src"))
+    parser.add_argument("--x-sys", help="a golang.org/x/sys tree, such as build/toolchain/x-sys-src")
     options = parser.parse_args()
 
     go = os.path.join(options.go_src, "bin", "go")
@@ -239,9 +414,17 @@ def main() -> int:
             print(f"{cc} is missing; export the SDK with: ninja -C build/{sdk_arch} sdk", file=sys.stderr)
             return 1
         with tempfile.TemporaryDirectory(prefix="go-tables.") as work:
-            write_types(options.go_src, go, cc, arch, work)
-            write_errors(options.go_src, go, cc, arch, work)
-        write_calls(options.go_src, go, arch)
+            if options.x_sys:
+                unix = os.path.join(os.path.abspath(options.x_sys), "unix")
+                write_x_sys_types(unix, go, cc, arch, work)
+                write_x_sys_errors(unix, go, cc, arch, work)
+            else:
+                write_types(options.go_src, go, cc, arch, work)
+                write_errors(options.go_src, go, cc, arch, work)
+        if options.x_sys:
+            write_x_sys_calls(unix, go, arch, exports(os.path.dirname(os.path.dirname(cc))))
+        else:
+            write_calls(options.go_src, go, arch)
     return 0
 
 

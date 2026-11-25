@@ -1256,6 +1256,8 @@ sdk_command = [
   toolchain_bin / '..' / 'go',
   '--go-stamp',
   toolchain_bin / '..' / 'go.json',
+  '--go-x-sys',
+  src_root / 'build' / 'toolchain' / 'x-sys-src',
 ]
 foreach flag : sdk_compile_flags
   sdk_command += '--compile-flag=' + flag
@@ -1454,6 +1456,7 @@ sdk_export = custom_target(
     'user-include/skia/fonts.h',
     toolchain_bin / '..' / 'rust.json',
     toolchain_bin / '..' / 'go.json',
+    toolchain_bin / '..' / '..' / 'x-sys-source.json',
   ),
   command: sdk_command,
   build_by_default: false,
@@ -1576,6 +1579,37 @@ go_fixtures = custom_target(
     '@OUTPUT0@',
     '--no-cgo-output',
     '@OUTPUT1@',
+  ],
+  build_by_default: true,
+)
+
+# The SDK's golang.org/x/sys checked against the SDK's headers and libbase.so by a program generated
+# from it, which the suite runs. See toolchain/README.md#golangorgxsys.
+x_sys_test = custom_target(
+  'x-sys-test',
+  output: ['XSysTest'],
+  input: sdk_export,
+  depend_files: files(
+    'toolchain/x-sys-test/go.mod',
+    'toolchain/x-sys-test/main.go',
+    'tools/build-x-sys-test.py',
+    'tools/build-with-go.py',
+    'tools/go-tables.py',
+    toolchain_bin / '..' / 'go.json',
+    toolchain_bin / '..' / '..' / 'x-sys-source.json',
+  ),
+  command: [
+    find_program(src_root / 'tools' / 'build-x-sys-test.py'),
+    '--sdk',
+    sdk_directory,
+    '--stamp',
+    '@INPUT@',
+    '--module',
+    src_root / 'toolchain' / 'x-sys-test',
+    '--build',
+    meson.current_build_dir() / 'x-sys-test',
+    '--output',
+    '@OUTPUT0@',
   ],
   build_by_default: true,
 )
@@ -2700,8 +2734,8 @@ data_command = [
 # uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, CompressionFixture,
 # which uses zstd and brotli, ImageFixture, which uses libwebp, libavif, dav1d and Skia's codecs over
 # them, with two of libavif's test images beside it, OpusFixture, which uses opus, RustFixture,
-# which cargo builds, with LibcTest, the libc crate's check, and GoFixture, which desktop-go builds
-# with cgo, and GoFixtureNoCgo, without.
+# which cargo builds, with LibcTest, the libc crate's check, GoFixture, which desktop-go builds with
+# cgo, and GoFixtureNoCgo, without, and XSysTest, the check of the SDK's golang.org/x/sys.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
 # The media extension fixture's manifest, declaring what it reads and decodes.
 media_fixture_manifest = files('apps/testsuite/sdk/media.json')[0]
@@ -2801,6 +2835,9 @@ test_data_command = [
   '--executable',
   '/Apps/GoFixtureNoCgo/GoFixtureNoCgo',
   go_fixtures[1],
+  '--executable',
+  '/Apps/XSysTest/XSysTest',
+  x_sys_test[0],
 ]
 foreach name, clip : media_test_clips
   test_data_command += ['--entry', '/Media/' + name, clip]
@@ -2810,6 +2847,7 @@ test_data_inputs = [
   libc_test[0],
   go_fixtures[0],
   go_fixtures[1],
+  x_sys_test[0],
   sdk_fixtures[0],
   sdk_fixtures[2],
   sdk_fixtures[3],

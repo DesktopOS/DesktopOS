@@ -349,6 +349,29 @@ def export_libc(export: Export, source: str, destination: str) -> None:
             export.copy(os.path.join(directory, name), os.path.join(destination, relative, name))
 
 
+# What of golang.org/x/sys the SDK carries: the module's description and licenses, and the packages DesktopOS has, each
+# without its tests or the generators' own subdirectories.
+X_SYS_FILES = ("go.mod", "LICENSE", "PATENTS", "README.md")
+X_SYS_PACKAGES = ("unix", "cpu", "execabs")
+
+
+def export_x_sys(export: Export, source: str, destination: str) -> str:
+    """Exports golang.org/x/sys and returns its release, which ports.py compares with the release a port locks."""
+    for name in X_SYS_FILES:
+        export.copy(os.path.join(source, name), os.path.join(destination, name))
+    for package in X_SYS_PACKAGES:
+        for name in sorted(os.listdir(os.path.join(source, package))):
+            path = os.path.join(source, package, name)
+            if os.path.isfile(path) and not name.endswith("_test.go"):
+                export.copy(path, os.path.join(destination, package, name))
+    described = subprocess.run(
+        ["git", "-C", source, "describe", "--tags", "--abbrev=0", "HEAD"], capture_output=True, text=True, check=False
+    )
+    if described.returncode != 0:
+        raise SystemExit(f"mksdk: {source} has no release tag: {described.stderr.strip()}")
+    return described.stdout.strip()
+
+
 def depfile_path(path: str) -> str:
     """Names a file under the build directory, where ninja runs this, relative to it, as ninja
     names the outputs that generate it: an absolute name would be a second node, and ninja would
@@ -395,6 +418,7 @@ def main() -> int:
     parser.add_argument("--go-driver", required=True, help="tools/desktop-go.py")
     parser.add_argument("--go-root", required=True, help="the Go tree tools/toolchain.py installed")
     parser.add_argument("--go-stamp", required=True, help="what tools/toolchain.py built Go from")
+    parser.add_argument("--go-x-sys", required=True, help="golang.org/x/sys, as tools/toolchain.py prepared it")
     options = parser.parse_args()
 
     source_root = os.path.normpath(options.source_root)
@@ -455,8 +479,10 @@ def main() -> int:
         raise SystemExit(
             f"mksdk: Rust is not built ({options.rust_stamp}). Build it with:  tools/toolchain.py build"
         ) from error
-    # Go: the go driver, which runs the installed toolchain for the SDK's architecture.
+    # Go: the go driver, which runs the installed toolchain for the SDK's architecture, and
+    # golang.org/x/sys with DesktopOS's files, which ports put in place of the release they vendor.
     export.copy(options.go_driver, os.path.join("bin", "desktop-go"))
+    x_sys_version = export_x_sys(export, options.go_x_sys, os.path.join("share", "go", "x-sys"))
     try:
         with open(options.go_stamp, encoding="utf-8") as handle:
             go_identity = json.load(handle)
@@ -500,6 +526,7 @@ def main() -> int:
             "root": os.path.realpath(options.go_root),
             "stamp": os.path.realpath(options.go_stamp),
             "identity": go_identity,
+            "x-sys": x_sys_version,
         },
         "compile": {
             "common": options.compile_flag,

@@ -153,6 +153,13 @@ the port and what it does not do.
 `desktop-go` refuses to run when Go has been rebuilt since the SDK was exported. `DESKTOP_GO_ROOT`
 names another Go tree to run instead, for work on the port itself.
 
+`share/go/x-sys` is [`golang.org/x/sys`](../toolchain/README.md#golangorgxsys) with DesktopOS's files,
+the release `desktop-sdk.json`'s `go.x-sys` names. Crates.io's libc has no DesktopOS module and
+`desktop-cargo` patches in the SDK's; Go has no such patching of a vendored module, so a Go
+[port](#ports) puts this copy in place of the release it vendors. Other modules that need a change
+for DesktopOS, such as `golang.org/x/term` with its list of operating systems, are patched in the
+ports repository.
+
 ## pkg-config
 
 Each `.pc` file locates the SDK through `${pcfiledir}`. The Meson cross file and the CMake
@@ -225,6 +232,8 @@ test bundles the suite's `useBundles` runs:
   is called from C on its own threads and on threads the C library started, and blocks in C while
   another goroutine runs ([cgo](../toolchain/README.md#cgo)). `GoFixtureNoCgo` is the same module
   built with `CGO_ENABLED=0`, whose runtime starts its threads itself.
+- `XSysTest`, the [golang.org/x/sys check](../toolchain/README.md#golangorgxsys), built the same
+  way from `toolchain/x-sys-test` with the SDK's copy of the module.
 
 `tools/sdk_test.py` checks the driver's reading of command lines and the export's
 rewriting of include flags without a toolchain.

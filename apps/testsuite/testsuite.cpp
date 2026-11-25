@@ -11908,6 +11908,20 @@ static int useBundles() {
     }
   }
 
+  // The SDK's golang.org/x/sys against the C library's headers and libbase.so: the program
+  // generated from it compares every constant, type and function the package has, then calls it,
+  // and prints "all checks passed" only if all of that agreed and worked
+  // (toolchain/README.md#golangorgxsys).
+  {
+    long code = -1;
+    const auto output = runToybox({"XSysTest"}, code, failures);
+    if (code != 0 || output.find("XSysTest: all checks passed\n") == std::string::npos) {
+      desktop::base::logError("  golang.org/x/sys's check exited %ld and printed: %s", code,
+                              output.c_str());
+      ++failures;
+    }
+  }
+
   // The libc crate's DesktopOS module against the C library's headers: ctest's program compares
   // every type, field, constant and function the crate declares with what the headers say, and
   // prints PASSED only if all of them agree (toolchain/libc-test).

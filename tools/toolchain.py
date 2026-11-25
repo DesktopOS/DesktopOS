@@ -6,10 +6,10 @@ against them, and Go's toolchain.
     tools/toolchain.py build --jobs 6     the same with fewer compile jobs
     tools/toolchain.py check              exit non-zero, saying why, if the installed toolchain is stale
     tools/toolchain.py check --rust       the same for rustc and cargo
-    tools/toolchain.py go                 build and install Go alone
-    tools/toolchain.py check --go         exit non-zero, saying why, if Go is stale
+    tools/toolchain.py go                 build and install Go alone, and prepare golang.org/x/sys
+    tools/toolchain.py check --go         exit non-zero, saying why, if Go or golang.org/x/sys is stale
     tools/toolchain.py check --lldb       the same for the debugger's source, build/toolchain/lldb-src
-    tools/toolchain.py prepare            apply the patches to both worktrees and Go's source without building
+    tools/toolchain.py prepare            apply the patches to the worktrees and Go's source without building
     tools/toolchain.py lldb               build lldb for this machine from the debugger's source
     tools/toolchain.py bindgen            build libclang and bindgen, for ports that bind C++ from Rust
     tools/toolchain.py check --bindgen    exit non-zero, saying why, if they are stale
@@ -235,6 +235,15 @@ GO_SOURCE_STAMP = os.path.join(WORK, "go-source.json")
 GO_BOOTSTRAP = os.path.join(WORK, "go-bootstrap")
 GO_INSTALL = os.path.join(INSTALL, "go")
 GO_INSTALL_STAMP = os.path.join(INSTALL, "go.json")
+
+# golang.org/x/sys, which most Go programs reach the C library through, from the submodule at a release with
+# DesktopOS's files as a patch series, toolchain/patches/x-sys, applied with git am to a worktree of it at
+# build/toolchain/x-sys-src, as the libc crate's are. The SDK exports it as share/go/x-sys. See
+# toolchain/README.md#golangorgxsys.
+X_SYS = os.path.join(ROOT, "external", "go-sys")
+X_SYS_PATCHES = os.path.join(ROOT, "toolchain", "patches", "x-sys")
+X_SYS_SOURCE = os.path.join(WORK, "x-sys-src")
+X_SYS_SOURCE_STAMP = os.path.join(WORK, "x-sys-source.json")
 
 # What make.bash leaves in the source tree, which Go's repository ignores in a .gitignore its release archives lack.
 GO_UNTRACKED = [
@@ -651,28 +660,46 @@ def libc_source_identity() -> dict[str, str]:
     }
 
 
-def prepare_libc_source() -> None:
-    """Make build/toolchain/libc-src the submodule's revision with the patches committed on it, if it is not already.
-
-    A change to a patch is committed there and the commits after the revision exported again."""
-    wanted = libc_source_identity()
-    if read_json(LIBC_SOURCE_STAMP) == wanted and os.path.isdir(LIBC_SOURCE):
+def prepare_patched_worktree(submodule: str, source: str, stamp: str, patches: str, wanted: dict[str, str]) -> None:
+    """Make `source` a worktree of `submodule` at its revision with `patches` committed on it, if it is not already,
+    and record `wanted` in `stamp`. A change to a patch is committed there and the commits after the revision exported
+    again."""
+    if read_json(stamp) == wanted and os.path.isdir(source):
         return
 
-    refuse_to_discard(LIBC_SOURCE)
+    revision = git_output("rev-parse", "HEAD", cwd=submodule)
+    refuse_to_discard(source)
     environment = {**os.environ, **GIT_ENVIRONMENT}
-    if not os.path.isdir(LIBC_SOURCE):
-        run(["git", "worktree", "prune"], cwd=LIBC)
-        run(["git", "worktree", "add", "--detach", LIBC_SOURCE, wanted["libc"]], cwd=LIBC)
-    git = ["git", "-C", LIBC_SOURCE]
+    if not os.path.isdir(source):
+        run(["git", "worktree", "prune"], cwd=submodule)
+        run(["git", "worktree", "add", "--detach", source, revision], cwd=submodule)
+    git = ["git", "-C", source]
     run([*git, "am", "--abort"], env=environment, stderr=subprocess.DEVNULL, check=False)
-    run([*git, "checkout", "--quiet", "--force", "--detach", wanted["libc"]], env=environment)
+    run([*git, "checkout", "--quiet", "--force", "--detach", revision], env=environment)
     run([*git, "clean", "--force", "-d", "--quiet"], env=environment)
-    for patch in patches_in(LIBC_PATCHES):
+    for patch in patches_in(patches):
         print("Applying " + os.path.relpath(patch, ROOT), flush=True)
         run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
 
-    write_json(LIBC_SOURCE_STAMP, wanted)
+    write_json(stamp, wanted)
+
+
+def prepare_libc_source() -> None:
+    """Make build/toolchain/libc-src the submodule's revision with the patches committed on it."""
+    prepare_patched_worktree(LIBC, LIBC_SOURCE, LIBC_SOURCE_STAMP, LIBC_PATCHES, libc_source_identity())
+
+
+def x_sys_source_identity() -> dict[str, str]:
+    """golang.org/x/sys's revision and the patches applied to it."""
+    return {
+        "x-sys": git_output("rev-parse", "HEAD", cwd=X_SYS),
+        "patches": digest_files(patches_in(X_SYS_PATCHES)),
+    }
+
+
+def prepare_x_sys_source() -> None:
+    """Make build/toolchain/x-sys-src golang.org/x/sys's revision with the patches committed on it."""
+    prepare_patched_worktree(X_SYS, X_SYS_SOURCE, X_SYS_SOURCE_STAMP, X_SYS_PATCHES, x_sys_source_identity())
 
 
 def toml_value(value) -> str:
@@ -847,6 +874,7 @@ def go_build_environment() -> dict[str, str]:
 
 
 def build_go() -> None:
+    prepare_x_sys_source()
     built_from = go_identity()
     if read_json(GO_INSTALL_STAMP) == built_from and os.path.isdir(GO_INSTALL):
         return
@@ -869,6 +897,8 @@ def go_stale_reason() -> str | None:
         return "Go {} is installed, and tools/toolchain.py builds {}.".format(installed.get("go", "?"), GO_VERSION)
     if installed.get("patches") != go_identity()["patches"]:
         return "toolchain/patches/go changed since Go was built."
+    if read_json(X_SYS_SOURCE_STAMP) != x_sys_source_identity() or not os.path.isdir(X_SYS_SOURCE):
+        return "golang.org/x/sys or toolchain/patches/x-sys changed since build/toolchain/x-sys-src was prepared."
     return None
 
 
@@ -1152,8 +1182,8 @@ def main() -> int:
     )
     check_command.add_argument("--bindgen", action="store_true", help="check bindgen and libclang instead")
     check_command.add_argument("--go", action="store_true", help="check Go instead")
-    commands.add_parser("prepare", help="apply the patches to both worktrees and Go's source, building nothing")
-    commands.add_parser("go", help="build and install Go alone")
+    commands.add_parser("prepare", help="apply the patches to the worktrees and Go's source, building nothing")
+    commands.add_parser("go", help="build and install Go alone, and prepare golang.org/x/sys")
     commands.add_parser("bin", help="print the directory the tools are installed in")
     lldb_command = commands.add_parser("lldb", help="build lldb for this machine from the debugger's source")
     lldb_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
@@ -1190,6 +1220,7 @@ def main() -> int:
         prepare_source()
         prepare_lldb_source()
         prepare_go_source()
+        prepare_x_sys_source()
         return 0
 
     if options.command == "check":

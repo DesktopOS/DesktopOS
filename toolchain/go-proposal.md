@@ -1,8 +1,8 @@
 # Go: the work that remains (proposal)
 
 This is a proposal for what is not built yet. What is built, the toolchain's port to
-`GOOS=desktopos` with cgo, `desktop-go` and the suite's `GoFixture`, is described in
-[README.md#go](README.md#go) and [the SDK](../library/sdk.md#go).
+`GOOS=desktopos` with cgo, `golang.org/x/sys`, `desktop-go` and the suite's `GoFixture` and
+`XSysTest`, is described in [README.md#go](README.md#go) and [the SDK](../library/sdk.md#go).
 
 ## Decisions
 
@@ -29,12 +29,6 @@ the default.
 
 ## The SDK and ports
 
-- **`golang.org/x/sys`.** Most third-party Go code reaches the C library through
-  `golang.org/x/sys/unix`, which, like crates.io's libc, has no DesktopOS support. It would be a
-  submodule, `external/go-sys`, at a release, with DesktopOS's files as `patches/x-sys`, generated
-  from the SDK's headers as the `syscall` package's tables are, exported as `share/go/x-sys`, with a
-  cgo program generated from the module that compares every constant and type with the SDK's
-  headers, as `LibcTest` does for the libc crate.
 - **Ports.** `port.go` in `ports.py` vendors the port's modules with `go mod vendor` through a
   module cache in the ports repository's build directory, the one step that needs the network,
   replaces the vendored `golang.org/x/sys` with the SDK's (keeping the version

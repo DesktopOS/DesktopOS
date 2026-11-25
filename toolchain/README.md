@@ -470,3 +470,52 @@ has no `res_search`, so a CNAME lookup it is asked for fails there and falls bac
 `GoFixture`, built by [build-with-go.py](../tools/build-with-go.py) with cgo and again without,
 checks the runtime and standard library in the suite; see
 [keeping it honest](../library/sdk.md#keeping-it-honest).
+
+### golang.org/x/sys
+
+Most Go programs reach the C library through `golang.org/x/sys/unix` rather than `syscall`. It is
+[external/go-sys](../external/go-sys), at a release, with DesktopOS's files as
+[patches/x-sys](patches/x-sys), applied with `git am` to a worktree of the submodule at
+`build/toolchain/x-sys-src`, which `tools/toolchain.py go` prepares and `check --go` requires to be
+current. The SDK exports its `unix`, `cpu` and `execabs` packages as `share/go/x-sys`, and its
+release as `desktop-sdk.json`'s `go.x-sys`, which a [Go port](../library/sdk.md#go) puts in place of
+the release it vendors. Change it as the libc crate is changed, exporting every commit after the
+submodule's revision:
+
+```bash
+git -C build/toolchain/x-sys-src format-patch --output-directory "$PWD/toolchain/patches/x-sys" $(git -C external/go-sys rev-parse HEAD)
+```
+
+`unix` calls `libbase.so` by name through the runtime's `syscall.syscall` and its relatives, as it
+does on darwin and OpenBSD, and its API is Linux's where the C library has the function, as the
+`syscall` package's is. `syscall_desktopos.go` binds each function, and
+[tools/go-tables.py](../tools/go-tables.py) `--x-sys build/toolchain/x-sys-src` generates the rest from
+the SDK's headers with the package's own generators: the types from `types_desktopos.go`, the
+constants of Linux's tables that the headers define, and the calls, through `mksyscall.go`'s
+`desktopos` mode, after checking that `libbase.so` exports every function bound. Run it after
+changing either file or the headers, then commit in the worktree and export the patch.
+
+Where it differs from Linux's:
+
+- `Syscall` and its relatives fail with `ENOSYS`: there is no call by number.
+- There is no `Statfs`; `Statvfs` and `Fstatvfs` describe a volume.
+- `Msghdr`'s `Iovlen` and `Controllen` and `Cmsghdr`'s `Len` are 32 bits wide, as the C library's
+  are; Linux's are 64.
+- `Termios` has 32 control characters, as the C library's does. `TCGETS` and `TCSETS` read and set
+  a terminal's mode ([pseudoterminals](../services/terminal.md)).
+- `Mkfifo` and `Mkfifoat` are the C library's, which has no named pipes, and fail with `ENOSYS`.
+- `Getrandom` reads the kernel's generator through `getentropy` and ignores its flags.
+- `cpu` reports only the baseline features on arm64: it reads neither `AT_HWCAP` nor the ID
+  registers there.
+- What the C library does not have is absent, such as inotify, `timerfd`, `signalfd`, `prctl`,
+  `ptrace`, extended attributes and namespaces.
+- `EpollEvent` on arm64 is aligned to 4 bytes, as Linux's is, where the C library's `epoll_event` is
+  aligned to 8; see [the standard library](#the-standard-library).
+
+`XSysTest`, which [build-x-sys-test.py](../tools/build-x-sys-test.py) builds from
+[x-sys-test](x-sys-test) with the SDK's copy, checks it in the suite on both architectures, as
+`LibcTest` checks the libc crate: what it generates from the package compares every constant with
+the headers through cgo, every type's size, alignment and named fields with the C type it was
+generated from, and every bound function with what `libbase.so` exports, and its own checks call
+the package for files, directories, pipes, polling, memory, processes, sockets, clocks and
+randomness.
