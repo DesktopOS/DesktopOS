@@ -10,9 +10,12 @@
 // desktop-cc links, as a port written in Go is built. It checks what every Go
 // program leans on: arguments and the environment, goroutines on several
 // threads with channels and locks, timers, the collector, a nil dereference
-// recovered as a panic, a loop without calls preempted, files and directories,
-// starting itself as a child, signals, TCP over loopback, a time zone and the
-// system's certificates.
+// recovered as a panic, a loop without calls preempted, a thread ending with
+// the goroutine locked to it, files and directories, starting itself as a
+// child, signals, TCP over loopback, a time zone and the system's
+// certificates. Built with cgo, as desktop-go builds by default, it also calls
+// C and is called from C (cgo.go); the suite runs a build without cgo too,
+// GoFixtureNoCgo, since the runtime starts its threads differently then.
 //
 // Each check prints a line; a failure names what was wrong. It exits 0 only if
 // every check passed, and prints "GoFixture: all checks passed" last. Run as
@@ -51,7 +54,7 @@ func arguments() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("os.Executable: %v", err)
 	}
-	if filepath.Base(program) != "GoFixture" {
+	if name := filepath.Base(program); name != "GoFixture" && name != "GoFixtureNoCgo" {
 		return "", fmt.Errorf("os.Executable is %s", program)
 	}
 	return fmt.Sprintf("%d arguments, run as %s", len(os.Args), program), nil
@@ -240,6 +243,23 @@ func files() (string, error) {
 		return "", fmt.Errorf("Getwd gave %q, %v", working, err)
 	}
 	return fmt.Sprintf("in %s", directory), nil
+}
+
+// lockedThreads ends goroutines that locked their threads and never unlocked
+// them, which ends the threads too.
+func lockedThreads() (string, error) {
+	const count = 4
+	for i := 0; i < count; i++ {
+		done := make(chan struct{})
+		go func() {
+			runtime.LockOSThread()
+			close(done)
+		}()
+		<-done
+	}
+	// Each thread ends after its goroutine; a failure to end it ends the program.
+	time.Sleep(50 * time.Millisecond)
+	return fmt.Sprintf("%d goroutines ended locked to their threads", count), nil
 }
 
 // spin is a loop without function calls, so only asynchronous preemption can
@@ -458,6 +478,8 @@ func main() {
 		{"collection", collection},
 		{"nil dereference", nilDereference},
 		{"preemption", preemption},
+		{"locked threads", lockedThreads},
+		{"cgo", cgoCalls},
 		{"files", files},
 		{"processes", processes},
 		{"signals", signals},

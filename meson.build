@@ -1547,15 +1547,18 @@ rust_fixtures = custom_target(
   build_by_default: true,
 )
 
-# The Go fixture, a Go module built by the SDK's desktop-go and linked by its driver. See
-# toolchain/README.md#go.
+# The Go fixture, a Go module built by the SDK's desktop-go and linked by its driver, with cgo and
+# without. See toolchain/README.md#go.
 go_fixtures = custom_target(
   'go-fixtures',
-  output: ['GoFixture'],
+  output: ['GoFixture', 'GoFixtureNoCgo'],
   input: sdk_export,
   depend_files: files(
     'apps/testsuite/sdk/go/go.mod',
     'apps/testsuite/sdk/go/main.go',
+    'apps/testsuite/sdk/go/cgo.go',
+    'apps/testsuite/sdk/go/cgo.c',
+    'apps/testsuite/sdk/go/nocgo.go',
     'tools/build-with-go.py',
     toolchain_bin / '..' / 'go.json',
   ),
@@ -1571,6 +1574,8 @@ go_fixtures = custom_target(
     meson.current_build_dir() / 'go-fixtures',
     '--output',
     '@OUTPUT0@',
+    '--no-cgo-output',
+    '@OUTPUT1@',
   ],
   build_by_default: true,
 )
@@ -2695,7 +2700,8 @@ data_command = [
 # uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, CompressionFixture,
 # which uses zstd and brotli, ImageFixture, which uses libwebp, libavif, dav1d and Skia's codecs over
 # them, with two of libavif's test images beside it, OpusFixture, which uses opus, RustFixture,
-# which cargo builds, with LibcTest, the libc crate's check, and GoFixture, which desktop-go builds.
+# which cargo builds, with LibcTest, the libc crate's check, and GoFixture, which desktop-go builds
+# with cgo, and GoFixtureNoCgo, without.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
 # The media extension fixture's manifest, declaring what it reads and decodes.
 media_fixture_manifest = files('apps/testsuite/sdk/media.json')[0]
@@ -2792,6 +2798,9 @@ test_data_command = [
   '--executable',
   '/Apps/GoFixture/GoFixture',
   go_fixtures[0],
+  '--executable',
+  '/Apps/GoFixtureNoCgo/GoFixtureNoCgo',
+  go_fixtures[1],
 ]
 foreach name, clip : media_test_clips
   test_data_command += ['--entry', '/Media/' + name, clip]
@@ -2800,6 +2809,7 @@ test_data_inputs = [
   rust_fixtures[0],
   libc_test[0],
   go_fixtures[0],
+  go_fixtures[1],
   sdk_fixtures[0],
   sdk_fixtures[2],
   sdk_fixtures[3],

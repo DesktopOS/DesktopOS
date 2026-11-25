@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Builds a Go module against the SDK, as a Go port outside this tree would be built, and copies the program to an
-output path. The tree's Go SDK fixture uses this; see library/sdk.md#go.
+"""Builds a Go module against the SDK, as a Go port outside this tree would be built, and writes the program to an
+output path, and with --no-cgo-output, a build without cgo to another. The tree's Go SDK fixture uses this; see
+library/sdk.md#go.
 
 Builds with the SDK's desktop-go, offline, with a build cache and module cache of its own beside the build. The cache
 is cleaned when the SDK has been exported again or Go rebuilt since the last build: Go tracks its own sources and the
@@ -25,7 +26,8 @@ def main() -> int:
     parser.add_argument("--stamp", required=True, help="the SDK export's stamp")
     parser.add_argument("--module", required=True, help="the module's directory")
     parser.add_argument("--build", required=True, help="a directory for the build's caches")
-    parser.add_argument("--output", required=True, help="where to write the program")
+    parser.add_argument("--output", required=True, help="where to write the program, built with desktop-go's defaults")
+    parser.add_argument("--no-cgo-output", help="where to write the program built without cgo")
     options = parser.parse_args()
 
     if not os.environ.get("DESKTOP_GO_ROOT"):
@@ -57,10 +59,20 @@ def main() -> int:
         GOFLAGS="-mod=mod",
     )
     # go builds in the module's directory, so every path it is given is absolute.
-    output = os.path.abspath(options.output)
-    command = [os.path.join(os.path.abspath(options.sdk), "bin", "desktop-go"), "build", "-trimpath", "-o", output, "."]
-    if subprocess.run(command, cwd=options.module, env=environment).returncode != 0:
-        return 1
+    builds = [(options.output, {})]
+    if options.no_cgo_output:
+        builds.append((options.no_cgo_output, {"CGO_ENABLED": "0"}))
+    for output, settings in builds:
+        command = [
+            os.path.join(os.path.abspath(options.sdk), "bin", "desktop-go"),
+            "build",
+            "-trimpath",
+            "-o",
+            os.path.abspath(output),
+            ".",
+        ]
+        if subprocess.run(command, cwd=options.module, env=dict(environment, **settings)).returncode != 0:
+            return 1
 
     with open(marker, "w", encoding="utf-8") as handle:
         handle.write(export)

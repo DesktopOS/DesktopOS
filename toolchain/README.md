@@ -348,9 +348,9 @@ Ninja does not see that tree, so delete `build/<arch>/GoFixture` to have the fix
 | Patch | What it does |
 |---|---|
 | [0001](patches/go/0001-Add-the-desktopos-GOOS-to-the-toolchain.patch) | Adds `desktopos` to Go's systems, in the `unix` family, and teaches the toolchain to link it: always externally, as a position-independent executable, with the C library's calls left for the C linker. See [linking](#linking). |
-| [0002](patches/go/0002-Port-the-runtime-to-DesktopOS.patch) | Ports the runtime. See [the runtime](#the-runtime). |
+| [0002](patches/go/0002-Port-the-runtime-to-DesktopOS.patch) | Ports the runtime and `runtime/cgo`. See [the runtime](#the-runtime) and [cgo](#cgo). |
 | [0003](patches/go/0003-Port-syscall-and-os-to-DesktopOS.patch) | Ports `syscall`, `internal/syscall/unix`, `internal/poll` and `os`. See [the standard library](#the-standard-library). |
-| [0004](patches/go/0004-Port-net-crypto-and-archive-tar-to-DesktopOS.patch) | Ports `net`, `crypto/x509`'s and `crypto/rand`'s sources and `archive/tar`. |
+| [0004](patches/go/0004-Port-net-crypto-and-archive-tar-to-DesktopOS.patch) | Ports `net`, its cgo resolver among it, `crypto/x509`'s and `crypto/rand`'s sources and `archive/tar`. |
 
 ### Calling the system
 
@@ -378,7 +378,8 @@ mlibc's startup and the `__dlapi_*` hooks are in the startup archive every progr
 ThinLTO bitcode, which Go's own linker cannot read. The C startup calls the runtime's `main`. Programs
 are position-independent (`internal/platform.DefaultPIE`) with no `PT_INTERP`, linked `-z now`, as
 the system's are. External linking does not pull in `runtime/cgo` for `desktopos`, since the runtime
-starts its threads and finds its thread-local storage through the C library itself.
+starts its threads and finds its thread-local storage through the C library itself; a program
+links it only when it or a package it imports uses [cgo](#cgo).
 
 `desktop-cc` keeps Go's `.go.buildinfo` and `.note.go.buildid` sections, so `go version -m` reads a
 program. Go links in a temporary directory, so the `.dbg` file `desktop-cc` writes beside an image is
@@ -387,8 +388,10 @@ lost; a Go program carries its own symbols for its tracebacks.
 ### The runtime
 
 - **Threads.** Each M is a pthread, so it has mlibc's control block and the thread pointer stays the
-  C library's. The current goroutine is in an initial-exec TLS variable of the program, which lld
-  relaxes to local-exec. Calls into the C library use a larger stack guard, as on OpenBSD.
+  C library's, and its stack is the one the C library allocated. The current goroutine is in an
+  initial-exec TLS variable of the program, which lld relaxes to local-exec. Calls into the C library
+  use a larger stack guard, as on OpenBSD. An M whose goroutine ends while locked to it returns from
+  its thread's start routine, which ends the thread.
 - **Memory** is `mmap`, `munmap` and `madvise` through the C library, whose anonymous mappings are in
   its one reservation ([the C library](../library/README.md#the-c-library)); Go's address hints fall
   outside it and are dropped.
@@ -407,6 +410,9 @@ lost; a Go program carries its own symbols for its tracebacks.
   program as it ends a C one, until `os/signal` asks for one: the runtime then has the kernel catch
   it, and a thread of its own, started at the first request, waits on the attention object and passes
   each event it takes to `os/signal`. Other signals arrive only when the program raises them.
+  The masks the runtime sets never change whether a thread holds an attention signal: the C library
+  takes an event that any thread holds, even one that has ended, at its own blocking calls, and
+  would end the program for one whose action its own `sigaction` still has at the default.
 - **Preemption.** Nothing interrupts a thread with a signal, but a thread may suspend another of its
   process and read and write its registers
   ([suspension](../kernel/exceptions.md#suspension-and-thread-state)). `preemptM` suspends the M's
@@ -429,7 +435,9 @@ lost; a Go program carries its own symbols for its tracebacks.
 - **Files and directories** go through the `*at` calls; a directory is read with `posix_getdents`,
   which writes Linux's records.
 - **Names** are resolved by Go's own resolver from the `/etc/resolv.conf` and `/etc/hosts` PosixFs
-  serves ([settings files](../services/files.md#settings-files)), not by the C library's.
+  serves ([settings files](../services/files.md#settings-files)). A program built with cgo can use the
+  C library's `getaddrinfo` instead, when `GODEBUG=netdns=cgo` asks for it or the resolver choice
+  `net` makes on Linux would pick it.
 - **Time zones** come from `/etc/localtime` and `/usr/share/zoneinfo`, which name the installed
   database ([time zones](../services/time.md#the-database)).
 - **Root certificates** are `/Desktop/Data/ssl/cert.pem`, the trust store the system's OpenSSL reads.
@@ -437,7 +445,6 @@ lost; a Go program carries its own symbols for its tracebacks.
 Limitations:
 
 - `syscall.Syscall` and its relatives fail with `ENOSYS`: there is no call by number.
-- cgo is not supported yet; `desktop-go` builds with `CGO_ENABLED=0`.
 - CPU profiling has no source of samples: `ITIMER_PROF` is not implemented.
 - `net.Interfaces` lists nothing, since the network service does not list its interfaces through the
   C library.
@@ -445,5 +452,19 @@ Limitations:
   to 8, so a test build's undefined-behavior checks can trap in `syscall.EpollCtl`; the runtime's own
   poller uses an aligned copy.
 
-`GoFixture`, built by [build-with-go.py](../tools/build-with-go.py), checks the runtime and standard
-library in the suite; see [keeping it honest](../library/sdk.md#keeping-it-honest).
+### cgo
+
+Go 1.27's `runtime/cgo` for Unix serves `desktopos` with one change: the stack bounds of a thread
+come from `pthread_getattr_np`, which mlibc has. `desktop-cc` compiles a package's C, and the runtime
+then starts its threads through `runtime/cgo`'s `pthread_create` and calls into C as it calls into
+the C library, on the thread's system stack. A thread the C library started calls into Go on an
+extra M, which stays bound to the thread until it ends.
+
+[`desktop-go`](../library/sdk.md#go) builds with cgo unless `CGO_ENABLED=0` says otherwise, as `go`
+does on a system with a C compiler, so `net` and `os/user` use their cgo implementations, which link
+`runtime/cgo` into most programs. `net`'s calls `getaddrinfo` and `getnameinfo`, but the C library
+has no `res_search`, so a CNAME lookup it is asked for fails there and falls back to Go's resolver.
+
+`GoFixture`, built by [build-with-go.py](../tools/build-with-go.py) with cgo and again without,
+checks the runtime and standard library in the suite; see
+[keeping it honest](../library/sdk.md#keeping-it-honest).

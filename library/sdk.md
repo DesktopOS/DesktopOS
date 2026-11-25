@@ -145,8 +145,9 @@ compile the standard library themselves or drive the compiler, such as Chromium'
 unless the caller chose a level), the SDK's `desktop-cc` and `desktop-c++` as `CC` and `CXX`, since
 `desktop-cc` links every Go program, `desktop-pkg-config` as `PKG_CONFIG`, `GOTOOLCHAIN=local`, so
 a `go.mod` naming a newer Go fails rather than downloading a toolchain without DesktopOS, and
-`CGO_ENABLED=0` unless the caller set it, since cgo is not supported yet. These are environment
-variables, so the caller's other Go settings still apply. See [Go](../toolchain/README.md#go) for
+`CGO_ENABLED=1` unless the caller set it, as `go` sets it where it finds a C compiler but not when it
+builds for another system. These are environment variables, so the caller's other Go settings still
+apply. See [Go](../toolchain/README.md#go) for
 the port and what it does not do.
 
 `desktop-go` refuses to run when Go has been rebuilt since the SDK was exported. `DESKTOP_GO_ROOT`
@@ -218,9 +219,12 @@ test bundles the suite's `useBundles` runs:
   [build-with-go.py](../tools/build-with-go.py) with `desktop-go`, offline. It checks the
   [runtime and standard library](../toolchain/README.md#go)'s fundamentals: arguments, the
   environment, goroutines on several threads, timers, the collector, a nil dereference recovered as
-  a panic, a loop without calls preempted, files and directories, starting itself as a child with
-  pipes, an interrupt it asked for and one ending a busy child that did not, TCP over loopback, a time
-  zone and the system's certificates.
+  a panic, a loop without calls preempted, threads ending with goroutines locked to them, files and
+  directories, starting itself as a child with pipes, an interrupt it asked for and one ending a busy
+  child that did not, TCP over loopback, a time zone and the system's certificates. It also calls C,
+  is called from C on its own threads and on threads the C library started, and blocks in C while
+  another goroutine runs ([cgo](../toolchain/README.md#cgo)). `GoFixtureNoCgo` is the same module
+  built with `CGO_ENABLED=0`, whose runtime starts its threads itself.
 
 `tools/sdk_test.py` checks the driver's reading of command lines and the export's
 rewriting of include flags without a toolchain.

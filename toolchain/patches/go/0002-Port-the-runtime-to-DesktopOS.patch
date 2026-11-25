@@ -1,4 +1,4 @@
-From 138bbc02e4735c532740d09b02d88a829d7192bd Mon Sep 17 00:00:00 2001
+From e75add799c979861c2e4f29a2f503e08ef55e054 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 25 Nov 2026 08:58:38 -0500
 Subject: [PATCH 2/4] Port the runtime to DesktopOS
@@ -13,12 +13,19 @@ and a runtime thread then waits on the attention object for them.
 Preemption suspends a thread and rewrites its registers, as on Windows.
 What the runtime prints while crashing also goes to the kernel's debug
 port, since standard error is written under locks a fault may hold.
+
+An M's thread runs on the stack the C library allocated, and ends when
+the M does. The runtime's signal masks leave the attention signals alone,
+since the C library takes an event any thread holds, even one that has
+ended, and acts on its own disposition for it. runtime/cgo takes a
+thread's stack bounds from pthread_getattr_np.
 ---
  src/internal/cpu/cpu_arm64_desktopos.go |  11 +
  src/internal/cpu/cpu_arm64_hwcap.go     |   2 +-
  src/internal/cpu/cpu_arm64_other.go     |   2 +-
  src/runtime/asm_amd64.s                 |   4 +
  src/runtime/attention_desktopos.go      | 139 +++++
+ src/runtime/cgo/pthread_unix.c          |   3 +-
  src/runtime/defs_desktopos.go           | 166 ++++++
  src/runtime/defs_desktopos_amd64.go     | 235 ++++++++
  src/runtime/defs_desktopos_arm64.go     | 215 +++++++
@@ -31,6 +38,7 @@ port, since standard error is written under locks a fault may hold.
  src/runtime/os_desktopos_amd64.go       |  29 +
  src/runtime/os_desktopos_arm64.go       |  50 ++
  src/runtime/preempt_desktopos.go        | 157 +++++
+ src/runtime/proc.go                     |   6 +-
  src/runtime/rt0_desktopos_amd64.s       |  14 +
  src/runtime/rt0_desktopos_arm64.s       |  14 +
  src/runtime/signal_amd64.go             |   2 +-
@@ -42,7 +50,7 @@ port, since standard error is written under locks a fault may hold.
  src/runtime/sigtab_desktopos.go         |  75 +++
  src/runtime/stubs2.go                   |   2 +-
  src/runtime/stubs3.go                   |   2 +-
- src/runtime/sys_desktopos.go            | 565 ++++++++++++++++++
+ src/runtime/sys_desktopos.go            | 593 +++++++++++++++++++
  src/runtime/sys_desktopos_amd64.s       | 727 ++++++++++++++++++++++++
  src/runtime/sys_desktopos_arm64.s       | 710 +++++++++++++++++++++++
  src/runtime/sys_libc.go                 |   2 +-
@@ -51,7 +59,7 @@ port, since standard error is written under locks a fault may hold.
  src/runtime/tls_arm64.s                 |   4 +
  src/runtime/write_err.go                |   2 +-
  src/runtime/write_err_desktopos.go      |  35 ++
- 37 files changed, 3894 insertions(+), 13 deletions(-)
+ 39 files changed, 3927 insertions(+), 17 deletions(-)
  create mode 100644 src/internal/cpu/cpu_arm64_desktopos.go
  create mode 100644 src/runtime/attention_desktopos.go
  create mode 100644 src/runtime/defs_desktopos.go
@@ -276,6 +284,23 @@ index 00000000..f72c15d4
 +		}
 +	}
 +}
+diff --git a/src/runtime/cgo/pthread_unix.c b/src/runtime/cgo/pthread_unix.c
+index d38045fd..96e7674e 100644
+--- a/src/runtime/cgo/pthread_unix.c
++++ b/src/runtime/cgo/pthread_unix.c
+@@ -89,10 +89,11 @@ x_cgo_getstackbound(uintptr bounds[2])
+ 	addr = pthread_get_stackaddr_np(pthread_self());
+ 	size = pthread_get_stacksize_np(pthread_self());
+ 	addr = (void*)((uintptr)addr - size); // convert to low address
+-#elif defined(__GLIBC__) || defined(__BIONIC__) || (defined(__sun) && !defined(__illumos__))
++#elif defined(__GLIBC__) || defined(__BIONIC__) || (defined(__sun) && !defined(__illumos__)) || defined(__desktopos__)
+ 	// pthread_getattr_np is a GNU extension supported in glibc.
+ 	// Solaris is not glibc but does support pthread_getattr_np
+ 	// (and the fallback doesn't work...). Illumos does not.
++	// DesktopOS's C library, mlibc, has it too.
+ 	pthread_getattr_np(pthread_self(), &attr);  // GNU extension
+ 	pthread_attr_getstack(&attr, &addr, &size); // low address
+ #elif defined(__illumos__)
 diff --git a/src/runtime/defs_desktopos.go b/src/runtime/defs_desktopos.go
 new file mode 100644
 index 00000000..28875380
@@ -1737,6 +1762,37 @@ index 00000000..2c38d98c
 +
 +	releaseLockRankAndM(lockRankLeafRank)
 +}
+diff --git a/src/runtime/proc.go b/src/runtime/proc.go
+index b8d4d150..32eb932f 100644
+--- a/src/runtime/proc.go
++++ b/src/runtime/proc.go
+@@ -807,7 +807,7 @@ func getGodebugEarly() (string, bool) {
+ 	const prefix = "GODEBUG="
+ 	var env string
+ 	switch GOOS {
+-	case "aix", "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd", "illumos", "solaris", "linux":
++	case "aix", "darwin", "desktopos", "ios", "dragonfly", "freebsd", "netbsd", "openbsd", "illumos", "solaris", "linux":
+ 		// Similar to goenv_unix but extracts the environment value for
+ 		// GODEBUG directly.
+ 		// TODO(moehrmann): remove when general goenvs() can be called before cpuinit()
+@@ -1843,7 +1843,7 @@ func startTheWorldWithSema(now int64, w worldStop) int64 {
+ // via libcall.
+ func usesLibcall() bool {
+ 	switch GOOS {
+-	case "aix", "darwin", "illumos", "ios", "openbsd", "solaris", "windows":
++	case "aix", "darwin", "desktopos", "illumos", "ios", "openbsd", "solaris", "windows":
+ 		return true
+ 	}
+ 	return false
+@@ -1853,7 +1853,7 @@ func usesLibcall() bool {
+ // system-allocated stack.
+ func mStackIsSystemAllocated() bool {
+ 	switch GOOS {
+-	case "aix", "darwin", "plan9", "illumos", "ios", "openbsd", "solaris", "windows":
++	case "aix", "darwin", "desktopos", "plan9", "illumos", "ios", "openbsd", "solaris", "windows":
+ 		return true
+ 	}
+ 	return false
 diff --git a/src/runtime/rt0_desktopos_amd64.s b/src/runtime/rt0_desktopos_amd64.s
 new file mode 100644
 index 00000000..70faad0c
@@ -2173,10 +2229,10 @@ index c3749f34..0fe76ff0 100644
  
 diff --git a/src/runtime/sys_desktopos.go b/src/runtime/sys_desktopos.go
 new file mode 100644
-index 00000000..1d978f0a
+index 00000000..039b7d3e
 --- /dev/null
 +++ b/src/runtime/sys_desktopos.go
-@@ -0,0 +1,565 @@
+@@ -0,0 +1,593 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -2433,9 +2489,37 @@ index 00000000..1d978f0a
 +}
 +func sigaction_trampoline()
 +
++// The attention signals' bits in a sigset's first word.
++const attentionSigmask = 1<<(_SIGHUP-1) | 1<<(_SIGINT-1) | 1<<(_SIGALRM-1) | 1<<(_SIGTERM-1) |
++	1<<(_SIGCHLD-1) | 1<<(_SIGTSTP-1) | 1<<(_SIGWINCH-1)
++
++// sigprocmask changes the calling thread's mask in the C library but never
++// whether it holds an attention signal. The runtime takes those events itself
++// (attention_desktopos.go), while the C library takes an event some thread
++// holds, even one that has ended, at its own blocking calls, and ends the
++// program for one whose action it thinks is the default
++// (kernel/attention.md#the-c-library in the DesktopOS repository). C code
++// still holds what it held.
++//
++//go:nosplit
++func sigprocmask(how uint32, new *sigset, old *sigset) {
++	if new == nil {
++		libcSigprocmask(how, nil, old)
++		return
++	}
++	set := *new
++	set[0] &^= attentionSigmask
++	if how == _SIG_SETMASK {
++		var current sigset
++		libcSigprocmask(_SIG_SETMASK, nil, &current)
++		set[0] |= current[0] & attentionSigmask
++	}
++	libcSigprocmask(how, &set, old)
++}
++
 +//go:nosplit
 +//go:cgo_unsafe_args
-+func sigprocmask(how uint32, new *sigset, old *sigset) {
++func libcSigprocmask(how uint32, new *sigset, old *sigset) {
 +	// sigprocmask is called from sigsave, which is called from needm.
 +	// As such, we have to be able to run with no g here.
 +	asmcgocall_no_g(unsafe.Pointer(abi.FuncPCABI0(sigprocmask_trampoline)), unsafe.Pointer(&how))

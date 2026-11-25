@@ -11896,13 +11896,14 @@ static int useBundles() {
 
   // Go: desktop-go builds GoFixture with the port of Go's toolchain and the SDK's driver links it.
   // It checks the runtime's and standard library's fundamentals itself, a line each, and exits 0 if
-  // all of them passed (toolchain/README.md#go).
-  {
+  // all of them passed (toolchain/README.md#go). GoFixture is built with cgo, and GoFixtureNoCgo
+  // without, which starts the runtime's threads another way.
+  for (const char *program : {"GoFixture", "GoFixtureNoCgo"}) {
     long code = -1;
-    const auto output = runToybox({"GoFixture", "given"}, code, failures);
+    const auto output = runToybox({program, "given"}, code, failures);
     if (code != 0 || output.find("GoFixture: all checks passed\n") == std::string::npos) {
-      desktop::base::logError("  a program built with desktop-go exited %ld and printed: %s", code,
-                              output.c_str());
+      desktop::base::logError("  %s, built with desktop-go, exited %ld and printed: %s", program,
+                              code, output.c_str());
       ++failures;
     }
   }

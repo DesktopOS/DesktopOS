@@ -1,7 +1,7 @@
 # Go: the work that remains (proposal)
 
 This is a proposal for what is not built yet. What is built, the toolchain's port to
-`GOOS=desktopos`, `desktop-go` and the suite's `GoFixture`, is described in
+`GOOS=desktopos` with cgo, `desktop-go` and the suite's `GoFixture`, is described in
 [README.md#go](README.md#go) and [the SDK](../library/sdk.md#go).
 
 ## Decisions
@@ -9,7 +9,6 @@ This is a proposal for what is not built yet. What is built, the toolchain's por
 - **The first port is fzf**, in the ports repository: it exercises terminals, `os/exec`
   through `sh -c`, `SIGWINCH` and the poller without a large dependency tree.
 - **The `go` command on DesktopOS** ([later](#later)) is deferred.
-- **cgo is part of the next phase.**
 - **Go stays out of the OS tree's own build** until something there needs it.
 
 ## The standard library's tests
@@ -23,8 +22,10 @@ result with the command, configuration and date, and the failures that remain.
 
 Go's own resolver reads `/etc/resolv.conf` and asks the network service's DNS servers itself.
 The C library's `getaddrinfo` asks the network service's resolver, which knows more of the
-system's configuration. Calling it through trampolines, as Go on macOS does without cgo
-(`net/cgo_unix_syscall.go`), would make it the default.
+system's configuration. A program built with cgo calls it only when `net` would choose it on Linux
+([README.md#go](README.md#the-standard-library)). Preferring it on DesktopOS, and calling it through
+trampolines in programs without cgo, as Go on macOS does (`net/cgo_unix_syscall.go`), would make it
+the default.
 
 ## The SDK and ports
 
@@ -34,9 +35,6 @@ system's configuration. Calling it through trampolines, as Go on macOS does with
   from the SDK's headers as the `syscall` package's tables are, exported as `share/go/x-sys`, with a
   cgo program generated from the module that compares every constant and type with the SDK's
   headers, as `LibcTest` does for the libc crate.
-- **cgo.** `runtime/cgo` for `desktopos`, with `desktop-cc` as the C compiler: threads started with
-  `pthread_create` and the system stack's bounds from `pthread_getattr_np`. `desktop-go` would then
-  stop setting `CGO_ENABLED=0`.
 - **Ports.** `port.go` in `ports.py` vendors the port's modules with `go mod vendor` through a
   module cache in the ports repository's build directory, the one step that needs the network,
   replaces the vendored `golang.org/x/sys` with the SDK's (keeping the version

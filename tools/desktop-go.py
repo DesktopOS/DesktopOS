@@ -10,7 +10,8 @@ package builds for DesktopOS with `desktop-go build`. It sets, from where the SD
   library's startup archive, and cgo compiles with them;
 - desktop-pkg-config as PKG_CONFIG, for cgo packages that name one;
 - GOTOOLCHAIN=local, so a go.mod naming a newer Go fails rather than downloading a toolchain that has no DesktopOS;
-- CGO_ENABLED=0 unless the caller set it, since cgo is not yet supported.
+- CGO_ENABLED=1 unless the caller set it, as go defaults it where it finds a C compiler, though not when building for
+  another system.
 
 These are environment variables, so the caller's own Go configuration still applies to everything else.
 
@@ -63,7 +64,7 @@ def main(argv: list[str]) -> int:
     )
     environment.pop("GOROOT", None)
     environment.setdefault("GOAMD64", "v3")
-    environment.setdefault("CGO_ENABLED", "0")
+    environment.setdefault("CGO_ENABLED", "1")
 
     program = os.path.join(goroot, "bin", "go")
     os.execve(program, [program, *argv[1:]], environment)
