@@ -34,7 +34,8 @@ credits, requests that wait indefinitely, reconnection that reopens handles, a l
 the key agent part way through the handshake, and name lookup that does not block. libsmb2 runs
 those through a state machine it owns, in which a lost connection ends the context, the NTLM step
 is synchronous and `getaddrinfo` blocks; smb-rs runs them on tokio, behind a language boundary
-nothing in the core system crosses; go-smb2 needs a port of Go's runtime.
+nothing in the core system crosses; go-smb2 is in Go, which builds programs for the SDK and the ports
+but not for the system's own build ([Go](../toolchain/README.md#go)).
 
 ## Connecting
 
