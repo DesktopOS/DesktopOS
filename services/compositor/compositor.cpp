@@ -6831,7 +6831,10 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   output.scene.attach({width, height, output.scale}, output.title.get(), windowIcons_.get(),
                       appearance_.colors);
   rewallpaper(output);
+  // The cursor is drawn again at the new scale and in the new composition space, the display's
+  // picture of it included, and its hot spot moves within that picture.
   showCursorPicture(output);
+  output.cursorPlane.imageChanged();
   if (primary(output)) {
     auto area = sharedArea(output);
     seat_.attach(area.width, area.height, scale_);
@@ -6839,6 +6842,7 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   // Where the outputs sit decides where their windows go.
   arrangeOutputs();
   arrange();
+  cursorChanged(false);
   wake(output);
   return true;
 }

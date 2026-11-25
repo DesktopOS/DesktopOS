@@ -1385,7 +1385,10 @@ command line, the Compositor draws one software cursor after the scene, position
 `CursorPlane` ([cursor-plane.h](compositor/cursor-plane.h)) decides what each output's display
 is told, and the Screen makes each output's calls one at a time, so a burst of pointer reports
 sends the newest position. The Scene renders the current cursor, shadow included, into a picture at the output's
-scale and gives it to the display, and draws it itself until the display has answered. A picture
+scale and gives it to the display, and draws it itself until the display has answered. The
+display is given a new picture whenever the cursor changes and whenever the output's scale, mode or
+composition space does, such as a scale chosen in Settings taking over from the display's own once
+the user volume opens. A picture
 that would not fit in a message, at most `window::kMaximumCursorBytes`, is drawn by the Scene
 until the next picture is tried. A failed call hands that output's cursor to its Scene for good,
 as does its falling back to the CPU. Frame buttons
