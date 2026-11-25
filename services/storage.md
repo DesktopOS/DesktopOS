@@ -17,7 +17,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
+| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, what the newest [snapshot](#snapshots) alone holds and a [revert](#reverting) the next mount makes, and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
 | Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
@@ -30,8 +30,9 @@ refused when probed, with an error naming both versions. Nothing converts betwee
 versions, including a persistent data volume: changing the format means
 reformatting it. A checkpoint records the features the volume uses, and a mount
 refuses a volume using one it does not know: `kFeatureMirrored`, for
-[mirrored metadata](#mirrored-metadata), and `kFeatureConverting`, for a volume part way through
-[converting](#converting) to another key.
+[mirrored metadata](#mirrored-metadata), `kFeatureConverting`, for a volume part way through
+[converting](#converting) to another key, and `kFeatureReverting`, for one that is to
+[revert](#reverting) to a snapshot when next mounted.
 
 The root area is kept twice so a bad sector in one copy leaves the other. Probing
 reads block 0, and reads the superblock's copy in the partition's last block only
@@ -702,12 +703,16 @@ timer starts with the first change. FAT discards nothing.
 
 ## Snapshots
 
-A snapshot retains an object-table header with a name, generation, timestamp, a random
-UUID of its own and who took it; the UUID and a source UUID are for
-[send and receive](desktopfs-format-proposal.md#send-and-receive), which do not exist
-yet. `FileSystem.snapshot`, `snapshots` and `forget` take, list and drop them
-([filesystem.capnp](filesystem.capnp)). A retained root cannot be mounted, read-only
-or as a writable clone.
+A snapshot keeps the volume as a checkpoint had it: a record in the snapshot table with a name,
+any valid file name, the generation and object table of that checkpoint, when it was taken, a
+random UUID of its own and who took it, and its dead list (below). The UUID and a source UUID are
+for [send and receive](desktopfs-format-proposal.md#send-and-receive), which do not exist yet.
+`FileSystem.snapshot`, `snapshots`, `forget`, `openSnapshot` and `revert`
+([filesystem.capnp](filesystem.capnp)) take, list, drop, mount and revert to them, and the
+`snapshot` command does through the namespace ([The snapshot command](#the-snapshot-command)). A
+snapshot is taken after everything written through the volume is written back and committed, and
+is refused while the volume [converts](#converting) to another key, since it would keep blocks
+under the key being left, or waits to revert.
 
 A snapshot is a checkpoint, so it holds only blocks born no later than its
 generation. When the volume stops using a block, it reuses it once the next commit is
@@ -728,10 +733,21 @@ may be in the snapshot before, so they stay on that list, with the forgotten
 snapshot's own list added. Forgetting therefore costs in proportion to what the
 volume stopped using while the snapshot was held, not to the size of the volume.
 
+**What each snapshot alone holds** is what forgetting it would free: the entries of the list that
+follows it born after the snapshot before it, a mirrored pair counting as two blocks. Each record
+keeps its count, and the newest's, which grows with every commit that adds to the live dead list,
+is in the checkpoint (`Checkpoint::held` in [desktopfs.h](desktopfs/desktopfs.h)). Forgetting a
+snapshot counts its neighbors again from the lists it reads, and a third, the list after the
+snapshot that follows it, whose snapshot before is now another; taking one fixes the count of the
+newest before it. A checkpoint records that its counts are current (`kCheckpointCounted`), and a
+mount of one that does not, as a build that keeps no counts writes, counts every snapshot again
+from the dead lists, and the next commit writes them.
+
 A block's data is written before any commit names it, so its birth is zero until the
 commit that first publishes it stamps it, in memory as that commit takes what it
 publishes and in the node it writes. A block dropped before any commit named it has no
-birth, and is freed as one born after every snapshot is. The blocks a commit writes for
+birth, and is freed as one born after every snapshot is, even when a snapshot is taken before the
+next commit. The blocks a commit writes for
 itself, its nodes and the volume's own structures, are born in the generation it
 writes. A commit that fails is retried with the same generation, so what it stamped
 stays true.
@@ -749,7 +765,8 @@ reaches or lists is wasted space, which a [repair](#repairing) reclaims; no path
 leaves one.
 The host checker reports
 blocks that only a kept root reaches, those that wait on a dead list with no kept root
-reaching them, as above, and those that nothing accounts for. Retained snapshots
+reaching them, as above, and those that nothing accounts for, and checks each snapshot's count
+against its lists. Retained snapshots
 increase storage and write costs, so performance comparisons need equivalent volume
 state.
 
@@ -757,6 +774,87 @@ state.
 and, with a snapshot held, for dead lists. It does not promise that the same number
 of bytes can be written: a new file's trees need space, deferred frees wait for
 commit, and snapshots can retain deleted contents.
+
+### Mounting a snapshot
+
+`FileSystem.openSnapshot` mounts a snapshot read-only as a source of its own, named as the volume's
+with `@` and the snapshot's name after it, which the VFS mounts under `/Volumes` as
+`LABEL (NAME)`, numbered after that if the name is taken (`Vfs.mountSnapshot`). It is a second
+`DesktopFormat` (`DesktopFormat::openSnapshot`), with the live volume's superblock and keys and the
+snapshot's object table, served by a `Volume` of its own over a second channel to the partition, so
+it reads through a `Reader` of its own: nothing it reads changes while the snapshot is kept. It
+allocates nothing and is never scrubbed apart from the live volume, whose scrub goes over every
+snapshot. Its objects have the live volume's numbers, on a device of their own, and their births
+tell a file from a later one that reused its number.
+
+A mounted snapshot cannot be forgotten (`kBusy`), since its blocks would be freed under it: the
+live format counts the formats reading each snapshot, which `Format::detached` lets go of when the
+mount is withdrawn. `Vfs.forget` therefore withdraws a mount of the snapshot first, as a removed
+volume's is, so files open on it fail with `kCanceled`; so does withdrawing the volume itself. The
+mount table lists a mounted snapshot with its name and the volume it is a snapshot of
+(`Mount.snapshot` and `snapshotOf` in [vfs.capnp](vfs/vfs.capnp)), with an identity of its own,
+the volume's with `@` and the name, which never names the user volume.
+
+### Reverting
+
+`FileSystem.revert` has the live volume return to its newest snapshot when it is next mounted,
+recorded in a commit of its own: the checkpoint names the snapshot (`Checkpoint::revert`), with
+`kFeatureReverting`, which every commit carries until a mount reverts, and a build that does not
+know refuses the volume rather than serving it unreverted. Only the newest: to go further back, the
+snapshots in between are forgotten first, as ZFS's rollback requires, since a dead list assumes
+one line of snapshots, each newer than the last. While a revert waits, no snapshot is taken and the
+one it waits for is not forgotten; an empty name takes it back.
+
+A mount that finds one reverts before it reads anything else from the volume
+(`DesktopFormat::revertLive`):
+
+- It frees every block born after the snapshot that the live volume uses: the object table's nodes
+  and blocks born since, and in each table block born since, every object's tree from its root down,
+  skipping each node born no later than the snapshot, which names nothing born later.
+- It drops the live dead list and the kept list, whose blocks the snapshot holds and the volume now
+  uses again, without moving their entries anywhere.
+- The object table becomes the snapshot's, and the object map is made from it, which the next commit
+  writes in place of the one the checkpoint names.
+- The intent log is not replayed, since it recorded what the revert undoes; the commit frees its
+  first block with the rest.
+
+The first mount records it with a commit before serving anything (`DesktopFormat::verify`), so the
+next does not revert again; on a device that cannot be written, every mount reverts in memory. A
+volume the VFS can let go of is withdrawn as a removed disk's volume is and mounted again at once,
+reverted (`Vfs.revert`), and files open on it fail with `kCanceled`. The user volume reverts when
+the system next starts: nothing writes it then until the session does, and everything written to it
+until then is lost.
+
+### The snapshot command
+
+`snapshot` ([snapshot.cpp](../apps/disks/snapshot.cpp)) names a volume by any path on it, as
+`fsck` does:
+
+```sh
+snapshot list
+snapshot take /User before-the-upgrade
+snapshot mount /User before-the-upgrade
+snapshot revert /User before-the-upgrade
+```
+
+`list` prints each snapshot, when it was taken, what forgetting it would free, where it is mounted,
+and whether the volume returns to it, for every volume or the one named; `take`, `forget`, `mount`,
+`unmount`, and `revert`, with `--cancel` to take a revert back, change them. Listing needs only
+the mount, as `Vfs.space` does. Everything else needs `vfs:snapshot`, which only the command and
+the suite declare and a command line does not pass on, since forgetting and reverting lose what
+a snapshot was kept for, so it is run from the launcher's Run row
+([bounded launches](../library/loader.md#bounded-launches)).
+
+### Testing snapshots
+
+`useSnapshots`, on the build's data volume through `FileSystem`, keeps the volume, writes with it
+held, frees what was written since, forgets it, and with two snapshots checks that a file removed
+while both held it is the newer's alone, which forgetting the newer frees whatever happens to the
+older. It leaves `kept-across-boots`, which the next run finds read back from the volume.
+`keepsSnapshots`, in `useFormatting` on `Format.disk`'s volume through the `snapshot` command,
+mounts a snapshot and reads what the volume held when it was taken, with no file written after it
+and no write taken; forgets it while it is mounted; and reverts the volume, which comes back
+mounted again with what was written since gone and its space returned.
 
 ## Removed open files
 

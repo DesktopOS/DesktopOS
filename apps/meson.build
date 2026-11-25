@@ -565,6 +565,13 @@ program_schemas += {
 tool_programs += ['fsck']
 package_manifests += files('disks/fsck.json')
 
+# Takes, lists, forgets, mounts and reverts to snapshots through the namespace; see
+# services/storage.md#snapshots.
+program_sources += {'snapshot': files('disks/snapshot.cpp')}
+program_schemas += {'snapshot': ['vfs', 'service_registry', 'logger']}
+tool_programs += ['snapshot']
+package_manifests += files('disks/snapshot.json')
+
 # Locks the session, sets the password through the Lock service, and unlocks an encrypted volume
 # with its password or recovery key; see services/lock.md.
 program_sources += {'lock': files('lock/lock.cpp') + lock_slots_source}

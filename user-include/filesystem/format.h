@@ -148,6 +148,23 @@ struct Encryption {
   std::string stopped;
 };
 
+// One snapshot of a volume (Format::listSnapshots).
+struct SnapshotInfo {
+  std::string name;
+
+  // When it was taken, in seconds since the epoch, and the generation it keeps.
+  uint64_t time = 0;
+  uint64_t generation = 0;
+
+  // Blocks only it holds, the format's, which forgetting it would free.
+  uint64_t held = 0;
+
+  // Whether it is mounted (Format::openSnapshot), and whether the next mount of the volume reverts
+  // to it (Format::revert).
+  bool mounted = false;
+  bool reverting = false;
+};
+
 struct Extent {
   // Device block and consecutive byte length. Block zero with nonzero length is a hole;
   // zero length marks the end of the file.
@@ -754,33 +771,60 @@ public:
     co_return true;
   }
 
-  // Records the volume's current state under a name.
+  // Records the volume's current state under a name, `when` in seconds since the epoch.
   //
   // Instant without deferring work: a format that never overwrites already has every block of the
   // current state on disk, so a snapshot is just a named root. Formats that overwrite cannot
-  // support this (the default refuses).
+  // support this (the default answers kNoCall).
   //
   // The cost comes later: a block a later write stops using may still belong to the snapshot, so
   // it stays in use until the snapshot is forgotten; see `forgetSnapshot` and services/storage.md.
-  virtual base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) {
+  // kExists for a name it has, kInvalid for one it cannot keep, kNoMemory without the room a
+  // snapshot needs, and kBusy while the volume converts or waits to revert.
+  virtual base::Async<SystemCallError> snapshot(Reader &reader, const std::string &name,
+                                                uint64_t when) {
     (void)reader, (void)name, (void)when;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
-  // Every snapshot on the volume, oldest first.
-  virtual base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) {
+  // Every snapshot on the volume, oldest first. False for a format without snapshots.
+  virtual base::Async<bool> listSnapshots(Reader &reader, std::vector<SnapshotInfo> &into) {
     (void)reader, (void)into;
-    co_return true;
+    co_return false;
   }
 
   // Deletes a snapshot and frees whatever nothing else uses.
   //
   // The cost of keeping the snapshot is paid here: desktopfs walks the list of blocks the volume
-  // stopped using while it was held, so this costs in proportion to what changed since.
-  virtual base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) {
+  // stopped using while it was held, so this costs in proportion to what changed since. kNotFound
+  // for a name it has not, and kBusy while the snapshot is mounted or the volume waits to revert to
+  // it.
+  virtual base::Async<SystemCallError> forgetSnapshot(Reader &reader, const std::string &name) {
     (void)reader, (void)name;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
+
+  // Has the volume's next mount return it to the snapshot `name`, which must be its newest, before
+  // it serves anything; an empty name takes back a revert asked for before. Durable once answered.
+  // Everything the volume holds that the snapshot does not is lost then, as is everything written
+  // meanwhile. kNotFound for a name it has not, kInvalid for one that is not the newest. See
+  // services/storage.md#reverting.
+  virtual base::Async<SystemCallError> revert(Reader &reader, const std::string &name) {
+    (void)reader, (void)name;
+    co_return SystemCallError::kNoCall;
+  }
+
+  // A format reading the snapshot `name` as a volume of its own, read-only, which a Volume over
+  // another Reader of the same device probes and serves. The snapshot cannot be forgotten until
+  // that format is detached(). kNotFound for a name the volume has not.
+  virtual base::Async<SystemCallError> openSnapshot(Reader &reader, const std::string &name,
+                                                    std::unique_ptr<Format> &into) {
+    (void)reader, (void)name, (void)into;
+    co_return SystemCallError::kNoCall;
+  }
+
+  // The volume is no longer served: its device went, or what it is a snapshot of let it go.
+  virtual void detached() {}
 
   // How much space the volume has. False if the format cannot say (an in-memory archive has no free
   // space and no way to get any); not an error.

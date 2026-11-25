@@ -136,6 +136,8 @@ constexpr size_t kCheckConvertFrom = 88;
 constexpr size_t kCheckConvertTo = 90;
 constexpr size_t kCheckConvertObject = 96;
 constexpr size_t kCheckConvertIndex = 104;
+constexpr size_t kCheckHeld = 112;
+constexpr size_t kCheckRevert = 120;
 constexpr size_t kCheckTable = 128;
 constexpr size_t kCheckObjects = 256;
 constexpr size_t kCheckMap = 384;
@@ -171,6 +173,7 @@ constexpr size_t kFreedBirth = 8;
 
 constexpr size_t kSnapshotGeneration = 0;
 constexpr size_t kSnapshotTime = 8;
+constexpr size_t kSnapshotHeld = 16;
 constexpr size_t kSnapshotKind = 24;
 constexpr size_t kSnapshotNameLength = 26;
 constexpr size_t kSnapshotUuid = 32;
@@ -573,6 +576,14 @@ bool readCheckpointBody(const uint8_t *block, Checkpoint &into) {
   into.convertTo = read16(block + kCheckConvertTo);
   into.convertObject = read64(block + kCheckConvertObject);
   into.convertIndex = read64(block + kCheckConvertIndex);
+  into.held = read64(block + kCheckHeld);
+  into.revert = read64(block + kCheckRevert);
+
+  // A revert recorded without the feature, or the feature with none, is no checkpoint any writer
+  // made either.
+  if (((into.features & kFeatureReverting) != 0) != (into.revert != 0)) {
+    return false;
+  }
 
   // A conversion between one generation and itself, or recorded without the feature, is no
   // checkpoint any writer made, as a wrong key's body is not.
@@ -624,6 +635,8 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write16(block + kCheckConvertTo, from.convertTo);
   write64(block + kCheckConvertObject, from.convertObject);
   write64(block + kCheckConvertIndex, from.convertIndex);
+  write64(block + kCheckHeld, from.held);
+  write64(block + kCheckRevert, from.revert);
   writeObjectHeader(block + kCheckTable, from.table);
   writeObjectHeader(block + kCheckObjects, from.objects);
   writeObjectHeader(block + kCheckMap, from.map);
@@ -820,6 +833,7 @@ bool readSnapshot(const uint8_t *at, Snapshot &into) {
   }
 
   into.time = read64(at + kSnapshotTime);
+  into.held = read64(at + kSnapshotHeld);
   into.kind = read16(at + kSnapshotKind);
   memcpy(into.uuid, at + kSnapshotUuid, kUuidSize);
   memcpy(into.source, at + kSnapshotSource, kUuidSize);
@@ -832,6 +846,7 @@ void writeSnapshot(uint8_t *at, const Snapshot &from) {
   memset(at, 0, kSnapshotRecordSize);
   write64(at + kSnapshotGeneration, from.generation);
   write64(at + kSnapshotTime, from.time);
+  write64(at + kSnapshotHeld, from.held);
   write16(at + kSnapshotKind, from.kind);
   memcpy(at + kSnapshotUuid, from.uuid, kUuidSize);
   memcpy(at + kSnapshotSource, from.source, kUuidSize);

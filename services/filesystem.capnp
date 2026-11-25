@@ -67,20 +67,37 @@ interface FileSystem {
       (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text, readOnly :Bool,
        format :Text);
 
-  # Creates a named snapshot. kNoCall means unsupported, kExists a duplicate name,
-  # kInvalid an invalid name, and kNotFound an unknown source. Later writes retain
-  # blocks reachable by the snapshot until forget reclaims them.
+  # Creates a named snapshot, written back first. kNoCall means unsupported, kExists a duplicate
+  # name, kInvalid an invalid name, kNotFound an unknown source, kNoMemory a volume without the room
+  # a snapshot needs, kBusy one converting to another key or waiting to revert, and kAccessDenied
+  # one read-only or locked. Later writes retain blocks reachable by the snapshot until forget
+  # reclaims them. See services/storage.md#snapshots.
   snapshot @2 (source :Text, name :Text) -> ();
 
   # The snapshots of `source`, oldest first. Empty for formats without snapshots.
-  snapshots @3 (source :Text) -> (names :List(Text));
+  snapshots @3 (source :Text) -> (snapshots :List(Snapshot));
 
   # Drops a snapshot and reclaims whatever no live root still uses.
   #
   # Where a snapshot's cost is paid: desktopfs walks the blocks the volume stopped using while it
   # was held, so this costs in proportion to what changed since. kNotFound if the volume has no
-  # snapshot by that name.
+  # snapshot by that name, and kBusy for one mounted (openSnapshot) or that the volume waits to
+  # revert to.
   forget @4 (source :Text, name :Text) -> ();
+
+  # Mounts the snapshot `name` of `source` as a source of its own, read-only, which mount, probe,
+  # space and unmount then take; its label is the volume's. kNotFound if the volume has no snapshot
+  # by that name, kExists if it is mounted already, and kNoCall for a format without snapshots.
+  # Unmounting it lets it be forgotten. See services/storage.md#mounting-a-snapshot.
+  openSnapshot @15 (source :Text, name :Text) -> (snapshot :Text);
+
+  # Has the next mount of `source` return it to its newest snapshot, `name`, before serving anything,
+  # recorded on the volume before this answers; with an empty name, takes back a revert asked for
+  # before. Everything written since the snapshot, and until the volume is next mounted, is lost.
+  # kNotFound if there is no such snapshot, or no revert to take back, kInvalid for a snapshot that
+  # is not the newest, and kAccessDenied for a volume read-only or locked. See
+  # services/storage.md#reverting.
+  revert @16 (source :Text, name :Text) -> ();
 
   # Probes a source and reports its format and volume identity. VFS asks registered
   # filesystem services and mounts through the first match. Successful probing retains
@@ -174,6 +191,23 @@ interface FileSystem {
   encryption @14 (source :Text) ->
       (key :UInt16, converting :Bool, from :UInt16, done :UInt64, total :UInt64,
        rewritten :UInt64, stopped :Text);
+}
+
+# One snapshot of a volume, as FileSystem.snapshots lists it.
+struct Snapshot {
+  name @0 :Text;
+
+  # When it was taken, in Unix seconds, and the generation of the volume it keeps.
+  time @1 :UInt64;
+  generation @2 :UInt64;
+
+  # The blocks, of FileSystem.space's size, that only it holds, which forgetting it would free.
+  heldBlocks @3 :UInt64;
+
+  # Whether it is mounted (FileSystem.openSnapshot), and whether the volume returns to it when next
+  # mounted (FileSystem.revert).
+  mounted @4 :Bool;
+  reverting @5 :Bool;
 }
 
 # Directory operations resolve one component relative to the supplied channel.

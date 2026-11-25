@@ -30,6 +30,7 @@ from desktopfs import (
     CHECKPOINT,
     CHECKPOINT_CHECK_OFFSET,
     CHECKPOINT_COUNT,
+    CHECKPOINT_COUNTED,
     CHECKPOINT_DAMAGED,
     CHECKPOINT_DEAD_OFFSET,
     CHECKPOINT_FIRST,
@@ -690,6 +691,8 @@ def build(
         bytes(4),
         0,
         0,
+        0,
+        0,
     )
     for offset, encoded in (
         (CHECKPOINT_TABLE_OFFSET, table_header),
@@ -981,7 +984,7 @@ class Volume:
             _,
             *converting,
         ) = CHECKPOINT.unpack_from(data, 0)
-        convert_from, convert_to, _, convert_object, convert_index = converting
+        convert_from, convert_to, _, convert_object, convert_index, self.held, self.revert = converting
         self.converting = None
         if features & FEATURE_CONVERTING:
             self.converting = (convert_from, convert_to, convert_object, convert_index)
@@ -1153,19 +1156,23 @@ class Volume:
 
     def snapshots(self) -> list[tuple[str, int, Header, Header]]:
         """The volume's snapshots, oldest first: a name, a generation, the root it refers to, and its dead list."""
+        return [(name, generation, table, dead) for name, generation, table, dead, _ in self.snapshot_records()]
+
+    def snapshot_records(self) -> list[tuple[str, int, Header, Header, int]]:
+        """The snapshots as snapshots() lists them, each with how many blocks its record says it alone holds."""
         data = self.read(self.snapshot_table)
         found = []
 
         for at in range(0, len(data) - SNAPSHOT_RECORD_SIZE + 1, SNAPSHOT_RECORD_SIZE):
             record = data[at : at + SNAPSHOT_RECORD_SIZE]
-            generation, _, _, _, length, _, _, _ = SNAPSHOT_HEAD.unpack_from(record, 0)
+            generation, _, held, _, length, _, _, _ = SNAPSHOT_HEAD.unpack_from(record, 0)
             if not generation:
                 continue
 
             name = record[SNAPSHOT_NAME_OFFSET : SNAPSHOT_NAME_OFFSET + length]
             table = unpack_header(record, SNAPSHOT_TABLE_OFFSET)
             dead = unpack_header(record, SNAPSHOT_DEAD_OFFSET)
-            found.append((name.decode(errors="replace"), generation, table, dead))
+            found.append((name.decode(errors="replace"), generation, table, dead, held))
 
         return sorted(found, key=lambda snapshot: snapshot[1])
 
@@ -1291,6 +1298,31 @@ class Volume:
         previous = 0
         owners = [(f'the snapshot "{name}"', generation, dead) for name, generation, _, dead in snapshots]
         owners.append(("the volume", None, self.dead))
+
+        # What forgetting each snapshot would free, which its record says, or for the newest the checkpoint: the entries
+        # of the list that follows it born after the snapshot before it. Counted from the lists while the checkpoint
+        # says the counts are kept, which a build that does not keep them leaves unsaid.
+        records = self.snapshot_records()
+        expected = [0] * len(records)
+        for owner_at, (_, _, dead) in enumerate(owners):
+            for _, birth in self.dead_list(dead, structures):
+                if owner_at and birth > (records[owner_at - 2][1] if owner_at >= 2 else 0):
+                    expected[owner_at - 1] += 1
+        if records and (self.checkpoint_flags & CHECKPOINT_COUNTED):
+            recorded_counts = [held for *_, held in records[:-1]] + [self.held]
+            for (name, *_), wanted, found in zip(records, expected, recorded_counts):
+                if wanted != found:
+                    self.complain(f'the snapshot "{name}" is said to hold {found} block(s) alone, and holds {wanted}')
+        if not records and self.held:
+            self.complain(f"the checkpoint says its newest snapshot holds {self.held} block(s), and it has none")
+
+        # A revert the next mount makes, to the newest snapshot.
+        if self.revert:
+            if not records or records[-1][1] != self.revert:
+                self.complain(f"the volume is to revert to generation {self.revert}, which is not its newest snapshot")
+            else:
+                self.notes.append(f'the next mount reverts it to the snapshot "{records[-1][0]}"')
+
         for owner, generation, dead in owners:
             for block, birth in self.dead_list(dead, structures):
                 if birth > previous:
@@ -1490,10 +1522,12 @@ class Volume:
         print(f"{self.label or '(no label)'}  {self.uuid}  {self.blocks} blocks of {BLOCK_SIZE}")
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
 
-        for name, generation, table, dead in self.snapshots():
+        records = self.snapshot_records()
+        for at, (name, generation, table, dead, held) in enumerate(records):
+            alone = self.held if at == len(records) - 1 else held
             print(
                 f'  kept as "{name}" at generation {generation}, {table.size // OBJECT_HEADER_SIZE} objects, '
-                f"{dead.size // FREED.size} on its dead list"
+                f"{dead.size // FREED.size} on its dead list, {alone} block(s) held by it alone"
             )
 
         def descend(number: int, indent: str) -> None:
@@ -1793,6 +1827,13 @@ def main() -> int:
             sys.stderr.write(
                 f"mkdesktopfs: {options.update} holds {records} change(s) in its intent log that no checkpoint holds; "
                 "mount it once, which applies them, before updating it\n"
+            )
+            return 1
+        # Its live tree is not what a mount serves, which reverts it first.
+        if existing.revert:
+            sys.stderr.write(
+                f"mkdesktopfs: {options.update} is to be reverted to a snapshot; mount it once, which reverts it, "
+                "before updating it\n"
             )
             return 1
         # Written again under the key it was under, with its key area as it was, which a volume converting is under

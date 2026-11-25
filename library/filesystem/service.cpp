@@ -226,12 +226,8 @@ public:
     }
 
     std::string name = context.params().getName().cStr();
-    if (!co_await known->volume->snapshot(name)) {
-      // One answer for a format that keeps nothing and one for a name it will not keep, told apart
-      // by asking what it does keep: a format that cannot answers with nothing, always.
-      std::vector<std::string> kept;
-      auto keeps = co_await known->volume->listSnapshots(kept);
-      context.fail(keeps ? SystemCallError::kInvalid : SystemCallError::kNoCall);
+    if (auto status = co_await known->volume->snapshot(name); status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -248,17 +244,106 @@ public:
       co_return;
     }
 
-    std::vector<std::string> kept;
-    if (!co_await known->volume->listSnapshots(kept)) {
-      context.fail(SystemCallError::kUnexpected);
+    // A format without snapshots has none to list.
+    std::vector<SnapshotInfo> kept;
+    (void)co_await known->volume->listSnapshots(kept);
+
+    auto listed = context.results().initSnapshots(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < kept.size(); ++index) {
+      listed[index].setName(kept[index].name.c_str());
+      listed[index].setTime(kept[index].time);
+      listed[index].setGeneration(kept[index].generation);
+      listed[index].setHeldBlocks(kept[index].held);
+      listed[index].setMounted(kept[index].mounted);
+      listed[index].setReverting(kept[index].reverting);
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  // A second Volume, over a reader of its own on the same partition, serving a format the volume's
+  // own made for the snapshot, which reads nothing that changes while the snapshot is kept. Named
+  // as its volume's source with the snapshot's name after it, which no partition's name holds.
+  base::rpc::Handled openSnapshot(OpenSnapshotContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    std::string name = context.params().getName().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known || !volumes_) {
+      context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto listed = context.results().initNames(static_cast<unsigned>(kept.size()));
-    for (unsigned index = 0; index < kept.size(); ++index) {
-      listed.set(index, kept[index].c_str());
+    auto source = wanted + "@" + name;
+    for (const auto &mounted : mounted_) {
+      if (mounted->active && (mounted->name == source)) {
+        context.fail(SystemCallError::kExists);
+        co_return;
+      }
     }
 
+    std::unique_ptr<Format> format;
+    if (auto status = co_await known->volume->openSnapshot(name, format);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    auto request = volumes_->openRequest();
+    request.setName(wanted.c_str());
+    auto opened = co_await request.send();
+    std::unique_ptr<Volume> volume;
+    try {
+      volume = opened.ok()
+                   ? std::make_unique<Volume>(
+                         executor_, std::move(format),
+                         std::make_unique<Reader>(executor_, opened.handles.volume.release()))
+                   : nullptr;
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("Reading a snapshot of %s failed: %s.", wanted.c_str(),
+                              thrown.what());
+    }
+    if (!volume) {
+      if (format) {
+        format->detached();
+      }
+      context.fail(opened.ok() ? SystemCallError::kUnexpected : opened.status());
+      co_return;
+    }
+
+    // Detached if it does not mount, which lets the snapshot be forgotten again.
+    if (!co_await volume->mount()) {
+      volume->detach();
+      retired_.push_back(std::move(volume));
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+    volume->restrict();
+
+    desktop::base::logInfo("%s's snapshot \"%s\" is mounted as %s.", wanted.c_str(), name.c_str(),
+                           source.c_str());
+    auto mounted = std::make_unique<Mounted>();
+    mounted->name = source;
+    mounted->volume = std::move(volume);
+    mounted_.push_back(std::move(mounted));
+    context.results().setSnapshot(source.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled revert(RevertContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::string name = context.params().getName().cStr();
+    if (auto status = co_await known->volume->revert(name); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
     context.reply();
     co_return;
   }
@@ -347,8 +432,9 @@ public:
     }
 
     std::string name = context.params().getName().cStr();
-    if (!co_await known->volume->forgetSnapshot(name)) {
-      context.fail(SystemCallError::kNotFound);
+    if (auto status = co_await known->volume->forgetSnapshot(name);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -441,7 +527,7 @@ public:
         // Offline first: a crossed probe cannot find this mount once detach starts.
         mounted->active = false;
         mounted->volume->detach();
-        desktop::base::logInfo("Unmounted %s after its device disappeared.", wanted.c_str());
+        desktop::base::logInfo("Unmounted %s.", wanted.c_str());
         context.reply();
         co_return;
       }

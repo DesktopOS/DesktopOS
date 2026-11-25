@@ -149,9 +149,12 @@ constexpr uint16_t kChecksSha256 = 2;
 // kFeatureMirrored: blocks may have copies at their partners, which freeing a block frees too.
 // kFeatureConverting: the volume is part way through being converted to another key generation,
 // which the checkpoint's convert fields describe, so blocks are under two.
+// kFeatureReverting: the next mount returns the live volume to the snapshot Checkpoint::revert
+// names before serving anything, which a build that ignored it would serve unreverted.
 constexpr uint64_t kFeatureMirrored = 1 << 0;
 constexpr uint64_t kFeatureConverting = 1 << 1;
-constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting;
+constexpr uint64_t kFeatureReverting = 1 << 2;
+constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting | kFeatureReverting;
 
 // Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of
 // two, flipped. Each of the two is the other's partner, and a run of blocks inside one aligned
@@ -317,8 +320,8 @@ struct Checkpoint {
   // the host writer or EmptyVolume writes. See services/storage.md#the-intent-log.
   uint64_t log = 0;
 
-  // kCheckpointDiscarded and kCheckpointDamaged, or neither. Zero in a volume the host writer or
-  // EmptyVolume writes.
+  // kCheckpointDiscarded, kCheckpointDamaged and kCheckpointCounted. Zero in a volume the host
+  // writer or EmptyVolume writes.
   uint64_t flags = 0;
 
   // When a scrub last went over the whole volume, in nanoseconds since the epoch, or zero for one
@@ -334,6 +337,15 @@ struct Checkpoint {
   uint16_t convertTo = 0;
   uint64_t convertObject = 0;
   uint64_t convertIndex = 0;
+
+  // How many blocks the newest snapshot alone holds, which forgetting it would free: the entries of
+  // the live volume's dead list born after the snapshot before it. Every other snapshot's count is
+  // in its record (Snapshot::held). Zero with no snapshot. See services/storage.md#snapshots.
+  uint64_t held = 0;
+
+  // With kFeatureReverting, the generation of the snapshot the next mount returns the live volume
+  // to; zero without it. See services/storage.md#reverting.
+  uint64_t revert = 0;
 
   ObjectHeader table;
 
@@ -364,6 +376,11 @@ constexpr uint64_t kCheckpointDiscarded = 1;
 // A scrub found damage it could not repair: a block no copy of which matched its pointer. Every
 // mount logs it, until a scrub over the whole volume finds none. See services/storage.md#scrubbing.
 constexpr uint64_t kCheckpointDamaged = 2;
+
+// The snapshots' counts of what each alone holds (Snapshot::held and Checkpoint::held) are current.
+// A build that does not keep them writes checkpoints without this, and a mount of one that holds
+// snapshots counts them again from the dead lists.
+constexpr uint64_t kCheckpointCounted = 4;
 
 // The intent log. Each block holds this header, then records, and is written whole, once, to the
 // block the one before named as `next`, so a torn write fails its check and ends the log.
@@ -419,6 +436,12 @@ struct Snapshot {
 
   // In nanoseconds since the epoch.
   uint64_t time = 0;
+
+  // How many blocks only this snapshot holds, which forgetting it would free: the entries of the
+  // dead list of what follows it, the next snapshot, born after the one before it. The newest
+  // snapshot's is the checkpoint's (Checkpoint::held), since the live volume's dead list grows with
+  // every commit; its record keeps zero.
+  uint64_t held = 0;
 
   uint16_t kind = kSnapshotTaken;
 

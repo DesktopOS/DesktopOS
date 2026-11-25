@@ -32,6 +32,7 @@
     "policy:manage",
     "vfs:policy",
     "vfs:unlock",
+    "vfs:snapshot",
     "lock",
     "loader:open",
     "loader:signal",

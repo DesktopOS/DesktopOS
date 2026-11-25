@@ -97,6 +97,43 @@ interface Vfs {
   encryption @12 (target :Text) ->
       (key :UInt16, converting :Bool, from :UInt16, done :UInt64, total :UInt64,
        rewritten :UInt64, stopped :Text);
+
+  # The snapshots of the volume mounted at `target`, oldest first, as FileSystem.snapshots lists
+  # them, and the size of the blocks their counts are in. Of the mounts the caller can see, as
+  # space; kNotFound if nothing it can see is mounted there. Empty for a format without snapshots.
+  # See services/storage.md#snapshots.
+  snapshots @13 (target :Text) -> (snapshots :List(VolumeSnapshot), blockSize :UInt64);
+
+  # Takes and forgets snapshots of the volume mounted at `target`, as FileSystem.snapshot and forget
+  # do. Forgetting a snapshot that is mounted unmounts it first, which open files on it see as a
+  # removed volume. Only a caller given `vfs:snapshot` may ask, as for the rest below; kAccessDenied
+  # for any other, and kNotFound if nothing is mounted there.
+  snapshot @14 (target :Text, name :Text) -> ();
+  forget @15 (target :Text, name :Text) -> ();
+
+  # Mounts the snapshot `name` of the volume mounted at `target` under /Volumes, read-only, named
+  # "<label> (<name>)" or numbered after it, and answers where. kExists if it is mounted already.
+  # unmountSnapshot withdraws it again, given where it is mounted; kNotFound for any other target.
+  # See services/storage.md#mounting-a-snapshot.
+  mountSnapshot @16 (target :Text, name :Text) -> (mounted :Text);
+  unmountSnapshot @17 (target :Text) -> ();
+
+  # Has the volume mounted at `target` return to its newest snapshot, `name`, as FileSystem.revert
+  # does, or with an empty name takes that back. A volume the system can let go of is withdrawn and
+  # mounted again at once, reverted, which open files on it see as a removed volume; the user
+  # volume waits for the next start, which `restart` says. See services/storage.md#reverting.
+  revert @18 (target :Text, name :Text) -> (restart :Bool);
+}
+
+# One snapshot, as Vfs.snapshots lists it; see Snapshot in services/filesystem.capnp, whose name
+# a program reading both schemas would see twice.
+struct VolumeSnapshot {
+  name @0 :Text;
+  time @1 :UInt64;
+  generation @2 :UInt64;
+  heldBlocks @3 :UInt64;
+  mounted @4 :Bool;
+  reverting @5 :Bool;
 }
 
 # One mount, as the namespace made it.
@@ -142,4 +179,9 @@ struct Mount {
   # Whether it is the user volume the boot configuration names (user=), which /User links to once it
   # is unlocked, if it is encrypted. See services/storage.md#the-system-and-user-volumes.
   user @10 :Bool;
+
+  # For a snapshot mounted as a volume (Vfs.mountSnapshot), its name, and the target of the volume
+  # it is a snapshot of; empty for any other mount.
+  snapshot @11 :Text;
+  snapshotOf @12 :Text;
 }

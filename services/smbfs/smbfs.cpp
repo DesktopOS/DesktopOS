@@ -837,7 +837,7 @@ public:
   }
 
   base::rpc::Handled snapshots(SnapshotsContext context) override {
-    context.results().initNames(0);
+    context.results().initSnapshots(0);
     context.reply();
     co_return;
   }

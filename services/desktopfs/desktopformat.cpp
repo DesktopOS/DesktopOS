@@ -147,6 +147,11 @@ DesktopFormat::Busy::~Busy() {
 }
 
 base::Async<bool> DesktopFormat::probe(Reader &reader) {
+  // A snapshot mounted as a volume of its own has the live volume's superblock and keys already.
+  if (snapshotOf_) {
+    co_return co_await probeSnapshot(reader);
+  }
+
   auto blockSize = reader.blockSize();
   if (!blockSize || (desktopfs::kBlockSize % blockSize) || (blockSize > desktopfs::kBlockSize)) {
     co_return false;
@@ -326,6 +331,11 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
   ++leafGeneration_;
   freeObjects_.clear();
   dirty_ = false;
+  pendingFree_.clear();
+  deadPending_.clear();
+  halted_ = false;
+  reverted_.reset();
+  restated_.reset();
 
   if (checkpoint_.features & ~desktopfs::kKnownFeatures) {
     desktop::base::logError(
@@ -379,6 +389,57 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
                          table_.blocks)) {
     desktop::base::logError("The volume's object table could not be read.");
     co_return false;
+  }
+
+  // The snapshots and the live volume's dead list, held as the map is, for the commits and snapshot
+  // operations that change them. The newest snapshot's generation decides whether a block freed can
+  // be reused at once, and the one before it which of the dead list the newest alone holds.
+  snapshots_ = {};
+  snapshots_.header = checkpoint_.snapshots;
+  dead_ = {};
+  dead_.header = checkpoint_.dead;
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readTree(reader, snapshots_.header, snapshots_.header.blocks(), snapshots_.tree,
+                         snapshots_.blocks) ||
+      !co_await readTree(reader, dead_.header, dead_.header.blocks(), dead_.tree, dead_.blocks) ||
+      !co_await readSnapshots(reader, kept)) {
+    desktop::base::logError("The volume's snapshots could not be read.");
+    co_return false;
+  }
+
+  newest_ = kept.empty() ? uint64_t{0} : kept.back().generation;
+  previous_ = (kept.size() >= 2) ? kept[kept.size() - 2].generation : uint64_t{0};
+  held_ = checkpoint_.held;
+  revert_ = checkpoint_.revert;
+  if (!kept.empty() && !superblock_.sealed() &&
+      !(checkpoint_.flags & desktopfs::kCheckpointCounted) && !co_await recount(reader, kept)) {
+    desktop::base::logError("The volume's dead lists could not be read.");
+    co_return false;
+  }
+
+  // What orphans open when the volume stopped held that a snapshot may hold too. Nothing is open
+  // now, so each goes on the live dead list with the next commit, which writes the kept list
+  // empty.
+  keptEntries_.clear();
+  if (!co_await readDead(reader, checkpoint_.kept, kept_, keptEntries_)) {
+    desktop::base::logError("The volume's kept list could not be read.");
+    co_return false;
+  }
+
+  // A revert the volume waits for, made before anything is read from it, so nothing sees the
+  // files it undoes. Only to the newest snapshot, which nothing writes otherwise.
+  if (revert_) {
+    if (kept.empty() || (kept.back().generation != revert_) || superblock_.sealed()) {
+      desktop::base::logError("%s is to revert to generation %llu, which is not its newest "
+                              "snapshot.",
+                              superblock_.label.c_str(), static_cast<unsigned long long>(revert_));
+      co_return false;
+    }
+    if (!co_await revertLive(reader, kept.back())) {
+      desktop::base::logError("%s could not be returned to its snapshot.",
+                              superblock_.label.c_str());
+      co_return false;
+    }
   }
 
   // The root must exist for anything to mount. Reading it is also the first end-to-end check that
@@ -463,39 +524,6 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
                               superblock_.label.c_str());
   }
 
-  // The snapshots and the live volume's dead list, held as the map is, for the commits and snapshot
-  // operations that change them. The newest snapshot's generation decides whether a block freed can
-  // be reused at once.
-  snapshots_ = {};
-  snapshots_.header = checkpoint_.snapshots;
-  dead_ = {};
-  dead_.header = checkpoint_.dead;
-  std::vector<desktopfs::Snapshot> kept;
-  if (!co_await readTree(reader, snapshots_.header, snapshots_.header.blocks(), snapshots_.tree,
-                         snapshots_.blocks) ||
-      !co_await readTree(reader, dead_.header, dead_.header.blocks(), dead_.tree, dead_.blocks) ||
-      !co_await readSnapshots(reader, kept)) {
-    desktop::base::logError("The volume's snapshots could not be read.");
-    co_return false;
-  }
-
-  newest_ = 0;
-  for (const auto &one : kept) {
-    newest_ = std::max(newest_, one.generation);
-  }
-
-  pendingFree_.clear();
-  deadPending_.clear();
-  halted_ = false;
-
-  // What orphans open when the volume stopped held that a snapshot may hold too. Nothing is open
-  // now, so each goes on the live dead list with the next commit, which writes the kept list
-  // empty.
-  keptEntries_.clear();
-  if (!co_await readDead(reader, checkpoint_.kept, kept_, keptEntries_)) {
-    desktop::base::logError("The volume's kept list could not be read.");
-    co_return false;
-  }
   if (!superblock_.sealed() && !keptEntries_.empty()) {
     deadPending_.insert(deadPending_.end(), keptEntries_.begin(), keptEntries_.end());
     dirty_ = true;
@@ -506,6 +534,24 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
   if (!superblock_.sealed() && !co_await readFreeObjects(reader)) {
     desktop::base::logError("The volume's object map could not be read.");
     co_return false;
+  }
+
+  // Reverted, the numbers free are those the snapshot's table has free, which the next commit's map
+  // says. Its log recorded what the revert undoes, and is not replayed: the commit frees its block.
+  if (reverted_) {
+    freeObjects_.clear();
+    for (auto number = nextObject_; number-- > desktopfs::kFirstObject;) {
+      if (!((*reverted_)[static_cast<size_t>(number / 8)] & (1u << (number % 8)))) {
+        freeObjects_.push_back(number);
+      }
+    }
+    logNext_ = 0;
+    logSequence_ = 0;
+    logBlocks_.clear();
+    if (checkpoint_.log && (checkpoint_.log < superblock_.blockCount)) {
+      logBlocks_.push_back(checkpoint_.log);
+    }
+    co_return true;
   }
 
   // What fsync made durable since the checkpoint, applied before anything else reads the volume.
@@ -2820,7 +2866,17 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
 // The seal, the last check before a mount serves anything: a volume that does not match what it
 // was built as is not mounted.
 base::Async<bool> DesktopFormat::verify(Reader &reader) {
-  (void)reader;
+  // A volume returned to a snapshot as it was probed records that before it serves anything, so a
+  // mount after does not revert it again, where its device can be written.
+  if (reverted_ && !snapshotOf_ && !reader.readOnly()) {
+    auto held = co_await committing_->lock();
+    if (reverted_ && !co_await commitLocked(reader)) {
+      desktop::base::logWarning("%s was returned to its snapshot and could not record it; its next "
+                                "mount returns it again.",
+                                superblock_.label.c_str());
+    }
+  }
+
   if (!superblock_.sealed()) {
     co_return true;
   }
@@ -2865,6 +2921,13 @@ std::string DesktopFormat::seal() const {
 
 base::Async<bool> DesktopFormat::readSnapshots(Reader &reader,
                                                std::vector<desktopfs::Snapshot> &into) {
+  // Counted again at mount and not yet written, which is what the table holds as far as anything
+  // that changes it is concerned.
+  if (restated_) {
+    into = *restated_;
+    co_return true;
+  }
+
   std::vector<uint8_t> bytes;
   if (!co_await readData(reader, snapshots_.blocks, bytes)) {
     co_return false;
@@ -3003,39 +3066,47 @@ std::vector<uint8_t> encodeSnapshots(const std::vector<desktopfs::Snapshot> &fro
 }
 } // namespace
 
-base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &name, uint64_t when) {
-  if (halted_) {
-    co_return false;
+base::Async<SystemCallError> DesktopFormat::snapshot(Reader &reader, const std::string &name,
+                                                     uint64_t when) {
+  if (halted_ || snapshotOf_) {
+    co_return SystemCallError::kUnexpected;
   }
 
   if (name.empty() || (name.size() > desktopfs::kMaximumSnapshotName)) {
-    co_return false;
+    co_return SystemCallError::kInvalid;
   }
 
   auto held = co_await committing_->lock();
 
   // A snapshot would keep blocks under the key a conversion is leaving, which it could then not
-  // let go of.
+  // let go of; and a revert waiting for the next mount goes to the newest snapshot, which this
+  // would replace.
   if (converting_) {
     desktop::base::logWarning("%s is being converted to another key, and keeps no snapshot until "
                               "that is done.",
                               label_.c_str());
-    co_return false;
+    co_return SystemCallError::kBusy;
+  }
+  if (revert_) {
+    desktop::base::logWarning("%s is to revert to a snapshot when next mounted, and keeps no other "
+                              "until then.",
+                              label_.c_str());
+    co_return SystemCallError::kBusy;
   }
 
   // Commit everything first, so the kept root is one on the volume rather than only in memory.
   if (!co_await commitLocked(reader)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   std::vector<desktopfs::Snapshot> kept;
   if (!co_await readSnapshots(reader, kept)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   for (const auto &one : kept) {
     if (one.name == name) {
-      co_return false;
+      co_return SystemCallError::kExists;
     }
   }
 
@@ -3045,7 +3116,13 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
   if (free_ <= commitNeeds(nullptr, true) + deadSpace()) {
     desktop::base::logWarning("Keeping %s as \"%s\" needs room it does not have.", label_.c_str(),
                               name.c_str());
-    co_return false;
+    co_return SystemCallError::kNoMemory;
+  }
+
+  // The snapshot that was the newest stops gaining blocks it alone holds, and records how many,
+  // which the checkpoint kept for it.
+  if (!kept.empty()) {
+    kept.back().held = held_;
   }
 
   // The live volume's dead list goes with the snapshot. It lists what was freed since the snapshot
@@ -3062,51 +3139,81 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
 
   // An identity of its own, which a stream sent from it names.
   if (getentropy(kept.back().uuid, sizeof(kept.back().uuid))) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   Structure table;
   if (!co_await writeStructure(reader, encodeSnapshots(kept), false, table)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // From here nothing awaits until the commit that publishes it all. Blocks freed while the commit
   // above wrote, or since, may be in the checkpoint it wrote, which is now kept, so they wait on
-  // the new dead list rather than being reused.
+  // the new dead list rather than being reused: all but those no commit published, which have no
+  // birth and are in no checkpoint.
+  previous_ = newest_;
   newest_ = checkpoint_.generation;
-  deadPending_.insert(deadPending_.end(), pendingFree_.begin(), pendingFree_.end());
-  pendingFree_.clear();
+  held_ = 0;
+  std::erase_if(pendingFree_, [this](const desktopfs::Freed &entry) {
+    if (!entry.birth) {
+      return false;
+    }
+    deadPending_.push_back(entry);
+    return true;
+  });
   dead_ = {};
 
   giveStructure(snapshots_);
   snapshots_ = std::move(table);
+  restated_.reset();
   dirty_ = true;
-  co_return co_await commitLocked(reader);
+  co_return (co_await commitLocked(reader)) ? SystemCallError::kSuccess
+                                            : SystemCallError::kUnexpected;
 }
 
-base::Async<bool> DesktopFormat::listSnapshots(Reader &reader, std::vector<std::string> &into) {
+base::Async<bool> DesktopFormat::listSnapshots(Reader &reader, std::vector<SnapshotInfo> &into) {
   std::vector<desktopfs::Snapshot> kept;
   if (!co_await readSnapshots(reader, kept)) {
     co_return false;
   }
 
-  for (auto &one : kept) {
-    into.push_back(std::move(one.name));
+  for (size_t at = 0; at < kept.size(); ++at) {
+    auto &one = kept[at];
+    into.push_back(SnapshotInfo{
+        .name = std::move(one.name),
+        .time = one.time / desktopfs::kNanoseconds,
+        .generation = one.generation,
+        .held = (at + 1 == kept.size()) ? held_ : one.held,
+        .mounted = mountedSnapshots_->contains(one.generation),
+        .reverting = revert_ && (revert_ == one.generation),
+    });
   }
 
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::string &name) {
-  if (halted_) {
-    co_return false;
+namespace {
+
+// How many entries of a dead list were born after a generation.
+uint64_t bornAfter(const std::vector<desktopfs::Freed> &entries, uint64_t generation) {
+  return static_cast<uint64_t>(
+      std::count_if(entries.begin(), entries.end(), [generation](const desktopfs::Freed &entry) {
+        return entry.birth > generation;
+      }));
+}
+} // namespace
+
+base::Async<SystemCallError> DesktopFormat::forgetSnapshot(Reader &reader,
+                                                           const std::string &name) {
+  if (halted_ || snapshotOf_) {
+    co_return SystemCallError::kUnexpected;
   }
 
   auto held = co_await committing_->lock();
 
   std::vector<desktopfs::Snapshot> kept;
   if (!co_await readSnapshots(reader, kept)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   size_t at = 0;
@@ -3115,10 +3222,17 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
   }
 
   if (at == kept.size()) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
+  }
+
+  // A mounted snapshot is read from its blocks, which forgetting it would free; and the one a
+  // revert waits for has to be there when the volume is next mounted.
+  if (mountedSnapshots_->contains(kept[at].generation) || (revert_ == kept[at].generation)) {
+    co_return SystemCallError::kBusy;
   }
 
   auto previous = at ? kept[at - 1].generation : uint64_t{0};
+  auto earlier = (at >= 2) ? kept[at - 2].generation : uint64_t{0};
   auto newest = (at + 1 == kept.size());
 
   // The dead list of what follows this snapshot, the next one or the live volume: blocks freed
@@ -3132,7 +3246,7 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
   std::vector<desktopfs::Freed> before;
   if (!co_await readDead(reader, newest ? dead_.header : kept[at + 1].dead, following, after) ||
       !co_await readDead(reader, kept[at].dead, own, before)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   std::vector<desktopfs::Freed> list;
@@ -3142,8 +3256,24 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
   }
   list.insert(list.end(), before.begin(), before.end());
 
+  // What each neighbor now holds alone. The one before is followed by the merged list, and holds of
+  // it what was born after the one before that. The one after now comes after the one before, so it
+  // holds alone what of its follower's list was born after that one, which may be more than it
+  // held.
+  auto heldBefore = bornAfter(list, earlier);
+  uint64_t heldAfter = 0;
+  if (!newest) {
+    Structure beyond;
+    std::vector<desktopfs::Freed> entries;
+    if (!co_await readDead(reader, (at + 2 < kept.size()) ? kept[at + 2].dead : dead_.header,
+                           beyond, entries)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    heldAfter = bornAfter(entries, previous);
+  }
+
   // Written afresh, which needs room for the list while the two it replaces are still named. With a
-  // snapshot held, allocation for data leaves that room; see deadReserve.
+  // snapshot held, allocation for data leaves that room; see deadSpace.
   std::vector<uint8_t> bytes(list.size() * desktopfs::kFreedSize, 0);
   for (size_t index = 0; index < list.size(); ++index) {
     desktopfs::writeFreed(bytes.data(), static_cast<uint32_t>(index), list[index]);
@@ -3151,11 +3281,18 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
 
   Structure merged;
   if (!co_await writeStructure(reader, bytes, true, merged)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   if (!newest) {
     kept[at + 1].dead = merged.header;
+    kept[at + 1].held = (at + 2 < kept.size()) ? heldAfter : 0;
+  }
+  if (at && !newest) {
+    kept[at - 1].held = heldBefore;
+  }
+  if (at && newest) {
+    kept[at - 1].held = 0;
   }
   kept.erase(kept.begin() + static_cast<long>(at));
 
@@ -3169,7 +3306,7 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
         untake(placeOf(pointer));
       }
     }
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // From here nothing awaits until the commit that publishes it all. What is freed is still named
@@ -3179,10 +3316,13 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
   giveStructure(following);
   giveStructure(snapshots_);
   snapshots_ = std::move(table);
+  restated_.reset();
 
+  newest_ = kept.empty() ? uint64_t{0} : kept.back().generation;
+  previous_ = (kept.size() >= 2) ? kept[kept.size() - 2].generation : uint64_t{0};
   if (newest) {
-    newest_ = previous;
     dead_ = std::move(merged);
+    held_ = at ? heldBefore : 0;
 
     // Blocks freed since the last commit that were born after the snapshot before this one were
     // held only by this one.
@@ -3193,10 +3333,264 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
       pendingFree_.push_back(entry);
       return true;
     });
+  } else if (at + 2 == kept.size() + 1) {
+    // The snapshot after this one is the newest, which the checkpoint counts for.
+    held_ = heldAfter;
   }
 
   dirty_ = true;
-  co_return co_await commitLocked(reader);
+  co_return (co_await commitLocked(reader)) ? SystemCallError::kSuccess
+                                            : SystemCallError::kUnexpected;
+}
+
+base::Async<SystemCallError> DesktopFormat::revert(Reader &reader, const std::string &name) {
+  if (halted_ || snapshotOf_ || superblock_.sealed()) {
+    co_return SystemCallError::kUnexpected;
+  }
+
+  auto held = co_await committing_->lock();
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readSnapshots(reader, kept)) {
+    co_return SystemCallError::kUnexpected;
+  }
+
+  // Taken back, or asked for: the newest snapshot only, as ZFS's rollback has it, since a dead list
+  // assumes one line of snapshots, each newer than the last.
+  uint64_t wanted = 0;
+  if (name.empty()) {
+    if (!revert_) {
+      co_return SystemCallError::kNotFound;
+    }
+  } else {
+    auto found = std::find_if(kept.begin(), kept.end(),
+                              [&](const desktopfs::Snapshot &one) { return one.name == name; });
+    if (found == kept.end()) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (found + 1 != kept.end()) {
+      co_return SystemCallError::kInvalid;
+    }
+    wanted = found->generation;
+  }
+
+  // Recorded by a commit of its own, which every commit after carries until a mount reverts.
+  auto was = revert_;
+  revert_ = wanted;
+  dirty_ = true;
+  if (!co_await commitLocked(reader)) {
+    revert_ = was;
+    co_return SystemCallError::kUnexpected;
+  }
+
+  if (wanted) {
+    desktop::base::logInfo("%s returns to \"%s\" when it is next mounted.", label_.c_str(),
+                           name.c_str());
+  }
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<SystemCallError> DesktopFormat::openSnapshot(Reader &reader, const std::string &name,
+                                                         std::unique_ptr<Format> &into) {
+  if (snapshotOf_ || locked_) {
+    co_return SystemCallError::kInvalid;
+  }
+
+  std::vector<desktopfs::Snapshot> kept;
+  if (!co_await readSnapshots(reader, kept)) {
+    co_return SystemCallError::kUnexpected;
+  }
+  auto found = std::find_if(kept.begin(), kept.end(),
+                            [&](const desktopfs::Snapshot &one) { return one.name == name; });
+  if (found == kept.end()) {
+    co_return SystemCallError::kNotFound;
+  }
+
+  // A volume of its own, read through its own reader, of which only the snapshot's table is new:
+  // the superblock and the keys are the live volume's. See probeSnapshot.
+  auto format = std::make_unique<DesktopFormat>();
+  format->superblock_ = superblock_;
+  format->label_ = label_;
+  format->identifier_ = identifier_ + "@" + name;
+  format->ciphers_ = ciphers_;
+  format->checkpoint_.generation = found->generation;
+  format->checkpoint_.table = found->table;
+  format->snapshotOf_ = found->generation;
+  format->mountedIn_ = mountedSnapshots_;
+  ++(*mountedSnapshots_)[found->generation];
+  into = std::move(format);
+  co_return SystemCallError::kSuccess;
+}
+
+void DesktopFormat::detached() {
+  if (!mountedIn_) {
+    return;
+  }
+
+  auto known = mountedIn_->find(snapshotOf_);
+  if ((known != mountedIn_->end()) && !--known->second) {
+    mountedIn_->erase(known);
+  }
+  mountedIn_.reset();
+}
+
+base::Async<bool> DesktopFormat::probeSnapshot(Reader &reader) {
+  auto blockSize = reader.blockSize();
+  if (!blockSize || (desktopfs::kBlockSize % blockSize) || (blockSize > desktopfs::kBlockSize) ||
+      (superblock_.blockCount > reader.blockCount() / (desktopfs::kBlockSize / blockSize))) {
+    co_return false;
+  }
+  perBlock_ = desktopfs::kBlockSize / blockSize;
+
+  // The snapshot's table and nothing else: no map, since nothing is allocated; no dead lists or
+  // log, which are the live volume's. Its blocks stay as they are for as long as the snapshot is,
+  // which forgetting it waits for.
+  objects_.clear();
+  active_.clear();
+  leaves_.clear();
+  nextObject_ = checkpoint_.table.size / desktopfs::kObjectHeaderSize;
+  table_ = {};
+  table_.header = checkpoint_.table;
+  if (!co_await readTree(reader, table_.header, table_.header.blocks(), table_.tree,
+                         table_.blocks)) {
+    desktop::base::logError("The object table of %s's snapshot could not be read.", label_.c_str());
+    co_return false;
+  }
+
+  auto *root = co_await objectAt(reader, desktopfs::kObjectRoot);
+  if (!root || (root->header.type != desktopfs::kTypeDirectory)) {
+    desktop::base::logError("The root of %s's snapshot is missing or is not a directory.",
+                            label_.c_str());
+    co_return false;
+  }
+  rootMode_ = root->header.mode();
+
+  for (auto *mutex : {&committing_, &discardTurn_, &naming_, &scrubTurn_, &convertTurn_}) {
+    if (!*mutex) {
+      mutex->emplace(reader.executor());
+    }
+  }
+  discards_ = false;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::recount(Reader &reader, std::vector<desktopfs::Snapshot> &kept) {
+  // Each snapshot alone holds what of the list that follows it was born after the one before it.
+  for (size_t at = 0; at < kept.size(); ++at) {
+    Structure list;
+    std::vector<desktopfs::Freed> entries;
+    auto newest = (at + 1 == kept.size());
+    if (!co_await readDead(reader, newest ? checkpoint_.dead : kept[at + 1].dead, list, entries)) {
+      co_return false;
+    }
+    auto count = bornAfter(entries, at ? kept[at - 1].generation : uint64_t{0});
+    if (newest) {
+      held_ = count;
+      kept[at].held = 0;
+    } else {
+      kept[at].held = count;
+    }
+  }
+  restated_ = kept;
+  desktop::base::logInfo("%s's snapshots were counted again.", superblock_.label.c_str());
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::dropAfter(Reader &reader, const desktopfs::Pointer &root,
+                                           uint32_t levels, uint64_t after) {
+  // A node born no later than the snapshot names nothing born after it, since a change rewrites
+  // every node above it.
+  if (!root.block || (root.birth <= after)) {
+    co_return true;
+  }
+  eachBlock(root, [&](uint64_t block) { pendingFree_.push_back({block, root.birth}); });
+  if (!levels) {
+    co_return true;
+  }
+
+  uint8_t node[desktopfs::kBlockSize];
+  if (!co_await readBlock(reader, root, node)) {
+    co_return false;
+  }
+  for (uint32_t slot = 0; slot < desktopfs::kFanout; ++slot) {
+    if (!co_await dropAfter(reader, desktopfs::readPointer(node, slot), levels - 1, after)) {
+      co_return false;
+    }
+  }
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::revertLive(Reader &reader, const desktopfs::Snapshot &to) {
+  desktop::base::logInfo("%s returns to its snapshot \"%s\".", superblock_.label.c_str(),
+                         to.name.c_str());
+  auto after = to.generation;
+  auto drop = [&](const desktopfs::Pointer &pointer) {
+    if (pointer.block && (pointer.birth > after)) {
+      eachBlock(pointer, [&](uint64_t block) { pendingFree_.push_back({block, pointer.birth}); });
+    }
+  };
+
+  // What the live volume uses that was born since: the table's nodes and blocks, and in each table
+  // block born since, every object's tree from its root down to what was born no later.
+  for (const auto &level : table_.tree.levels) {
+    for (const auto &pointer : level) {
+      drop(pointer);
+    }
+  }
+  uint8_t block[desktopfs::kBlockSize];
+  for (const auto &pointer : table_.blocks) {
+    if (!pointer.block || (pointer.birth <= after)) {
+      continue;
+    }
+    drop(pointer);
+    if (!co_await readBlock(reader, pointer, block)) {
+      co_return false;
+    }
+    for (size_t at = 0; at + desktopfs::kObjectHeaderSize <= desktopfs::kBlockSize;
+         at += desktopfs::kObjectHeaderSize) {
+      desktopfs::ObjectHeader header;
+      if (desktopfs::readObjectHeader(block + at, header) &&
+          (header.type != desktopfs::kTypeNone) &&
+          !co_await dropAfter(reader, header.root, header.levels, after)) {
+        co_return false;
+      }
+    }
+  }
+
+  // The live dead list holds blocks the snapshot holds and the live volume now uses again, as does
+  // the kept list, which a mount would otherwise put on it.
+  giveStructure(dead_);
+  dead_ = {};
+  giveStructure(kept_);
+  kept_ = {};
+  keptEntries_.clear();
+
+  // The snapshot's table, and the object map made from it.
+  checkpoint_.table = to.table;
+  table_ = {};
+  table_.header = to.table;
+  std::vector<uint8_t> slots;
+  if (!co_await readTree(reader, table_.header, table_.header.blocks(), table_.tree,
+                         table_.blocks) ||
+      !co_await readData(reader, table_.blocks, slots)) {
+    co_return false;
+  }
+  nextObject_ = to.table.size / desktopfs::kObjectHeaderSize;
+  std::vector<uint8_t> bits(static_cast<size_t>((nextObject_ + 7) / 8), 0);
+  for (uint64_t number = 0; number < nextObject_; ++number) {
+    desktopfs::ObjectHeader header;
+    auto at = static_cast<size_t>(number * desktopfs::kObjectHeaderSize);
+    if ((number < desktopfs::kFirstObject) ||
+        ((at + desktopfs::kObjectHeaderSize <= slots.size()) &&
+         desktopfs::readObjectHeader(slots.data() + at, header) &&
+         (header.type != desktopfs::kTypeNone))) {
+      bits[static_cast<size_t>(number / 8)] |= static_cast<uint8_t>(1u << (number % 8));
+    }
+  }
+  reverted_ = std::move(bits);
+  held_ = 0;
+  revert_ = 0;
+  dirty_ = true;
+  co_return true;
 }
 
 base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
@@ -3205,6 +3599,11 @@ base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
   into.blockSize = desktopfs::kBlockSize;
   into.totalBlocks = superblock_.blockCount;
   into.files = objects_.size();
+
+  // A snapshot mounted as a volume has nothing free that it could use.
+  if (snapshotOf_) {
+    co_return true;
+  }
 
   // The in-memory map, so blocks this transaction allocated are already counted as used and blocks
   // it freed are not yet free (the previous checkpoint still references them). It lags by at most
@@ -3719,6 +4118,17 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     co_return true;
   }
 
+  // Snapshots counted again at mount, written first, as taking or forgetting one writes the table
+  // before the commit that publishes it. Left for a later commit if there is no room for it now.
+  if (restated_) {
+    Structure table;
+    if (co_await writeStructure(reader, encodeSnapshots(*restated_), false, table)) {
+      giveStructure(snapshots_);
+      snapshots_ = std::move(table);
+      restated_.reset();
+    }
+  }
+
   // Free numbers at the end of the table are trimmed, so a volume whose files were removed has a
   // shorter table rather than carrying cleared slots forever. Only the end: the table is indexed by
   // number, so a hole in the middle stays.
@@ -3948,6 +4358,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   }
 
   checkpoint_ = next;
+  held_ = next.held;
+  reverted_.reset();
   logNext_ = transaction.log;
   logSequence_ = 0;
   logBlocks_.clear();
@@ -4300,8 +4712,16 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.kept = transaction.keptWritten ? transaction.keptHeader : kept_.header;
   next.log = transaction.log;
   next.flags = (transaction.discarded ? desktopfs::kCheckpointDiscarded : 0) |
-               (damaged_ ? desktopfs::kCheckpointDamaged : 0);
+               (damaged_ ? desktopfs::kCheckpointDamaged : 0) | desktopfs::kCheckpointCounted;
   next.scrubbed = scrubbedAt_;
+
+  // What the newest snapshot alone holds, and a revert the next mount makes.
+  next.held = newest_ ? held_ + transaction.held : 0;
+  next.revert = revert_;
+  next.features &= ~desktopfs::kFeatureReverting;
+  if (revert_) {
+    next.features |= desktopfs::kFeatureReverting;
+  }
 
   // A conversion's progress, and the key that lets a mount read what it has got to, until the
   // commit that finishes it.
@@ -4359,7 +4779,7 @@ DesktopFormat::publishObjects(Reader &reader, Transaction &transaction,
   // The map as the last commit wrote it, with the bits of the slots this one writes, sized to the
   // table, so a number is in use exactly when the table this checkpoint names fills its slot.
   auto &bits = transaction.objectBits;
-  bits = objectBits_;
+  bits = reverted_ ? *reverted_ : objectBits_;
   bits.resize(static_cast<size_t>((transaction.objectCount + 7) / 8), 0);
   auto set = [&bits](uint64_t number, bool on) {
     auto &byte = bits[static_cast<size_t>(number / 8)];
@@ -4614,9 +5034,11 @@ base::Async<bool> DesktopFormat::publishDead(Reader &reader, Transaction &transa
     co_return false;
   }
 
+  // What of it the newest snapshot alone holds: born after the snapshot before it.
   for (size_t at = 0; at < transaction.dead.size(); ++at) {
     auto slot = had + at - first * kPerBlock;
     desktopfs::writeFreed(image.data(), static_cast<uint32_t>(slot), transaction.dead[at]);
+    transaction.held += (transaction.dead[at].birth > previous_) ? 1 : 0;
   }
 
   for (size_t at = 0; at < changed.size(); ++at) {

@@ -25622,12 +25622,27 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
 
     auto answer = co_await request.send();
     if (answer.ok()) {
-      for (auto name : answer.results().getNames()) {
-        names.push_back(name.cStr());
+      for (auto snapshot : answer.results().getSnapshots()) {
+        names.push_back(snapshot.getName().cStr());
       }
     }
 
     co_return names;
+  };
+
+  // How many blocks a snapshot alone holds, as the volume counts them.
+  auto heldBy = [&](const char *name) -> desktop::base::Async<uint64_t> {
+    auto request = fileSystem.snapshotsRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (answer.ok()) {
+      for (auto snapshot : answer.results().getSnapshots()) {
+        if (!strcmp(snapshot.getName().cStr(), name)) {
+          co_return snapshot.getHeldBlocks();
+        }
+      }
+    }
+    co_return ~uint64_t{0};
   };
 
   // Start with no snapshots, forgetting whatever earlier runs left.
@@ -25785,6 +25800,18 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     ok = ok && !unlink(path.c_str());
     ok = ok && !commitVolumes();
     auto removed = freeBytes(root);
+
+    // The file is held by the newer snapshot alone, which says so, the older having been taken
+    // before it was written: forgetting the newer frees it, and the older holds none of it.
+    auto newer = co_await heldBy("newer");
+    auto older = co_await heldBy("older");
+    constexpr uint64_t kFileBlocks = kLength / 4096;
+    debugf("  the newer snapshot holds %llu block(s) alone and the older %llu.\n",
+           static_cast<unsigned long long>(newer), static_cast<unsigned long long>(older));
+    if ((newer < kFileBlocks) || (newer > kFileBlocks + 64) || (older > 64)) {
+      debugf("  the snapshots do not count the removed file as the newer's alone.\n");
+      ok = false;
+    }
 
     ok = ok && co_await forget(newerFirst ? "newer" : "older");
     auto first = freeBytes(root);
@@ -26799,8 +26826,8 @@ static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
   request.setSource(source.c_str());
   auto answer = co_await request.send();
   if (answer.ok()) {
-    for (auto name : answer.results().getNames()) {
-      names.push_back(name.cStr());
+    for (auto snapshot : answer.results().getSnapshots()) {
+      names.push_back(snapshot.getName().cStr());
     }
   }
 
@@ -30788,6 +30815,115 @@ static std::string contentsOf(const std::string &path) {
   return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
+// Snapshots through the snapshot command (services/storage.md#snapshots): one mounted under
+// /Volumes reads what the volume held when it was taken, takes no writes, and is unmounted when it
+// is forgotten; and a volume reverted to its newest snapshot is withdrawn and mounted again holding
+// what the snapshot does, with what was written since gone and its space back.
+static int keepsSnapshots(const char *target) {
+  constexpr const char *kProgram = "/Desktop/Tools/snapshot";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Snapshots: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+  auto put = [](const std::string &path, const std::string &contents) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    auto ok = (descriptor >= 0) &&
+              (write(descriptor, contents.data(), contents.size()) ==
+               static_cast<ssize_t>(contents.size())) &&
+              !fsync(descriptor);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return ok;
+  };
+  auto run = [&](std::vector<std::string> arguments) {
+    arguments.insert(arguments.begin(), kProgram);
+    auto output = runToybox(arguments, code, failures);
+    logOutput("snapshot", output);
+    return output;
+  };
+
+  auto kept = std::string(target) + "/Kept.txt";
+  auto later = std::string(target) + "/Later.txt";
+  expect(put(kept, "before"), "writing the file to keep failed.");
+  run({"take", target, "first"});
+  expect(code == 0, "the volume was not kept.");
+  expect(put(kept, "after") && put(later, "written after the snapshot"),
+         "writing after the snapshot failed.");
+
+  auto listed = run({"list", target});
+  expect((code == 0) && (listed.find("first, taken") != std::string::npos),
+         "the snapshot was not listed.");
+
+  // Mounted, it reads as the volume was, and takes no writes.
+  auto mounted = run({"mount", target, "first"});
+  auto point = std::string(target) + " (first)";
+  expect((code == 0) && (mounted.find(point) != std::string::npos),
+         "the snapshot was not mounted where expected.");
+  expect(contentsOf(point + "/Kept.txt") == "before",
+         "the mounted snapshot does not read as the volume did.");
+  std::error_code error;
+  expect(!std::filesystem::exists(point + "/Later.txt", error),
+         "the mounted snapshot holds a file written after it.");
+  auto refused = open((point + "/New.txt").c_str(), O_WRONLY | O_CREAT, 0644);
+  expect((refused < 0) && (errno == EROFS || errno == EACCES),
+         "the mounted snapshot took a write.");
+  if (refused >= 0) {
+    close(refused);
+  }
+  expect(contentsOf(kept) == "after", "the volume does not read as written after the snapshot.");
+
+  // Forgotten while mounted, it is unmounted first.
+  run({"forget", target, "first"});
+  expect(code == 0, "the mounted snapshot was not forgotten.");
+  expect(!std::filesystem::exists(point, error), "a forgotten snapshot stayed mounted.");
+
+  // Reverted: what was written after the snapshot is gone, and its space back.
+  run({"take", target, "second"});
+  expect(code == 0, "the volume was not kept a second time.");
+  sync();
+  auto before = freeBytes(target);
+  auto gone = std::string(target) + "/Gone.bin";
+  expect(put(kept, "changed") && put(gone, std::string(512 * 1024, 'g')),
+         "writing before the revert failed.");
+  sync();
+  auto during = freeBytes(target);
+  run({"revert", target, "second"});
+  expect(code == 0, "the volume was not reverted.");
+
+  // Mounted again under its label.
+  std::string back;
+  timespec pause{0, 100 * 1000 * 1000};
+  for (unsigned attempt = 0; (attempt < 100) && (back != "after"); ++attempt) {
+    back = contentsOf(kept);
+    if (back != "after") {
+      nanosleep(&pause, nullptr);
+    }
+  }
+  expect(back == "after", "the reverted volume does not read as the snapshot did.");
+  expect(!std::filesystem::exists(gone, error) && std::filesystem::exists(later, error),
+         "the reverted volume holds a file written after the snapshot, or lost one before it.");
+  sync();
+  auto after = freeBytes(target);
+  debugf("  %llu bytes free when kept, %llu with a file written, %llu reverted.\n",
+         static_cast<unsigned long long>(before), static_cast<unsigned long long>(during),
+         static_cast<unsigned long long>(after));
+  expect(after + 128 * 1024 > before, "reverting did not give back what was written since.");
+
+  run({"revert", target, "nothing"});
+  expect(code != 0, "reverting to a snapshot the volume does not have succeeded.");
+  run({"forget", target, "second"});
+  expect(code == 0, "the snapshot reverted to was not forgotten.");
+  unlink(kept.c_str());
+  unlink(later.c_str());
+  return failures;
+}
+
 // A volume's metadata has a copy (services/storage.md#mirrored-metadata): with the block of the
 // root directory spoiled on the device, the directory reads from its copy, so a file committed in
 // it is listed and reads back as written. fsck's scrub (services/storage.md#scrubbing) then writes
@@ -31293,6 +31429,7 @@ static int useFormatting() {
 
   failures += keepsWhatFsyncLogged(kMount);
   failures += keepsWhatOrphansHeld(kMount);
+  failures += keepsSnapshots(kMount);
   failures += readsFromCopies(kMount, *partition);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);

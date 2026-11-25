@@ -3661,14 +3661,14 @@ base::Async<bool> Volume::flush() {
   co_return true;
 }
 
-base::Async<bool> Volume::snapshot(const std::string &name) {
-  if (state_->readOnly || state_->format->locked()) {
-    co_return false;
+base::Async<SystemCallError> Volume::snapshot(const std::string &name) {
+  if (state_->readOnly || state_->format->locked() || !state_->active) {
+    co_return SystemCallError::kAccessDenied;
   }
 
   // Flush everything written through mappings first, so the snapshot matches what readers see.
   if (!co_await state_->flushEverything()) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   co_return co_await state_->format->snapshot(*state_->reader, name, state_->now());
@@ -3696,23 +3696,39 @@ base::Async<bool> Volume::repair(bool holes, ScrubReport &into) {
   co_return repaired;
 }
 
-base::Async<bool> Volume::listSnapshots(std::vector<std::string> &into) {
+base::Async<bool> Volume::listSnapshots(std::vector<SnapshotInfo> &into) {
   if (state_->format->locked()) {
     co_return false;
   }
   co_return co_await state_->format->listSnapshots(*state_->reader, into);
 }
 
-base::Async<bool> Volume::forgetSnapshot(const std::string &name) {
-  if (state_->readOnly || state_->format->locked()) {
-    co_return false;
+base::Async<SystemCallError> Volume::forgetSnapshot(const std::string &name) {
+  if (state_->readOnly || state_->format->locked() || !state_->active) {
+    co_return SystemCallError::kAccessDenied;
   }
 
   if (!co_await state_->flushEverything()) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   co_return co_await state_->format->forgetSnapshot(*state_->reader, name);
+}
+
+// Not written back: what is written now is lost once the volume reverts.
+base::Async<SystemCallError> Volume::revert(const std::string &name) {
+  if (state_->readOnly || state_->format->locked() || !state_->active) {
+    co_return SystemCallError::kAccessDenied;
+  }
+  co_return co_await state_->format->revert(*state_->reader, name);
+}
+
+base::Async<SystemCallError> Volume::openSnapshot(const std::string &name,
+                                                  std::unique_ptr<Format> &into) {
+  if (state_->format->locked() || !state_->active) {
+    co_return SystemCallError::kAccessDenied;
+  }
+  co_return co_await state_->format->openSnapshot(*state_->reader, name, into);
 }
 
 void Volume::detach() {
@@ -3745,5 +3761,6 @@ void Volume::detach() {
   }
 
   state_->reader->cancel();
+  state_->format->detached();
 }
 } // namespace desktop::filesystem

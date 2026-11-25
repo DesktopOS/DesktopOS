@@ -82,7 +82,8 @@ std::string lostText(uint16_t type, const std::vector<std::pair<uint64_t, uint64
 
 base::Async<bool> DesktopFormat::scrub(Reader &reader, bool asked, bool writable,
                                        ScrubReport &into) {
-  if (locked_ || !committing_ || !scrubTurn_) {
+  // A snapshot mounted as a volume is gone over with the live volume, whose scrub reaches it.
+  if (locked_ || snapshotOf_ || !committing_ || !scrubTurn_) {
     co_return false;
   }
 

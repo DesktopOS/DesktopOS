@@ -39,6 +39,10 @@ namespace desktop::filesystem {
 // everything else; see obtain().
 class DesktopFormat : public Format {
 public:
+  // A snapshot's format lets the live volume forget it once it goes, whether or not it was
+  // detached.
+  ~DesktopFormat() override { detached(); }
+
   const char *name() const override { return "desktopfs"; }
 
   base::Async<bool> probe(Reader &reader) override;
@@ -51,8 +55,9 @@ public:
   base::Async<bool> verify(Reader &reader) override;
   std::string seal() const override;
 
-  // A sealed volume, which nothing may write. See Format::readOnly.
-  bool readOnly() const override { return superblock_.sealed(); }
+  // A sealed volume, which nothing may write, and a snapshot mounted as a volume. See
+  // Format::readOnly.
+  bool readOnly() const override { return superblock_.sealed() || snapshotOf_; }
 
   // An encrypted volume, whose newest checkpoint is under a key: everything but the superblock,
   // the key area and the checkpoints' clear part. See services/encryption-proposal.md.
@@ -131,9 +136,15 @@ public:
   base::Async<bool> discardFree(Reader &reader) override;
   base::Async<bool> settleDiscards(Reader &reader) override;
 
-  base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) override;
-  base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) override;
-  base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) override;
+  // See services/storage.md#snapshots and #reverting.
+  base::Async<SystemCallError> snapshot(Reader &reader, const std::string &name,
+                                        uint64_t when) override;
+  base::Async<bool> listSnapshots(Reader &reader, std::vector<SnapshotInfo> &into) override;
+  base::Async<SystemCallError> forgetSnapshot(Reader &reader, const std::string &name) override;
+  base::Async<SystemCallError> revert(Reader &reader, const std::string &name) override;
+  base::Async<SystemCallError> openSnapshot(Reader &reader, const std::string &name,
+                                            std::unique_ptr<Format> &into) override;
+  void detached() override;
 
   // See services/storage.md#scrubbing and scrub.cpp, and #repairing and repair.cpp.
   base::Async<bool> scrub(Reader &reader, bool asked, bool writable, ScrubReport &into) override;
@@ -623,6 +634,9 @@ private:
     std::vector<desktopfs::Freed> dead;
     size_t captured = 0;
 
+    // Of `dead`, how many the newest snapshot alone holds, which the checkpoint adds to held_.
+    uint64_t held = 0;
+
     // Changed objects no name reached when the commit started, published as cleared slots.
     struct Unnamed {
       Inode number = 0;
@@ -1005,8 +1019,9 @@ private:
   // everything written now is under: the newest checkpoint's, or while converting, the one
   // converted to. Zero and none for a volume in the clear. locked_ while an encrypted volume has
   // not been given the key of its checkpoint's generation. The cipher of a generation a conversion
-  // finished leaving stays until the volume is mounted again, for reads already under way.
-  std::map<uint16_t, std::unique_ptr<desktopfs::Cipher>> ciphers_;
+  // finished leaving stays until the volume is mounted again, for reads already under way. Shared
+  // with the formats of its snapshots that are mounted.
+  std::map<uint16_t, std::shared_ptr<desktopfs::Cipher>> ciphers_;
   uint16_t key_ = 0;
   bool locked_ = false;
 
@@ -1150,8 +1165,57 @@ private:
   // front is what a trim at commit can remove.
   std::vector<Inode> freeObjects_;
 
-  // The newest snapshot's generation, zero with none. A block born after it is in no snapshot.
+  // The newest snapshot's generation, zero with none. A block born after it is in no snapshot. And
+  // the generation of the one before it, zero with fewer than two, which says which blocks on the
+  // live dead list the newest alone holds.
   uint64_t newest_ = 0;
+  uint64_t previous_ = 0;
+
+  // How many blocks the newest snapshot alone holds, as the next checkpoint records it
+  // (Checkpoint::held): what of the live dead list was born after previous_.
+  uint64_t held_ = 0;
+
+  // The generation of the snapshot the next mount reverts to, which every checkpoint carries until
+  // one is mounted, or zero. See services/storage.md#reverting.
+  uint64_t revert_ = 0;
+
+  // The snapshot table as the next commit writes it, when it differs from the one snapshots_ holds:
+  // the counts a mount found missing and counted again (recount()).
+  std::optional<std::vector<desktopfs::Snapshot>> restated_;
+
+  // Counts again what each snapshot alone holds, from the dead lists, for a checkpoint a build that
+  // keeps no counts wrote, and has the next commit write them.
+  base::Async<bool> recount(Reader &reader, std::vector<desktopfs::Snapshot> &kept);
+
+  // Returns the live volume to the snapshot revert_ names, at mount, before anything is read from
+  // it: frees every block born after the snapshot that the live volume uses, found by a walk that
+  // skips every node born no later than it, and drops the dead and kept lists, whose blocks the
+  // snapshot holds. The table becomes the snapshot's, and the object map is made from it with the
+  // next commit (reverted_). False if the volume could not be read.
+  base::Async<bool> revertLive(Reader &reader, const desktopfs::Snapshot &to);
+
+  // Frees, as revertLive does, every block of a tree of `levels` levels above its data that was
+  // born after `after`.
+  base::Async<bool> dropAfter(Reader &reader, const desktopfs::Pointer &root, uint32_t levels,
+                              uint64_t after);
+
+  // The object map revertLive made from the snapshot's table, which the next commit writes in place
+  // of the one the checkpoint names.
+  std::optional<std::vector<uint8_t>> reverted_;
+
+  // Which snapshots are mounted, by generation, each with how many formats read it: none can be
+  // forgotten until they let go. Shared with those formats, which may outlive this one.
+  std::shared_ptr<std::map<uint64_t, uint32_t>> mountedSnapshots_ =
+      std::make_shared<std::map<uint64_t, uint32_t>>();
+
+  // For a format reading a snapshot as a volume of its own (openSnapshot): the generation it reads,
+  // and the live volume's count of mounted snapshots, which detached() takes it out of. Zero and
+  // null for any other.
+  uint64_t snapshotOf_ = 0;
+  std::shared_ptr<std::map<uint64_t, uint32_t>> mountedIn_;
+
+  // What probe() reads of a snapshot: its table and root, with everything else the live volume's.
+  base::Async<bool> probeSnapshot(Reader &reader);
 
   // The leaves last walked to, least recently used first, at most kCachedLeaves. Several, since
   // fills and a prefetch of one file take turns with each other and with other files' fills, and

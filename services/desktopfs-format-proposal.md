@@ -7,9 +7,10 @@ ends](#roots-at-both-ends), [snapshot records](#snapshot-records) and the intent
 exact births and the header's generations; the object map; the kept list, commits that fail
 cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
 checked on every read; [compression](#compression) a chunk at a time, written by the host;
-[mirrored metadata](#mirrored-metadata); [the scrub and repair](#repair-and-scrubbing); and
-[delayed allocation](#delayed-allocation). The first four phases are therefore done, but for
-Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
+[mirrored metadata](#mirrored-metadata); [the scrub and repair](#repair-and-scrubbing);
+[delayed allocation](#delayed-allocation); and [snapshots](#snapshots) that can be mounted and
+reverted to. The first five phases are therefore done, but for Settings showing damage. Everything
+else here is proposed. Every existing volume is refused under a new version and
 has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -304,27 +305,21 @@ detect the damage.
 
 ### Snapshots
 
-- **Taking and forgetting** work as now ([storage.md](storage.md#snapshots)). The record also says
-  how much forgetting would free.
-- **Mounting.** A snapshot is mounted read-only on request, as a volume of its own under `/Volumes`
-  named `<label> (<snapshot>)`. That mount is a second DesktopFormat on the same Reader, reading the
-  snapshot's table and nothing else. The live volume frees nothing the snapshot holds while the
-  snapshot exists, and forgetting a mounted snapshot waits until it is unmounted. Its objects have
-  the live volume's numbers, and their births tell a file from a later one that reused its number.
-- **Reverting** returns the live volume to its newest snapshot. To go further back, the snapshots in
-  between are forgotten first, as ZFS's rollback requires. The checkpoint names the snapshot, and
-  the next mount reverts before serving anything, so no program sees files change under it; for the
-  user volume that means a restart. Reverting:
-  - frees the blocks born after the snapshot that the live volume uses, found by a walk that skips
-    every node born no later than the snapshot;
-  - drops the live dead list, whose blocks the snapshot holds and the live volume now uses again;
-  - makes the object map again from the snapshot's table.
-- **A `snapshot` command** takes, lists, forgets, mounts, unmounts and reverts, and sends and
-  receives. Only the test suite takes snapshots today.
-- **Encryption.** Snapshots hold blocks under the key generations they were written in. A generation
-  leaves the key area only once nothing holds blocks under it, which is why conversion asks to
-  forget snapshots first
-  ([encryption-proposal.md](encryption-proposal.md#turning-encryption-on-and-off)).
+Built, as [storage.md](storage.md#snapshots) describes: names, what each snapshot alone holds, kept
+current as dead lists merge, mounting under `/Volumes` as `<label> (<snapshot>)`, reverting the live
+volume to its newest snapshot at its next mount, and the `snapshot` command. Where it differs from
+what was first proposed:
+
+- **Forgetting a mounted snapshot** withdraws its mount first, rather than waiting until something
+  unmounts it, so that `snapshot forget` cannot wait forever.
+- **The newest snapshot's count** is in the checkpoint rather than its record, since the live dead
+  list grows with every commit and the snapshot table is written only when a snapshot is taken or
+  forgotten.
+- **Reverting a volume the system can let go of** happens at once: the VFS withdraws it and mounts
+  it again. The user volume waits for the system to start again.
+- **Only `snapshot list` runs from a command line.** Taking, forgetting, mounting and reverting need
+  `vfs:snapshot`, which a command line does not pass on, so a program the person runs cannot drop
+  what a snapshot was kept for.
 
 Automatic snapshots, such as an hourly one kept for a day, are a policy over this. That policy is
 for the backup proposal ([Send and receive](#send-and-receive)).
@@ -662,7 +657,8 @@ Each can be tested and committed by itself:
    objects of a directory both of whose copies were spoiled. Left: Settings showing damage.
 4. **Delayed allocation**, which removes unwritten and unsettled blocks. Built, with
    `measure=writes` and `measure=fsync` before and after in storage.md.
-5. **Snapshots:** names, mounting, reverting, held counts and the `snapshot` command.
+5. **Snapshots:** names, mounting, reverting, held counts and the `snapshot` command. Built, with
+   `keepsSnapshots` in the suite.
 6. **Exchange and drafts:** `File.exchange`, `File.draft`, the C library's calls, saving in the
    Editor, and intent log kinds for making, removing, renaming and exchanging, with
    `measure=fsync`'s rename-over save.

@@ -172,6 +172,11 @@ public:
     // An encrypted volume waiting for its key, which Vfs.unlock gives it. Its mount point opens
     // nothing until then.
     bool locked = false;
+
+    // For a snapshot mounted as a volume (Vfs.mountSnapshot), its name and the source of the
+    // volume it is a snapshot of, which it is withdrawn with.
+    std::string snapshot;
+    std::string of;
   };
 
   Mounts(Namespace &owner, std::vector<Point> points, uint64_t inode)
@@ -704,8 +709,14 @@ public:
       answer[index].setIdentifier(point.identifier.c_str());
       answer[index].setSeal(point.seal.c_str());
       answer[index].setLocked(point.locked);
-      answer[index].setUser(!userVolume_.empty() && !userRefused_ &&
+      answer[index].setUser(!userVolume_.empty() && !userRefused_ && point.snapshot.empty() &&
                             (point.identifier == userVolume_));
+      if (!point.snapshot.empty()) {
+        answer[index].setSnapshot(point.snapshot.c_str());
+        if (const auto *of = volumes_->bySource(point.of)) {
+          answer[index].setSnapshotOf((std::string("/") + kVolumesMount + "/" + of->name).c_str());
+        }
+      }
 
       if (point.format < formats_.size()) {
         answer[index].setService(formats_[point.format]->service.c_str());
@@ -1122,7 +1133,238 @@ public:
     co_return;
   }
 
+  // Of the mounts the caller can see, as space.
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(context.params().getTarget().cStr(), source, format)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto request = formats_[format]->client->snapshotsRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    auto space = formats_[format]->client->spaceRequest();
+    space.setSource(source.c_str());
+    auto room = co_await space.send();
+
+    auto kept = answer.results().getSnapshots();
+    auto listed = context.results().initSnapshots(kept.size());
+    for (unsigned index = 0; index < kept.size(); ++index) {
+      listed[index].setName(kept[index].getName());
+      listed[index].setTime(kept[index].getTime());
+      listed[index].setGeneration(kept[index].getGeneration());
+      listed[index].setHeldBlocks(kept[index].getHeldBlocks());
+      listed[index].setMounted(kept[index].getMounted());
+      listed[index].setReverting(kept[index].getReverting());
+    }
+    context.results().setBlockSize(room.ok() ? room.results().getBlockSize() : 0);
+    context.reply();
+    co_return;
+  }
+
+  // Only a caller given vfs:snapshot may change snapshots, on a connection of its own; see
+  // GrantedNamespace.
+  base::rpc::Handled snapshot(SnapshotContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled forget(ForgetContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled mountSnapshot(MountSnapshotContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled unmountSnapshot(UnmountSnapshotContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled revert(RevertContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // Vfs.snapshot: takes a snapshot of the volume mounted at `target`.
+  base::Async<SystemCallError> takeSnapshot(std::string target, std::string name) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    auto request = formats_[format]->client->snapshotRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
+  }
+
+  // Vfs.forget: forgets a snapshot of the volume mounted at `target`, unmounting it first.
+  base::Async<SystemCallError> forgetSnapshot(std::string target, std::string name) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    co_await withdrawSnapshots(source, &name);
+
+    auto request = formats_[format]->client->forgetRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
+  }
+
+  // Vfs.mountSnapshot: mounts a snapshot of the volume mounted at `target` under /Volumes.
+  base::Async<SystemCallError> mountSnapshotOf(std::string target, std::string name,
+                                               std::string &mounted) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    const auto *point = volumes_->bySource(source);
+    if (!point || !point->snapshot.empty() || point->locked) {
+      co_return SystemCallError::kInvalid;
+    }
+    auto label = point->label;
+    auto identifier = point->identifier;
+    auto formatName = point->formatName;
+    for (const auto &other : volumes_->points()) {
+      if (other.active && (other.of == source) && (other.snapshot == name)) {
+        co_return SystemCallError::kExists;
+      }
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+
+    auto request = formats_[format]->client->openSnapshotRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return answer.status();
+    }
+    std::string opened = answer.results().getSnapshot().cStr();
+
+    auto pointName =
+        mountPointName(baseName(label) + " (" + name + ")", "", false, volumes_->usedNames());
+    Mounts::Point added{pointName, opened, format, nextDevice_++, true};
+    added.inode = nextInode_++;
+    added.formatName = formatName;
+    added.label = label;
+    added.identifier = identifier + "@" + name;
+    added.snapshot = name;
+    added.of = source;
+    volumes_->add(std::move(added));
+    desktop::base::logInfo("/%s/%s is the snapshot \"%s\" of %s.", kVolumesMount, pointName.c_str(),
+                           name.c_str(), target.c_str());
+    mounted = std::string("/") + kVolumesMount + "/" + pointName;
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Vfs.unmountSnapshot: withdraws a snapshot mountSnapshotOf mounted at `target`.
+  base::Async<SystemCallError> unmountSnapshotAt(std::string target) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    const auto *point = volumes_->bySource(source);
+    if (!point || point->snapshot.empty()) {
+      co_return SystemCallError::kNotFound;
+    }
+    auto of = point->of;
+    auto name = point->snapshot;
+    co_await withdrawSnapshots(of, &name);
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Vfs.revert: has the volume mounted at `target` return to a snapshot, and mounts it again at
+  // once if nothing that runs depends on it.
+  base::Async<SystemCallError> revertVolume(std::string target, std::string name, bool &restart) {
+    restart = false;
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    const auto *point = volumes_->bySource(source);
+    if (!point || !point->snapshot.empty()) {
+      co_return SystemCallError::kInvalid;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+
+    auto request = formats_[format]->client->revertRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return answer.status();
+    }
+    if (name.empty()) {
+      co_return SystemCallError::kSuccess;
+    }
+
+    // The session's files are on the user volume, which waits for the system to start again.
+    if ((source == userSource_) || (lockedUser_ && (lockedUser_->source == source))) {
+      restart = true;
+      co_return SystemCallError::kSuccess;
+    }
+
+    // Withdrawn as a removed disk's volume is and found again, which mounts it reverted.
+    desktop::base::logInfo("%s is withdrawn and mounted again to return it to \"%s\".",
+                           target.c_str(), name.c_str());
+    (void)co_await removeVolume(source);
+    if (!co_await addVolume(source)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
 private:
+  // Withdraws the snapshots of `source` mounted as volumes, or only the one called `name`, as a
+  // removed volume's mount is withdrawn, and has their service let go of each.
+  base::Async<bool> withdrawSnapshots(const std::string &source, const std::string *name) {
+    std::vector<std::pair<std::string, size_t>> mounted;
+    for (const auto &point : volumes_->points()) {
+      if (point.active && (point.of == source) && (!name || (point.snapshot == *name))) {
+        mounted.emplace_back(point.source, point.format);
+      }
+    }
+    for (const auto &[snapshot, format] : mounted) {
+      const auto *point = volumes_->bySource(snapshot);
+      auto pointName = point ? point->name : std::string();
+      volumes_->withdraw(snapshot);
+      if (formats_[format]->client) {
+        auto request = formats_[format]->client->unmountRequest();
+        request.setSource(snapshot.c_str());
+        (void)co_await request.send();
+      }
+      desktop::base::logInfo("/%s/%s was withdrawn.", kVolumesMount, pointName.c_str());
+    }
+    co_return true;
+  }
+
   // A mount with no volume behind it, such as /tmp: published now and its service reached on first
   // use; see kTemporaryMount. A namespace whose service cannot be started still has the mount
   // point, and opening it fails, as a mount point on a failing volume does. Mounts of one service's
@@ -1266,6 +1508,9 @@ private:
                                 "returns.",
                                 source.c_str(), kUserMount);
     }
+
+    // Its snapshots mounted as volumes go with it, reading as they do from its device.
+    co_await withdrawSnapshots(source, nullptr);
 
     const auto *point = volumes_->bySource(source);
     if (!point) {
@@ -2469,9 +2714,34 @@ public:
 
   uint64_t session() const { return session_; }
 
-  // For a caller given vfs:unlock, which may unlock volumes and replace key areas whatever it sees;
-  // see UnlockingNamespace.
+  // For a caller given vfs:unlock, which may unlock volumes and replace key areas whatever it sees,
+  // or vfs:snapshot, which may change any volume's snapshots; see GrantedNamespace.
   void allowUnlocking(rpc::Vfs::Service &unlocking) { unlocking_ = &unlocking; }
+  void allowSnapshots(rpc::Vfs::Service &snapshotting) { snapshotting_ = &snapshotting; }
+
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    if (!filesystem::view::visible(*view_, tree_.resolve(context.params().getTarget().cStr()))) {
+      return refuse(std::move(context));
+    }
+    return tree_.snapshots(std::move(context));
+  }
+  base::rpc::Handled snapshot(SnapshotContext context) override {
+    return snapshotting_ ? snapshotting_->snapshot(std::move(context)) : deny(std::move(context));
+  }
+  base::rpc::Handled forget(ForgetContext context) override {
+    return snapshotting_ ? snapshotting_->forget(std::move(context)) : deny(std::move(context));
+  }
+  base::rpc::Handled mountSnapshot(MountSnapshotContext context) override {
+    return snapshotting_ ? snapshotting_->mountSnapshot(std::move(context))
+                         : deny(std::move(context));
+  }
+  base::rpc::Handled unmountSnapshot(UnmountSnapshotContext context) override {
+    return snapshotting_ ? snapshotting_->unmountSnapshot(std::move(context))
+                         : deny(std::move(context));
+  }
+  base::rpc::Handled revert(RevertContext context) override {
+    return snapshotting_ ? snapshotting_->revert(std::move(context)) : deny(std::move(context));
+  }
 
   base::rpc::Handled unlock(UnlockContext context) override {
     if (!unlocking_) {
@@ -2573,8 +2843,9 @@ private:
     co_return;
   }
 
-  // UnlockingNamespace, for a caller given vfs:unlock.
+  // GrantedNamespaces, for a caller given vfs:unlock or vfs:snapshot.
   rpc::Vfs::Service *unlocking_ = nullptr;
+  rpc::Vfs::Service *snapshotting_ = nullptr;
 
   Namespace &tree_;
   uint64_t session_;
@@ -2671,6 +2942,9 @@ public:
   base::rpc::Handled encryption(EncryptionContext context) override {
     return tree_.encryption(std::move(context));
   }
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    return tree_.snapshots(std::move(context));
+  }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
@@ -2714,6 +2988,9 @@ public:
   base::rpc::Handled encryption(EncryptionContext context) override {
     return tree_.encryption(std::move(context));
   }
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    return tree_.snapshots(std::move(context));
+  }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
@@ -2749,12 +3026,15 @@ private:
   Namespace &tree_;
 };
 
-// What a caller given vfs:unlock reaches: the whole namespace, and giving a locked volume its key
-// and reading and replacing key areas. The Lock service and the `lock` command are the ones; see
-// services/encryption-proposal.md#unlocking-at-boot.
-class UnlockingNamespace : public rpc::Vfs::Service {
+// What a caller given vfs:unlock or vfs:snapshot reaches: the whole namespace, and with vfs:unlock
+// giving a locked volume its key and reading and replacing key areas, which the Lock service and
+// the `lock` command are given (services/encryption-proposal.md#unlocking-at-boot); with
+// vfs:snapshot taking, forgetting, mounting and reverting to snapshots, which the `snapshot`
+// command is given (services/storage.md#snapshots). What it is not given it is refused.
+class GrantedNamespace : public rpc::Vfs::Service {
 public:
-  explicit UnlockingNamespace(Namespace &tree) : tree_(tree) {}
+  GrantedNamespace(Namespace &tree, bool unlocks, bool snapshots)
+      : tree_(tree), unlocks_(unlocks), snapshots_(snapshots) {}
 
   base::rpc::Handled root(RootContext context) override { return tree_.root(std::move(context)); }
   base::rpc::Handled mounts(MountsContext context) override {
@@ -2769,11 +3049,18 @@ public:
   base::rpc::Handled encryption(EncryptionContext context) override {
     return tree_.encryption(std::move(context));
   }
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    return tree_.snapshots(std::move(context));
+  }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
   }
 
   base::rpc::Handled unlock(UnlockContext context) override {
+    if (!unlocks_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
     auto given = context.params().getKey();
     auto status = co_await tree_.unlockVolume(context.params().getTarget().cStr(),
                                               context.params().getGeneration(),
@@ -2787,6 +3074,10 @@ public:
   }
 
   base::rpc::Handled keyArea(KeyAreaContext context) override {
+    if (!unlocks_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
     std::vector<uint8_t> area;
     auto status = co_await tree_.keyAreaOf(context.params().getTarget().cStr(), area);
     if (status != SystemCallError::kSuccess) {
@@ -2799,6 +3090,10 @@ public:
   }
 
   base::rpc::Handled setKeyArea(SetKeyAreaContext context) override {
+    if (!unlocks_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
     auto given = context.params().getArea();
     auto status = co_await tree_.setKeyAreaOf(context.params().getTarget().cStr(),
                                               std::vector<uint8_t>(given.begin(), given.end()));
@@ -2811,6 +3106,10 @@ public:
   }
 
   base::rpc::Handled convert(ConvertContext context) override {
+    if (!unlocks_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
     auto given = context.params().getKey();
     auto status = co_await tree_.convertVolume(context.params().getTarget().cStr(),
                                                context.params().getGeneration(),
@@ -2823,14 +3122,95 @@ public:
     co_return;
   }
 
+  base::rpc::Handled snapshot(SnapshotContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await tree_.takeSnapshot(context.params().getTarget().cStr(),
+                                              context.params().getName().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forget(ForgetContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await tree_.forgetSnapshot(context.params().getTarget().cStr(),
+                                                context.params().getName().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mountSnapshot(MountSnapshotContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    std::string mounted;
+    auto status = co_await tree_.mountSnapshotOf(context.params().getTarget().cStr(),
+                                                 context.params().getName().cStr(), mounted);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setMounted(mounted.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled unmountSnapshot(UnmountSnapshotContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await tree_.unmountSnapshotAt(context.params().getTarget().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled revert(RevertContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto restart = false;
+    auto status = co_await tree_.revertVolume(context.params().getTarget().cStr(),
+                                              context.params().getName().cStr(), restart);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setRestart(restart);
+    context.reply();
+    co_return;
+  }
+
 private:
   Namespace &tree_;
+  bool unlocks_ = false;
+  bool snapshots_ = false;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Namespace &tree)
-      : executor_(executor), tree_(tree), attaching_(tree), unlocking_(tree),
+      : executor_(executor), tree_(tree), attaching_(tree), unlocking_(tree, true, false),
+        snapshotting_(tree, false, true), both_(tree, true, true),
         loader_(tree, [this](uint64_t session, std::vector<filesystem::FileGrant> grants) {
           for (auto &caller : callers_) {
             if (caller.viewed && (caller.viewed->session() == session)) {
@@ -2849,12 +3229,18 @@ public:
     auto session = context.params().getSession();
     auto attaches = false;
     auto unlocks = false;
+    auto snapshots = false;
     std::vector<std::string> scopes;
     for (auto scope : context.params().getScopes()) {
       attaches = attaches || (std::string_view(scope.cStr()) == "attach");
       unlocks = unlocks || (std::string_view(scope.cStr()) == "unlock");
+      snapshots = snapshots || (std::string_view(scope.cStr()) == "snapshot");
       scopes.emplace_back(scope.cStr());
     }
+    auto *granted = (unlocks && snapshots) ? &both_
+                    : unlocks              ? &unlocking_
+                    : snapshots            ? &snapshotting_
+                                           : nullptr;
     auto whole = false;
     if (view.full && (session != 0) && !attaches) {
       if (auto user = tree_.userVolume(); !user.empty()) {
@@ -2865,12 +3251,15 @@ public:
     Caller caller;
     rpc::Vfs::Service *answering = (session == 0) ? static_cast<rpc::Vfs::Service *>(&loader_)
                                    : attaches     ? static_cast<rpc::Vfs::Service *>(&attaching_)
-                                   : unlocks      ? static_cast<rpc::Vfs::Service *>(&unlocking_)
+                                   : granted      ? static_cast<rpc::Vfs::Service *>(granted)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
       caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view), whole);
       if (unlocks) {
-        caller.viewed->allowUnlocking(unlocking_);
+        caller.viewed->allowUnlocking(*granted);
+      }
+      if (snapshots) {
+        caller.viewed->allowSnapshots(*granted);
       }
       answering = caller.viewed.get();
     }
@@ -2912,7 +3301,9 @@ private:
   base::Executor &executor_;
   Namespace &tree_;
   AttachingNamespace attaching_;
-  UnlockingNamespace unlocking_;
+  GrantedNamespace unlocking_;
+  GrantedNamespace snapshotting_;
+  GrantedNamespace both_;
   LoaderNamespace loader_;
   std::vector<Caller> callers_;
   bool reaping_ = false;

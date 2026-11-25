@@ -89,11 +89,17 @@ public:
   // See Format::repair.
   base::Async<bool> repair(bool holes, ScrubReport &into);
 
-  // Creates and lists snapshots. Formats without snapshots return false and an empty list; see
-  // Format::snapshot.
-  base::Async<bool> snapshot(const std::string &name);
-  base::Async<bool> listSnapshots(std::vector<std::string> &into);
-  base::Async<bool> forgetSnapshot(const std::string &name);
+  // Takes, lists, forgets and reverts to snapshots, written back first, as Format::snapshot and
+  // the rest do. kNoCall from a format without snapshots, and kAccessDenied for a volume that is
+  // read-only or locked.
+  base::Async<SystemCallError> snapshot(const std::string &name);
+  base::Async<bool> listSnapshots(std::vector<SnapshotInfo> &into);
+  base::Async<SystemCallError> forgetSnapshot(const std::string &name);
+  base::Async<SystemCallError> revert(const std::string &name);
+
+  // A format reading the snapshot `name` as a volume of its own, for a Volume over another reader
+  // of the same device to serve; see Format::openSnapshot.
+  base::Async<SystemCallError> openSnapshot(const std::string &name, std::unique_ptr<Format> &into);
 
   // Writes every dirty page and the format's metadata to the device and waits for the device
   // barrier: fsync() for the whole volume.

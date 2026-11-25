@@ -91,10 +91,12 @@ CHECKS_SHA256 = 2
 
 # The features a checkpoint may record, which a reader that does not know one refuses. FEATURE_MIRRORED: blocks may
 # have copies at their partners. FEATURE_CONVERTING: the volume is part way through being converted to another key
-# generation, so its blocks are under two.
+# generation, so its blocks are under two. FEATURE_REVERTING: the next mount returns the live volume to a snapshot
+# (services/storage.md#reverting).
 FEATURE_MIRRORED = 1 << 0
 FEATURE_CONVERTING = 1 << 1
-KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING
+FEATURE_REVERTING = 1 << 2
+KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING
 
 
 def partner_of(block: int, distance: int) -> int:
@@ -236,10 +238,11 @@ assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 # generation, the key generation the rest is encrypted under, the check, then time, features, nextObject, blocksUsed,
 # the first block of the intent log, flags, when a scrub last went over the whole volume, zero for never, and with
 # FEATURE_CONVERTING the conversion under way: the key generation it converts from and the one written now, and the
-# object and data block it has got to (services/storage.md#converting). Then the headers of the volume's own
-# structures: the object table, the object map, the free map, the snapshot table, the live volume's dead list, the
-# shared blocks and the kept list. A structure the volume does not have yet has a header of zeros.
-CHECKPOINT = struct.Struct("<QH6s16sQQQQQQQHH4sQQ")
+# object and data block it has got to (services/storage.md#converting), then how many blocks the newest snapshot alone
+# holds, and with FEATURE_REVERTING the generation of the snapshot the next mount reverts to. Then the headers of the
+# volume's own structures: the object table, the object map, the free map, the snapshot table, the live volume's dead
+# list, the shared blocks and the kept list. A structure the volume does not have yet has a header of zeros.
+CHECKPOINT = struct.Struct("<QH6s16sQQQQQQQHH4sQQQQ")
 CHECKPOINT_CHECK_OFFSET = 16
 
 # How much of a checkpoint stays in the clear on an encrypted volume: its generation, the key generation of the rest
@@ -255,9 +258,11 @@ CHECKPOINT_KEPT_OFFSET = 896
 
 # The checkpoint's flags. Bit 0 says every block free before the commit that wrote it had been discarded, so a mount
 # need not discard them all (services/storage.md#discarding-free-blocks); bit 1, CHECKPOINT_DAMAGED, that a scrub found
-# a block no copy of which matched its pointer (services/storage.md#scrubbing). Zero in every checkpoint this writes.
+# a block no copy of which matched its pointer (services/storage.md#scrubbing); bit 2, CHECKPOINT_COUNTED, that the
+# snapshots' counts of what each alone holds are current. Zero in every checkpoint this writes.
 CHECKPOINT_FLAGS_OFFSET = 72
 CHECKPOINT_DAMAGED = 1 << 1
+CHECKPOINT_COUNTED = 1 << 2
 
 # One block of an intent log: magic, the generation of the checkpoint it extends, its place in the log, the block the
 # next is written to, its check, and the records and bytes after this header it holds. A block that does not carry its
