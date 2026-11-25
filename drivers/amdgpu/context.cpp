@@ -48,8 +48,9 @@ uint32_t VmidPool::available() const {
 }
 
 Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
-                 base::DeviceRef device)
-    : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), device_(device), tables_(heap) {
+                 base::DeviceRef device, base::Process payer)
+    : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), device_(device),
+      payer_(std::move(payer)), tables_(heap) {
   changed();
 }
 
@@ -57,8 +58,9 @@ void Context::changed() { generation_ = ++lastGeneration; }
 
 std::unique_ptr<Context> Context::create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
                                          VmidPool &vmids, const Limits &limits,
-                                         base::DeviceRef device, const char *&reason) {
-  std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits, device));
+                                         base::DeviceRef device, base::Process payer,
+                                         const char *&reason) {
+  std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits, device, std::move(payer)));
   context->videoHub_ = videoHub;
   if (!context->tables_.valid()) {
     reason = "the frame buffer heap has no page for its root table";
@@ -138,9 +140,12 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
     return nullptr;
   }
   size = alignUp(size, PageTables::kPageSize);
-  auto &used = (heap == Buffer::Heap::kVram) ? vramUsed_ : gttUsed_;
-  auto limit = (heap == Buffer::Heap::kVram) ? limits_.vram : limits_.gtt;
-  if ((size > limit) || (used > limit - size)) {
+  if (heap == Buffer::Heap::kVram) {
+    auto available = heap_.available();
+    if ((available < limits_.vramReserve) || (size > available - limits_.vramReserve)) {
+      return nullptr;
+    }
+  } else if ((size > limits_.gtt) || (gttUsed_ > limits_.gtt - size)) {
     return nullptr;
   }
 
@@ -167,12 +172,17 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
       buffer->cpu_ = reinterpret_cast<volatile uint8_t *>(
           buffer->mapping_.map(buffer->pages_, size, MemoryPermissions::kReadWrite,
                                MemoryCache::kWriteBack, 0, buffer->mapping_.start()));
+      // The client pays for what it has the driver allocate, so its page limit and the
+      // out-of-memory killer count the pages against it rather than the driver.
+      if (payer_.valid()) {
+        buffer->pages_.charge(payer_.handle());
+      }
     } catch (const std::exception &) {
       return nullptr;
     }
   }
 
-  used += size;
+  (heap == Buffer::Heap::kVram ? vramUsed_ : gttUsed_) += size;
   buffers_.push_back({std::move(buffer), true});
   return buffers_.back().buffer.get();
 }

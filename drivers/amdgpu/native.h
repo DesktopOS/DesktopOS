@@ -16,6 +16,7 @@
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
 #include <chrono>
@@ -39,6 +40,9 @@ struct Device {
   MemoryHub *videoHub;
   CarveOutHeap &heap;
   VmidPool &vmids;
+  // What the context of a client that does not open the display may allocate; a display client's
+  // may also take the frame buffer memory kept for them (vramReserve), since what it presents must
+  // be there.
   Context::Limits limits;
   // The device handle GTT buffers are allocated through.
   base::DeviceRef access;
@@ -80,8 +84,11 @@ struct Device {
 // amdgpu kernel interface fails reports the error in its answer.
 class NativeContext {
 public:
-  // Null, with `reason` set, if the device has no VMID or memory for another context.
-  static std::unique_ptr<NativeContext> create(Device &device, const char *&reason);
+  // A context within the device's limits, which may take the frame buffer memory kept for the
+  // display's clients if `display`, charging its system memory to `payer`. Null, with `reason` set,
+  // if the device has no VMID or memory for another context.
+  static std::unique_ptr<NativeContext> create(Device &device, bool display, base::Process payer,
+                                               const char *&reason);
   ~NativeContext();
 
   NativeContext(const NativeContext &) = delete;
@@ -131,7 +138,7 @@ public:
   // Gives `foreign`, a buffer of `owner`'s, a resource ID in this context too, so commands here can
   // map it and name it, as amdgpu_bo_import makes a dma-buf a buffer of another process's address
   // space. It reports what the owner's GEM_NEW and SET_METADATA said. The memory lasts until both
-  // contexts have released it, and counts against the owner's quota.
+  // contexts have released it, and counts against the owner's limits.
   Object *attach(const NativeContext &owner, const Object &foreign);
 
   // The client's view of `object`'s memory, which it maps with `cache`: frame buffer memory
@@ -172,7 +179,13 @@ private:
   bool writeResponse();
   void reportAsyncError();
   void updateHeaps();
+  // The heaps as the client is told of them: the frame buffer memory it may take and how much of
+  // that anyone holds, as amdgpu reports the device's VRAM, since contexts share it; and its own
+  // system memory, which it alone is limited in.
   MemoryReport memory() const;
+  // Logs why a GEM_NEW of `size` bytes in `domains` found no memory, which the client learns only
+  // as ENOMEM.
+  void logRefusal(uint64_t size, uint32_t domains) const;
   base::Async<bool> waitForIssued(std::array<uint32_t, kTimelines> issued);
 
   // Each returns zero, or a negative errno that stops the submission.

@@ -178,8 +178,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     memory. The context enables its VMID with a depth of 3 over the
     whole 48-bit range. Its buffers are frame buffer memory from the heap, zeroed, or
     system memory allocated through the device handle in scattered pages, which the
-    kernel zeroes and keeps at their addresses until the buffer is freed, each within a
-    fixed per-context quota. It maps a second compute queue's ring, writeback
+    kernel zeroes and keeps at their addresses until the buffer is freed. As the driver's own,
+    this context may take all of either heap, and its system memory is charged to the driver;
+    a client's is limited as [drivers/gpu.md](../gpu.md#each-contexts-memory) describes. It maps a second compute queue's ring, writeback
     page and end-of-pipe buffer from the heap at GPU `100000000`, and two pages of system
     memory after them. Frame buffer pages are mapped uncached. System pages are mapped
     system and snooped, and the driver reads them through a write-back mapping. The
@@ -257,7 +258,10 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       `/Desktop/Data/libdrm/amdgpu.ids`. How the answers differ from Linux's is under
       [Reference data](#reference-data).
     - `GEM_NEW` allocates from the frame buffer heap or system memory, VRAM first when both
-      are allowed, within the context's quotas (512 MB and 1 GB). `createBlob` claims the
+      are allowed, within the context's limits: the heap less the share kept for the display's
+      clients, and half the machine's memory charged to the context's payer (see
+      [Each context's memory](../gpu.md#each-contexts-memory)). A refusal is logged with those
+      figures. `createBlob` claims the
       buffer by its blob ID and gives it the resource ID later commands use. The client maps
       frame buffer memory write-combining through a physical view and system memory through
       its own pages, always write-back: the kernel maps RAM only write-back, and the GPU
@@ -287,8 +291,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       the owner's `GEM_NEW` and `SET_METADATA` said. The memory is shared, not copied: each
       context that holds it releases it as it releases its own buffers, unmapping it and
       waiting for its own submissions, and the memory is freed when the last lets go,
-      whether or not the context that made it still exists. It leaves that context's quota
-      when that context releases it.
+      whether or not the context that made it still exists. It stops counting against
+      that context's limits once that context releases it, and its system memory stays charged
+      to that context's payer until it is freed.
 
     A `GpuResource`'s `present` flips the pipe of the output it names, the panel's for output
     0 and pipe 1 for a lit connector's (see [Lighting a connector](#lighting-a-connector)),
@@ -1648,8 +1653,10 @@ The driver answers the same except where it differs on purpose or cannot yet fin
   video engine if it did not pass its check. So are sensors and the VBIOS.
 - `ids_flags` is `1` rather than `15`: no TMZ, since there is no secure memory, and no gang
   submission, since a submission names one ring.
-- Memory is reported against the client's quotas: the heaps are its limits, the usage its
-  own. amdgpu reports the device's.
+- Memory is reported as the client may use it: VRAM is the frame buffer memory its context may
+  take, whose usage is how much of that anyone holds, and GTT its own limit and usage (see
+  [Each context's memory](../gpu.md#each-contexts-memory)). amdgpu reports the device's, the
+  whole carve-out as VRAM's total, which Mesa would size its heaps by.
 - The memory clocks, VRAM type and bus width are zero. amdgpu reads them from the SMU's
   clock table and the VBIOS; the driver reads the clock table only for its
   [clock limits](#clock-limits).
@@ -1924,11 +1931,12 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   every context on every ring, not only the one at fault, and switches the panel off and on.
   Nothing resets a single queue, as amdgpu's `gfx_v9_0_reset_kgq` and `gfx_v9_0_reset_kcq` do,
   and nothing resubmits the work of contexts that did not cause the hang. RAS is left out.
-- **GPU memory is not charged to its client.** The driver enforces a fixed quota per
-  context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). GTT pages are charged to
-  the driver, which allocates them, so the client's page limit does not count them and
-  out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
-  make the client pay; the driver does not call it.
+- **Frame buffer memory goes to whoever asks first.** Buffers never move between heaps, as
+  amdgpu's TTM moves them, so a client that takes the heap's share for others keeps it until it
+  frees it, and later contexts get system memory instead. The carve-out is charged to no one.
+  Each context may hold half the machine's memory, where Linux holds every client together to
+  that, so several heavy clients can pin most of it before the out-of-memory killer, which counts
+  their charges, ends one. See [Each context's memory](../gpu.md#each-contexts-memory).
 - **The panel has one mode.** It is lit in firmware's mode, or after starting with the lid
   closed in its EDID's preferred one ([Starting with the lid closed](#starting-with-the-lid-closed)),
   and output 0 offers no other.

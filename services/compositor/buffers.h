@@ -39,9 +39,9 @@ struct WindowMemory {
   desktop::base::Pageset pages;
   uint32_t stride = 0;
 
-  // Whether the compositor made the pages itself and so pays for them, which lets it pass the
-  // charge to the client the buffer is for. Pages exported by a GPU driver are that driver's to
-  // charge.
+  // Whether the compositor pays for the pages, which lets it pass the charge to the client the
+  // buffer is for: pages it made itself, and system memory the AMD GPU driver allocated for its GPU
+  // context, which the driver charges to it (see drivers/gpu.md).
   bool charged = false;
 
   // Whether the pixels are premultiplied 0xAARRGGBB, which the Scene blends over what is beneath,

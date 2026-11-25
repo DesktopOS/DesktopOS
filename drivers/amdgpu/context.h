@@ -15,6 +15,7 @@
 #include <array>
 #include <base/device.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
@@ -93,9 +94,9 @@ private:
 };
 
 // One client's GPU address space: its page tables, the VMID it runs in, the buffers it has
-// allocated, each heap within a quota, and those of other contexts it has adopted; and its
-// progress page, where the driver reports its submissions' completion by timeline. See
-// drivers/gpu.md, The AMD native context.
+// allocated, within its limits, and those of other contexts it has adopted; and its progress page,
+// where the driver reports its submissions' completion by timeline. See drivers/gpu.md, The AMD
+// native context.
 //
 // Nothing here waits for the GPU. An unmapped range keeps its entries until the submissions issued
 // before it have finished, as amdgpu_vm_update_range syncs a VM's unmapping to its own command
@@ -109,17 +110,22 @@ private:
 class Context {
 public:
   struct Limits {
-    uint64_t vram = 0;
+    // Frame buffer memory the heap keeps free whatever the context allocates: what is left for the
+    // display's clients. Zero for theirs and the driver's own, which may take all there is.
+    uint64_t vramReserve = 0;
+    // The most system memory the context may hold of its own allocating.
     uint64_t gtt = 0;
   };
 
   // A context with a VMID from `vmids`, its root table from `heap` and a zeroed progress page,
   // enabled on `hub` over the whole 48-bit range, and with the same VMID and tables on `videoHub`
-  // if given, the MMHUB the video engine reaches memory through. Null, with `reason` set, if any is
-  // exhausted or a hub does not acknowledge its flush.
+  // if given, the MMHUB the video engine reaches memory through. Its system memory is charged to
+  // `payer`, which holds kCharge, or to the driver if it is empty (see pagesetCharge). Null, with
+  // `reason` set, if any is exhausted or a hub does not acknowledge its flush.
   static std::unique_ptr<Context> create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
                                          VmidPool &vmids, const Limits &limits,
-                                         base::DeviceRef device, const char *&reason);
+                                         base::DeviceRef device, base::Process payer,
+                                         const char *&reason);
 
   // Unmaps and frees everything, disables the VMID on its hubs and returns it to the pool.
   ~Context();
@@ -142,26 +148,31 @@ public:
   // whether a VMID's translations have changed since it last flushed them, whichever context held
   // the VMID then.
   uint64_t generation() const { return generation_; }
+  // How much of each heap the context holds of its own allocating.
   uint64_t used(Buffer::Heap heap) const {
     return (heap == Buffer::Heap::kVram) ? vramUsed_ : gttUsed_;
   }
+  const Limits &limits() const { return limits_; }
 
   // `size` bytes, rounded up to pages, of `heap`, zeroed. Frame buffer memory starts at a multiple
-  // of `alignment`, a power of two of at least a page; system memory is only page-aligned. Null if
-  // the context's quota for the heap would be exceeded or the memory is not there.
+  // of `alignment`, a power of two of at least a page; system memory is only page-aligned, and is
+  // charged to the context's payer. Null if the context may not take that much of the heap (frame
+  // buffer memory the heap keeps for others, system memory beyond the context's limit), if the
+  // memory is not there, or if the payer has exited.
   Buffer *allocate(Buffer::Heap heap, size_t size, size_t alignment = PageTables::kPageSize);
 
   // Clears every entry `owner` still has mapping `buffer`, unmapped or not, flushes the VMID if
-  // there were any, and lets the buffer go: an allocation leaves the quota at once, and the memory
-  // is freed once nothing else holds it. The GPU must be done with it.
+  // there were any, and lets the buffer go: an allocation leaves the context's count at once, and
+  // the memory is freed once nothing else holds it. The GPU must be done with it.
   void release(Buffer *buffer, uint32_t owner = 0);
 
   // The buffer as something another context can hold, or null if this context does not hold it.
   std::shared_ptr<Buffer> share(const Buffer *buffer) const;
 
   // Holds another context's buffer, so this context can map it, until release. It counts against
-  // the quota of the context that allocated it, not this one's. A buffer held twice, as a client's
-  // two imports of one buffer are, is released twice.
+  // the limits of the context that allocated it, not this one's, and its system memory stays
+  // charged to that context's payer. A buffer held twice, as a client's two imports of one buffer
+  // are, is released twice.
   Buffer *adopt(std::shared_ptr<Buffer> buffer);
 
   // Maps `size` bytes of `buffer` from `offset` at `address` for `owner`, the client's name for the
@@ -272,9 +283,9 @@ private:
   void reuse(uint64_t address, uint64_t size);
 
   Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
-          base::DeviceRef device);
+          base::DeviceRef device, base::Process payer);
 
-  // A buffer this context holds, and whether it allocated it, so it counts against the quota.
+  // A buffer this context holds, and whether it allocated it, so it counts against its limits.
   struct Held {
     std::shared_ptr<Buffer> buffer;
     bool allocated;
@@ -285,8 +296,9 @@ private:
   CarveOutHeap &heap_;
   VmidPool &vmids_;
   Limits limits_;
-  // What GTT buffers are allocated through.
+  // What GTT buffers are allocated through, and who pays for them.
   base::DeviceRef device_;
+  base::Process payer_;
   uint32_t vmid_ = 0;
   std::string owner_;
   PageTables tables_;

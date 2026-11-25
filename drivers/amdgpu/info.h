@@ -77,8 +77,6 @@ struct DeviceFacts {
   // By AMDGPU_INFO_FW_* type, with index 0; `mec2` answers AMDGPU_INFO_FW_GFX_MEC with index 1.
   std::map<uint32_t, FirmwareVersion> firmware;
   FirmwareVersion mec2;
-  // The carve-out's size, which amdgpu reports as the VRAM heap's total.
-  uint64_t vramTotal = 0;
   // Whether the video engine passed its check and serves clients, whose firmware version is then
   // AMDGPU_INFO_FW_VCN's; and whether its encoder did too, without which the engine decodes alone.
   bool video = false;
@@ -86,8 +84,9 @@ struct DeviceFacts {
   std::string marketingName;
 };
 
-// What one client may allocate and has allocated, which the memory queries report in place of
-// amdgpu's device-wide numbers: the client can use only its own quota.
+// The memory one client is told of, in place of amdgpu's device-wide numbers: the frame buffer
+// memory it may take and how much of that is in use, whoever holds it, and the system memory it may
+// hold and holds (NativeContext::memory).
 struct MemoryReport {
   uint64_t vramLimit = 0;
   uint64_t vramUsed = 0;

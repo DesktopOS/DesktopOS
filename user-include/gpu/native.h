@@ -127,6 +127,8 @@ typedef struct desktop_gpu_power_reading {
 // Fills `reading`, as desktop_gpu_power_reading describes. -1 if the driver has none to give.
 Export int desktop_gpu_power_sample(desktop_gpu *gpu, desktop_gpu_power_reading *reading);
 
+// A context named `name` with `timelines` timelines, timeline zero included, or null. The calling
+// process pays for the memory the driver allocates for it (Gpu.createContext's payer).
 Export desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,
                                                        uint32_t timelines);
 Export void desktop_gpu_context_destroy(desktop_gpu_context *context);

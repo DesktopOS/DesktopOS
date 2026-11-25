@@ -98,9 +98,9 @@ A few more that have no short contrast:
   made that never holds executable code, and only a program whose manifest declares `jit` can make
   writable memory executable.
 - **Memory is charged to whoever causes it.** The kernel objects a program creates, such as queued
-  messages and handles, count against its own limit, and each window's buffers are charged to the
-  program drawing it rather than the compositor, so the out-of-memory killer counts them where
-  they belong.
+  messages and handles, count against its own limit, each window's buffers are charged to the
+  program drawing it rather than the compositor, and GPU memory to the program that has the
+  driver allocate it, so the out-of-memory killer counts them where they belong.
 - **A crash is caught whole.** A fault goes to the process's own handler, a debugger or the
   Loader, which sees it with the process's other threads already stopped and gives it to the
   [crash reporter](services/crashreporter.md); `sigaction` for faults is built on the same channel.

@@ -94,9 +94,9 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
   client is (see [Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). A program's session in
   the Loader may hold four contexts, and the last two of the device's fourteen VMIDs are kept for
   programs that may open the display: the compositor holds one, and two while a context a reset
-  lost still has buffers on the screen. Memory quotas are per context, page tables and mappings
-  are not counted, and memory another context has attached leaves its owner's quota once the
-  owner releases it. VirtioGpu has no such limits.
+  lost still has buffers on the screen. Frame buffer memory is shared, with a share kept for the
+  display's clients, and system memory is charged to each context's payer, within a limit per
+  context ([Each context's memory](#each-contexts-memory)). VirtioGpu has no such limits.
 - **Hardening.** The per-VMID GDS, GWS and OA ranges and shader memory bases are programmed for VMID
   0 only, which amdgpu sets for every VMID; and an attached resource is writable by whoever holds
   it.
@@ -145,11 +145,41 @@ buffer is then freed or revoked, so a client that exits mid-frame holds memory u
 submission completes. A
 GPUVM fault or illegal command on a context's VMID marks it lost on its progress page, and a hung
 ring has the driver reset the GPU, which loses every context with work on the rings
-([Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). The driver caps each context's memory
-itself, since nothing else charges GPU memory to its client; see the driver's
-[limitations](amdgpu/README.md#limitations).
+([Resetting the GPU](amdgpu/README.md#resetting-the-gpu)).
 
-The rest of this page describes VirtioGpu's service.
+### Each context's memory
+
+The two heaps are limited differently, since one is a fixed pool and the other the machine's
+memory:
+
+- **VRAM is shared.** The carve-out is reserved at boot whatever runs, so a context takes what it
+  asks for while any is left beyond a share kept for the display's clients: 512 MB, or a quarter
+  of the heap if that is less (`kDisplayReserve` in [amdgpu.cpp](amdgpu/amdgpu.cpp)). Only those
+  clients may take it, since `GpuResource.present` shows frame buffer memory alone and the
+  compositor must always find room for its surfaces. Buffers never move, so the first to ask
+  keeps it until it frees it. Mesa asks for VRAM with GTT as the fallback (RADV by default,
+  radeonsi on an APU), so a context that finds the heap taken goes on in system memory, which on
+  an APU is the same memory. The carve-out is no process's memory, so it counts against no page limit.
+- **GTT is charged to the client.** `Gpu.createContext` takes a payer, normally the caller, and
+  every page of system memory the context allocates is charged to it with `pagesetCharge`, so its
+  page limit and the out-of-memory killer count it against the client rather than the driver.
+  The pages stay charged to that payer while any context holds the buffer, and move to the
+  driver if the payer exits first, as the driver maps them too
+  ([pageset charges](../kernel/memory/memory.md#pageset-charges)). Each context may hold half
+  the machine's memory, which is what amdgpu's GTT comes to by default (TTM's limit on the pages
+  GPU drivers allocate). Linux holds every client together to that; here each context may have
+  it, and the charge is what keeps several from taking the machine.
+
+Page tables come from the heap and are not counted against either. A context is told of its
+heaps as it may use them (the driver's [reference data](amdgpu/README.md#reference-data) has the
+answers): VRAM's size is what it may take of the heap and its usage how much of that anyone
+holds, since contexts share it, and GTT's are its own limit and usage. Mesa sizes its Vulkan
+heaps and budgets from those answers, so the budget it reports to an application is what the
+driver would give at the time, though another context may take shared memory after. A refused
+`GEM_NEW` is logged with the context's program and those figures, since the client learns of it
+only as `ENOMEM`.
+
+## VirtioGpu's service
 
 The service exposes context and resource capabilities. Virtio context and resource
 identifiers stay inside `VirtioGpu`; clients transfer channels, metadata and completion

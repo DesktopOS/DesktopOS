@@ -16,7 +16,8 @@ enum GpuProtocol {
 # device resource identifiers stay in the rendering library and driver that own them.
 interface Gpu {
   # The protocol the device speaks, its capset, and the host-visible aperture available for blob
-  # mappings. `presentModifiers` are the DRM format modifiers GpuResource.present accepts besides
+  # mappings: for the AMD driver, the frame buffer memory the caller's contexts may take.
+  # `presentModifiers` are the DRM format modifiers GpuResource.present accepts besides
   # linear, most preferred first: layouts the display can scan out directly.
   capabilities @0 () -> (device :Text,
                          capsetVersion :UInt32,
@@ -31,9 +32,13 @@ interface Gpu {
   # work done off the GPU's rings. Context and resource channels are capabilities, not numeric
   # device ids.
   #
+  # `payer` is the process the context's memory is charged to where the driver allocates it from
+  # the machine's memory, normally the caller itself, by a handle carrying kCharge; without one
+  # the call fails with kAccessDenied. See drivers/gpu.md.
+  #
   # `progress` is one read-only page laid out as <gpu/progress.h>'s desktop_gpu_progress, which
   # the driver updates as this context's submissions complete.
-  createContext @1 (name :Text, timelines :UInt32)
+  createContext @1 (name :Text, timelines :UInt32, payer :UInt32 $Rpc.handle(process))
                    -> (context :UInt32 $Rpc.handle(channel),
                        progress :UInt32 $Rpc.handle(pageset));
 

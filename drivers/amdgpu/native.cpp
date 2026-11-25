@@ -15,6 +15,7 @@
 #include <base/process.h>
 #include <cerrno>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 
@@ -161,10 +162,15 @@ uint32_t requestSize(uint32_t command) {
 }
 } // namespace
 
-std::unique_ptr<NativeContext> NativeContext::create(Device &device, const char *&reason) {
+std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool display,
+                                                     base::Process payer, const char *&reason) {
   std::unique_ptr<NativeContext> native(new NativeContext(device));
-  native->context_ = Context::create(device.hub, device.videoHub, device.heap, device.vmids,
-                                     device.limits, device.access, reason);
+  auto limits = device.limits;
+  if (display) {
+    limits.vramReserve = 0;
+  }
+  native->context_ = Context::create(device.hub, device.videoHub, device.heap, device.vmids, limits,
+                                     device.access, std::move(payer), reason);
   if (!native->context_) {
     return nullptr;
   }
@@ -208,8 +214,40 @@ const base::Pageset *NativeContext::createResponses(uint64_t size) {
 }
 
 MemoryReport NativeContext::memory() const {
-  return {std::min(device_.limits.vram, device_.heap.size()), context_->used(Buffer::Heap::kVram),
-          device_.limits.gtt, context_->used(Buffer::Heap::kGtt)};
+  const auto &limits = context_->limits();
+  auto size = device_.heap.size();
+  auto available = device_.heap.available();
+  auto vram = (size > limits.vramReserve) ? size - limits.vramReserve : 0;
+  auto free = (available > limits.vramReserve) ? available - limits.vramReserve : 0;
+  return {vram, vram - std::min(free, vram), limits.gtt, context_->used(Buffer::Heap::kGtt)};
+}
+
+void NativeContext::logRefusal(uint64_t size, uint32_t domains) const {
+  constexpr unsigned kMegabyte = 20;
+  auto report = memory();
+  char vram[96] = "";
+  if (domains & AMDGPU_GEM_DOMAIN_VRAM) {
+    snprintf(vram, sizeof(vram),
+             "%llu of the %llu MB of frame buffer memory it may take are in use",
+             static_cast<unsigned long long>(report.vramUsed >> kMegabyte),
+             static_cast<unsigned long long>(report.vramLimit >> kMegabyte));
+  }
+  char gtt[96] = "";
+  if (domains & AMDGPU_GEM_DOMAIN_GTT) {
+    const char *joint = *vram ? ", and " : "";
+    auto used = static_cast<unsigned long long>(report.gttUsed >> kMegabyte);
+    if ((size > report.gttLimit) || (report.gttUsed > report.gttLimit - size)) {
+      snprintf(gtt, sizeof(gtt), "%sit holds %llu of the %llu MB of system memory it may", joint,
+               used, static_cast<unsigned long long>(report.gttLimit >> kMegabyte));
+    } else {
+      snprintf(gtt, sizeof(gtt), "%sno system memory was to be had beyond the %llu MB it holds",
+               joint, used);
+    }
+  }
+  const auto &owner = context_->owner();
+  base::logWarning("No %llu KB GPU buffer for %s: %s%s.",
+                   static_cast<unsigned long long>(size >> 10),
+                   owner.empty() ? "a client" : owner.c_str(), vram, gtt);
 }
 
 void NativeContext::updateHeaps() {
@@ -318,7 +356,9 @@ base::Async<std::optional<uint32_t>> NativeContext::execute(std::span<const uint
     }
 
     if (result) {
-      base::logWarning("GPU context: command %u failed with %d.", header.cmd, result);
+      const auto &owner = context_->owner();
+      base::logWarning("GPU context for %s: command %u failed with %d.",
+                       owner.empty() ? "a client" : owner.c_str(), header.cmd, result);
       co_return std::nullopt;
     }
     if (!writeResponse()) {
@@ -384,6 +424,7 @@ int NativeContext::gemNew(const uint8_t *command) {
     }
     if (!buffer) {
       error = -ENOMEM;
+      logRefusal(r.alloc_size, domains);
     }
   }
   if (error) {

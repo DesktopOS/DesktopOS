@@ -122,10 +122,12 @@ agree to pay. The Loader charges each process it builds for the pagesets it make
 writable segments, segment tail pages, the module table, TLS descriptor arguments and the
 initial stack. A file's reference copy, the writable segments every process placing the file
 at its base shares, is charged to the first of them, and moves with the rule below
-([shared relocated copies](../../library/address-randomization.md#shared-relocated-copies)). The compositor charges each raster window buffer to the process
-`Compositor.createWindow` names (see [windows.md](../../services/windows.md)). GPU window
-buffers, tmpfs files, socket buffers, audio pools and Device Manager DMA pools stay
-charged to the service that makes them: none of those services holds a handle to the
+([shared relocated copies](../../library/address-randomization.md#shared-relocated-copies)). The AMD GPU driver charges the system memory each GPU context allocates to the process
+`Gpu.createContext` names ([drivers/gpu.md](../../drivers/gpu.md#each-contexts-memory)). The
+compositor charges each window buffer it makes to the process `Compositor.createWindow` names
+(see [windows.md](../../services/windows.md)), passing on the charge for one in system memory
+the GPU driver allocated for it. Tmpfs files, socket buffers, audio pools and Device Manager DMA
+pools stay charged to the service that makes them: none of those services holds a handle to the
 process it serves, and tmpfs in particular can become the out-of-memory killer's choice
 when `/tmp` is large.
 

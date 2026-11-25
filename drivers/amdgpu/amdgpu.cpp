@@ -47,6 +47,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/system.h>
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
@@ -59,6 +60,7 @@
 #include <functional>
 #include <gpu.capnp.h>
 #include <gpu.rpc.h>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <pci/pci.h>
@@ -290,8 +292,37 @@ constexpr auto kResetWindow = std::chrono::seconds(60);
 // How long a reset waits for the SMU to answer DeviceDriverReset.
 constexpr auto kResetAnswerTimeout = std::chrono::seconds(1);
 
-// What each context may allocate. Fixed for now; see Limitations in the README.
-constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
+// What the driver's own context may allocate: anything there is. Its system memory is the driver's.
+constexpr Context::Limits kDriverLimits{.vramReserve = 0,
+                                        .gtt = std::numeric_limits<uint64_t>::max()};
+
+// The frame buffer memory kept for the display's clients, which present only from frame buffer
+// memory (GpuResource.present refuses system memory), so no other context may take it. Two outputs
+// at 3840x2160, four bytes a pixel and three surfaces each (Mesa's display WSI keeps three), need
+// about 200 MB, and twice that while a context a reset lost still has buffers on the screen
+// (NativeServer::kVmidsKeptForDisplay); the rest is room for what the compositor draws in between.
+// At most a quarter of the heap, so a small carve-out still leaves most of it to everyone.
+constexpr uint64_t kDisplayReserve = 512ull << 20;
+
+// The system memory a context may hold when the machine's size is unknown.
+constexpr uint64_t kFallbackGtt = 1ull << 30;
+
+// What a client's context may allocate: the frame buffer memory left once the display's share is
+// kept, and half the machine's memory, which is what amdgpu's GTT comes to by default (TTM's limit
+// on the pages GPU drivers allocate). Linux holds every client together to that; here each context
+// may have it, charged to its client, whose page limit and the out-of-memory killer weigh it.
+Context::Limits clientLimits(const CarveOutHeap &heap) {
+  Context::Limits limits{.vramReserve = std::min(kDisplayReserve, heap.size() / 4),
+                         .gtt = kFallbackGtt};
+  SystemMemoryInfo memory{};
+  if (base::systemMemoryInfo(&memory) == SystemCallError::kSuccess) {
+    limits.gtt = memory.totalPages * memory.pageSize / 2;
+  } else {
+    base::logWarning("The machine's memory is unknown: each GPU context may hold %llu MB of it.",
+                     static_cast<unsigned long long>(limits.gtt >> 20));
+  }
+  return limits;
+}
 
 // The frame buffer memory amdgpu keeps for firmware on this chip, whatever the scanout needs
 // (AMDGPU_VBIOS_VGA_ALLOCATION, kept on Raven by amdgpu_gmc_get_vbios_allocations).
@@ -482,7 +513,7 @@ public:
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
-    server->capabilities(std::move(context));
+    server->capabilities(std::move(context), client_.display);
   }
 
   base::rpc::Handled createContext(CreateContextContext context) override {
@@ -3516,7 +3547,7 @@ private:
     }
     const char *reason = nullptr;
     context_ =
-        Context::create(*gfxHub_, &*hub_, *heap_, gfxVmids_, kContextLimits, access_, reason);
+        Context::create(*gfxHub_, &*hub_, *heap_, gfxVmids_, kDriverLimits, access_, {}, reason);
     if (!context_) {
       base::logError("Not starting the VMID 1 queue: no context, since %s.", reason);
       return false;
@@ -4265,7 +4296,6 @@ private:
     facts.minEngineClock = minGraphicsClock_ * 1000;
     facts.maxEngineClock = maxGraphicsClock_ * 1000;
     std::tie(facts.pcieGen, facts.pcieLanes) = pcieLink();
-    facts.vramTotal = frameBuffer().size;
 
     // The versions amdgpu reports: each file's ucode version, and its feature version where its
     // header has one; the RLC's save/restore lists from rlc_firmware_header_v2_1; the SMU's
@@ -4344,8 +4374,14 @@ private:
         rings[kVideoDecodeTimeline + index] = &*videoSubmitters_[index];
       }
     }
-    gpu_.reset(new Device{executor_, *info_, *gfxHub_, &*hub_, *heap_, gfxVmids_, kContextLimits,
-                          access_, carveOutPages_, frameBuffer().physical, rings, display_.get()});
+    auto limits = clientLimits(*heap_);
+    base::logInfo("Each client's GPU context may take %llu MB of frame buffer memory, %llu MB kept "
+                  "for the display's, and hold %llu MB of system memory.",
+                  static_cast<unsigned long long>((heap_->size() - limits.vramReserve) >> 20),
+                  static_cast<unsigned long long>(limits.vramReserve >> 20),
+                  static_cast<unsigned long long>(limits.gtt >> 20));
+    gpu_.reset(new Device{executor_, *info_, *gfxHub_, &*hub_, *heap_, gfxVmids_, limits, access_,
+                          carveOutPages_, frameBuffer().physical, rings, display_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
     server_->onPowerReport([this] { return powerReport(); });
     server_->onPowerSample(

@@ -494,10 +494,11 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
   }
 
   case AMDGPU_INFO_MEMORY: {
-    // amdgpu's formula, over the client's quotas: nothing is pinned, and a quarter is held back
-    // from the largest allocation.
+    // amdgpu's formula, over what the client may take: nothing is pinned, and a quarter is held
+    // back from the largest allocation. amdgpu's VRAM total is the whole carve-out, but Mesa sizes
+    // its heaps by the total, so it is what the client may take, as the other figures are.
     drm_amdgpu_memory_info heaps{};
-    heaps.vram.total_heap_size = facts_.vramTotal;
+    heaps.vram.total_heap_size = memory.vramLimit;
     heaps.vram.usable_heap_size = memory.vramLimit;
     heaps.vram.heap_usage = memory.vramUsed;
     heaps.vram.max_allocation = memory.vramLimit * 3 / 4;

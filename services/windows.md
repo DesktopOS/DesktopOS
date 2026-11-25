@@ -82,7 +82,10 @@ buffer's charge is passed to it with `pagesetCharge` before the client gets its 
 program drawing large or many windows is then what its page limit and the out-of-memory
 killer count them against; see
 [pageset charges](../kernel/memory/memory.md#pageset-charges). The window's dialogs and
-popups share its payer. GPU buffers are exported by the GPU driver and stay charged there.
+popups share its payer. On the GPU a buffer is allocated through the compositor's GPU
+context, and one in system memory is charged to the compositor as that context's payer, so it
+passes the charge on the same way; frame buffer memory is no process's
+([Each context's memory](../drivers/gpu.md#each-contexts-memory)).
 
 On the GPU, each window buffer is a
 [shared image](../library/drawing/README.md#shared-images). The client maps its pages and
@@ -194,7 +197,7 @@ would take drawing off the executor.
 
 Its costs: the compositor loads Mesa at every boot where the AMD GPU is found (opening the
 display took about 70 ms in `graphitepresent`), and window buffers count against its GPU
-context's quota. A client that changes its buffer while it is sampled garbles only its own
+context's limits, though each in system memory is charged to its client. A client that changes its buffer while it is sampled garbles only its own
 window, as on the CPU path.
 
 ### GPU desktop effects
@@ -627,9 +630,10 @@ opaque one in [ten bits a component](color-proposal.md#window-buffers-in-ten-bit
 `p010` for [video samples](#buffers-of-video-samples) a decoder on the GPU left. The client allocates
 this memory, unlike every other buffer, which the compositor mints:
 
-- **It stays charged to the client's GPU context**, whose memory the AMD driver caps per
-  context. Memory the compositor allocated would count against the compositor's context, which
-  every window shares, so one program could exhaust it for all.
+- **It counts against the client's GPU context**, and its system memory is charged to the
+  client ([Each context's memory](../drivers/gpu.md#each-contexts-memory)). Memory the
+  compositor allocated would count against the compositor's context, which every window shares,
+  so one program could exhaust its limits for all.
 - **Mesa's window-system code allocates and exports its images**, as it does for Wayland's
   `linux-dmabuf` and for the display backend here; importing memory someone else made would
   need a path through Mesa's image creation it does not have.

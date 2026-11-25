@@ -14,6 +14,7 @@
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/log.h>
+#include <base/process.h>
 #include <drm-uapi/drm_fourcc.h>
 #include <exception>
 #include <gpu.capnp.h>
@@ -564,13 +565,15 @@ NativeServer::NativeServer(Device &device, std::string name)
 
 NativeServer::~NativeServer() = default;
 
-base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
+base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context, bool display) {
   context.results().setDevice(name_);
   context.results().setProtocol(::GpuProtocol::AMDGPU_NATIVE);
   // virglrenderer's DRM capset has only version 0.
   context.results().setCapsetVersion(0);
   context.results().setCapset(capnp::Data::Reader(capset_.data(), capset_.size()));
-  context.results().setApertureSize(std::min(device_.limits.vram, device_.heap.size()));
+  auto reserve = display ? 0 : device_.limits.vramReserve;
+  auto heap = device_.heap.size();
+  context.results().setApertureSize((heap > reserve) ? heap - reserve : 0);
   context.results().setBlobAlignment(kBlobAlignment);
   context.results().setMaxTimelines(kTimelines);
   // The compressed layout first, as Linux offers it: DCC is meant to save memory traffic in drawing
@@ -596,6 +599,14 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
   auto name = context.params().getName();
   if (!timelines || (timelines > DESKTOP_GPU_MAX_TIMELINES) || (name.size() > 63)) {
     context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  // Required, and checked here rather than when the first buffer is charged, so a client that
+  // cannot pay finds out from the call that set it up.
+  base::Process payer(context.paramHandles.payer.take());
+  if (!payer.valid() ||
+      !hasRights(payer.info().rights.as<ProcessRights>(), ProcessRights::kCharge)) {
+    context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
 
@@ -639,7 +650,7 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
   }
 
   const char *reason = nullptr;
-  auto native = NativeContext::create(device_, reason);
+  auto native = NativeContext::create(device_, client.display, std::move(payer), reason);
   if (!native) {
     base::logWarning("No GPU context for %s: %s.", name.cStr(), reason);
     context.fail(SystemCallError::kNotReady);

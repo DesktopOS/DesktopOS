@@ -58,10 +58,14 @@ public:
   static constexpr size_t kContextsPerClient = 4;
   static constexpr uint32_t kVmidsKeptForDisplay = 2;
 
-  base::rpc::Handled capabilities(CapabilitiesContext context);
-  // Refused if the client's program is barred (kAccessDenied), or, for a client not the display's,
-  // it holds kContextsPerClient already or only the VMIDs kept for the display are left
-  // (kNotReady, as when none is left).
+  // The aperture is the frame buffer memory a context of the caller's may take: all of it for the
+  // display's clients (`display`), and what is left of it once the display's share is kept for
+  // anyone else's.
+  base::rpc::Handled capabilities(CapabilitiesContext context, bool display);
+  // Refused without a payer holding kCharge (kAccessDenied) or if the client's program is barred
+  // (kAccessDenied), or, for a client not the display's, if it holds kContextsPerClient already or
+  // only the VMIDs kept for the display are left (kNotReady, as when none is left). The context's
+  // system memory is charged to the payer.
   base::rpc::Handled createContext(CreateContextContext context, bool presents, Client client);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
   base::rpc::Handled powerReport(PowerReportContext context);

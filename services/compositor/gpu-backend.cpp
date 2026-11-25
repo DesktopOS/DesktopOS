@@ -186,6 +186,8 @@ std::shared_ptr<GpuDevice::Plane> GpuDevice::share(SkISize size, bool translucen
     why = thrown.what();
     return nullptr;
   }
+  // The driver lends system memory write-back and frame buffer memory write-combining.
+  plane->charged = static_cast<desktop::MemoryCache>(cache) == desktop::MemoryCache::kWriteBack;
   plane->stride = shared->image->rowBytes();
   plane->image = shared->image->image();
   plane->keep = std::move(shared);
@@ -208,6 +210,7 @@ std::optional<WindowMemory> GpuDevice::make(uint32_t width, uint32_t height, boo
     return std::nullopt;
   }
   memory.pages = std::move(plane->pages);
+  memory.charged = plane->charged;
   memory.stride = plane->stride;
   memory.translucent = translucent;
   memory.texture = plane->image;
@@ -242,6 +245,7 @@ std::optional<WindowMemory> GpuDevice::makeSamples(uint32_t width, uint32_t heig
   memory.width = width;
   memory.height = height;
   memory.pages = std::move(luma->pages);
+  memory.charged = luma->charged && chroma->charged;
   memory.stride = luma->stride;
   memory.lumaAt = luma->at;
   memory.chroma = std::move(chroma->pages);

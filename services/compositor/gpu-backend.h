@@ -119,6 +119,9 @@ private:
   // compositor maps them, their stride, the image Graphite samples, and what keeps it all.
   struct Plane {
     desktop::base::Pageset pages;
+    // Whether the pages are system memory, which the driver charges to this process as its
+    // context's payer, so it may pass the charge on; frame buffer memory is no process's.
+    bool charged = false;
     uint8_t *at = nullptr;
     uint32_t stride = 0;
     sk_sp<SkImage> image;
