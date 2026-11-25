@@ -1465,7 +1465,8 @@ def watch(
     stop_reason: str = "",
     again: Callable[[], None] | None = None,
     expect_panic: bool = False,
-    again_console: str = "",
+    again_console: tuple[str, ...] = (),
+    again_cold: bool = False,
 ) -> int:
     """Run QEMU without a display and report whether the system came up.
 
@@ -1475,7 +1476,9 @@ def watch(
 
     With `again`, a guest that stops itself as `stop_reason` asks is booted a second time in the same machine: `again`
     prepares that boot, such as by writing its command line, and the reset keeps memory as a warm reset does. That boot
-    must then pass and power off, and print `again_console` if it is given. See boot_again.
+    must then pass and power off, and print each line of `again_console`. See boot_again. With `again_cold`, the second
+    boot is in a new QEMU instead, whose memory starts empty, as a machine whose memory a reset does not keep: only the
+    disks and the firmware's variables carry across.
 
     With `expect_panic`, the first boot passes by panicking and then being reset by QEMU's watchdog, which QMP reports,
     rather than by the suite passing.
@@ -1534,6 +1537,33 @@ def watch(
                         stop_seconds = GUEST_STOP_SECONDS
                     else:
                         print("\nThe system came up and stopped itself.", file=sys.stderr)
+                    if again is not None and again_cold:
+                        print(
+                            "Booting it again in a new machine, whose memory starts empty.\n",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        again()
+                        qmp.close()
+                        qmp = None
+                        selector.unregister(process.stdout)
+                        stop(process)
+                        process = subprocess.Popen(
+                            command,
+                            cwd=directory,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            env=environment,
+                            start_new_session=True,
+                        )
+                        selector.register(process.stdout, selectors.EVENT_READ)
+                        again = None
+                        stop_reason = GUEST_STOP_REASONS["off"]
+                        boot_start = len(transcript)
+                        expect_stop = False
+                        stopping_at = None
+                        deadline = time.monotonic() + timeout
+                        continue
                     if again is not None:
                         print("Booting it again in the same machine.\n", file=sys.stderr, flush=True)
                         again()
@@ -1545,8 +1575,9 @@ def watch(
                         stopping_at = None
                         deadline = time.monotonic() + timeout
                         continue
-                    if again_console and again_console not in transcript[boot_start:]:
-                        print(f'The second boot did not say "{again_console}".', file=sys.stderr)
+                    missing = [line for line in again_console if line not in transcript[boot_start:]]
+                    if missing:
+                        print(f'The second boot did not say "{missing[0]}".', file=sys.stderr)
                         break
                     outcome = 0
                     break
@@ -2070,21 +2101,30 @@ def main() -> int:
     #
     # A --lockup run's second boot does the same with the panic the first boot's watchdog reset it after, and for a soft
     # lockup the warning before it, which the stuck processor always gives; a silent one's can come after its panic.
+    # The hard lockup and the stack overflow boot again in a new QEMU, whose memory starts empty as the laptop's comes
+    # back unreadable, so the panic's text reaches it only through the firmware variables the panic wrote; the soft
+    # lockup keeps memory, so its second boot finds both and keeps memory's (kernel/watchdog.md#the-panics-text).
     #
     # The second boot also reports the panic record the first left in the clock's alarm (kernel/watchdog.md#the-panic-
-    # record): the lockup's panic, or that a restarted boot ended without one.
+    # record): the lockup's panic, or that a restarted boot ended without one. A new QEMU's clock starts without it, so
+    # the cold boots check only the text.
     again = None
     expected = None
-    again_console = ""
+    again_console: tuple[str, ...] = ()
+    again_cold = arguments.lockup in ("hard", "stack")
+    from_variables = "Panic text: the last boot's log came from the firmware variables its panic wrote"
     if arguments.lockup == "soft":
         expected = "Lockup-watchdog:,soft-lockup)"
-        again_console = "Panic record: the last boot panicked, a soft lockup"
+        again_console = (
+            "Panic record: the last boot panicked, a soft lockup",
+            "Panic text: the last boot's panic wrote",
+        )
     elif arguments.lockup == "stack":
         expected = "Kernel-stack-overflow:"
-        again_console = "Panic record: the last boot panicked, a panic of processor"
+        again_console = (from_variables,)
     elif arguments.lockup:
         expected = "hard-lockup)"
-        again_console = "Panic record: the last boot panicked, a hard lockup"
+        again_console = (from_variables,)
     elif (
         arguments.mode == "test"
         and arguments.headless
@@ -2093,7 +2133,7 @@ def main() -> int:
         and not arguments.install
     ):
         expected = "Restarting-the-machine."
-        again_console = "Panic record: the last boot ended without a panic."
+        again_console = ("Panic record: the last boot ended without a panic.",)
     if expected:
         kept = re.sub(r"\b(?:tests|power|lockuptest|watchdog)=\S*", "", line).split()
         again_line = " ".join([*kept, "tests=previous-log", "power=off", "previouslog=" + expected])
@@ -2115,7 +2155,7 @@ def main() -> int:
             if runtime and not arguments.headless:
                 result = interactive_utm(command, directory, runtime, private, environment, arguments.relative_pointer)
             else:
-                result = run_qemu(command, directory, arguments, environment, again, again_console)
+                result = run_qemu(command, directory, arguments, environment, again, again_console, again_cold)
 
             # The second boot takes its command line from what the first installed.
             if arguments.install and result == 0:
@@ -2418,7 +2458,9 @@ def interactive_utm(
         stop(process)
 
 
-def run_qemu(command: list[str], directory: str, arguments, environment=None, again=None, again_console="") -> int:
+def run_qemu(
+    command: list[str], directory: str, arguments, environment=None, again=None, again_console=(), again_cold=False
+) -> int:
     stop_reason = GUEST_STOP_REASONS["restart" if arguments.lockup else arguments.power]
     if not arguments.headless:
         return subprocess.run(command, cwd=directory, check=False, env=environment).returncode
@@ -2463,6 +2505,7 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None, ag
                 again,
                 bool(arguments.lockup),
                 again_console,
+                again_cold,
             )
 
     return watch(

@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "panic_record.h"
+#include "panic_variables.h"
 
 #include <arch/port.h>
 #include <cstdint>
@@ -105,6 +106,9 @@ void machineRecordPanic(PanicKind kind, unsigned processor) {
   if (usable(binary)) {
     record(static_cast<uint8_t>(kind), processor, binary);
   }
+
+  // Last, since it calls the firmware, which might not return.
+  panicvariables::save();
 }
 
 namespace panicrecord {

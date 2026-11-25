@@ -14,6 +14,7 @@ kernel_cpp_sources += files(
   'init.cpp',
   'main.cpp',
   'panic_record.cpp',
+  'panic_variables.cpp',
   'power.cpp',
   'watchdog.cpp',
 )

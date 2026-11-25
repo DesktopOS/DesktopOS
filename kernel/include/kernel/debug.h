@@ -66,9 +66,19 @@ size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &
 // write, a panic's included, is written back to memory as it is made. See
 // kernel/boot.md#the-kept-log.
 //
-// Too small a region is ignored. A machine that never calls this keeps its text where a reset
-// loses it.
-void debugKeepLog(void *region, size_t size);
+// Too small a region, or none, is ignored. A machine that never calls this keeps its text where a
+// reset loses it.
+//
+// `fallback` is the end of the last boot's log from somewhere else, `fallbackLength` bytes, oldest
+// first: on the PC, what its panic wrote to firmware variables. It becomes the last boot's log only
+// where `region` holds none, as after a reset that did not keep memory. Returns whether it did.
+bool debugKeepLog(void *region, size_t size, const char *fallback = nullptr,
+                  size_t fallbackLength = 0);
+
+// Copies up to `capacity` bytes of the ring into `buffer`, oldest first, ending `skip` bytes before
+// the newest; returns how many. Takes no lock, for a panic, which calls it once the other
+// processors have stopped.
+size_t debugRingTail(char *buffer, size_t capacity, size_t skip);
 
 // What the last boot wrote, oldest byte first, as debugKeepLog found it: a pageset of `length`
 // bytes, or null if there was none.

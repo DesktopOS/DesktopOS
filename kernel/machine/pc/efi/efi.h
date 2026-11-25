@@ -83,10 +83,12 @@ constexpr Guid kAcpi10Table{
 constexpr Guid kDesktopVariables{
     0x6a3f5e2c, 0x9b1d, 0x4f0e, {0x8c, 0x47, 0x2d, 0x5e, 0x91, 0xa0, 0x3b, 0x7c}};
 
-// Variable attributes: kept across a power cycle, and readable only before ExitBootServices, which
-// is all the loader needs since the kernel calls no runtime services.
+// Variable attributes: kept across a power cycle, readable before ExitBootServices, and reachable
+// after it too. Only the variables a panic writes need the last, since the kernel calls the runtime
+// services for nothing else.
 constexpr uint32_t kVariableNonVolatile = 1;
 constexpr uint32_t kVariableBootServiceAccess = 2;
+constexpr uint32_t kVariableRuntimeAccess = 4;
 
 enum class AllocateType : uint32_t {
   kAnyPages = 0,

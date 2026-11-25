@@ -10,6 +10,7 @@
 #include "boot_int.h"
 #include "chipset.h"
 #include "panic_record.h"
+#include "panic_variables.h"
 #include <kernel/interrupt.h>
 #include <kernel/random.h>
 #include <machine/firmware_tables.h>
@@ -88,6 +89,16 @@ static bool hasKeptLog() {
   return (Boot.size >= offsetof(BootInfo, keptLogSize) + sizeof(Boot.keptLogSize)) &&
          Boot.keptLogSize;
 }
+
+// The text the last boot's panic wrote to firmware variables, which the loader read into pages that
+// BootInfo::reserved lists, and whether it became the last boot's log. Absent from a BootInfo
+// written by a loader that predates it.
+static bool hasPanicText() {
+  return (Boot.size >= offsetof(BootInfo, panicTextSize) + sizeof(Boot.panicTextSize)) &&
+         Boot.panicTextSize;
+}
+
+static bool PanicTextTaken;
 
 static void markKeptLogPages() {
   if (hasKeptLog()) {
@@ -270,6 +281,20 @@ int initializationThread(void *context) {
   // could reach the clock's ports while the panic record is read and written.
   chipset::reportLastReset();
   panicrecord::report();
+  if (hasPanicText()) {
+    if (PanicTextTaken) {
+      printf("Panic text: the last boot's log came from the firmware variables its panic wrote: "
+             "%llu bytes.\n",
+             static_cast<unsigned long long>(Boot.panicTextSize));
+    } else {
+      printf("Panic text: the last boot's panic wrote %llu bytes to firmware variables, and "
+             "memory kept the whole log.\n",
+             static_cast<unsigned long long>(Boot.panicTextSize));
+    }
+  }
+  if (Boot.size >= offsetof(BootInfo, runtimeServices) + sizeof(Boot.runtimeServices)) {
+    panicvariables::prepare(Boot.runtimeServices);
+  }
   startLockupWatchdog();
 
   DbgPrintf("Desktop has booted");
@@ -330,8 +355,13 @@ void startup(const BootInfo *bootInfo) {
   // As soon as the heap can hold the last boot's text, so as little as possible of this boot's
   // early output is written where a reset loses it. Read through the direct map, which covers the
   // pages because the loader allocated them from usable memory.
-  if (hasKeptLog()) {
-    debugKeepLog(physicalAddressToVirtual(Boot.keptLogBase), Boot.keptLogSize);
+  if (hasKeptLog() || hasPanicText()) {
+    PanicTextTaken = debugKeepLog(
+        hasKeptLog() ? physicalAddressToVirtual(Boot.keptLogBase) : nullptr,
+        hasKeptLog() ? Boot.keptLogSize : 0,
+        hasPanicText() ? static_cast<const char *>(physicalAddressToVirtual(Boot.panicTextBase))
+                       : nullptr,
+        hasPanicText() ? Boot.panicTextSize : 0);
   }
   initializeRandom();
   addFirmwareSeed();

@@ -1179,6 +1179,73 @@ void reserveKeptLog(BootInfo *info) {
   }
 }
 
+// Reads the text the last boot's panic wrote into firmware variables, oldest byte first, into pages
+// of its own for the kernel (kernel/watchdog.md#the-panics-text), and deletes the variables, so
+// each panic's text is read once and the store does not fill. Also passes the kernel the runtime
+// services table that a panic writes them through.
+void readPanicText(BootInfo *info) {
+  using kernel::boot::kPanicChunkBytes;
+  using kernel::boot::kPanicChunks;
+
+  auto *runtime = System->runtimeServices;
+  info->runtimeServices = reinterpret_cast<uint64_t>(runtime);
+  if (!runtime) {
+    return;
+  }
+
+  // Chunk 00 is the newest, and only an unbroken run from it is the last panic's.
+  static uint8_t chunks[kPanicChunks][kPanicChunkBytes];
+  static uint64_t lengths[kPanicChunks];
+  unsigned found = 0;
+  uint64_t total = 0;
+  for (unsigned index = 0; index < kPanicChunks; ++index) {
+    char16_t name[] = u"DesktopPanic00";
+    name[12] = static_cast<char16_t>(u'0' + index / 10);
+    name[13] = static_cast<char16_t>(u'0' + index % 10);
+
+    uint64_t size = kPanicChunkBytes;
+    uint32_t attributes = 0;
+    auto status = runtime->getVariable(name, &kDesktopVariables, &attributes, &size, chunks[index]);
+    if (status == kNotFound) {
+      continue;
+    }
+
+    if ((status == kSuccess) && (found == index) && (attributes & kVariableRuntimeAccess)) {
+      lengths[index] = size;
+      total += size;
+      found = index + 1;
+    } else {
+      recordHex("panictext.status", status);
+    }
+
+    runtime->setVariable(name, &kDesktopVariables, 0, 0, nullptr);
+  }
+
+  if (!found) {
+    return;
+  }
+  recordHex("panictext.bytes", total);
+
+  PhysicalAddress at = 0;
+  if ((info->reservedCount == kBootInfoMaxRanges) ||
+      (Boot->allocatePages(AllocateType::kAnyPages, MemoryType::kLoaderData, pagesFor(total),
+                           &at) != kSuccess)) {
+    record("panictext: no memory\r\n");
+    return;
+  }
+
+  auto *into = reinterpret_cast<uint8_t *>(at);
+  for (auto index = found; index-- > 0;) {
+    for (uint64_t byte = 0; byte < lengths[index]; ++byte) {
+      *into++ = chunks[index][byte];
+    }
+  }
+
+  info->panicTextBase = at;
+  info->panicTextSize = total;
+  info->reserved[info->reservedCount++] = BootRange{at, pagesFor(total) * kPageSize};
+}
+
 // Memory the kernel may use. Excludes everything the firmware still owns after ExitBootServices:
 // runtime services, the ACPI tables ACPICA will read, and anything that is not RAM. Memory the
 // loader allocated is included, and BootInfo::reserved names the part that must not be handed out.
@@ -1419,6 +1486,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   // Before anything else allocates, so the pages the last boot wrote its log into are still free to
   // ask for.
   reserveKeptLog(info);
+  readPanicText(info);
 
   // Before reading anything, since a network boot can spend seconds fetching files. Selecting the
   // mode clears the screen, so the splash follows it.

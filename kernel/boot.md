@@ -160,7 +160,10 @@ EliteBook 745 G6 showed that after a restart through port `0xcf9` (2026-11-02):
 with nothing asking the firmware to clear memory, all 257 pages held data with
 half its bits set. Which cause it was is not established; either way, it has
 no last boot's text to read. [`Last reset:`](watchdog.md#the-hardware-watchdog)
-still says what ended that boot.
+still says what ended that boot, and after a panic the loader hands the kernel
+[the end of the log](watchdog.md#the-panics-text) the panic wrote to firmware
+variables, which the kernel takes as the last boot's log where these pages hold
+none.
 
 The ARM boards have no loader to reserve the pages, so there the ring is kept
 where a reset loses it.

@@ -64,6 +64,12 @@ constexpr uint64_t kKeptLogSize = 0x101000;
 // Room for the loader's directory in BootInfo::bootDirectory, terminator included.
 constexpr uint32_t kBootInfoDirectory = 64;
 
+// The firmware variables a panic writes the end of the log to, named DesktopPanic00 and on under
+// the loader's vendor GUID, each at most kPanicChunkBytes. 00 holds the newest text, so a variable
+// store that fills part way keeps the panic's report. See kernel/watchdog.md#the-panics-text.
+constexpr unsigned kPanicChunks = 16;
+constexpr uint64_t kPanicChunkBytes = 1024;
+
 // BootInfo::bootTriesLeft when the loader's directory holds no boot counter.
 constexpr uint32_t kBootUncounted = ~uint32_t{0};
 
@@ -153,5 +159,13 @@ struct BootInfo {
   char bootDirectory[kBootInfoDirectory];
   uint32_t bootTriesLeft;
   uint32_t bootFlags;
+
+  // Optional tail. The firmware's runtime services table, at its physical address, which a panic
+  // calls to keep the end of the log; zero if the firmware gave none. And the text the last boot's
+  // panic kept that way, oldest byte first, in loader pages `reserved` lists; zero if there was
+  // none.
+  uint64_t runtimeServices;
+  uint64_t panicTextBase;
+  uint64_t panicTextSize;
 };
 } // namespace desktop::kernel::boot

@@ -23,9 +23,10 @@ void machinePowerOff();
 void machineReset();
 
 // Records that the machine panicked, with what kind of panic it was and the processor it is about,
-// somewhere a reset leaves alone, for the next boot to report. Called by panic once it has stopped
-// the other processors, so nothing else touches what it writes. Nothing on a machine with no such
-// place. See kernel/watchdog.md#the-panic-record.
+// somewhere a reset leaves alone, for the next boot to report, and on the PC writes the end of the
+// log to firmware variables and halts. Called by panic once it has stopped the other processors, so
+// nothing else touches what it writes. Nothing on a machine with no such place. See
+// kernel/watchdog.md#the-panic-record.
 enum class PanicKind : uint8_t;
 void machineRecordPanic(PanicKind kind, unsigned processor);
 

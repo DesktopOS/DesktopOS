@@ -6,7 +6,8 @@ which and where. The machine's hardware watchdog resets a machine that has
 stopped altogether, including one that panicked. On a PC whose memory survives
 that reset, the [kept log](boot.md#the-kept-log) carries the last boot's text
 across it, so after it `logview -p` shows the panic or the last lines before the
-hang.
+hang. Where memory does not survive, a panic's [text](#the-panics-text) still
+does, through firmware variables.
 
 [`kernel/lockup.cpp`](kernel/lockup.cpp) is the lockup watchdog and
 [`machine/pc/watchdog.cpp`](machine/pc/watchdog.cpp) the PC's hardware one.
@@ -94,7 +95,8 @@ where nothing shows it, and the screen keeps the last frame the display was
 given. On the EliteBook 745 G6, whose memory does not survive a reset either, a
 panic and a machine that stopped without one then look the same: a frozen
 picture, a reset a minute later, and a `Last reset:` that names the watchdog.
-The [panic record](#the-panic-record) tells them apart.
+The [panic record](#the-panic-record) tells them apart, and
+[the panic's text](#the-panics-text) says why it panicked.
 
 `watchdog=` sets the timeout in seconds, and `watchdog=0` leaves it off. It is
 never less than 45, longer than the thread's longest interval plus the time a
@@ -162,6 +164,46 @@ clock, keeps no record. The kernel writes the clock's ports only while nothing
 else can: at boot before user space, whose ACPI service's AML may use them, and
 in a panic once the other processors are stopped. The virt board keeps none.
 
+## The panic's text
+
+The record says that the last boot panicked, not why. Where memory survives the
+reset the kept log carries the panic's report; the EliteBook 745 G6's memory
+comes back unreadable, and the AMD driver's display hides what a panic draws,
+so nothing else would. So on the PC a panic, once it has written the record,
+also writes the end of the log, which its report ends, into firmware variables
+([panic_variables.cpp](machine/pc/panic_variables.cpp)):
+
+- **What and where.** The last 16 KB of the log, in up to sixteen non-volatile
+  variables of 1 KB, `DesktopPanic00` onwards under the loader's vendor GUID.
+  `00` holds the newest text, so a variable store that fills part way keeps the
+  report.
+- **How.** Through the runtime services' `SetVariable`, whose table the loader
+  passes the kernel. The kernel calls the runtime services for nothing else,
+  and never calls `SetVirtualAddressMap`, so they run in physical mode, reaching
+  their code, data and devices at addresses equal to the physical ones. Boot
+  builds page tables that map the low 4 GB that way, and beyond with 1 GB pages
+  where the processor has them, every entry write-back by the PAT so that the
+  firmware's MTRRs give the memory types they gave the firmware. The panic loads
+  those tables, with the kernel's half copied in, and calls the firmware on a
+  16 KB stack of its own, since the one it panicked on may be the stack that
+  overflowed.
+- **The next boot.** The loader reads the variables, deletes them, and hands
+  the text to the kernel, which takes it as the last boot's log only where the
+  kept log's pages hold none, since those hold the whole megabyte. `logview -p`
+  then prints it, under a line saying where it came from. The boot log says
+  which it was:
+  `Panic text: the last boot's log came from the firmware variables its panic wrote: 16384 bytes.`
+  or `Panic text: the last boot's panic wrote 16384 bytes to firmware variables, and memory kept the whole log.`
+- **Cost.** Nothing until a panic, beyond 32 KB of page tables and the 17 KB of
+  stack and buffer. A panic writes at most 16 KB to the variable store, which
+  the next boot deletes. It writes them last, after the record, so a firmware
+  that never returns from `SetVariable` leaves the machine to the hardware
+  watchdog as before.
+
+On the EliteBook 745 G6 this is how the hangs in Chromium were found to be a
+kernel stack overflow (2026-11-25): the variables held a double fault with the
+stack pointer in the guard page below a kernel stack.
+
 ## Machine checks
 
 A machine that stops without a panic leaves nothing in the kernel's log, but the
@@ -191,19 +233,32 @@ processor through `debugHang`, which exists only in test builds, at dispatch
 level or with every interrupt masked, by a deferred call queued to the
 highest-numbered processor other than the caller's. Before it hangs, that
 processor hands any promise of the timer queue's next look to the caller's, so
-the run tests the checks rather than the gap above. The first boot must panic, then QEMU must report its watchdog
-resetting the machine, with `watchdog=45`; a reset before the panic fails the
-run. The harness then boots again in the same machine with the suite's
-`previous log` test, which requires the lockup's panic in what the first boot
-kept, and for a soft lockup the warning before it. A silent processor's warning
-is not required, since a processor that turns busy past the twenty seconds
-panics before any warning. The second boot must also print the panic record
-the lockup left, as a `--power restart` run's second boot must print that the
-first ended without a panic.
+the run tests the checks rather than the gap above. The first boot must panic,
+then QEMU must report its watchdog resetting the machine, with `watchdog=45`; a
+reset before the panic fails the run. The harness then boots again with the
+suite's `previous log` test, which requires the lockup's panic in what the first
+boot kept, and for a soft lockup the warning before it. A silent processor's
+warning is not required, since a processor that turns busy past the twenty
+seconds panics before any warning. The second boot of a soft lockup must also
+print the panic record the lockup left, as a `--power restart` run's second boot
+must print that the first ended without a panic.
 
 `--lockup stack` has the suite's thread overflow its own kernel stack through
 `debugHang`, which recurses in the kernel until it reaches the guard page. The
 first boot must panic with the double fault the kernel names as a stack overflow
 ([panic output](../services/output.md#logs)), and the second must find
-`Kernel stack overflow:` in what the first kept and print a panic record of a
-panic.
+`Kernel stack overflow:` in what the first kept.
+
+A soft lockup's second boot is in the same machine, whose memory QEMU keeps, so
+it must say that the panic wrote [its text](#the-panics-text) to firmware
+variables and memory kept the whole log. The hard lockup's and the stack
+overflow's are in a new QEMU, whose memory starts empty as the EliteBook's comes
+back unreadable, so the panic's text reaches them only through the variables,
+and they must say the last boot's log came from them. A new QEMU's clock starts
+without the panic record, so only the soft lockup's second boot checks it.
+
+In a test build, a processor that waits ten seconds for another to answer an
+interprocessor interrupt panics, which comes before the twenty seconds a hard
+lockup takes to find whenever a program has the hung processor sent one in that
+time. A hard lockup run whose first boot panics with `IPI wait:` has lost that
+race; it says nothing about the watchdog.

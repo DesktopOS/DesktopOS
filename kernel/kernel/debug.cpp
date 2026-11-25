@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -190,31 +191,48 @@ size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &
   return count;
 }
 
-void debugKeepLog(void *region, size_t size) {
-  if (size < kKeptLogHeaderSize + kLogRingSize) {
-    return;
-  }
+namespace {
+// Copies `count` bytes into a new pageset for debugPreviousLog, `banner` first if it is given.
+void takePrevious(const char *banner, const char *ring, uint64_t oldest, size_t count,
+                  size_t ringSize) {
+  auto bannerLength = banner ? strlen(banner) : 0;
+  try {
+    auto pageset = kernel::Pageset::createContiguous(bannerLength + count, kernel::kNoAddressLimit);
+    auto *into = static_cast<char *>(kernel::physicalAddressToVirtual(pageset->address()));
+    if (bannerLength) {
+      memcpy(into, banner, bannerLength);
+    }
+    for (size_t i = 0; i < count; ++i) {
+      into[bannerLength + i] = ring[(oldest + i) % ringSize];
+    }
 
+    PreviousLog = std::move(pageset);
+    PreviousLogLength = bannerLength + count;
+  } catch (...) {
+    // Booting without the last boot's text is better than not booting.
+  }
+}
+} // namespace
+
+bool debugKeepLog(void *region, size_t size, const char *fallback, size_t fallbackLength) {
+  auto usable = region && (size >= kKeptLogHeaderSize + kLogRingSize);
   auto *header = static_cast<KeptLogHeader *>(region);
   auto *ring = static_cast<char *>(region) + kKeptLogHeaderSize;
 
   // The last boot's text, if these pages hold any: after a cold start or on a machine that clears
   // memory, the header is whatever the memory came up as, and does not match.
-  if ((header->magic == kKeptLogMagic) && (header->ringSize == kLogRingSize) && header->written) {
+  auto kept = usable && (header->magic == kKeptLogMagic) && (header->ringSize == kLogRingSize) &&
+              header->written;
+  if (kept) {
     auto count = static_cast<size_t>(std::min<uint64_t>(header->written, kLogRingSize));
-    auto oldest = header->written - count;
-    try {
-      auto pageset = kernel::Pageset::createContiguous(count, kernel::kNoAddressLimit);
-      auto *into = static_cast<char *>(kernel::physicalAddressToVirtual(pageset->address()));
-      for (size_t i = 0; i < count; ++i) {
-        into[i] = ring[(oldest + i) % kLogRingSize];
-      }
+    takePrevious(nullptr, ring, header->written - count, count, kLogRingSize);
+  } else if (fallback && fallbackLength) {
+    takePrevious("[The end of the last boot's log, which its panic wrote to firmware variables]\n",
+                 fallback, 0, fallbackLength, fallbackLength);
+  }
 
-      PreviousLog = std::move(pageset);
-      PreviousLogLength = count;
-    } catch (...) {
-      // Booting without the last boot's text is better than not booting.
-    }
+  if (!usable) {
+    return !kept && fallback && fallbackLength;
   }
 
   // Everything written so far moves across at the same positions, so a reader's position carries
@@ -237,6 +255,23 @@ void debugKeepLog(void *region, size_t size) {
   Ring = ring;
   Written = &header->written;
   KeptHeader = header;
+  return !kept && fallback && fallbackLength;
+}
+
+size_t debugRingTail(char *buffer, size_t capacity, size_t skip) {
+  auto written = *Written;
+  auto held = std::min<uint64_t>(written, kLogRingSize);
+  if (skip >= held) {
+    return 0;
+  }
+
+  auto end = written - skip;
+  auto count = static_cast<size_t>(std::min<uint64_t>(capacity, held - skip));
+  for (size_t i = 0; i < count; ++i) {
+    buffer[i] = Ring[(end - count + i) % kLogRingSize];
+  }
+
+  return count;
 }
 
 kernel::PagesetRef debugPreviousLog(size_t &length) {

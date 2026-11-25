@@ -30,7 +30,8 @@ int usage(int status) {
   fprintf(output, "  Print the retained system log and exit.\n");
   fprintf(output, "  -w  follow new output\n");
   fprintf(output, "  -p  print what the last boot kept instead, which a PC still has after\n");
-  fprintf(output, "      a warm reset, such as a crash or a hang the watchdog ended\n");
+  fprintf(output, "      a warm reset, such as a crash or a hang the watchdog ended, and\n");
+  fprintf(output, "      after a panic, the end of it from firmware variables\n");
   return status;
 }
 

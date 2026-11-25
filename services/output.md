@@ -147,6 +147,12 @@ Logger-filtered lines do not enter it. `logview` writes those bytes without a
 second formatting or filtering pass. A slow reader can lose bytes when the ring
 wraps; `logview` reports the gap on standard error.
 
+`logview -w` writes each read as it arrives, so piped to `netcat` it streams the
+log to another machine as it is written, which keeps what led up to a hang
+without waiting for a disk: `nc -lk 5140 > laptop.log` there, and
+`logview -w | netcat <address> 5140` here. A panic's own report does not make it
+out this way, since the panic stops every other processor first.
+
 On a boot whose command line names an absolute file path, such as
 `keeplog=/Volumes/USB/log.txt`, the Logger copies that text to the requested file.
 It moves an existing file to the same path with `.previous` appended. The Loader
@@ -202,8 +208,11 @@ megabyte, ending with its last line or its panic. That includes a reset by the
 `Logger.read` with `previous` reads it for any program given `logger:read`. It
 lasts until the next reset, and is there whether or not `keeplog=` was given,
 since it is only memory. After a cold start, or where the firmware clears memory,
-there is none. [The kept log](../kernel/boot.md#the-kept-log) explains how the
-pages are found again.
+there is none, except after a panic, which also writes the last 16 KB of the log
+to firmware variables for the next boot to take in its place
+([the panic's text](../kernel/watchdog.md#the-panics-text)).
+[The kept log](../kernel/boot.md#the-kept-log) explains how the pages are found
+again.
 
 ## Standard streams
 
