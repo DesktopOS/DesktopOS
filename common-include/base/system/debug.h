@@ -20,6 +20,9 @@ enum class Hang : uint32_t {
 
   // Spins with every interrupt masked.
   kInterrupts = 1,
+
+  // Recurses in the kernel, on the calling thread, until its kernel stack overflows. Never returns.
+  kStack = 2,
 };
 } // namespace desktop
 
@@ -65,8 +68,8 @@ SystemCall SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *
 
 // Stops a processor for good, as a kernel fault could, so the watchdogs can be tested: the lockup
 // watchdog must notice and panic, and the hardware watchdog then reset the machine. The processor
-// is the highest-numbered one that is neither the caller's nor the boot processor, where there is
-// one. See kernel/watchdog.md.
+// is the highest-numbered one that is not the caller's, where there is one. kStack instead
+// overflows the caller's own kernel stack, which panics at once. See kernel/watchdog.md.
 //
 // Test builds only; production kernels return kNoCall. Returns kInvalid for an unknown kind, and
 // kSuccess once the processor has been asked to stop.

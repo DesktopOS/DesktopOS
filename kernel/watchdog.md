@@ -200,3 +200,10 @@ is not required, since a processor that turns busy past the twenty seconds
 panics before any warning. The second boot must also print the panic record
 the lockup left, as a `--power restart` run's second boot must print that the
 first ended without a panic.
+
+`--lockup stack` has the suite's thread overflow its own kernel stack through
+`debugHang`, which recurses in the kernel until it reaches the guard page. The
+first boot must panic with the double fault the kernel names as a stack overflow
+([panic output](../services/output.md#logs)), and the second must find
+`Kernel stack overflow:` in what the first kept and print a panic record of a
+panic.

@@ -104,7 +104,9 @@ bool readKernel(uintptr_t address, uint64_t &value) {
 }
 
 // Follows the chain of frame records from `framePointer`, appending each return address to `into`,
-// and returns how many it appended.
+// and returns how many it appended. With `repeats`, a return address the same as the last appended
+// is counted there instead of appended, so a recursion takes one entry however deep it went, and
+// the walk goes on to the callers that began it.
 //
 // Both ports keep the same record, the caller's frame pointer and then the return address, since
 // every function has one (library/trace.md#frame-records). The walk stops where the chain ends with
@@ -112,11 +114,11 @@ bool readKernel(uintptr_t address, uint64_t &value) {
 // the stack's top, or implausibly far above the last is not one.
 template <typename Read>
 size_t walk(uintptr_t framePointer, uintptr_t low, uintptr_t high, Read &&read, uint64_t *into,
-            size_t room) {
+            size_t room, uint32_t *repeats = nullptr) {
   size_t count = 0;
   auto floor = low;
 
-  while (count < room) {
+  while (room) {
     if ((framePointer < floor) || (framePointer - floor > kMaxFrameBytes) ||
         (framePointer % sizeof(uint64_t)) || (high - 2 * sizeof(uint64_t) < framePointer)) {
       break;
@@ -129,7 +131,16 @@ size_t walk(uintptr_t framePointer, uintptr_t low, uintptr_t high, Read &&read, 
       break;
     }
 
-    into[count++] = returnAddress;
+    if (repeats && count && (into[count - 1] == returnAddress)) {
+      ++repeats[count - 1];
+    } else if (count == room) {
+      break;
+    } else {
+      if (repeats) {
+        repeats[count] = 1;
+      }
+      into[count++] = returnAddress;
+    }
 
     // The caller's record lies above this one, so the next must be strictly higher.
     floor = framePointer + 2 * sizeof(uint64_t);
@@ -224,8 +235,8 @@ void arm(void *) {
 } // namespace
 
 size_t walkKernelFrames(uintptr_t framePointer, uintptr_t low, uintptr_t high, uint64_t *into,
-                        size_t room) {
-  return walk(framePointer, low, high, readKernel, into, room);
+                        size_t room, uint32_t *repeats) {
+  return walk(framePointer, low, high, readKernel, into, room, repeats);
 }
 
 void startSampling() {

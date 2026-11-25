@@ -6844,11 +6844,14 @@ static int usePreviousLog() {
 
 // Hangs a processor as lockuptest= says, which tools/run.py --lockup boots with: the lockup
 // watchdog must notice and panic, and the hardware watchdog reset the machine, which the harness
-// checks from outside before booting again to read the panic in the kept log. Returning at all is
-// the failure. See kernel/watchdog.md.
+// checks from outside before booting again to read the panic in the kept log. `stack` overflows
+// this thread's kernel stack instead, which panics at once. Returning at all is the failure. See
+// kernel/watchdog.md.
 static int hangProcessor() {
   auto kind = bootOption("lockuptest", "");
-  auto hang = (kind == "hard") ? desktop::Hang::kInterrupts : desktop::Hang::kDispatch;
+  auto hang = (kind == "hard")    ? desktop::Hang::kInterrupts
+              : (kind == "stack") ? desktop::Hang::kStack
+                                  : desktop::Hang::kDispatch;
   printf("LOCKUP requested\n");
   fflush(stdout);
   auto error = desktop::base::debugHang(hang);

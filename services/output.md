@@ -69,12 +69,24 @@ requesting that other CPUs stop. Concurrent or recursive panics halt without
 clearing it again. Every build then dumps the trap frame, when the panic came from a
 trap: its instruction pointer, which `llvm-symbolizer` places with
 `build/<arch>/kernel/<mode>-Kernel.dbg`, and its stack pointer, among others. Debug
-builds then attempt a stack trace of at most 16 frames with the unwinder. Production
-builds print at most 16 return addresses from the frame records on the thread's
-kernel stack, starting at the trapped code for a trap in the kernel. Each is where a
-call returns, so give `llvm-symbolizer` the address minus one to name the call. A
-panic on any other stack prints none. A blocked CPU-stop request or
-unwinder can prevent these later diagnostics from completing.
+builds then attempt a stack trace of at most 16 frames with the unwinder, which starts
+on the stack the panic runs on. Every build prints the return addresses from the frame
+records on the thread's kernel stack, starting at the trapped code for a trap in the
+kernel, and production builds also from panic's caller for a panic that came from no
+trap. A run of one address, as recursion leaves, is printed once with its count, so a
+recursion that filled the stack still shows the callers that began it. Each is where
+a call returns, so give `llvm-symbolizer` the address minus one to name the call. A
+panic on any other stack prints none. A blocked CPU-stop request or unwinder can
+prevent these later diagnostics from completing.
+
+A thread that runs past the end of its kernel stack writes into the unmapped guard
+page below it. On x86-64 the page fault cannot push its frame onto that stack, so the
+processor raises a double fault, which runs on a stack of its own, and the handler,
+finding the stack pointer in the guard page, panics with `Kernel stack overflow:`
+and the thread and process whose stack it was. The return addresses are walked from
+the frames above the guard page, so they show what used the stack. aarch64 takes a
+kernel exception on the stack it was using, so an overflow there faults again on
+entry to the handler and is not reported.
 
 ### Changing levels while running
 

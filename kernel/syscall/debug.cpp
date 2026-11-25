@@ -160,6 +160,18 @@ std::atomic_uint HangCaller;
   }
 }
 
+// Recurses until the thread's kernel stack runs into its guard page. Each frame keeps a buffer it
+// reads after the call, so the compiler can neither inline the recursion nor make it a loop, and
+// the depth check it can never reach keeps it from calling the recursion infinite.
+[[gnu::noinline]] uint64_t overflowStack(uint64_t depth) {
+  volatile uint8_t frame[256];
+  frame[0] = static_cast<uint8_t>(depth);
+  if (depth == UINT64_MAX) {
+    return frame[0];
+  }
+  return overflowStack(depth + 1) + frame[0];
+}
+
 void hangAtDispatch(void *) { hang(Irql::kDispatch); }
 void hangMasked(void *) { hang(Irql::kHigh); }
 
@@ -178,6 +190,11 @@ SystemCallError debugHang(desktop::Hang kind) {
   case desktop::Hang::kInterrupts:
     hanging = &HangMasked;
     break;
+  case desktop::Hang::kStack:
+    reportPrintf("Thread %llu is overflowing its kernel stack, as a test asked.",
+                 static_cast<unsigned long long>(currentThread()->getId()));
+    overflowStack(0);
+    return SystemCallError::kSuccess;
   default:
     return SystemCallError::kInvalid;
   }

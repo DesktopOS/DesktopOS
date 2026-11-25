@@ -1804,10 +1804,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--lockup",
-        choices=("soft", "hard"),
+        choices=("soft", "hard", "stack"),
         help="boot the PC test build to hang one of its processors, at dispatch level (soft) or with every interrupt"
-        " masked (hard): the kernel must panic, and its hardware watchdog then reset the machine, which boots again to"
-        " find the panic in the last boot's log. See kernel/watchdog.md.",
+        " masked (hard), or to overflow a kernel stack (stack): the kernel must panic, and its hardware watchdog then"
+        " reset the machine, which boots again to find the panic in the last boot's log. See kernel/watchdog.md.",
     )
     parser.add_argument(
         "--command-line",
@@ -2079,6 +2079,9 @@ def main() -> int:
     if arguments.lockup == "soft":
         expected = "Lockup-watchdog:,soft-lockup)"
         again_console = "Panic record: the last boot panicked, a soft lockup"
+    elif arguments.lockup == "stack":
+        expected = "Kernel-stack-overflow:"
+        again_console = "Panic record: the last boot panicked, a panic of processor"
     elif arguments.lockup:
         expected = "hard-lockup)"
         again_console = "Panic record: the last boot panicked, a hard lockup"

@@ -26,13 +26,16 @@ namespace desktop::kernel {
 
 std::atomic<bool> PanicInProgress{false};
 
-#ifndef DBG
 namespace {
 // Prints the return addresses on the current thread's kernel stack: from the interrupted code when
 // the panic came from a trap in the kernel, and from panic's caller otherwise. Every kernel
 // function keeps a frame record (frame_pointer_flags in meson.build), so this needs no unwinder.
 // Nothing outside the thread's own kernel stack is read, so a panic on another stack, or before
-// there are threads, prints none.
+// there are threads, prints none. A stack pointer in the guard page below the stack, which is
+// where a stack overflow leaves it, still has its frame records above it, on the stack.
+//
+// A run of the same address, as recursion leaves, is printed once with its count, so a deep one
+// does not hide the callers that started it.
 void printReturnAddresses(const TrapFrame *frame) {
   auto *thread = currentThread();
   if (!thread) {
@@ -50,18 +53,28 @@ void printReturnAddresses(const TrapFrame *frame) {
   }
 
   auto top = reinterpret_cast<uintptr_t>(thread->kernelStackTop());
-  if ((low < top - Thread::kernelStackBytes()) || (low >= top)) {
+  auto bottom = top - Thread::kernelStackBytes();
+  if ((low < bottom) && (low >= bottom - kPageSize)) {
+    low = bottom;
+  }
+  if ((low < bottom) || (low >= top)) {
     return;
   }
 
-  uint64_t returns[16];
-  auto count = walkKernelFrames(framePointer, low, top, returns, std::size(returns));
+  // Static, since a panic can come from a stack with little left, and only the first panic gets
+  // here.
+  static uint64_t returns[32];
+  static uint32_t repeats[32];
+  auto count = walkKernelFrames(framePointer, low, top, returns, std::size(returns), repeats);
 
   char trace[640];
   size_t used = static_cast<size_t>(snprintf(trace, sizeof(trace), "Return addresses:\n"));
   for (size_t index = 0; index < count; ++index) {
-    auto written = snprintf(trace + used, sizeof(trace) - used, "  %p\n",
-                            reinterpret_cast<void *>(returns[index]));
+    auto written = (repeats[index] > 1)
+                       ? snprintf(trace + used, sizeof(trace) - used, "  %p (%u times)\n",
+                                  reinterpret_cast<void *>(returns[index]), repeats[index])
+                       : snprintf(trace + used, sizeof(trace) - used, "  %p\n",
+                                  reinterpret_cast<void *>(returns[index]));
     if ((written < 0) || (static_cast<size_t>(written) >= sizeof(trace) - used)) {
       break;
     }
@@ -70,7 +83,6 @@ void printReturnAddresses(const TrapFrame *frame) {
   panicWrite(trace);
 }
 } // namespace
-#endif
 
 void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor) {
   InterruptProtection::raise(Irql::kHigh);
@@ -110,6 +122,12 @@ void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor)
   }
   snprintf(trace + used, sizeof(trace) - used, "<end of stack, at most 16 frames>\n");
   panicWrite(trace);
+
+  // The unwinder starts here, on whatever stack the panic runs on, which for a trap taken on a
+  // stack of its own, such as a double fault's, is not the stack the trapped code was using.
+  if (frame) {
+    printReturnAddresses(frame);
+  }
 #else
   printReturnAddresses(frame);
 #endif
