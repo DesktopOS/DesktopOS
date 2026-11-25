@@ -774,8 +774,11 @@ UAS, CBI, other published LUNs and optical media are unsupported.
 
 [UsbHid](usbhid/usbhid.cpp) is HID's USB transport. It takes every HID interface
 (`usb-class:03:00:00`, and the boot keyboard's and mouse's `03:01:01` and `03:01:02`),
-reads its report descriptor, selects report protocol, sends Set_Idle and reads reports
-from the interrupt endpoint. It publishes the interface as a HID device for each of its
+reads its report descriptor and the device's manufacturer and product strings, selects report
+protocol, sends Set_Idle and reads reports from the interrupt endpoint. The strings, in the first
+language string zero lists, are joined as Linux joins them, the product alone where it starts with
+the manufacturer, for the name `HidDevice.describe` gives, which the compositor and Settings show a
+mouse by. Each descriptor is read at its exact length, its header first. It publishes the interface as a HID device for each of its
 functions, `<interface>/hid` for one, which the class driver for the function's collections binds,
 as HID over I2C's are; see [HID devices](i2c.md#hid-devices). Feature reports go through Get_Report and Set_Report.
 
@@ -998,6 +1001,14 @@ does every pointer, and declines a Synaptics touchpad whose extended capabilitie
 driver there drives it as a touchpad. Bound as a mouse, the laptop's stopped
 answering its reset after a resume. On a merged port it is driven, since the stick
 may be there too.
+
+A pointer on a multiplexed port that does not answer Identify as a Synaptics touchpad is taken for
+the laptop's pointing stick, and `Pointer.describe` says so (`pointingStick`, identity
+`ps2:pointingStick`), so the compositor gives it its own curve and settings
+([windows.md](../services/windows.md#mouse-and-touchpad-settings)). Nothing the stick answers need
+say what it is: Linux, which tries TrackPoint's queries as well, calls the laptop's a generic mouse.
+A mouse in a dock's PS/2 port would be taken for a stick too. Any other PS/2 pointer is a mouse
+(`ps2:mouse`), which counts eight times a millimeter, the resolution the driver sets.
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and

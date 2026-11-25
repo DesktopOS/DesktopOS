@@ -20,7 +20,11 @@ struct HidReport {
 # function's reports. See drivers/i2c.md#hid-devices.
 interface HidDevice {
   # The device's identity and its whole report descriptor, every function's collections included.
-  describe @0 () -> (vendor :UInt16, product :UInt16, version :UInt16, reportDescriptor :Data);
+  # `name` is what the device calls itself, for people to see it by: a USB device's manufacturer and
+  # product strings, or a Bluetooth peer's name. Empty where the bus gives none, as HID over I2C
+  # does not.
+  describe @0 () -> (vendor :UInt16, product :UInt16, version :UInt16, reportDescriptor :Data,
+                     name :Text);
 
   # Up to `count` of the function's input reports in arrival order. Reads consume one FIFO and stay pending while it
   # is empty, as Pointer.read does. A report the reader is too slow for is dropped, oldest first.

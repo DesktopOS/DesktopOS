@@ -65,6 +65,8 @@ public:
   uint16_t vendor() const { return vendor_; }
   uint16_t product() const { return product_; }
   uint16_t release() const { return release_; }
+  // What the device calls itself, for HidDevice.describe; see readName.
+  const std::string &productName() const { return productName_; }
   bool online() const { return online_; }
 
   // The device is gone, or this driver is being detached. Ends a pending read.
@@ -95,6 +97,11 @@ private:
   base::Async<size_t> reportDescriptorLength();
   base::Async<bool> readReportDescriptor(size_t length);
 
+  // The device's manufacturer and product strings joined, or empty where it gives neither, and one
+  // string descriptor in `language`, empty if the device has none or refuses it.
+  base::Async<std::string> readName();
+  base::Async<std::string> readString(uint8_t index, uint16_t language);
+
   // Report protocol and report-on-change, which open asks for and a device forgets with its power.
   base::Async<bool> configure();
 
@@ -122,5 +129,6 @@ private:
   uint64_t arrived_ = 0;
   std::vector<uint8_t> descriptor_;
   ReportMap reports_;
+  std::string productName_;
 };
 } // namespace desktop::usb_hid

@@ -197,6 +197,8 @@ struct BoundDevice {
   // The device's coordinate range. An absolute device reports in its own units and the compositor
   // scales them to its screen, so the range is reported rather than a pixel size.
   bool absolute = false;
+  // Whether it reports a wheel's turns, vertical or horizontal.
+  bool wheel = false;
   uint32_t axisWidth = 0;
   uint32_t axisHeight = 0;
 
@@ -257,6 +259,8 @@ bool supportsPointer(BoundDevice &device) {
   if (!reportsCode(transport, kEventKey, kButtonLeft)) {
     return false;
   }
+  device.wheel = reportsCode(transport, kEventRelative, kRelativeWheel) ||
+                 reportsCode(transport, kEventRelative, kRelativeHorizontalWheel);
 
   if (reportsCode(transport, kEventAbsolute, kAbsoluteX) &&
       reportsCode(transport, kEventAbsolute, kAbsoluteY)) {
@@ -503,10 +507,15 @@ class PointerService : public rpc::Pointer::Service {
 public:
   explicit PointerService(BoundDevice &device) : device_(device) {}
 
-  base::rpc::Handled axes(AxesContext context) override {
-    context.results().setAbsolute(device_.absolute);
+  // Every virtio pointer is the virtual machine's, so one identity serves each kind.
+  base::rpc::Handled describe(DescribeContext context) override {
+    auto absolute = device_.absolute;
+    context.results().setKind(absolute ? ::PointerKind::TABLET : ::PointerKind::MOUSE);
+    context.results().setIdentity(absolute ? "virtio:tablet" : "virtio:mouse");
+    context.results().setName(absolute ? "Virtual tablet" : "Virtual mouse");
     context.results().setWidth(device_.axisWidth);
     context.results().setHeight(device_.axisHeight);
+    context.results().setWheel(device_.wheel);
     context.reply();
     co_return;
   }

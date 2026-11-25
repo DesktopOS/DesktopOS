@@ -21127,34 +21127,91 @@ static int measureComposition() {
 
 // The pointer device class. The compositor turns its events into a cursor (see
 // services/windows.md); this checks the device. `absolute` is what it reports, for the caller to
-// compare with what the device set asked for.
+// compare with what the device set asked for, and `identity` what the compositor lists it by.
 static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
                                          desktop::rpc::Pointer::Client &pointer, const char *name,
-                                         int &failures, bool &absolute) {
-  auto axes = co_await pointer.axesRequest().send();
-  if (!axes.ok()) {
-    debugf("  asking %s what it reports in failed with %ld.\n", name,
-           static_cast<long>(axes.status()));
+                                         int &failures, bool &absolute, std::string &identity) {
+  auto described = co_await pointer.describeRequest().send();
+  if (!described.ok()) {
+    debugf("  asking %s what it is failed with %ld.\n", name,
+           static_cast<long>(described.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  absolute = axes.results().getAbsolute();
-  auto width = axes.results().getWidth();
-  auto height = axes.results().getHeight();
+  auto results = described.results();
+  absolute = results.getKind() == ::PointerKind::TABLET;
+  identity = results.getIdentity().cStr();
+  std::string product = results.getName().cStr();
+  auto width = results.getWidth();
+  auto height = results.getHeight();
 
-  // An absolute device with no range cannot be scaled onto a screen, so the driver should not have
-  // published it; a relative device has no range.
+  // A tablet with no range cannot be scaled onto a screen, so the driver should not have published
+  // it; the other kinds have no range.
   if (absolute ? (!width || !height) : (width || height)) {
     debugf("  a %s pointer whose axes are %ux%u.\n", absolute ? "absolute" : "relative", width,
            height);
     ++failures;
   }
 
+  // Its settings are kept by its identity and shown by its name.
+  if (identity.empty() || product.empty()) {
+    debugf("  %s has the identity \"%s\" and the name \"%s\".\n", name, identity.c_str(),
+           product.c_str());
+    ++failures;
+  }
+
   // Nothing is read: no one types in a headless run, so a read would never return. Event handling
   // is checked with the cursor, not here.
-  debugf("  %s is %s in %ux%u.\n", name, absolute ? "absolute" : "relative", width, height);
+  debugf("  %s is %s (%s), %s in %ux%u.\n", name, product.c_str(), identity.c_str(),
+         absolute ? "absolute" : "relative", width, height);
+  executor.stop();
+}
+
+// Waits up to five seconds for the compositor to list every identity in `identities` among the
+// pointers it reads (Compositor.pointers), since it attaches each device as it learns of it.
+static desktop::base::Task listsPointers(desktop::base::Executor &executor,
+                                         const std::vector<std::string> &identities,
+                                         int &failures) {
+  auto opened = co_await desktop::base::openService(executor, "windows");
+  if (!opened.ok()) {
+    debugf("  opening the compositor failed with %ld.\n", static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+
+  auto timer = desktop::base::Timer::create();
+  std::vector<std::string> missing;
+  for (int wait = 0; wait < 50; ++wait) {
+    auto request = compositor.pointersRequest();
+    request.setSince(0);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      debugf("  Compositor.pointers failed with %ld.\n", static_cast<long>(answer.status()));
+      ++failures;
+      break;
+    }
+    missing = identities;
+    for (auto listed : answer.results().getPointers()) {
+      std::erase(missing, std::string(listed.getIdentity().cStr()));
+    }
+    if (missing.empty()) {
+      break;
+    }
+    timer.setAfter(std::chrono::milliseconds(100));
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+  }
+  for (const auto &identity : missing) {
+    debugf("  the compositor does not list %s among the pointers it reads.\n", identity.c_str());
+    ++failures;
+  }
+  transport.stop();
   executor.stop();
 }
 
@@ -21367,6 +21424,7 @@ static int usePointer() {
   unsigned absolutes = 0;
   unsigned relatives = 0;
   bool hid = false;
+  std::vector<std::string> identities;
   for (const auto &bound : pointers) {
     desktop::base::Channel device;
     executor.spawn(openDevice(executor, devices, bound.name.c_str(), device, failures));
@@ -21376,13 +21434,18 @@ static int usePointer() {
     }
 
     bool absolute = false;
+    std::string identity;
     desktop::base::rpc::Client transport(executor, std::move(device),
                                          desktop::rpc::Pointer::kInterfaceId);
     desktop::rpc::Pointer::Client pointer(transport);
     transport.start();
-    executor.spawn(pointerCaller(executor, pointer, bound.name.c_str(), failures, absolute));
+    executor.spawn(
+        pointerCaller(executor, pointer, bound.name.c_str(), failures, absolute, identity));
     executor.run();
     transport.close();
+    if (!identity.empty()) {
+      identities.push_back(identity);
+    }
 
     ++(absolute ? absolutes : relatives);
     if (bound.driver == "driver.hid-pointer") {
@@ -21399,6 +21462,10 @@ static int usePointer() {
            absolutes, relatives);
     ++failures;
   }
+
+  // The compositor lists what it reads, which Settings' Mouse page shows.
+  executor.spawn(listsPointers(executor, identities, failures));
+  executor.run();
 
   registry.stop();
   return failures;

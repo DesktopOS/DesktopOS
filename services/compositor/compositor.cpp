@@ -463,8 +463,10 @@ private:
 };
 
 // How mice and touchpads behave: system.mouse and system.touchpad, two domains so the two kinds of
-// device are set separately. Read at startup and followed while the compositor runs; the readers
-// ask for the current values with every batch of reports, so a change applies from the next one.
+// device are set separately. A mouse, pointing stick or tablet may have settings of its own, by its
+// identity, in system.mouse.devices, and takes the domain's own for any its entry leaves out. Read
+// at startup and followed while the compositor runs; the readers ask for the current values with
+// every batch of reports, so a change applies from the next one.
 class InputSettings {
 public:
   struct Mouse {
@@ -488,7 +490,10 @@ public:
     read();
   }
 
-  const Mouse &mouse() const { return mouse_; }
+  Mouse mouse(std::string_view identity) const {
+    auto found = devices_.find(identity);
+    return found == devices_.end() ? mouse_ : found->second;
+  }
   const Touchpad &touchpad() const { return touchpad_; }
 
   void follow(desktop::base::Executor &executor) {
@@ -528,37 +533,64 @@ private:
   }
 
   // A value that is absent or of the wrong kind is the default the struct declares, which matches
-  // the schema's.
-  static void number(const desktop::settings::Store *store, const char *key, double &into) {
-    auto *value = store ? store->get(key) : nullptr;
+  // the schema's, or for a device's entry the domain's own.
+  static void number(const desktop::settings::Value *value, double &into) {
     if (value && value->isNumber() && std::isfinite(value->asNumber())) {
       into = value->asNumber();
     }
   }
 
-  static void flag(const desktop::settings::Store *store, const char *key, bool &into) {
-    auto *value = store ? store->get(key) : nullptr;
+  static void flag(const desktop::settings::Value *value, bool &into) {
     if (value && value->isBoolean()) {
       into = value->asBoolean();
     }
   }
 
+  static const desktop::settings::Value *at(const desktop::settings::Store *store,
+                                            const char *key) {
+    return store ? store->get(key) : nullptr;
+  }
+
+  // The mouse settings `object` holds, over `into`: the domain's own, or a device's entry.
+  static void readMouse(const desktop::settings::Value &object, Mouse &into) {
+    number(object.find("speed"), into.speed);
+    flag(object.find("acceleration"), into.acceleration);
+    flag(object.find("naturalScrolling"), into.naturalScrolling);
+    flag(object.find("wheelAcceleration"), into.wheelAcceleration);
+  }
+
   void read() {
     mouse_ = {};
-    number(mouseStore_.get(), "speed", mouse_.speed);
-    flag(mouseStore_.get(), "acceleration", mouse_.acceleration);
-    flag(mouseStore_.get(), "naturalScrolling", mouse_.naturalScrolling);
-    flag(mouseStore_.get(), "wheelAcceleration", mouse_.wheelAcceleration);
+    auto *mouse = mouseStore_.get();
+    number(at(mouse, "speed"), mouse_.speed);
+    flag(at(mouse, "acceleration"), mouse_.acceleration);
+    flag(at(mouse, "naturalScrolling"), mouse_.naturalScrolling);
+    flag(at(mouse, "wheelAcceleration"), mouse_.wheelAcceleration);
+
+    devices_.clear();
+    const auto *devices = at(mouse, "devices");
+    if (devices && devices->isObject()) {
+      for (const auto &[identity, entry] : devices->asObject()) {
+        auto device = mouse_;
+        if (entry.isObject()) {
+          readMouse(entry, device);
+        }
+        devices_.emplace(identity, device);
+      }
+    }
 
     touchpad_ = {};
-    number(touchpadStore_.get(), "speed", touchpad_.speed);
-    flag(touchpadStore_.get(), "acceleration", touchpad_.acceleration);
-    flag(touchpadStore_.get(), "tapToClick", touchpad_.tapToClick);
-    number(touchpadStore_.get(), "tapSensitivity", touchpad_.tapSensitivity);
-    flag(touchpadStore_.get(), "naturalScrolling", touchpad_.naturalScrolling);
+    auto *touchpad = touchpadStore_.get();
+    number(at(touchpad, "speed"), touchpad_.speed);
+    flag(at(touchpad, "acceleration"), touchpad_.acceleration);
+    flag(at(touchpad, "tapToClick"), touchpad_.tapToClick);
+    number(at(touchpad, "tapSensitivity"), touchpad_.tapSensitivity);
+    flag(at(touchpad, "naturalScrolling"), touchpad_.naturalScrolling);
   }
 
   Mouse mouse_;
+  // The devices with entries of their own, by identity, each complete.
+  std::map<std::string, Mouse, std::less<>> devices_;
   Touchpad touchpad_;
   std::unique_ptr<desktop::settings::Store> mouseStore_;
   std::unique_ptr<desktop::settings::Store> touchpadStore_;
@@ -1233,6 +1265,19 @@ public:
   // notices a change to what Compositor.outputs reports, answering those waiting.
   void outputs(desktop::rpc::Compositor::OutputsContext context);
   void noticeOutputs();
+
+  // A pointer being read, as Compositor.pointers lists it, from addPointer until removePointer is
+  // given the key it returned; and answers `context` with them once their generation differs from
+  // the one asked about.
+  struct PointerUse {
+    std::string identity;
+    std::string name;
+    ::PointerKind kind = ::PointerKind::MOUSE;
+    bool wheel = false;
+  };
+  uint64_t addPointer(PointerUse use);
+  void removePointer(uint64_t key);
+  void pointers(desktop::rpc::Compositor::PointersContext context);
 
   // Answers `context` with the current window once its generation differs from the one asked about.
   // See Compositor.current.
@@ -2228,6 +2273,15 @@ private:
     uint32_t since;
   };
   std::vector<OutputsWait> outputsWaits_;
+
+  std::vector<std::pair<uint64_t, PointerUse>> pointerUses_;
+  uint64_t nextPointer_ = 1;
+  uint32_t pointersGeneration_ = 1;
+  struct PointersWait {
+    desktop::rpc::Compositor::PointersContext context;
+    uint32_t since;
+  };
+  std::vector<PointersWait> pointersWaits_;
 
   std::function<void(bool)> brightnessKey_;
   std::function<void(VolumeKey)> volumeKey_;
@@ -5356,6 +5410,54 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
         modes[at].setSubsampled(use.modes[at].subsampled);
       }
       reportColor(list[index].initColor(), use.color);
+    }
+    results.setGeneration(generation);
+    wait.context.reply();
+    return true;
+  });
+}
+
+uint64_t Screen::addPointer(PointerUse use) {
+  auto key = nextPointer_++;
+  pointerUses_.emplace_back(key, std::move(use));
+  ++pointersGeneration_;
+  for (auto &wait : std::exchange(pointersWaits_, {})) {
+    pointers(std::move(wait.context));
+  }
+  return key;
+}
+
+void Screen::removePointer(uint64_t key) {
+  std::erase_if(pointerUses_, [key](const auto &entry) { return entry.first == key; });
+  ++pointersGeneration_;
+  for (auto &wait : std::exchange(pointersWaits_, {})) {
+    pointers(std::move(wait.context));
+  }
+}
+
+void Screen::pointers(desktop::rpc::Compositor::PointersContext context) {
+  auto since = context.params().getSince();
+  pointersWaits_.push_back({std::move(context), since});
+  auto generation = pointersGeneration_;
+  // Two devices of one model share their settings, so they are listed once.
+  std::vector<const PointerUse *> listed;
+  for (const auto &[key, use] : pointerUses_) {
+    if (std::none_of(listed.begin(), listed.end(),
+                     [&](const PointerUse *other) { return other->identity == use.identity; })) {
+      listed.push_back(&use);
+    }
+  }
+  std::erase_if(pointersWaits_, [&](PointersWait &wait) {
+    if (wait.since == generation) {
+      return false;
+    }
+    auto results = wait.context.results();
+    auto list = results.initPointers(static_cast<unsigned>(listed.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setIdentity(listed[index]->identity.c_str());
+      list[index].setName(listed[index]->name.c_str());
+      list[index].setKind(listed[index]->kind);
+      list[index].setWheel(listed[index]->wheel);
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -8962,6 +9064,11 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled pointers(PointersContext context) override {
+    screen_.pointers(std::move(context));
+    co_return;
+  }
+
   desktop::base::rpc::Handled showWorkspace(ShowWorkspaceContext context) override {
     if (!allowed(context, "change workspaces")) {
       co_return;
@@ -9459,22 +9566,38 @@ desktop::base::Task probeGpu(desktop::base::Executor &executor) {
 }
 
 // Follows one pointer and moves the cursor. Its axes are given to the Seat before each batch, since
-// the Seat scales absolute positions by the axes of whichever device reported them.
+// the Seat scales absolute positions by the axes of whichever device reported them. It is listed
+// for Compositor.pointers while it is read.
 desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client &pointer,
                                 Screen &screen, const InputSettings &settings) {
-  auto axes = co_await pointer.axesRequest().send();
-  if (!axes.ok()) {
-    desktop::base::logError("Reading %s's axes failed with %ld.", name.c_str(),
-                            static_cast<long>(axes.status()));
+  auto described = co_await pointer.describeRequest().send();
+  if (!described.ok()) {
+    desktop::base::logError("Describing %s failed with %ld.", name.c_str(),
+                            static_cast<long>(described.status()));
     co_return;
   }
 
-  auto absolute = axes.results().getAbsolute();
-  auto width = axes.results().getWidth();
-  auto height = axes.results().getHeight();
-  desktop::base::logInfo("%s is %s in %ux%u.", name.c_str(), absolute ? "absolute" : "relative",
-                         width, height);
-  desktop::compositor::PointerMotion motion(desktop::compositor::mouseProfile());
+  auto results = described.results();
+  auto kind = results.getKind();
+  auto absolute = kind == ::PointerKind::TABLET;
+  auto width = results.getWidth();
+  auto height = results.getHeight();
+  std::string identity = results.getIdentity().cStr();
+  std::string product = results.getName().cStr();
+  auto range = absolute ? " in " + std::to_string(width) + "x" + std::to_string(height) : "";
+  desktop::base::logInfo("%s is %s (%s), %s%s.", name.c_str(), product.c_str(), identity.c_str(),
+                         kind == ::PointerKind::POINTING_STICK ? "a pointing stick"
+                         : absolute                            ? "absolute"
+                                                               : "relative",
+                         range.c_str());
+  // Removed as the device goes, rather than by a destructor, which could run after the Screen's
+  // when the compositor stops.
+  auto listed = screen.addPointer({identity, product, kind, results.getWheel()});
+
+  desktop::compositor::PointerMotion motion(
+      kind == ::PointerKind::POINTING_STICK
+          ? desktop::compositor::stickProfile()
+          : desktop::compositor::mouseProfile(results.getCountsPerInch()));
   desktop::compositor::WheelMotion wheel;
 
   for (;;) {
@@ -9485,12 +9608,13 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
     if (!received.ok()) {
       desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
                                 static_cast<long>(received.status()));
+      screen.removePointer(listed);
       co_return;
     }
 
     screen.touched();
     screen.axes(absolute, width, height);
-    const auto &mouse = settings.mouse();
+    auto mouse = settings.mouse(identity);
     const desktop::compositor::MotionSettings chosen = {
         .speed = mouse.speed, .acceleration = mouse.acceleration, .scale = screen.scale() / 120.0};
     // Devices report whole detents and windows receive 120ths of one; see window.capnp.

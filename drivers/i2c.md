@@ -180,8 +180,10 @@ transports:
   (`hid-collection:000d:0005`); see [Touchpads](#touchpads).
 - [HidPointer](hidpointer/hidpointer.cpp), a mouse or other pointer (`0001:0002` and
   `0001:0001`). It reads the report carrying X and Y in that collection, with its buttons, wheel
-  and horizontal wheel (AC Pan), and is absolute when its X field is, answering `Pointer.axes`
-  with that field's logical range. The fourth and fifth buttons are a mouse's side buttons,
+  and horizontal wheel (AC Pan), and is absolute when its X field is, answering `Pointer.describe`
+  with that field's logical range, and with the transport's name for the device, or its vendor
+  and product where the transport gives none. Its identity is `hid:<vendor>:<product>`, then `/`
+  and that name where there is one, since QEMU's USB tablet and mouse share a vendor and product. The fourth and fifth buttons are a mouse's side buttons,
   `back` and `forward`; buttons past the fifth are dropped, since `Pointer` names five.
 - [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`). It derives presses and
   releases from the difference between successive reports, ignoring a report that carries no

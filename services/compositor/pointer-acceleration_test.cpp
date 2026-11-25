@@ -18,6 +18,10 @@ using namespace desktop::compositor;
 namespace {
 constexpr double kCountsPerMillimeter = kNominalCountsPerInch / 25.4;
 
+// A pointer's measuring window and pause, as pointer-acceleration.cpp has them.
+constexpr uint64_t kWindow = uint64_t{30} * 1000;
+constexpr uint64_t kPause = uint64_t{50} * 1000;
+
 // Moves a mouse to the right at `speed` mm/s for `milliseconds`, reporting `rate` times a second
 // in whole counts, as a device does, and returns how far the pointer went in output pixels. A
 // lead-in of `lead` milliseconds at the same speed comes first and is not counted, so the
@@ -45,12 +49,12 @@ double counts(double speed, uint64_t milliseconds) {
 
 // Between points the gain is linear, and beyond the ends it is the end's.
 void testCurve() {
-  constexpr GainPoint curve[] = {{10, 1}, {20, 3}};
-  assert(gainAt(curve, 0) == 1);
-  assert(gainAt(curve, 10) == 1);
-  assert(gainAt(curve, 15) == 2);
-  assert(gainAt(curve, 20) == 3);
-  assert(gainAt(curve, 100) == 3);
+  constexpr GainPoint kCurve[] = {{10, 1}, {20, 3}};
+  assert(gainAt(kCurve, 0) == 1);
+  assert(gainAt(kCurve, 10) == 1);
+  assert(gainAt(kCurve, 15) == 2);
+  assert(gainAt(kCurve, 20) == 3);
+  assert(gainAt(kCurve, 100) == 3);
   assert(gainAt({}, 5) == 1);
 }
 
@@ -70,12 +74,12 @@ void testCurvesRise() {
 // a second has the speed of the same movement reported 125 times.
 void testSpeedFromTimes() {
   for (double rate : {125.0, 1000.0}) {
-    SpeedTracker tracker(30 * 1000, 50 * 1000);
+    SpeedTracker tracker(kWindow, kPause);
     auto interval = static_cast<uint64_t>(1e6 / rate);
     auto step = 100.0 / rate; // 100 units a second
     assert(tracker.add(step, 0, 1000000) == 0);
     double speed = 0;
-    for (int i = 1; i < 20; ++i) {
+    for (uint64_t i = 1; i < 20; ++i) {
       speed = tracker.add(step, 0, 1000000 + i * interval);
     }
     assert(std::abs(speed - 100) < 1);
@@ -84,7 +88,7 @@ void testSpeedFromTimes() {
 
 // A pause or a reversal starts measuring again, so the first report after it has no speed.
 void testSpeedRestarts() {
-  SpeedTracker tracker(30 * 1000, 50 * 1000);
+  SpeedTracker tracker(kWindow, kPause);
   tracker.add(1, 0, 1000000);
   assert(tracker.add(1, 0, 1010000) > 0);
   assert(tracker.add(1, 0, 1100000) == 0);
@@ -94,7 +98,7 @@ void testSpeedRestarts() {
 
   // Reports at the time the measurement started have no interval to divide by, and are counted
   // once one comes later.
-  SpeedTracker batched(30 * 1000, 50 * 1000);
+  SpeedTracker batched(kWindow, kPause);
   batched.add(1, 0, 1000000);
   assert(batched.add(1, 0, 1000000) == 0);
   assert(batched.add(1, 0, 1010000) == 200);
@@ -154,7 +158,7 @@ void testSpeedSetting() {
 void testResolution() {
   PointerMotion nominal(mouseProfile());
   PointerMotion fine(mouseProfile(2000));
-  for (int i = 1; i <= 10; ++i) {
+  for (uint64_t i = 1; i <= 10; ++i) {
     nominal.move(4, 0, 1000000 + i * 8000, {});
     fine.move(4, 0, 1000000 + i * 8000, {});
   }
@@ -168,7 +172,7 @@ void testResolution() {
 void testRemainder() {
   PointerMotion motion(mouseProfile());
   int32_t moved = 0;
-  for (int i = 1; i <= 100; ++i) {
+  for (uint64_t i = 1; i <= 100; ++i) {
     moved += motion.move(1, 0, 1000000 + i * 100000, {}).first;
   }
   assert(moved == 50);
@@ -182,21 +186,21 @@ void testRemainder() {
 void testTouchpad() {
   PointerMotion slow(touchpadProfile());
   int32_t moved = 0;
-  for (int i = 1; i <= 100; ++i) {
+  for (uint64_t i = 1; i <= 100; ++i) {
     moved += slow.move(0.1, 0, 1000000 + i * 7100, {}).first;
   }
   assert(std::abs(moved - 40) <= 1);
 
   PointerMotion fast(touchpadProfile());
   moved = 0;
-  for (int i = 1; i <= 10; ++i) {
+  for (uint64_t i = 1; i <= 10; ++i) {
     moved += fast.move(3, 0, 1000000 + i * 7100, {}).first;
   }
   assert(std::abs(moved - (12 + 9 * 48)) <= 1);
 
   PointerMotion flat(touchpadProfile());
   moved = 0;
-  for (int i = 1; i <= 10; ++i) {
+  for (uint64_t i = 1; i <= 10; ++i) {
     moved += flat.move(3, 0, 1000000 + i * 7100, {.acceleration = false}).first;
   }
   assert(std::abs(moved - 240) <= 1);
@@ -206,7 +210,7 @@ void testTouchpad() {
 int32_t spin(WheelMotion &wheel, int detents, uint64_t interval, bool acceleration = true,
              int direction = 1, uint64_t start = 1000000) {
   int32_t scrolled = 0;
-  for (int i = 0; i < detents; ++i) {
+  for (uint64_t i = 0; i < static_cast<uint64_t>(detents); ++i) {
     scrolled += wheel.turn(direction, 0, start + i * interval, acceleration).first;
   }
   return scrolled;
@@ -219,23 +223,23 @@ void testWheel() {
   assert(wheel.turn(0, -1, 3000000, true).second == -kScrollDetent);
 
   WheelMotion slow;
-  assert(spin(slow, 10, 200 * 1000) == 10 * kScrollDetent);
+  assert(spin(slow, 10, 200000) == 10 * kScrollDetent);
 
   WheelMotion careful;
-  assert(spin(careful, 10, 100 * 1000) == 10 * kScrollDetent);
+  assert(spin(careful, 10, 100000) == 10 * kScrollDetent);
 
   WheelMotion quick;
-  auto fast = spin(quick, 20, 10 * 1000);
+  auto fast = spin(quick, 20, 10000);
   assert(fast > 3 * 20 * kScrollDetent && fast <= 4 * 20 * kScrollDetent);
 
   WheelMotion flat;
-  assert(spin(flat, 20, 10 * 1000, false) == 20 * kScrollDetent);
+  assert(spin(flat, 20, 10000, false) == 20 * kScrollDetent);
 
   // A spin back the other way starts from a single detent's worth.
   WheelMotion back;
-  spin(back, 20, 10 * 1000);
+  spin(back, 20, 10000);
   assert(back.turn(-1, 0, 1200000, true).first == -kScrollDetent);
-  assert(spin(back, 20, 10 * 1000, true, -1, 1210000) < -3 * 19 * kScrollDetent);
+  assert(spin(back, 20, 10000, true, -1, 1210000) < -3 * 19 * kScrollDetent);
 }
 } // namespace
 

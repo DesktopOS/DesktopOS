@@ -15,13 +15,13 @@ namespace {
 // A pointer's speed is measured over about this much of its latest movement, four or five of a
 // touchpad's 7.1 ms frames or a 125 Hz mouse's reports, and a gap longer than the pause means it
 // stopped.
-constexpr uint64_t kPointerWindow = 30 * 1000;
-constexpr uint64_t kPointerPause = 50 * 1000;
+constexpr uint64_t kPointerWindow = uint64_t{30} * 1000;
+constexpr uint64_t kPointerPause = uint64_t{50} * 1000;
 
 // A wheel's detents are further apart, a quarter of a second at four a second, so its rate is
 // measured over longer.
-constexpr uint64_t kWheelWindow = 150 * 1000;
-constexpr uint64_t kWheelPause = 250 * 1000;
+constexpr uint64_t kWheelWindow = uint64_t{150} * 1000;
+constexpr uint64_t kWheelPause = uint64_t{250} * 1000;
 
 constexpr double kMillimetersPerInch = 25.4;
 } // namespace
@@ -95,6 +95,13 @@ MotionProfile mouseProfile(double countsPerInch) {
     countsPerInch = kNominalCountsPerInch;
   }
   return {.unitsPerMillimeter = countsPerInch / kMillimetersPerInch,
+          .pixelsPerUnit = 1.0,
+          .flatGain = 1.0,
+          .curve = kMouseCurve};
+}
+
+MotionProfile stickProfile() {
+  return {.unitsPerMillimeter = kStickCountsPerMillimeter,
           .pixelsPerUnit = 1.0,
           .flatGain = 1.0,
           .curve = kMouseCurve};

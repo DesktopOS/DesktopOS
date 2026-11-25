@@ -104,6 +104,15 @@ inline constexpr GainPoint kMouseCurve[] = {{4.0, 0.5}, {40.0, 1.0}, {300.0, 2.5
 
 MotionProfile mouseProfile(double countsPerInch = kNominalCountsPerInch);
 
+// A pointing stick: the mouse's curve and a pixel a count, but its counts measure how hard it is
+// pushed rather than how far anything moved, so its speed is a notional one, taken as eight counts
+// a millimeter, the resolution the PS/2 driver sets. That puts a light push, a count or so a
+// report, on the curve's slow part and a firm one on its fast part. Starting values, to be tuned
+// on the HP EliteBook 745 G6.
+constexpr double kStickCountsPerMillimeter = 8.0;
+
+MotionProfile stickProfile();
+
 // A touchpad, in millimeters of finger travel: four logical pixels a millimeter at and below
 // 25 mm/s, rising to sixteen at 225 mm/s and above. Chosen by feel on the HP EliteBook 745 G6,
 // whose surface is 106 mm wide. With acceleration off it is eight a millimeter, the gain of a

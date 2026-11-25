@@ -17,6 +17,7 @@
 #include <base/rpc/server.h>
 #include <base/waiters.h>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -94,6 +95,13 @@ struct BoundDevice {
   base::rpc::Client transport;
   rpc::HidDevice::Client hid;
   bool online = true;
+
+  // Pointer.describe's identity and name: `hid:<vendor>:<product>`, followed by `/` and what the
+  // device calls itself where its transport gives that, since devices of different kinds can share
+  // a vendor and product, as QEMU's USB tablet and mouse do; and that name, or the vendor and
+  // product where it gives none.
+  std::string identity;
+  std::string productName;
 
   hid::ReportMap reports;
   hid::PointerLayout layout;
@@ -254,10 +262,14 @@ class PointerService : public rpc::Pointer::Service {
 public:
   explicit PointerService(BoundDevice &device) : device_(device) {}
 
-  base::rpc::Handled axes(AxesContext context) override {
-    context.results().setAbsolute(device_.layout.absolute());
-    context.results().setWidth(device_.layout.width());
-    context.results().setHeight(device_.layout.height());
+  base::rpc::Handled describe(DescribeContext context) override {
+    const auto &layout = device_.layout;
+    context.results().setKind(layout.absolute() ? ::PointerKind::TABLET : ::PointerKind::MOUSE);
+    context.results().setIdentity(device_.identity.c_str());
+    context.results().setName(device_.productName.c_str());
+    context.results().setWidth(layout.width());
+    context.results().setHeight(layout.height());
+    context.results().setWheel(layout.hasWheel() || layout.hasPan());
     context.reply();
     co_return;
   }
@@ -394,11 +406,23 @@ public:
 
     auto vendor = described.results().getVendor();
     auto product = described.results().getProduct();
-    if (device->layout.absolute()) {
-      base::logInfo("Took %s: HID pointer %04x:%04x, absolute in %ux%u.", name.c_str(), vendor,
-                    product, device->layout.width(), device->layout.height());
+    char identity[16];
+    snprintf(identity, sizeof(identity), "hid:%04x:%04x", vendor, product);
+    device->identity = identity;
+    device->productName = described.results().getName().cStr();
+    if (!device->productName.empty()) {
+      device->identity += "/" + device->productName;
     } else {
-      base::logInfo("Took %s: HID pointer %04x:%04x, relative.", name.c_str(), vendor, product);
+      device->productName =
+          (device->layout.absolute() ? "Tablet " : "Mouse ") + device->identity.substr(4);
+    }
+    if (device->layout.absolute()) {
+      base::logInfo("Took %s: HID pointer %04x:%04x \"%s\", absolute in %ux%u.", name.c_str(),
+                    vendor, product, device->productName.c_str(), device->layout.width(),
+                    device->layout.height());
+    } else {
+      base::logInfo("Took %s: HID pointer %04x:%04x \"%s\", relative.", name.c_str(), vendor,
+                    product, device->productName.c_str());
     }
     context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));

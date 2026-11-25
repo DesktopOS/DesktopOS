@@ -35,7 +35,7 @@ enum Motion {
   # No movement: only a button or the wheel changed.
   none     @0;
 
-  # The pointer's position, in the range `axes` reports, as tablets and touchscreens report.
+  # The pointer's position, in the range `describe` reports, as tablets and touchscreens report.
   absolute @1;
 
   # How far it moved, in the device's units, as mice report.
@@ -68,14 +68,38 @@ struct PointerEvent {
   time @7 :UInt64;
 }
 
+# What a pointer is, which decides what its reports are worth.
+enum PointerKind {
+  # Reports how far it moved, in counts, as mice and trackballs do.
+  mouse @0;
+  # The stick between a laptop's keys. It reports counts as a mouse does, but how hard it is pushed
+  # sets how many, so the compositor gives it its own curve and settings.
+  pointingStick @1;
+  # Reports a position in the range `describe` gives, as tablets, touchscreens and a virtual
+  # machine's pointer do.
+  tablet @2;
+}
+
 # One pointer.
 interface Pointer {
-  # The device's coordinate range.
+  # What the device is.
   #
-  # `width` and `height` are one past the largest coordinate an absolute device produces: its axis
-  # range, not pixels, since a tablet uses its own units and the compositor scales them to its
-  # screen. Both are zero for a relative device.
-  axes @0 () -> (absolute :Bool, width :UInt32, height :UInt32);
+  # `identity` is the same for every device of one model, whichever port it is on, since the
+  # compositor keeps a device's settings by it (system.mouse.devices): `hid:<vendor>:<product>` in
+  # four hex digits apiece, as the HID identifiers are, then `/` and the name the HID transport
+  # gives where it gives one, since devices of different kinds can share a vendor and product;
+  # `ps2:mouse` or `ps2:pointingStick`; and `virtio:mouse` or `virtio:tablet`. `name` is what a
+  # person sees it called, such as the product name a USB device gives.
+  #
+  # `width` and `height` are one past the largest coordinate a tablet produces: its axis range, not
+  # pixels, since a tablet uses its own units and the compositor scales them to its screen. Both are
+  # zero for the other kinds.
+  #
+  # `countsPerInch` is a mouse's resolution where its driver knows it, as the PS/2 driver does from
+  # the resolution it sets, and zero where it does not, as for most: HID mice do not say theirs.
+  # `wheel` says whether the device has a wheel.
+  describe @0 () -> (kind :PointerKind, identity :Text, name :Text, width :UInt32, height :UInt32,
+                     countsPerInch :UInt32, wheel :Bool);
 
   # Reads up to count reports. Reads consume one shared FIFO in report order and remain pending
   # while it is empty, exactly as Keyboard.read does.

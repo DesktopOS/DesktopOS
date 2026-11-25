@@ -1660,8 +1660,11 @@ a focused dialog may capture and an unfocused window may not.
 The Compositor reads every device of the classes `pointer`, `touchpad` and `keyboard`, following
 each with `DeviceRegistry.watch`, so a device bound after it starts is read once it appears: a USB
 mouse plugged in, or a touchpad whose drivers are on the system volume. All of them move the one
-cursor and type into the focused window. An absolute pointer's axes are handed to the Seat before
-each batch it reports, since the Seat scales a position by the range of the device that reported it.
+cursor and type into the focused window. A pointer says first what it is (`Pointer.describe`): a
+mouse, a pointing stick or a tablet, which decides its [acceleration](#pointer-acceleration), and
+the identity its [settings](#mouse-and-touchpad-settings) are kept by. A tablet's axes are handed to
+the Seat before each batch it reports, since the Seat scales a position by the range of the device
+that reported it.
 
 A touchpad reports contacts, not motion ([touchpad.capnp](../drivers/touchpad.capnp)), and
 [gestures.h](compositor/gestures.h) turns them into pointer reports and workspace steps. Windows
@@ -1739,14 +1742,18 @@ slow, since its own interval is unknown.
 | Device | Unit | Gain with acceleration | Without |
 |---|---|---|---|
 | Mouse | One logical pixel a count | 0.5 at 4 mm/s and below, 1 at 40 mm/s, 2.5 at 300 mm/s and above | 1 |
+| Pointing stick | One logical pixel a count | The mouse's, its counts taken as eight a millimeter | 1 |
 | Touchpad | Four logical pixels a millimeter | 1 at 25 mm/s and below, 4 at 225 mm/s and above | 2 |
 
-A mouse does not say how many counts it reports to the inch, so its speed is measured as if it
-reported 1000 (`kNominalCountsPerInch`), as libinput assumes; most mice count 800 to 1600. Only
-where a movement falls on the curve depends on this: a count is worth the same pixels whatever the
-resolution, as on Windows, so a mouse's own resolution button changes its speed. The mouse curve's
-points are starting values to tune by feel; the touchpad's were chosen by feel on the HP EliteBook
-745 G6.
+A mouse's speed is measured from the resolution its driver gives (`countsPerInch` in
+[pointer.capnp](../drivers/pointer.capnp)), which only the PS/2 driver knows, having set it; for
+the others, as if it reported 1000 counts an inch (`kNominalCountsPerInch`), as libinput assumes,
+since most mice count 800 to 1600. Only where a movement falls on the curve depends on this: a count
+is worth the same pixels whatever the resolution, as on Windows, so a mouse's own resolution button
+changes its speed. A pointing stick's counts say how hard it is pushed, not how far anything moved,
+so its notional eight a millimeter only places a light push on the curve's slow part and a firm one
+on its fast part. The mouse and stick curves' points are starting values to tune by feel; the
+touchpad's were chosen by feel on the HP EliteBook 745 G6.
 
 A wheel's detents are worth more the faster it turns: one at a time, or up to 12 a second, a detent
 each, so careful scrolling is exact; rising to four detents each at 60 a second and above, measured
@@ -1756,8 +1763,8 @@ leaves a touchpad's scrolling alone, which already follows the fingers.
 ### Mouse and touchpad settings
 
 Mice and touchpads are set separately, in two domains whose schemas are beside the compositor:
-[mouse.json](compositor/mouse.json) is `system.mouse` and [touchpad.json](compositor/touchpad.json)
-is `system.touchpad`. A pointing stick reports as a mouse, so it follows `system.mouse`.
+[mouse.json](compositor/mouse.json) is `system.mouse`, for mice, pointing sticks and tablets, and
+[touchpad.json](compositor/touchpad.json) is `system.touchpad`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -1765,11 +1772,25 @@ is `system.touchpad`. A pointing stick reports as a mouse, so it follows `system
 | `system.mouse.acceleration` | true | Quick movements go further than slow ones |
 | `system.mouse.naturalScrolling` | false | Reverses the wheel |
 | `system.mouse.wheelAcceleration` | true | Quick spins of the wheel scroll further than slow ones |
+| `system.mouse.devices` | none | Each pointer's own values for the four above, by identity |
 | `system.touchpad.speed` | 1.0 | Multiplies the touchpad's motion at every speed |
 | `system.touchpad.acceleration` | true | Quick strokes go further than slow ones |
 | `system.touchpad.tapToClick` | true | Taps click |
 | `system.touchpad.tapSensitivity` | 1.0 | Multiplies how long and how far a tap may last and move, from 0.5 to 2.0 |
 | `system.touchpad.naturalScrolling` | true | Two-finger scrolling moves content with the fingers |
+
+Each mouse, stick or tablet may have values of its own, as each display does: an entry in
+`system.mouse.devices` named by the identity its driver gives (`Pointer.describe`), such as
+`hid:<vendor>:<product>/<name>`, `ps2:pointingStick` or `virtio:tablet`, which is the same for
+every device of its model, so two alike share theirs. A pointer without an entry, or a value its entry leaves out, takes
+the domain's own. `Compositor.pointers` ([window.capnp](compositor/window.capnp)) lists the
+pointers the compositor reads, each identity once, with the name and kind their drivers give and
+whether they have a wheel; the list changes as one comes or goes.
+
+The PS/2 driver tells a laptop's pointing stick from a mouse by the port it is on
+([PS/2](../drivers/README.md#multiplexing)), so the laptop's stick and a USB or Bluetooth mouse are
+set apart. A touchpad's PS/2 side driven as a mouse, on a machine whose touchpad has no other bus,
+is a mouse.
 
 Mouse speed and acceleration leave absolute pointers alone, since a position is where the pointer
 is. The Compositor follows both domains with a settings

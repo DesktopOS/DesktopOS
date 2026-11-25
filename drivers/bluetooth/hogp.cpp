@@ -348,6 +348,7 @@ base::rpc::Handled HidPeerService::describe(DescribeContext context) {
   context.results().setVersion(peer_.version());
   const auto &map = peer_.reportMap();
   context.results().setReportDescriptor(capnp::Data::Reader(map.data(), map.size()));
+  context.results().setName(peer_.name().c_str());
   context.reply();
   co_return;
 }

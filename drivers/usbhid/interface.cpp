@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <base/log.h>
+#include <string>
+#include <text/utf8.h>
 
 namespace desktop::usb_hid {
 namespace {
@@ -36,12 +38,32 @@ constexpr uint8_t kRequestSetProtocol = 0x0b;
 constexpr uint16_t kReportOutput = 2;
 constexpr uint16_t kReportFeature = 3;
 
+constexpr uint8_t kDescriptorDevice = 1;
 constexpr uint8_t kDescriptorConfiguration = 2;
+constexpr uint8_t kDescriptorString = 3;
 constexpr uint8_t kDescriptorInterface = 4;
 constexpr uint8_t kDescriptorHid = 0x21;
 constexpr uint8_t kDescriptorReport = 0x22;
 
 constexpr uint16_t kProtocolReport = 1;
+
+// The device descriptor's length, and where in it the manufacturer's and product's string indexes
+// are.
+constexpr size_t kDeviceDescriptorLength = 18;
+constexpr size_t kManufacturerIndexAt = 14;
+constexpr size_t kProductIndexAt = 15;
+
+// The language asked for when the device lists none: US English.
+constexpr uint16_t kEnglish = 0x0409;
+
+// Trims spaces, which some devices pad their strings with.
+std::string trimmed(std::string text) {
+  auto first = text.find_first_not_of(' ');
+  if (first == std::string::npos) {
+    return {};
+  }
+  return text.substr(first, text.find_last_not_of(' ') - first + 1);
+}
 } // namespace
 
 base::Async<Interface::Io> Interface::control(uint8_t requestType, uint8_t request, uint16_t value,
@@ -267,7 +289,77 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
     co_return false;
   }
 
+  productName_ = co_await readName();
   co_return co_await configure();
+}
+
+// As Linux names a HID device: the product string, after the manufacturer's unless the product
+// already starts with it. Each descriptor is read at its exact length, its header first, as the
+// configuration is, rather than by asking for more than it holds.
+base::Async<std::string> Interface::readName() {
+  auto *bytes = memory_ + kControlOffset;
+  auto device = co_await control(0x80, kRequestGetDescriptor, kDescriptorDevice << 8, 0,
+                                 kControlOffset, kDeviceDescriptorLength);
+  if (!device.ok() || (device.transferred < kDeviceDescriptorLength)) {
+    co_return std::string();
+  }
+  auto manufacturerIndex = bytes[kManufacturerIndexAt];
+  auto productIndex = bytes[kProductIndexAt];
+  if (!manufacturerIndex && !productIndex) {
+    co_return std::string();
+  }
+
+  // String zero lists the languages the others come in; the first is asked for.
+  auto language = kEnglish;
+  auto languages =
+      co_await control(0x80, kRequestGetDescriptor, kDescriptorString << 8, 0, kControlOffset, 4);
+  if (languages.ok() && (languages.transferred == 4) && (bytes[0] >= 4) &&
+      (bytes[1] == kDescriptorString)) {
+    language = static_cast<uint16_t>(bytes[2] | (uint16_t{bytes[3]} << 8));
+  }
+
+  auto manufacturer = co_await readString(manufacturerIndex, language);
+  auto product = co_await readString(productIndex, language);
+  if (product.empty() || manufacturer.empty() || product.starts_with(manufacturer)) {
+    co_return product.empty() ? manufacturer : product;
+  }
+  co_return manufacturer + " " + product;
+}
+
+base::Async<std::string> Interface::readString(uint8_t index, uint16_t language) {
+  if (!index) {
+    co_return std::string();
+  }
+  auto *bytes = memory_ + kControlOffset;
+  auto value = static_cast<uint16_t>((kDescriptorString << 8) | index);
+  auto header = co_await control(0x80, kRequestGetDescriptor, value, language, kControlOffset, 2);
+  if (!header.ok() || (header.transferred < 2) || (bytes[1] != kDescriptorString) ||
+      (bytes[0] < 4)) {
+    co_return std::string();
+  }
+  size_t length = bytes[0];
+  auto whole =
+      co_await control(0x80, kRequestGetDescriptor, value, language, kControlOffset, length);
+  if (!whole.ok() || (whole.transferred < length)) {
+    co_return std::string();
+  }
+
+  // UTF-16, little-endian, after the two-byte header.
+  std::string text;
+  for (size_t at = 2; at + 1 < length; at += 2) {
+    char32_t unit = bytes[at] | (char32_t{bytes[at + 1]} << 8);
+    if ((unit >= 0xd800) && (unit < 0xdc00) && (at + 3 < length)) {
+      char32_t low = bytes[at + 2] | (char32_t{bytes[at + 3]} << 8);
+      if ((low >= 0xdc00) && (low < 0xe000)) {
+        unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
+        at += 2;
+      }
+    }
+    if (unit) {
+      text::append(text, unit);
+    }
+  }
+  co_return trimmed(std::move(text));
 }
 
 base::Async<bool> Interface::configure() {

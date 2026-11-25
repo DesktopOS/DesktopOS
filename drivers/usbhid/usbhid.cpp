@@ -102,6 +102,7 @@ public:
     context.results().setVersion(interface.release());
     const auto &bytes = interface.descriptor();
     context.results().setReportDescriptor(capnp::Data::Reader(bytes.data(), bytes.size()));
+    context.results().setName(interface.productName().c_str());
     context.reply();
     co_return;
   }
@@ -261,9 +262,9 @@ private:
         collections += " " + function.identifiers[i].substr(15);
       }
     }
-    base::logInfo("Took %s: HID over USB, %04x:%04x version %04x, collections%s.",
+    base::logInfo("Took %s: HID over USB, %04x:%04x version %04x \"%s\", collections%s.",
                   interface.name().c_str(), interface.vendor(), interface.product(),
-                  interface.release(), collections.c_str());
+                  interface.release(), interface.productName().c_str(), collections.c_str());
 
     for (size_t index = 0; index < device.functions.size(); ++index) {
       const auto &function = device.functions[index];

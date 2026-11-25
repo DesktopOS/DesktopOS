@@ -76,6 +76,8 @@ constexpr uint8_t kFiveButtonKnock[] = {200, 200, 80};
 constexpr uint8_t kSampleRate = 100;
 constexpr uint8_t kSetResolution = 0xe8;
 constexpr uint8_t kResolutionEightCounts = 0x03;
+// Eight counts a millimeter, as Pointer.describe gives it.
+constexpr uint32_t kCountsPerInch = 203;
 
 // Synaptics touchpads answer queries encoded as four Set Resolution arguments, two bits apiece and
 // the highest first, followed by Status Request, whose three bytes are then the answer; Set Scaling
@@ -154,6 +156,9 @@ struct BoundDevice {
   Port port;
   bool wheel = false;
   bool fiveButtons = false;
+
+  // A pointing stick rather than a mouse; see bind.
+  bool stick = false;
 
   std::deque<BufferedEvent> events;
 
@@ -392,28 +397,36 @@ base::Async<bool> synapticsQuery(Port &port, uint8_t query, bool separate, uint3
   co_return true;
 }
 
-// Whether the device is a Synaptics touchpad that says it can be reached over another bus as well
-// as this one. Its driver there, HID over I2C on the HP EliteBook 745 G6, drives it as a touchpad;
-// this one could drive it only as a mouse, which on that laptop it then stops answering after a
-// resume. Identify is sent as Linux's synaptics_detect sends it, to every pointer, and an ordinary
-// pointer answers it with its status.
-base::Async<bool> reachedElsewhere(Port &port) {
+// What Synaptics' Identify query says a pointer is. Identify is sent as Linux's synaptics_detect
+// sends it, to every pointer, and an ordinary pointer answers it with its status.
+enum class Synaptics {
+  kNot,
+  kTouchpad,
+  // A Synaptics touchpad that says it can be reached over another bus as well as this one. Its
+  // driver there, HID over I2C on the HP EliteBook 745 G6, drives it as a touchpad; this one could
+  // drive it only as a mouse, which on that laptop it then stops answering after a resume.
+  kReachedElsewhere,
+};
+
+base::Async<Synaptics> synaptics(Port &port) {
   uint32_t answer = 0;
   if (!(co_await synapticsQuery(port, kSynapticsIdentify, false, answer)) ||
       (((answer >> 8) & 0xff) != kSynapticsSignature)) {
-    co_return false;
+    co_return Synaptics::kNot;
   }
 
   uint32_t capabilities = 0;
   if (!(co_await synapticsQuery(port, kSynapticsCapabilities, true, capabilities)) ||
       !(capabilities & kSynapticsCapabilitiesExtended) ||
       (((capabilities >> kSynapticsExtendedQueriesShift) & kSynapticsExtendedQueriesMask) < 4)) {
-    co_return false;
+    co_return Synaptics::kTouchpad;
   }
 
   uint32_t extended = 0;
   co_return (co_await synapticsQuery(port, kSynapticsExtendedCapabilities0c, true, extended)) &&
-      (extended & kSynapticsIntertouch);
+          (extended & kSynapticsIntertouch)
+      ? Synaptics::kReachedElsewhere
+      : Synaptics::kTouchpad;
 }
 
 // Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
@@ -483,12 +496,18 @@ class PointerService : public rpc::Pointer::Service {
 public:
   explicit PointerService(BoundDevice &device) : device_(device) {}
 
-  base::rpc::Handled axes(AxesContext context) override {
-    // A mouse reports distance moved, not position, so it has no range. The compositor decides what
-    // the cursor does with it; see drivers/pointer.capnp.
-    context.results().setAbsolute(false);
+  // A mouse reports distance moved, not position, so it has no range; the compositor decides what
+  // the cursor does with it (drivers/pointer.capnp). A mouse counts at the resolution configure
+  // sets, eight times a millimeter, while a stick's counts measure how hard it is pushed.
+  base::rpc::Handled describe(DescribeContext context) override {
+    auto stick = device_.stick;
+    context.results().setKind(stick ? ::PointerKind::POINTING_STICK : ::PointerKind::MOUSE);
+    context.results().setIdentity(stick ? "ps2:pointingStick" : "ps2:mouse");
+    context.results().setName(stick ? "Pointing stick" : "PS/2 mouse");
     context.results().setWidth(0);
     context.results().setHeight(0);
+    context.results().setCountsPerInch(stick ? 0 : kCountsPerInch);
+    context.results().setWheel(device_.wheel);
     context.reply();
     co_return;
   }
@@ -613,17 +632,26 @@ public:
 
     // Only on a port of its own, one of a multiplexing controller's: a merged port may also carry
     // a pointing stick, which this driver is the only one to drive.
+    //
+    // Such a port is a laptop's, and whatever is on it besides a touchpad is taken for the stick
+    // between its keys, since nothing the stick answers need say so: Linux, which tries
+    // TrackPoint's queries as well as Synaptics', calls the HP EliteBook 745 G6's a generic mouse.
+    // A mouse plugged into a dock's PS/2 port, rare now, would be taken for one too.
     auto own = false;
     for (auto identifier : context.params().getDevice().getIdentifiers()) {
       own = own || std::string_view(identifier.cStr()).starts_with("ps2:aux");
     }
-    if (own && (co_await reachedElsewhere(device->port))) {
-      base::logInfo("%s is a Synaptics touchpad that is also reached over another bus; leaving it "
-                    "to that bus's driver.",
-                    name.c_str());
-      device->port.detach();
-      context.fail(SystemCallError::kNotFound);
-      co_return;
+    if (own) {
+      auto found = co_await synaptics(device->port);
+      if (found == Synaptics::kReachedElsewhere) {
+        base::logInfo("%s is a Synaptics touchpad that is also reached over another bus; leaving "
+                      "it to that bus's driver.",
+                      name.c_str());
+        device->port.detach();
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      device->stick = found == Synaptics::kNot;
     }
 
     if (!(co_await start(*device))) {
@@ -640,7 +668,8 @@ public:
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    base::logInfo("Took %s: PS/2 pointer, %s.", name.c_str(),
+    base::logInfo("Took %s: PS/2 %s, %s.", name.c_str(),
+                  device->stick ? "pointing stick" : "pointer",
                   device->fiveButtons ? "five buttons and a wheel"
                   : device->wheel     ? "three buttons and a wheel"
                                       : "three buttons");

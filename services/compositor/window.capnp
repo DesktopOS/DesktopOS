@@ -526,6 +526,15 @@ struct WorkspaceInfo {
   displayed @4 :Bool;
 }
 
+# A pointer the compositor reads, as Pointer.describe gives it. See Compositor.pointers.
+struct PointerUse {
+  # What system.mouse.devices keeps its settings by, the same for every device of its model.
+  identity @0 :Text;
+  name @1 :Text;
+  kind @2 :Pointers.PointerKind;
+  wheel @3 :Bool;
+}
+
 # One output of display/0, as the compositor uses it. See Compositor.outputs.
 struct OutputUse {
   # display/0's identifier for it and its connector's name, as Display.outputs gives them, and
@@ -906,6 +915,12 @@ interface Compositor {
   # window, to a window that is not a dialog, or a Window.connect channel; kBusy for a dialog taken
   # over already, and kNoMemory when the new channel cannot be made.
   adopt @28 (dialog :UInt32 $Rpc.handle(channel)) -> (window :UInt32 $Rpc.handle(channel));
+
+  # The mice, pointing sticks and tablets the compositor reads, each identity once, in the order it
+  # found them, and a generation that changes as one comes or goes. Answers at once when `since`
+  # differs from the current generation, and otherwise waits for a change, as outputs does.
+  # Settings shows them on its Mouse page. See services/windows.md, Mouse and touchpad settings.
+  pointers @29 (since :UInt32) -> (pointers :List(PointerUse), generation :UInt32);
 }
 
 interface Window {
