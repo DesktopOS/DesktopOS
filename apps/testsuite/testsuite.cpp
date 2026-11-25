@@ -25863,6 +25863,117 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
 
 static std::string contentsOf(const std::string &path);
 
+// Clones (services/files.md#clones): a file cp copies within the data volume shares its blocks,
+// taking nearly no space; a write to either leaves the other as it was; removing either keeps the
+// other's contents, and once both are gone their space comes back. What cannot be cloned is
+// refused. A cloned pair is left for the next run, and the host checker, to find.
+static int useClones() {
+  debugf("Cloning files:\n");
+  int failures = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      debugf("  %s (errno %d)\n", what, errno);
+      ++failures;
+    }
+    return okay;
+  };
+  auto put = [](const std::string &path, const std::string &contents) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    auto ok = (descriptor >= 0) && (write(descriptor, contents.data(), contents.size()) ==
+                                    static_cast<ssize_t>(contents.size()));
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return ok;
+  };
+
+  // What the last run left reads back, cloned and then committed and mounted again.
+  auto kept = onTestData("/Kept.bin");
+  auto keptClone = onTestData("/Kept clone.bin");
+  std::error_code error;
+  if (std::filesystem::exists(keptClone, error)) {
+    expect(contentsOf(keptClone) == contentsOf(kept) && !contentsOf(kept).empty(),
+           "the clone the last run left does not read as its source.");
+  }
+  unlink(kept.c_str());
+  unlink(keptClone.c_str());
+
+  std::string contents(1024 * 1024, '\0');
+  for (size_t at = 0; at < contents.size(); ++at) {
+    contents[at] = static_cast<char>(at % 253);
+  }
+  auto root = onTestData("");
+  auto source = onTestData("/Cloned.bin");
+  auto copy = onTestData("/Clone.bin");
+  unlink(copy.c_str());
+  expect(put(source, contents), "writing the file to clone failed.");
+  sync();
+  auto before = freeBytes(root);
+
+  long code = 0;
+  auto copied = runToybox({"/Desktop/Tools/cp", source, copy}, code, failures);
+  logOutput("cp", copied);
+  sync();
+  auto cloned = freeBytes(root);
+  debugf("  %llu bytes free before cp and %llu after.\n", static_cast<unsigned long long>(before),
+         static_cast<unsigned long long>(cloned));
+  expect((code == 0) && (contentsOf(copy) == contents), "cp did not copy the file.");
+  expect(cloned + 64 * 1024 > before, "cp copied the file rather than cloning it.");
+
+  // A write to one leaves the other as it was.
+  auto descriptor = open(source.c_str(), O_WRONLY);
+  expect((descriptor >= 0) && (pwrite(descriptor, "changed", 7, 4096) == 7) && !fsync(descriptor),
+         "writing the source failed.");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  auto changed = contents;
+  changed.replace(4096, 7, "changed");
+  expect((contentsOf(source) == changed) && (contentsOf(copy) == contents),
+         "a write to the source reached the clone.");
+
+  // Removing either keeps the other, and both their space.
+  expect(!unlink(source.c_str()), "removing the source failed.");
+  sync();
+  expect(contentsOf(copy) == contents, "the clone did not keep its contents once its source went.");
+  expect(!unlink(copy.c_str()), "removing the clone failed.");
+  sync();
+  auto after = freeBytes(root);
+  debugf("  %llu bytes free once both went.\n", static_cast<unsigned long long>(after));
+  expect(after + 64 * 1024 > before + contents.size(), "the clones' space did not come back.");
+
+  // What cannot be cloned.
+  expect(put(source, "source") && put(copy, ""), "writing the files to refuse failed.");
+  auto from = open(source.c_str(), O_RDONLY);
+  auto into = open(copy.c_str(), O_WRONLY);
+  auto elsewhere = open("/tmp/Cloned.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+  errno = 0;
+  expect((fclone(into, into) == -1) && (errno == EINVAL), "a file was cloned into itself.");
+  errno = 0;
+  expect((fclone(elsewhere, from) == -1) && (errno == EXDEV),
+         "a file was cloned onto another volume.");
+  errno = 0;
+  expect((fclone(from, into) == -1) && (errno == EBADF),
+         "a file not open for writing was cloned into.");
+  expect(!fclone(into, from) && (contentsOf(copy) == "source"), "cloning a small file failed.");
+  for (auto held : {from, into, elsewhere}) {
+    if (held >= 0) {
+      close(held);
+    }
+  }
+  unlink("/tmp/Cloned.bin");
+  unlink(source.c_str());
+  unlink(copy.c_str());
+
+  // Left for the next run, and for tools/mkdesktopfs.py --check on the image afterward.
+  expect(put(kept, contents), "writing the file to leave failed.");
+  sync();
+  auto left = runToybox({"/Desktop/Tools/cp", kept, keptClone}, code, failures);
+  logOutput("cp", left);
+  expect(code == 0, "cloning the file to leave failed.");
+  return failures;
+}
+
 // Drafts and exchanges (services/files.md#safe-saves): a file saved through a draft keeps its
 // name, inode and mode and reads as saved, through descriptors opened before and after, while the
 // draft reads as the file was until it is closed, and its space comes back; two named files swap
@@ -30944,6 +31055,62 @@ static std::string contentsOf(const std::string &path) {
   return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
+// What a removed file still open shares with another, on a volume withdrawn before it is closed:
+// the kept list carries the blocks it shares to the next mount, which takes it out of what shares
+// them (services/storage.md#clones), so once the other file goes too their space comes back.
+// Without it, a block would stay counted for a file that is gone and never be freed.
+static int keepsWhatClonesShare(const char *target) {
+  auto source = std::string(target) + "/Shared.bin";
+  auto copy = std::string(target) + "/Sharing.bin";
+  std::string contents(1024 * 1024, 's');
+  auto descriptor = open(source.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  auto ok = (descriptor >= 0) && (write(descriptor, contents.data(), contents.size()) ==
+                                  static_cast<ssize_t>(contents.size()));
+  sync();
+  auto before = freeBytes(target);
+
+  auto clone = open(copy.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  ok = ok && (clone >= 0) && !fclone(clone, descriptor) && !fsync(clone);
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+
+  // Removed while open, so an orphan sharing its blocks, and committed as one.
+  ok = ok && !unlink(copy.c_str());
+  sync();
+  if (!ok) {
+    desktop::base::logError("Clones: cloning and removing %s failed (errno %d).", copy.c_str(),
+                            errno);
+    if (clone >= 0) {
+      close(clone);
+    }
+    return 1;
+  }
+  auto withdrawn = withdrawMount(target);
+  close(clone);
+  if (!withdrawn) {
+    return 1;
+  }
+
+  int failures = 0;
+  if (contentsOf(source) != contents) {
+    desktop::base::logError("Clones: %s did not read back after its removed clone went.",
+                            source.c_str());
+    ++failures;
+  }
+  unlink(source.c_str());
+  sync();
+  auto after = freeBytes(target);
+  if (after + 128 * 1024 < before + contents.size()) {
+    desktop::base::logError("Clones: %s had %llu bytes free with a file and %llu once it and its "
+                            "removed clone went.",
+                            target, static_cast<unsigned long long>(before),
+                            static_cast<unsigned long long>(after));
+    ++failures;
+  }
+  return failures;
+}
+
 // What fsync made durable of changes to names, on a volume withdrawn before any commit: the intent
 // log records a file made, a name removed and renamed, and a file saved through a draft and an
 // exchange (services/storage.md#the-intent-log), and the mount made afterward applies them. As for
@@ -31648,6 +31815,7 @@ static int useFormatting() {
 
   failures += keepsWhatFsyncLogged(kMount);
   failures += keepsWhatNamesLogged(kMount);
+  failures += keepsWhatClonesShare(kMount);
   failures += keepsWhatOrphansHeld(kMount);
   failures += keepsSnapshots(kMount);
   failures += readsFromCopies(kMount, *partition);
@@ -33932,6 +34100,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useSafeSaves", useSafeSaves)) {
+    return result;
+  }
+
+  if (auto result = runTest("useClones", useClones)) {
     return result;
   }
 

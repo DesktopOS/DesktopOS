@@ -51,6 +51,7 @@ from desktopfs import (
     FANOUT,
     FEATURE_CONVERTING,
     FEATURE_MIRRORED,
+    FEATURE_SHARED,
     FIRST_FREE_BLOCK,
     FIRST_OBJECT,
     FLAG_COMPRESSED,
@@ -69,6 +70,7 @@ from desktopfs import (
     POINTER_MIRRORED,
     POINTER_SIZE,
     ROOT_AREA_BLOCKS,
+    SHARED,
     SNAPSHOT_DEAD_OFFSET,
     SNAPSHOT_HEAD,
     SNAPSHOT_NAME_OFFSET,
@@ -1199,8 +1201,10 @@ class Volume:
         seen: set[int] = set(range(FIRST_FREE_BLOCK)) | set(range(self.blocks - ROOT_AREA_BLOCKS, self.blocks))
         self.walk(self.table, seen)
 
-        # Every object reachable by name, so unreachable ones can be found below.
+        # Every object reachable by name, so unreachable ones can be found below, and how many files name each data
+        # block.
         named: set[int] = {OBJECT_ROOT}
+        references: dict[int, int] = {}
 
         if self.header(OBJECT_ROOT).parent != OBJECT_ROOT:
             self.complain("the root does not name itself as its parent")
@@ -1242,7 +1246,11 @@ class Volume:
                 if kind == TYPE_DIRECTORY:
                     descend(obj, f"{path}/{name}", depth + 1)
                 else:
-                    self.walk(header, seen)
+                    blocks = self.walk(header, seen)
+                    if kind == TYPE_FILE:
+                        for block in blocks:
+                            if block:
+                                references[block] = references.get(block, 0) + 1
 
         descend(OBJECT_ROOT, "", 0)
 
@@ -1338,16 +1346,48 @@ class Volume:
             if generation is not None:
                 previous = generation
 
-        # The kept list: blocks orphans open when the checkpoint was written held that a snapshot may hold too, which no
-        # tree names, the map leaves marked used, and a mount puts on the live dead list.
+        # The shared-block table: runs of blocks more than one file names, and how many beyond one, each named by
+        # files or by orphans open when the checkpoint was written, which the kept list lists. With FEATURE_SHARED
+        # exactly when it holds any. See services/storage.md#clones.
+        table = self.read(self.shared, structures)
+        shared: dict[int, int] = {}
+        for at in range(0, len(table) - SHARED.size + 1, SHARED.size):
+            first, length, extra = SHARED.unpack_from(table, at)
+            if not first or not length or not extra or first + length > self.blocks:
+                self.complain(f"the shared-block table holds a run of {length} from block {first}, {extra} more")
+                continue
+            for block in range(first, first + length):
+                shared[block] = extra
+        if bool(shared) != bool(self.features & FEATURE_SHARED):
+            self.complain("the checkpoint's shared-blocks feature does not say whether its table holds any")
+
+        # The kept list: blocks orphans open when the checkpoint was written held that a snapshot or another file may
+        # hold too, which no tree of theirs names, the map leaves marked used, and a mount gives back.
         newest = max((generation for _, generation, _, _ in snapshots), default=0)
         held: set[int] = set()
+        orphaned: dict[int, int] = {}
         for block, birth in self.dead_list(self.kept, structures):
+            if block in shared:
+                orphaned[block] = orphaned.get(block, 0) + 1
+                continue
             if not 0 < birth <= newest:
                 self.complain(f"the kept list holds block {block}, born in generation {birth}, which no snapshot holds")
             if block in seen or block in listed or block in held:
                 self.complain(f"block {block} is on the kept list and in use or listed elsewhere")
             held.add(block)
+
+        named_more = {
+            block: count + orphaned.get(block, 0) - 1
+            for block, count in references.items()
+            if count + orphaned.get(block, 0) > 1
+        }
+        wrong = [block for block in sorted(set(named_more) | set(shared)) if named_more.get(block) != shared.get(block)]
+        for block in wrong[:8]:
+            self.complain(
+                f"block {block} is named by {named_more.get(block, 0) + 1} file(s) and the shared-block table says "
+                f"{shared.get(block, 0) + 1}"
+            )
+        held |= {block for block in orphaned if block not in seen}
 
         recorded = self.read(self.map, set())
 

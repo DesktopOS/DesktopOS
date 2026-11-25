@@ -93,12 +93,14 @@ CHECKS_SHA256 = 2
 # have copies at their partners. FEATURE_CONVERTING: the volume is part way through being converted to another key
 # generation, so its blocks are under two. FEATURE_REVERTING: the next mount returns the live volume to a snapshot
 # (services/storage.md#reverting). FEATURE_NAMES_LOGGED: the intent log may hold records of names made, removed and
-# renamed and of files exchanged (services/storage.md#the-intent-log).
+# renamed and of files exchanged (services/storage.md#the-intent-log). FEATURE_SHARED: more than one file names some
+# blocks, which the shared-block table counts (services/storage.md#clones).
 FEATURE_MIRRORED = 1 << 0
 FEATURE_CONVERTING = 1 << 1
 FEATURE_REVERTING = 1 << 2
 FEATURE_NAMES_LOGGED = 1 << 3
-KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING | FEATURE_NAMES_LOGGED
+FEATURE_SHARED = 1 << 4
+KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING | FEATURE_NAMES_LOGGED | FEATURE_SHARED
 
 
 def partner_of(block: int, distance: int) -> int:
@@ -293,6 +295,10 @@ assert SNAPSHOT_NAME_OFFSET + MAXIMUM_SNAPSHOT_NAME <= SNAPSHOT_RECORD_SIZE
 
 # One dead list entry: a block the volume stopped using while a snapshot may still hold it, and its birth.
 FREED = struct.Struct("<QQ")
+
+# One shared-block table entry: a run's first block, how many blocks long it is, and how many files beyond one name each
+# of its blocks.
+SHARED = struct.Struct("<QII")
 
 MASK = (1 << 64) - 1
 

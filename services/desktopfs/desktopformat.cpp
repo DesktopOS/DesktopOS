@@ -417,9 +417,15 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
     co_return false;
   }
 
-  // What orphans open when the volume stopped held that a snapshot may hold too. Nothing is open
-  // now, so each goes on the live dead list with the next commit, which writes the kept list
-  // empty.
+  // Blocks more than one file names, which freeing a block looks up first.
+  if (!co_await loadShared(reader, checkpoint_.shared)) {
+    desktop::base::logError("The volume's shared-block table could not be read.");
+    co_return false;
+  }
+
+  // What orphans open when the volume stopped held that a snapshot or another file may hold too.
+  // Nothing is open now, so each is given back as removing the file would have, with the next
+  // commit, which writes the kept list empty.
   keptEntries_.clear();
   if (!co_await readDead(reader, checkpoint_.kept, kept_, keptEntries_)) {
     desktop::base::logError("The volume's kept list could not be read.");
@@ -525,7 +531,13 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
   }
 
   if (!superblock_.sealed() && !keptEntries_.empty()) {
-    deadPending_.insert(deadPending_.end(), keptEntries_.begin(), keptEntries_.end());
+    for (const auto &entry : keptEntries_) {
+      if (extraOf(entry.block)) {
+        share(entry.block, -1);
+      } else {
+        ((entry.birth && (entry.birth <= newest_)) ? deadPending_ : pendingFree_).push_back(entry);
+      }
+    }
     dirty_ = true;
   }
 
@@ -1252,9 +1264,19 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
   auto objectBlocks =
       ((nextObject_ + kNewObjects + 7) / 8 + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
 
+  // And the shared-block table, which a commit after a clone or a free of a shared block writes
+  // whole, with room for a few runs more, as a block let go of from the middle of a run splits it.
+  constexpr uint64_t kNewRuns = 64;
+  auto sharedBlocks =
+      (shared_.empty()
+           ? 0
+           : ((shared_.size() + kNewRuns) * desktopfs::kSharedSize + desktopfs::kBlockSize - 1) /
+                 desktopfs::kBlockSize);
+
   uint32_t levels = 0;
   auto needs = tableBlocks + nodesFor(tableBlocks, levels) + mapBlocks +
-               nodesFor(mapBlocks, levels) + objectBlocks + nodesFor(objectBlocks, levels);
+               nodesFor(mapBlocks, levels) + objectBlocks + nodesFor(objectBlocks, levels) +
+               sharedBlocks + nodesFor(sharedBlocks, levels);
 
   // What a removal may use: rewriting a directory or two, and their trees.
   constexpr uint64_t kRemovalMargin = 16;
@@ -1443,6 +1465,13 @@ base::Async<bool> DesktopFormat::readFreeObjects(Reader &reader) {
 
 void DesktopFormat::give(const desktopfs::Pointer &pointer) {
   if (!pointer.block || (pointer.block >= superblock_.blockCount)) {
+    return;
+  }
+
+  // A block another file names too loses one of its names, and stays. Only file data is shared,
+  // which is never mirrored. See services/storage.md#clones.
+  if (!(pointer.flags & desktopfs::kPointerMirrored) && extraOf(pointer.block)) {
+    share(pointer.block, -1);
     return;
   }
 
@@ -2796,6 +2825,10 @@ void DesktopFormat::swapContents(Object &one, Object &other) {
   std::swap(one.header.modified, other.header.modified);
   std::swap(one.header.flags, other.header.flags);
 
+  // A tree given blocks another file names since the last commit can be published only by a commit,
+  // whichever file now has it.
+  std::swap(one.cloned, other.cloned);
+
   for (auto *object : {&one, &other}) {
     object->rewritten = true;
     object->grafted = true;
@@ -3740,6 +3773,12 @@ base::Async<bool> DesktopFormat::revertLive(Reader &reader, const desktopfs::Sna
       !co_await readData(reader, table_.blocks, slots)) {
     co_return false;
   }
+  // What files share, counted again from the snapshot's table: a clone since may have named its
+  // blocks, and a file it holds may have been cloned since.
+  if ((!shared_.empty() || checkpoint_.shared.size) && !co_await countShared(reader, to.table)) {
+    co_return false;
+  }
+
   nextObject_ = to.table.size / desktopfs::kObjectHeaderSize;
   std::vector<uint8_t> bits(static_cast<size_t>((nextObject_ + 7) / 8), 0);
   for (uint64_t number = 0; number < nextObject_; ++number) {
@@ -3757,6 +3796,271 @@ base::Async<bool> DesktopFormat::revertLive(Reader &reader, const desktopfs::Sna
   revert_ = 0;
   dirty_ = true;
   co_return true;
+}
+
+uint32_t DesktopFormat::extraOf(uint64_t block) const {
+  if (shared_.empty()) {
+    return 0;
+  }
+  auto at = shared_.upper_bound(block);
+  if (at == shared_.begin()) {
+    return 0;
+  }
+  --at;
+  return (block < at->first + at->second.length) ? at->second.extra : 0;
+}
+
+void DesktopFormat::share(uint64_t block, int64_t delta) {
+  // The run holding the block, if any, split so the block is a run of its own.
+  auto split = [this](uint64_t at) {
+    auto found = shared_.upper_bound(at);
+    if (found == shared_.begin()) {
+      return;
+    }
+    --found;
+    auto first = found->first;
+    auto run = found->second;
+    if ((at <= first) || (at >= first + run.length)) {
+      return;
+    }
+    found->second.length = at - first;
+    shared_[at] = {first + run.length - at, run.extra};
+  };
+  split(block);
+  split(block + 1);
+
+  auto extra = static_cast<int64_t>(extraOf(block)) + delta;
+  shared_.erase(block);
+  if (extra > 0) {
+    shared_[block] = {1, static_cast<uint32_t>(extra)};
+  }
+
+  // Joined again with a neighbor that counts the same.
+  auto join = [this](uint64_t at) {
+    auto found = shared_.find(at);
+    if ((found == shared_.end()) || (found == shared_.begin())) {
+      return;
+    }
+    auto before = std::prev(found);
+    if ((before->first + before->second.length == at) &&
+        (before->second.extra == found->second.extra)) {
+      before->second.length += found->second.length;
+      shared_.erase(found);
+    }
+  };
+  join(block + 1);
+  join(block);
+  sharedChanged_ = true;
+}
+
+base::Async<bool> DesktopFormat::loadShared(Reader &reader, const desktopfs::ObjectHeader &header) {
+  shared_.clear();
+  sharedChanged_ = false;
+  sharedList_ = {};
+  sharedList_.header = header;
+  std::vector<uint8_t> bytes;
+  if (!co_await readTree(reader, header, header.blocks(), sharedList_.tree, sharedList_.blocks) ||
+      !co_await readData(reader, sharedList_.blocks, bytes)) {
+    co_return false;
+  }
+  auto count = std::min<uint64_t>(header.size, bytes.size()) / desktopfs::kSharedSize;
+  for (uint64_t index = 0; index < count; ++index) {
+    auto run = desktopfs::readShared(bytes.data(), static_cast<uint32_t>(index));
+    if (!run.block || !run.length || !run.extra || (run.block >= superblock_.blockCount) ||
+        (run.length > superblock_.blockCount - run.block)) {
+      co_return false;
+    }
+    shared_[run.block] = {run.length, run.extra};
+  }
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::publishShared(Reader &reader, Transaction &transaction) {
+  if (!transaction.sharing) {
+    co_return true;
+  }
+
+  // The table it replaces, which no snapshot holds, being one of the volume's own structures.
+  for (const auto &pointer : sharedList_.blocks) {
+    stop(transaction, pointer);
+  }
+  for (const auto &level : sharedList_.tree.levels) {
+    for (const auto &pointer : level) {
+      stop(transaction, pointer);
+    }
+  }
+
+  constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kSharedSize;
+  auto count = (transaction.shared.size() + kPerBlock - 1) / kPerBlock;
+  std::vector<uint64_t> changed;
+  for (uint64_t index = 0; index < count; ++index) {
+    changed.push_back(index);
+  }
+
+  auto &edit = transaction.sharedEdit;
+  edit = plan(Tree{}, count, changed, [](uint64_t) { return desktopfs::Pointer{}; });
+
+  std::vector<uint64_t> data;
+  std::vector<uint64_t> nodes;
+  if (!reserveFor(transaction, count, data) || !reserveFor(transaction, edit.nodes.size(), nodes)) {
+    co_return false;
+  }
+
+  uint8_t block[desktopfs::kBlockSize];
+  for (uint64_t index = 0; index < count; ++index) {
+    memset(block, 0, sizeof(block));
+    for (uint64_t slot = 0; slot < kPerBlock; ++slot) {
+      auto at = index * kPerBlock + slot;
+      if (at >= transaction.shared.size()) {
+        break;
+      }
+      desktopfs::writeShared(block, static_cast<uint32_t>(slot),
+                             transaction.shared[static_cast<size_t>(at)]);
+    }
+
+    desktopfs::Pointer written;
+    if (!co_await writeBlock(reader, data[static_cast<size_t>(index)], block, written)) {
+      co_return false;
+    }
+    edit.data.emplace_back(index, written);
+  }
+
+  std::vector<uint64_t> unused;
+  if (!co_await writeEdit(reader, edit, nodes, unused)) {
+    co_return false;
+  }
+  for (auto place : unused) {
+    giveBack(transaction, place);
+  }
+  transaction.written += count + nodes.size() - unused.size();
+
+  transaction.sharedHeader = desktopfs::ObjectHeader{};
+  if (count) {
+    transaction.sharedHeader.type = desktopfs::kTypeFile;
+    transaction.sharedHeader.size = transaction.shared.size() * desktopfs::kSharedSize;
+    transaction.sharedHeader.levels = edit.levels;
+    transaction.sharedHeader.root = edit.root;
+  }
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::countShared(Reader &reader, const desktopfs::ObjectHeader &table) {
+  // How many files name each data block, from every file's tree: a block named more than once is
+  // shared, by one file for each count past the first.
+  Tree tree;
+  std::vector<desktopfs::Pointer> blocks;
+  std::vector<uint8_t> slots;
+  if (!co_await readTree(reader, table, table.blocks(), tree, blocks) ||
+      !co_await readData(reader, blocks, slots)) {
+    co_return false;
+  }
+  std::map<uint64_t, uint32_t> named;
+  for (size_t at = 0; at + desktopfs::kObjectHeaderSize <= slots.size();
+       at += desktopfs::kObjectHeaderSize) {
+    desktopfs::ObjectHeader header;
+    if (!desktopfs::readObjectHeader(slots.data() + at, header) ||
+        (header.type != desktopfs::kTypeFile)) {
+      continue;
+    }
+    Tree nodes;
+    std::vector<desktopfs::Pointer> data;
+    if (!co_await readTree(reader, header, header.blocks(), nodes, data)) {
+      co_return false;
+    }
+    for (const auto &pointer : data) {
+      if (pointer.block) {
+        ++named[pointer.block];
+      }
+    }
+  }
+
+  shared_.clear();
+  for (const auto &[block, count] : named) {
+    if (count > 1) {
+      share(block, static_cast<int64_t>(count) - 1);
+    }
+  }
+  sharedChanged_ = true;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::clone(Reader &reader, const Place &from, const Place &into,
+                                       uint64_t modified, Entry &cloned) {
+  if (halted_ || snapshotOf_ || superblock_.sealed()) {
+    co_return false;
+  }
+
+  Inode source = 0;
+  Inode target = 0;
+  auto *a = co_await objectOf(reader, from, source);
+  auto *b = co_await objectOf(reader, into, target);
+  auto file = [](const Object *object) {
+    return object && (object->header.type == desktopfs::kTypeFile) && !object->header.compressed();
+  };
+  if (!file(a) || !file(b) || (source == target)) {
+    co_return false;
+  }
+
+  // No commit may be publishing either meanwhile, or the clone's blocks could reach a checkpoint
+  // with a count that leaves one out.
+  //
+  // Every block shared has its birth, which the commit that first published it stamped: both files
+  // then name it as born then, as a snapshot and a dead list need. So a source with blocks written
+  // since the last commit is committed first; one that a commit never publishes, an orphan, is not
+  // cloned, and the library copies it instead.
+  auto held = co_await committing_->lock();
+  for (auto attempt = 0;; ++attempt) {
+    a = co_await objectAt(reader, source);
+    b = co_await objectAt(reader, target);
+    if (!file(a) || !file(b) || a->orphaned || !co_await load(reader, *a) ||
+        !co_await load(reader, *b)) {
+      co_return false;
+    }
+    a = co_await objectAt(reader, source);
+    b = co_await objectAt(reader, target);
+    if (!file(a) || !file(b) || !a->loaded || !b->loaded) {
+      continue;
+    }
+    auto unborn =
+        std::any_of(a->blocks.begin(), a->blocks.end(), [](const desktopfs::Pointer &pointer) {
+          return pointer.block && !pointer.birth;
+        });
+    if (!unborn) {
+      break;
+    }
+    if ((attempt >= 2) || !co_await commitLocked(reader)) {
+      co_return false;
+    }
+  }
+
+  // The nodes are the clone's own, written by the next commit as for a file every block of which
+  // changed; the data blocks are the source's, each named once more. What the clone held goes,
+  // as truncation lets it go.
+  unplace(*b, 0);
+  auto count = std::max<uint64_t>(b->blocks.size(), a->blocks.size());
+  release(b->blocks);
+  b->blocks = a->blocks;
+  for (const auto &pointer : b->blocks) {
+    if (pointer.block) {
+      share(pointer.block, 1);
+    }
+  }
+  for (uint64_t index = 0; index < count; ++index) {
+    b->changed.insert(index);
+  }
+  b->header.size = a->header.size;
+  b->header.flags = a->header.flags;
+  b->header.modified = modified * desktopfs::kNanoseconds;
+  b->rewritten = true;
+  b->grafted = true;
+  b->cloned = true;
+  changed(*b);
+  leaves_.clear();
+  ++leafGeneration_;
+
+  // No record of the intent log says a block is named twice.
+  breakJournal();
+  co_return co_await describe(reader, target, into.name, cloned);
 }
 
 base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
@@ -4041,8 +4345,8 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
   auto file = object.header.type == desktopfs::kTypeFile;
   auto directory = object.header.type == desktopfs::kTypeDirectory;
   if ((journalBroken_ && (!journal_.empty() || directory)) || (!file && !directory) ||
-      (file &&
-       (!object.named || object.orphaned || object.header.compressed() || !replayable(object)))) {
+      (file && (!object.named || object.orphaned || object.header.compressed() || object.cloned ||
+                !replayable(object)))) {
     co_return false;
   }
 
@@ -4571,8 +4875,10 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     publication.header = object->header;
     publication.rewritten = object->rewritten;
     publication.grafted = object->grafted;
+    publication.cloned = object->cloned;
     object->rewritten = false;
     object->grafted = false;
+    object->cloned = false;
 
     // An object changed without its block list loaded (only its time, say) keeps its tree.
     publication.edited = object->loaded;
@@ -4629,6 +4935,14 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   auto recorded = std::move(recorded_);
   recorded_.clear();
 
+  // What files share as the commit starts, which it writes if that changed.
+  transaction.sharing = std::exchange(sharedChanged_, false);
+  if (transaction.sharing) {
+    for (const auto &[block, run] : shared_) {
+      transaction.shared.push_back({block, static_cast<uint32_t>(run.length), run.extra});
+    }
+  }
+
   // The blocks open orphans hold that a snapshot may hold too, which the map this commit writes
   // leaves marked used and no tree names: on the kept list, so a mount after a stop puts them on
   // the live dead list rather than losing them. See services/storage.md#removed-open-files.
@@ -4637,8 +4951,11 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       continue;
     }
 
+    // And one another file names too, which the shared-block table counts the orphan for.
     auto keep = [&](const desktopfs::Pointer &pointer) {
-      if (pointer.birth && (pointer.birth <= newest_)) {
+      auto shared =
+          pointer.block && !(pointer.flags & desktopfs::kPointerMirrored) && extraOf(pointer.block);
+      if (shared || (pointer.birth && (pointer.birth <= newest_))) {
         eachBlock(pointer,
                   [&](uint64_t block) { transaction.kept.push_back({block, pointer.birth}); });
       }
@@ -4711,6 +5028,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
         object->dirty = true;
         object->rewritten |= publication.rewritten;
         object->grafted |= publication.grafted;
+        object->cloned |= publication.cloned;
         if (publication.edited) {
           object->tree = std::move(publication.tree);
           object->changed.insert(publication.changed.begin(), publication.changed.end());
@@ -4736,6 +5054,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
                     std::make_move_iterator(journaled.end()));
     journalBroken_ = journalBroken_ || broken;
     recorded_.insert(recorded.begin(), recorded.end());
+    sharedChanged_ = sharedChanged_ || transaction.sharing;
 
     // The checkpoint in use still names its log, which goes on.
     untake(transaction.log);
@@ -4803,6 +5122,10 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     kept_ = {};
     adopt(kept_, transaction.keptHeader, transaction.keptEdit);
     keptEntries_ = std::move(transaction.kept);
+  }
+  if (transaction.sharing) {
+    sharedList_ = {};
+    adopt(sharedList_, transaction.sharedHeader, transaction.sharedEdit);
   }
   for (const auto &[index, count] : transaction.mapUsed) {
     mapUsed_[static_cast<size_t>(index)] = count;
@@ -4983,6 +5306,10 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     co_return false;
   }
 
+  if (!co_await publishShared(reader, transaction)) {
+    co_return false;
+  }
+
   // From here until publishMap has decided what it writes, nothing awaits.
   //
   // Blocks the map leaves clear that stay in use, which the checkpoint does not name, so a volume
@@ -5014,8 +5341,12 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     }
 
     if (waiting) {
+      // A block another file names stays marked: the shared-block table counts the orphan, and
+      // the kept list gives it back.
       auto hold = [&](const desktopfs::Pointer &pointer) {
-        if (!object->orphaned || !pointer.birth || (pointer.birth > newest_)) {
+        auto shared = pointer.block && !(pointer.flags & desktopfs::kPointerMirrored) &&
+                      extraOf(pointer.block);
+        if (!shared && (!object->orphaned || !pointer.birth || (pointer.birth > newest_))) {
           eachBlock(pointer, [&](uint64_t block) { holding.push_back(block); });
         }
       };
@@ -5104,7 +5435,11 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.map = transaction.mapHeader;
   next.snapshots = snapshots_.header;
   next.dead = transaction.deadHeader;
-  next.shared = checkpoint_.shared;
+  next.shared = transaction.sharing ? transaction.sharedHeader : sharedList_.header;
+  next.features &= ~desktopfs::kFeatureShared;
+  if (next.shared.size) {
+    next.features |= desktopfs::kFeatureShared;
+  }
   next.kept = transaction.keptWritten ? transaction.keptHeader : kept_.header;
   next.log = transaction.log;
   next.flags = (transaction.discarded ? desktopfs::kCheckpointDiscarded : 0) |

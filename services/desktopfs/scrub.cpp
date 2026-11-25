@@ -265,6 +265,7 @@ base::Async<bool> DesktopFormat::scrubPiece(Reader &reader, ScrubPlace &place, S
           {"the snapshot table", checkpoint_.snapshots},
           {"the dead list", checkpoint_.dead},
           {"the kept list", checkpoint_.kept},
+          {"the shared-block table", checkpoint_.shared},
       };
       for (const auto &snapshot : kept) {
         structures.emplace_back("the dead list of snapshot \"" + snapshot.name + "\"",

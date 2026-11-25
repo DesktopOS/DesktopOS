@@ -1,7 +1,11 @@
+#include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem>
+#include <sys/exchange.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <ui/files/operations.h>
+#include <unistd.h>
 #include <utility>
 
 // Copying, moving, deleting and renaming files and making folders on a thread of their own. See
@@ -14,6 +18,35 @@ std::string failed(std::string_view doing, std::string_view path, const std::err
   auto name = leaf(path);
   return "Could not " + std::string(doing) + " " + (name.empty() ? std::string(path) : name) +
          ": " + error.message() + ".";
+}
+
+// Copies a file's bytes and permissions to `to`, which must not exist: a clone, sharing its blocks,
+// where both are on one volume that clones (services/files.md#clones), and otherwise a copy.
+bool copyFile(const fs::path &from, const fs::path &to, std::error_code &error) {
+  auto source = ::open(from.c_str(), O_RDONLY | O_CLOEXEC);
+  if (source < 0) {
+    error = std::error_code(errno, std::generic_category());
+    return false;
+  }
+  struct stat described = {};
+  auto target =
+      (::fstat(source, &described) == 0)
+          ? ::open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, described.st_mode & 07777)
+          : -1;
+  if (target < 0) {
+    error = std::error_code(errno, std::generic_category());
+    ::close(source);
+    return false;
+  }
+  auto cloned = ::fclone(target, source) == 0;
+  ::close(target);
+  ::close(source);
+  if (cloned) {
+    return true;
+  }
+
+  // Copied instead, over the empty file the clone was to fill.
+  return fs::copy_file(from, to, fs::copy_options::overwrite_existing, error);
 }
 
 // Copies a file, a link or a folder with everything in it, keeping modified times. Stops between
@@ -48,7 +81,7 @@ bool copyTree(const fs::path &from, const fs::path &to, const std::atomic<bool> 
     if (error) {
       return false;
     }
-  } else if (!fs::copy_file(from, to, fs::copy_options::none, error)) {
+  } else if (!copyFile(from, to, error)) {
     return false;
   }
   // The time is kept where the volume can keep it, and a volume that cannot is no failure.

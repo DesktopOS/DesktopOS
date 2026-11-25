@@ -30,7 +30,10 @@ the hard links an archive records, and neither creates device nodes or FIFOs.
 command as a child and signals only that child. `nice` maps its niceness onto the scheduler's
 levels ([niceness](../../kernel/scheduling.md#niceness)) and starts its command as a child, which
 starts at the lowered level. `fallocate` calls `posix_fallocate`
-([files.md](../../services/files.md#writes-and-durability)).
+([files.md](../../services/files.md#writes-and-durability)). `cp`, and whatever else copies a whole
+file into an empty one through `sendfile_len`, clones it first with `fclone()`, which shares its
+blocks within a desktopfs volume, and copies it byte for byte where that fails
+([files.md](../../services/files.md#clones)).
 
 `timeout` sends its signal to the command alone, since there are no process groups, and learns
 that the command ended from `SIGCHLD` interrupting its wait. `nohup` ignores a hang-up and waits

@@ -126,6 +126,9 @@ public:
   // Drafts and exchanges, which together save a file safely in place. See
   // services/files.md#safe-saves.
   bool exchanges() const override { return !superblock_.sealed() && !snapshotOf_; }
+  bool clones() const override { return !superblock_.sealed() && !snapshotOf_; }
+  base::Async<bool> clone(Reader &reader, const Place &from, const Place &into, uint64_t modified,
+                          Entry &cloned) override;
   base::Async<bool> draft(Reader &reader, Inode near, uint16_t mode, uint64_t modified,
                           Entry &into) override;
   base::Async<bool> exchange(Reader &reader, const Place &one, const Place &other, Entry &oneInto,
@@ -280,6 +283,10 @@ private:
     // Whether it was given another file's tree since then (exchange()), which stamps its header's
     // `grafted` the same way.
     bool grafted = false;
+
+    // Whether it was given blocks another file names since the commit that last took it (clone()),
+    // which no record of the intent log can say: until a commit publishes it, a sync commits.
+    bool cloned = false;
 
     // Tells this object from a later one given the same number, which a commit in progress must not
     // install its tree in. See install().
@@ -619,10 +626,11 @@ private:
     // The indices taken from Object::changed, which go back to it if the commit fails.
     std::vector<uint64_t> changed;
 
-    // Whether its bytes changed, and whether it was grafted, which go back to the object if the
-    // commit fails.
+    // Whether its bytes changed, whether it was grafted and whether it was cloned, which go back to
+    // the object if the commit fails.
     bool rewritten = false;
     bool grafted = false;
+    bool cloned = false;
   };
 
   // Everything one commit publishes and frees, taken before its first await. Changes made while it
@@ -651,6 +659,13 @@ private:
 
     // Of `dead`, how many the newest snapshot alone holds, which the checkpoint adds to held_.
     uint64_t held = 0;
+
+    // The shared-block table as it was when it started, which it writes when it changed since the
+    // checkpoint in use (`sharing`), and that table's header and change once written.
+    bool sharing = false;
+    std::vector<desktopfs::Shared> shared;
+    desktopfs::ObjectHeader sharedHeader;
+    Edit sharedEdit;
 
     // Changed objects no name reached when the commit started, published as cleared slots.
     struct Unnamed {
@@ -786,6 +801,36 @@ private:
 
   // Writes the kept list whole, when it differs from the one the checkpoint in use names.
   base::Async<bool> publishKept(Reader &reader, Transaction &transaction);
+
+  // Writes the shared-block table whole, when it changed since the checkpoint in use.
+  base::Async<bool> publishShared(Reader &reader, Transaction &transaction);
+
+  // Runs of blocks more than one file names, by first block: how many blocks long each is, and how
+  // many files beyond one name each of its blocks. In memory whole, and changed as files are cloned
+  // and as blocks they share are let go of; the commit after a change writes it whole
+  // (`sharedChanged_`). Orphans' blocks count, which the kept list gives back after a stop. See
+  // services/storage.md#clones.
+  struct Run {
+    uint64_t length = 0;
+    uint32_t extra = 0;
+  };
+  std::map<uint64_t, Run> shared_;
+  bool sharedChanged_ = false;
+
+  // The table the checkpoint in use names.
+  Structure sharedList_;
+
+  // How many files beyond one name a block, and changing that by `delta`, splitting and joining
+  // runs as needed.
+  uint32_t extraOf(uint64_t block) const;
+  void share(uint64_t block, int64_t delta);
+
+  // Reads the shared-block table a checkpoint names into shared_.
+  base::Async<bool> loadShared(Reader &reader, const desktopfs::ObjectHeader &header);
+
+  // Makes shared_ again from what every file of an object table names, for a volume reverted to a
+  // snapshot, whose table a clone since may have named blocks of, and one repaired.
+  base::Async<bool> countShared(Reader &reader, const desktopfs::ObjectHeader &table);
 
   // reserve() for a commit, which records what it took, and untake() of one of those, which forgets
   // it, so a commit that fails gives back exactly what it still holds.

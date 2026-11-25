@@ -125,6 +125,9 @@ constexpr uint16_t kSnapshotReceived = 3;
 // One dead list or kept list entry: a block and the generation it was born in.
 constexpr size_t kFreedSize = 16;
 
+// One entry of the shared-block table: a run of blocks, and how many files beyond one name each.
+constexpr size_t kSharedSize = 16;
+
 constexpr size_t kDirectoryRecordSize = 16;
 constexpr size_t kLabelSize = 64;
 constexpr size_t kUuidSize = 16;
@@ -155,12 +158,15 @@ constexpr uint16_t kChecksSha256 = 2;
 // files exchanged (kLogMake and those after it), past which a build that replays only kLogData
 // would stop, losing what fsync made durable. Every checkpoint a build that writes them commits
 // has it.
+// kFeatureShared: some blocks more than one file names, which the shared-block table counts, and a
+// build that does not know would free one while another file still uses it.
 constexpr uint64_t kFeatureMirrored = 1 << 0;
 constexpr uint64_t kFeatureConverting = 1 << 1;
 constexpr uint64_t kFeatureReverting = 1 << 2;
 constexpr uint64_t kFeatureNamesLogged = 1 << 3;
-constexpr uint64_t kKnownFeatures =
-    kFeatureMirrored | kFeatureConverting | kFeatureReverting | kFeatureNamesLogged;
+constexpr uint64_t kFeatureShared = 1 << 4;
+constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting | kFeatureReverting |
+                                    kFeatureNamesLogged | kFeatureShared;
 
 // Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of
 // two, flipped. Each of the two is the other's partner, and a run of blocks inside one aligned
@@ -233,6 +239,14 @@ struct Pointer {
 struct Freed {
   uint64_t block = 0;
   uint64_t birth = 0;
+};
+
+// A shared-block table entry: `length` blocks from `block`, each of which `extra` files name
+// besides one. A block in no run has one owner. See services/storage.md#clones.
+struct Shared {
+  uint64_t block = 0;
+  uint32_t length = 0;
+  uint32_t extra = 0;
 };
 
 // One object table entry.
@@ -366,11 +380,13 @@ struct Checkpoint {
   // no later than it, which that snapshot may hold.
   ObjectHeader dead;
 
-  // Runs of blocks more than one file names. None yet.
+  // Runs of blocks more than one file names (Shared), with kFeatureShared. See
+  // services/storage.md#clones.
   ObjectHeader shared;
 
-  // Blocks open orphans hold that a snapshot may hold too, entries as the dead list's, which a
-  // mount moves onto the live dead list. None yet.
+  // Blocks open orphans hold that a snapshot or another file may hold too, entries as the dead
+  // list's, which a mount gives back as a removal would. See
+  // services/storage.md#removed-open-files.
   ObjectHeader kept;
 };
 
@@ -542,6 +558,10 @@ void writePointer(uint8_t *block, uint32_t slot, const Pointer &from);
 // Reads and writes a dead list entry at a slot of one of the list's blocks.
 Freed readFreed(const uint8_t *block, uint32_t slot);
 void writeFreed(uint8_t *block, uint32_t slot, const Freed &from);
+
+// The same for the shared-block table.
+Shared readShared(const uint8_t *block, uint32_t slot);
+void writeShared(uint8_t *block, uint32_t slot, const Shared &from);
 
 // Reads one snapshot record. False for an unused or implausible slot.
 bool readSnapshot(const uint8_t *at, Snapshot &into);

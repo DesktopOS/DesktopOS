@@ -3150,7 +3150,7 @@ extern "C" int madvise(void *address, size_t size, int advice) {
   return 0;
 }
 
-// This system's own calls for saving a file in place; see <sys/exchange.h>.
+// This system's own calls for saving and cloning files; see <sys/exchange.h>.
 extern "C" int fdraft(int descriptor) {
   const auto *files = desktop::base::fileOperations();
   int copy = -1;
@@ -3165,6 +3165,16 @@ extern "C" int fdraft(int descriptor) {
 extern "C" int fexchange(int descriptor, int other) {
   const auto *files = desktop::base::fileOperations();
   auto error = files ? files->exchange(descriptor, other) : ENOSYS;
+  if (error) {
+    errno = error;
+    return -1;
+  }
+  return 0;
+}
+
+extern "C" int fclone(int descriptor, int from) {
+  const auto *files = desktop::base::fileOperations();
+  auto error = files ? files->clone(descriptor, from) : ENOSYS;
   if (error) {
     errno = error;
     return -1;

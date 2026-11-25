@@ -922,6 +922,18 @@ void writeFreed(uint8_t *block, uint32_t slot, const Freed &from) {
   write64(at + kFreedBirth, from.birth);
 }
 
+Shared readShared(const uint8_t *block, uint32_t slot) {
+  const auto *at = block + static_cast<size_t>(slot) * kSharedSize;
+  return {read64(at), read32(at + 8), read32(at + 12)};
+}
+
+void writeShared(uint8_t *block, uint32_t slot, const Shared &from) {
+  auto *at = block + static_cast<size_t>(slot) * kSharedSize;
+  write64(at, from.block);
+  write32(at + 8, from.length);
+  write32(at + 12, from.extra);
+}
+
 namespace {
 
 // The generation of the one checkpoint an empty volume has, which is every block's birth.

@@ -564,6 +564,33 @@ reads as the file was until it is closed and its space then comes back, that two
 and the refusals above. `keepsWhatNamesLogged`, in `useFormatting`, saves one so and withdraws the
 volume before any commit, and checks the mount afterward reads it as saved.
 
+## Clones
+
+`File.cloneFrom` makes a file hold what another on the same volume holds, sharing the blocks it is
+stored in rather than copying them: a clone, which takes the space of its tree's nodes, about one
+block in 128 of the file, and no time in proportion to it. A later write to either takes blocks of
+its own, as every write does, so the other keeps what it had. What the file held goes, and its
+modification time is now; its name, inode and mode are its own. The source is a File channel the
+caller holds on the same volume, recognized as `File.exchange` recognizes its other, and both are
+written back first; the clone's cached pages are dropped after. Desktopfs alone clones
+([storage.md](storage.md#clones)), and not a file nothing names or a compressed one.
+
+The C library has it as `fclone()` ([sys/exchange.h](../library/base/mlibc/include/sys/exchange.h)),
+which answers `EXDEV` for files on two volumes and `EOPNOTSUPP` where the file system cannot, for
+which a program copies instead. Two copy so:
+
+- **`cp`**, through toybox's `sendfile_len`, which the [port](../ports/toybox/README.md) has try a
+  clone first for a whole file copied into an empty one.
+- **Files** and the file dialogs, which copy each file through `fclone()` and then byte for byte
+  ([files.md](../library/ui/files.md#cut-copy-paste-and-delete)).
+
+`useClones` in the suite copies a file with `cp` on the data volume, checks it took nearly no space,
+that a write to one leaves the other as it was, that each keeps its contents when the other is
+removed and their space comes back once both are, and the refusals above; it leaves a cloned pair
+for the next run and for `tools/mkdesktopfs.py --check`, which counts what each block's files are
+against the shared-block table. `keepsWhatClonesShare`, in `useFormatting`, withdraws the volume
+while a removed clone is still open, and checks the space comes back once its source is removed.
+
 ## Watching directories
 
 `Directory.watch(seen)` answers with the changes to one directory's names after the

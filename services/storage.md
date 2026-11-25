@@ -17,7 +17,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, what the newest [snapshot](#snapshots) alone holds and a [revert](#reverting) the next mount makes, and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and a list of shared blocks not yet used |
+| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, what the newest [snapshot](#snapshots) alone holds and a [revert](#reverting) the next mount makes, and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and the [shared-block table](#clones) |
 | Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
@@ -31,8 +31,10 @@ versions, including a persistent data volume: changing the format means
 reformatting it. A checkpoint records the features the volume uses, and a mount
 refuses a volume using one it does not know: `kFeatureMirrored`, for
 [mirrored metadata](#mirrored-metadata), `kFeatureConverting`, for a volume part way through
-[converting](#converting) to another key, and `kFeatureReverting`, for one that is to
-[revert](#reverting) to a snapshot when next mounted.
+[converting](#converting) to another key, `kFeatureReverting`, for one that is to
+[revert](#reverting) to a snapshot when next mounted, `kFeatureNamesLogged`, for an [intent
+log](#the-intent-log) that may hold records of names, and `kFeatureShared`, for one whose files
+[share blocks](#clones).
 
 The root area is kept twice so a bad sector in one copy leaves the other. Probing
 reads block 0, and reads the superblock's copy in the partition's last block only
@@ -170,7 +172,8 @@ nothing can take a block a piece reads and write something else there meanwhile;
 anything may change, and each piece finds its way again from the checkpoint as it is then.
 
 A pass goes over the roots oldest first: each snapshot, then the live volume, whose own structures
-come first: the free map, the object map, the snapshot table, the dead and kept lists, and every
+come first: the free map, the object map, the snapshot table, the dead and kept lists, the
+shared-block table, and every
 snapshot's dead list. A block is in every checkpoint from its birth until the volume stops using
 it, so a root's pass skips every node and block born no later than the snapshot before it, which
 that snapshot's pass went over, and skipping a node skips what it names, since no node is born
@@ -747,6 +750,41 @@ since mount; the `discardsFreedBlocks` test watches it grow after a file is remo
 A volume that nothing writes after it is mounted runs no pass, since the writeback
 timer starts with the first change. FAT discards nothing.
 
+## Clones
+
+A clone (`DesktopFormat::clone`, which `File.cloneFrom` reaches; see
+[files.md](files.md#clones)) gives a file the block list of another, every pointer as it is, with
+its birth, and marks every index changed, so the next commit writes the clone a tree of its own; its
+data blocks are the source's. What the clone held is let go of first, as truncation lets it go.
+A source with blocks no commit has published yet is committed first, so the two name each block
+with the birth the commit that first published it gave it; one no commit publishes, an orphan, is
+not cloned. It holds `committing_` throughout, so no commit is publishing either meanwhile.
+
+**The shared-block table** counts what more than one file names: runs of blocks, each with how
+many files beyond one name every block of it (`Shared` in [desktopfs.h](desktopfs/desktopfs.h)).
+A block in no run has one owner. The volume holds it in memory whole (`shared_`), and every commit
+after a change takes it as it was when the commit started and writes it whole, which is short
+unless files have many runs; the checkpoint has `kFeatureShared` while it holds any, so a build
+that does not know it refuses the volume rather than freeing a block another file uses. Freeing a
+pointer looks its block up first (`DesktopFormat::give`): a block in a run loses one of its names
+and stays, and any other is freed, or goes on a dead list, as before. Only file data is shared,
+which is never mirrored, so the nodes of a tree and a directory's blocks are never looked up.
+
+Births still decide whether a snapshot may hold a block, since a clone keeps them, and a block
+reaches a dead list only once the last file naming it stops: **snapshots need no counts**. Nor
+does a removed file's: an [orphan](#removed-open-files) is counted in the table as long as it is
+open, and a block it shares stays marked used in the map and goes on the kept list, whatever its
+birth; the mount after a stop takes the orphan out of what shares the block, and frees it if it was
+the last, as removing it would have. The [intent log](#the-intent-log) records no clone: a file
+given one is published by a commit, as is one given its tree by an exchange.
+
+Revert counts what files share again from the snapshot's table, since a clone since may have named
+its blocks, and so does [repair](#repairing), from the table it repairs, before it makes any holes.
+A [conversion](#converting) writes a shared block again for each file that names it, so the files
+no longer share it, which costs the space they saved. `tools/mkdesktopfs.py --check` counts the
+files naming each data block, with the orphans the kept list names, against the table; `--update`
+writes each file whole, so clones it rewrites no longer share.
+
 ## Snapshots
 
 A snapshot keeps the volume as a checkpoint had it: a record in the snapshot table with a name,
@@ -915,14 +953,16 @@ commit takes either both or neither. The object then stays changed until release
 and every commit that takes it publishes its slot cleared and clears its data blocks,
 its tree, and the blocks placed for its writeback, in the map it writes, as for an
 object still being created; in memory they stay in use. The
-exception is a block born no later than the newest snapshot, which the snapshot may
-hold, so it stays marked, and goes on the checkpoint's *kept list*, which each
+exceptions are a block born no later than the newest snapshot, which the snapshot may
+hold, and one another file [shares](#clones), which it holds: each stays marked, and goes on the
+checkpoint's *kept list*, which each
 commit writes afresh from the orphans open when it starts. A commit already writing
 when the file became an orphan publishes it under its old name, as the directory it
 writes still has the record. A volume stopped with an orphan therefore has no trace
-of the object, and its blocks are free, except those a snapshot may hold, which the
-kept list names: the next mount puts them on the live dead list, where forgetting the
-snapshot frees them, and the commit after writes the list empty. `release` frees the
+of the object, and its blocks are free, except those the kept list names: the next mount gives
+each back as removing the file would have, putting one a snapshot may hold on the live dead list,
+where forgetting the snapshot frees it, and taking the orphan out of what shares a shared one, and
+the commit after writes the list empty. `release` frees the
 object as `remove` does. The suite's `useFormatting` withdraws its scratch volume
 while a removed file a snapshot holds is open, and checks that forgetting the
 snapshot afterward gives the space back. See

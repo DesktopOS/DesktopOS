@@ -144,7 +144,9 @@ it still holds them; pasting files copied copies them and leaves them there to p
 `Operations` does the work on a thread it starts with the first request, one request after
 another, and hands each result back on the executor's thread, while the status line says what it
 is doing and then why it stopped short, if it did. A copy copies a folder with everything in it,
-copies a link as a link, and keeps modified times where the volume keeps them. A paste never
+copies a link as a link, and keeps modified times where the volume keeps them. A file copied within
+a desktopfs volume is [cloned](../../services/files.md#clones), sharing its blocks until either copy
+is written, and copied byte for byte anywhere else. A paste never
 replaces anything: a name already in the folder is given a copy name instead (`pasteName`:
 `report copy.txt`, then `report copy 2.txt`), as a file copied into its own folder is. A file cut
 from the folder it is pasted into stays where it is, a folder is not pasted into itself or a folder

@@ -413,6 +413,11 @@ struct FileOperations {
   // system cannot. See services/files.md#safe-saves.
   int (*draft)(int descriptor, int *copy);
   int (*exchange)(int descriptor, int other);
+
+  // fclone() (<sys/exchange.h>): the file `descriptor` has open for writing made to hold what
+  // `from`'s does, sharing its blocks. EXDEV for files on two volumes and EOPNOTSUPP where the file
+  // system cannot, for which the caller copies instead. See services/files.md#clones.
+  int (*clone)(int descriptor, int from);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

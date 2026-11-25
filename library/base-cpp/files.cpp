@@ -430,9 +430,10 @@ public:
   int sync(int descriptor);
   int syncAll();
 
-  // fdraft() and fexchange(); see services/files.md#safe-saves.
+  // fdraft(), fexchange() and fclone(); see services/files.md#safe-saves and #clones.
   int draft(int descriptor, int *copy);
   int exchange(int descriptor, int other);
+  int clone(int descriptor, int from);
   int descriptorLimits(uint64_t *soft, uint64_t *hard);
   int setDescriptorLimits(uint64_t soft, uint64_t hard);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
@@ -3620,6 +3621,9 @@ int Files::exchange(int descriptor, int other) {
       return EBADF;
     }
   }
+  if (one->file->device && two->file->device && (one->file->device != two->file->device)) {
+    return EXDEV;
+  }
 
   // A channel of the other's, sent so the file system recognizes the file it leads to.
   rpc::File::Client theirs(*two->file->transport);
@@ -3643,6 +3647,63 @@ int Files::exchange(int descriptor, int other) {
     return EXDEV;
   case SystemCallError::kAccessDenied:
     return EROFS;
+  case SystemCallError::kNoCall:
+  case SystemCallError::kNotFound:
+    return EOPNOTSUPP;
+  case SystemCallError::kInvalid:
+    return EINVAL;
+  case SystemCallError::kNoMemory:
+    return ENOSPC;
+  default:
+    return EIO;
+  }
+}
+
+// File.cloneFrom: the file a descriptor open for writing has made to hold what another's does. The
+// description learns its file's new length as it would another description's change to it.
+int Files::clone(int descriptor, int from) {
+  auto into = find(descriptor);
+  auto source = find(from);
+  if (!into || !source) {
+    return EBADF;
+  }
+  for (const auto *entry : {into.get(), source.get()}) {
+    if (!entry->file || !entry->file->transport || entry->file->symbolic || entry->device) {
+      return EINVAL;
+    }
+  }
+  if (!into->file->writable) {
+    return EBADF;
+  }
+
+  // Two mounts, which no file system serves both of, whichever it asks.
+  if (into->file->device && source->file->device && (into->file->device != source->file->device)) {
+    return EXDEV;
+  }
+
+  rpc::File::Client theirs(*source->file->transport);
+  auto cloned = theirs.cloneRequest().send().wait();
+  if (!cloned.ok()) {
+    return EIO;
+  }
+  rpc::File::Client ours(*into->file->transport);
+  auto request = ours.cloneFromRequest();
+  request.handles.from = cloned.handles.file.take();
+  auto status = request.send().wait().status();
+  {
+    std::lock_guard held(into->file->lock);
+    refresh(*into->file);
+  }
+
+  switch (status) {
+  case SystemCallError::kSuccess:
+    return 0;
+  case SystemCallError::kBadFile:
+    return EXDEV;
+  case SystemCallError::kAccessDenied:
+    return EROFS;
+  // A file system that cannot clone, and one whose files predate clones, which answers kNotFound
+  // for a call it does not serve.
   case SystemCallError::kNoCall:
   case SystemCallError::kNotFound:
     return EOPNOTSUPP;
@@ -4990,6 +5051,7 @@ int syncFile(int descriptor) { return files().sync(descriptor); }
 int syncFiles() { return files().syncAll(); }
 int draftFile(int descriptor, int *copy) { return files().draft(descriptor, copy); }
 int exchangeFiles(int descriptor, int other) { return files().exchange(descriptor, other); }
+int cloneFile(int descriptor, int from) { return files().clone(descriptor, from); }
 
 int descriptorLimits(uint64_t *soft, uint64_t *hard) {
   return files().descriptorLimits(soft, hard);
@@ -5552,7 +5614,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .setDescriptorLimits = setDescriptorLimits,
                                               .syncAll = syncFiles,
                                               .draft = draftFile,
-                                              .exchange = exchangeFiles};
+                                              .exchange = exchangeFiles,
+                                              .clone = cloneFile};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

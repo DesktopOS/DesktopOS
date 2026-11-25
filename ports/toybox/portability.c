@@ -9,6 +9,7 @@
 #include "toys.h"
 #include "watch.h"
 #include <spawn.h>
+#include <sys/exchange.h>
 
 // Replaces lib/portability.c, which each system needs its own version of. Upstream's is a series of
 // #if branches for Linux, macOS, FreeBSD and Android, and DesktopOS is none of them: its #else
@@ -278,13 +279,27 @@ int mountlist_istype(struct mtab_list *ml, char *typelist) { return 0; }
 int get_block_device_size(int fd, unsigned long long *size) { return 0; }
 
 // sendfile() copies between two descriptors inside the kernel. Here files are mappings and writes
-// are messages, so upstream's portable read/write path is used directly. A -1 return is a hard
-// write failure to toybox, not a request to fall back.
+// are messages, so upstream's portable read/write path is used, after one try at a clone: a whole
+// file copied from its start into an empty one, as cp does, shares its blocks where the volume can
+// (fclone(), services/files.md#clones), with both descriptors left at the end of what was copied.
+// A -1 return is a hard write failure to toybox, not a request to fall back.
 long long sendfile_len(int in, int out, long long bytes, long long *consumed) {
   long long total = 0;
+  struct stat from, to;
 
   if (consumed)
     *consumed = 0;
+  if ((in >= 0) && (bytes < 0) && !fstat(in, &from) && !fstat(out, &to) && S_ISREG(from.st_mode) &&
+      S_ISREG(to.st_mode) && !to.st_size && !lseek(in, 0, SEEK_CUR) && !lseek(out, 0, SEEK_CUR) &&
+      !fclone(out, in)) {
+    lseek(in, from.st_size, SEEK_SET);
+    lseek(out, from.st_size, SEEK_SET);
+    if (consumed)
+      *consumed = from.st_size;
+
+    return from.st_size;
+  }
+
   while ((in >= 0) && (bytes != total)) {
     long long length = bytes - total;
 

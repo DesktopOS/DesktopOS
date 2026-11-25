@@ -758,6 +758,20 @@ public:
   // Whether draft() and exchange() work, which the library answers kNoCall for otherwise.
   virtual bool exchanges() const { return false; }
 
+  // Whether clone() works, which the library answers kNoCall for otherwise.
+  virtual bool clones() const { return false; }
+
+  // Makes the regular file `into` hold what `from` holds, its bytes and length, sharing the blocks
+  // they are stored in rather than copying them, where a later write to either takes a block of its
+  // own; what `into` held goes, and its modification time becomes `modified`. The library writes
+  // both back first and drops `into`'s cached pages after. `cloned` receives `into`'s entry. False
+  // for a format that cannot, the default. See services/files.md#clones.
+  virtual base::Async<bool> clone(Reader &reader, const Place &from, const Place &into,
+                                  uint64_t modified, Entry &cloned) {
+    (void)reader, (void)from, (void)into, (void)modified, (void)cloned;
+    co_return false;
+  }
+
   // Makes an empty regular file on the volume that no directory names, an orphan from the start
   // (see orphan()), with permission bits `mode`, as `near` is one: a draft, which release() frees
   // as any orphan once nothing uses it, as Linux's O_TMPFILE files are. `into` receives its entry,

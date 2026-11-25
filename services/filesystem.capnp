@@ -494,6 +494,16 @@ interface File {
   # for this file itself or one that is not a regular file, kAccessDenied if either channel may not
   # write, and kNoCall from a file system that cannot. See services/files.md#safe-saves.
   exchange @11 (other :UInt32 $Rpc.handle(channel)) -> ();
+
+  # Makes this file hold what `from` holds, its bytes and length, sharing the blocks they are stored
+  # in rather than copying them: a clone, which takes little space and no time in proportion to the
+  # file, and of which a later write to either file takes blocks of its own. What this file held
+  # goes, and its modification time is now. `from` is a File channel on the same mount, recognized
+  # as for exchange: kBadFile for any other channel, which the C library reports as EXDEV, kInvalid
+  # for this file itself or one the file system cannot clone, such as a file nothing names or a
+  # compressed one, kAccessDenied if this channel may not write or `from` may not read, and kNoCall
+  # from a file system that cannot. The caller copies instead. See services/files.md#clones.
+  cloneFrom @12 (from :UInt32 $Rpc.handle(channel)) -> ();
 }
 
 enum LockKind {

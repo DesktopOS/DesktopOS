@@ -123,6 +123,15 @@ base::Async<bool> DesktopFormat::repair(Reader &reader, bool holes, ScrubReport 
   // over among them.
   checkpoint_.generation = newest;
 
+  // What files share, counted again from what each names, before a hole lets go of a block one
+  // names. See services/storage.md#clones.
+  if ((!shared_.empty() || checkpoint_.shared.size) &&
+      !co_await countShared(reader, checkpoint_.table)) {
+    desktop::base::logError("%s's files could not be read to count what they share.",
+                            superblock_.label.c_str());
+    co_return false;
+  }
+
   // Files with damaged data made holes, if asked: a file's loss is resolved once every block it
   // lost is a hole.
   std::vector<bool> resolved(losses.size(), false);

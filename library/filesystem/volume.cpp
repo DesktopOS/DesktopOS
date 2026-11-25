@@ -396,6 +396,11 @@ struct Volume::State {
   // format refused.
   base::Async<SystemCallError> exchange(size_t one, size_t other);
 
+  // File.cloneFrom: writes both back, has the format make `into` hold what `from` does, and drops
+  // the pages `into` had cached. kNoMemory if writing back failed, and kInvalid if the format
+  // refused, as for a file it does not clone.
+  base::Async<SystemCallError> clone(size_t from, size_t into);
+
   // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
   static Place placeOf(const File &file);
 
@@ -1707,11 +1712,57 @@ public:
     co_return;
   }
 
+  // What `from` holds becomes this file's, sharing its blocks where the format can. See
+  // services/files.md#clones.
+  base::rpc::Handled cloneFrom(CloneFromContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    if (!volume_.format->clones()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    uint64_t peer = 0;
+    if (context.paramHandles.from.valid()) {
+      try {
+        peer = context.paramHandles.from.take().peerId();
+      } catch (const std::exception &) {
+      }
+    }
+    auto *from = volume_.servedFile(peer);
+    if (!from) {
+      context.fail(SystemCallError::kBadFile);
+      co_return;
+    }
+    auto &into = *volume_.files[index_];
+    auto &source = *volume_.files[from->index()];
+    if ((from->index() == index_) || into.released || source.released || source.compressed) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (readOnly(into) || !from->readable()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (auto status = co_await volume_.clone(from->index(), index_);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   // Whether `file` may not be changed through this channel: the volume's or the format's
   // restriction, or the channel's own, which includes the owner's write bit when it was opened.
   bool readOnly(const Volume::State::File &file) const {
     return volume_.readOnly || file.readOnly || restricted_;
   }
+
+  // Whether the file may be read through this channel.
+  bool readable() const { return readable_; }
 
 private:
   template <typename Context> bool available(Context &context) const {
@@ -2438,6 +2489,44 @@ FileService *Volume::State::servedFile(uint64_t peer) {
     }
   }
   return nullptr;
+}
+
+base::Async<SystemCallError> Volume::State::clone(size_t from, size_t into) {
+  // Both locks, as for an exchange: the source's writes back what it holds, and the clone's
+  // grants go, since what it held does.
+  auto first = co_await files[std::min(from, into)]->writeLock.lock();
+  auto second = co_await files[std::max(from, into)]->writeLock.lock();
+
+  for (auto index : {from, into}) {
+    auto &file = *files[index];
+    if (index == into) {
+      dropAhead(file);
+      for (const auto &run : file.granted) {
+        (void)base::pagerRevokeWrites(pager.handle(), file.pages.handle(), run.offset, run.length);
+      }
+    }
+    if (!co_await writeBackLocked(index)) {
+      co_return SystemCallError::kNoMemory;
+    }
+    if (index == into) {
+      file.granted.clear();
+    }
+  }
+
+  Entry cloned;
+  if (!co_await format->clone(*reader, placeOf(*files[from]), placeOf(*files[into]), now(),
+                              cloned)) {
+    co_return SystemCallError::kInvalid;
+  }
+
+  auto &file = *files[into];
+  file.shown.clear();
+  record(file, cloned);
+  forgetPages(file, cloned.size);
+  if (!file.stale) {
+    changed(file.parent, file.name, ::ChangeKind::CHANGED);
+  }
+  co_return SystemCallError::kSuccess;
 }
 
 size_t Volume::State::openOrphan(const Entry &entry) {

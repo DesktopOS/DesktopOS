@@ -9,9 +9,9 @@ cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#s
 checked on every read; [compression](#compression) a chunk at a time, written by the host;
 [mirrored metadata](#mirrored-metadata); [the scrub and repair](#repair-and-scrubbing);
 [delayed allocation](#delayed-allocation); [snapshots](#snapshots) that can be mounted and
-reverted to; and [safe saves](#safe-saves-exchange-and-drafts) through drafts and exchanges, with
-the intent log's records of changes to names. The first six phases are therefore done, but for
-Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
+reverted to; [safe saves](#safe-saves-exchange-and-drafts) through drafts and exchanges, with
+the intent log's records of changes to names; and [clones](#clones). The first seven phases are
+therefore done, but for Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
 has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -343,22 +343,20 @@ does. Where it differs from what was first proposed:
 
 ### Clones
 
-Cloning a file makes a new file whose tree names the same data blocks:
+Built, as [storage.md](storage.md#clones) and [files.md](files.md#clones) describe: the shared-block
+table, `File.cloneFrom` and the C library's `fclone()`, and `cp` and Files cloning a file copied
+within a volume. Where it differs from what was first proposed:
 
-- **The clone's nodes are copied**, about one block in 128 of the file. Its data blocks are shared,
-  and a write to either file takes a new block, as every write already does.
-- **The shared-block table** lists runs of blocks that more than one live file names, with how many
-  more. A block in no run has one owner. Freeing a block looks it up first: a block in a run loses a
-  reference, and any other block is freed, or goes on a dead list, as now.
-- **Snapshots need no counts.** Births still decide whether a snapshot may hold a block, and a block
-  reaches a dead list only once the last live file stops using it.
-- **Where it is used:**
-  - Files copies within a volume by cloning, and `cp` can too, through a call the C library adds.
-  - A draft can start as a clone, so an editor saving a large file writes only the blocks it
-    changed.
-- **Sharing across rewrites.** Encryption conversion keeps shared blocks shared, by rewriting each
-  block once and remembering where it went. Send does not: it sends a shared block once for each
-  file.
+- **A source with blocks no commit has published** is committed first, so both files name each
+  block with its one birth; an orphan, which no commit publishes, is not cloned, and a draft does
+  not start as a clone.
+- **An orphan's shared blocks** go on the kept list whatever their birth, so a mount after a stop
+  takes the orphan out of what shares them.
+- **Encryption conversion copies shared blocks**, a file at a time, so the files no longer share
+  them. Rewriting each once and remembering where it went needs a record of where each went that
+  outlasts a commit, and a conversion is rare.
+- **The `cp` call** is `fclone()`, which toybox's port tries before copying, rather than a C library
+  `cp` uses unchanged.
 
 APFS (`clonefile`), Btrfs and XFS (`FICLONE`), ReFS block cloning and OpenZFS 2.2's block reference
 table do the same. OpenZFS's table also counts only the blocks that are shared.
@@ -637,7 +635,8 @@ Each can be tested and committed by itself:
    Editor, and intent log kinds for making, removing, renaming and exchanging, with
    `measure=fsync`'s rename-over save. Built, with `useSafeSaves` and `keepsWhatNamesLogged`.
 7. **Clones:** the shared-block table, cloning in Files and `cp`, and a test that removing either
-   file keeps the other's contents and frees the blocks once both are gone.
+   file keeps the other's contents and frees the blocks once both are gone. Built, with `useClones`
+   and `keepsWhatClonesShare`.
 8. **Send and receive:** streams, replicas, and `snapshot send` and `receive`. The suite sends a
    volume to `Format.disk`, changes it, sends the difference, and compares.
 9. **Compression of writable files**, built only if the [measurements made
