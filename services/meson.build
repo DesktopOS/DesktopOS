@@ -412,7 +412,7 @@ program_sources += {
     'keys/store.cpp',
   ) + smb_ntlm_sources,
 }
-program_schemas += {'KeyAgent': ['keys', 'policy', 'loader', 'service_registry', 'logger']}
+program_schemas += {'KeyAgent': ['keys', 'policy', 'loader', 'service_registry', 'logger', 'lock']}
 program_libraries += {'KeyAgent': ['settings', 'libcrypto']}
 program_extra_flags += {'KeyAgent': openssl_include}
 service_programs += ['KeyAgent']

@@ -64,6 +64,7 @@ constexpr uint32_t kMostLanes = 16;
 constexpr std::string_view kPasswordInfo = "desktop password slot";
 constexpr std::string_view kRecoveryInfo = "desktop recovery slot";
 constexpr std::string_view kVolumeInfo = "desktop volume key";
+constexpr std::string_view kStoreInfo = "desktop key store";
 
 void put16(std::vector<uint8_t> &into, uint16_t value) {
   into.push_back(static_cast<uint8_t>(value));
@@ -465,6 +466,12 @@ bool addVolumeKey(const std::vector<uint8_t> &area, const Secret &wrapping, uint
   }
   into = area;
   return addVolume(into, wrapping.data(), generation, volumeKey);
+}
+
+bool storeKey(const Secret &wrapping, Secret &into) {
+  into = Secret(kStoreKeySize);
+  return (wrapping.size() == kWrappingKeySize) &&
+         hkdf(wrapping.data(), wrapping.size(), nullptr, 0, kStoreInfo, into.data());
 }
 
 uint16_t neededFrom(uint16_t key, bool converting, uint16_t from) {

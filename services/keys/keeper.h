@@ -13,6 +13,7 @@
 #include <base/async.h>
 #include <base/error.h>
 #include <base/executor.h>
+#include <base/waiters.h>
 #include <memory>
 #include <span>
 #include <string>
@@ -71,6 +72,10 @@ base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::s
 // changed by anything else while it runs is not read again until it restarts. A store that is not
 // there is read again at each use until one is written, since the service can start, for the
 // wireless service at boot, before the user volume that holds it is mounted.
+//
+// Once the Lock service gives the key the store is encrypted under (unlock()), it is written
+// encrypted. One read encrypted before then is locked: nothing is held or written until it is
+// given. See services/keys.md#the-store.
 class Keeper {
 public:
   struct Held {
@@ -78,7 +83,27 @@ public:
     std::unique_ptr<SshKey> key;
   };
 
+  explicit Keeper(base::Executor &executor) : unlocked_(executor) {}
+
   void load();
+
+  // Whether the store read is encrypted and the key it is under has not been given, and waiting
+  // until it has.
+  bool locked() const { return locked_; }
+
+  // Reads the store if it has not been, and waits until it is not locked: at once for one in the
+  // clear, one opened, and none.
+  base::Async<bool> opened() {
+    ensureLoaded();
+    while (locked_) {
+      co_await unlocked_;
+    }
+    co_return true;
+  }
+
+  // The key the store is encrypted under, from the Lock service: a store read encrypted is read
+  // again with it, and from now on the store is written encrypted.
+  void unlock(Bytes key);
 
   // Every key, in name order, with those that have expired forgotten first.
   const std::vector<Held> &keys();
@@ -167,5 +192,12 @@ private:
 
   // Whether the store was read, or found unreadable, or written: anything but not there.
   bool loaded_ = false;
+
+  // The key from the Lock service, and the store's own random key, which is wrapped under it in the
+  // store, so the store is written again under the same key; both empty until unlock().
+  Bytes storeKey_;
+  Bytes ownKey_;
+  bool locked_ = false;
+  base::Waiters unlocked_;
 };
 } // namespace desktop::keys

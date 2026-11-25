@@ -92,6 +92,21 @@ while it runs is not read again until it restarts. A store that is not there is 
 each use until one is written, since the agent can start, for the wireless service at boot, before
 the user volume holding it is mounted.
 
+Once a password is set, the store is encrypted, whether or not the user volume is
+([encryption-proposal.md](encryption-proposal.md#the-key-store)). The agent asks the
+[Lock service](lock.md#the-key-store) for the key to encrypt it under (`Lock.storeKey`, which only
+it may ask, under `lock:keys`), from its first connection on, and is answered once the person has
+typed the password, at boot or at the lock screen, or set a first one; asked before the Lock service
+has started, it waits for it, and with no user volume it gives up after a minute. From then on the
+store is written as an object of one member, `sealed`: the store's own random key wrapped under the
+Lock service's, and the store's JSON under its own, each AES-256-GCM with a nonce of its own, so a
+change of password changes nothing in it ([keeper.cpp](keys/keeper.cpp)). A store in the clear is
+written encrypted as soon as the key arrives. A store read encrypted before then holds nothing, and
+every call, the ssh-agent protocol's included, waits until it is opened, so the wireless service at
+boot waits for the person's password rather than finding no keys; nothing writes it meanwhile. One
+that does not open under the key given, as after the person's record was made again, is moved
+aside to `Keys.json.unread`, and the agent starts with none.
+
 ## Passwords
 
 A password is kept for a login as Git's credential helper protocol describes one: a protocol, a
@@ -252,11 +267,11 @@ it was started with full access.
 
 ## Limitations
 
-- **Not encrypted.** The store is hidden, not encrypted, so the disk read from another system,
-  or the user volume mounted elsewhere, gives it away. [Volume
-  encryption](encryption-proposal.md#the-key-store) proposes encrypting it under a key from the
-  person's password. Hidden, it is still within reach of what the system trusts:
-  a service attaching sources to the namespace and the Loader see the whole namespace.
+- **In the clear without a password.** With no password set the store is hidden, not encrypted,
+  so the disk read from another system, or the user volume mounted elsewhere, gives it away.
+  Hidden, it is still within reach of what the system trusts: a service attaching sources to the
+  namespace and the Loader see the whole namespace. Encrypted, its key is in the Lock service's
+  memory and the agent's while the session runs.
 - **Lifetimes end late.** A key given a lifetime is forgotten the next time the agent is asked
   anything after it ends, not at that moment, and is never used after it.
 - **Agent forwarding** (`ssh -A`) has not been tried. Requests forwarded from a remote host would

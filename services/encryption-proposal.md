@@ -1,8 +1,9 @@
 # Volume encryption (proposal)
 
-This is a proposal, of which the [first four phases](#phases) are built: encrypted volumes and
-converting them in place ([storage.md](storage.md#encryption)), the lock screen, and an encrypted
-user volume unlocked at boot and converted from Settings ([lock.md](lock.md)). It plans encrypting the user volume and others under the person's
+This is a proposal, of which the [first five phases](#phases) are built: encrypted volumes and
+converting them in place ([storage.md](storage.md#encryption)), the lock screen, an encrypted user
+volume unlocked at boot and converted from Settings ([lock.md](lock.md)), and the key store under
+its own key ([keys.md](keys.md#the-store)). It plans encrypting the user volume and others under the person's
 password, with the machine's TPM where it has one, and the lock screen that takes the password. It builds on
 [storage.md](storage.md) for desktopfs and the system and user volumes, [keys.md](keys.md) for the
 key store, and [security.md](../security.md) for the trusted path. What it needs on the volume is
@@ -556,7 +557,11 @@ lays out the key area and the pointers' key generations.
    `convertsEncryption`, which converts a volume each way while writing to it and withdraws it part
    way. Not built: overwriting free space on a device that does not discard, and
    `lock recovery-key`.
-5. **The key store** under its own key.
+5. **The key store** under its own key. Built, as [keys.md](keys.md#the-store) and
+   [lock.md](lock.md#the-key-store) describe: LockScreen keeps the person's key once a password
+   opens the record and gives KeyAgent a key derived from it, the store under a random key wrapped
+   under that one, and the session locked at boot whenever a password is set, the user volume in
+   the clear included.
 6. **The TPM**: the driver, Lock's TPM slot, sealing again after recovery, and `tools/run.py --tpm`;
    then the laptop.
 7. **Other volumes**: slots under U, asking when one is attached, and `lock unlock`.

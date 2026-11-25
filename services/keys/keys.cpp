@@ -16,18 +16,24 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/channel.h>
 #include <base/system/object.h>
+#include <base/timer.h>
+#include <chrono>
 #include <ctime>
 #include <filesystem/name.h>
 #include <keys.rpc.h>
+#include <lock.rpc.h>
 #include <memory>
 #include <optional>
 #include <service_registry.rpc.h>
 #include <smb/crypto.h>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // Keeps the person's keys and uses them for programs, which never hold the keys themselves: the
@@ -202,6 +208,7 @@ public:
       : executor_(executor), keeper_(keeper), caller_(std::move(caller)) {}
 
   base::rpc::Handled list(ListContext context) override {
+    (void)co_await keeper_.opened();
     std::vector<const Keeper::Held *> shown;
     for (const auto &held : keeper_.keys()) {
       if (caller_.mayManage() || caller_.maySign(held.record.name)) {
@@ -217,6 +224,7 @@ public:
   }
 
   base::rpc::Handled generate(GenerateContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -240,6 +248,7 @@ public:
   }
 
   base::rpc::Handled remove(RemoveContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -254,6 +263,7 @@ public:
   }
 
   base::rpc::Handled rename(RenameContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -268,6 +278,7 @@ public:
   }
 
   base::rpc::Handled password(PasswordContext context) override {
+    (void)co_await keeper_.opened();
     auto request = loginOf(context.params());
     if (!caller_.mayUsePassword(request.host)) {
       base::logInfo("%s asked for a password for %s, which it may not have.",
@@ -305,6 +316,7 @@ public:
   }
 
   base::rpc::Handled ntlm(NtlmContext context) override {
+    (void)co_await keeper_.opened();
     auto params = context.params();
     KeptPassword request{"smb", params.getHost().cStr(), "", params.getUsername().cStr()};
     if (!caller_.mayUseNtlm(request.host)) {
@@ -354,6 +366,7 @@ public:
   }
 
   base::rpc::Handled keepPassword(KeepPasswordContext context) override {
+    (void)co_await keeper_.opened();
     auto login = loginOf(context.params());
     login.password = context.params().getPassword().cStr();
     login.added = static_cast<int64_t>(std::time(nullptr));
@@ -386,6 +399,7 @@ public:
   }
 
   base::rpc::Handled forgetPassword(ForgetPasswordContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -401,6 +415,7 @@ public:
   }
 
   base::rpc::Handled logins(LoginsContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -425,6 +440,7 @@ public:
   }
 
   base::rpc::Handled wirelessKeys(WirelessKeysContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayUseWireless(context)) {
       co_return;
     }
@@ -441,6 +457,7 @@ public:
   }
 
   base::rpc::Handled keepWirelessKey(KeepWirelessKeyContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayUseWireless(context)) {
       co_return;
     }
@@ -458,6 +475,7 @@ public:
   }
 
   base::rpc::Handled forgetWirelessKey(ForgetWirelessKeyContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayUseWireless(context)) {
       co_return;
     }
@@ -471,6 +489,7 @@ public:
   }
 
   base::rpc::Handled bluetoothBonds(BluetoothBondsContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayUseBluetooth(context)) {
       co_return;
     }
@@ -488,6 +507,7 @@ public:
   }
 
   base::rpc::Handled keepBluetoothBond(KeepBluetoothBondContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayUseBluetooth(context)) {
       co_return;
     }
@@ -505,6 +525,7 @@ public:
   }
 
   base::rpc::Handled forgetBluetoothBond(ForgetBluetoothBondContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayUseBluetooth(context)) {
       co_return;
     }
@@ -519,6 +540,7 @@ public:
   }
 
   base::rpc::Handled secret(SecretContext context) override {
+    (void)co_await keeper_.opened();
     std::string name = context.params().getName().cStr();
     if (!caller_.mayHaveSecret(name)) {
       base::logInfo("%s asked for its secret %s, which it may not have.",
@@ -546,6 +568,7 @@ public:
   }
 
   base::rpc::Handled secrets(SecretsContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -561,6 +584,7 @@ public:
   }
 
   base::rpc::Handled forgetSecret(ForgetSecretContext context) override {
+    (void)co_await keeper_.opened();
     if (!mayManage(context)) {
       co_return;
     }
@@ -614,12 +638,63 @@ private:
   const Caller caller_;
 };
 
+// Asks the Lock service for the key the store is encrypted under, which it answers once the person
+// has typed the password, and gives it to the keeper. Asked again a little later if the Lock
+// service could not be reached or ended, and for a while if there is no user volume yet, since one
+// is attached as its disk is found. See services/keys.md#the-store.
+base::Task followStoreKey(base::Executor &executor, Keeper &keeper) {
+  base::Timer timer;
+  try {
+    timer = base::Timer::create();
+  } catch (const std::exception &thrown) {
+    base::logWarning("Could not make a timer (%s); the keys are not encrypted.", thrown.what());
+    co_return;
+  }
+
+  for (unsigned missing = 0;;) {
+    auto opened = co_await base::openService(executor, "lock");
+    if (opened.ok()) {
+      base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Lock::kInterfaceId);
+      rpc::Lock::Client lock(transport);
+      transport.start();
+      auto answered = co_await lock.storeKeyRequest().send();
+      transport.close();
+      if (answered.ok()) {
+        auto key = answered.results().getKey();
+        keeper.unlock(Bytes(key.begin(), key.end()));
+        co_return;
+      }
+      if (answered.status() == SystemCallError::kAccessDenied) {
+        base::logWarning("The Lock service refused the keys' key.");
+        co_return;
+      }
+      if ((answered.status() == SystemCallError::kNotFound) && (++missing >= 12)) {
+        base::logInfo("There is no user volume, so the keys are not encrypted.");
+        co_return;
+      }
+    }
+    timer.setAfter(std::chrono::seconds(5), std::chrono::seconds(1));
+    if (co_await base::Awaitable(executor, timer.handle()) != SystemCallError::kSuccess) {
+      co_return;
+    }
+  }
+}
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Keeper &keeper, Agent &agent)
       : executor_(executor), keeper_(keeper), agent_(agent) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    // Only once a connection is accepted: a service that opens another while the Loader waits in
+    // connect for it deadlocks with the Loader (services/power.md, Batteries and the AC adapter).
+    auto first = !std::exchange(asked_, true);
+    auto ask = [&] {
+      if (first) {
+        executor_.spawn(followStoreKey(executor_, keeper_));
+      }
+    };
+
     std::erase_if(callers_, [](const Served &served) {
       return served.server->finished() && served.server->idle();
     });
@@ -635,6 +710,7 @@ public:
       executor_.spawn(
           serveAgent(executor_, agent_, context.paramHandles.client.take(), std::move(caller)));
       context.reply();
+      ask();
       co_return;
     }
     if (!facet.empty()) {
@@ -649,6 +725,7 @@ public:
     served.server->start();
     callers_.push_back(std::move(served));
     context.reply();
+    ask();
     co_return;
   }
 
@@ -663,6 +740,7 @@ private:
   Keeper &keeper_;
   Agent &agent_;
   std::vector<Served> callers_;
+  bool asked_ = false;
 };
 } // namespace
 } // namespace desktop::keys
@@ -683,7 +761,7 @@ int main(int, char *[], char *[]) {
   }
 
   try {
-    desktop::keys::Keeper keeper;
+    desktop::keys::Keeper keeper(executor);
     keeper.load();
     desktop::keys::Agent agent(executor, keeper);
     desktop::keys::ProviderImplementation provided(executor, keeper, agent);

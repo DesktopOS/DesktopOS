@@ -36,6 +36,8 @@ Its calls ([lock.capnp](lock/lock.capnp)):
   is one, then the new one twice. A first password also makes a recovery key, which the window
   shows once until Done. `lock password` asks it. A program that may open the service may ask, but
   only the person can answer, and only with the current password.
+- **`storeKey`** is KeyAgent's (`lock:keys`): the key its store is encrypted under, as
+  [The key store](#the-key-store) describes.
 - **`convert`** encrypts, decrypts or gives the user volume a new key, on the trusted path, as
   [Encrypting the user volume](#encrypting-the-user-volume) describes. The Settings window's
   [Encryption page](../apps/settings/README.md#encryption) asks it.
@@ -61,7 +63,8 @@ it is: it asks `Vfs.mounts` every quarter of a second, so the session starts wit
 settings rather than the system's, and logs once that it is waiting.
 
 LockScreen finds the volume the same way when it starts, at boot, and locks the session, which has
-no windows yet; opening the compositor starts it. The lock screen asks for the volume's password,
+no windows yet; opening the compositor starts it. It locks it at boot, too, when the user volume is
+in the clear and the person's record has a password, for the [key store](#the-key-store). The lock screen asks for the volume's password,
 "Unlock" and its label, and offers the recovery key in its place. The password opens the volume's
 key area, which is the person's record, and gives the volume's keys, which go to `Vfs.unlock`,
 oldest generation first; once the volume opens, the VFS links `/User` and `/Home` to it, the
@@ -70,6 +73,17 @@ waits as at the lock screen.
 
 The keyboard layout is the system's, US English: the record does not yet name the person's, which
 the unlock screen would need to use theirs. Without a user volume, `user=none`, nothing is asked.
+
+### The key store
+
+Once a password or the recovery key typed at the lock screen, at boot or after, has opened the
+person's record, or a first password has made it, LockScreen keeps the person's key in memory for as
+long as it runs, and answers `storeKey` with the key derived from it for KeyAgent's store
+(HKDF-SHA256, `storeKey` in [slots.cpp](lock/slots.cpp)); until then the call waits, however long.
+So with a password set the session locks at boot even with the user volume in the clear: the
+Loader starts the session behind the cover, and the password typed then opens the key store. A
+LockScreen that restarts has lost the key, and locks the session first, so the next password typed
+gives it again. [keys.md](keys.md#the-store) describes what KeyAgent does with it.
 
 ### Encrypting the user volume
 
@@ -124,3 +138,9 @@ on an aarch64 production machine started `--fresh`: Encrypt set a password and s
 key, the next boot asked for that password, New Key gave the volume a new key and dropped the first
 key's slot, and Decrypt left a volume the boot after did not ask for. The volume is small, so each
 finished within a second, and the page's progress was not seen.
+
+The [key store](#the-key-store) was tried the same way the same day, on a volume in the clear: a key
+made with `keys generate` and no password set, `lock password` setting one, after which KeyAgent
+wrote the store encrypted, as `tools/mkdesktopfs.py --read` showed on the image; the next boot
+locked the session, and after the password `keys` listed the key. The suite boots with no password,
+so its store stays in the clear.

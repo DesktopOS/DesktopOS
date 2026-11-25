@@ -38,6 +38,9 @@ Bytes reply(uint8_t type) { return {type}; }
 } // namespace
 
 base::Async<Bytes> Agent::answer(const Caller &caller, std::span<const uint8_t> message) {
+  // Nothing is answered from a store not yet opened.
+  (void)co_await keeper_.opened();
+
   Reader reader(message);
   uint8_t type = 0;
   if (!reader.byte(type)) {

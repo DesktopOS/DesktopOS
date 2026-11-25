@@ -40,4 +40,10 @@ interface Lock {
   # use or the volume is converting already, kExists if it is already as asked, and kNotFound
   # without a user volume. See services/lock.md#encrypting-the-user-volume.
   convert @4 (conversion :VolumeConversion) -> ();
+
+  # KeyAgent's (`lock:keys`): the key its store is encrypted under, derived from the person's key,
+  # answered once the person has typed the password since LockScreen started, at boot or at the lock
+  # screen, or set a first one. It waits until then, however long. kNotFound without a user volume.
+  # kAccessDenied without `lock:keys`. See services/keys.md#the-store.
+  storeKey @5 () -> (key :Data);
 }

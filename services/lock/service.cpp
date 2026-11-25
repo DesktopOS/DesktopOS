@@ -71,6 +71,7 @@ constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
 
 constexpr std::string_view kPowerScope = "power";
+constexpr std::string_view kKeysScope = "keys";
 
 uint64_t clockNow(Clock clock) {
   uint64_t nanoseconds = 0;
@@ -328,7 +329,7 @@ private:
 
 class Lock {
 public:
-  explicit Lock(base::Executor &executor) : executor_(executor) {}
+  explicit Lock(base::Executor &executor) : executor_(executor), personKnown_(executor) {}
 
   // Connects to the compositor and the namespace, and follows the session's lock and idle time.
   base::Task start();
@@ -341,6 +342,9 @@ public:
   // Encrypts, decrypts or gives the user volume a new key, asking on the trusted path. See
   // services/lock.md#encrypting-the-user-volume.
   base::Async<SystemCallError> convert(::VolumeConversion conversion);
+
+  // The key store's key, once the person's key is known. See services/lock.md#the-key-store.
+  base::Async<SystemCallError> storeKey(Secret &into);
 
   // Unlocks with what was typed at the lock screen, the password or with `recovery` the recovery
   // key, which opens the person's record: the user volume first, at boot, then the session. With
@@ -409,6 +413,13 @@ private:
 
   // Setting the password, and converting the user volume, are one at a time.
   bool settingPassword_ = false;
+
+  // The person's key, once a password or recovery key typed here has opened the record, or a first
+  // password made it, and storeKey's callers waiting for it, and for start() to reach the
+  // namespace.
+  void remember(const Secret &wrapping);
+  Secret person_;
+  base::Waiters personKnown_;
 };
 
 ui::Element LockScreen::view() {
@@ -532,14 +543,20 @@ base::Task Lock::start() {
   }
   compositor_ = std::make_unique<rpc::Compositor::Client>(*compositorTransport_);
   vfs_ = std::make_unique<rpc::Vfs::Client>(*vfsTransport_);
+  personKnown_.notify();
 
   lastInput_ = clockNow(Clock::kRealtime);
   executor_.spawn(followLocked());
   executor_.spawn(followIdle());
 
-  // At boot an encrypted user volume holds the session back until its password is typed here.
+  // At boot an encrypted user volume holds the session back until its password is typed here. One
+  // in the clear with a password set lets the session start, covered, until it is: the person's key
+  // it opens is what the key store is encrypted under.
   if (co_await findLockedUser()) {
     base::logInfo("Asking for the password of %s before the session starts.", volumeLabel_.c_str());
+    (void)co_await lockNow();
+  } else if (hasPassword(co_await readRecord(userTarget()))) {
+    base::logInfo("Asking for the password before the session starts.");
     (void)co_await lockNow();
   }
 }
@@ -639,6 +656,7 @@ base::Task Lock::tryUnlock(std::string typed, bool recovery) {
       tell("The password could not be checked.");
     } else {
       wrong_ = 0;
+      remember(wrapping);
       auto unlocked = true;
 
       // At boot, the user volume's keys, oldest generation first, then the session.
@@ -870,6 +888,7 @@ base::Async<SystemCallError> Lock::setPassword() {
         sheet.tell("The password could not be saved.");
         continue;
       }
+      remember(wrapping);
       base::logInfo("The person's password was %s.", had ? "changed" : "set");
       status = SystemCallError::kSuccess;
       if (recovery.empty()) {
@@ -965,6 +984,9 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
       if (!opened) {
         continue;
       }
+      if (had) {
+        remember(wrapping);
+      }
 
       // A slot for a new generation, past every one the record has, written before the volume is
       // given it, so a stop part way leaves the volume under keys the record holds.
@@ -985,6 +1007,7 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
         sheet.tell("Your keys could not be saved.");
         continue;
       }
+      remember(wrapping);
       record = area;
       had = true;
 
@@ -1019,6 +1042,40 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
   co_await sheet.close();
   settingPassword_ = false;
   co_return status;
+}
+
+void Lock::remember(const Secret &wrapping) {
+  if (wrapping.size() != kWrappingKeySize) {
+    return;
+  }
+  person_ = Secret(wrapping.size());
+  std::copy(wrapping.data(), wrapping.data() + wrapping.size(), person_.data());
+  personKnown_.notify();
+}
+
+base::Async<SystemCallError> Lock::storeKey(Secret &into) {
+  // Asked before start() has reached the namespace, as KeyAgent at boot may, it waits for it.
+  while (!vfs_) {
+    co_await personKnown_;
+  }
+
+  // Without a user volume there is no record, so no key, and nothing to wait for.
+  auto mounts = co_await vfs_->mountsRequest().send();
+  auto user = false;
+  if (mounts.ok()) {
+    for (auto mount : mounts.results().getMounts()) {
+      user = user || mount.getUser();
+    }
+  }
+  if (!user) {
+    co_return SystemCallError::kNotFound;
+  }
+
+  while (!person_.size()) {
+    co_await personKnown_;
+  }
+  co_return lock::storeKey(person_, into) ? SystemCallError::kSuccess
+                                          : SystemCallError::kUnexpected;
 }
 
 base::Task Lock::followConversion() {
@@ -1071,7 +1128,7 @@ base::Task Lock::followConversion() {
 
 class Connection : public rpc::Lock::Service {
 public:
-  Connection(Lock &lock, bool power) : lock_(lock), power_(power) {}
+  Connection(Lock &lock, bool power, bool keys) : lock_(lock), power_(power), keys_(keys) {}
 
   base::rpc::Handled lock(LockContext context) override {
     auto status = co_await lock_.lockNow();
@@ -1106,9 +1163,25 @@ public:
     status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
   }
 
+  base::rpc::Handled storeKey(StoreKeyContext context) override {
+    if (!keys_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    Secret key;
+    auto status = co_await lock_.storeKey(key);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setKey(capnp::Data::Reader(key.data(), key.size()));
+    context.reply();
+  }
+
 private:
   Lock &lock_;
   bool power_;
+  bool keys_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
@@ -1121,12 +1194,14 @@ public:
     });
 
     auto power = false;
+    auto keys = false;
     for (auto scope : context.params().getScopes()) {
       power = power || (std::string_view(scope.cStr()) == kPowerScope);
+      keys = keys || (std::string_view(scope.cStr()) == kKeysScope);
     }
 
     Caller caller;
-    caller.connection = std::make_unique<Connection>(lock_, power);
+    caller.connection = std::make_unique<Connection>(lock_, power, keys);
     caller.server = std::make_unique<rpc::Lock::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

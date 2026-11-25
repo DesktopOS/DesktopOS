@@ -119,6 +119,11 @@ bool addVolumeKey(const std::vector<uint8_t> &area, const Secret &wrapping, uint
 // for an area this does not read.
 bool dropVolumeKeys(const std::vector<uint8_t> &area, uint16_t below, std::vector<uint8_t> &into);
 
+// The key the key store is encrypted under, from the person's key: HKDF-SHA256 with info of its
+// own, so it is no other key. False if libcrypto failed. See services/keys.md#the-store.
+constexpr size_t kStoreKeySize = 32;
+bool storeKey(const Secret &wrapping, Secret &into);
+
 // The generation below which a volume needs no slot, as Vfs.encryption describes it: the lowest it
 // is under, the one it converts from included. Zero, which drops nothing, for one in the clear and
 // not converting from a key, since a conversion just starting may be under a newer generation than

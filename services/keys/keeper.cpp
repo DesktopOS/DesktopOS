@@ -13,10 +13,15 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <cerrno>
+#include <cstdio>
 #include <ctime>
 #include <filesystem/name.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
+#include <settings/json.h>
 #include <settings/state.h>
 #include <unistd.h>
 #include <utility>
@@ -27,6 +32,62 @@ namespace {
 // Where the keys are kept, which no file view shows (kHidden in user-include/filesystem/view.h).
 constexpr const char *kProgram = "KeyAgent";
 constexpr const char *kStoreFile = "Keys.json";
+
+// An encrypted store is an object of one member, `sealed`: `key`, the store's own random key
+// wrapped under the Lock service's, and `store`, the store's JSON under its own key, each the
+// nonce, the ciphertext and the tag of AES-256-GCM, in base64. The associated data tells the two
+// apart.
+constexpr const char *kSealed = "sealed";
+constexpr size_t kKeyBytes = 32;
+constexpr size_t kNonceBytes = 12;
+constexpr size_t kTagBytes = 16;
+constexpr std::string_view kKeyData = "desktop key store: key";
+constexpr std::string_view kStoreData = "desktop key store: store";
+
+bool gcm(bool encrypt, const Bytes &key, std::string_view aad, const uint8_t *input, size_t length,
+         uint8_t *output, uint8_t *nonce, uint8_t *tag) {
+  auto *context = EVP_CIPHER_CTX_new();
+  if (!context) {
+    return false;
+  }
+  int written = 0;
+  auto ok =
+      (key.size() == kKeyBytes) &&
+      EVP_CipherInit_ex(context, EVP_aes_256_gcm(), nullptr, key.data(), nonce, encrypt ? 1 : 0) ==
+          1 &&
+      EVP_CipherUpdate(context, nullptr, &written, reinterpret_cast<const uint8_t *>(aad.data()),
+                       static_cast<int>(aad.size())) == 1 &&
+      (!length ||
+       EVP_CipherUpdate(context, output, &written, input, static_cast<int>(length)) == 1);
+  if (ok && !encrypt) {
+    ok = EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_SET_TAG, kTagBytes, tag) == 1;
+  }
+  ok = ok && (EVP_CipherFinal_ex(context, output + written, &written) == 1);
+  if (ok && encrypt) {
+    ok = EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_GET_TAG, kTagBytes, tag) == 1;
+  }
+  EVP_CIPHER_CTX_free(context);
+  return ok;
+}
+
+// `plain` under `key`: a new nonce, the ciphertext and the tag.
+bool seal(const Bytes &key, std::string_view aad, std::span<const uint8_t> plain, Bytes &into) {
+  into.assign(kNonceBytes + plain.size() + kTagBytes, 0);
+  return (RAND_bytes(into.data(), kNonceBytes) == 1) &&
+         gcm(true, key, aad, plain.data(), plain.size(), into.data() + kNonceBytes, into.data(),
+             into.data() + kNonceBytes + plain.size());
+}
+
+// What seal made, opened; false for one changed, or under another key.
+bool unseal(const Bytes &key, std::string_view aad, Bytes sealed, Bytes &into) {
+  if (sealed.size() < kNonceBytes + kTagBytes) {
+    return false;
+  }
+  auto length = sealed.size() - kNonceBytes - kTagBytes;
+  into.assign(length, 0);
+  return gcm(false, key, aad, sealed.data() + kNonceBytes, length, into.data(), sealed.data(),
+             sealed.data() + kNonceBytes + length);
+}
 
 int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
 
@@ -125,6 +186,38 @@ void Keeper::load() {
     return;
   }
   loaded_ = true;
+
+  // Encrypted: held back until the Lock service gives its key, and then opened with it. One that
+  // does not open is moved aside rather than written over, and none are held.
+  if (const auto *sealed = value.isObject() ? value.find(kSealed) : nullptr) {
+    if (storeKey_.empty()) {
+      locked_ = true;
+      return;
+    }
+    const auto *wrapped = sealed->isObject() ? sealed->find("key") : nullptr;
+    const auto *stored = sealed->isObject() ? sealed->find("store") : nullptr;
+    Bytes key;
+    Bytes bytes;
+    Bytes plain;
+    if (!wrapped || !stored || !wrapped->isString() || !stored->isString() ||
+        !fromBase64(wrapped->asString(), key) || !fromBase64(stored->asString(), bytes) ||
+        !unseal(storeKey_, kKeyData, key, ownKey_) || !unseal(ownKey_, kStoreData, bytes, plain) ||
+        !settings::parseJson(
+            std::string_view(reinterpret_cast<const char *>(plain.data()), plain.size()), value,
+            error)) {
+      OPENSSL_cleanse(plain.data(), plain.size());
+      ownKey_.clear();
+      auto aside = storePath() + ".unread";
+      base::logError("The keys are encrypted under another key than the person's, so none are "
+                     "held; they are kept aside as %s.",
+                     aside.c_str());
+      (void)::rename(storePath().c_str(), aside.c_str());
+      locked_ = false;
+      return;
+    }
+    OPENSSL_cleanse(plain.data(), plain.size());
+  }
+  locked_ = false;
 
   Store store;
   if (!store.load(value)) {
@@ -378,6 +471,12 @@ bool Keeper::forgetSecret(std::string_view application, std::string_view name) {
 }
 
 bool Keeper::save() {
+  // A store not yet opened would be written over with nothing.
+  if (locked_) {
+    base::logWarning("The keys are encrypted and not yet opened, so a change was not kept.");
+    return false;
+  }
+
   Store store;
   for (const auto &held : held_) {
     store.keep(held.record);
@@ -395,11 +494,63 @@ bool Keeper::save() {
     store.keepSecret(secret);
   }
   settings::Diagnostic error;
-  if (!settings::state::write(storePath(), store.save(), error)) {
+  auto value = store.save();
+
+  // Encrypted once there is a key: under the store's own, made the first time and wrapped under
+  // the Lock service's.
+  if (!storeKey_.empty()) {
+    std::string json;
+    Bytes wrapped;
+    Bytes bytes;
+    if (ownKey_.empty()) {
+      ownKey_.assign(kKeyBytes, 0);
+      if (RAND_bytes(ownKey_.data(), kKeyBytes) != 1) {
+        ownKey_.clear();
+      }
+    }
+    auto sealed =
+        !ownKey_.empty() && settings::formatJson(value, json, error) &&
+        seal(storeKey_, kKeyData, ownKey_, wrapped) &&
+        seal(ownKey_, kStoreData,
+             std::span(reinterpret_cast<const uint8_t *>(json.data()), json.size()), bytes);
+    OPENSSL_cleanse(json.data(), json.size());
+    if (!sealed) {
+      base::logWarning("The keys could not be encrypted, so a change was not kept.");
+      return false;
+    }
+    settings::Value::Object inner{{"key", settings::Value(base64(wrapped))},
+                                  {"store", settings::Value(base64(bytes))}};
+    value = settings::Value(settings::Value::Object{{kSealed, settings::Value(std::move(inner))}});
+  }
+  if (!settings::state::write(storePath(), value, error)) {
     base::logWarning("The keys could not be kept: %s.", error.format().c_str());
     return false;
   }
   loaded_ = true;
   return true;
+}
+
+void Keeper::unlock(Bytes key) {
+  if (key.size() != kKeyBytes) {
+    return;
+  }
+  storeKey_ = std::move(key);
+
+  // A store read encrypted is read again with the key; one in the clear, or none yet, is written
+  // encrypted from now on, at once if there is one.
+  auto wasLocked = locked_;
+  if (wasLocked || !loaded_) {
+    load();
+  }
+  if (loaded_ && !locked_ && !wasLocked) {
+    settings::Value value;
+    settings::Diagnostic error;
+    auto missing = false;
+    if (settings::state::read(storePath(), value, missing, error) &&
+        !(value.isObject() && value.find(kSealed)) && save()) {
+      base::logInfo("The keys are now encrypted.");
+    }
+  }
+  unlocked_.notify();
 }
 } // namespace desktop::keys
