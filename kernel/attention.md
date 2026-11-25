@@ -122,6 +122,12 @@ instead of taking its default; whoever takes it then runs the handler or, for
 waiting, `sigtimedwait` and `sigwait` take it without running a handler, and
 the masks of `pselect` and `epoll_pwait` are held for the wait.
 
+A language runtime that takes attention events itself, on a thread of its own waiting on the
+object as Go's does, claims them with `__desktop_claimAttention` ([`<base/signal.h>`](../user-include/base/signal.h)).
+A claimed event is caught whatever `sigaction` records, and the library leaves it alone: no
+blocking call, release by `sigprocmask` or attention thread takes it, and no thread's mask holds
+it. Giving the claim back restores the action `sigaction` records.
+
 `setitimer(ITIMER_REAL)` and `alarm` post `SIGALRM` to the process's own object
 from a thread the library starts when one is first armed
 ([alarm.cpp](../library/base/alarm.cpp)); a kernel timer's expiry runs where ending

@@ -1,4 +1,4 @@
-From e75add799c979861c2e4f29a2f503e08ef55e054 Mon Sep 17 00:00:00 2001
+From bbed74537645990cc2218283e6783f6d68fd84fe Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 25 Nov 2026 08:58:38 -0500
 Subject: [PATCH 2/4] Port the runtime to DesktopOS
@@ -9,10 +9,12 @@ are pthreads and locks the kernel's futexes, reached through the C
 library's exports of them. Faults reach Go's handler through the C
 library's sigaction, on the faulting thread with Linux's context.
 Attention events keep the kernel's default until os/signal asks for one,
-and a runtime thread then waits on the attention object for them.
-Preemption suspends a thread and rewrites its registers, as on Windows.
-What the runtime prints while crashing also goes to the kernel's debug
-port, since standard error is written under locks a fault may hold.
+and a runtime thread then waits on the attention object for them, which
+the runtime claims from the C library so that it keeps them caught and
+takes none of them itself. Preemption suspends a thread and rewrites its
+registers, as on Windows. What the runtime prints while crashing also
+goes to the kernel's debug port, since standard error is written under
+locks a fault may hold.
 
 An M's thread runs on the stack the C library allocated, and ends when
 the M does. The runtime's signal masks leave the attention signals alone,
@@ -24,7 +26,7 @@ thread's stack bounds from pthread_getattr_np.
  src/internal/cpu/cpu_arm64_hwcap.go     |   2 +-
  src/internal/cpu/cpu_arm64_other.go     |   2 +-
  src/runtime/asm_amd64.s                 |   4 +
- src/runtime/attention_desktopos.go      | 139 +++++
+ src/runtime/attention_desktopos.go      | 143 +++++
  src/runtime/cgo/pthread_unix.c          |   3 +-
  src/runtime/defs_desktopos.go           | 166 ++++++
  src/runtime/defs_desktopos_amd64.go     | 235 ++++++++
@@ -50,7 +52,7 @@ thread's stack bounds from pthread_getattr_np.
  src/runtime/sigtab_desktopos.go         |  75 +++
  src/runtime/stubs2.go                   |   2 +-
  src/runtime/stubs3.go                   |   2 +-
- src/runtime/sys_desktopos.go            | 593 +++++++++++++++++++
+ src/runtime/sys_desktopos.go            | 594 +++++++++++++++++++
  src/runtime/sys_desktopos_amd64.s       | 727 ++++++++++++++++++++++++
  src/runtime/sys_desktopos_arm64.s       | 710 +++++++++++++++++++++++
  src/runtime/sys_libc.go                 |   2 +-
@@ -59,7 +61,7 @@ thread's stack bounds from pthread_getattr_np.
  src/runtime/tls_arm64.s                 |   4 +
  src/runtime/write_err.go                |   2 +-
  src/runtime/write_err_desktopos.go      |  35 ++
- 39 files changed, 3927 insertions(+), 17 deletions(-)
+ 39 files changed, 3932 insertions(+), 17 deletions(-)
  create mode 100644 src/internal/cpu/cpu_arm64_desktopos.go
  create mode 100644 src/runtime/attention_desktopos.go
  create mode 100644 src/runtime/defs_desktopos.go
@@ -141,10 +143,10 @@ index 559fe25a..d830fc87 100644
  	CALL	runtime·wintls(SB)
 diff --git a/src/runtime/attention_desktopos.go b/src/runtime/attention_desktopos.go
 new file mode 100644
-index 00000000..f72c15d4
+index 00000000..d4d99745
 --- /dev/null
 +++ b/src/runtime/attention_desktopos.go
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,143 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -157,9 +159,10 @@ index 00000000..f72c15d4
 +// (kernel/attention.md in the DesktopOS repository), and the kernel takes
 +// each one's action: by default it ends the process, or drops the event. Go
 +// leaves them at the default until os/signal asks for one (see
-+// sigInstallGoHandler). setsig then has the kernel catch it, and a thread the
-+// runtime starts waits on the object and passes each event it takes to
-+// os/signal's queue, as a signal handler would.
++// sigInstallGoHandler). setsig then claims it from the C library, which has
++// the kernel catch it and takes none of it itself, and a thread the runtime
++// starts waits on the object and passes each event it takes to os/signal's
++// queue, as a signal handler would.
 +
 +package runtime
 +
@@ -179,10 +182,6 @@ index 00000000..f72c15d4
 +	_ATTENTION_CHILD         = 1 << 13
 +	_ATTENTION_STOP          = 1 << 14
 +	_ATTENTION_ALL           = 0x7f00
-+
-+	_ATTENTION_DEFAULT = 0
-+	_ATTENTION_IGNORE  = 1
-+	_ATTENTION_CATCH   = 2
 +)
 +
 +// attentionEvent returns the attention object's event for sig, or zero for a
@@ -217,20 +216,27 @@ index 00000000..f72c15d4
 +// action is all the object keeps.
 +var attentionHandler [_NSIG]uintptr
 +
-+// setAttention sets the kernel's action for an attention signal to match fn.
++// setAttention makes the kernel's action for an attention signal match fn.
++// The C library keeps that action in step with its own sigaction and with the
++// masks its threads hold (kernel/attention.md#the-c-library), and takes events
++// itself, so the runtime goes through it rather than the kernel: for the Go
++// handler it claims the event (__desktop_claimAttention), which keeps it
++// caught and the C library's hands off it, whatever any thread's mask or C
++// code's sigaction says; for the default or ignoring, it records fn with the C
++// library's sigaction and gives the event back.
 +//
 +//go:nosplit
 +//go:nowritebarrierrec
 +func setAttention(sig, event uint32, fn uintptr) {
-+	action := uintptr(_ATTENTION_CATCH)
-+	switch fn {
-+	case _SIG_DFL:
-+		action = _ATTENTION_DEFAULT
-+	case _SIG_IGN:
-+		action = _ATTENTION_IGNORE
-+	}
 +	atomic.Storeuintptr(&attentionHandler[sig], fn)
-+	kernel(abi.FuncPCABI0(desktop_attentionSetAction_trampoline), uintptr(event), action, 0, 0, 0, 0)
++	if fn == _SIG_DFL || fn == _SIG_IGN {
++		var sa sigactiont
++		sa.sa_handler = fn
++		sigaction(sig, &sa, nil)
++		kernel(abi.FuncPCABI0(desktop_claimAttention_trampoline), uintptr(event), 0, 0, 0, 0, 0)
++		return
++	}
++	kernel(abi.FuncPCABI0(desktop_claimAttention_trampoline), uintptr(event), 1, 0, 0, 0, 0)
 +}
 +
 +var attentionStarted atomic.Uint32
@@ -1185,7 +1191,7 @@ index 00000000..dc423421
 +}
 diff --git a/src/runtime/os_desktopos.go b/src/runtime/os_desktopos.go
 new file mode 100644
-index 00000000..a939c494
+index 00000000..779fd9af
 --- /dev/null
 +++ b/src/runtime/os_desktopos.go
 @@ -0,0 +1,319 @@
@@ -1399,10 +1405,10 @@ index 00000000..a939c494
 +func sigtramp()
 +
 +// setsig installs fn for signal i. An attention signal's action is the
-+// kernel's (see attention_desktopos.go). Any other goes to the C library's
-+// sigaction, which for the synchronous signals runs the handler on the faulting
-+// thread with Linux's siginfo_t and ucontext_t, and resumes the thread from the
-+// context the handler leaves.
++// kernel's, which the C library keeps (see attention_desktopos.go). Any other
++// goes to the C library's sigaction, which for the synchronous signals runs
++// the handler on the faulting thread with Linux's siginfo_t and ucontext_t,
++// and resumes the thread from the context the handler leaves.
 +//
 +//go:nosplit
 +//go:nowritebarrierrec
@@ -2229,10 +2235,10 @@ index c3749f34..0fe76ff0 100644
  
 diff --git a/src/runtime/sys_desktopos.go b/src/runtime/sys_desktopos.go
 new file mode 100644
-index 00000000..039b7d3e
+index 00000000..d23230e0
 --- /dev/null
 +++ b/src/runtime/sys_desktopos.go
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,594 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -2747,7 +2753,8 @@ index 00000000..039b7d3e
 +// kernel calls fn, a trampoline to the C library's export of one of the
 +// kernel's calls, with its arguments, and returns the call's SystemCallError.
 +// The exports are bound by name, since the kernel's call numbers change with
-+// each of its builds.
++// each of its builds. __desktop_claimAttention is the C library's own, called
++// the same way, and returns zero or an errno value.
 +//
 +//go:nosplit
 +func kernel(fn uintptr, a1, a2, a3, a4, a5, a6 uintptr) int64 {
@@ -2761,7 +2768,7 @@ index 00000000..039b7d3e
 +
 +func desktop_attentionOpen_trampoline()
 +func desktop_attentionTake_trampoline()
-+func desktop_attentionSetAction_trampoline()
++func desktop_claimAttention_trampoline()
 +func desktop_portCreate_trampoline()
 +func desktop_portWait_trampoline()
 +func desktop_objectWaitAsync_trampoline()
@@ -2814,7 +2821,7 @@ index 00000000..039b7d3e
 +
 +//go:cgo_import_dynamic libc___desktop_attentionOpen __desktop_attentionOpen "libbase.so"
 +//go:cgo_import_dynamic libc___desktop_attentionTake __desktop_attentionTake "libbase.so"
-+//go:cgo_import_dynamic libc___desktop_attentionSetAction __desktop_attentionSetAction "libbase.so"
++//go:cgo_import_dynamic libc___desktop_claimAttention __desktop_claimAttention "libbase.so"
 +//go:cgo_import_dynamic libc___desktop_portCreate __desktop_portCreate "libbase.so"
 +//go:cgo_import_dynamic libc___desktop_portWait __desktop_portWait "libbase.so"
 +//go:cgo_import_dynamic libc___desktop_objectWaitAsync __desktop_objectWaitAsync "libbase.so"
@@ -2828,7 +2835,7 @@ index 00000000..039b7d3e
 +//go:cgo_import_dynamic _ _ "libbase.so"
 diff --git a/src/runtime/sys_desktopos_amd64.s b/src/runtime/sys_desktopos_amd64.s
 new file mode 100644
-index 00000000..bcfff3e6
+index 00000000..6cce8795
 --- /dev/null
 +++ b/src/runtime/sys_desktopos_amd64.s
 @@ -0,0 +1,727 @@
@@ -3539,8 +3546,8 @@ index 00000000..bcfff3e6
 +	JMP	libc___desktop_attentionOpen(SB)
 +TEXT runtime·desktop_attentionTake_trampoline(SB),NOSPLIT,$0-0
 +	JMP	libc___desktop_attentionTake(SB)
-+TEXT runtime·desktop_attentionSetAction_trampoline(SB),NOSPLIT,$0-0
-+	JMP	libc___desktop_attentionSetAction(SB)
++TEXT runtime·desktop_claimAttention_trampoline(SB),NOSPLIT,$0-0
++	JMP	libc___desktop_claimAttention(SB)
 +TEXT runtime·desktop_portCreate_trampoline(SB),NOSPLIT,$0-0
 +	JMP	libc___desktop_portCreate(SB)
 +TEXT runtime·desktop_portWait_trampoline(SB),NOSPLIT,$0-0
@@ -3561,7 +3568,7 @@ index 00000000..bcfff3e6
 +	JMP	libc___desktop_debugWrite(SB)
 diff --git a/src/runtime/sys_desktopos_arm64.s b/src/runtime/sys_desktopos_arm64.s
 new file mode 100644
-index 00000000..c5f622b1
+index 00000000..5d356bcf
 --- /dev/null
 +++ b/src/runtime/sys_desktopos_arm64.s
 @@ -0,0 +1,710 @@
@@ -4255,8 +4262,8 @@ index 00000000..c5f622b1
 +	JMP	libc___desktop_attentionOpen(SB)
 +TEXT runtime·desktop_attentionTake_trampoline(SB),NOSPLIT,$0-0
 +	JMP	libc___desktop_attentionTake(SB)
-+TEXT runtime·desktop_attentionSetAction_trampoline(SB),NOSPLIT,$0-0
-+	JMP	libc___desktop_attentionSetAction(SB)
++TEXT runtime·desktop_claimAttention_trampoline(SB),NOSPLIT,$0-0
++	JMP	libc___desktop_claimAttention(SB)
 +TEXT runtime·desktop_portCreate_trampoline(SB),NOSPLIT,$0-0
 +	JMP	libc___desktop_portCreate(SB)
 +TEXT runtime·desktop_portWait_trampoline(SB),NOSPLIT,$0-0

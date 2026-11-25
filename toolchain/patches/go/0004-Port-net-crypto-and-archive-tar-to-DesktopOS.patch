@@ -1,4 +1,4 @@
-From 7e5519e402f182b490c004e7820b1e9cab0f4f4b Mon Sep 17 00:00:00 2001
+From 543c76a5f46ee17331f7f2f517a2a22542ab1ea4 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 25 Nov 2026 08:58:38 -0500
 Subject: [PATCH 4/4] Port net, crypto and archive/tar to DesktopOS

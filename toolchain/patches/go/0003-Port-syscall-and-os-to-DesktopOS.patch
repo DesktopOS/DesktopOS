@@ -1,4 +1,4 @@
-From 11fcb2cbe4cbe15e7781a1173efa1455f3d96324 Mon Sep 17 00:00:00 2001
+From d769a36ee209705ebaf25e7bb3476a76650e50ad Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 25 Nov 2026 08:58:38 -0500
 Subject: [PATCH 3/4] Port syscall and os to DesktopOS

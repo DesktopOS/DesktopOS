@@ -407,12 +407,14 @@ lost; a Go program carries its own symbols for its tracebacks.
 - **Asynchronous signals.** An interrupt, a request to terminate, a hang-up, a window change, an
   alarm, a child that ended and a request to stop are [attention](../kernel/attention.md) events,
   which nothing delivers to a thread. They keep the kernel's default action, so Ctrl-C ends a busy Go
-  program as it ends a C one, until `os/signal` asks for one: the runtime then has the kernel catch
-  it, and a thread of its own, started at the first request, waits on the attention object and passes
-  each event it takes to `os/signal`. Other signals arrive only when the program raises them.
-  The masks the runtime sets never change whether a thread holds an attention signal: the C library
-  takes an event that any thread holds, even one that has ended, at its own blocking calls, and
-  would end the program for one whose action its own `sigaction` still has at the default.
+  program as it ends a C one, until `os/signal` asks for one: the runtime then claims it from the C
+  library ([the C library](../kernel/attention.md#the-c-library)), which has the kernel catch it and
+  takes none of it itself, whatever a thread's mask or C code's `sigaction` says, and a thread of the
+  runtime's, started at the first request, waits on the attention object and passes each event it
+  takes to `os/signal`. Other signals arrive only when the program raises them. The masks the
+  runtime sets never change whether a thread holds an attention signal: the C library takes an
+  unclaimed event that any thread holds, even one that has ended, at its own blocking calls, so a
+  held interrupt would end a program only once some thread reached one.
 - **Preemption.** Nothing interrupts a thread with a signal, but a thread may suspend another of its
   process and read and write its registers
   ([suspension](../kernel/exceptions.md#suspension-and-thread-state)). `preemptM` suspends the M's

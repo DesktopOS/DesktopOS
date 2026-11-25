@@ -84,6 +84,9 @@ uint32_t Handled = 0;
 uint32_t Ignored = 0;
 unsigned HeldBy[sizeof(kMappings) / sizeof(kMappings[0])] = {};
 std::atomic<uint32_t> Caught = 0;
+// The events a language runtime takes itself (__desktop_claimAttention): caught whatever sigaction
+// records, never in Caught, and never held. Changed under ActionLock.
+std::atomic<uint32_t> Claimed = 0;
 AttentionAction Told[sizeof(kMappings) / sizeof(kMappings[0])] = {};
 
 // The calling thread's sigprocmask, and the attention events in it.
@@ -103,27 +106,29 @@ std::atomic<uint64_t> HandlersInterrupting = 0;
 // Brings the kernel's action for mappings[index] in line with what is recorded. ActionLock is held.
 void tellLocked(size_t index) {
   auto event = kMappings[index].event;
+  auto claimed = (Claimed.load() & event) != 0;
   auto action = AttentionAction::kDefault;
-  if (Ignored & event) {
+  if (claimed) {
+    action = AttentionAction::kCatch;
+  } else if (Ignored & event) {
     action = AttentionAction::kIgnore;
   } else if ((Handled & event) || HeldBy[index]) {
     action = AttentionAction::kCatch;
   }
 
-  if (Told[index] == action) {
-    return;
-  }
-
   // Caught is set before the kernel catches, so a watch made after the kernel holds an event binds
   // for it, and cleared after, for the same reason in reverse. Setting the default may end the
-  // process here, if the event was waiting.
-  if (action == AttentionAction::kCatch) {
+  // process here, if the event was waiting. A claimed event is caught but not this library's.
+  auto caught = (action == AttentionAction::kCatch) && !claimed;
+  if (caught) {
     (void)attention();
     Caught.fetch_or(event);
   }
-  Told[index] = action;
-  (void)attentionSetAction(event, action);
-  if (action != AttentionAction::kCatch) {
+  if (Told[index] != action) {
+    Told[index] = action;
+    (void)attentionSetAction(event, action);
+  }
+  if (!caught) {
     Caught.fetch_and(~event);
   }
 }
@@ -473,8 +478,9 @@ int holdSignals(int how, const sigset_t *set, sigset_t *previous) {
   sigdelset(&next, SIGKILL);
   sigdelset(&next, SIGSTOP);
 
+  // A claimed event is not this library's to hold: its runtime takes it whatever masks say.
   auto before = Held;
-  auto after = eventsIn(next);
+  auto after = eventsIn(next) & ~Claimed.load();
   HeldSet = next;
 
   if (before != after) {
@@ -644,4 +650,32 @@ bool startAttentionThread() {
   pthread_detach(thread);
   return true;
 }
+
+long claimAttention(uint32_t events, bool claimed) {
+  uint32_t all = 0;
+  for (const auto &mapping : kMappings) {
+    all |= mapping.event;
+  }
+  if (events & ~all) {
+    return EINVAL;
+  }
+
+  pthread_mutex_lock(&ActionLock);
+  if (claimed) {
+    Claimed.fetch_or(events);
+  } else {
+    Claimed.fetch_and(~events);
+  }
+  for (size_t index = 0; index < sizeof(kMappings) / sizeof(kMappings[0]); ++index) {
+    if (kMappings[index].event & events) {
+      tellLocked(index);
+    }
+  }
+  pthread_mutex_unlock(&ActionLock);
+  return 0;
+}
 } // namespace desktop::base
+
+long __desktop_claimAttention(uint32_t events, int claimed) {
+  return desktop::base::claimAttention(events, claimed != 0);
+}

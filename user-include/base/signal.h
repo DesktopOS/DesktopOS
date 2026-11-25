@@ -211,4 +211,14 @@ Export void realTimer(uint64_t *value, uint64_t *interval);
 // interruptible call blocked when one ran fails with EINTR unless it had SA_RESTART. Idempotent;
 // false if the thread could not be started.
 Export bool startAttentionThread();
+
+// For a language runtime that takes attention events itself, as Go's does on a thread of its own
+// waiting on the attention object: `events` (kSignalInterrupt and the rest) are caught while
+// claimed, whatever sigaction records, and this library takes none of them, at a blocking call,
+// at sigprocmask releasing one or on the attention thread, and holds none of them for a thread's
+// mask. Releasing a claim gives each back the action sigaction records. Zero, or EINVAL for an
+// event that is not an attention event. __desktop_claimAttention is the same for C linkage.
+long claimAttention(uint32_t events, bool claimed);
 } // namespace desktop::base
+
+extern "C" Export long __desktop_claimAttention(uint32_t events, int claimed);

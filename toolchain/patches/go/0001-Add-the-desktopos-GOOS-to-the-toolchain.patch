@@ -1,4 +1,4 @@
-From a8f1c483167c23add5e077d168c13209392c208e Mon Sep 17 00:00:00 2001
+From d259c2b6f63f00767f479d0c7975011abd8e0b50 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 25 Nov 2026 08:58:38 -0500
 Subject: [PATCH 1/4] Add the desktopos GOOS to the toolchain
