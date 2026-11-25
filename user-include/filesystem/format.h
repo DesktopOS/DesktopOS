@@ -755,6 +755,31 @@ public:
     co_return false;
   }
 
+  // Whether draft() and exchange() work, which the library answers kNoCall for otherwise.
+  virtual bool exchanges() const { return false; }
+
+  // Makes an empty regular file on the volume that no directory names, an orphan from the start
+  // (see orphan()), with permission bits `mode`, as `near` is one: a draft, which release() frees
+  // as any orphan once nothing uses it, as Linux's O_TMPFILE files are. `into` receives its entry,
+  // with no name. False for a format that makes none, the default. See
+  // services/files.md#safe-saves.
+  virtual base::Async<bool> draft(Reader &reader, Inode near, uint16_t mode, uint64_t modified,
+                                  Entry &into) {
+    (void)reader, (void)near, (void)mode, (void)modified, (void)into;
+    co_return false;
+  }
+
+  // Swaps what two regular files hold, their bytes, length and modification time, each keeping
+  // its inode, name, mode and creation time, in one step, so nothing reading the volume, after a
+  // stop included, sees one swapped and not the other. The library writes both back first and
+  // drops their cached pages after. `oneInto` and `otherInto` receive the entries as they are
+  // then. False for a format that cannot, the default. See services/files.md#safe-saves.
+  virtual base::Async<bool> exchange(Reader &reader, const Place &one, const Place &other,
+                                     Entry &oneInto, Entry &otherInto) {
+    (void)reader, (void)one, (void)other, (void)oneInto, (void)otherInto;
+    co_return false;
+  }
+
   // Reports data written to a file, once the write to where extent() or place() said has
   // completed.
   //

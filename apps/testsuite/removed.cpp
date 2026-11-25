@@ -99,28 +99,18 @@ std::string contentsOf(const std::string &path) {
 
 // Whether the volume's free space reaches `wanted` within a few seconds. A removed file is freed
 // once its last holder goes, which the file system learns asynchronously, and desktopfs makes freed
-// blocks usable at its next commit, which an fsync on the same volume starts.
+// blocks usable at its next commit, which sync() starts on every volume. An fsync need not: one the
+// intent log can record commits nothing (services/storage.md#the-intent-log).
 bool spaceReaches(const std::string &root, uint64_t wanted) {
-  auto probe = root + "/removed-probe";
-  auto descriptor = open(probe.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
-  auto reached = false;
-  for (int attempt = 0; (attempt < 100) && !reached; ++attempt) {
-    if (descriptor >= 0) {
-      (void)writeAll(descriptor, "x", 1, 0);
-      (void)fsync(descriptor);
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    sync();
+    if (freeBytes(root) >= wanted) {
+      return true;
     }
-    reached = freeBytes(root) >= wanted;
-    if (!reached) {
-      timespec pause = {0, 20 * 1000 * 1000};
-      nanosleep(&pause, nullptr);
-    }
+    timespec pause = {0, 20 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
   }
-
-  if (descriptor >= 0) {
-    close(descriptor);
-  }
-  unlink(probe.c_str());
-  return reached;
+  return false;
 }
 
 // An open descriptor keeps a removed file: it reads what was written, writes and grows it, and the

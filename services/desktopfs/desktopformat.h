@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdint.h>
 #include <string>
 #include <unordered_map>
@@ -121,6 +122,14 @@ public:
   base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
                            Inode &into) override;
   base::Async<bool> release(Reader &reader, Inode orphan) override;
+
+  // Drafts and exchanges, which together save a file safely in place. See
+  // services/files.md#safe-saves.
+  bool exchanges() const override { return !superblock_.sealed() && !snapshotOf_; }
+  base::Async<bool> draft(Reader &reader, Inode near, uint16_t mode, uint64_t modified,
+                          Entry &into) override;
+  base::Async<bool> exchange(Reader &reader, const Place &one, const Place &other, Entry &oneInto,
+                             Entry &otherInto) override;
   bool moves() const override { return true; }
   bool replaces() const override { return true; }
   bool entriesAsListed() const override { return true; }
@@ -267,6 +276,10 @@ private:
     // Whether its bytes changed since the commit that last took it, which stamps the generation of
     // the commit publishing them in its header's `contents`. See version().
     bool rewritten = false;
+
+    // Whether it was given another file's tree since then (exchange()), which stamps its header's
+    // `grafted` the same way.
+    bool grafted = false;
 
     // Tells this object from a later one given the same number, which a commit in progress must not
     // install its tree in. See install().
@@ -606,8 +619,10 @@ private:
     // The indices taken from Object::changed, which go back to it if the commit fails.
     std::vector<uint64_t> changed;
 
-    // Whether its bytes changed, which goes back to the object if the commit fails.
+    // Whether its bytes changed, and whether it was grafted, which go back to the object if the
+    // commit fails.
     bool rewritten = false;
+    bool grafted = false;
   };
 
   // Everything one commit publishes and frees, taken before its first await. Changes made while it
@@ -705,6 +720,7 @@ private:
   // Applies the records of the mounted checkpoint's intent log, as far as it is whole, and takes
   // the blocks it and they use. False only if the volume could not be read.
   base::Async<bool> replay(Reader &reader);
+  base::Async<bool> replayLog(Reader &reader);
   base::Async<bool> applyRecord(Reader &reader, const desktopfs::LogRecord &record,
                                 std::unordered_set<uint64_t> &named);
 
@@ -714,6 +730,46 @@ private:
   uint64_t logNext_ = 0;
   uint64_t logSequence_ = 0;
   std::vector<uint64_t> logBlocks_;
+
+  // Changes to names, and exchanges, since the checkpoint in use that no record of its log holds
+  // yet, in the order they were made, as records: what any record written now goes after, so a
+  // mount replaying the log has made them before it applies a file's data. A commit takes them,
+  // since it publishes them. See services/storage.md#the-intent-log.
+  std::vector<desktopfs::LogRecord> journal_;
+
+  // A change to names no record says, such as a directory made or a time set on one, which from
+  // then until the next commit makes a sync that would have to record journal_ commit instead.
+  bool journalBroken_ = false;
+
+  // Adds a record of a change to journal_, or for one no record can say, breaks it.
+  void journal(desktopfs::LogRecord record) { journal_.push_back(std::move(record)); }
+  void breakJournal() { journalBroken_ = true; }
+
+  // The objects no checkpoint holds as they are that a mount replaying its log meets anyway: those
+  // made since it (kLogMake) and those made orphans since it (kLogRemove, or a kLogRename that
+  // replaced them), by number and identity. A record may name these, and the objects the
+  // checkpoint names, and nothing else. Reset by every commit, as journal_ is.
+  std::set<std::pair<Inode, uint64_t>> recorded_;
+  void remember(const Object &object) { recorded_.insert({object.number, object.identity}); }
+
+  // Whether a replay of the log reaches an object: a named one the checkpoint holds, or one in
+  // recorded_.
+  bool replayable(const Object &object) const {
+    return (object.named && !object.orphaned && object.checkpointed) ||
+           recorded_.contains({object.number, object.identity});
+  }
+
+  // Set while a mount replays the intent log, which belongs to the checkpoint in use, so nothing
+  // allocating meanwhile commits to make room.
+  bool replaying_ = false;
+
+  // Applies a record of a change to names or an exchange, as replay() does a file's data.
+  base::Async<bool> applyNames(Reader &reader, const desktopfs::LogRecord &record);
+
+  // Swaps what two loaded files hold, for exchange() and its replay: everything that is the
+  // file's bytes, the tree and length and time, nothing that is the file. Nothing awaits, so a
+  // commit takes both or neither.
+  void swapContents(Object &one, Object &other);
 
   // Writes a transaction's trees, free map, object table and checkpoint. On failure nothing it
   // wrote is referenced, and the caller returns the transaction's changes to the next commit.

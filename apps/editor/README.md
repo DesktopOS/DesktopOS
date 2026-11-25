@@ -16,8 +16,11 @@ noted and written back the same way, while the editor sees newlines alone. A fil
 starts empty under its name and is made when saved, as vi does. The status line says what was read
 or written, or why it could not be.
 
-Saving writes the file in place: an opened program may be given only the file, not its folder, so
-there is no writing a copy beside it and renaming it over. A file the window may not write, and a
+An opened program may be given only the file, not its folder, so there is no writing a copy beside
+it and renaming it over. Saving writes a draft beside the file instead, exchanges the two and syncs
+the file, so a stop part way leaves it as it was or as saved, with its name, mode and identity
+([safe saves](../../services/files.md#safe-saves)); on a volume without drafts, such as FAT, it
+writes the file in place. A file the window may not write, and a
 path typed into the editor that the window cannot reach, as vi's `:w ~/notes.txt` or Emacs's
 `C-x C-f`, are saved or opened through the system's dialog, starting at that path; see
 [the powerbox](../../services/open.md#the-powerbox). So is a startup file such as `~/.zshrc`, which

@@ -151,10 +151,16 @@ constexpr uint16_t kChecksSha256 = 2;
 // which the checkpoint's convert fields describe, so blocks are under two.
 // kFeatureReverting: the next mount returns the live volume to the snapshot Checkpoint::revert
 // names before serving anything, which a build that ignored it would serve unreverted.
+// kFeatureNamesLogged: the intent log may hold records of names made, removed and renamed and of
+// files exchanged (kLogMake and those after it), past which a build that replays only kLogData
+// would stop, losing what fsync made durable. Every checkpoint a build that writes them commits
+// has it.
 constexpr uint64_t kFeatureMirrored = 1 << 0;
 constexpr uint64_t kFeatureConverting = 1 << 1;
 constexpr uint64_t kFeatureReverting = 1 << 2;
-constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting | kFeatureReverting;
+constexpr uint64_t kFeatureNamesLogged = 1 << 3;
+constexpr uint64_t kKnownFeatures =
+    kFeatureMirrored | kFeatureConverting | kFeatureReverting | kFeatureNamesLogged;
 
 // Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of
 // two, flipped. Each of the two is the other's partner, and a run of blocks inside one aligned
@@ -387,13 +393,29 @@ constexpr uint64_t kCheckpointCounted = 4;
 constexpr char kLogMagic[8] = {'D', 'T', 'O', 'P', 'L', 'O', 'G', '\0'};
 constexpr size_t kLogHeaderSize = 56;
 
-// A record: what it records, then one file's length, time, flags and mode, then each data pointer
-// it changed since the checkpoint, by index. 40 bytes, then 40 per pointer.
+// A record: 40 bytes saying what it records and of which object, then what its kind adds: for
+// kLogData, 40 bytes for each data pointer, and for one naming names, the names. See LogRecord.
 constexpr size_t kLogRecordSize = 40;
 constexpr size_t kLogEntrySize = 8 + kPointerSize;
 
-// The one kind of record: a file's data and length.
+// What a record says. kLogData: a file's data and length, and its time and mode. The rest change
+// names, each as the call that made it did, so a mount replaying them in order ends with the
+// volume as it was when the last was written (services/storage.md#the-intent-log); a volume whose
+// checkpoints say kFeatureNamesLogged may hold them.
+//
+// - kLogMake: a file made in `directory`, named `name`, with `flags` its type, `mode`, and
+//   `modified` its time; with no name, a draft, which nothing names (File.draft).
+// - kLogRemove: `name` taken out of `directory`, which named `object`, a file.
+// - kLogRename: `name` in `directory`, which named `object`, given the name `to` in `into`,
+//   replacing a file named so there when `flags` has kLogReplace.
+// - kLogExchange: what `object` and `other` hold swapped (File.exchange).
 constexpr uint16_t kLogData = 1;
+constexpr uint16_t kLogMake = 2;
+constexpr uint16_t kLogRemove = 3;
+constexpr uint16_t kLogRename = 4;
+constexpr uint16_t kLogExchange = 5;
+
+constexpr uint16_t kLogReplace = 1;
 
 struct LogEntry {
   uint64_t index = 0;
@@ -403,13 +425,35 @@ struct LogEntry {
 struct LogRecord {
   uint16_t kind = kLogData;
   uint64_t object = 0;
+
+  // kLogData's: the file's length, time, flags and mode, and the pointers it changed.
   uint64_t size = 0;
   uint64_t modified = 0;
   uint16_t flags = 0;
   uint16_t mode = 0;
   std::vector<LogEntry> entries;
 
-  size_t bytes() const { return kLogRecordSize + (entries.size() * kLogEntrySize); }
+  // The others': the directories and names a name is changed in, and the file an exchange swaps
+  // with. Stored in the fields kLogData has for its length and time, and the names after them.
+  uint64_t directory = 0;
+  uint64_t into = 0;
+  uint64_t other = 0;
+  std::string name;
+  std::string to;
+
+  // What the names take after the 40 bytes: their two lengths, then each, rounded up to 8 bytes.
+  size_t named() const { return (4 + name.size() + to.size() + 7) & ~size_t{7}; }
+
+  size_t bytes() const {
+    switch (kind) {
+    case kLogData:
+      return kLogRecordSize + (entries.size() * kLogEntrySize);
+    case kLogExchange:
+      return kLogRecordSize;
+    default:
+      return kLogRecordSize + named();
+    }
+  }
 };
 
 struct LogBlock {

@@ -13,6 +13,7 @@
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
+#include <sys/exchange.h>
 #include <sys/stat.h>
 #include <ui/appearance.h>
 #include <ui/editor/editor.h>
@@ -118,14 +119,8 @@ bool readFile(const std::string &path, std::string &bytes, int &error) {
   return true;
 }
 
-// Writes the file in place: the program may be given only the file to write, not its folder, so
-// there is no writing a copy beside it and renaming it over.
-bool writeFile(const std::string &path, std::string_view bytes, int &error) {
-  int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (file < 0) {
-    error = errno;
-    return false;
-  }
+// Writes all of `bytes` to a descriptor. False, with `error` set, if a write failed.
+bool writeAll(int file, std::string_view bytes, int &error) {
   while (!bytes.empty()) {
     auto put = ::write(file, bytes.data(), bytes.size());
     if (put < 0 && errno == EINTR) {
@@ -133,16 +128,57 @@ bool writeFile(const std::string &path, std::string_view bytes, int &error) {
     }
     if (put <= 0) {
       error = put < 0 ? errno : EIO;
-      ::close(file);
       return false;
     }
     bytes.remove_prefix(static_cast<size_t>(put));
   }
-  if (::close(file) != 0) {
+  return true;
+}
+
+// Saves the file so that a stop part way leaves it as it was or as saved, never half written: the
+// program may be given only the file to write, not its folder, so there is no writing a copy
+// beside it and renaming it over. It writes a draft beside the file instead and exchanges the two,
+// which keeps the file's name, mode and identity (services/files.md#safe-saves). A volume without
+// drafts has the file written in place.
+bool writeFile(const std::string &path, std::string_view bytes, int &error) {
+  int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+  if (file < 0) {
     error = errno;
     return false;
   }
-  return true;
+
+  auto done = [&](bool ok, int also = -1) {
+    if (also >= 0) {
+      ::close(also);
+    }
+    if ((::close(file) != 0) && ok) {
+      error = errno;
+      return false;
+    }
+    return ok;
+  };
+
+  int draft = ::fdraft(file);
+  if (draft < 0) {
+    if (errno != EOPNOTSUPP) {
+      error = errno;
+      return done(false);
+    }
+    if (::ftruncate(file, 0) != 0) {
+      error = errno;
+      return done(false);
+    }
+    return done(writeAll(file, bytes, error));
+  }
+
+  if (!writeAll(draft, bytes, error)) {
+    return done(false, draft);
+  }
+  if ((::fexchange(file, draft) != 0) || (::fsync(file) != 0)) {
+    error = errno;
+    return done(false, draft);
+  }
+  return done(true, draft);
 }
 
 std::string reason(int error) {

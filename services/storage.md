@@ -59,11 +59,11 @@ them.
 An object's header holds its type, tree depth, flags, mode, length, modification and
 creation times in nanoseconds since the epoch, and its root pointer. It
 also names its *parent*, the directory holding its one name, which a move rewrites in
-the same step as the two directories; the root names itself. Three generations record
-the commit that first published the object, and the last that changed its
-bytes or anything of it. Each commit stamps them as it takes what it publishes, and
-the host writer gives them generation 1. A fourth, for the commit that last gave the
-object another file's tree, is zero, since nothing does yet.
+the same step as the two directories; the root names itself. Four generations record
+the commit that first published the object, the last that changed its
+bytes or anything of it, and the last that gave it another file's tree, by an
+[exchange](#exchanging-contents), zero for one never given one. Each commit stamps them as it
+takes what it publishes, and the host writer gives the first three generation 1.
 
 The table is a dense array indexed by object number. A commit rewrites only the
 table blocks holding a slot it changes (see [What a commit writes](#what-a-commit-writes)).
@@ -457,21 +457,40 @@ published, and how many blocks of trees, table, dead list and map it wrote.
 
 `fsync` asks for one file, but a commit writes the paths to every change on the
 volume, behind two barriers. So a file is made durable by a record in the intent log
-instead, when a record can say everything that changed: its length, time and flags,
+instead, when records can say everything that changed: its length, time, flags and mode,
 and each data pointer it changed since the checkpoint, as a commit would publish
-them (`DesktopFormat::logLocked`). The record is written in one block, then the
-device flushes once. Anything else commits:
+them, after every change to names made since the checkpoint that no record holds yet
+(`DesktopFormat::logLocked`). The records are written in one block, then the
+device flushes once. A change to names is one of:
 
-- a file created since the checkpoint, which holds no object with its number;
-- a name made, removed or renamed, which `fsync` on a directory asks for;
-- an orphan, a directory, a symbolic link or a compressed file;
-- a record of more than 100 changed blocks, which would not fit in one;
+- a file made, in a directory or as a [draft](files.md#safe-saves) that nothing names
+  (`kLogMake`);
+- a file's name removed (`kLogRemove`), as `unlink` of a file does;
+- a file's name renamed or moved, replacing a file's or none (`kLogRename`);
+- two files' contents [exchanged](#exchanging-contents) (`kLogExchange`).
+
+The volume keeps them in memory as they are made, in order (`journal_`), and every record written
+goes after them, so a replay meets each file as it was when its record was written. A commit takes
+them with what it publishes. `fsync` of a directory writes them alone, and is answered once every
+change to the directory is among them; a file made, renamed over another and synced costs one block,
+as saving through a draft does. `fsync` of a file nothing names, a draft or one removed while open,
+does nothing, since nothing names it after a stop. Anything else commits:
+
+- a change to names no record says, from then until the next commit: a directory or a link made,
+  removed or renamed, and a time or mode set on one;
+- a record naming an object that neither the checkpoint holds nor a record before it makes, as an
+  exchange with an orphan made before the checkpoint would, which also breaks it so;
+- a compressed file;
+- records of more than one block, as a file with more than about 100 changed blocks has;
 - a volume too full to take the log's next block.
 
 Each checkpoint names the first block of its log, which the commit writing it took
 and marked used in the map it wrote. A log block holds a header, then records, each
-starting with its kind; there is one, a file's data and length, and replay stops at a
-record of any other kind. The
+starting with its kind, the object it is of and what that kind keeps, a file's data
+record its pointers and the others the names they change
+([desktopfs.h](desktopfs/desktopfs.h)). Every checkpoint this build commits records
+`kFeatureNamesLogged`, so a build that would stop replay at a kind it does not know, losing what
+fsync made durable after it, refuses the volume. The
 header carries the checkpoint's generation, the block's place in the log, the block
 the next one goes to, which is taken before this one is written, and a check.
 Each block is written once, to the block the one before named, so a torn write fails
@@ -482,13 +501,17 @@ anything, so a block a record names cannot be reused before the commit that
 publishes it (see `give`).
 
 Mount follows the newest checkpoint's log while each block carries that generation,
-its place and a matching check, and applies each record to the object it names
-as truncation and writeback would leave it: what lies past the new length freed,
-and each pointer put in place of the one there (`DesktopFormat::replay`). A record's
+its place and a matching check, and applies each record as the call that made it did
+(`DesktopFormat::replay`): a file's data as truncation and writeback would leave it, what lies
+past the new length freed and each pointer put in place of the one there; a name made, removed or
+renamed in its directory, writing the directory's new blocks, which nothing commits until replay is
+done; and two files' contents swapped. A file left named by nothing, removed, replaced or a draft
+never named, is freed once replay is done, since nothing has it open. A record's
 data was written before it, with no barrier between, so a volume stopped before the
 barrier may hold the record but not the data. Replay checks each data block against
 its pointer's check and stops at the first that does not match: that fsync never
-returned. It also stops at a record naming anything but a file the checkpoint holds,
+returned. It also stops at a record that what came before does not allow, such as data for
+anything but a file or a name its directory does not hold,
 and says so. What it applied stays in memory, marked changed, until the next commit
 publishes it, and a mount before then applies it again. The blocks after the first,
 and the data the records name, are free in the checkpoint's map, and replay takes
@@ -500,7 +523,27 @@ whose log holds any, since rebuilding it from the checkpoint would lose them: mo
 it once first. The suite's `useFormatting` writes and syncs a file in place, grown
 and shortened on its scratch volume, withdraws the volume without a flush by claiming
 its partition, and checks that the mount made afterward reads what the last `fsync`
-left.
+left (`keepsWhatFsyncLogged`); and saves a file through a draft, makes one, renames, removes and
+renames one over another, syncs them and the directory, and checks the same
+(`keepsWhatNamesLogged`).
+
+### Exchanging contents
+
+`DesktopFormat::exchange`, which `File.exchange` reaches ([files.md](files.md#safe-saves)), swaps
+two files' block lists, trees and the indices changed since they were last published, with their
+length, modification time and the header flags that say how the tree is stored, under
+`committing_`, so no commit is publishing either meanwhile, and with nothing awaited between the
+two, so a commit takes both or neither (`swapContents`). Each keeps its number, birth, parent,
+mode and creation time. Both are marked as rewritten, which advances their `contents` generation
+([File versions](#file-versions)), and as grafted, which stamps the header's `grafted` generation
+with the commit that publishes them, for [send](desktopfs-format-proposal.md#send-and-receive) to
+tell a file that took another's blocks. Nothing is copied: a draft exchanged with a file gives it
+the blocks the draft was written to, and takes the file's, which go when it is released, or wait on
+a dead list or the kept list, as any orphan's do.
+
+A [draft](files.md#safe-saves) (`DesktopFormat::draft`) is an object made as `create` makes one,
+and an orphan from the start: every commit publishes its slot cleared and its blocks free in the map
+it writes, and `release` frees it.
 
 ### Write throughput
 
@@ -606,7 +649,7 @@ holds the 100 others.
 `DesktopFormat::sync` answers at once for a file with no change since the last
 finished commit, its own `dirty` mark clear and no commit still publishing it, or
 none since the intent log last recorded it: that commit, or that record, ended with
-the device's barrier. Otherwise it writes a record to the [intent
+the device's barrier, and for a file nothing names. Otherwise it writes a record to the [intent
 log](#the-intent-log), one block and one barrier, or, for what a record cannot say,
 commits. A commit writes what [What a commit writes](#what-a-commit-writes) describes
 for every changed object on the volume, not only the file, and flushes the device
@@ -614,25 +657,28 @@ twice: a laptop running Chromium logged commits of 15 to 35 blocks each. Closing
 written file writes its pages back and commits nothing, leaving that to the writeback
 timer.
 
-`tools/run.py test aarch64 --headless --command-line measure=fsync` times `fsync` in
-four patterns on `/Home`, 200 rounds each, and logs the median, the 90th percentile
-and the processor time DesktopFs spent a round; see `measureFsync` in
-[testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-11-10, under
-Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, where the device's
-barrier is the host's flush of `Data.img`:
+`tools/run.py test aarch64 --headless --fresh --command-line measure=fsync --tests measureFsync`
+times `fsync` in five patterns on `/Home`, 200 rounds each, and logs the median, the 90th
+percentile and the processor time DesktopFs spent a round; see `measureFsync` in
+[testsuite.cpp](../apps/testsuite/testsuite.cpp). Three runs on 2026-11-24, under
+Hypervisor.framework on an Apple M4 Mac mini, where the device's barrier is the host's flush of
+`Data.img`:
 
 | Pattern | Median | 90th percentile | DesktopFs |
 |---|---:|---:|---:|
-| Appending 100 bytes | 359 µs | 394 µs | 77 µs |
-| Rewriting 4 KB in place | 363 µs | 367 µs | 51 µs |
-| Nothing written since the last | 13 µs | 14 µs | 6 µs |
-| Writing a 1 KB file, `fsync`, renaming it over another | 1,623 µs | 1,681 µs | 391 µs |
+| Appending 100 bytes | 408–492 µs | 594–779 µs | 188–225 µs |
+| Rewriting 4 KB in place | 359–439 µs | 428–507 µs | 100–155 µs |
+| Nothing written since the last | 9–15 µs | 10–19 µs | 4–12 µs |
+| Saving 1 KB through a [draft](files.md#safe-saves), as the Editor does | 430–473 µs | 542–589 µs | 99–141 µs |
+| Writing a 1 KB file, `fsync`, renaming it over another | 1,519–1,672 µs | 1,653–1,836 µs | 241–253 µs |
 
-The first two write a record to the intent log. The last commits, since the file it
-syncs is new. A commit after appending measured 857 µs and 128 µs of DesktopFs the
-same day: on this small volume it writes 3 or 4 blocks of trees, table and map, one
-at a time, and the checkpoint, behind two barriers, where the laptop's wrote 15 to
-35.
+None of them commits: each `fsync` writes one block of the intent log, a draft's with the records
+of the draft made and exchanged before the file's data, and the last's with the previous round's
+rename and the file made before its data. What the last spends besides is making the file and the
+rename, which writes the directory's blocks again, one at a time. With `log=info,DesktopFs=debug`
+the run logs a commit only between patterns. A commit after appending measured 857 µs and 128 µs of
+DesktopFs on 2026-11-10: on this small volume it writes 3 or 4 blocks of trees, table and map, one
+at a time, and the checkpoint, behind two barriers, where the laptop's wrote 15 to 35.
 
 ## Discarding free blocks
 

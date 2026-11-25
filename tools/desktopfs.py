@@ -92,11 +92,13 @@ CHECKS_SHA256 = 2
 # The features a checkpoint may record, which a reader that does not know one refuses. FEATURE_MIRRORED: blocks may
 # have copies at their partners. FEATURE_CONVERTING: the volume is part way through being converted to another key
 # generation, so its blocks are under two. FEATURE_REVERTING: the next mount returns the live volume to a snapshot
-# (services/storage.md#reverting).
+# (services/storage.md#reverting). FEATURE_NAMES_LOGGED: the intent log may hold records of names made, removed and
+# renamed and of files exchanged (services/storage.md#the-intent-log).
 FEATURE_MIRRORED = 1 << 0
 FEATURE_CONVERTING = 1 << 1
 FEATURE_REVERTING = 1 << 2
-KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING
+FEATURE_NAMES_LOGGED = 1 << 3
+KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING | FEATURE_NAMES_LOGGED
 
 
 def partner_of(block: int, distance: int) -> int:

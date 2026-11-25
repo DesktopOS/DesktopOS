@@ -429,6 +429,10 @@ public:
   int makeLink(const char *target, int directory, const char *path);
   int sync(int descriptor);
   int syncAll();
+
+  // fdraft() and fexchange(); see services/files.md#safe-saves.
+  int draft(int descriptor, int *copy);
+  int exchange(int descriptor, int other);
   int descriptorLimits(uint64_t *soft, uint64_t *hard);
   int setDescriptorLimits(uint64_t soft, uint64_t hard);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
@@ -3555,6 +3559,102 @@ int Files::sync(int descriptor) {
   return flush(*entry->file, true);
 }
 
+// A draft beside a file open for writing (File.draft), placed as a descriptor that reads and
+// writes it. Nothing names it: it goes once the last descriptor and mapping of it do.
+int Files::draft(int descriptor, int *copy) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->file || !entry->file->transport || entry->file->symbolic || entry->device) {
+    return EINVAL;
+  }
+  if (!entry->file->writable) {
+    return EBADF;
+  }
+
+  rpc::File::Client client(*entry->file->transport);
+  auto answer = client.draftRequest().send().wait();
+  switch (answer.status()) {
+  case SystemCallError::kSuccess:
+    break;
+  case SystemCallError::kAccessDenied:
+    return EROFS;
+  // A file system with no drafts, and one whose files predate them, which answers kNotFound for a
+  // call it does not serve.
+  case SystemCallError::kNoCall:
+  case SystemCallError::kNotFound:
+    return EOPNOTSUPP;
+  case SystemCallError::kNoMemory:
+    return ENOSPC;
+  default:
+    return EIO;
+  }
+
+  auto file = std::make_shared<FileDescription>();
+  file->writable = true;
+  file->device = entry->file->device;
+  if (auto error = mapFile(answer.handles.file.take(), *file)) {
+    return error;
+  }
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDWR;
+  opened->file = std::move(file);
+  return place(std::move(opened), 0, copy);
+}
+
+// File.exchange between the files two descriptors open for writing. Each description learns its
+// file's new length as it would another description's change to it, from what the file system
+// publishes.
+int Files::exchange(int descriptor, int other) {
+  auto one = find(descriptor);
+  auto two = find(other);
+  if (!one || !two) {
+    return EBADF;
+  }
+  for (const auto *entry : {one.get(), two.get()}) {
+    if (!entry->file || !entry->file->transport || entry->file->symbolic || entry->device) {
+      return EINVAL;
+    }
+    if (!entry->file->writable) {
+      return EBADF;
+    }
+  }
+
+  // A channel of the other's, sent so the file system recognizes the file it leads to.
+  rpc::File::Client theirs(*two->file->transport);
+  auto cloned = theirs.cloneRequest().send().wait();
+  if (!cloned.ok()) {
+    return EIO;
+  }
+  rpc::File::Client ours(*one->file->transport);
+  auto request = ours.exchangeRequest();
+  request.handles.other = cloned.handles.file.take();
+  auto status = request.send().wait().status();
+  for (const auto *entry : {one.get(), two.get()}) {
+    std::lock_guard held(entry->file->lock);
+    refresh(*entry->file);
+  }
+
+  switch (status) {
+  case SystemCallError::kSuccess:
+    return 0;
+  case SystemCallError::kBadFile:
+    return EXDEV;
+  case SystemCallError::kAccessDenied:
+    return EROFS;
+  case SystemCallError::kNoCall:
+  case SystemCallError::kNotFound:
+    return EOPNOTSUPP;
+  case SystemCallError::kInvalid:
+    return EINVAL;
+  case SystemCallError::kNoMemory:
+    return ENOSPC;
+  default:
+    return EIO;
+  }
+}
+
 // Every volume, through the namespace, which alone has the mount table: what the clean stop asks
 // too (services/power.md).
 int Files::syncAll() {
@@ -4888,6 +4988,8 @@ int makeLinkAt(const char *target, int directory, const char *path) {
 }
 int syncFile(int descriptor) { return files().sync(descriptor); }
 int syncFiles() { return files().syncAll(); }
+int draftFile(int descriptor, int *copy) { return files().draft(descriptor, copy); }
+int exchangeFiles(int descriptor, int other) { return files().exchange(descriptor, other); }
 
 int descriptorLimits(uint64_t *soft, uint64_t *hard) {
   return files().descriptorLimits(soft, hard);
@@ -5448,7 +5550,9 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .watchSetWait = watchSetWait,
                                               .descriptorLimits = descriptorLimits,
                                               .setDescriptorLimits = setDescriptorLimits,
-                                              .syncAll = syncFiles};
+                                              .syncAll = syncFiles,
+                                              .draft = draftFile,
+                                              .exchange = exchangeFiles};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

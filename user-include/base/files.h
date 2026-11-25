@@ -406,6 +406,13 @@ struct FileOperations {
 
   // sync(): writes every volume in the namespace to its device. EIO if any failed.
   int (*syncAll)();
+
+  // fdraft() and fexchange() (<sys/exchange.h>): a file no directory names beside the one a
+  // descriptor open for writing has, opened for reading and writing as `copy`; and what two such
+  // descriptors' files hold, swapped. EXDEV for files on two volumes, EOPNOTSUPP where the file
+  // system cannot. See services/files.md#safe-saves.
+  int (*draft)(int descriptor, int *copy);
+  int (*exchange)(int descriptor, int other);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

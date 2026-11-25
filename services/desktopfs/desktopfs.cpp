@@ -732,14 +732,32 @@ bool writeLogBlock(uint8_t *block, const LogBlock &from) {
 
   auto *at = block + kLogHeaderSize;
   for (const auto &record : from.records) {
+    // A record changing names keeps its directories, or the file it exchanges with, where a file's
+    // data record keeps its length and time, and counts the bytes of its names where that counts
+    // pointers.
+    auto data = record.kind == kLogData;
+    auto naming = !data && (record.kind != kLogExchange);
     write64(at + kLogObjectAt, record.object);
-    write64(at + kLogSizeAt, record.size);
-    write64(at + kLogModifiedAt, record.modified);
+    write64(at + kLogSizeAt,
+            data ? record.size : ((record.kind == kLogExchange) ? record.other : record.directory));
+    write64(at + kLogModifiedAt,
+            data ? record.modified : ((record.kind == kLogRename) ? record.into : record.modified));
     write16(at + kLogKindAt, record.kind);
     write16(at + kLogFlagsAt, record.flags);
     write16(at + kLogModeAt, record.mode);
-    write32(at + kLogCountAt, static_cast<uint32_t>(record.entries.size()));
+    write32(at + kLogCountAt, static_cast<uint32_t>(data     ? record.entries.size()
+                                                    : naming ? record.named()
+                                                             : 0));
     at += kLogRecordSize;
+
+    if (naming) {
+      memset(at, 0, record.named());
+      write16(at, static_cast<uint16_t>(record.name.size()));
+      write16(at + 2, static_cast<uint16_t>(record.to.size()));
+      memcpy(at + 4, record.name.data(), record.name.size());
+      memcpy(at + 4 + record.name.size(), record.to.data(), record.to.size());
+      at += record.named();
+    }
 
     for (const auto &entry : record.entries) {
       write64(at, entry.index);
@@ -788,6 +806,34 @@ bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, 
     record.mode = read16(at + kLogModeAt) & kModeMask;
     auto entries = read32(at + kLogCountAt);
     at += kLogRecordSize;
+
+    // A kind this does not know ends the log, as a record it cannot apply does.
+    if ((record.kind < kLogData) || (record.kind > kLogExchange)) {
+      return false;
+    }
+    if (record.kind == kLogExchange) {
+      record.other = record.size;
+      into.records.push_back(std::move(record));
+      continue;
+    }
+    if (record.kind != kLogData) {
+      if ((entries < 4) || (entries % 8) || (static_cast<size_t>(end - at) < entries)) {
+        return false;
+      }
+      size_t nameLength = read16(at);
+      size_t toLength = read16(at + 2);
+      if ((4 + nameLength + toLength > entries) || (nameLength > kMaximumNameLength) ||
+          (toLength > kMaximumNameLength)) {
+        return false;
+      }
+      record.directory = record.size;
+      record.into = record.modified;
+      record.name.assign(reinterpret_cast<const char *>(at + 4), nameLength);
+      record.to.assign(reinterpret_cast<const char *>(at + 4 + nameLength), toLength);
+      at += entries;
+      into.records.push_back(std::move(record));
+      continue;
+    }
 
     if (static_cast<size_t>(end - at) / kLogEntrySize < entries) {
       return false;

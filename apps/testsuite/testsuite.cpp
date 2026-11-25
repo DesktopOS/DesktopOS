@@ -150,6 +150,7 @@
 #include <string>
 #include <string_view>
 #include <strings.h>
+#include <sys/exchange.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -14093,7 +14094,7 @@ static int measureFsync() {
         static_cast<unsigned long long>(processor / times.size()));
   };
 
-  enum class Case { kAppending, kRewriting, kNothing, kReplacing };
+  enum class Case { kAppending, kRewriting, kNothing, kSaving, kReplacing };
   struct Named {
     Case which;
     const char *name;
@@ -14101,6 +14102,7 @@ static int measureFsync() {
   for (auto [which, name] :
        {Named{Case::kAppending, "appending 100 bytes"}, Named{Case::kRewriting, "rewriting 4 KB"},
         Named{Case::kNothing, "nothing written"},
+        Named{Case::kSaving, "saving 1 KB through a draft"},
         Named{Case::kReplacing, "replacing a 1 KB file"}}) {
     sync();
     std::vector<uint64_t> times;
@@ -14122,6 +14124,17 @@ static int measureFsync() {
         start = nowMicroseconds();
         failures += fsync(descriptor) != 0;
         break;
+      case Case::kSaving: {
+        // As the Editor saves (services/files.md#safe-saves): a draft written and exchanged.
+        start = nowMicroseconds();
+        auto draft = fdraft(descriptor);
+        failures += (draft < 0) || (write(draft, page.data(), 1024) != 1024) ||
+                    (fexchange(descriptor, draft) != 0) || (fsync(descriptor) != 0);
+        if (draft >= 0) {
+          close(draft);
+        }
+        break;
+      }
       case Case::kReplacing: {
         start = nowMicroseconds();
         auto replacement = open(temporary.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
@@ -25848,6 +25861,121 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
   co_return;
 }
 
+static std::string contentsOf(const std::string &path);
+
+// Drafts and exchanges (services/files.md#safe-saves): a file saved through a draft keeps its
+// name, inode and mode and reads as saved, through descriptors opened before and after, while the
+// draft reads as the file was until it is closed, and its space comes back; two named files swap
+// what they hold; and what cannot be exchanged is refused.
+static int useSafeSaves() {
+  debugf("Saving files through drafts:\n");
+  int failures = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      debugf("  %s (errno %d)\n", what, errno);
+      ++failures;
+    }
+    return okay;
+  };
+  auto put = [](const std::string &path, const std::string &contents) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    auto ok = (descriptor >= 0) && (write(descriptor, contents.data(), contents.size()) ==
+                                    static_cast<ssize_t>(contents.size()));
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return ok;
+  };
+  auto readAll = [](int descriptor) {
+    std::string bytes;
+    char buffer[4096];
+    lseek(descriptor, 0, SEEK_SET);
+    for (ssize_t got; (got = read(descriptor, buffer, sizeof(buffer))) > 0;) {
+      bytes.append(buffer, static_cast<size_t>(got));
+    }
+    return bytes;
+  };
+
+  auto path = onTestData("/Saved.bin");
+  std::string before(300 * 1024, 'b');
+  std::string after("saved");
+  expect(put(path, before) && !chmod(path.c_str(), 0640), "writing the file to save failed.");
+  sync();
+  auto root = onTestData("");
+  auto free = freeBytes(root);
+  struct stat was = {};
+  stat(path.c_str(), &was);
+
+  auto file = open(path.c_str(), O_RDWR);
+  auto reader = open(path.c_str(), O_RDONLY);
+  auto draft = (file >= 0) ? fdraft(file) : -1;
+  expect(draft >= 0, "making a draft failed.");
+  expect((draft < 0) ||
+             ((write(draft, after.data(), after.size()) == static_cast<ssize_t>(after.size())) &&
+              !fexchange(file, draft) && !fsync(file)),
+         "exchanging the draft with the file failed.");
+
+  struct stat now = {};
+  expect(!stat(path.c_str(), &now) && (now.st_ino == was.st_ino) &&
+             ((now.st_mode & 07777) == 0640) && (now.st_size == static_cast<off_t>(after.size())),
+         "the file saved did not keep its inode and mode, or took the draft's length.");
+  expect(contentsOf(path) == after, "the file did not read as saved.");
+  expect((reader >= 0) && (readAll(reader) == after),
+         "a descriptor opened before the save did not read it.");
+  expect((draft >= 0) && (readAll(draft) == before), "the draft did not hold what the file did.");
+  for (auto descriptor : {draft, file, reader}) {
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+  }
+  sync();
+  auto back = freeBytes(root);
+  debugf("  %llu bytes free before the save and %llu after the draft closed.\n",
+         static_cast<unsigned long long>(free), static_cast<unsigned long long>(back));
+  expect(back + 64 * 1024 >= free, "what the draft held after the exchange was not freed.");
+
+  // Two named files swap what they hold, each keeping its name and inode.
+  auto other = onTestData("/Other.bin");
+  expect(put(other, "other"), "writing the second file failed.");
+  struct stat otherWas = {};
+  stat(other.c_str(), &otherWas);
+  auto one = open(path.c_str(), O_RDWR);
+  auto two = open(other.c_str(), O_RDWR);
+  expect((one >= 0) && (two >= 0) && !fexchange(one, two), "exchanging two files failed.");
+  struct stat otherNow = {};
+  expect(!stat(other.c_str(), &otherNow) && (otherNow.st_ino == otherWas.st_ino) &&
+             (contentsOf(path) == "other") && (contentsOf(other) == after),
+         "two files exchanged did not swap what they hold and keep their inodes.");
+
+  // The same file, a directory, a file on another volume, and one not open for writing are
+  // refused.
+  errno = 0;
+  expect((fexchange(one, one) == -1) && (errno == EINVAL), "a file exchanged with itself.");
+  auto directory = open(root.c_str(), O_RDONLY | O_DIRECTORY);
+  errno = 0;
+  expect((fexchange(one, directory) == -1) && (errno == EINVAL),
+         "a file exchanged with a directory.");
+  auto elsewhere = open("/tmp/Exchanged.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+  errno = 0;
+  expect((fexchange(one, elsewhere) == -1) && (errno == EXDEV),
+         "a file exchanged with one on another volume.");
+  errno = 0;
+  expect((fdraft(elsewhere) == -1) && (errno == EOPNOTSUPP), "/tmp made a draft.");
+  auto readOnly = open(other.c_str(), O_RDONLY);
+  errno = 0;
+  expect((fdraft(readOnly) == -1) && (errno == EBADF),
+         "a draft was made beside a file not open for writing.");
+  for (auto descriptor : {one, two, directory, elsewhere, readOnly}) {
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+  }
+  unlink("/tmp/Exchanged.bin");
+  unlink(path.c_str());
+  unlink(other.c_str());
+  return failures;
+}
+
 static int useSnapshots() {
   debugf("Keeping a volume as it is:\n");
 
@@ -26631,19 +26759,20 @@ static int keepsWritesRacingCommits() {
 
   debugf("  %d file(s) the last run left read back.\n", found);
 
-  // Every fsync commits, so syncing one file over and over keeps a commit writing for most of the
-  // time the files below are written.
+  // sync() commits whatever changed, so changing one file and syncing over and over keeps a commit
+  // writing for most of the time the files below are written; fsync of it would go to the intent
+  // log instead (services/storage.md#the-intent-log).
   std::atomic<bool> stop{false};
   std::atomic<bool> churned{true};
   std::thread committing([&] {
     std::string block(4096, 'c');
     for (uint64_t round = 0; !stop.load(); ++round) {
       auto at = static_cast<off_t>((round % 16) * block.size());
-      if ((pwrite(churn, block.data(), block.size(), at) != static_cast<ssize_t>(block.size())) ||
-          (fsync(churn) != 0)) {
+      if (pwrite(churn, block.data(), block.size(), at) != static_cast<ssize_t>(block.size())) {
         churned = false;
         return;
       }
+      sync();
     }
   });
 
@@ -30815,6 +30944,96 @@ static std::string contentsOf(const std::string &path) {
   return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
 }
 
+// What fsync made durable of changes to names, on a volume withdrawn before any commit: the intent
+// log records a file made, a name removed and renamed, and a file saved through a draft and an
+// exchange (services/storage.md#the-intent-log), and the mount made afterward applies them. As for
+// keepsWhatFsyncLogged, the writeback timer could commit first, which this cannot tell apart.
+static int keepsWhatNamesLogged(const char *target) {
+  int failures = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Logged names: %s (errno %d)", what, errno);
+      ++failures;
+    }
+    return okay;
+  };
+  auto at = [target](const char *name) { return std::string(target) + "/" + name; };
+  auto put = [](const std::string &path, const std::string &contents, bool synced) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    auto ok = (descriptor >= 0) &&
+              (write(descriptor, contents.data(), contents.size()) ==
+               static_cast<ssize_t>(contents.size())) &&
+              (!synced || !fsync(descriptor));
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return ok;
+  };
+  auto directorySync = [target]() {
+    auto directory = open(target, O_RDONLY | O_DIRECTORY);
+    auto ok = (directory >= 0) && !fsync(directory);
+    if (directory >= 0) {
+      close(directory);
+    }
+    return ok;
+  };
+
+  // What the checkpoint holds first: a file saved over, one renamed, one removed and one replaced.
+  expect(put(at("Saved.txt"), "as it was", false) && put(at("Before.txt"), "renamed", false) &&
+             put(at("Removed.txt"), "removed", false) && put(at("Target.txt"), "replaced", false),
+         "writing the files to change failed.");
+  sync();
+
+  // A save through a draft: a file this program was given alone could be saved so.
+  auto saved = open(at("Saved.txt").c_str(), O_RDWR);
+  auto draft = (saved >= 0) ? fdraft(saved) : -1;
+  static constexpr char kSaved[] = "as it was saved, which is longer";
+  expect((draft >= 0) && (write(draft, kSaved, sizeof(kSaved) - 1) == sizeof(kSaved) - 1) &&
+             !fexchange(saved, draft) && !fsync(saved),
+         "saving through a draft failed.");
+  for (auto descriptor : {draft, saved}) {
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+  }
+
+  // A file made and synced, names removed and renamed and the directory synced, and a file
+  // replaced by renaming another over it.
+  expect(put(at("Made.txt"), "made since", true), "making a file failed.");
+  expect(!rename(at("Before.txt").c_str(), at("After.txt").c_str()) &&
+             !unlink(at("Removed.txt").c_str()) && put(at("Target.new"), "the replacement", true) &&
+             !rename(at("Target.new").c_str(), at("Target.txt").c_str()) && directorySync(),
+         "changing names failed.");
+
+  if (!withdrawMount(target)) {
+    return failures + 1;
+  }
+
+  // Mounted again under a name the partition layer gives it on its return.
+  std::string back;
+  timespec pause{0, 100 * 1000 * 1000};
+  for (unsigned attempt = 0; (attempt < 100) && (back != kSaved); ++attempt) {
+    back = contentsOf(at("Saved.txt"));
+    if (back != kSaved) {
+      nanosleep(&pause, nullptr);
+    }
+  }
+  std::error_code error;
+  expect(back == kSaved, "the file saved through a draft did not read back as saved.");
+  expect(contentsOf(at("Made.txt")) == "made since", "the file made was not there.");
+  expect(!std::filesystem::exists(at("Before.txt"), error) &&
+             (contentsOf(at("After.txt")) == "renamed"),
+         "the file renamed was not under its new name.");
+  expect(!std::filesystem::exists(at("Removed.txt"), error), "the file removed was there.");
+  expect(!std::filesystem::exists(at("Target.new"), error) &&
+             (contentsOf(at("Target.txt")) == "the replacement"),
+         "the file renamed over another did not replace it.");
+  for (const char *name : {"Saved.txt", "Made.txt", "After.txt", "Target.txt"}) {
+    unlink(at(name).c_str());
+  }
+  return failures;
+}
+
 // Snapshots through the snapshot command (services/storage.md#snapshots): one mounted under
 // /Volumes reads what the volume held when it was taken, takes no writes, and is unmounted when it
 // is forgotten; and a volume reverted to its newest snapshot is withdrawn and mounted again holding
@@ -31428,6 +31647,7 @@ static int useFormatting() {
   }
 
   failures += keepsWhatFsyncLogged(kMount);
+  failures += keepsWhatNamesLogged(kMount);
   failures += keepsWhatOrphansHeld(kMount);
   failures += keepsSnapshots(kMount);
   failures += readsFromCopies(kMount, *partition);
@@ -33708,6 +33928,10 @@ int main(int argc, char *argv[], char *[]) {
   // After the namespace, since this reaches the namespace through the C library rather than its own
   // interface.
   if (auto result = runTest("useSnapshots", useSnapshots)) {
+    return result;
+  }
+
+  if (auto result = runTest("useSafeSaves", useSafeSaves)) {
     return result;
   }
 

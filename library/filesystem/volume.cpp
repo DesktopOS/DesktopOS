@@ -383,6 +383,19 @@ struct Volume::State {
   // `readable`.
   ChannelHandle serveFile(size_t index, bool restricted = false, bool readable = true);
 
+  // The file service answering a channel whose far end is one this volume serves: `peer` is the
+  // channel's ChannelInfo.peerId. Null for anything else.
+  FileService *servedFile(uint64_t peer);
+
+  // A file no directory names from the start, as Format::draft made it: an orphan, released once
+  // nothing reaches it, as one whose name was removed is.
+  size_t openOrphan(const Entry &entry);
+
+  // File.exchange: writes both back, has the format swap what they hold, and drops the pages each
+  // had cached, so they are read afresh. kNoMemory if writing back failed, and kUnexpected if the
+  // format refused.
+  base::Async<SystemCallError> exchange(size_t one, size_t other);
+
   // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
   static Place placeOf(const File &file);
 
@@ -1621,6 +1634,85 @@ public:
     co_return;
   }
 
+  // A file nothing names, beside this one, which its channel's caller writes and then exchanges
+  // with this one. See services/files.md#safe-saves.
+  base::rpc::Handled draft(DraftContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    auto &file = *volume_.files[index_];
+    if (readOnly(file)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!volume_.format->exchanges()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    // Its caller's alone to begin with, so no one else's umask applies.
+    constexpr uint16_t kDraftMode = 0600;
+    Entry made;
+    if (!co_await volume_.format->draft(*volume_.reader, file.inode, kDraftMode, volume_.now(),
+                                        made)) {
+      context.fail(SystemCallError::kNoMemory);
+      co_return;
+    }
+    auto drafted = volume_.openOrphan(made);
+    context.handles.file = base::Channel(volume_.serveFile(drafted, false, true));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled exchange(ExchangeContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    if (!volume_.format->exchanges()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    // The other file, which must be one this volume serves, as rename's `into` is.
+    uint64_t peer = 0;
+    if (context.paramHandles.other.valid()) {
+      try {
+        peer = context.paramHandles.other.take().peerId();
+      } catch (const std::exception &) {
+      }
+    }
+    auto *other = volume_.servedFile(peer);
+    if (!other) {
+      context.fail(SystemCallError::kBadFile);
+      co_return;
+    }
+    auto &one = *volume_.files[index_];
+    auto &two = *volume_.files[other->index()];
+    if ((other->index() == index_) || one.released || two.released || one.compressed ||
+        two.compressed) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (readOnly(one) || other->readOnly(two)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (auto status = co_await volume_.exchange(index_, other->index());
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  // Whether `file` may not be changed through this channel: the volume's or the format's
+  // restriction, or the channel's own, which includes the owner's write bit when it was opened.
+  bool readOnly(const Volume::State::File &file) const {
+    return volume_.readOnly || file.readOnly || restricted_;
+  }
+
 private:
   template <typename Context> bool available(Context &context) const {
     if (volume_.active) {
@@ -1629,12 +1721,6 @@ private:
 
     context.fail(SystemCallError::kCanceled);
     return false;
-  }
-
-  // Whether `file` may not be changed through this channel: the volume's or the format's
-  // restriction, or the channel's own, which includes the owner's write bit when it was opened.
-  bool readOnly(const Volume::State::File &file) const {
-    return volume_.readOnly || file.readOnly || restricted_;
   }
 
   // Confirms a range this channel held, or every one with `end` zero, and shows what that reveals.
@@ -2335,13 +2421,79 @@ ChannelHandle Volume::State::serveFile(size_t index, bool restricted, bool reada
 
   auto service = std::make_unique<FileService>(*this, index, restricted, readable);
   auto pair = base::Channel::create();
+  auto channel = pair.second.id();
 
   auto server = std::make_unique<rpc::File::Server>(executor, std::move(pair.second), *service);
   server->onEnded([](void *state) { static_cast<FileService *>(state)->end(); }, service.get());
   server->start();
 
-  fileChannels.push_back({std::move(service), std::move(server), 0});
+  fileChannels.push_back({std::move(service), std::move(server), channel});
   return pair.first.release();
+}
+
+FileService *Volume::State::servedFile(uint64_t peer) {
+  for (auto &served : fileChannels) {
+    if (peer && (served.channel == peer) && !served.server->finished()) {
+      return served.service.get();
+    }
+  }
+  return nullptr;
+}
+
+size_t Volume::State::openOrphan(const Entry &entry) {
+  auto file = std::make_unique<File>(executor);
+  file->index = files.size();
+  file->inode = entry.inode;
+  file->size = entry.size;
+  file->modified = entry.modified;
+  file->mode = entry.mode;
+  file->orphaned = true;
+  file->stale = true;
+  file->extent = entry.size ? roundUp(entry.size, kPageSize) : kPageSize;
+  file->pages = pager.createPageset(files.size(), file->extent);
+  files.push_back(std::move(file));
+  return files.size() - 1;
+}
+
+base::Async<SystemCallError> Volume::State::exchange(size_t one, size_t other) {
+  // Each file's lock, the lower index first, so two exchanges of the same pair cannot each hold
+  // one: no writeback, allocation or length change goes on while their contents swap.
+  auto first = co_await files[std::min(one, other)]->writeLock.lock();
+  auto second = co_await files[std::max(one, other)]->writeLock.lock();
+
+  for (auto index : {one, other}) {
+    auto &file = *files[index];
+    dropAhead(file);
+
+    // A granted clean page is written without asking, and its store would then land in pages about
+    // to be dropped. Withdrawn first, so a store after this asks, and waits for the lock.
+    for (const auto &run : file.granted) {
+      (void)base::pagerRevokeWrites(pager.handle(), file.pages.handle(), run.offset, run.length);
+    }
+    if (!co_await writeBackLocked(index)) {
+      co_return SystemCallError::kNoMemory;
+    }
+    file.granted.clear();
+  }
+
+  Entry ones;
+  Entry others;
+  if (!co_await format->exchange(*reader, placeOf(*files[one]), placeOf(*files[other]), ones,
+                                 others)) {
+    co_return SystemCallError::kUnexpected;
+  }
+
+  // Read afresh, as for a file something else changed.
+  for (auto [index, updated] : {std::pair{one, &ones}, std::pair{other, &others}}) {
+    auto &file = *files[index];
+    file.shown.clear();
+    record(file, *updated);
+    forgetPages(file, updated->size);
+    if (!file.stale) {
+      changed(file.parent, file.name, ::ChangeKind::CHANGED);
+    }
+  }
+  co_return SystemCallError::kSuccess;
 }
 
 base::Task Volume::State::serve() {

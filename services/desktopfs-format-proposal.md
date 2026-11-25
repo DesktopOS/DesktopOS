@@ -8,9 +8,10 @@ exact births and the header's generations; the object map; the kept list, commit
 cleanly and checked fills ([Nothing leaks](#nothing-leaks)); [sealed volumes](#sealed-volumes)
 checked on every read; [compression](#compression) a chunk at a time, written by the host;
 [mirrored metadata](#mirrored-metadata); [the scrub and repair](#repair-and-scrubbing);
-[delayed allocation](#delayed-allocation); and [snapshots](#snapshots) that can be mounted and
-reverted to. The first five phases are therefore done, but for Settings showing damage. Everything
-else here is proposed. Every existing volume is refused under a new version and
+[delayed allocation](#delayed-allocation); [snapshots](#snapshots) that can be mounted and
+reverted to; and [safe saves](#safe-saves-exchange-and-drafts) through drafts and exchanges, with
+the intent log's records of changes to names. The first six phases are therefore done, but for
+Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
 has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
@@ -210,10 +211,10 @@ The object map is one of the volume's own structures, which no snapshot keeps, s
 
 ### The intent log
 
-Each record starts with a kind. Version 3 defines one, a file's data and length, which is today's
-record. Later kinds record namespace changes ([Safe saves](#safe-saves-exchange-and-drafts)). Old
-volumes never hold them, so adding one changes no version, but it needs a feature bit so an older
-build does not replay past it.
+Each record starts with a kind. Version 3 defined one, a file's data and length; the kinds that
+record changes to names and exchanges came later ([Safe saves](#safe-saves-exchange-and-drafts)),
+with no new version, behind `kFeatureNamesLogged`, so an older build does not stop replaying at one
+and lose what fsync made durable after it ([storage.md](storage.md#the-intent-log)).
 
 ## Features
 
@@ -326,46 +327,19 @@ for the backup proposal ([Send and receive](#send-and-receive)).
 
 ### Safe saves: exchange and drafts
 
-The powerbox gives a program one file, so the program cannot make a temporary file beside it and
-rename that over the original. It has to write the file in place, and a crash part way leaves the
-file half written ([open.md](open.md#limitations)). Two operations fix that:
+Built, as [files.md](files.md#safe-saves) and [storage.md](storage.md#exchanging-contents)
+describe: `File.draft` and `File.exchange`, the C library's `fdraft()` and `fexchange()`, the
+Editor saving through them, and records in the intent log for a file made, a name removed or
+renamed, and an exchange, so a save through a draft costs one block and one barrier, as an append
+does. Where it differs from what was first proposed:
 
-- **`File.exchange(other)`** swaps the contents of two files on one volume in one step. Swapped:
-  - the tree;
-  - the length;
-  - the modification time.
-
-  Each file keeps:
-  - its number, birth, parent and name;
-  - its creation time and mode.
-
-  Both files' **Contents** generations advance, and so does their **Grafted** generation. A commit
-  takes both changes or neither, as a rename installs both directories. Directories are refused.
-- **`File.draft()`** makes a new, unnamed file on the same volume as a given one. It is an orphan
-  from the start, so it disappears when closed, as Linux's `O_TMPFILE` files do.
-
-A program saving a file it was given:
-
-1. Makes a draft.
-2. Writes the new contents into it.
-3. Syncs it.
-4. Exchanges it with the file.
-
-It needs no access to the file's directory. The file keeps its path, so the powerbox grant still
-names it. It also keeps its identity and creation time. The draft then holds the old contents and
-goes away on close. Linux's `RENAME_EXCHANGE` swaps names, which moves the identity with them. The
-exchange here is closer to Windows's `ReplaceFile` and the old macOS `exchangedata`.
-
-Until the intent log records exchanges, the exchange commits. The log kinds that make a safe save as
-cheap as an append are:
-
-- making a file;
-- removing a name;
-- a rename;
-- an exchange.
-
-`measure=fsync` already times a rename-over save at 1,623 µs, against 359 µs for an append
-([storage.md](storage.md#flush-cost)).
+- **Records of names cover files.** A directory or a link made, removed or renamed, or a time or
+  mode set on one, has the next sync that needs the records commit instead, as before; so does an
+  exchange with an orphan made before the checkpoint, which no record makes.
+- **`fsync` of a draft does nothing,** since nothing names it after a stop; the sync of the file it
+  is exchanged with records it.
+- **Every checkpoint carries `kFeatureNamesLogged`,** rather than only those whose logs hold such
+  records, since a checkpoint is written before its log is.
 
 ### Clones
 
@@ -661,7 +635,7 @@ Each can be tested and committed by itself:
    `keepsSnapshots` in the suite.
 6. **Exchange and drafts:** `File.exchange`, `File.draft`, the C library's calls, saving in the
    Editor, and intent log kinds for making, removing, renaming and exchanging, with
-   `measure=fsync`'s rename-over save.
+   `measure=fsync`'s rename-over save. Built, with `useSafeSaves` and `keepsWhatNamesLogged`.
 7. **Clones:** the shared-block table, cloning in Files and `cp`, and a test that removing either
    file keeps the other's contents and frees the blocks once both are gone.
 8. **Send and receive:** streams, replicas, and `snapshot send` and `receive`. The suite sends a

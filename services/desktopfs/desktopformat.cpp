@@ -1364,8 +1364,9 @@ base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changi
 
   // With nothing pending, no commit would find more, unless a discard is holding free blocks,
   // which it gives back before letting go of committing_. What a snapshot holds stays held until
-  // the snapshot is forgotten.
-  if (pendingFree_.empty() && !discarding_) {
+  // the snapshot is forgotten. Nor does a mount replaying the log commit, which would end the log
+  // part way.
+  if (replaying_ || (pendingFree_.empty() && !discarding_)) {
     co_return 0;
   }
 
@@ -1691,7 +1692,9 @@ base::Async<DesktopFormat::Listing *> DesktopFormat::listingOf(Reader &reader, I
     co_return nullptr;
   }
 
-  if (!object->listing && !object->blocks.empty()) {
+  // Read unless it has no blocks: one being made, or one whose list is not loaded yet, as a
+  // directory nothing has listed since the mount, which a replay of the intent log changes.
+  if (!object->listing && (!object->blocks.empty() || (!object->loaded && object->header.size))) {
     std::vector<desktopfs::Record> ignored;
     if (!co_await records(reader, directory, ignored)) {
       co_return nullptr;
@@ -2485,8 +2488,12 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
     co_return false;
   }
 
+  // A file's time goes in the record of its data; another's in no record.
   object->header.modified = modified * desktopfs::kNanoseconds;
   changed(*object);
+  if (object->header.type != desktopfs::kTypeFile) {
+    breakJournal();
+  }
   co_return co_await describe(reader, number, target.name, into);
 }
 
@@ -2504,6 +2511,9 @@ base::Async<bool> DesktopFormat::setMode(Reader &reader, const Place &target, ui
 
   object->header.setMode(mode);
   changed(*object);
+  if (object->header.type != desktopfs::kTypeFile) {
+    breakJournal();
+  }
   co_return co_await describe(reader, number, target.name, into);
 }
 
@@ -2600,6 +2610,21 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
   // the name publishes the object.
   object->named = true;
 
+  // A file made is a record the intent log can hold, so fsync of it need not commit; a directory
+  // or a link, with blocks of its own, is not.
+  if (type == desktopfs::kTypeFile) {
+    journal({.kind = desktopfs::kLogMake,
+             .object = number,
+             .modified = object->header.modified,
+             .flags = type,
+             .mode = object->header.mode(),
+             .directory = directory,
+             .name = name});
+    remember(*object);
+  } else {
+    breakJournal();
+  }
+
   co_return co_await describe(reader, number, name, into);
 }
 
@@ -2649,6 +2674,9 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
     co_return false;
   }
   forgetObject(number, *object);
+
+  // Only a file's name goes in a record: the library removes files with orphan().
+  breakJournal();
   co_return true;
 }
 
@@ -2687,6 +2715,11 @@ base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const s
   // started, and the next one neither.
   object->orphaned = true;
   changed(*object);
+  journal({.kind = desktopfs::kLogRemove,
+           .object = number,
+           .directory = directory,
+           .name = found.name});
+  remember(*object);
   into = number;
   co_return true;
 }
@@ -2703,6 +2736,121 @@ base::Async<bool> DesktopFormat::release(Reader &reader, Inode orphan) {
   object->orphaned = false;
   forgetObject(orphan, *object);
   co_return true;
+}
+
+base::Async<bool> DesktopFormat::draft(Reader &reader, Inode near, uint16_t mode, uint64_t modified,
+                                       Entry &into) {
+  if (halted_ || snapshotOf_ || superblock_.sealed()) {
+    co_return false;
+  }
+
+  // Takes a number as create() does; see naming_.
+  auto naming = co_await naming_->lock();
+  auto *beside = co_await objectAt(reader, near);
+  if (!beside || (beside->header.type != desktopfs::kTypeFile)) {
+    co_return false;
+  }
+
+  // An orphan from the start: named, so no commit waits for a name, and orphaned, so every commit
+  // publishes its slot cleared and its blocks free, and release() frees it. Its parent is the
+  // directory of the file it is beside, as repair would put it back.
+  auto number = takeObject();
+  auto made = std::make_unique<Object>();
+  made->header.type = desktopfs::kTypeFile;
+  made->header.setMode(mode);
+  made->header.modified = modified * desktopfs::kNanoseconds;
+  made->header.created = made->header.modified;
+  made->header.parent = beside->header.parent;
+  made->loaded = true;
+  made->dirty = true;
+  made->orphaned = true;
+  auto *object = made.get();
+  install(number, std::move(made));
+  dirty_ = true;
+
+  journal({.kind = desktopfs::kLogMake,
+           .object = number,
+           .modified = object->header.modified,
+           .flags = desktopfs::kTypeFile,
+           .mode = object->header.mode(),
+           .directory = object->header.parent});
+  remember(*object);
+  co_return co_await describe(reader, number, {}, into);
+}
+
+void DesktopFormat::swapContents(Object &one, Object &other) {
+  // Nothing either had placed or set aside for writeback stays: the library wrote both back and
+  // dropped the pages it had granted.
+  unplace(one, 0);
+  unplace(other, 0);
+
+  // The tree each has as published goes with its blocks, and so do the indices changed since, so
+  // the next commit rewrites each from the nodes it now has. A compressed file's flag is how its
+  // tree is stored.
+  std::swap(one.blocks, other.blocks);
+  std::swap(one.tree, other.tree);
+  std::swap(one.changed, other.changed);
+  std::swap(one.header.size, other.header.size);
+  std::swap(one.header.levels, other.header.levels);
+  std::swap(one.header.root, other.header.root);
+  std::swap(one.header.modified, other.header.modified);
+  std::swap(one.header.flags, other.header.flags);
+
+  for (auto *object : {&one, &other}) {
+    object->rewritten = true;
+    object->grafted = true;
+    changed(*object);
+  }
+
+  // The leaves cached describe what each had.
+  leaves_.clear();
+  ++leafGeneration_;
+}
+
+base::Async<bool> DesktopFormat::exchange(Reader &reader, const Place &one, const Place &other,
+                                          Entry &oneInto, Entry &otherInto) {
+  if (halted_ || snapshotOf_ || superblock_.sealed()) {
+    co_return false;
+  }
+
+  Inode first = 0;
+  Inode second = 0;
+  auto *a = co_await objectOf(reader, one, first);
+  auto *b = co_await objectOf(reader, other, second);
+  auto file = [](const Object *object) {
+    return object && (object->header.type == desktopfs::kTypeFile) && !object->header.compressed();
+  };
+  if (!file(a) || !file(b) || (first == second)) {
+    co_return false;
+  }
+
+  // No commit may be publishing either while they swap, or it would install the tree it took from
+  // one in the other.
+  auto held = co_await committing_->lock();
+  for (;;) {
+    a = co_await objectAt(reader, first);
+    b = co_await objectAt(reader, second);
+    if (!file(a) || !file(b) || !co_await load(reader, *a) || !co_await load(reader, *b)) {
+      co_return false;
+    }
+    a = co_await objectAt(reader, first);
+    b = co_await objectAt(reader, second);
+    if (file(a) && file(b) && a->loaded && b->loaded) {
+      break;
+    }
+  }
+
+  // A record says it if a replay of the log reaches both; otherwise only a commit does, as for an
+  // orphan made before the checkpoint.
+  if (replayable(*a) && replayable(*b)) {
+    journal({.kind = desktopfs::kLogExchange, .object = first, .other = second});
+  } else {
+    breakJournal();
+  }
+  swapContents(*a, *b);
+
+  co_return co_await describe(reader, first, one.name, oneInto) &&
+      co_await describe(reader, second, other.name, otherInto);
 }
 
 void DesktopFormat::forgetObject(Inode number, Object &object) {
@@ -2792,6 +2940,7 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   }
 
   auto record = source[at];
+  auto spelled = record.name;
   record.name = to;
   if (!moving) {
     source[at] = record;
@@ -2858,6 +3007,23 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
     displaced = replacedNumber;
   } else if (replaced) {
     forgetObject(replacedNumber, *replaced);
+  }
+
+  // A file's name moved, over a file's or none, goes in a record; anything else does not.
+  if ((record.type == desktopfs::kTypeFile) &&
+      (!replaced || (replaced->header.type == desktopfs::kTypeFile))) {
+    journal({.kind = desktopfs::kLogRename,
+             .object = number,
+             .flags = static_cast<uint16_t>(replaced ? desktopfs::kLogReplace : 0),
+             .directory = directory,
+             .into = into,
+             .name = spelled,
+             .to = to});
+    if (replaced) {
+      remember(*replaced);
+    }
+  } else {
+    breakJournal();
   }
 
   co_return co_await describe(reader, number, to, renamed);
@@ -3824,9 +3990,16 @@ base::Async<bool> DesktopFormat::sync(Reader &reader, Inode file) {
     co_return true;
   }
 
+  // A file nothing names, a draft or one removed while open, is gone once the volume stops,
+  // whatever is written, until an exchange gives what it holds to a file that has a name, whose
+  // own sync records it.
+  auto known = objects_.find(file);
+  if ((known != objects_.end()) && known->second->orphaned) {
+    co_return true;
+  }
+
   // A record in the log costs a block and one barrier; a commit, the paths to every change on the
   // volume and two. See services/storage.md#the-intent-log.
-  auto known = objects_.find(file);
   if ((known != objects_.end()) && co_await logLocked(reader, *known->second)) {
     co_return true;
   }
@@ -3857,14 +4030,19 @@ base::Async<uint64_t> DesktopFormat::version(Reader &reader, Inode file) {
 }
 
 base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
-  if (halted_) {
+  if (halted_ || !logNext_) {
     co_return false;
   }
 
-  // What a record can say: a named file's length, time, flags and data. A name made or removed, an
-  // orphan, a directory's records and a compressed file's stream go through a commit.
-  if (!logNext_ || !object.checkpointed || (object.header.type != desktopfs::kTypeFile) ||
-      !object.named || object.orphaned || object.header.compressed()) {
+  // What a record can say: a named file's length, time, flags, mode and data, a directory's names,
+  // and every change to names since the checkpoint, which go first, so a replay meets a file as it
+  // was when this was written. A change to names no record says, and a compressed file's stream,
+  // go through a commit. See services/storage.md#the-intent-log.
+  auto file = object.header.type == desktopfs::kTypeFile;
+  auto directory = object.header.type == desktopfs::kTypeDirectory;
+  if ((journalBroken_ && (!journal_.empty() || directory)) || (!file && !directory) ||
+      (file &&
+       (!object.named || object.orphaned || object.header.compressed() || !replayable(object)))) {
     co_return false;
   }
 
@@ -3873,29 +4051,61 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
   desktopfs::LogBlock block;
   block.generation = checkpoint_.generation;
   block.sequence = logSequence_;
+  block.records = journal_;
+  auto taken = journal_.size();
 
-  desktopfs::LogRecord record;
-  record.object = object.number;
-  record.size = object.header.size;
-  record.modified = object.header.modified;
-  record.flags = object.header.flags;
-  record.mode = object.header.mode();
-  if (object.loaded) {
-    // As a commit would publish them, but only a block written since the checkpoint, which has no
-    // birth yet, or a hole put where data was: a block with a birth is the checkpoint's own, still
-    // where the checkpoint has it, since a block never moves to another place.
-    std::vector<uint64_t> indices(object.changed.begin(), object.changed.end());
-    std::sort(indices.begin(), indices.end());
-    auto count = object.header.blocks();
-    for (auto index : indices) {
-      auto pointer = blockOf(object, index);
-      if ((index < count) && (!pointer.block || !pointer.birth)) {
-        record.entries.push_back({index, pointer});
-      }
+  // Each directory a change to names changed is as durable as the records, which say all of it
+  // while nothing broke the journal: counted as it is now.
+  struct Counted {
+    Inode number = 0;
+    uint64_t identity = 0;
+    uint64_t changes = 0;
+  };
+  std::vector<Counted> covered;
+  auto cover = [&](Inode number) {
+    auto known = objects_.find(number);
+    if ((known != objects_.end()) && (known->second->header.type == desktopfs::kTypeDirectory)) {
+      covered.push_back({number, known->second->identity, known->second->changes});
+    }
+  };
+  for (const auto &record : block.records) {
+    if (record.kind != desktopfs::kLogExchange) {
+      cover(record.directory);
+    }
+    if (record.kind == desktopfs::kLogRename) {
+      cover(record.into);
     }
   }
 
-  if (desktopfs::kLogHeaderSize + record.bytes() > desktopfs::kBlockSize) {
+  if (file) {
+    desktopfs::LogRecord record;
+    record.object = object.number;
+    record.size = object.header.size;
+    record.modified = object.header.modified;
+    record.flags = object.header.flags;
+    record.mode = object.header.mode();
+    if (object.loaded) {
+      // As a commit would publish them, but only a block written since the checkpoint, which has
+      // no birth yet, or a hole put where data was: a block with a birth is the checkpoint's own,
+      // still where the checkpoint has it, since a block never moves to another place.
+      std::vector<uint64_t> indices(object.changed.begin(), object.changed.end());
+      std::sort(indices.begin(), indices.end());
+      auto count = object.header.blocks();
+      for (auto index : indices) {
+        auto pointer = blockOf(object, index);
+        if ((index < count) && (!pointer.block || !pointer.birth)) {
+          record.entries.push_back({index, pointer});
+        }
+      }
+    }
+    block.records.push_back(std::move(record));
+  }
+
+  size_t bytes = desktopfs::kLogHeaderSize;
+  for (const auto &record : block.records) {
+    bytes += record.bytes();
+  }
+  if ((bytes > desktopfs::kBlockSize) || block.records.empty()) {
     co_return false;
   }
 
@@ -3910,7 +4120,6 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
   if (!block.next) {
     co_return false;
   }
-  block.records.push_back(std::move(record));
 
   auto scratch = co_await reader.claim();
   if (!scratch || !desktopfs::writeLogBlock(scratch.data(), block)) {
@@ -3933,14 +4142,52 @@ base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
   logNext_ = block.next;
   ++logSequence_;
 
-  auto known = objects_.find(number);
-  if ((known != objects_.end()) && (known->second->identity == identity)) {
-    known->second->logged = changes;
+  // What was recorded leaves the journal; what was made meanwhile stays for the next record.
+  journal_.erase(journal_.begin(), journal_.begin() + static_cast<long>(taken));
+  auto logged = [this](Inode at, uint64_t was, uint64_t count) {
+    auto known = objects_.find(at);
+    if ((known != objects_.end()) && (known->second->identity == was)) {
+      known->second->logged = count;
+    }
+  };
+  for (const auto &counted : covered) {
+    logged(counted.number, counted.identity, counted.changes);
   }
-  co_return true;
+  if (file) {
+    logged(number, identity, changes);
+    co_return true;
+  }
+
+  // A directory is durable if what changed it since the checkpoint is all recorded.
+  auto known = objects_.find(number);
+  co_return (known != objects_.end()) && (known->second->identity == identity) &&
+      (known->second->logged == changes);
 }
 
 base::Async<bool> DesktopFormat::replay(Reader &reader) {
+  replaying_ = true;
+  auto ok = co_await replayLog(reader);
+  replaying_ = false;
+
+  // What the log leaves named by nothing, removed or replaced or a draft never given a name, was
+  // released before the volume stopped, or would have been once nothing had it, as nothing has now.
+  std::vector<Inode> orphans;
+  for (const auto &[number, object] : objects_) {
+    if (object->orphaned) {
+      orphans.push_back(number);
+    }
+  }
+  for (auto number : orphans) {
+    auto *object = co_await objectAt(reader, number);
+    if (object && object->orphaned && co_await load(reader, *object)) {
+      object->orphaned = false;
+      forgetObject(number, *object);
+    }
+  }
+  co_return ok;
+}
+
+base::Async<bool> DesktopFormat::replayLog(Reader &reader) {
   uint64_t records = 0;
   std::unordered_set<uint64_t> named;
   for (;;) {
@@ -3963,6 +4210,9 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
     // the map gives to anything but an earlier record is damage, and ends the log too.
     auto whole = true;
     for (const auto &record : block.records) {
+      if (record.kind != desktopfs::kLogData) {
+        continue;
+      }
       for (const auto &entry : record.entries) {
         auto at = entry.pointer.block;
         if (!at || entry.pointer.birth) {
@@ -3996,10 +4246,14 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
     }
 
     for (const auto &record : block.records) {
-      if (!co_await applyRecord(reader, record, named)) {
-        desktop::base::logError("%s's intent log names object %llu, which its checkpoint does not "
-                                "hold as a file; the log ends there.",
-                                superblock_.label.c_str(),
+      auto applied = (record.kind == desktopfs::kLogData)
+                         ? co_await applyRecord(reader, record, named)
+                         : co_await applyNames(reader, record);
+      if (!applied) {
+        desktop::base::logError("%s's intent log has a record of kind %u for object %llu that its "
+                                "checkpoint and the records before it do not allow; the log ends "
+                                "there.",
+                                superblock_.label.c_str(), static_cast<unsigned>(record.kind),
                                 static_cast<unsigned long long>(record.object));
         whole = false;
         break;
@@ -4087,6 +4341,128 @@ base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::Lo
   changed(*object);
   object->logged = object->changes;
   co_return true;
+}
+
+base::Async<bool> DesktopFormat::applyNames(Reader &reader, const desktopfs::LogRecord &record) {
+  auto number = record.object;
+  if (number < desktopfs::kFirstObject) {
+    co_return false;
+  }
+
+  // The file a record of a name names, which the directory still names so.
+  auto named = [&](Inode directory, const std::string &name) -> base::Async<bool> {
+    desktopfs::Record found;
+    co_return co_await findRecord(reader, directory, name, found) && (found.object == number) &&
+        (found.type == desktopfs::kTypeFile);
+  };
+
+  switch (record.kind) {
+  case desktopfs::kLogMake: {
+    // The number was free when the file was made: in the checkpoint, or by a record before this
+    // one, whose orphan was released before the number was given out again.
+    if (auto *held = co_await objectAt(reader, number)) {
+      if (!held->orphaned || !co_await load(reader, *held)) {
+        co_return false;
+      }
+      held = co_await objectAt(reader, number);
+      if (!held) {
+        co_return false;
+      }
+      held->orphaned = false;
+      forgetObject(number, *held);
+    }
+    if (number >= nextObject_) {
+      for (auto skipped = nextObject_; skipped < number; ++skipped) {
+        giveObject(skipped);
+      }
+      nextObject_ = number + 1;
+    } else {
+      std::erase(freeObjects_, number);
+    }
+
+    auto made = std::make_unique<Object>();
+    made->header.type = desktopfs::kTypeFile;
+    made->header.setMode(record.mode);
+    made->header.modified = record.modified;
+    made->header.created = record.modified;
+    made->header.parent = record.directory;
+    made->loaded = true;
+    made->dirty = true;
+    made->orphaned = record.name.empty();
+    made->named = record.name.empty();
+    auto *object = made.get();
+    install(number, std::move(made));
+    dirty_ = true;
+    remember(*object);
+    if (record.name.empty()) {
+      co_return true;
+    }
+
+    desktopfs::Record existing;
+    desktopfs::Record added{.object = number, .type = desktopfs::kTypeFile, .name = record.name};
+    if (!co_await listingOf(reader, record.directory) ||
+        co_await findRecord(reader, record.directory, record.name, existing) ||
+        !co_await changeRecords(reader, record.directory, nullptr, &added, false)) {
+      if (auto *undone = co_await objectAt(reader, number)) {
+        forgetObject(number, *undone);
+      }
+      co_return false;
+    }
+    if (auto *now = co_await objectAt(reader, number)) {
+      now->named = true;
+    }
+    co_return true;
+  }
+
+  case desktopfs::kLogRemove: {
+    desktopfs::Record found;
+    auto *object = co_await objectAt(reader, number);
+    if (!object || !co_await named(record.directory, record.name) ||
+        !co_await findRecord(reader, record.directory, record.name, found) ||
+        !co_await load(reader, *object) ||
+        !co_await changeRecords(reader, record.directory, &found.name, nullptr, true)) {
+      co_return false;
+    }
+    object = co_await objectAt(reader, number);
+    if (!object) {
+      co_return false;
+    }
+    object->orphaned = true;
+    changed(*object);
+    co_return true;
+  }
+
+  case desktopfs::kLogRename: {
+    if (!co_await named(record.directory, record.name)) {
+      co_return false;
+    }
+    Entry renamed;
+    Inode displaced = 0;
+    co_return co_await rename(reader, record.directory, record.name, record.into, record.to,
+                              (record.flags & desktopfs::kLogReplace) != 0, renamed, displaced) &&
+        (renamed.inode == number);
+  }
+
+  case desktopfs::kLogExchange: {
+    auto *a = co_await objectAt(reader, number);
+    auto *b = co_await objectAt(reader, record.other);
+    if (!a || !b || (a == b) || (a->header.type != desktopfs::kTypeFile) ||
+        (b->header.type != desktopfs::kTypeFile) || !co_await load(reader, *a) ||
+        !co_await load(reader, *b)) {
+      co_return false;
+    }
+    a = co_await objectAt(reader, number);
+    b = co_await objectAt(reader, record.other);
+    if (!a || !b) {
+      co_return false;
+    }
+    swapContents(*a, *b);
+    co_return true;
+  }
+
+  default:
+    co_return false;
+  }
 }
 
 void DesktopFormat::retire(Transaction &transaction, const desktopfs::Pointer &pointer) const {
@@ -4184,6 +4560,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     if (object->rewritten) {
       object->header.contents = generation;
     }
+    if (object->grafted) {
+      object->header.grafted = generation;
+    }
     object->header.changed = generation;
 
     Publication publication;
@@ -4191,7 +4570,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     publication.identity = object->identity;
     publication.header = object->header;
     publication.rewritten = object->rewritten;
+    publication.grafted = object->grafted;
     object->rewritten = false;
+    object->grafted = false;
 
     // An object changed without its block list loaded (only its time, say) keeps its tree.
     publication.edited = object->loaded;
@@ -4239,6 +4620,14 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   transaction.captured = transaction.dead.size();
   deadPending_.clear();
   dirty_ = false;
+
+  // The changes to names it publishes, which the log of the checkpoint it writes starts without,
+  // and what a replay of that log reaches but the checkpoint does not, which is nothing yet.
+  auto journaled = std::move(journal_);
+  journal_.clear();
+  auto broken = std::exchange(journalBroken_, false);
+  auto recorded = std::move(recorded_);
+  recorded_.clear();
 
   // The blocks open orphans hold that a snapshot may hold too, which the map this commit writes
   // leaves marked used and no tree names: on the kept list, so a mount after a stop puts them on
@@ -4321,6 +4710,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       if (object && (object->header.type != desktopfs::kTypeNone)) {
         object->dirty = true;
         object->rewritten |= publication.rewritten;
+        object->grafted |= publication.grafted;
         if (publication.edited) {
           object->tree = std::move(publication.tree);
           object->changed.insert(publication.changed.begin(), publication.changed.end());
@@ -4340,6 +4730,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     deadPending_.insert(deadPending_.begin(), transaction.dead.begin(),
                         transaction.dead.begin() + static_cast<long>(transaction.captured));
     dirty_ = true;
+
+    // The checkpoint's log still lacks what the journal held, which goes before what came since.
+    journal_.insert(journal_.begin(), std::make_move_iterator(journaled.begin()),
+                    std::make_move_iterator(journaled.end()));
+    journalBroken_ = journalBroken_ || broken;
+    recorded_.insert(recorded.begin(), recorded.end());
 
     // The checkpoint in use still names its log, which goes on.
     untake(transaction.log);
@@ -4701,8 +5097,8 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.generation = checkpoint_.generation + 1;
   next.nextObject = transaction.objectCount;
   next.time = checkpoint_.time;
-  next.features =
-      checkpoint_.features | (superblock_.mirror ? desktopfs::kFeatureMirrored : uint64_t{0});
+  next.features = checkpoint_.features | desktopfs::kFeatureNamesLogged |
+                  (superblock_.mirror ? desktopfs::kFeatureMirrored : uint64_t{0});
   next.table = transaction.tableHeader;
   next.objects = transaction.objectsHeader;
   next.map = transaction.mapHeader;

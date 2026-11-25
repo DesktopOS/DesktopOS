@@ -517,6 +517,53 @@ which. `kNotReady` is `ENOTEMPTY`. The suite's `movesBetweenDirectories`
 `/tmp` and on the boot disk's FAT volume, and `watchesDirectories` checks what each
 directory's watchers are told.
 
+## Safe saves
+
+A program given one file through the [powerbox](open.md) cannot write a copy beside it and rename
+the copy over it, since it holds the file and not its folder; written in place, the file is half
+written if the program or the machine stops part way. Two calls fix that:
+
+- **`File.draft`** makes an empty file on the same volume that no directory names, which the
+  caller may read and write and which goes once nothing has it, as Linux's `O_TMPFILE` files do: an
+  [orphan](#removing-open-files) from the start, with mode 0600 and the folder of the file it is
+  beside as the folder repair would put it back in.
+- **`File.exchange`** swaps what two files hold, their bytes, length and modification time, in one
+  step. Each keeps its name, inode, mode and creation time, so a grant naming the file still names
+  it and the file is still the file other programs know; Linux's `RENAME_EXCHANGE` swaps names,
+  which moves the identity with them, and this is closer to Windows's `ReplaceFile` and the old
+  macOS `exchangedata`. The other file is a File channel the caller holds on the same volume,
+  recognized as `Directory.rename` recognizes `into`. Both are written back first, with the grants
+  of their pages withdrawn so no store lands in between, and their cached pages are dropped
+  after, so every mapping and description reads its file's new contents
+  ([volume.cpp](../library/filesystem/volume.cpp), `Volume::State::exchange`).
+
+The C library has them as `fdraft()` and `fexchange()`
+([sys/exchange.h](../library/base/mlibc/include/sys/exchange.h)), so a save is:
+
+```c
+int draft = fdraft(file);            // beside the file, open for writing
+write(draft, bytes, length);
+fexchange(file, draft);              // the file holds what was written, the draft what it held
+fsync(file);
+close(draft);                        // and what the file held goes
+```
+
+A stop at any point leaves the file as it was or as saved. On desktopfs the exchange is one step of
+the format ([storage.md](storage.md#exchanging-contents)), and `fsync` of the file records the
+draft, the exchange and the file's data in one block of the [intent
+log](storage.md#the-intent-log), as cheap as syncing an append; `fsync` of the draft itself does
+nothing, since nothing names it. Desktopfs alone has them: elsewhere `fdraft()` fails with
+`EOPNOTSUPP`, and a program writes the file in place instead, as the
+[Editor](../apps/editor/README.md) does. `fexchange()` answers `EXDEV` for files on two volumes,
+`EINVAL` for one that is not a regular file or for a file and itself, and `EBADF` for a descriptor
+not open for writing.
+
+`useSafeSaves` in the suite saves a file on the data volume through a draft, and checks it keeps
+its inode and mode and reads as saved through descriptors opened before and after, that the draft
+reads as the file was until it is closed and its space then comes back, that two named files swap,
+and the refusals above. `keepsWhatNamesLogged`, in `useFormatting`, saves one so and withdraws the
+volume before any commit, and checks the mount afterward reads it as saved.
+
 ## Watching directories
 
 `Directory.watch(seen)` answers with the changes to one directory's names after the
@@ -840,7 +887,8 @@ Explicit requests exist at three scopes:
   (`Format::sync`): its contents, length and time. The default commits and then has
   the device flush its cache. desktopfs answers at once for a file its last finished
   commit already holds, since a commit ends with the device's barrier, and otherwise
-  commits; see [storage.md](storage.md#flush-cost). `Directory.flush`, which `fsync`
+  writes a record to its intent log, or where no record can say what changed, commits;
+  see [storage.md](storage.md#flush-cost). `Directory.flush`, which `fsync`
   on a directory asks, does the same for the directory's names, so a program that
   renames a file into place and syncs the directory has the rename on the device.
   The namespace's own directories store nothing, and answer `kNotFound`, which

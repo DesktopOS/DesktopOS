@@ -478,6 +478,22 @@ interface File {
   # of the commit that last changed the file (services/storage.md#file-versions). The Policy service
   # stamps an installed bundle with it (services/policy.md#changed-applications).
   version @9 () -> (version :UInt64);
+
+  # Makes an empty file on the same volume as this one that no directory names, a draft, which the
+  # channel answered may read and write, and which goes away once nothing has it, as Linux's
+  # O_TMPFILE files do: where a program writes what is to replace this file's contents before
+  # `exchange` swaps them. kAccessDenied if this channel may not write, and kNoCall from a file
+  # system without drafts. See services/files.md#safe-saves.
+  draft @10 () -> (file :UInt32 $Rpc.handle(channel));
+
+  # Swaps what this file and `other` hold, their bytes, length and modification time, in one step,
+  # each keeping its name, inode, mode and creation time, so a program can replace a file it was
+  # given with a draft it wrote. Both are written back first, and their cached pages read afresh
+  # after. `other` is a File channel the caller holds on the same mount, recognized as Directory.rename
+  # recognizes `into`: kBadFile for any other channel, which the C library reports as EXDEV, kInvalid
+  # for this file itself or one that is not a regular file, kAccessDenied if either channel may not
+  # write, and kNoCall from a file system that cannot. See services/files.md#safe-saves.
+  exchange @11 (other :UInt32 $Rpc.handle(channel)) -> ();
 }
 
 enum LockKind {
