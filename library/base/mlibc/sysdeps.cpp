@@ -2650,6 +2650,22 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
     *result = 0;
     return 0;
   }
+  // A terminal's mode, as Linux programs read and set it, which tcgetattr and tcsetattr serve.
+  if (request == TCGETS) {
+    auto error = sysdep<Tcgetattr>(fd, static_cast<struct termios *>(argument));
+    if (!error) {
+      *result = 0;
+    }
+    return error;
+  }
+  if ((request == TCSETS) || (request == TCSETSW) || (request == TCSETSF)) {
+    const int when = (request == TCSETS) ? TCSANOW : ((request == TCSETSW) ? TCSADRAIN : TCSAFLUSH);
+    auto error = sysdep<Tcsetattr>(fd, when, static_cast<const struct termios *>(argument));
+    if (!error) {
+      *result = 0;
+    }
+    return error;
+  }
   if (request == TIOCGWINSZ) {
     auto error = sysdep<Tcgetwinsize>(fd, static_cast<struct winsize *>(argument));
     if (!error) {

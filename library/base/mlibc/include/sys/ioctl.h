@@ -19,8 +19,13 @@ extern "C" {
 #endif
 
 // The request values follow the Linux ABI used by mlibc's public headers. The libc sysdep
-// implements terminal window sizing, accepts making a terminal controlling or not (there are no
-// sessions), FIONREAD and FIONBIO, and rejects other requests.
+// implements reading and setting a terminal's mode as tcgetattr and tcsetattr do, terminal window
+// sizing, accepts making a terminal controlling or not (there are no sessions), FIONREAD and
+// FIONBIO, and rejects other requests.
+#define TCGETS 0x5401
+#define TCSETS 0x5402
+#define TCSETSW 0x5403
+#define TCSETSF 0x5404
 #define TIOCSCTTY 0x540E
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414

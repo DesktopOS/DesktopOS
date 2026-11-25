@@ -127,6 +127,10 @@ void describes(Checks &checks, int master, int slave) {
   checks.check(!tcgetattr(slave, &mode) && (mode.c_lflag & ICANON) && (mode.c_lflag & ECHO) &&
                    (mode.c_lflag & ISIG),
                "a new pseudoterminal does not edit lines, echo and interrupt");
+  termios requested{};
+  checks.check(!ioctl(slave, TCGETS, &requested) && (requested.c_lflag == mode.c_lflag) &&
+                   (requested.c_iflag == mode.c_iflag),
+               "TCGETS did not report the mode tcgetattr did");
   winsize window{};
   checks.check(!ioctl(slave, TIOCGWINSZ, &window) && (window.ws_col == 80) && (window.ws_row == 24),
                "the slave end did not report the size openpty was given");
@@ -175,7 +179,9 @@ void changesMode(Checks &checks, int master, int slave) {
   checks.check(type(master, "y\r\n") && (readSome(slave) == "y\r\n"),
                "raw mode without ICRNL did not pass the bytes as typed");
 
-  checks.check(!tcsetattr(slave, TCSANOW, &canonical), "canonical mode could not be set");
+  checks.check(!ioctl(slave, TCSETS, &canonical) && !tcgetattr(master, &reported) &&
+                   (reported.c_lflag & ICANON),
+               "canonical mode could not be set with TCSETS");
   checks.check(type(master, "ls\rpa"), "typing failed");
   (void)drain(master);
   checks.check(!tcsetattr(slave, TCSANOW, &raw), "raw mode could not be set");

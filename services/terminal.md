@@ -187,8 +187,9 @@ process that made them.
   nonblocking; in canonical mode what is typed past a full line or queue is dropped.
 - What the slave end's holders write goes into the output ring, which the master reads. A write
   of up to 4,096 bytes goes in whole.
-- Either end may read and set the mode with `tcgetattr` and `tcsetattr`; it belongs to the
-  pseudoterminal, so a change affects every reader. Either end may set the window size with
+- Either end may read and set the mode with `tcgetattr` and `tcsetattr`, or with `ioctl`'s
+  `TCGETS`, `TCSETS`, `TCSETSW` and `TCSETSF` as on Linux; it belongs to the pseudoterminal, so a
+  change affects every reader. Either end may set the window size with
   `TIOCSWINSZ`, which the master normally does, and either reads it with `TIOCGWINSZ`; it is zero by
   zero until set, which the C library reports as 80 by 25.
 - Both ends are terminals to `isatty` and `fstat`, which reports a character device whose inode
