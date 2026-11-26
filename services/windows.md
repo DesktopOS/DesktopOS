@@ -1820,8 +1820,9 @@ the system can read, counts as plugged in. The adapter is read at startup and af
 reports a battery change or waking. The countdown starts when the Compositor starts, and a changed
 setting or power source applies at once, counted from the last input. Nothing else holds the screen
 on: a program playing video cannot ask for it to stay lit. Every display in use is blanked. A
-laptop panel's backlight goes off, and a monitor on the AMD driver loses its link, so it goes into
-standby ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)). A display put
+laptop panel's backlight goes off, and on the AMD driver the panel is then switched off
+([Blanking the panel](../drivers/amdgpu/README.md#blanking-the-panel)); a monitor on the AMD
+driver loses its link, so it goes into standby ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)). A display put
 out loses its blanking (`Output.blank`), so one lit again while the screen is blank, as a monitor
 whose standby took its hot plug pin away and gave it back, is blanked again.
 

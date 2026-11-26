@@ -88,11 +88,25 @@ public:
   // worked, since the pipe holds its mode. False, after logging, if the link did not train.
   base::Async<bool> startStream();
 
-  // Records what restoreEngine writes back, then switches the panel off as amdgpu's display core
-  // does when it drops the stream: the backlight off behind black, the stream stopped at the next
-  // vertical blank, the sink powered down, the PHY and its encoder off, the panel's power off and
-  // the timing generator stopped. The pipe must already be blanked. Always true.
+  // Records what restoreEngine writes back, then switches the panel off (switchOff) unless it is
+  // already. Always true.
   base::Async<bool> powerDown();
+
+  // Switches the panel off as amdgpu's display core does when it drops the stream: the backlight
+  // off behind black, the stream stopped at the next vertical blank, the sink powered down, the
+  // PHY and its encoder off, the panel's power off and the timing generator stopped. The pipe must
+  // already be blanked. A Pipe lights it again from nothing, without restoreEngine, since the rest
+  // of the engine is as it was. Always true.
+  base::Async<bool> switchOff();
+
+  // Between switchOff and the next startStream.
+  bool switchedOff() const { return switchedOff_; }
+
+  // dcn10_link_encoder_hw_init: the PHY's initialization through the transmitter table, the AUX
+  // channel's hot plug pin and receive window (dcn10_aux_initialize), and the DIG's hot plug pin
+  // (hpd_initialize). Waking, lighting a dark panel and lighting it again after switchOff, which
+  // reset its encoder, each run it first. False, after logging, if the table failed.
+  bool initializeLink();
 
   // amdgpu_device_asic_init, when the video BIOS's scratch says the chip was not set up since power
   // came on, or `always`, as after a reset: its asic_init with the boot-up clocks, which among the
@@ -224,6 +238,7 @@ private:
   std::vector<Saved> aperture_;
   std::vector<Saved> linkState_;
   bool saved_ = false;
+  bool switchedOff_ = false;
   // When powerDown switched the panel's power off, since it must stay off for at least eDP's T12.
   std::optional<std::chrono::steady_clock::time_point> poweredOff_;
 };

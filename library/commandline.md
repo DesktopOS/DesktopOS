@@ -46,6 +46,7 @@ the log and trace settings to child environments.
 | `soccg=0` | none | The AMD GPU driver leaves the clock gating outside the graphics and video engines (the memory hubs, HDP and the PCIe interface) as firmware set it; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `displaydcc=0` | none | The AMD GPU driver's display scans out nothing compressed: it offers only the tiled layout and refuses a compressed present; see [its README](../drivers/amdgpu/README.md#compressed-surfaces) |
 | `displaycg=0` | none | The AMD GPU driver leaves the display controller's clock gating as firmware left it, which on the laptop is off; see [its README](../drivers/amdgpu/README.md#waking-the-display) |
+| `paneloff=0` | none | The AMD GPU driver leaves the laptop panel powered, with its link up and timing generator running, while the screen is blank; see [its README](../drivers/amdgpu/README.md#blanking-the-panel) |
 | `hdmipoll=0` | none | The HDA driver does not read an HDMI codec's pins every two seconds while it waits for the codec's first unsolicited response; see [drivers/hda.md](../drivers/hda.md) |
 | `wifipm=0` | none | The Intel Wi-Fi driver does not save power with the access point, so the radio's receiver stays on between beacons; see [drivers/wireless.md](../drivers/wireless.md#the-iwm-driver) |
 | `wifibf=0` | none | The Intel Wi-Fi driver does not have the firmware filter beacons, so each one reaches the host; see [drivers/wireless.md](../drivers/wireless.md#the-iwm-driver) |

@@ -118,7 +118,8 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     indirect buffers off, the engine halted), and the SMU is sent `PowerDownSdma` (`0x0d`),
     as amdgpu does before a suspend. amdgpu instead keeps SDMA running for its own copies
     and page table updates, with the hardware power gating `sdma_v4_1_init_power_gating`
-    turns on powering it down while it is idle. This has not been run on the laptop yet.
+    turns on powering it down while it is idle. It ran on the laptop on 2026-11-26; what it
+    saves has not been measured.
 13. Once SDMA's traps have arrived, clears the flip status firmware's flips left on the
     first pipe, enables its flip interrupt and flips it to the surface it already shows, as amdgpu does when it first programs the
     plane, calling `logSync` first. Nothing on the screen changes; the flip waits for
@@ -349,7 +350,8 @@ five registers before and after. `soccg=0` on the boot command line leaves them 
 them. None of them is in the graphics core, so unlike the graphics engine's gating this is turned
 on again after a reset. A suspend or a reset turns it off, after the graphics engine's, by writing
 back what the registers held before, rather than clearing every enable as amdgpu's ungating does,
-so the hubs are set up again as they were at bind. This has not been run on the laptop yet.
+so the hubs are set up again as they were at bind. It ran on the laptop on 2026-11-26; what it
+saves has not been measured.
 
 In the laptop's Linux trace (lines 14941-14952) firmware had already turned on HDP's light sleep
 and the ATHUB's gating, and amdgpu turned on the rest; `PCIE_CNTL2` goes through the index pair,
@@ -1217,6 +1219,32 @@ still pending, which only a ring that did not drain leaves, never completes, and
 context is lost. Then the held clients go on. Only what bring-up reached is
 started again, and a part that fails is logged and the rest still run.
 
+### Blanking the panel
+
+Once `Output.blank` has the panel black and its backlight's PWM at zero, the driver
+switches the panel off as amdgpu's display core drops an eDP stream when the screen is put
+out (`switchPanel` in [amdgpu.cpp](amdgpu.cpp)): the first pipe's `Presenter` held as for a
+suspend, so flips and the cursor wait, then `Panel::switchOff`, which is the second half of
+step 3 of [Suspending](#suspending): the backlight enable off, the stream stopped at the next
+vertical blank, the sink waited on to go idle and put in D3, the PHY stopped and its encoder
+reset, the stream's front end disconnected, the panel's power off and the timing generator
+stopped. The SMU is then told how many displays are still lit, none unless a connector's
+display is, as `rv1_update_clocks` tells it when the last stream goes.
+
+Unblanking lights it again before the picture comes back, as waking lights it from step 7 of
+[Waking the display](#waking-the-display), with nothing before it but the link encoder's
+initialization (step 4's), since the rest of the engine is as it was: the schedule worked out
+for the panel beside the display pipe 1 shows, if it shows one, so the clocks and watermarks
+cover both; the panel's power on after eDP's minimum off time, its hot plug detect awaited and
+its link trained; the `Presenter` let go, still blanked; and the backlight enable on once the
+sink says it is ready. `Output.blank` then unblanks and lights the backlight's PWM.
+
+A suspend while the panel is off records what it records and leaves the panel off, and waking
+or a reset lights it as always; a switch waits for either to finish, and neither happens
+while the first pipe shows a monitor in place of a dark panel. `Switched the panel off` and
+`Lit the panel again in N ms` are logged. `paneloff=0` on the boot line leaves the panel
+powered behind the black, as before. Untried on the laptop.
+
 ### Checking without sleeping
 
 `amdgpucycle=1` on the boot command line has the driver, two seconds after bring-up
@@ -1852,8 +1880,9 @@ amdgpu's `dce_panel_cntl_set_backlight` writes the count itself, and so does
   trace read the pending bit set before amdgpu wrote anything, so a pending update that
   never clears is logged once rather than treated as a failure.
 - Blanking switches the backlight off, with a count of zero, once the timing generator
-  shows black, and unblanking switches it back on at its level once the picture is
-  back. A level set while blanked is shown on unblanking.
+  shows black, then switches the panel off ([Blanking the panel](#blanking-the-panel));
+  unblanking lights the panel again and switches the backlight back on at its level once
+  the picture is back. A level set while blanked is shown on unblanking.
 
 This drives the laptop's panel. The brightness keys are the compositor's; see
 [Brightness](../../services/windows.md#brightness).

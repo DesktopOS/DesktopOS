@@ -1183,12 +1183,21 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
     owner_ = 0;
     co_return SystemCallError::kUnexpected;
   }
+  timing_ = timing;
+  tmds_ = tmds;
   presenter_.setDeadlines(schedule.hub, std::move(plan.tiledDeadlines),
                           std::move(plan.compressedDeadlines));
   presenter_.start({timing.width, timing.height, pitch, surface_->gpu}, timing.pixelClockKhz);
   surface.cpu = surface_->cpu;
   surface.pitch = pitch;
   co_return SystemCallError::kSuccess;
+}
+
+std::optional<FetchedDisplay> PipeLighting::shown() const {
+  if (!owner_ || !pipe_.lit()) {
+    return std::nullopt;
+  }
+  return FetchedDisplay{timing_, tmds_, SurfaceTiling::kLinear, 0};
 }
 
 base::Async<bool> PipeLighting::putOut(const Connector &connector) {

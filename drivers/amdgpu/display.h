@@ -343,6 +343,12 @@ public:
   // if it changed.
   void showPanel(volatile uint8_t *scanout, Backlight *backlight);
 
+  // What blanking does past the picture and the backlight: `switchPanel(false)` once the output
+  // is black and dark, and `switchPanel(true)` before the picture comes back.
+  void onSwitch(std::function<base::Async<bool>(bool on)> switchPanel) {
+    switchPanel_ = std::move(switchPanel);
+  }
+
 private:
   template <typename Context> void answer(Context &context) const;
   void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
@@ -352,6 +358,7 @@ private:
   uint32_t generation_ = 1;
   volatile uint8_t *scanout_;
   Backlight *backlight_;
+  std::function<base::Async<bool>(bool on)> switchPanel_;
   base::Pageset frame_;
   base::Vmar frameMapping_;
   uint32_t *pixels_ = nullptr;

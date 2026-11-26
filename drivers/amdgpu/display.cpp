@@ -921,8 +921,9 @@ void PanelOutput::forget(const base::rpc::Server &caller) {
   showing_.forget(&caller);
 }
 
-// The panel shows black while firmware's timing keeps running. The backlight goes off once the
-// picture is black, and comes back on once the picture is back.
+// The panel shows black, and its backlight goes off once the picture is black; then the driver
+// switches the panel off (onSwitch). Unblanking lights it again first, and the backlight comes
+// back on once the picture is back.
 base::rpc::Handled PanelOutput::blank(BlankContext context) {
   auto blanked = context.params().getBlanked();
 
@@ -930,12 +931,18 @@ base::rpc::Handled PanelOutput::blank(BlankContext context) {
   // what was flushed, and a caller need not flush while the screen is dark. Without this, whatever
   // changed meanwhile stayed stale on the laptop until drawn over.
   if (!blanked) {
+    if (switchPanel_) {
+      (void)co_await switchPanel_(true);
+    }
     copy(0, 0, mode_.width, mode_.height);
     completeWrites();
   }
   co_await presenter_.blank(blanked);
   if (backlight_) {
     backlight_->light(!blanked);
+  }
+  if (blanked && switchPanel_) {
+    (void)co_await switchPanel_(false);
   }
   context.reply();
 }

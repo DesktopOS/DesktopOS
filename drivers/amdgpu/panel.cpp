@@ -261,17 +261,14 @@ base::Async<bool> Panel::wake() {
 
   // dcn10_link_encoder_hw_init, as restoreEngine runs it, with the hot plug pin switched on as
   // amdgpu's link encoder enables it.
-  if (!transmitter(atom::kActionInit, atom::kModeDp, kAllLanes, 0, "initializing the PHY")) {
+  if (!initializeLink()) {
     co_return false;
   }
-  mmio_.modify(aux(kAuxControl), kAuxHpdSelect | kAuxLsReadEnable, path_.hpd << kAuxHpdSelectShift);
-  mmio_.modify(aux(kAuxDphyRxControl0), kAuxRxReceiveWindow, 0);
   if (!(mmio_.read(hpd(kHpdControl)) & kHpdEnable)) {
     base::logInfo("The panel's hot plug pin %u was off; switching it on.", path_.hpd + 1);
     mmio_.modify(hpd(kHpdControl), 0, kHpdEnable);
   }
   mmio_.write(hpd(kHpdToggleFilter), kHpdToggleFilterCount);
-  mmio_.modify(link(kDigBeCntl), kDigHpdSelect, path_.hpd << kDigHpdSelectShift);
   if (!co_await powerPanel(true)) {
     co_return false;
   }
@@ -344,6 +341,16 @@ base::Async<bool> Panel::wake() {
   co_return true;
 }
 
+bool Panel::initializeLink() {
+  if (!transmitter(atom::kActionInit, atom::kModeDp, kAllLanes, 0, "initializing the PHY")) {
+    return false;
+  }
+  mmio_.modify(aux(kAuxControl), kAuxHpdSelect | kAuxLsReadEnable, path_.hpd << kAuxHpdSelectShift);
+  mmio_.modify(aux(kAuxDphyRxControl0), kAuxRxReceiveWindow, 0);
+  mmio_.modify(link(kDigBeCntl), kDigHpdSelect, path_.hpd << kDigHpdSelectShift);
+  return true;
+}
+
 bool Panel::setPixelClock() {
   mmio_.write(kDpDto0Modulo, dpReferenceHz_);
   uint32_t parameters[4] = {pixelClockKhz_ * 10,
@@ -355,6 +362,7 @@ bool Panel::setPixelClock() {
 
 base::Async<bool> Panel::startStream() {
   dark_ = false;
+  switchedOff_ = false;
   // The first front end on the first timing generator, with the mode's attributes.
   frontEnd_ = 0;
   dp_.setStreamAttributes(frontEnd_, 0, mode_);
@@ -504,6 +512,13 @@ base::Async<bool> Panel::powerDown() {
   linkState_.insert(linkState_.end(), hpdState.begin(), hpdState.end());
   dentist_ = mmio_.read(kDentistDispclkCntl);
   saved_ = true;
+  if (!switchedOff_) {
+    co_await switchOff();
+  }
+  co_return true;
+}
+
+base::Async<bool> Panel::switchOff() {
   logState("before switching the panel off");
 
   // core_link_disable_stream for eDP: the backlight off, then the stream, from the next vertical
@@ -533,6 +548,7 @@ base::Async<bool> Panel::powerDown() {
                       kOtgStopTimeout, std::chrono::microseconds(1000))) {
     base::logWarning("The timing generator did not stop.");
   }
+  switchedOff_ = true;
   logState("with the panel off");
   co_return true;
 }
@@ -629,15 +645,11 @@ base::Async<bool> Panel::restoreEngine() {
   restore(clocks_);
   gateClocks(mmio_);
 
-  // dcn10_link_encoder_hw_init: the PHY's initialization, the AUX channel's hot plug pin and
-  // receive window (dcn10_aux_initialize), and the DIG's hot plug pin (hpd_initialize).
-  if (!transmitter(atom::kActionInit, atom::kModeDp, kAllLanes, 0, "initializing the PHY")) {
+  // dcn10_link_encoder_hw_init, then the AUX PHY and hot plug settings recorded.
+  if (!initializeLink()) {
     co_return false;
   }
-  mmio_.modify(aux(kAuxControl), kAuxHpdSelect | kAuxLsReadEnable, path_.hpd << kAuxHpdSelectShift);
-  mmio_.modify(aux(kAuxDphyRxControl0), kAuxRxReceiveWindow, 0);
   restore(linkState_);
-  mmio_.modify(link(kDigBeCntl), kDigHpdSelect, path_.hpd << kDigHpdSelectShift);
 
   // dcn10_enable_power_gating_plane, then power_on_plane for the first pipe: its DPP (domain 1)
   // and DCHUBP (domain 0) on.

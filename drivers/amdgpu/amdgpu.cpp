@@ -271,6 +271,10 @@ constexpr const char *kSocCgOption = "soccg";
 // as if the machine had slept, without the power going: amdgpucycle=1. The panel goes dark and
 // comes back, which checks its power-down and power-up sequences on their own.
 constexpr const char *kCycleOption = "amdgpucycle";
+
+// paneloff=0 on the boot line leaves the panel powered while the screen is blank, as before the
+// driver switched it off (switchPanel).
+constexpr const char *kPanelOffOption = "paneloff";
 constexpr auto kCycleSettle = std::chrono::seconds(2);
 constexpr auto kCycleDark = std::chrono::seconds(1);
 
@@ -769,7 +773,10 @@ public:
 
     holdClients();
     co_await drain();
-    co_await stopDevice();
+    {
+      auto held = co_await panelPower_.lock();
+      co_await stopDevice();
+    }
     suspended_ = true;
     base::logInfo("Suspended %s.", name_.c_str());
     co_return true;
@@ -792,7 +799,9 @@ private:
     base::logSync();
     auto started = std::chrono::steady_clock::now();
 
+    auto held = co_await panelPower_.lock();
     auto restarted = co_await startDevice(false);
+    panelOff_ = false;
     if (restarted.lost) {
       base::logWarning("%zu submissions had not completed before the suspend; their contexts are "
                        "lost.",
@@ -1067,6 +1076,7 @@ private:
     base::logSync();
 
     holdClients();
+    auto held = co_await panelPower_.lock();
     co_await stopDevice();
 
     // gmc_v9_0_hw_fini's gart_disable, so neither hub keeps a translation or request across the
@@ -1121,6 +1131,7 @@ private:
 
     keptPower_ = true;
     auto restarted = co_await startDevice(true);
+    panelOff_ = false;
     resetting_ = false;
     resetDone_.notify();
     auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1243,6 +1254,9 @@ private:
     panelOutput_ =
         std::make_unique<PanelOutput>(*presenter_, carveOut_ + (scanout->address - memory.gpu),
                                       backlight_ ? &*backlight_ : nullptr);
+    if (base::commandLineOption(kPanelOffOption) != "0") {
+      panelOutput_->onSwitch([this](bool on) { return switchPanel(on); });
+    }
     display_ =
         std::make_unique<AmdDisplay>(executor_, *presenter_, *panelOutput_, callers_.displayGpu());
     callers_.show(*display_);
@@ -1513,10 +1527,16 @@ private:
     co_return lit;
   }
 
-  // What the hub needs to fetch the panel alone in its mode, in each layout (planPipe), logged.
+  // What the hub needs to fetch the panel in its mode, in each layout (planPipe), beside the
+  // display pipe 1 shows if it shows one, logged.
   PipePlan panelPlan() {
-    const FetchedDisplay alone[] = {{panel_->mode(), false, SurfaceTiling::kLinear, 0}};
-    auto plan = planPipe(alone, 0, clockLevels_);
+    std::vector<FetchedDisplay> displays = {{panel_->mode(), false, SurfaceTiling::kLinear, 0}};
+    if (lighting_) {
+      if (auto beside = lighting_->shown()) {
+        displays.push_back(*beside);
+      }
+    }
+    auto plan = planPipe(displays, 0, clockLevels_);
     if (!plan.bandwidth.supported) {
       base::logError("Not lighting the panel: the hub cannot fetch its mode (%s).",
                      plan.bandwidth.why.c_str());
@@ -1547,6 +1567,56 @@ private:
     }
     presenter_->setDeadlines(plan.schedule.hub, std::move(plan.tiledDeadlines),
                              std::move(plan.compressedDeadlines));
+    co_return lit;
+  }
+
+  // PanelOutput's blank, past the picture and the backlight. Off, the panel is switched off with
+  // its timing generator stopped (Panel::switchOff), as amdgpu's display core drops an eDP stream
+  // when the screen is put out, and the SMU told how many displays are left lit, as
+  // rv1_update_clocks tells it; the Presenter holds flips and the cursor meanwhile. On, it is lit
+  // again from nothing as waking lights it, without setting the rest of the engine up again, and
+  // left blanked for PanelOutput to unblank. Only the panel the first pipe shows, not while
+  // suspending, waking or resetting, and not with paneloff=0 on the boot line. False if nothing
+  // changed or it did not light.
+  base::Async<bool> switchPanel(bool on) {
+    auto held = co_await panelPower_.lock();
+    if (!panel_ || panel_->dark() || !presenter_ || !bios_ || suspended_ || resetting_ ||
+        (on != panelOff_)) {
+      co_return false;
+    }
+    auto started = std::chrono::steady_clock::now();
+    if (!on) {
+      co_await presenter_->suspend();
+      co_await panel_->switchOff();
+      panelOff_ = true;
+      auto displays = (lighting_ && lighting_->shown()) ? 1u : 0u;
+      Smu smu(mmio_);
+      auto answer = smu.send(smu10::kSetDisplayCount, displays);
+      if (!answer.ok()) {
+        base::logWarning("The SMU answered SetDisplayCount with %s (%x).",
+                         Smu::describe(answer.response), answer.response);
+      }
+      base::logInfo("Switched the panel off behind the blank screen; %u display(s) lit.", displays);
+      co_return true;
+    }
+
+    auto plan = panelPlan();
+    auto lit = plan.bandwidth.supported && panel_->initializeLink() &&
+               co_await lightPanel(std::move(plan), presenter_->mode(), false);
+    co_await presenter_->resume();
+    if (lit) {
+      co_await panel_->lightBacklight(true);
+    }
+    panelOff_ = false;
+    auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started)
+                    .count();
+    if (lit) {
+      base::logInfo("Lit the panel again in %lld ms.", static_cast<long long>(took));
+    } else {
+      base::logError("The panel did not light again after the blank screen (%lld ms).",
+                     static_cast<long long>(took));
+    }
     co_return lit;
   }
 
@@ -4581,6 +4651,10 @@ private:
   // What lights the connectors' displays, once startLighting has what it needs.
   std::unique_ptr<PipeLighting> lighting_;
   std::string panelWhy_ = "the video BIOS has not been read yet";
+  // Held while the panel is switched off or on, and by suspending, waking and resetting, which
+  // switch it themselves; and whether blanking switched it off, which waking or a reset undoes.
+  base::AsyncMutex panelPower_{executor_};
+  bool panelOff_ = false;
   // How far bring-up got, which resume repeats.
   bool pspStarted_ = false;
   bool computePolling_ = false;

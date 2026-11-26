@@ -235,6 +235,9 @@ public:
   // The pipe's Presenter, whose flip interrupt the driver passes on.
   Presenter &pipePresenter() { return presenter_; }
 
+  // The display the pipe shows, as the schedule counts it, if it is lit.
+  std::optional<FetchedDisplay> shown() const;
+
 private:
   // The panel's mode and this display's together.
   std::vector<FetchedDisplay> displaysWith(const display::Timing &timing, bool hdmi) const;
@@ -250,5 +253,8 @@ private:
   // The connector the pipe shows, by identifier, and the surface it scans out.
   uint32_t owner_ = 0;
   std::optional<CarveOutRange> surface_;
+  // The mode it was lit in, and whether over TMDS.
+  display::Timing timing_;
+  bool tmds_ = false;
 };
 } // namespace desktop::amdgpu
