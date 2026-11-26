@@ -488,6 +488,15 @@ NativeContext::Object *NativeContext::object(uint32_t resourceId) {
   return (found == objects_.end()) ? nullptr : found->second.get();
 }
 
+volatile uint8_t *NativeContext::fenceAt(const drm_amdgpu_cs_chunk_fence &fence) {
+  auto *found = object(fence.handle);
+  if (!found || (fence.offset % sizeof(uint64_t)) ||
+      (uint64_t{fence.offset} + sizeof(uint64_t) > found->buffer->size())) {
+    return nullptr;
+  }
+  return found->buffer->cpu() + fence.offset;
+}
+
 const base::Pageset *NativeContext::view(Object &object, MemoryCache &cache) {
   const auto &buffer = *object.buffer;
   if (buffer.heap() == Buffer::Heap::kGtt) {
@@ -607,8 +616,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
 
   std::vector<IndirectBuffer> buffers;
   std::vector<std::pair<uint32_t, uint32_t>> dependencies;
-  Buffer *fenceBuffer = nullptr;
-  uint64_t fenceOffset = 0;
+  std::optional<drm_amdgpu_cs_chunk_fence> userFence;
   bool listed = false;
   for (uint32_t index = 0; index < request.num_chunks; ++index) {
     Descriptor descriptor;
@@ -661,13 +669,10 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
                                 "fence's chunk is too small");
       }
       memcpy(&fence, data, sizeof(fence));
-      auto *found = object(fence.handle);
-      if (!found || (fence.offset % sizeof(uint64_t)) ||
-          (uint64_t{fence.offset} + sizeof(uint64_t) > found->buffer->size())) {
+      if (!fenceAt(fence)) {
         co_return fail(-EINVAL, "its user fence is not in a buffer of this context");
       }
-      fenceBuffer = found->buffer;
-      fenceOffset = fence.offset;
+      userFence = fence;
       break;
     }
     case AMDGPU_CHUNK_ID_DEPENDENCIES: {
@@ -711,10 +716,19 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     co_await device_.retired;
   }
 
+  // The fence's buffer is found again past the last wait. A release meanwhile, which a resource's
+  // destroy makes without the command lock, waits only for work already issued, which this
+  // submission is not, so the buffer may be gone. Nothing waits from here to ring.submit, so a
+  // later release counts this submission and keeps the memory until it completes, after the fence
+  // is written.
+  volatile uint8_t *at = nullptr;
+  if (userFence && !(at = fenceAt(*userFence))) {
+    co_return fail(-EINVAL, "its user fence's buffer was released");
+  }
+
   auto written = std::make_shared<uint32_t>(0);
   std::function<void()> retired;
-  if (fenceBuffer) {
-    auto *at = fenceBuffer->cpu() + fenceOffset;
+  if (at) {
     retired = [at, written] {
       *reinterpret_cast<volatile uint64_t *>(at) = *written;
       publish();

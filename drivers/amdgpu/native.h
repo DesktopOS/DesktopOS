@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -202,6 +203,9 @@ private:
   int queryFenceStatus(const uint8_t *command);
 
   Object *object(uint32_t resourceId);
+  // Where the processor writes the user fence `fence` names, or null if it is not an aligned 64-bit
+  // word within a buffer of this context.
+  volatile uint8_t *fenceAt(const drm_amdgpu_cs_chunk_fence &fence);
   // Revokes the client's view of the object's memory and frees it. The GPU must be done with it.
   void free(Object &object);
 
