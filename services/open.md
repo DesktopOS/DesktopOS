@@ -147,7 +147,7 @@ opens the application with the entry's arguments as one of its manifest's entrie
 its running instance if it declares a single one. Keeping an entry again by its id replaces it,
 `Open.forgetEntry` forgets it, as a person can on the
 [Privacy page](../apps/settings/README.md#privacy), and `Open.entries` lists them. Flatpak's
-DynamicLauncher portal, which Linux browsers use for web applications, is the model: the system
+DynamicLauncher portal, which Chromium uses for web applications there, is the model: the system
 writes the entry, and the entry can only start the application that asked for it.
 
 - **An entry opens only its application.** Its arguments are ones the application gave itself, over
