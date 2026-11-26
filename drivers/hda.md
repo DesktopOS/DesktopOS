@@ -29,14 +29,30 @@ by their maximum gain; volume attenuation is owned by the Audio service.
 
 The ALC215 initialization programs its headphone depop sequencer and restores
 saved analog controls. Pins are powered, their connection selectors are set, and
-EAPD-capable outputs enable their external amplifier. Jack presence is polled on
-a 100 ms timer. A detected headphone mutes the speaker and enables the headphone
-pin; unplugging reverses that routing. ALC215 headphone activation includes the
+EAPD-capable outputs enable their external amplifier. A headphone pin able to send
+unsolicited responses is told to, tagged with the pin, and each one has the jack read
+again; one that cannot is read every 100 ms, and so is every one with `jackpoll=1` on
+the boot line. The laptop's headphone pin can. A detected headphone mutes the speaker
+and enables the headphone pin; unplugging reverses that routing. ALC215 headphone activation includes the
 amplifier's low-power transition and settling waits, so switching can take longer
 than the polling interval. The hardware route remains independent of the master
 volume and mute settings. Microphone recording, headset buttons, mute LEDs,
 and in-place recovery after failure are not implemented. Suspend and resume are in
 [the drivers' table](README.md#suspend-and-resume).
+
+Once nothing has played for ten seconds, the analog codec's audio function group goes to
+D3, as Linux's runtime power saving takes a codec down. On the ALC215 it first follows
+Linux's `alc225_shutup`: the headset jack's pull-down on and, with headphones in, their
+output muted and then their pin off, with its settling waits. Then each routed pin's
+external amplifier and output go off. The jack is still read while the codec is down, so
+the output's name follows it, and the codec is routed for it as it comes back up.
+Configuring the next stream brings the group back to D0 and, as Linux's `alc_resume`
+does, waits 150 ms against pops before setting the routes up again and routing for the
+jack; the headphone depop sequence runs only at binding and waking, as Linux's
+`alc225_init` has it. The first power-down is logged; later ones are at debug level. A
+stream started after the codec went down therefore begins 150 ms later, more with
+headphones in. Under QEMU the cycle was checked with the idle time shortened for one run
+(2026-11-26); on the laptop it is untried.
 
 Binding and resuming reset the controller and wait up to 100 ms after the link leaves
 reset for a codec to ask for an address, which the specification allows 521 µs but a
@@ -59,14 +75,14 @@ codec has no ELD buffer; its vendor verbs give the endpoint's contents instead (
 `atihdmi.c`): the display's short audio descriptor for LPCM, and on revision 3 its name and
 the manufacturer and product its EDID gives. A pin plays to a display whose description is
 valid and whose LPCM takes two channels at 48 kHz. Each pin's unsolicited responses are on,
-tagged with the pin, and on this controller they interrupt, unlike the analog codec's, whose
-jack is polled; each one has every pin read again. Linux's driver learns of displays from the
+tagged with the pin, and each one has every pin read again. Linux's driver learns of displays from the
 GPU's driver instead, so until the codec has sent one, which only a display's change prompts,
 its pins are also read every two seconds. Each change is logged with what found it (`at
 discovery`, `polling` or `an unsolicited response`), and the first unsolicited response ends
 the polling; `hdmipoll=0` on the boot line leaves it out. The controller takes unsolicited responses into its response ring only with
-`GCTL`'s UNSOL bit, which the driver sets as Linux's `azx_init_chip` does. Whether the laptop's
-codec sends one when a display comes or goes is untried. A session sets up its pin's converter as
+`GCTL`'s UNSOL bit, which the driver sets as Linux's `azx_init_chip` does, and interrupts for
+them on a controller whose codec has a pin told to send them. The laptop's HDMI codec sends one
+when a display comes or goes. A session sets up its pin's converter as
 Linux prepares an HDMI stream: digital output on for PCM, two channels in the first two
 slots and none in the rest, the audio InfoFrame's channel allocation for front left and
 right, AMD's 180 ramp and no high bit rate, then the format and stream tag.

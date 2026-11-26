@@ -57,6 +57,8 @@ constexpr size_t kCorbCtl = 0x4c, kCorbStatus = 0x4d, kCorbSize = 0x4e;
 constexpr size_t kRirbBase = 0x50, kRirbWp = 0x58, kRirbCount = 0x5a;
 constexpr size_t kRirbCtl = 0x5c, kRirbStatus = 0x5d, kRirbSize = 0x5e;
 constexpr uint8_t kRun = 2, kStreamStatus = 0x1c;
+// How long the analog codec stays powered with nothing playing.
+constexpr uint64_t kCodecIdleMicroseconds = 10'000'000;
 uint64_t now() {
   timespec time{};
   clock_gettime(CLOCK_MONOTONIC, &time);
@@ -79,8 +81,8 @@ struct Completion {
 };
 struct BoundDevice {
   explicit BoundDevice(base::Executor &executor)
-      : executor(executor), controls(executor), pinsChanged(executor), resumed(executor),
-        streamStarted(executor), outputsChanged(executor) {}
+      : executor(executor), controls(executor), idleChanged(executor), pinsChanged(executor),
+        resumed(executor), streamStarted(executor), outputsChanged(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   std::string name;
@@ -94,7 +96,7 @@ struct BoundDevice {
   // holds its DMA pool.
   base::Device access;
   base::Interrupt interrupt;
-  base::Timer timer, jackTimer;
+  base::Timer timer, jackTimer, idleTimer;
   uint8_t *pool = nullptr;
   const uint8_t *samples = nullptr;
   uint64_t address = 0, nextLease = 0;
@@ -109,9 +111,21 @@ struct BoundDevice {
     uint32_t pinCaps, pinAmp, dacAmp;
     uint8_t gain;
     bool headphone, speaker;
+    // A headphone jack that says when something is plugged in or out, with an unsolicited response.
+    bool announces;
   };
   std::vector<Route> routes;
-  bool jackKnown = false, headphonePresent = false;
+  // Whether headphonePresent has been read, and whether the codec is routed for it.
+  bool jackKnown = false, headphonePresent = false, routed = false;
+  // Whether a headphone jack is polled, which one that announces its changes is not unless
+  // jackpoll=1 is on the boot line.
+  bool jackPolled = false;
+  // The analog codec's audio function group is in D0. Once nothing has played since `idleSince`
+  // for kCodecIdleMicroseconds it goes to D3 until the next stream is configured; `idleChanged` is
+  // told when a stream ends, the codec powers up and the device fails.
+  bool powered = true, poweredDownBefore = false;
+  uint64_t idleSince = 0;
+  base::Waiters idleChanged;
   // An AMD GPU's HDMI codec, and whether it is revision 3 or later, which maps channels one at a
   // time and describes the display in full. Its ports are the display engine's audio endpoints, a
   // pin and the converter wired to it each, with what the display lit there says of itself; `port`
@@ -246,6 +260,7 @@ struct BoundDevice {
     owner = nullptr;
     timer = {};
     jackTimer = {};
+    idleTimer = {};
     interrupt = {};
     for (auto &slot : slots) {
       slot.canceled = true;
@@ -254,6 +269,7 @@ struct BoundDevice {
     streamStarted.notify();
     outputsChanged.notify();
     pinsChanged.notify();
+    idleChanged.notify();
   }
   // Reads every response the controller has written since the last read: the codec's reply to the
   // command waiting, or an unsolicited response, kept for watchPins.
@@ -272,9 +288,8 @@ struct BoundDevice {
       }
       if (extended & 0x10) {
         if (!heard)
-          base::logInfo("%s: the codec sends unsolicited responses (%#x); its pins are no longer "
-                        "polled.",
-                        name.c_str(), result);
+          base::logInfo("%s: the codec sends unsolicited responses (%#x)%s.", name.c_str(), result,
+                        hdmi ? "; its pins are no longer polled" : "");
         heard = true;
         unsolicited.push_back(result);
         pinsChanged.notify();
@@ -284,8 +299,8 @@ struct BoundDevice {
     }
   }
   // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controllers too;
-  // immediate commands are optional in HDA and are not used. Replies are polled, and so are
-  // unsolicited responses, except on an HDMI codec, whose controller interrupts for them.
+  // immediate commands are optional in HDA and are not used. Replies are polled; unsolicited
+  // responses interrupt, on a controller whose codec has pins told to send them.
   base::Async<uint32_t> verb(uint8_t node, uint16_t operation, uint16_t value = 0) {
     require(!dead, "HDA device is unavailable");
     uint32_t command =
@@ -365,12 +380,21 @@ struct BoundDevice {
     co_await updateCoefficient(0x20, 0x4a, 0x8000, 0);
     co_return true;
   }
+  // Reads the headphone jack, publishes the output it names, and routes the codec for it unless
+  // the codec is powered down, in which case powerUp routes it.
   base::Async<bool> route() {
     bool present = false;
     for (auto &output : routes)
       if (output.headphone && (output.pinCaps & 4))
         present |= (co_await verb(output.pin, 0xf09) & 0x80000000) != 0;
-    if (jackKnown && present == headphonePresent)
+    if (!jackKnown || present != headphonePresent) {
+      headphonePresent = present;
+      jackKnown = true;
+      routed = false;
+      base::logInfo("%s: audio routed to %s.", name.c_str(), present ? "headphones" : "speakers");
+      publishAnalog();
+    }
+    if (routed || !powered)
       co_return true;
     if (codecId == 0x10ec0215 && present) {
       // Bring the headphone amplifier up in its low-power mode before enabling the pin.
@@ -391,10 +415,72 @@ struct BoundDevice {
         co_await verb(output.pin, 0x300, enabled ? 0xb000 : 0xb080);
       co_await verb(output.pin, 0x707, enabled ? (output.headphone ? 0xc0 : 0x40) : 0);
     }
-    headphonePresent = present;
-    jackKnown = true;
-    base::logInfo("%s: audio routed to %s.", name.c_str(), present ? "headphones" : "speakers");
-    publishAnalog();
+    routed = true;
+    co_return true;
+  }
+  // Each route's pin selection, unsolicited response, external amplifier (EAPD) and DAC gain, as
+  // binding and powering the codec up set them. A jack that announces its changes tags them with
+  // its pin.
+  base::Async<bool> configureRoutes() {
+    for (auto &output : routes) {
+      co_await verb(output.pin, 0x701, output.selection);
+      co_await verb(output.pin, 0x708,
+                    output.announces ? static_cast<uint16_t>(0x80 | (output.pin & 0x3f)) : 0);
+      if (output.pinCaps & 0x10000)
+        co_await verb(output.pin, 0x70c, 2);
+      if (output.dacAmp)
+        co_await verb(output.dac, 0x300, 0xb000 | output.gain);
+    }
+    co_return true;
+  }
+  // Puts the analog codec's function group in D3, after Linux's alc225_shutup on the ALC215: the
+  // headset jack's pull-down on and, with headphones in, their output muted and then their pin
+  // off, with its settling waits; then each routed pin's external amplifier and output off. The
+  // jack is still read, and the codec is routed again as it powers up.
+  base::Async<bool> powerDown() {
+    if (codecId == 0x10ec0215) {
+      co_await updateCoefficient(0x20, 0x4a, 0, 3u << 10);
+      if (headphonePresent) {
+        require(co_await pause(2000), "HDA headphone timer failed");
+        co_await verb(0x21, 0x300, 0xb080);
+        require(co_await pause(75000), "HDA headphone timer failed");
+        co_await verb(0x21, 0x707, 0);
+        require(co_await pause(75000), "HDA headphone timer failed");
+      }
+    }
+    for (auto &output : routes) {
+      if (output.pinCaps & 0x10000)
+        co_await verb(output.pin, 0x70c, 0);
+      co_await verb(output.pin, 0x707, 0);
+    }
+    co_await verb(afg, 0x705, 3);
+    powered = false;
+    routed = false;
+    if (!poweredDownBefore)
+      base::logInfo("%s: powered the codec down after %llu s with nothing playing.", name.c_str(),
+                    static_cast<unsigned long long>(kCodecIdleMicroseconds / 1000000));
+    else
+      base::logDebug("%s: powered the codec down.", name.c_str());
+    poweredDownBefore = true;
+    co_return true;
+  }
+  // Brings the function group back to D0 and sets the codec up again, as Linux's alc_resume does
+  // when a codec wakes from runtime suspend: after its 150 ms wait against pops, the routes, then
+  // the routing for the jack, which on the ALC215 brings headphones up through their low-power
+  // mode. The headphone depop sequence runs only at binding and waking, as Linux's alc225_init
+  // has it.
+  base::Async<bool> powerUp() {
+    co_await verb(afg, 0x705, 0);
+    for (unsigned waited = 0; ((co_await verb(afg, 0xf05)) & 0xf0) != 0; ++waited) {
+      require(waited < 100, "HDA codec did not power up");
+      require(co_await pause(1000), "HDA power timer failed");
+    }
+    require(co_await pause(150000), "HDA power timer failed");
+    co_await configureRoutes();
+    powered = true;
+    co_await route();
+    base::logDebug("%s: powered the codec up.", name.c_str());
+    idleChanged.notify();
     co_return true;
   }
   // An HDMI port's output identifier, which names its pin.
@@ -623,6 +709,8 @@ struct BoundDevice {
     auto nodes = co_await parameter(afg, 4);
     unsigned begin = (nodes >> 16) & 0xff, count = nodes & 0xff;
     require(begin + count <= 128, "HDA widget range is invalid");
+    powered = true;
+    routed = false;
     for (unsigned node = begin; node < begin + count; ++node) {
       auto caps = co_await parameter(node, 9);
       if (caps & (1 << 10))
@@ -656,8 +744,10 @@ struct BoundDevice {
         auto amp = dacCaps & 4 ? co_await parameter(dacCaps & 8 ? dac : afg, 0x12) : 0;
         auto pinAmp = caps & 4 ? co_await parameter(caps & 8 ? node : afg, 0x12) : 0;
         auto gain = static_cast<uint8_t>(std::min(amp & 0x7f, (amp >> 8) & 0x7f));
+        // Bit 7 of the widget's capabilities: it can send unsolicited responses.
+        bool announces = kind == 2 && (pinCaps & 4) && (caps & (1 << 7));
         routes.push_back({static_cast<uint8_t>(node), dac, static_cast<uint8_t>(selection), pinCaps,
-                          pinAmp, amp, gain, kind == 2, kind == 1});
+                          pinAmp, amp, gain, kind == 2, kind == 1, announces});
         break;
       }
     }
@@ -669,17 +759,19 @@ struct BoundDevice {
                               [](const Route &r) { return r.pin == 0x21 && r.dac == 3; }),
               "ALC215 speaker/headphone topology does not match this laptop");
     }
+    co_await configureRoutes();
     for (auto &output : routes) {
-      co_await verb(output.pin, 0x701, output.selection);
-      co_await verb(output.pin, 0x708, 0); // Jack polling, no unsolicited response queue.
-      if (output.pinCaps & 0x10000)
-        co_await verb(output.pin, 0x70c, 2);
-      if (output.dacAmp)
-        co_await verb(output.dac, 0x300, 0xb000 | output.gain);
-      base::logInfo("%s: codec %#x subsystem %#x, %s pin %#x -> DAC %#x (gain %u).", name.c_str(),
+      base::logInfo("%s: codec %#x subsystem %#x, %s pin %#x -> DAC %#x (gain %u%s).", name.c_str(),
                     codecId, subsystem, output.headphone ? "headphone" : "speaker", output.pin,
-                    output.dac, output.gain);
+                    output.dac, output.gain,
+                    output.announces            ? ", jack announces changes"
+                    : (output.pinCaps & 4) != 0 ? ", jack polled"
+                                                : "");
     }
+    jackPolled = std::any_of(routes.begin(), routes.end(), [](const Route &r) {
+      return r.headphone && (r.pinCaps & 4) &&
+             (!r.announces || base::commandLineOption("jackpoll") == "1");
+    });
     // Enable EAPD and establish the DAC paths before the vendor amplifier settling sequence.
     if (codecId == 0x10ec0215)
       co_await initializeHeadphone();
@@ -696,7 +788,8 @@ struct BoundDevice {
     write<uint32_t>(kGctl, 1);
     require(co_await wait<uint32_t>(kGctl, 1, 1), "HDA controller did not leave reset");
     // Unsolicited responses taken into the response ring, as Linux's azx_init_chip has them;
-    // otherwise the controller drops them. Only the HDMI codec's pins are told to send any.
+    // otherwise the controller drops them. Only an HDMI codec's pins and a headphone jack able to
+    // are told to send any.
     constexpr uint32_t kAcceptUnsolicited = 1u << 8;
     write<uint32_t>(kGctl, read<uint32_t>(kGctl) | kAcceptUnsolicited);
     // Codecs ask for an address within 521 us of the link leaving reset. One just given power
@@ -742,11 +835,16 @@ struct BoundDevice {
     write<uint8_t>(kRirbCtl, 3);
     write<uint8_t>(kCorbCtl, 2);
     co_await discover();
-    // An HDMI codec's unsolicited responses, which say a display came or went, interrupt as the
-    // controller's own; the analog codec's jack is polled.
-    write<uint32_t>(kIntctl, uint32_t{1} << 31 | (hdmi ? uint32_t{1} << 30 : 0) |
+    // Unsolicited responses, an HDMI codec's saying a display came or went and a headphone jack's
+    // that it changed, interrupt as the controller's own.
+    write<uint32_t>(kIntctl, uint32_t{1} << 31 | (announces() ? uint32_t{1} << 30 : 0) |
                                  uint32_t{1} << streamIndex);
     co_return true;
+  }
+  // Whether any pin sends unsolicited responses.
+  bool announces() const {
+    return hdmi ||
+           std::any_of(routes.begin(), routes.end(), [](const Route &r) { return r.announces; });
   }
 
   // AMD's controller needs coherent DMA snooping for write-back cached rings and samples, and
@@ -818,6 +916,8 @@ struct BoundDevice {
           require(co_await wait<uint8_t>(stream, kRun, kRun), "HDA stream did not start");
         }
         started = true;
+        idleSince = now();
+        idleChanged.notify();
       } catch (const std::exception &error) {
         base::logError("%s: did not start again after waking: %s.", name.c_str(), error.what());
         shutdown();
@@ -922,6 +1022,8 @@ struct BoundDevice {
     retirePayload();
     prepared = false;
     owner = nullptr;
+    idleSince = now();
+    idleChanged.notify();
     co_return SystemCallError::kSuccess;
   }
 };
@@ -981,6 +1083,7 @@ base::Task watchdog(BoundDevice &device) {
     }
   }
 }
+// A headphone jack that does not announce its changes is read every 100 ms.
 base::Task watchJack(BoundDevice &device) {
   try {
     while (!device.dead) {
@@ -999,7 +1102,7 @@ base::Task watchJack(BoundDevice &device) {
   }
 }
 // An HDMI codec's unsolicited responses say a port's display, or what it was told of it, changed:
-// every port is read again.
+// every port is read again. The analog codec's say a jack changed, and the jack is read again.
 base::Task watchPins(BoundDevice &device) {
   try {
     while (!device.dead) {
@@ -1010,11 +1113,44 @@ base::Task watchPins(BoundDevice &device) {
       for (auto response : std::exchange(device.unsolicited, {}))
         base::logDebug("%s: unsolicited response %#x.", device.name.c_str(), response);
       auto held = co_await device.controls.lock();
-      if (!device.dead)
+      if (device.dead)
+        continue;
+      if (device.hdmi)
         co_await device.sensePorts("an unsolicited response");
+      else
+        co_await device.route();
     }
   } catch (const std::exception &error) {
-    base::logError("%s: reading its displays failed: %s.", device.name.c_str(), error.what());
+    base::logError("%s: %s failed: %s.", device.name.c_str(),
+                   device.hdmi ? "reading its displays" : "headphone detection", error.what());
+    device.shutdown();
+  }
+}
+// Powers the analog codec down once nothing has played for kCodecIdleMicroseconds; configuring
+// the next stream powers it up.
+base::Task sleepWhenIdle(BoundDevice &device) {
+  try {
+    while (!device.dead) {
+      if (device.owner || !device.powered || device.suspended) {
+        co_await device.idleChanged;
+        continue;
+      }
+      auto idle = now() - device.idleSince;
+      if (idle < kCodecIdleMicroseconds) {
+        device.idleTimer.setAfter(std::chrono::microseconds(kCodecIdleMicroseconds - idle));
+        auto status = co_await base::Awaitable(device.executor, device.idleTimer.handle());
+        if (device.dead)
+          co_return;
+        require(status == SystemCallError::kSuccess, "HDA idle timer failed");
+        continue;
+      }
+      auto held = co_await device.controls.lock();
+      if (!device.dead && !device.owner && device.powered && !device.suspended &&
+          now() - device.idleSince >= kCodecIdleMicroseconds)
+        co_await device.powerDown();
+    }
+  } catch (const std::exception &error) {
+    base::logError("%s: powering the codec down failed: %s.", device.name.c_str(), error.what());
     device.shutdown();
   }
 }
@@ -1100,6 +1236,8 @@ public:
         if (listed->identifier == device_.portIdentifier(device_.ports[index]))
           device_.port = index;
       }
+      if (!device_.powered)
+        co_await device_.powerUp();
       co_await device_.configureStream(frames);
     } catch (const std::exception &error) {
       base::logError("%s: audio configuration failed: %s.", device_.name.c_str(), error.what());
@@ -1452,7 +1590,9 @@ public:
           bound->dmaMapping.map(bound->dma, kDmaSize, MemoryPermissions::kReadWrite));
       bound->timer = base::Timer::create();
       bound->jackTimer = base::Timer::create();
+      bound->idleTimer = base::Timer::create();
       co_await bound->initialize();
+      bound->idleSince = now();
     } catch (const std::exception &error) {
       base::logWarning("Declining %s: %s.", bound->name.c_str(), error.what());
       bound->shutdown();
@@ -1466,13 +1606,18 @@ public:
     bound->providerServer->start();
     executor_.spawn(pump(*bound));
     executor_.spawn(watchdog(*bound));
-    if (bound->hdmi) {
+    if (bound->announces()) {
       executor_.spawn(watchPins(*bound));
+    }
+    if (bound->hdmi) {
       if (base::commandLineOption("hdmipoll") != "0") {
         executor_.spawn(pollPins(*bound));
       }
     } else {
-      executor_.spawn(watchJack(*bound));
+      if (bound->jackPolled) {
+        executor_.spawn(watchJack(*bound));
+      }
+      executor_.spawn(sleepWhenIdle(*bound));
     }
     base::logInfo("Took %s: HDA codec %#x, output stream %u, stereo S16 at 48000 Hz.",
                   bound->name.c_str(), bound->codecId, bound->streamIndex);
