@@ -21,11 +21,16 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <chrono>
+#include <ctime>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
+#include <pci.capnp.h>
+#include <pci.rpc.h>
 #include <pci/pci.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -78,6 +83,7 @@ constexpr size_t kConfig2 = 0x53;
 constexpr size_t kConfig3 = 0x54;
 constexpr size_t kConfig5 = 0x56;
 constexpr size_t kPhyStatus = 0x6c;
+constexpr size_t kPowerManagementControl = 0x6f;
 constexpr size_t kEriData = 0x70;
 constexpr size_t kEriAccess = 0x74;
 constexpr size_t kEphyAccess = 0x80;
@@ -132,6 +138,16 @@ constexpr uint8_t kReadyToL23 = 0x02;
 constexpr uint8_t kPfmEnable = 0x40;
 constexpr uint8_t kTransmit10MPowerSave = 0x80;
 constexpr uint8_t kPfmD3ColdEnable = 0x40;
+
+// Waking from D3 when a link comes up: Config3's LinkUp, Config2's PME_SIGNAL, which lets the chip
+// signal a PME, and the bits keeping its PLL running in D3hot and D3cold, without which the PHY
+// cannot see a link (Linux's __rtl8169_set_wol for WAKE_PHY and rtl_set_d3_pll_down).
+constexpr uint8_t kWakeOnLinkUp = 0x10;
+constexpr uint8_t kPmeSignal = 0x20;
+constexpr uint8_t kD3NoPllDown = 0xc0;
+
+// How long the link stays down before the chip is put to sleep: Linux's rtl8169_runtime_idle.
+constexpr auto kSleepAfter = std::chrono::seconds(10);
 constexpr uint8_t kNowIsOob = 0x80;
 constexpr uint8_t kFifosEmpty = 0x30;
 constexpr uint8_t kLinkListReady = 0x02;
@@ -203,6 +219,8 @@ void pause(std::chrono::microseconds duration) {
   usleep(static_cast<useconds_t>(duration.count()));
 }
 
+std::chrono::steady_clock::time_point now() { return std::chrono::steady_clock::now(); }
+
 class Controller : public ethernet::Device {
 public:
   Controller(base::Executor &executor, std::string name)
@@ -211,7 +229,8 @@ public:
                 .transmitBuffers = kRingSize,
                 .bufferSize = kBufferSize,
                 .receiveOffset = 0,
-                .headroom = 0}) {}
+                .headroom = 0}),
+        idleTimer(base::Timer::create()), linkMoved(executor), awoke(executor) {}
 
   base::Pageset configurationPages;
   base::Vmar configurationMapping;
@@ -237,6 +256,21 @@ public:
   bool dash = false;
   uint16_t cPlus = 0;
 
+  // PciBus's channel for the function, through which it sleeps in D3hot while its link is down,
+  // until the link comes up. `sleepable` is cleared by DASH, and by PciBus refusing.
+  std::unique_ptr<base::rpc::Client> busTransport;
+  std::unique_ptr<rpc::PciFunction::Client> bus;
+  bool sleepable = false;
+  bool sleeping = false;
+  bool systemSuspended = false;
+  std::chrono::steady_clock::time_point linkDownSince = now();
+  base::Timer idleTimer;
+  // Told when the link changes, the machine suspends or resumes, and the device wakes; `awoke`
+  // when a sleep has ended and the device runs again.
+  base::Waiters linkMoved;
+  base::Waiters awoke;
+  uint8_t wakeSaved[3] = {};
+
   // Ring positions, counted rather than wrapped. Posted receive descriptors are
   // [receiveTaken, receivePosted); queued transmit descriptors [transmitTaken, transmitQueued).
   uint32_t receivePosted = 0;
@@ -249,6 +283,7 @@ public:
   bool initialize();
   bool collect();
   void readLink();
+  base::Async<bool> sleepUntilLink();
 
   template <typename T> T read(size_t offset) const {
     return *reinterpret_cast<volatile T *>(registers + offset);
@@ -367,6 +402,7 @@ private:
   void configurePhy();
   void start();
   void setTransmitLowPower(uint8_t phyStatus);
+  void armLinkWake(bool armed);
 };
 
 uint32_t Controller::eriRead(uint32_t address, uint32_t type) {
@@ -711,6 +747,11 @@ void Controller::start() {
 
 // The link is read again here in case the chip did not report a change while it was stopped.
 bool Controller::opened() {
+  // leaveSleep opens it again once it is awake.
+  if (asleep()) {
+    return true;
+  }
+
   start();
   enableInterrupts();
   readLink();
@@ -720,6 +761,11 @@ bool Controller::opened() {
 // Linux's rtl8169_cleanup: stop receiving, let the FIFOs drain and reset, which takes back every
 // descriptor. The PHY and the address are untouched, so link changes are still reported.
 bool Controller::reclaim() {
+  if (asleep()) {
+    clearRings();
+    return true;
+  }
+
   disableInterrupts();
   write<uint16_t>(kInterruptStatus, 0xffff);
   read<uint8_t>(kChipCommand);
@@ -738,6 +784,15 @@ bool Controller::reclaim() {
 // Stopped as halt() stops it, which also tells the management firmware the driver has gone, as
 // Linux does on suspending. The chip loses power and its rings with it.
 base::Async<bool> Controller::suspendDevice() {
+  systemSuspended = true;
+  linkMoved.notify();
+  if (sleeping) {
+    (void)co_await bus->wakeRequest().send();
+    while (sleeping && !dead()) {
+      co_await awoke;
+    }
+  }
+
   halt();
   clearRings();
   co_return true;
@@ -760,10 +815,91 @@ base::Async<bool> Controller::resumeDevice() {
 
   clearRings();
   readLink();
+  systemSuspended = false;
+  linkDownSince = now();
+  linkMoved.notify();
   co_return true;
 }
 
+// Before the chip sleeps, waking on a link coming up is armed, with the settings it replaces kept;
+// after, they are put back.
+void Controller::armLinkWake(bool armed) {
+  write<uint8_t>(kConfigurationLock, kUnlock);
+  if (armed) {
+    wakeSaved[0] = read<uint8_t>(kConfig2);
+    wakeSaved[1] = read<uint8_t>(kConfig3);
+    wakeSaved[2] = read<uint8_t>(kPowerManagementControl);
+    modify<uint8_t>(kConfig2, 0, kPmeSignal);
+    modify<uint8_t>(kConfig3, 0, kWakeOnLinkUp);
+    modify<uint8_t>(kPowerManagementControl, 0, kD3NoPllDown);
+  } else {
+    modify<uint8_t>(kConfig2, kPmeSignal, wakeSaved[0] & kPmeSignal);
+    modify<uint8_t>(kConfig3, kWakeOnLinkUp, wakeSaved[1] & kWakeOnLinkUp);
+    modify<uint8_t>(kPowerManagementControl, kD3NoPllDown, wakeSaved[2] & kD3NoPllDown);
+  }
+  write<uint8_t>(kConfigurationLock, kLock);
+}
+
+// Linux's runtime suspend for a link that stayed down (rtl8169_runtime_suspend): the chip stopped
+// as halt() stops it, which tells the management controller the driver has gone, with the events
+// that end L1 cleared (rtl_disable_exit_l1), and armed to wake on a link coming up. PciBus then
+// holds it in D3hot until it signals that, and it is brought up again as bind did. False if PciBus
+// would not, and the chip then runs again at once.
+base::Async<bool> Controller::sleepUntilLink() {
+  sleeping = true;
+  halt();
+  macOcpModify(0xc0ac, 0x1f80, 0);
+  clearRings();
+  enterSleep();
+  armLinkWake(true);
+  base::logInfo("%s: link down for %lld s; sleeping until one comes up.", name().c_str(),
+                static_cast<long long>(kSleepAfter.count()));
+
+  auto answer = co_await bus->sleepRequest().send();
+  auto slept = answer.ok();
+  if (!slept) {
+    base::logInfo("%s: PciBus would not let it sleep (%ld); it stays awake.", name().c_str(),
+                  static_cast<long>(answer.status()));
+    sleepable = false;
+  }
+
+  // Waking reset the chip and cleared its MSI-X table, as after a suspend.
+  const char *reason = nullptr;
+  if (!pci.programOneVector(bars, messageAddress, messageData, reason)) {
+    base::logError("%s: could not program its interrupt after sleeping: %s.", name().c_str(),
+                   reason ? reason : "no message interrupt");
+    sleeping = false;
+    awoke.notify();
+    shutdown();
+    co_return false;
+  }
+  armLinkWake(false);
+  if (!initialize()) {
+    sleeping = false;
+    awoke.notify();
+    shutdown();
+    co_return false;
+  }
+  clearRings();
+  if (slept) {
+    base::logInfo("%s: awake again%s.", name().c_str(),
+                  answer.results().getSignaled() ? " for a link" : "");
+  }
+  readLink();
+  linkDownSince = now();
+  sleeping = false;
+  auto started = leaveSleep();
+  awoke.notify();
+  linkMoved.notify();
+  co_return started &&slept;
+}
+
 void Controller::halt() {
+  // Asleep, it holds nothing and its registers do not answer.
+  if (asleep()) {
+    return;
+  }
+
   disableInterrupts();
   write<uint16_t>(kInterruptStatus, 0xffff);
   modify<uint32_t>(kReceiveConfiguration, kAcceptMask, 0);
@@ -807,9 +943,11 @@ void Controller::readLink() {
                   static_cast<unsigned long long>(bitsPerSecond / 1000000));
   } else {
     base::logInfo("%s: link down.", name().c_str());
+    linkDownSince = now();
   }
 
   setLink(state, bitsPerSecond);
+  linkMoved.notify();
 }
 
 // Reports what the chip has finished with. A received frame with an error, split across
@@ -908,6 +1046,29 @@ base::Task pump(Controller &device) {
   }
 }
 
+// Puts the chip to sleep once its link has been down for kSleepAfter, while the machine is not
+// suspending and DASH is off, as Linux's runtime power management does for this chip.
+base::Task sleepWhileUnplugged(Controller &device) {
+  while (!device.dead() && device.sleepable) {
+    if (device.link() == ::Ethernet::Link::UP || device.sleeping || device.systemSuspended) {
+      co_await device.linkMoved;
+      continue;
+    }
+
+    auto down = now() - device.linkDownSince;
+    if (down < kSleepAfter) {
+      device.idleTimer.setAfter(kSleepAfter - down, std::chrono::seconds(1));
+      auto status = co_await base::Awaitable(device.executor(), device.idleTimer.handle());
+      if (status != SystemCallError::kSuccess) {
+        co_return;
+      }
+      continue;
+    }
+
+    (void)co_await device.sleepUntilLink();
+  }
+}
+
 class Rtl8168 : public rpc::DriverProvider::Service {
 public:
   explicit Rtl8168(base::Executor &executor) : executor_(executor) {}
@@ -915,7 +1076,7 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel unused = context.paramHandles.transport.take();
+    base::Channel function = context.paramHandles.transport.take();
     base::Channel told = context.paramHandles.manager.take();
     base::Interrupt wired = context.paramHandles.interrupt.take();
 
@@ -959,6 +1120,15 @@ public:
     base::rpc::Client transport(executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
     transport.start();
+
+    // A driver before this one may have left the function asleep.
+    if (function.valid()) {
+      device->busTransport = std::make_unique<base::rpc::Client>(executor_, std::move(function),
+                                                                 rpc::PciFunction::kInterfaceId);
+      device->bus = std::make_unique<rpc::PciFunction::Client>(*device->busTransport);
+      device->busTransport->start();
+      (void)co_await device->bus->wakeRequest().send();
+    }
 
     auto needed = device->pci.neededRegisters() | (1u << kRegisterBar);
     for (unsigned bar = 0; bar < 6; ++bar) {
@@ -1028,6 +1198,7 @@ public:
 
     auto status = device->read<uint8_t>(kPhyStatus);
     device->startLink((status & kPhyLink) ? ::Ethernet::Link::UP : ::Ethernet::Link::DOWN, 0);
+    device->sleepable = device->bus && !device->dash;
 
     auto provider = device->serve();
     auto &mac = device->address;
@@ -1037,6 +1208,7 @@ public:
                   device->dash ? "enabled" : "disabled", device->pci.usesMsix() ? "MSI-X" : "MSI");
 
     executor_.spawn(pump(*device));
+    executor_.spawn(sleepWhileUnplugged(*device));
 
     context.handles.provider = std::move(provider);
     // initialize() reset the chip before giving it anything.

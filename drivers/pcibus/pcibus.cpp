@@ -20,6 +20,7 @@
 #include <base/rpc/server.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <desktop/device_table.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -27,6 +28,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <pci.capnp.h>
+#include <pci.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -118,6 +121,18 @@ constexpr uint16_t kPmeFromD3Cold = 1 << 15;
 // The wait the specification requires after moving a function into or out of D3hot before
 // accessing it (3.2.4, table 9), in microseconds.
 constexpr uint64_t kD3HotDelay = 10000;
+
+// How often a function asleep for its driver has its PME_Status read, and the slack the timer may
+// add so other wakeups can absorb it.
+constexpr auto kSleepPoll = std::chrono::seconds(1);
+constexpr auto kSleepPollSlack = std::chrono::milliseconds(250);
+
+// A root port's Root Status register, in its PCI Express capability: bit 16, PME Status, is set
+// when a function below it sent a PME message, and is cleared by writing it as one (PCI Express
+// Base 6.0, 7.5.3.14).
+constexpr size_t kExpressRootStatus = 0x20;
+constexpr uint32_t kRootPmeStatus = 1u << 16;
+constexpr uint16_t kExpressTypeRootPort = 4;
 
 constexpr uint16_t kNoVendor = 0xffff;
 constexpr uint16_t kCommandMemory = 1 << 1;
@@ -272,6 +287,21 @@ private:
   std::vector<desktop::base::Channel> held_;
 };
 
+// PciFunction, served for one published function on the channel its driver gets as bind's
+// transport. The function's ID is set once the manager has answered the publish.
+class FunctionChannel : public desktop::rpc::PciFunction::Service {
+public:
+  explicit FunctionChannel(PciBus &bus) : bus_(bus) {}
+
+  desktop::base::rpc::Handled sleep(SleepContext context) override;
+  desktop::base::rpc::Handled wake(WakeContext context) override;
+
+  uint64_t id = 0;
+
+private:
+  PciBus &bus_;
+};
+
 // A PCI bus: a window onto configuration space, and everything found through it.
 //
 // The one driver that informs the Device Manager rather than being informed. Nothing else can see a
@@ -347,21 +377,94 @@ public:
                            (control & ~(kPowerStateMask | kPmeStatus)) | kPowerStateD0);
     co_await pause(kD3HotDelay);
     child.idle = false;
-
-    // Without No_Soft_Reset, D3hot to D0 resets the function. The command register goes last, so
-    // the function decodes nothing until its base addresses are back.
-    if (!(control & kNoSoftReset)) {
-      reset = true;
-      for (size_t index = kHeaderSize / 4; index-- > 2;) {
-        if (Configuration::read32(space, index * 4) != child.header[index]) {
-          Configuration::write32(space, index * 4, child.header[index]);
-        }
-      }
-      Configuration::write16(space, kCommand, static_cast<uint16_t>(child.header[1]));
-    }
-
+    reset = restoreHeader(child, control);
     desktop::base::logDebug("%s is back in D0.", child.name.c_str());
     co_return desktop::SystemCallError::kSuccess;
+  }
+
+  // PciFunction.sleep: see drivers/pci.capnp. Saves the header, clears PME_Status, sets PME_En
+  // and moves the function to D3hot, then reads PME_Status every kSleepPoll until it is set or
+  // wakeFunction asks, and returns the function to D0 as wake does, with PME_En clear.
+  desktop::base::Async<desktop::SystemCallError> sleep(uint64_t deviceId, bool &signaled,
+                                                       bool &reset) {
+    signaled = reset = false;
+    auto found = children_.find(deviceId);
+    if (found == children_.end()) {
+      co_return desktop::SystemCallError::kNotReady;
+    }
+
+    auto &child = found->second;
+    if (child.idle || sleepers_.contains(deviceId)) {
+      co_return desktop::SystemCallError::kNotReady;
+    }
+
+    auto space = child.located.space;
+    auto capability = powerCapability(space);
+    auto support = capability ? Configuration::read16(space, capability + kPowerCapabilities) : 0;
+    if (!(support & kPmeFromD3Hot)) {
+      co_return desktop::SystemCallError::kNoCall;
+    }
+
+    for (size_t offset = 0; offset < kHeaderSize; offset += 4) {
+      child.header[offset / 4] = Configuration::read32(space, offset);
+    }
+
+    auto &sleeper = *(sleepers_[deviceId] = std::make_unique<Sleeper>(executor_));
+    auto control = Configuration::read16(space, capability + kPowerControl);
+    Configuration::write16(space, capability + kPowerControl,
+                           (control & ~kPowerStateMask) | kPmeStatus | kPmeEnable |
+                               kPowerStateD3Hot);
+    co_await pause(kD3HotDelay);
+
+    auto state = Configuration::read16(space, capability + kPowerControl) & kPowerStateMask;
+    if (state != kPowerStateD3Hot) {
+      desktop::base::logWarning("%s stayed in D%u when its driver asked for D3hot.",
+                                child.name.c_str(), static_cast<unsigned>(state));
+    } else {
+      desktop::base::logDebug("%s is in D3hot until it signals a wake.", child.name.c_str());
+      while (!sleeper.asked) {
+        if (Configuration::read16(space, capability + kPowerControl) & kPmeStatus) {
+          signaled = true;
+          break;
+        }
+        sleeper.timer.setAfter(kSleepPoll, kSleepPollSlack);
+        (void)co_await desktop::base::Awaitable(executor_, sleeper.timer.handle());
+      }
+    }
+
+    control = Configuration::read16(space, capability + kPowerControl);
+    Configuration::write16(space, capability + kPowerControl,
+                           (control & ~(kPowerStateMask | kPmeEnable)) | kPmeStatus |
+                               kPowerStateD0);
+    co_await pause(kD3HotDelay);
+    if (state == kPowerStateD3Hot) {
+      reset = restoreHeader(child, control);
+    }
+    if (signaled) {
+      clearRootPme(child);
+    }
+    desktop::base::logDebug("%s is back in D0%s.", child.name.c_str(),
+                            signaled ? ", having signaled a wake" : "");
+
+    auto ended = std::move(sleepers_[deviceId]);
+    sleepers_.erase(deviceId);
+    ended->awake.notify();
+    co_return state == kPowerStateD3Hot ? desktop::SystemCallError::kSuccess
+                                        : desktop::SystemCallError::kUnexpected;
+  }
+
+  // PciFunction.wake: ends a sleep, and returns once the function is back in D0.
+  desktop::base::Async<bool> wakeFunction(uint64_t deviceId) {
+    auto found = sleepers_.find(deviceId);
+    if (found == sleepers_.end()) {
+      co_return false;
+    }
+
+    auto &sleeper = *found->second;
+    sleeper.asked = true;
+    sleeper.timer.setAfter(std::chrono::nanoseconds(0));
+    co_await sleeper.awake;
+    co_return true;
   }
 
   // Records every bridge's and function's configuration before a suspend. The manager suspends a
@@ -420,6 +523,13 @@ public:
   // functions. A function powered down for having no driver goes back to D3hot, which waking left
   // it out of. The drivers then bring their own devices back.
   desktop::base::Async<bool> resume() {
+    // A function asleep for its driver lost its power with the rest, so its sleep ends; its driver
+    // normally woke it before suspending.
+    for (auto &[id, sleeper] : sleepers_) {
+      sleeper->asked = true;
+      sleeper->timer.setAfter(std::chrono::nanoseconds(0));
+    }
+
     // A function armed to wake is back in D0 already if the machine slept, since power was
     // removed, but not if the suspend failed. Its PME_Status stays set if it woke the machine, and
     // with it the signal, so it is cleared.
@@ -581,6 +691,18 @@ private:
         request.setSupplier(published[*supplier]);
       }
 
+      // A function's driver reaches its power state through PciFunction.
+      FunctionChannel *channel = nullptr;
+      if (located[i].function.classCode != 0x06) {
+        auto pair = desktop::base::Channel::create();
+        functionChannels_.push_back(std::make_unique<FunctionChannel>(*this));
+        channel = functionChannels_.back().get();
+        functionServers_.push_back(std::make_unique<desktop::rpc::PciFunction::Server>(
+            executor_, std::move(pair.first), *channel));
+        functionServers_.back()->start();
+        request.handles.transport = std::move(pair.second);
+      }
+
       auto response = co_await request.send();
       if (!response.ok()) {
         desktop::base::logError("Publishing %s failed with %ld.", name.c_str(),
@@ -590,6 +712,9 @@ private:
 
       published[i] = response.results().getDeviceId();
       children_[published[i]] = {located[i], name};
+      if (channel) {
+        channel->id = published[i];
+      }
       ++published_;
     }
 
@@ -1211,6 +1336,16 @@ private:
     uint16_t controls[std::size(kExpressControls)] = {};
   };
 
+  // A function asleep for its driver, until it signals a PME or `asked` says its driver wants it
+  // back; `awake` is told once it is in D0 again.
+  struct Sleeper {
+    explicit Sleeper(desktop::base::Executor &executor)
+        : timer(desktop::base::Timer::create()), awake(executor) {}
+    desktop::base::Timer timer;
+    desktop::base::Waiters awake;
+    bool asked = false;
+  };
+
   // A published function, by the manager's ID for it.
   struct Child {
     Located located;
@@ -1279,6 +1414,43 @@ private:
   // functions only a driver of their own uses. On the HP EliteBook 745 G6 these are the Realtek
   // Ethernet and its four companion functions, the Intel Wi-Fi card, the second USB controller and
   // the audio functions. Every other class is left alone; see idle.
+  // Without No_Soft_Reset in `control`, D3hot to D0 reset the function, and its header is put back
+  // from what powering it down saved. The command register goes last, so the function decodes
+  // nothing until its base addresses are back. True if it was reset.
+  static bool restoreHeader(Child &child, uint16_t control) {
+    if (control & kNoSoftReset) {
+      return false;
+    }
+
+    auto space = child.located.space;
+    for (size_t index = kHeaderSize / 4; index-- > 2;) {
+      if (Configuration::read32(space, index * 4) != child.header[index]) {
+        Configuration::write32(space, index * 4, child.header[index]);
+      }
+    }
+    Configuration::write16(space, kCommand, static_cast<uint16_t>(child.header[1]));
+    return true;
+  }
+
+  // Clears the PME Status a function's message set in the root port above it, which otherwise
+  // holds back the port's next one.
+  static void clearRootPme(const Child &child) {
+    if (child.located.bridges.empty()) {
+      return;
+    }
+
+    auto port = child.located.bridges.back();
+    auto express = capability(port, kCapabilityExpress);
+    if (!express || (((Configuration::read16(port, express + kExpressFlags) >> kExpressTypeShift) &
+                      kExpressTypeMask) != kExpressTypeRootPort)) {
+      return;
+    }
+
+    if (Configuration::read32(port, express + kExpressRootStatus) & kRootPmeStatus) {
+      Configuration::write32(port, express + kExpressRootStatus, kRootPmeStatus);
+    }
+  }
+
   static bool idleable(const Function &function) {
     switch (function.classCode) {
     case 0x02: // network
@@ -1420,6 +1592,11 @@ private:
   uint32_t node_ = 0;
   size_t published_ = 0;
   std::map<uint64_t, Child> children_;
+  std::map<uint64_t, std::unique_ptr<Sleeper>> sleepers_;
+
+  // PciFunction for each published function that is not a bridge.
+  std::vector<std::unique_ptr<FunctionChannel>> functionChannels_;
+  std::vector<std::unique_ptr<desktop::rpc::PciFunction::Server>> functionServers_;
 
   // Each of bridges_, as suspend found it.
   std::vector<SavedState> bridgeStates_;
@@ -1464,6 +1641,24 @@ desktop::base::rpc::Handled Callers::wakeChild(WakeChildContext context) {
   context.results().setReset(reset);
   context.reply();
   co_return;
+}
+
+desktop::base::rpc::Handled FunctionChannel::sleep(SleepContext context) {
+  auto signaled = false;
+  auto reset = false;
+  auto result = co_await bus_.sleep(id, signaled, reset);
+  if (result != desktop::SystemCallError::kSuccess) {
+    context.fail(result);
+    co_return;
+  }
+  context.results().setSignaled(signaled);
+  context.results().setReset(reset);
+  context.reply();
+}
+
+desktop::base::rpc::Handled FunctionChannel::wake(WakeContext context) {
+  (void)co_await bus_.wakeFunction(id);
+  context.reply();
 }
 
 // Called by the Loader when the Device Manager opens the name this process declares.

@@ -173,6 +173,29 @@ work and unmasks, so an event that arrived meanwhile is still pending at the unm
 and sends another message. A status read of all ones means the function stopped
 responding, and the device is shut down.
 
+### Sleeping without a link
+
+Once the link has been down for ten seconds, with DASH off and the machine not
+suspending, the chip goes to sleep as Linux's runtime power management puts it
+(`rtl8169_runtime_idle` and `rtl8169_runtime_suspend`): stopped as at a suspend,
+which tells the management controller the driver has gone, with the events that end
+L1 cleared (`rtl_disable_exit_l1`), and armed to wake on a link coming up: Config3's
+LinkUp, Config2's PME_SIGNAL, and its PLL kept running in D3, without which the PHY
+cannot see a link. The settings these replace are put back on waking. Rtl8168 then
+asks PciBus to hold the function in D3hot until it signals a PME
+([Sleeping while idle](README.md#sleeping-while-idle)). With all five of its
+functions in D3hot, the link to the processor can rest. While the chip sleeps, the
+frame path can be opened and closed, frames sent are dropped as a network may drop
+any frame, and the link reads down.
+
+When the PME arrives, PciBus has the function back in D0 within a second; the chip
+was reset, so it is brought up as at bind and its interrupt programmed again, and
+the class offers it the receive buffers. It then negotiates the link afresh, which
+takes a few seconds, and sleeps again after another ten if no link comes. A machine
+suspending while the chip sleeps wakes it first. The driver logs `sleeping until one
+comes up` and `awake again`. PciBus refusing, as for a function without a PME from
+D3hot, leaves the chip running for good. Untried on the laptop.
+
 Not implemented: other chips of the family, offloads, jumbo frames, VLAN tag
 stripping, statistics counters, interrupt coalescing, ASPM, wake-on-LAN, a transmit
 watchdog and recovery from a hung chip. Whether the chip resumes on its own after

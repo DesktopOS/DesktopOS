@@ -248,6 +248,20 @@ public:
       seen[buffer] = true;
     }
 
+    // A device asleep drops what it is given, as a network may drop any frame.
+    if (device_.asleep_) {
+      for (auto frame : frames) {
+        auto buffer = frame.getBuffer();
+        device_.holders_[buffer] = Device::Holder::kDriver;
+        device_.free_.push_back(buffer);
+      }
+      if (frames.size()) {
+        device_.freed_.notify();
+      }
+      context.reply();
+      co_return;
+    }
+
     for (auto frame : frames) {
       auto buffer = frame.getBuffer();
       device_.holders_[buffer] = Device::Holder::kDevice;
@@ -489,6 +503,46 @@ base::Async<bool> Device::resume() {
 
   resumed_.notify();
   co_return started;
+}
+
+void Device::enterSleep() {
+  asleep_ = true;
+  auto freed = false;
+  for (auto buffer = layout_.receiveBuffers; buffer < buffers(); ++buffer) {
+    if (holders_[buffer] == Holder::kDevice) {
+      holders_[buffer] = Holder::kDriver;
+      free_.push_back(buffer);
+      freed = true;
+    }
+  }
+
+  if (freed) {
+    freed_.notify();
+  }
+}
+
+bool Device::leaveSleep() {
+  asleep_ = false;
+  if (dead_) {
+    return false;
+  }
+
+  auto started = true;
+  if (owner_) {
+    for (uint32_t buffer = 0; buffer < layout_.receiveBuffers; ++buffer) {
+      if (holders_[buffer] == Holder::kDevice) {
+        post(buffer, physical_[buffer] + layout_.receiveOffset);
+      }
+    }
+    posted();
+    started = opened();
+  }
+
+  if (!started) {
+    base::logError("%s did not start again after sleeping.", name_.c_str());
+    shutdown();
+  }
+  return started;
 }
 
 Device::~Device() = default;

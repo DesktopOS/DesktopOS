@@ -151,6 +151,18 @@ protected:
   // means it could not, and the device is then shut down.
   virtual base::Async<bool> resumeDevice() { co_return false; }
 
+  // For a driver that powers its device down while it has no use for it, as Rtl8168 does while
+  // its link is down. Called once the driver has stopped the device: takes back every transmit
+  // buffer it held, and until leaveSleep drops each frame sent, as a network may drop any frame.
+  // Receive buffers stay the device's. Meanwhile reclaim and opened must not reach the device.
+  void enterSleep();
+
+  // The device runs again as bind left it, with no buffers: offers it the receive buffers and
+  // calls opened if the frame path is open. False if that failed, and the device is shut down.
+  bool leaveSleep();
+
+  bool asleep() const { return asleep_; }
+
   base::Executor &executor_;
 
 private:
@@ -202,6 +214,9 @@ private:
   // sending reaches the device.
   bool suspended_ = false;
   base::Waiters resumed_;
+
+  // Set between enterSleep and leaveSleep.
+  bool asleep_ = false;
 
   base::Async<bool> suspend();
   base::Async<bool> resume();

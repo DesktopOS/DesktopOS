@@ -216,6 +216,7 @@ capnp_schemas += {
   'ps2': 'drivers/ps2.capnp',
   'serial': 'drivers/serial.capnp',
   'usb': 'drivers/usb.capnp',
+  'pci': 'drivers/pci.capnp',
   'wireless': 'drivers/wireless.capnp',
 }
 
@@ -223,7 +224,7 @@ program_schemas += {
   'Ahci': ['device', 'ata', 'service_registry', 'logger'],
   'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
   'Nvme': ['device', 'block', 'service_registry', 'logger'],
-  'PciBus': ['device', 'service_registry', 'logger'],
+  'PciBus': ['device', 'pci', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
   'UsbHid': ['device', 'usb', 'hid', 'service_registry', 'logger'],
@@ -232,7 +233,7 @@ program_schemas += {
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioNet': ['device', 'ethernet', 'service_registry', 'logger'],
-  'Rtl8168': ['device', 'ethernet', 'service_registry', 'logger'],
+  'Rtl8168': ['device', 'ethernet', 'pci', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],

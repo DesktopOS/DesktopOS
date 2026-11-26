@@ -194,15 +194,39 @@ header, command register last, unless the function reports No_Soft_Reset.
 On the HP EliteBook 745 G6 these are the Realtek Ethernet's four companion
 functions (two UARTs, IPMI and EHCI) and the Audio Coprocessor. The Wi-Fi card,
 both HD audio functions and both USB controllers have drivers. A link whose
-functions are all in D3hot can enter L1, but the Realtek link's Ethernet function
-stays in D0 under [Rtl8168](ethernet.md), with the chip's own ASPM off, so that
-link stays up. The saving has not been measured.
+functions are all in D3hot can enter L1. The Realtek link's Ethernet function runs
+in D0 with the chip's own ASPM off while it has a link, and
+[sleeps](#sleeping-while-idle) in D3hot without one, so that link can rest only
+while no cable is plugged in. The saving has not been measured.
 
 Test runs in the hardware device sets on both architectures power down QEMU's
 e1000e network function, which is there because it has no driver; the virtio sets'
 network device has one. The suite never runs the wake path, since no driver is
 installed after the rescan. It was exercised once by idling, waking and idling the
 x86-64 function in one temporary build (2026-10-01).
+
+### Sleeping while idle
+
+A driver can put its own function in D3hot while it has no use for it, and have it
+back when the function asks. PciBus publishes every function but a bridge with a
+channel of its own speaking [PciFunction](pci.capnp), which the manager hands the
+driver as bind's `transport`. The driver stops its device and arms what should wake
+it, then calls `sleep`. PciBus saves the function's header, clears its PME_Status,
+sets PME_En and moves it to D3hot, then reads PME_Status once a second, with a
+quarter second of slack for the timer, rather than taking the root port's PME
+interrupt: PME_Status is set whether or not the message reaches anything. Once it is
+set, or the driver calls `wake`, PciBus writes D0 with PME_En clear, waits the 10 ms,
+restores the header as waking an idled function does, clears the PME Status the
+message left in a root port above it, and answers the sleep. A function that cannot
+signal a PME from D3hot is refused with `kNoCall`.
+
+The driver wakes its function before a suspend; one asleep anyway when the machine
+wakes from S3 has its sleep ended, since the power was removed. A driver started
+again after one that left its function asleep calls `wake` before touching it.
+
+[Rtl8168](ethernet.md#sleeping-without-a-link) is the one driver that sleeps. QEMU's
+devices cannot signal a PME from D3hot, so the suite does not reach the sleep, and
+it is untried on the laptop.
 
 ## Suspend and resume
 
@@ -1151,7 +1175,8 @@ the deepest non-operational state whose entry and exit latencies total at most
 after a further 2 s. A state whose exit alone takes longer than 100 ms is never
 used. The driver reads the feature back, and the "Took" log line names the
 states in use. A controller that refuses keeps running in its operational state.
-QEMU's controller does not support the feature, so only hardware exercises it.
+QEMU's controller does not support the feature, so only hardware exercises it; the
+laptop's Toshiba XG6 took the table (2026-11-26), and what it saves has not been measured.
 The shutdown described below resets the controller, and the table is not given
 again to one brought back during the stopping window.
 
