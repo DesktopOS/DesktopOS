@@ -754,6 +754,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `network` | Given: this machine, with the other end in its own sandbox, and the network's configuration ([reach](../services/network.md#reach)) |
 | `stats` | Given: what the computer is doing, its programs, memory, devices and free space |
 | `open` | Given: the file dialogs, where choosing a file is the consent, and opening other applications, which have only what they were approved |
+| `open:entries` | Given: launch entries it keeps for itself, which open only it ([kept entries](../services/open.md#kept-entries)) |
 | `keys`, `keys:ssh`, `keys:password` and the scopes below them | Given: the [key sheet](../services/policy.md#keys) asks the first time it uses each key or password |
 | `keys:secret` and the scopes below it | Given: its own [secrets](../services/keys.md#secrets), which no other application is given |
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |

@@ -100,7 +100,9 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
   which only an [application](#identity) has, and only opened as itself or started by the Loader:
   a program another starts is that program's to drive, with the arguments, environment and
   debugger it chooses, so it is given nothing kept for the application, as a setuid program is
-  given no privilege under a tracer. Approved grants follow with the review sheet.
+  given no privilege under a tracer. Approved grants follow with the review sheet. A full-access
+  program can still write an application's data directory, and so change what the application
+  reads as it starts, such as a browser's preferences and extensions.
 
 ### Opening
 
@@ -122,6 +124,10 @@ files by their [type](services/open.md#handlers), reading them only in a restric
 [Plumbing](services/open.md#plumbing) routes selected text the same way, by rules that are data:
 a rule makes a URL or a file, which is opened as any is, and never names a command.
 Command lines, the launcher's Run row, still pass arguments, and only the desktop may run them.
+An application can keep launch entries for itself, as a browser keeps one for each web application
+installed in it, and each opens only that application with arguments it gave itself, so a web
+application is a face of the browser rather than a principal of its own
+([kept entries](services/open.md#kept-entries)).
 An application running as a [single instance](services/open.md#single-instances) is given later
 openings rather than started again: their files are added to what it sees as a launch's grants
 would be, and the arguments it receives are only its own launch entries' or those of a copy of

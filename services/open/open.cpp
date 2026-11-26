@@ -28,6 +28,7 @@
 #include <cctype>
 #include <chrono>
 #include <dirent.h>
+#include <drawing/icons.h>
 #include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
@@ -61,6 +62,10 @@ constexpr const char *kCommandScope = "command";
 // The scope of `open` that lets a caller give one program files another sees, as the compositor
 // gives what was dropped on a window. See services/open.md#dropped-files.
 constexpr const char *kGiveScope = "give";
+
+// The scope of `open` that lets an application keep launch entries for itself, as a browser keeps
+// one for each web application installed in it. See services/open.md#kept-entries.
+constexpr const char *kEntriesScope = "entries";
 
 // The scope of `open` that lets a caller have a person choose a folder for another application, as
 // the Privacy page's Add Folder does. See services/open.md#chosen-folders.
@@ -716,16 +721,36 @@ public:
     co_return status == SystemCallError::kSuccess;
   }
 
-  // The installed application `path` names, with the entry `entry` names, or null. Reads the
-  // catalog for the request (refresh).
-  const applications::Entry *installed(const std::string &path, const std::string &entry) {
+  // The installed application `path` names, with the entry of its manifest `entry` names, or
+  // with the entry it keeps for itself as `kept` when that is not empty, or null. Reads the catalog
+  // for the request (refresh).
+  const applications::Entry *installed(const std::string &path, const std::string &entry,
+                                       const std::string &kept = {}) {
     refresh();
     for (const auto &found : catalog_.entries()) {
-      if ((found.path == path) && (entry.empty() || (found.name == entry))) {
+      if (found.path != path) {
+        continue;
+      }
+      if (kept.empty() ? (found.kept.empty() && (entry.empty() || (found.name == entry)))
+                       : (found.kept == kept)) {
         return &found;
       }
     }
     return nullptr;
+  }
+
+  // Whether a program of the system's, or one of its entries, is called `name`, which no entry an
+  // application keeps may then be: a name means one thing in the launcher.
+  bool systemName(const std::string &name) {
+    refresh();
+    // A program's name is one component of a path; anything else names no program.
+    auto program =
+        !name.empty() && (name.find('/') == std::string::npos) && (name != ".") && (name != "..");
+    return (program && catalog_.reserved(name)) ||
+           std::ranges::any_of(catalog_.entries(), [&](const applications::Entry &entry) {
+             return entry.bundle.empty() && entry.kept.empty() &&
+                    filesystem::sameName(entry.name, name);
+           });
   }
 
   // Starts a program as itself and returns its process, or an invalid process with `status` saying
@@ -1165,13 +1190,15 @@ bool checkIntent(const Intent &intent) {
 class Connection final : public rpc::Open::Service {
 public:
   Connection(Broker &broker, uint64_t session, std::string application, bool kept, bool mayCommand,
-             bool mayGive, bool mayFolders)
+             bool mayGive, bool mayFolders, bool mayEntries)
       : broker_(broker), session_(session), application_(std::move(application)), kept_(kept),
-        mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders) {}
+        mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders),
+        mayEntries_(mayEntries) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
     std::string name = context.params().getEntry().cStr();
+    std::string kept = context.params().getKept().cStr();
 
     Asked opening;
     opening.grantor = session_;
@@ -1187,17 +1214,19 @@ public:
       co_return;
     }
 
-    const auto *entry = broker_.installed(path, name);
+    const auto *entry = broker_.installed(path, name, kept);
     if (!entry) {
+      const auto &asked = kept.empty() ? name : kept;
       base::logWarning("%s asked to open %s, which is not an installed application%s%s.",
-                       application_.c_str(), path.c_str(), name.empty() ? "" : " with the entry ",
-                       name.c_str());
+                       application_.c_str(), path.c_str(),
+                       asked.empty() ? "" : (kept.empty() ? " with the entry " : " keeping "),
+                       asked.c_str());
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
     opening.name = entry->path;
     opening.arguments.push_back(entry->program);
-    if (!name.empty()) {
+    if (!name.empty() || !kept.empty()) {
       opening.arguments.insert(opening.arguments.end(), entry->arguments.begin(),
                                entry->arguments.end());
     }
@@ -1639,6 +1668,114 @@ public:
     co_return;
   }
 
+  // Keeps a launch entry for this application, through the Policy service, which the catalog
+  // lists. See services/open.md#kept-entries.
+  base::rpc::Handled keepEntry(KeepEntryContext context) override {
+    if (!mayKeepEntries(context)) {
+      co_return;
+    }
+    auto given = context.params().getEntry();
+
+    // The pictures become an icon set here, which is checked and kept as it is, so the Policy
+    // service is handed one thing it can check whole.
+    std::vector<drawing::Picture> pictures;
+    for (auto picture : given.getIcon()) {
+      auto pixels = picture.getPixels();
+      if ((picture.getWidth() != picture.getHeight()) ||
+          (picture.getWidth() > kMaximumEntryPicture)) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      pictures.push_back(
+          {picture.getWidth(), picture.getHeight(), {pixels.begin(), pixels.size()}});
+    }
+    std::vector<uint8_t> icon;
+    if (!pictures.empty()) {
+      icon = (pictures.size() <= kMaximumEntryPictures)
+                 ? drawing::Icons::pictured(applications::kKeptIcon, SkSize::Make(16, 16), pictures)
+                 : std::vector<uint8_t>();
+      if (icon.empty()) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+    }
+
+    std::string name = given.getName().cStr();
+    if (broker_.systemName(name)) {
+      base::logWarning("%s asked to keep an entry named %s, which a program of the system's is "
+                       "called.",
+                       application_.c_str(), name.c_str());
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await broker_.policy(status);
+    if (!connection) {
+      context.fail(status);
+      co_return;
+    }
+    auto request = connection->policy.keepEntryRequest();
+    request.setApplication(application_.c_str());
+    auto entry = request.initEntry();
+    entry.setId(given.getId());
+    entry.setName(given.getName());
+    entry.setArguments(given.getArguments());
+    entry.setKeywords(given.getKeywords());
+    request.setIcon(kj::arrayPtr(icon.data(), icon.size()));
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetEntry(ForgetEntryContext context) override {
+    if (!mayKeepEntries(context)) {
+      co_return;
+    }
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await broker_.policy(status);
+    if (!connection) {
+      context.fail(status);
+      co_return;
+    }
+    auto request = connection->policy.forgetEntryRequest();
+    request.setApplication(application_.c_str());
+    request.setId(context.params().getId());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled entries(EntriesContext context) override {
+    if (!mayKeepEntries(context)) {
+      co_return;
+    }
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await broker_.policy(status);
+    if (!connection) {
+      context.fail(status);
+      co_return;
+    }
+    auto request = connection->policy.entriesRequest();
+    request.setApplication(application_.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.results().setEntries(answer.results().getEntries());
+    context.reply();
+    co_return;
+  }
+
   // What this application was given before, given again. See services/open.md#recent-documents.
   base::rpc::Handled recent(RecentContext context) override {
     if (!kept_ || !applications::keptFor(application_)) {
@@ -1874,6 +2011,25 @@ public:
   }
 
 private:
+  // Whether this caller may keep launch entries for itself, failing the call if not: an
+  // application, opened as itself or started by the Loader, given open:entries.
+  template <typename Context> bool mayKeepEntries(Context &context) {
+    if (!mayEntries_) {
+      base::logWarning("%s asked about the entries it keeps without open:entries.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      return false;
+    }
+    if (!kept_ || !applications::keptFor(application_)) {
+      base::logWarning("%s asked about the entries it keeps, but is not an application opened as "
+                       "itself, so nothing is kept for it.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      return false;
+    }
+    return true;
+  }
+
   // The types of `paths`, files this caller names, as the helper reads them, or by their names
   // alone when the helper failed, as an unmarked file's would be. kInvalid for no paths, too many
   // or one a view could not hold; kNotFound and kAccessDenied as the helper finds.
@@ -1956,6 +2112,7 @@ private:
   const bool mayCommand_;
   const bool mayGive_;
   const bool mayFolders_;
+  const bool mayEntries_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -1970,17 +2127,18 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayCommand = false, mayGive = false, mayFolders = false;
+    auto mayCommand = false, mayGive = false, mayFolders = false, mayEntries = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
       mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
       mayFolders = mayFolders || (std::string_view(scope.cStr()) == kFoldersScope);
+      mayEntries = mayEntries || (std::string_view(scope.cStr()) == kEntriesScope);
     }
 
     Caller caller;
     caller.connection = std::make_unique<Connection>(
         broker_, context.params().getSession(), context.params().getApplication().cStr(),
-        context.params().getKept(), mayCommand, mayGive, mayFolders);
+        context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

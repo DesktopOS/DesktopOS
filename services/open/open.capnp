@@ -22,11 +22,14 @@ interface Open {
   # the entry's arguments there instead, and nothing is started: `delivered` is set and there is no
   # process (services/open.md#single-instances). The same holds for files, plumb and url.
   #
+  # `kept`, when not empty, names an entry the application keeps for itself by its id instead
+  # (keepEntry), and `entry` is then ignored; such an entry opens it as one of its manifest's does.
+  #
   # kNotFound for a path no installed application has, or an entry it does not have; kAccessDenied
   # for a file the caller does not see; kInvalid for an intent past the bounds below; kCanceled
   # when the person declined to open it on its review sheet; kBusy when a running instance has
   # left the openings it was given unread.
-  application @0 (path :Text, entry :Text, intent :Intent)
+  application @0 (path :Text, entry :Text, intent :Intent, kept :Text)
       -> (process :UInt32 $Rpc.handle(process), delivered :Bool);
 
   # Runs a command line as a person typing it in the launcher would: `arguments` name the program,
@@ -175,6 +178,55 @@ interface Open {
   # caller holds the instance already, through openings it reads itself, which stay as they are.
   claim @11 (opening :Opening, rejoin :Bool)
       -> (openings :UInt32 $Rpc.handle(channel), delivered :Bool);
+
+  # Keeps `entry` as one of this application's launch entries, as a browser keeps one for each web
+  # application installed in it: the launcher lists it beside those its manifest declares, and
+  # opens this application with its arguments, as one of those (services/open.md#kept-entries). An
+  # entry only ever opens the application that kept it, so it gives nothing the application did not
+  # have. One kept already with the same id is replaced. It is kept until the application forgets
+  # it or a person removes it on the Privacy page.
+  #
+  # kAccessDenied unless the caller is an application opened as itself, or one the Loader started,
+  # given `open:entries`; kInvalid for an entry past a manifest entry's bounds (LaunchEntry in
+  # services/loader/manifest.h), an id empty, longer than KeptEntry::kMaximumId bytes or holding a
+  # control character, or an icon past the bounds below; kExists for a name a program of the
+  # system's has, or one of its entries; kOutOfBounds when the application keeps as many as it may
+  # (KeptEntry::kPerApplication).
+  keepEntry @13 (entry :KeptEntry) -> ();
+
+  # Forgets the entry this application keeps as `id`, as when the web application it opened is
+  # removed. kAccessDenied as for keepEntry; kNotFound if it keeps no such entry.
+  forgetEntry @14 (id :Text) -> ();
+
+  # The entries this application keeps, in the order each was first kept, without their icons.
+  # kAccessDenied as for keepEntry.
+  entries @15 () -> (entries :List(KeptEntry));
+}
+
+# A launch entry an application keeps for itself (Open.keepEntry). The bounds are
+# open::kMaximumEntryPictures and open::kMaximumEntryPicture (user-include/open/intent.h).
+struct KeptEntry {
+  # The application's own name for it, which it is replaced and forgotten by: at most 128 bytes,
+  # without control characters.
+  id @0 :Text;
+
+  # The row the launcher shows, as a manifest's launch entry writes it: its name, the arguments the
+  # application is opened with and other words it is found by.
+  name @1 :Text;
+  arguments @2 :List(Text);
+  keywords @3 :List(Text);
+
+  # Its icon, drawn 16 units square, as pictures at up to kMaximumEntryPictures sizes, each square,
+  # a different size and at most kMaximumEntryPicture pixels a side; empty for the generic one.
+  icon @4 :List(IconPicture);
+}
+
+# An icon at one size in pixels: premultiplied BGRA, four bytes a pixel, row after row with nothing
+# between, as drawing::Picture holds one.
+struct IconPicture {
+  width @0 :UInt32;
+  height @1 :UInt32;
+  pixels @2 :Data;
 }
 
 # One of an application's recent documents (Open.recent).

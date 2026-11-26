@@ -29,6 +29,7 @@
     "iommutest",
     "open:command",
     "open:give",
+    "open:entries",
     "policy:manage",
     "vfs:policy",
     "vfs:unlock",

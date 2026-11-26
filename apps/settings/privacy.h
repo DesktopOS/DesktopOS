@@ -18,9 +18,10 @@ class WindowHost;
 
 // The Settings window's Privacy page: a table of the applications and sandboxes, each with a
 // summary of what it was allowed, and below it the one selected: what it was approved on its review
-// sheet, its recent documents, the folders chosen for it and whether it may use the person's keys,
-// each of which can be taken away, as the Policy service keeps them, and a folder can be chosen for
-// it in the system's Choose Folder dialog. See README.md#privacy.
+// sheet, its recent documents, the folders chosen for it, the entries it keeps in the launcher and
+// whether it may use the person's keys, each of which can be taken away, as the Policy service
+// keeps them, and a folder can be chosen for it in the system's Choose Folder dialog. See
+// README.md#privacy.
 namespace desktop::settings {
 
 class PrivacyPage {
@@ -50,11 +51,17 @@ private:
     std::string path;
     bool write = false;
   };
+  // An entry the application keeps for itself in the launcher.
+  struct Entry {
+    std::string id;
+    std::string name;
+  };
   struct Application {
     std::string program;
     std::vector<Item> approved, declined;
     std::vector<File> recent;
     std::vector<Folder> folders;
+    std::vector<Entry> entries;
   };
   // An answer about a key, for the sandbox it was given for.
   struct KeyAnswer {
@@ -68,8 +75,17 @@ private:
   // What the page asks of the Policy service: a change, then the list again. A key's answer is
   // forgotten by its sandbox, in `program`, and its key, in `token`.
   // A folder or a recent document is forgotten by its application, in `program`, and its path, in
-  // `token`, which is empty to forget every recent document.
-  enum class Change { kNone, kRevoke, kForgetRecent, kForgetAnswers, kForgetKey, kForgetFolder };
+  // `token`, which is empty to forget every recent document; a kept entry by its application and
+  // its id, in `token`.
+  enum class Change {
+    kNone,
+    kRevoke,
+    kForgetRecent,
+    kForgetAnswers,
+    kForgetKey,
+    kForgetFolder,
+    kForgetEntry
+  };
   struct Request {
     Change change = Change::kNone;
     std::string program;

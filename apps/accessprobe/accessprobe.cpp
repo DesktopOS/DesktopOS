@@ -135,6 +135,12 @@
 //   AccessProbe recent <path>    checks that <path> is missing, asks the Open service for its
 //                                recent documents, and reads <path> if it is among them: kMissing
 //                                if it is not
+//   AccessProbe keep <id> <name> [<argument>...]
+//                                asks the Open service to keep a launch entry for its application,
+//                                <id> named <name>, opening it with <argument>s, with an icon:
+//                                kTaken for a name the system has, kInvalidEntry for one it refuses
+//   AccessProbe forget <id>      asks it to forget that entry: kMissing if none is kept
+//   AccessProbe kept <id>        asks it for the entries kept: kMissing if <id> is not among them
 //   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
 //                                with the one named <key>: kMissing if it is not among them,
 //                                kRefused if connecting or signing is refused
@@ -458,6 +464,83 @@ int probeRecent(const char *path) {
     }
   }
   return kMissing;
+}
+
+// Exit codes for what the Open service answers about kept entries beyond allowed and refused: a
+// name the system has, an entry it refuses, and none kept by that id.
+constexpr int kTaken = 17;
+constexpr int kInvalidEntry = 22;
+
+int exitForEntry(SystemCallError status) {
+  switch (status) {
+  case SystemCallError::kExists:
+    return kTaken;
+  case SystemCallError::kInvalid:
+    return kInvalidEntry;
+  case SystemCallError::kNotFound:
+    return kMissing;
+  default:
+    return exitFor(status);
+  }
+}
+
+// A square picture of one opaque color, `side` pixels, as an entry's icon carries one.
+std::vector<uint8_t> solidPicture(uint32_t side) {
+  std::vector<uint8_t> pixels;
+  for (uint32_t index = 0; index < side * side; ++index) {
+    pixels.insert(pixels.end(), {0x20, 0x40, 0xc0, 0xff});
+  }
+  return pixels;
+}
+
+// Keeps a launch entry for this application, `id` named `name` opening it with `arguments`, with
+// an icon at 16 and 32 pixels (services/open.md#kept-entries); forgets it; or says whether it is
+// kept, kMissing if not.
+int probeEntry(const char *action, const char *id, const char *name,
+               std::vector<const char *> arguments) {
+  auto opened = desktop::base::openService("open");
+  if (!opened.ok()) {
+    return exitFor(opened.status());
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Open::kInterfaceId);
+  desktop::rpc::Open::Client broker(transport);
+  if (!strcmp(action, "forget")) {
+    auto request = broker.forgetEntryRequest();
+    request.setId(id);
+    return exitForEntry(request.send().wait().status());
+  }
+  if (!strcmp(action, "kept")) {
+    auto answer = broker.entriesRequest().send().wait();
+    if (!answer.ok()) {
+      return exitForEntry(answer.status());
+    }
+    for (auto entry : answer.results().getEntries()) {
+      if (!strcmp(entry.getId().cStr(), id)) {
+        return kAllowed;
+      }
+    }
+    return kMissing;
+  }
+
+  auto request = broker.keepEntryRequest();
+  auto entry = request.initEntry();
+  entry.setId(id);
+  entry.setName(name);
+  auto list = entry.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, arguments[index]);
+  }
+  auto small = solidPicture(16);
+  auto large = solidPicture(32);
+  auto icon = entry.initIcon(2);
+  icon[0].setWidth(16);
+  icon[0].setHeight(16);
+  icon[0].setPixels(kj::arrayPtr(small.data(), small.size()));
+  icon[1].setWidth(32);
+  icon[1].setHeight(32);
+  icon[1].setPixels(kj::arrayPtr(large.data(), large.size()));
+  return exitForEntry(request.send().wait().status());
 }
 
 // Asks the Open service to open `files`, to read, with the application it chooses for them, and
@@ -1262,6 +1345,12 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 4) && !strcmp(argv[1], "inherits") && !strcmp(argv[3], "write")) {
     return probeInherits(argv[0], argv[2], "write");
+  }
+  if ((argc >= 4) && !strcmp(argv[1], "keep")) {
+    return probeEntry("keep", argv[2], argv[3], std::vector<const char *>(argv + 4, argv + argc));
+  }
+  if ((argc == 3) && (!strcmp(argv[1], "forget") || !strcmp(argv[1], "kept"))) {
+    return probeEntry(argv[1], argv[2], "", {});
   }
   if ((argc == 3) && !strcmp(argv[1], "recent")) {
     return probeRecent(argv[2]);

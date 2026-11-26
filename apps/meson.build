@@ -1164,7 +1164,17 @@ program_sources += {
 }
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
 program_schemas += {
-  'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry', 'window', 'lock', 'vfs'],
+  'Settings': [
+    'keyboard',
+    'pointer',
+    'policy',
+    'open',
+    'loader',
+    'service_registry',
+    'window',
+    'lock',
+    'vfs',
+  ],
 }
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Terminal']

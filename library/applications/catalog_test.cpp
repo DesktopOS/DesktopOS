@@ -69,6 +69,7 @@ int run() {
       .tools = std::string(base) + "/Tools",
       .services = std::string(base) + "/Services",
       .user = std::string(base) + "/User",
+      .kept = std::string(base) + "/Policy",
   };
   makeDirectory(roots.manifests);
   makeDirectory(roots.system);
@@ -272,6 +273,65 @@ int run() {
          "A media extension lists the containers and codecs it claims that the system knows.");
   expect(hasProblem(catalog, "video/x-unheard") && hasProblem(catalog, "sound-of-silence"),
          "A container or codec the system does not know is a problem.");
+
+  // Entries programs keep for themselves: listed for an installed bundle or a system program, as
+  // that program, with their own id and icon, but not as its own icon, and never under a system
+  // program's or entry's name.
+  makeDirectory(roots.kept);
+  write(roots.kept + "/Entries.json", R"({"entries": [
+      {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/mail",
+       "launch": {"name": "Mail", "arguments": ["--app=mail"], "keywords": ["post"],
+                  "icon": "0123abcd"}},
+      {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/plain",
+       "launch": {"name": "Plain Web"}},
+      {"application": "Terminal", "id": "agent", "launch": {"name": "Agent Terminal",
+       "arguments": ["--profile", "Agent"]}},
+      {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/settings",
+       "launch": {"name": "settings"}},
+      {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/network",
+       "launch": {"name": "Network"}},
+      {"application": ")" + roots.user + R"(/Plain/Plain", "id": "loose",
+       "launch": {"name": "Loose"}},
+      {"application": ")" + roots.user + R"(/Gone/Gone", "id": "gone", "launch": {"name": "Gone"}},
+      {"application": "Absent", "id": "absent", "launch": {"name": "Absent Entry"}},
+      {"application": ")" + roots.user + R"(/Doom/Doom", "id": "", "launch": {"name": "No Id"}}
+    ]})");
+  expect(catalog.read(), "Kept entries arriving report a change.");
+  const Entry *mail = nullptr;
+  const Entry *agent = nullptr;
+  names.clear();
+  for (const auto &entry : catalog.entries()) {
+    names.push_back(entry.name);
+    mail = (entry.kept == "web/mail") ? &entry : mail;
+    agent = (entry.kept == "agent") ? &entry : agent;
+  }
+  expect(names == std::vector<std::string>{"Agent Terminal", "Doom", "Lonely", "Mail", "Plain Web",
+                                           "Settings", "terminal", "Top"},
+         "A kept entry is listed for an installed bundle or system program, and none named like "
+         "the system's, for a program not installed, or malformed.");
+  expect(mail && (mail->path == roots.user + "/Doom/Doom") && (mail->program == "Doom") &&
+             (mail->bundle == roots.user + "/Doom") &&
+             (mail->arguments == std::vector<std::string>{"--app=mail"}) &&
+             (mail->keywords == std::vector<std::string>{"post"}),
+         "A bundle's kept entry opens the bundle's program with its arguments.");
+  expect(mail &&
+             catalog.iconOf(*mail) == IconSource{roots.kept + "/Entries/0123abcd.icons", "icon"},
+         "A kept entry's icon is the set the Policy service keeps for it.");
+  expect(agent && (agent->path == roots.system + "/Terminal") && (agent->program == "Terminal") &&
+             agent->bundle.empty(),
+         "A system program's kept entry opens the system's program.");
+  expect(catalog.forProgram(roots.user + "/Doom/Doom") &&
+             catalog.forProgram(roots.user + "/Doom/Doom")->kept.empty() &&
+             catalog.forProgram("Terminal") && catalog.forProgram("Terminal")->kept.empty(),
+         "A program's own icon is never one of the entries it keeps.");
+  expect(hasProblem(catalog, "keeps an entry named settings") &&
+             hasProblem(catalog, "keeps an entry named Network") &&
+             hasProblem(catalog, "kept entry's \"id\" is empty"),
+         "A kept entry named like the system's, or malformed, is reported.");
+  expect(!catalog.read(), "Reading kept entries again with nothing changed reports no change.");
+  write(roots.kept + "/Entries.json", "not JSON");
+  expect(catalog.read() && hasProblem(catalog, "does not hold kept entries"),
+         "A file of kept entries that does not read lists none, and says so.");
 
   std::string command = std::string("rm -rf ") + base;
   std::system(command.c_str());

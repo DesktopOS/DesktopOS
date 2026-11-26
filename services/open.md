@@ -31,7 +31,7 @@ fails the call with `kCanceled`.
 `Open.command` runs a command line as a person typing it would: the first argument names the
 program, as a bare name or an absolute path, and the rest are passed without expansion. Arguments
 are a way to drive a program, so only a caller given `open:command` may: the Shell, for the
-launcher's Run row, and the test suite. A bundle cannot declare a scope of `open`. Both answer with
+launcher's Run row, and the test suite. A bundle cannot declare `open:command`. Both answer with
 the program's process, which can wait for it and read its exit code, except where an opening was
 given to a running instance: then `delivered` is set and there is no process.
 
@@ -135,6 +135,49 @@ hands a running one the files or arguments, or `B_SILENT_RELAUNCH` with neither,
 directly finds the instance as its `BApplication` registers and sends it its argv before exiting.
 Haiku's exclusive launch, one instance per signature wherever the program is, has no counterpart:
 identity already decides what is one application.
+
+## Kept entries
+
+An application can keep launch entries for itself, beside those its manifest declares, as a browser
+keeps one for each web application installed in it: `Open.keepEntry` takes an id of the
+application's own, a name, the arguments it is opened with, keywords and an icon. The
+[launcher](../apps/shell/launcher.md#application-entries) lists each with the rest, and choosing one
+opens the application with the entry's arguments as one of its manifest's entries does
+(`Open.application` names it by its id in `kept`): through its review sheet, and as an opening of
+its running instance if it declares a single one. Keeping an entry again by its id replaces it,
+`Open.forgetEntry` forgets it, as a person can on the
+[Privacy page](../apps/settings/README.md#privacy), and `Open.entries` lists them. Flatpak's
+DynamicLauncher portal, which Linux browsers use for web applications, is the model: the system
+writes the entry, and the entry can only start the application that asked for it.
+
+- **An entry opens only its application.** Its arguments are ones the application gave itself, over
+  its own connection, so they are among its own launch entries' that [opening](../security.md#opening)
+  allows, and an entry gives nothing the application did not have. It is something the launcher
+  shows, not a principal: a web application opened from its entry is the browser, with the
+  browser's approvals, data directory, secret, recent documents and chosen folders.
+- **Who keeps them.** Only an application opened as itself or started by the Loader, given
+  `open:entries` ([what a bundle may use](../library/loader.md#what-a-bundle-may-use)), as
+  Provider.connect's `kept` says; a program another starts is that program's to drive, so the
+  arguments it gives could be anyone's. Nothing asks: an application keeps an entry when a person
+  asks it to, as by installing a web application, and an entry starts nothing that was not there.
+- **Where they are kept.** The [Policy service](policy.md#kept-entries) keeps them, in a file no
+  other program writes, so neither another application nor a full-access program can make an entry
+  whose arguments drive an application with what is kept for it.
+- **Names.** An entry is not kept under the name of a program of the system's or of one of its
+  entries (`kExists`), and the catalog leaves out one that comes to have such a name, so a name the
+  system uses means one thing in the launcher. Other names may repeat: two browsers may each keep a
+  Mail.
+- **Icons.** An icon is pictures, at most `open::kMaximumEntryPictures` (4), each square, a
+  different size and at most `open::kMaximumEntryPicture` (64) pixels a side, premultiplied BGRA
+  ([intent.h](../user-include/open/intent.h)): the service writes them into an icon set of one
+  [picture icon](../icons/README.md#pictures), which the Policy service checks and keeps, so no
+  service decodes an image file.
+- **Bounds.** The name, arguments and keywords are bounded as a manifest's launch entry's are, the
+  id is at most 128 bytes without control characters, and an application keeps at most 64
+  (`loader::KeptEntry` in [manifest.h](loader/manifest.h)), past which `kOutOfBounds`.
+
+`useOpening` keeps, replaces, opens and forgets an entry, and checks the refusals; the
+`policy entries` and `application catalog` host tests check the rules of keeping and listing them.
 
 ## File types
 

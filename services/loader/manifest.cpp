@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <applications/types.h>
 #include <boost/json/parse.hpp>
+#include <boost/json/serialize.hpp>
 #include <boost/json/value.hpp>
 #include <filesystem/name.h>
 #include <iterator>
@@ -908,6 +909,9 @@ BundleUse bundleUse(std::string_view entry) {
       // asks below.
       {"open", BundleUse::kGiven},
       {"keys", BundleUse::kGiven},
+      // Launch entries an application keeps for itself, which only ever open it, so they give
+      // nothing it did not have (services/open.md#kept-entries).
+      {"open:entries", BundleUse::kGiven},
       // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
       // device, which cannot set modes, blank the screen or present on it, and whose driver keeps
       // each client to its own memory and its share of contexts and stops serving a program whose
@@ -1346,5 +1350,107 @@ bool checkInstances(const Declaration &declaration, const Application &applicati
   }
   error = "declares a single instance but not `open`, which claiming it takes";
   return false;
+}
+
+namespace {
+
+// The longest application a kept entry names: a path within /User/Apps.
+constexpr size_t kMaximumApplication = 1024;
+
+// A launch entry as a manifest writes one, leaving out what it does not have.
+boost::json::object launchValue(const LaunchEntry &launch) {
+  boost::json::object value;
+  value["name"] = launch.name;
+  auto list = [](const std::vector<std::string> &texts) {
+    boost::json::array made;
+    for (const auto &text : texts) {
+      made.emplace_back(text);
+    }
+    return made;
+  };
+  if (!launch.arguments.empty()) {
+    value["arguments"] = list(launch.arguments);
+  }
+  if (!launch.keywords.empty()) {
+    value["keywords"] = list(launch.keywords);
+  }
+  if (!launch.icon.empty()) {
+    value["icon"] = launch.icon;
+  }
+  return value;
+}
+
+// One entry of a kept entries file, or false with `error` saying why not.
+bool parseKeptEntry(const boost::json::value &value, KeptEntry &entry, std::string &error) {
+  auto object = value.if_object();
+  if (!object) {
+    error = "a kept entry is an object";
+    return false;
+  }
+  for (const auto &member : *object) {
+    auto key = member.key();
+    if ((key != "application") && (key != "id") && (key != "launch")) {
+      error = "unknown kept entry key \"" + std::string(key) + "\"";
+      return false;
+    }
+  }
+  auto application = object->if_contains("application");
+  auto id = object->if_contains("id");
+  auto launch = object->if_contains("launch");
+  if (!application || !id || !launch) {
+    error = "a kept entry has an \"application\", an \"id\" and a \"launch\"";
+    return false;
+  }
+  return checkText(*application, kMaximumApplication, false, "a kept entry's \"application\"",
+                   entry.application, error) &&
+         checkText(*id, KeptEntry::kMaximumId, false, "a kept entry's \"id\"", entry.id, error) &&
+         parseLaunchEntry(*launch, entry.launch, error);
+}
+} // namespace
+
+bool checkKeptEntry(const KeptEntry &entry, std::string &error) {
+  // The same rules as reading one back, so that whatever is kept is read again.
+  boost::json::object value;
+  value["application"] = entry.application.empty() ? std::string("-") : entry.application;
+  value["id"] = entry.id;
+  value["launch"] = launchValue(entry.launch);
+  KeptEntry parsed;
+  return parseKeptEntry(value, parsed, error);
+}
+
+bool parseKeptEntries(std::string_view text, std::vector<KeptEntry> &entries,
+                      std::vector<std::string> &problems) {
+  entries.clear();
+  boost::system::error_code failure;
+  auto value = boost::json::parse(boost::json::string_view(text.data(), text.size()), failure);
+  auto object = failure ? nullptr : value.if_object();
+  auto list = object ? object->if_contains("entries") : nullptr;
+  if (!list || !list->is_array()) {
+    return false;
+  }
+  for (const auto &item : list->get_array()) {
+    KeptEntry entry;
+    std::string error;
+    if (parseKeptEntry(item, entry, error)) {
+      entries.push_back(std::move(entry));
+    } else {
+      problems.push_back("A kept entry was left out: " + error + ".");
+    }
+  }
+  return true;
+}
+
+std::string formatKeptEntries(const std::vector<KeptEntry> &entries) {
+  boost::json::array list;
+  for (const auto &entry : entries) {
+    boost::json::object value;
+    value["application"] = entry.application;
+    value["id"] = entry.id;
+    value["launch"] = launchValue(entry.launch);
+    list.emplace_back(std::move(value));
+  }
+  boost::json::object file;
+  file["entries"] = std::move(list);
+  return boost::json::serialize(file);
 }
 } // namespace desktop::loader

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../loader/manifest.h"
 #include "approvals.h"
+#include "entries.h"
 #include "folders.h"
 #include "keyanswers.h"
 #include "keysheet.h"
@@ -17,6 +18,7 @@
 #include "stamp.h"
 
 #include <algorithm>
+#include <applications/catalog.h>
 #include <applications/identity.h>
 #include <base/channel.h>
 #include <base/error.h>
@@ -28,10 +30,13 @@
 #include <cerrno>
 #include <cstdio>
 #include <ctime>
+#include <drawing/icons.h>
+#include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
 #include <map>
 #include <memory>
+#include <openssl/evp.h>
 #include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
@@ -69,6 +74,15 @@ constexpr const char *kRecentFile = "Recent.json";
 constexpr size_t kMostKept = 64;
 constexpr const char *kFoldersFile = "Folders.json";
 constexpr const char *kKeysFile = "Keys.json";
+
+// The entries applications keep for themselves, and the folder of the icon sets they name, which
+// the application catalog reads (Roots::kept in user-include/applications/catalog.h).
+constexpr const char *kEntriesFile = "Entries.json";
+constexpr const char *kIconsFolder = "Entries";
+
+// How many bytes of an icon set's SHA-256 name it, in hexadecimal: enough that no two pictures
+// share a name, whoever chose them.
+constexpr size_t kIconNameBytes = 16;
 
 int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
 
@@ -113,6 +127,55 @@ bool readFile(const std::string &path, std::string &text, bool &missing) {
   auto failed = std::ferror(file) != 0;
   std::fclose(file);
   return !failed;
+}
+
+// Replaces the file at `path` with `bytes`, in one rename, so that a reader finds the old file or
+// the new one. False if it could not be written.
+bool writeFile(const std::string &path, const void *bytes, size_t length) {
+  auto temporary = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
+  ::unlink(temporary.c_str());
+  auto descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (descriptor < 0) {
+    return false;
+  }
+  size_t written = 0;
+  while (written < length) {
+    auto count = ::write(descriptor, static_cast<const char *>(bytes) + written, length - written);
+    if ((count < 0) && (errno == EINTR)) {
+      continue;
+    }
+    if (count <= 0) {
+      ::close(descriptor);
+      ::unlink(temporary.c_str());
+      return false;
+    }
+    written += static_cast<size_t>(count);
+  }
+  auto committed = (::fsync(descriptor) == 0);
+  committed = (::close(descriptor) == 0) && committed;
+  if (!committed || (::rename(temporary.c_str(), path.c_str()) != 0)) {
+    ::unlink(temporary.c_str());
+    return false;
+  }
+  return true;
+}
+
+// The name an icon set is kept under: the first kIconNameBytes of its SHA-256, in lower-case
+// hexadecimal, which an icon is named as. Empty if it could not be taken.
+std::string iconName(const std::vector<uint8_t> &bytes) {
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int length = 0;
+  if ((EVP_Digest(bytes.data(), bytes.size(), digest, &length, EVP_sha256(), nullptr) != 1) ||
+      (length < kIconNameBytes)) {
+    return {};
+  }
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string name;
+  for (size_t index = 0; index < kIconNameBytes; ++index) {
+    name += kHex[digest[index] >> 4];
+    name += kHex[digest[index] & 0xf];
+  }
+  return name;
 }
 
 // One review: an application, what it declares, and what its manifest says each is for.
@@ -277,16 +340,100 @@ public:
     return folders.forget(application, path) && keepFolders(folders);
   }
 
+  // Keeps `entry` for `application`, with its icon from the set `icon` when that is not empty.
+  SystemCallError keepEntry(const std::string &application, loader::KeptEntry entry,
+                            const std::vector<uint8_t> &icon) {
+    if (!applications::keptFor(application)) {
+      return SystemCallError::kInvalid;
+    }
+    entry.application = application;
+    entry.launch.icon.clear();
+    if (!icon.empty()) {
+      auto set = drawing::Icons::copy(icon);
+      if (!set || !set->find(applications::kKeptIcon)) {
+        return SystemCallError::kInvalid;
+      }
+      entry.launch.icon = iconName(icon);
+      if (entry.launch.icon.empty()) {
+        return SystemCallError::kUnexpected;
+      }
+    }
+    std::string error;
+    if (!loader::checkKeptEntry(entry, error)) {
+      base::logWarning("%s's entry was not kept: %s.", application.c_str(), error.c_str());
+      return SystemCallError::kInvalid;
+    }
+
+    auto entries = loadEntries();
+    const auto name = entry.launch.icon;
+    auto wrote = false;
+    if (!name.empty()) {
+      auto path = iconPath(name);
+      struct stat status{};
+      if (::stat(path.c_str(), &status) != 0) {
+        (void)::mkdir(directory().c_str(), 0700);
+        (void)::mkdir(settings::state::file(kProgram, kIconsFolder).c_str(), 0700);
+        if (!writeFile(path, icon.data(), icon.size())) {
+          base::logWarning("%s's entry's icon could not be kept (errno %d).", application.c_str(),
+                           errno);
+          return SystemCallError::kUnexpected;
+        }
+        wrote = true;
+      }
+    }
+
+    std::string replaced;
+    if (entries.add(std::move(entry), replaced) == Entries::Added::kFull) {
+      if (wrote) {
+        dropIcon(entries, name);
+      }
+      return SystemCallError::kOutOfBounds;
+    }
+    if (!keepEntries(entries)) {
+      return SystemCallError::kUnexpected;
+    }
+    dropIcon(entries, replaced);
+    return SystemCallError::kSuccess;
+  }
+
+  bool forgetEntry(const std::string &application, const std::string &id) {
+    auto entries = loadEntries();
+    std::string icon;
+    if (!entries.forget(application, id, icon) || !keepEntries(entries)) {
+      return false;
+    }
+    dropIcon(entries, icon);
+    return true;
+  }
+
+  // The entries applications keep, read for each use, so that a change another program with the
+  // whole namespace wrote, as the test suite does, is followed.
+  Entries loadEntries() {
+    Entries entries;
+    std::string text;
+    auto missing = false;
+    if (!readFile(settings::state::file(kProgram, kEntriesFile), text, missing)) {
+      if (!missing) {
+        base::logWarning("The entries applications keep could not be read (errno %d).", errno);
+      }
+    } else if (!entries.load(text)) {
+      base::logWarning("The entries applications keep could not be read, so none are kept.");
+    }
+    return entries;
+  }
+
   // Everything kept, by application, ordered by name: answers from `approvals` and folders from
   // `folders`, which this reads, and the files given.
   struct Kept {
     const Review *review = nullptr;
     std::vector<Recent> recent;
     std::vector<const Folder *> folders;
+    std::vector<const loader::KeptEntry *> entries;
   };
-  std::map<std::string, Kept> list(Approvals &approvals, Folders &folders) {
+  std::map<std::string, Kept> list(Approvals &approvals, Folders &folders, Entries &entries) {
     approvals = load();
     folders = loadFolders();
+    entries = loadEntries();
     auto recents = loadRecents();
     if (prune(recents)) {
       (void)keepRecents(recents);
@@ -305,6 +452,9 @@ public:
     }
     for (const auto &folder : folders.all()) {
       kept[folder.application].folders.push_back(&folder);
+    }
+    for (const auto &entry : entries.all()) {
+      kept[entry.application].entries.push_back(&entry);
     }
     return kept;
   }
@@ -605,6 +755,30 @@ private:
     return true;
   }
 
+  bool keepEntries(const Entries &entries) {
+    auto text = entries.save();
+    (void)::mkdir(directory().c_str(), 0700);
+    if (!writeFile(settings::state::file(kProgram, kEntriesFile), text.data(), text.size())) {
+      base::logWarning("The entries applications keep could not be kept (errno %d).", errno);
+      return false;
+    }
+    return true;
+  }
+
+  // This service's own directory, which holds what it keeps.
+  static std::string directory() { return std::string(settings::state::kRoot) + "/" + kProgram; }
+
+  static std::string iconPath(const std::string &name) {
+    return settings::state::file(kProgram, std::string(kIconsFolder) + "/" + name + ".icons");
+  }
+
+  // Removes the icon set `name` once no entry names it.
+  static void dropIcon(const Entries &entries, const std::string &name) {
+    if (!name.empty() && !entries.uses(name)) {
+      (void)::unlink(iconPath(name).c_str());
+    }
+  }
+
   bool keepRecents(const Recents &recents) {
     settings::Diagnostic error;
     if (!settings::state::write(settings::state::file(kProgram, kRecentFile), recents.save(),
@@ -720,7 +894,8 @@ public:
     }
     Approvals approvals;
     Folders folders;
-    auto kept = keeper_.list(approvals, folders);
+    Entries entries;
+    auto kept = keeper_.list(approvals, folders, entries);
     auto applications = context.results().initApplications(static_cast<unsigned>(kept.size()));
     unsigned index = 0;
     for (const auto &[application, held] : kept) {
@@ -742,6 +917,10 @@ public:
       for (unsigned folder = 0; folder < chosen.size(); ++folder) {
         chosen[folder].setPath(held.folders[folder]->path.c_str());
         chosen[folder].setWrite(held.folders[folder]->write);
+      }
+      auto launch = entry.initEntries(static_cast<unsigned>(held.entries.size()));
+      for (unsigned index = 0; index < launch.size(); ++index) {
+        fillEntry(launch[index], *held.entries[index]);
       }
     }
     auto answers = keeper_.keyAnswers();
@@ -916,7 +1095,72 @@ public:
     co_return;
   }
 
+  base::rpc::Handled keepEntry(KeepEntryContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    auto given = params.getEntry();
+    loader::KeptEntry entry;
+    entry.id = given.getId().cStr();
+    entry.launch.name = given.getName().cStr();
+    for (auto argument : given.getArguments()) {
+      entry.launch.arguments.emplace_back(argument.cStr());
+    }
+    for (auto keyword : given.getKeywords()) {
+      entry.launch.keywords.emplace_back(keyword.cStr());
+    }
+    auto icon = params.getIcon();
+    auto status = keeper_.keepEntry(params.getApplication().cStr(), std::move(entry),
+                                    std::vector<uint8_t>(icon.begin(), icon.end()));
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled entries(EntriesContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto kept = keeper_.loadEntries().of(context.params().getApplication().cStr());
+    auto entries = context.results().initEntries(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < entries.size(); ++index) {
+      fillEntry(entries[index], kept[index]);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetEntry(ForgetEntryContext context) override {
+    if (!mayOpen_ && !mayManage(context)) {
+      co_return;
+    }
+    if (!keeper_.forgetEntry(context.params().getApplication().cStr(),
+                             context.params().getId().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
+  static void fillEntry(::KeptEntry::Builder into, const loader::KeptEntry &entry) {
+    into.setId(entry.id.c_str());
+    into.setName(entry.launch.name.c_str());
+    auto arguments = into.initArguments(static_cast<unsigned>(entry.launch.arguments.size()));
+    for (unsigned index = 0; index < arguments.size(); ++index) {
+      arguments.set(index, entry.launch.arguments[index].c_str());
+    }
+    auto keywords = into.initKeywords(static_cast<unsigned>(entry.launch.keywords.size()));
+    for (unsigned index = 0; index < keywords.size(); ++index) {
+      keywords.set(index, entry.launch.keywords[index].c_str());
+    }
+  }
+
   // Whether the caller was given policy:open, failing the call if not.
   template <typename Context> bool mayOpen(Context &context) {
     if (!mayOpen_) {

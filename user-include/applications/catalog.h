@@ -8,6 +8,7 @@
 #pragma once
 #include <desktop/export.h>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -36,7 +37,17 @@ struct Roots {
   // The system's application icons, which a system program's entries name theirs in. A bundle's are
   // its own, in kBundleIcons inside it.
   std::string icons = "/Desktop/Icons/Apps.icons";
+
+  // Where the Policy service keeps the entries applications keep for themselves: kKeptEntries, and
+  // the icon sets they name in kKeptIcons. See services/open.md#kept-entries.
+  std::string kept = "/User/State/Policy";
 };
+
+// The file of kept entries and the folder of their icon sets, in Roots::kept, and the name each
+// entry's icon has in its set.
+inline constexpr const char *kKeptEntries = "Entries.json";
+inline constexpr const char *kKeptIcons = "Entries";
+inline constexpr const char *kKeptIcon = "icon";
 
 // The name of a bundle's own icon set, beside its program, compiled with the SDK's mkicons.py.
 inline constexpr const char *kBundleIcons = "Icons.icons";
@@ -69,6 +80,11 @@ struct Entry {
 
   // The bundle's directory, or empty for a system program.
   std::string bundle;
+
+  // For an entry the program keeps for itself rather than declares, the id it keeps it by, which
+  // Open.application names it by; empty for one of its manifest's. Its icon is then the name of
+  // the icon set in Roots::kept that holds it.
+  std::string kept;
 
   bool operator==(const Entry &) const = default;
 };
@@ -121,13 +137,16 @@ struct Extension {
 };
 
 // Every launch entry and handler of the programs installed on the system volume and in bundles
-// under Roots::user, read from their manifests' `application` sections.
+// under Roots::user, read from their manifests' `application` sections, and the entries those
+// programs keep for themselves (services/open.md#kept-entries).
 //
 // Only installed bundles are read (library/loader.md#installed-bundles): one without a manifest is
 // left out, and so, with a problem saying why, is one named like a program of the system's, which
 // bare names start instead. A manifest whose `application` section is invalid, a bundle manifest
 // the Loader would refuse, and a system manifest naming a program the system's Apps directory does
-// not hold are left out too, each with a problem saying why.
+// not hold are left out too, each with a problem saying why. So is an entry a program keeps for
+// itself that is malformed, whose program is not installed, or that is named like a program of the
+// system's or one of its entries.
 //
 // Reads with the C library, on the calling thread, like the settings Registry. Built on the build
 // machine too, so it is tested there.
@@ -167,9 +186,10 @@ public:
   // Where an entry's icon is.
   IconSource iconOf(const Entry &entry) const;
 
-  // The first entry naming an icon of the program a window belongs to, which the Loader names by
-  // its name for a program under /Desktop and by its path for a bundle (services/windows.md),
-  // or the first entry of that program, or null.
+  // The first of its manifest's entries naming an icon of the program a window belongs to, which
+  // the Loader names by its name for a program under /Desktop and by its path for a bundle
+  // (services/windows.md), or the first of them, or null. Entries it keeps for itself are not
+  // its own icon.
   const Entry *forProgram(std::string_view application) const;
 
   // Whether the application, named as forProgram names it, declares `"instances": "single"`, so
@@ -192,6 +212,11 @@ private:
   // The system's manifests, the first time.
   void readSystem();
 
+  // The entries programs keep for themselves, adding to `entries` those of an application the
+  // system has or `installed` holds, by its program's path with its manifest's name for it.
+  void readKept(const std::map<std::string, std::string> &installed, std::vector<Entry> &entries,
+                std::vector<std::string> &problems) const;
+
   Roots roots_;
   bool systemRead_ = false;
   std::vector<Entry> system_;
@@ -211,8 +236,9 @@ private:
   std::vector<std::string> directories_;
 };
 
-// Rereads a Catalog when a name under Roots::user changes, or the manifest or program in one of the
-// directories there does, and calls `changed` when its entries did. So once the last step is made,
+// Rereads a Catalog when a name under Roots::user changes, the manifest or program in one of the
+// directories there does, or the file of kept entries does, and calls `changed` when its entries
+// did. So once the last step is made,
 // what it lists matches a bundle copied in, replaced or removed in steps, as rsync does each file.
 // Reads once at construction, without calling `changed`. Problems are logged when they first
 // appear.

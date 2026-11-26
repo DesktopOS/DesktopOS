@@ -350,6 +350,7 @@ program_sources += {
   'Policy': files(
     'policy/policy.cpp',
     'policy/approvals.cpp',
+    'policy/entries.cpp',
     'policy/recents.cpp',
     'policy/folders.cpp',
     'policy/keyanswers.cpp',
@@ -364,6 +365,7 @@ program_sources += {
 program_schemas += {
   'Policy': [
     'policy',
+    'open',
     'loader',
     'window',
     'keyboard',
@@ -413,7 +415,9 @@ program_sources += {
     'keys/store.cpp',
   ) + smb_ntlm_sources,
 }
-program_schemas += {'KeyAgent': ['keys', 'policy', 'loader', 'service_registry', 'logger', 'lock']}
+program_schemas += {
+  'KeyAgent': ['keys', 'policy', 'open', 'loader', 'service_registry', 'logger', 'lock'],
+}
 program_libraries += {'KeyAgent': ['settings', 'libcrypto']}
 program_extra_flags += {'KeyAgent': openssl_include}
 service_programs += ['KeyAgent']
@@ -660,6 +664,28 @@ folders_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('policy folders', folders_test)
+
+# The launch entries applications keep for themselves, kept by the Policy service, tested with the
+# Loader's manifest parser, whose format they share with manifests' launch entries.
+entries_test = executable(
+  'entries-test',
+  files(
+    'policy/entries_test.cpp',
+    'policy/entries.cpp',
+    'loader/manifest.cpp',
+    'loader/json.cpp',
+  ),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'loader',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy entries', entries_test)
 
 # What a person approved for applications, kept by the Policy service, tested the same way, with
 # the Loader's manifest rules, which say what a person is asked about. The settings library's
@@ -1210,6 +1236,7 @@ program_schemas += {
     'bluetooth',
     'keys',
     'policy',
+    'open',
     'loader',
     'device',
     'service_registry',

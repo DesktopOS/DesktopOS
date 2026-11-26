@@ -61,6 +61,11 @@ Export base::Channel sendIntent(const Intent &intent);
 // The most text Open.plumb takes, which is a word, a path or a URL a person selected.
 inline constexpr size_t kMaximumPlumb = 1024;
 
+// The most pictures an entry an application keeps for itself has for its icon, each square and at
+// most kMaximumEntryPicture pixels a side, so an entry fits in one message (Open.keepEntry).
+inline constexpr size_t kMaximumEntryPictures = 4;
+inline constexpr uint32_t kMaximumEntryPicture = 64;
+
 // The URL scheme the Settings application is opened with to show a domain: settings:<domain>.
 inline constexpr const char *kSettingsScheme = "settings:";
 } // namespace desktop::open

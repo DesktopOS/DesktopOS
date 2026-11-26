@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem/name.h>
+#include <map>
 #include <media/streams.h>
 #include <string_view>
 #include <sys/stat.h>
@@ -28,6 +29,10 @@ constexpr std::string_view kBarPrefix = "bar.";
 // Manifests are a few hundred bytes; a bundle's is untrusted, so one far larger is refused before
 // it is read rather than parsed.
 constexpr size_t kMaximumManifest = 64 * 1024;
+
+// The entries programs keep for themselves are a few hundred bytes each, at most
+// loader::KeptEntry::kPerApplication for each program.
+constexpr size_t kMaximumKept = 4 * 1024 * 1024;
 
 std::vector<std::string> listDirectory(const std::string &path) {
   std::vector<std::string> names;
@@ -61,8 +66,9 @@ bool isDirectory(const std::string &path) {
   return (::stat(path.c_str(), &information) == 0) && S_ISDIR(information.st_mode);
 }
 
-// False if the file is missing, unreadable or too large; `missing` says which.
-bool readFile(const std::string &path, std::string &text, bool &missing) {
+// False if the file is missing, unreadable or larger than `limit`; `missing` says which.
+bool readFile(const std::string &path, std::string &text, bool &missing,
+              size_t limit = kMaximumManifest) {
   missing = false;
   const int descriptor = ::open(path.c_str(), O_RDONLY);
   if (descriptor < 0) {
@@ -83,7 +89,7 @@ bool readFile(const std::string &path, std::string &text, bool &missing) {
       break;
     }
     text.append(buffer, static_cast<size_t>(count));
-    if (text.size() > kMaximumManifest) {
+    if (text.size() > limit) {
       ok = false;
       break;
     }
@@ -224,12 +230,18 @@ IconSource Catalog::iconOf(const Entry &entry) const {
   if (entry.icon.empty()) {
     return {};
   }
+  if (!entry.kept.empty()) {
+    return {roots_.kept + '/' + kKeptIcons + '/' + entry.icon + ".icons", kKeptIcon};
+  }
   return {entry.bundle.empty() ? roots_.icons : entry.bundle + '/' + kBundleIcons, entry.icon};
 }
 
 const Entry *Catalog::forProgram(std::string_view application) const {
   const Entry *first = nullptr;
   for (const auto &entry : entries_) {
+    if (!entry.kept.empty()) {
+      continue;
+    }
     auto same = entry.bundle.empty() ? filesystem::sameName(entry.program, application)
                                      : entry.path == application;
     if (!same) {
@@ -341,6 +353,67 @@ void Catalog::readSystem() {
   std::ranges::sort(barItems_);
 }
 
+void Catalog::readKept(const std::map<std::string, std::string> &installed,
+                       std::vector<Entry> &entries, std::vector<std::string> &problems) const {
+  auto path = roots_.kept + '/' + kKeptEntries;
+  std::string text;
+  auto missing = false;
+  if (!readFile(path, text, missing, kMaximumKept)) {
+    if (!missing) {
+      problems.push_back(path + " could not be read.");
+    }
+    return;
+  }
+  std::vector<loader::KeptEntry> kept;
+  if (!loader::parseKeptEntries(text, kept, problems)) {
+    problems.push_back(path + " does not hold kept entries.");
+    return;
+  }
+
+  for (auto &entry : kept) {
+    // An installed bundle's program by its path, or a system application by its name.
+    std::string program;
+    std::string path;
+    std::string bundle;
+    if (entry.application.starts_with('/')) {
+      auto found = installed.find(entry.application);
+      if (found == installed.end()) {
+        continue;
+      }
+      program = found->second;
+      path = entry.application;
+      bundle = path.substr(0, path.rfind('/'));
+    } else if ((entry.application.find('/') == std::string::npos) &&
+               isFile(roots_.system + '/' + entry.application)) {
+      program = entry.application;
+      path = roots_.system + '/' + entry.application;
+    } else {
+      continue;
+    }
+
+    // A name means one thing in the launcher: no entry kept takes a system program's or entry's.
+    auto taken =
+        reserved(entry.launch.name) || std::ranges::any_of(system_, [&](const Entry &system) {
+          return filesystem::sameName(system.name, entry.launch.name);
+        });
+    if (taken) {
+      problems.push_back(entry.application + " keeps an entry named " + entry.launch.name +
+                         ", which a program of the system's is called, so it is not listed.");
+      continue;
+    }
+    entries.push_back({
+        .name = std::move(entry.launch.name),
+        .program = std::move(program),
+        .path = std::move(path),
+        .arguments = std::move(entry.launch.arguments),
+        .keywords = std::move(entry.launch.keywords),
+        .icon = std::move(entry.launch.icon),
+        .bundle = std::move(bundle),
+        .kept = std::move(entry.id),
+    });
+  }
+}
+
 bool Catalog::read() {
   readSystem();
 
@@ -351,6 +424,8 @@ bool Catalog::read() {
   std::vector<std::string> problems = systemProblems_;
   std::vector<std::string> bundles;
   std::vector<std::string> directories;
+  // Each installed bundle's program, by its path, with the name its manifest gives it.
+  std::map<std::string, std::string> installed;
 
   for (const auto &name : listDirectory(roots_.user)) {
     auto directory = roots_.user + '/' + name;
@@ -375,6 +450,7 @@ bool Catalog::read() {
     if (!readBundle(directory, name, declaration, application, media, problems)) {
       continue;
     }
+    installed.emplace(program, declaration.program);
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);
     addExtension(application, media, declaration.program, program, directory, extensions, problems);
@@ -386,8 +462,10 @@ bool Catalog::read() {
   entries.insert(entries.end(), system_.begin(), system_.end());
   handlers.insert(handlers.end(), systemHandlers_.begin(), systemHandlers_.end());
   single.insert(single.end(), systemSingle_.begin(), systemSingle_.end());
+  readKept(installed, entries, problems);
 
-  std::ranges::sort(entries, lessByName<Entry>);
+  // Stable, so that two kept entries of one program and one name stay in the order kept.
+  std::ranges::stable_sort(entries, lessByName<Entry>);
   std::ranges::sort(handlers, lessByName<Handler>);
   std::ranges::sort(bundles);
   std::ranges::sort(directories);

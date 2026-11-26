@@ -397,6 +397,8 @@ private:
   struct Opening {
     std::string path;
     std::string entry;
+    // The id of an entry the program keeps for itself, which names it in place of `entry`.
+    std::string kept;
     std::string url;
     std::vector<std::string> command;
 
@@ -423,6 +425,7 @@ private:
       auto request = broker.applicationRequest();
       request.setPath(wanted.path.c_str());
       request.setEntry(wanted.entry.c_str());
+      request.setKept(wanted.kept.c_str());
       request.initIntent().setUrl(wanted.url.c_str());
       auto answer = co_await request.send();
       status = answer.status();
@@ -1985,7 +1988,7 @@ private:
       app.application = true;
       app.run = [this, entry] {
         status_.clear();
-        executor_.spawn(open({.path = entry.path, .entry = entry.name}));
+        executor_.spawn(open({.path = entry.path, .entry = entry.name, .kept = entry.kept}));
       };
       apps_.children.push_back(std::move(app));
     }

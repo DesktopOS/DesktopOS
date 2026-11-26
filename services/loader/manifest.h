@@ -233,6 +233,44 @@ bool parseMedia(std::string_view text, Media &media, std::string &error);
 bool checkInstances(const Declaration &declaration, const Application &application,
                     std::string &error);
 
+// A launch entry an application keeps for itself through the Open service rather than declaring in
+// its manifest, as a browser keeps one for each web application installed in it. The Policy
+// service keeps them, and the application catalog lists them beside the entries manifests declare
+// (services/open.md#kept-entries).
+struct KeptEntry {
+  // The most one application keeps, and the longest id.
+  static constexpr size_t kPerApplication = 64;
+  static constexpr size_t kMaximumId = 128;
+
+  // The application it opens, as the Loader names it to its services: a system program by its
+  // name, an installed bundle by its program's path. An entry only ever opens the application that
+  // kept it.
+  std::string application;
+
+  // The application's own name for it, which it is kept, replaced and forgotten by.
+  std::string id;
+
+  // The row, within a manifest entry's bounds. Its `icon`, when not empty, names the icon set the
+  // Policy service keeps beside the entries, which holds the entry's icon under
+  // applications::kKeptIcon (user-include/applications/catalog.h).
+  LaunchEntry launch;
+
+  bool operator==(const KeptEntry &) const = default;
+};
+
+// Whether `entry` is one an application may keep, `application` aside, which its keeper checks: an
+// id without control characters, a launch entry within a manifest's bounds, and an icon named as an
+// icon set is. False, with `error` set to the reason, otherwise.
+bool checkKeptEntry(const KeptEntry &entry, std::string &error);
+
+// The kept entries in `text`, as formatKeptEntries writes them: `{"entries": [...]}`, each an
+// object of `application`, `id` and `launch`, a launch entry as a manifest writes one. One that is
+// malformed is left out, with a sentence in `problems` saying why. False if `text` is not that
+// shape at all.
+bool parseKeptEntries(std::string_view text, std::vector<KeptEntry> &entries,
+                      std::vector<std::string> &problems);
+std::string formatKeptEntries(const std::vector<KeptEntry> &entries);
+
 // Adds a parsed declaration to the set the Loader will use. A program has one declaration and a
 // service name has one provider; refusing conflicts makes a program's authority independent of
 // which of its names was opened first. False leaves `declarations` unchanged and describes the

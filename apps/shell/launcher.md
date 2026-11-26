@@ -132,7 +132,10 @@ Each entry of `launch` has:
 - `icon`: optional, an icon name; see [Icons](#icons).
 
 An entry always launches its manifest's own program, so one package cannot list another under its
-name. A program that does not use `windows`, such as `top`, opens in a Terminal through the
+name. An application can keep entries for itself as well, while it runs, as a browser keeps one for
+each web application installed in it ([kept entries](../../services/open.md#kept-entries)); the
+launcher lists them with the rest, and each opens only the application that kept it, with the
+arguments it gave. A program that does not use `windows`, such as `top`, opens in a Terminal through the
 Loader's `terminal` launch, so it needs nothing more than an entry. Settings, Terminal and
 `top` have entries. Programs without a manifest, such as zsh, Python and the toybox commands, have none;
 giving one an entry means giving it a manifest. Entries a person defines, such as a command with
@@ -180,7 +183,11 @@ directory there, the manifest and the program, whether or not the directory was 
 read, so a bundle replaced in steps, as rsync replaces each file, is listed again after the last.
 Only [installed](../../library/loader.md#installed-bundles) bundles are listed: one without a
 manifest is left out, and one named like a system program or service is left out and logged, since
-a bare name starts the system's program and the system's entries stay. An entry carries the
+a bare name starts the system's program and the system's entries stay. It reads the entries
+applications keep for themselves, from the Policy service's `Entries.json`
+([kept entries](../../services/policy.md#kept-entries)), listing those of an installed bundle it
+lists or of a system program, and leaving out and logging one named like a program of the system's
+or one of its entries; its `Watcher` follows that file too. An entry carries the
 absolute path of its program, so what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
 is left out and logged. Bundles under `/Volumes` are not listed. The catalog is tested on the build
 machine (`application catalog`), and its `Watcher` in the suite (`followsApplications`).
@@ -194,11 +201,13 @@ An entry's `icon` names an icon in the system's Apps [icon set](../../icons/READ
 (`/Desktop/Icons/Apps.icons`) for a program under `/Desktop`, and in the bundle's own
 `Icons.icons` for a bundle, which the SDK's `mkicons.py` builds
 ([sdk.md](../../library/sdk.md#bundle-icons)). The catalog says where each is (`Catalog::iconOf`).
+A kept entry's icon is a set of one picture icon that the Policy service keeps beside the entries.
 The launcher draws an application's row with its icon, 16 units square, and with the Controls set's
 generic application picture when it names none, or its set does not open or does not hold it. The
 compositor draws the same icon in the caption of each of the program's windows and in its tab in a
 stack, finding the program's entries by the name the Loader gave the window
-(`Catalog::forProgram`), and the Window set's generic program icon otherwise
+(`Catalog::forProgram`, which takes no entry the program keeps for itself), and the Window set's
+generic program icon otherwise
 ([windows.md](../../services/windows.md#input)). Both follow the catalog, so a
 bundle's icons change with it. The system's own icons are drawn as authored, in the classic colors.
 

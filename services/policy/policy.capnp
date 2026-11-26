@@ -2,6 +2,7 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 using Loader = import "/loader.capnp";
+using Open = import "/open.capnp";
 
 # What a person has approved applications to do, which this service alone keeps and changes, asking
 # on the trusted path. A program reaches it as the `policy` service; the scopes it was given there
@@ -47,8 +48,9 @@ interface Policy {
   # or in a file dialog, forgetFolder too. What they take away applies from the application's next
   # start.
 
-  # Every application anything is kept for: its answers, its recent documents and the folders
-  # chosen for it, ordered by name; and every answer about the person's keys, by sandbox.
+  # Every application anything is kept for: its answers, its recent documents, the folders chosen
+  # for it and the entries it keeps, ordered by name; and every answer about the person's keys, by
+  # sandbox.
   list @4 () -> (applications :List(Kept), keys :List(KeyAnswer));
 
   # Declines what was approved for `program`, so its next start does without it. kNotFound if it
@@ -110,7 +112,31 @@ interface Policy {
   # the device took the passkey, or the pairing failed. Nothing happens without one.
   # kAccessDenied without `policy:bluetooth`.
   endPairing @13 () -> ();
+
+  # Keeps `entry` for `application`, named as the Loader names it to its services, which the
+  # application catalog then lists as a launch entry opening it (services/open.md#kept-entries): one
+  # the application keeps already with the entry's id is replaced. `icon`, when not empty, is an
+  # icon set holding the entry's icon under applications::kKeptIcon, as drawing::Icons::pictured
+  # writes one; it is kept beside the entries under a name made from what it holds, so entries with
+  # the same picture share one. The entry's own `icon` is ignored, and empty in what entries
+  # answers.
+  #
+  # kAccessDenied without `policy:open`; kInvalid for a program nothing is kept for, an entry
+  # loader::checkKeptEntry refuses or an icon set that does not open or holds no such icon;
+  # kOutOfBounds when the application keeps as many as it may already
+  # (loader::KeptEntry::kPerApplication).
+  keepEntry @14 (application :Text, entry :Open.KeptEntry, icon :Data) -> ();
+
+  # The entries kept for `application`, in the order each was first kept. kAccessDenied without
+  # `policy:open`.
+  entries @15 (application :Text) -> (entries :List(Open.KeptEntry));
+
+  # Forgets the entry kept for `application` as `id`, as the application asks through
+  # Open.forgetEntry or a person does on the Privacy page. kAccessDenied without `policy:open` or
+  # `policy:manage`; kNotFound if it keeps no such entry.
+  forgetEntry @16 (application :Text, id :Text) -> ();
 }
+
 
 # A folder a person chose for an application, which it sees whenever it is opened.
 struct KeptFolder {
@@ -159,6 +185,7 @@ struct Kept {
   declined @2 :List(Item);
   recent @3 :List(KeptFile);
   folders @4 :List(KeptFolder);
+  entries @5 :List(Open.KeptEntry);
 }
 
 # One of an application's recent documents: a file or folder it was given.

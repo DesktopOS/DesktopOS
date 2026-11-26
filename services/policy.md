@@ -6,8 +6,9 @@ and the folders chosen for it, and asks them on the [trusted path](windows.md#th
 its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a caller by the
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
 the [Open service](open.md) declares, lets it ask what an application may have, keep, read and
-forget its [recent documents](#recent-documents), and keep and read the folders chosen for one
-([chosen folders](#chosen-folders)); `policy:keys`, which only the
+forget its [recent documents](#recent-documents), keep and read the folders chosen for one
+([chosen folders](#chosen-folders)), and keep, read and forget the entries it keeps for itself
+([kept entries](#kept-entries)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:manage`, which only Settings
@@ -137,6 +138,21 @@ service reads an application's with `folders` each time it opens it. They are in
 use, so the test suite chooses one by writing it. [folders.h](policy/folders.h) holds the rules,
 which the `policy folders` host test checks.
 
+## Kept entries
+
+The launch entries an application keeps for itself ([kept entries](open.md#kept-entries)) are kept
+by `keepEntry`, as the Open service asks, for an application only, in
+`/User/State/Policy/Entries.json`, which only the service writes. Each is checked as a manifest's
+launch entry is, with an id (`loader::checkKeptEntry` in [manifest.h](loader/manifest.h)); one of
+the same id replaces the application's, and an application keeps at most
+`Entries::kPerApplication` (64). An entry's icon set is checked with the reader that draws it and
+kept in `/User/State/Policy/Entries`, named by the first 16 bytes of its SHA-256, so entries with
+the same picture share a set and no application can choose a name that replaces another's icon; a
+set no entry names is removed. `entries` answers an application's, and `forgetEntry` forgets one,
+for the Open service or the Privacy page. The [application catalog](../apps/shell/launcher.md#application-catalog)
+reads the file and the sets themselves, and follows the file. [entries.h](policy/entries.h) holds
+the rules, which the `policy entries` host test checks.
+
 ## Keys
 
 The key agent asks `Policy.useKey` before a confined program, one in a sandbox with a private `/tmp`
@@ -191,10 +207,10 @@ driver as the service does.
 
 The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
 answers: each application the service keeps anything for, by name, with what it was approved and
-declined, each in the review sheet's words, its recent documents and the folders chosen for it; and
-each answer about a key, by the sandbox or application it was given for. What an application has
-without being asked is not kept, so it is not listed. Five calls change it, and each only takes
-away, so none needs the trusted path:
+declined, each in the review sheet's words, its recent documents, the folders chosen for it and the
+entries it keeps; and each answer about a key, by the sandbox or application it was given for. What
+an application has without being asked is not kept, so it is not listed. Six calls change it, and
+each only takes away, so none needs the trusted path:
 
 - `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.
 - `forgetRecent` forgets one of an application's recent documents, or all of them, so they are not
@@ -203,6 +219,8 @@ away, so none needs the trusted path:
   next time it is opened.
 - `forgetKey` forgets the answer about one key for one sandbox, so its next use asks again.
 - `forgetFolder` forgets a folder chosen for an application, so it does not see it again.
+- `forgetEntry` forgets an entry an application keeps, so the launcher no longer lists it. The
+  application may keep it again, as when the person installs the web application again.
 
 A folder is added only in a Choose Folder dialog, which the page shows through the Open service
 ([chosen folders](open.md#chosen-folders)), never by a call here.

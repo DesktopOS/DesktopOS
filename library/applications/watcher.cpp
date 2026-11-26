@@ -40,6 +40,9 @@ struct Watcher::State : std::enable_shared_from_this<State> {
   // The contents of Roots::user, for directories arriving, leaving and being renamed.
   std::unique_ptr<vfs::PathWatch> apps;
 
+  // The entries programs keep for themselves, which the Policy service replaces whole.
+  std::unique_ptr<vfs::PathWatch> kept;
+
   // For each directory there, its manifest and its program, which decide whether it is a bundle
   // and what it lists. Followed whether or not the last read found it a bundle, so one whose
   // program or manifest was missing for a moment is listed again when it returns.
@@ -114,12 +117,15 @@ Watcher::Watcher(base::Executor &executor, Catalog &catalog, std::function<void(
   state_->apps = std::make_unique<vfs::PathWatch>(
       executor, catalog.roots().user, [state] { state->schedule(); }, kSettle,
       vfs::PathWatch::Scope::kContents);
+  state_->kept = std::make_unique<vfs::PathWatch>(
+      executor, catalog.roots().kept + '/' + kKeptEntries, [state] { state->schedule(); }, kSettle);
 }
 
 Watcher::~Watcher() {
   state_->stopped = true;
   state_->directories.clear();
   state_->apps.reset();
+  state_->kept.reset();
 }
 
 } // namespace desktop::applications
