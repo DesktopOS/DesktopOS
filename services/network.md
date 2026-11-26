@@ -193,8 +193,10 @@ The client can write every byte of the pages, so the service takes nothing it re
 from them: it keeps the layout and the indices it advances itself and only stores the
 indices there, and bounds the client's indices by the ring before they count. A client
 claiming more than the ring holds gets at most a ring's worth sent, and the window
-reopens by no more than was delivered. The client keeps no such guard against the
-service.
+reopens by no more than was delivered. A datagram record or wrap marker that does not
+fit in what the client published, or in the ring, is malformed: the service skips
+everything else published so far and goes on. The client keeps no such guard against
+the service.
 
 **The event.** Both sides signal one event pair. The client sets `kSocketTransmitted`
 and `kSocketConsumed` on the service's end; the service sets the readiness bits from

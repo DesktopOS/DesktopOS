@@ -5,6 +5,7 @@
  **********************************************************/
 #include <base/channel.h>
 #include <base/commandline.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/pageset.h>
@@ -22,6 +23,7 @@
 #include <functional>
 #include <network.capnp.h>
 #include <network.rpc.h>
+#include <network/socket.h>
 #include <settings/registry.h>
 #include <string>
 #include <unistd.h>
@@ -511,6 +513,61 @@ base::Task exercise(Test &test) {
   registryTransport.stop();
   finish();
 }
+// A client writes its transmit ring as it likes. A wrap marker skipping more than the client
+// published is malformed like any other record, so the service drops what is left, moves its tail
+// to the client's head and says so, rather than skipping on forever in the one thread that serves
+// every socket. False if it did not.
+base::Async<bool> refuseOverlongWrap(Test &test, rpc::Network::Client &network) {
+  auto request = network.socketRequest();
+  request.setFamily(::Network::Family::IPV4);
+  request.setType(::Network::SocketType::DATAGRAM);
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    test.check(false, "a datagram socket did not open");
+    co_return true;
+  }
+
+  // The channel is the socket, so it stays open until the end.
+  base::Channel socket = opened.handles.socket.take();
+  base::Pageset pages = opened.handles.pages.take();
+  base::Event event = opened.handles.event.take();
+  auto size = pages.size();
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+  auto *start = reinterpret_cast<uint8_t *>(mapping.map(
+      pages, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping.start()));
+  auto &header = *reinterpret_cast<desktop::network::SocketHeader *>(start);
+
+  // A marker at the start of the ring skips all of it, but only 8 bytes are published.
+  auto wrap = desktop::network::kDatagramWrap;
+  memcpy(start + header.transmitOffset, &wrap, sizeof(wrap));
+  auto head =
+      header.transmitTail.load(std::memory_order_acquire) + desktop::network::kDatagramAlignment;
+  header.transmitHead.store(head, std::memory_order_release);
+
+  // Abandoning sets the bit waited for, so the wait ends at the deadline.
+  auto abandon = test.abandon;
+  test.abandon = [&] {
+    abandon();
+    event.signal(0, desktop::network::kSocketSent);
+  };
+  (void)event.signalPeer(0, desktop::network::kSocketTransmitted);
+  for (;;) {
+    event.signal(desktop::network::kSocketSent, 0);
+    if (header.transmitTail.load(std::memory_order_acquire) == head || test.expired) {
+      break;
+    }
+
+    base::Awaitable sent(test.executor, event.handle(),
+                         desktop::network::kSocketSent | kSignalPeerClosed);
+    (void)co_await sent;
+    if (sent.observed() & kSignalPeerClosed) {
+      break;
+    }
+  }
+  test.abandon = abandon;
+  co_return header.transmitTail.load(std::memory_order_acquire) == head;
+}
+
 // The network service's view, once QEMU's DHCP server has answered: the lease, the routes and DNS
 // server it implies, loopback, and echoes over both.
 base::Task exerciseService(Test &test) {
@@ -637,6 +694,10 @@ base::Task exerciseService(Test &test) {
   test.check((co_await echo(kLoopback, 2000)).ok(), "echo over loopback was not answered");
   test.check((co_await echo(kLoopback, 0)).status() == SystemCallError::kInvalid,
              "echo with no time to wait accepted");
+  test.check(co_await refuseOverlongWrap(test, network),
+             "the service did not stop at a wrap marker beyond the client's head");
+  test.check((co_await echo(kLoopback, 2000)).ok(),
+             "echo over loopback was not answered after a malformed transmit ring");
   if (required) {
     test.check((co_await echo(kGateway, 5000)).ok(), "echo to 10.0.2.2 was not answered");
 

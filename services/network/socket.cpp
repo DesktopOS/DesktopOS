@@ -464,18 +464,21 @@ void Socket::transmitDatagrams() {
     if (!(offset % kDatagramAlignment)) {
       memcpy(&length, transmit_ + offset, sizeof(length));
     }
-    if (length == kDatagramWrap) {
-      tail += size - offset;
-      continue;
-    }
+    auto wrap = length == kDatagramWrap;
 
-    // A client that broke the format has broken only its own socket.
-    auto space = datagramSpace(length);
-    if ((offset % kDatagramAlignment) || length > kMaxDatagram || space > size - offset ||
-        space > head - tail) {
+    // A client that broke the format has broken only its own socket. Every step stays within what
+    // the client published and moves at least 8 bytes, so the loop ends within a ring.
+    auto space = wrap ? size - offset : datagramSpace(length);
+    if ((offset % kDatagramAlignment) || (!wrap && length > kMaxDatagram) ||
+        space > size - offset || space > head - tail) {
       base::logWarning("A datagram socket's transmit ring is malformed.");
       tail = head;
       break;
+    }
+
+    if (wrap) {
+      tail += space;
+      continue;
     }
 
     // The length checked above, whatever the client has written there since.
