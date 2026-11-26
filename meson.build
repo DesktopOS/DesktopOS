@@ -3694,7 +3694,7 @@ foreach mode : build_modes
         '--output',
         '@OUTPUT@',
         '--size',
-        '201326592',
+        '536870912',
         '--label',
         'BOOT',
         '--serial',
