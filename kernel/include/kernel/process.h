@@ -137,8 +137,11 @@ public:
                           size_t &reported);
 
   // The process's address space. Every process has one from creation, including the system process
-  // (the one boot built). Throws after teardown has released it, which is only reachable through a
-  // handle to an exited process.
+  // (the one boot built). Only for a process that cannot be torn down while the reference is used:
+  // the caller's own, one still being built, or one a running thread belongs to. Teardown releases
+  // it when the last thread exits, on whichever processor that is, and this throws afterwards;
+  // through a handle to a process that may be ending, use addressSpaceRef(), since teardown can
+  // free the address space under the reference this returns.
   AddressSpace &addressSpace() const;
 
   // What the process pays for pagesets with, or null once teardown has released its address space

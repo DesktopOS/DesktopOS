@@ -341,8 +341,9 @@ ProcessRef Process::createSystemProcess() {
 Process *Process::system() { return SystemProcess; }
 
 AddressSpace &Process::addressSpace() const {
-  // Released by teardown. Only reachable through a handle to a process that has exited, since a
-  // running process has threads and so an address space.
+  // Released by teardown, so a caller holding a handle to a process that has exited finds it gone.
+  // One holding a handle to a process that is exiting could also see it released after this check,
+  // which is why such callers use addressSpaceRef() instead.
   if (!addressSpace_) {
     throw InvalidOperationException();
   }

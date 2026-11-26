@@ -6414,6 +6414,21 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
       ++failures;
     }
 
+    // A process is signalled only once its memory is released, so it has no memory to report or
+    // limit by now.
+    desktop::ProcessMemoryInfo usage = {};
+    uint64_t previous = 0;
+    auto usageError = desktop::base::processMemoryInfo(started, &usage);
+    auto limitError =
+        desktop::base::processSetLimit(started, desktop::ProcessLimit::kPages, 1, &previous);
+    if ((usageError != desktop::SystemCallError::kPeerClosed) ||
+        (limitError != desktop::SystemCallError::kPeerClosed)) {
+      debugf("  turn %d: the ended Hello's memory read %ld and limited %ld, expecting %ld.\n", turn,
+             static_cast<long>(usageError), static_cast<long>(limitError),
+             static_cast<long>(desktop::SystemCallError::kPeerClosed));
+      ++failures;
+    }
+
     desktop::base::handleClose(started);
   }
 

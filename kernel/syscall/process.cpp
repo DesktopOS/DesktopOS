@@ -247,18 +247,26 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
     return SystemCallError::kAccessDenied;
   }
 
-  // Read together so both numbers describe the same moment.
-  auto &targetSpace = target->addressSpace();
+  // A reference rather than addressSpace(): the target may be ending on another processor, and
+  // its teardown would free the address space under a plain one. Null once it has, and an ended
+  // process holds no memory to report.
+  auto targetSpace = target->addressSpaceRef();
+  if (!targetSpace) {
+    return SystemCallError::kPeerClosed;
+  }
+
+  // Read one after another without a lock, so a process using memory meanwhile can make them
+  // disagree by what it did in between.
   desktop::ProcessMemoryInfo answer = {
-      .residentPages = targetSpace.residentPages(),
-      .privatePages = targetSpace.privatePages(),
-      .tablePages = targetSpace.tablePages(),
-      .compressedPages = targetSpace.compressedPages(),
-      .ownedPages = targetSpace.ownedPages(),
-      .pageLimit = targetSpace.pageLimit(),
+      .residentPages = targetSpace->residentPages(),
+      .privatePages = targetSpace->privatePages(),
+      .tablePages = targetSpace->tablePages(),
+      .compressedPages = targetSpace->compressedPages(),
+      .ownedPages = targetSpace->ownedPages(),
+      .pageLimit = targetSpace->pageLimit(),
   };
 
-  if (auto *account = targetSpace.account()) {
+  if (auto *account = targetSpace->account()) {
     answer.pagesetPages = account->pagesetPages();
     answer.pagesetCompressedPages = account->pagesetCompressedPages();
     answer.kernelBytes = account->kernelBytes();
@@ -294,13 +302,15 @@ SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit, uint6
     return SystemCallError::kAccessDenied;
   }
 
-  auto account = target->account();
+  // A reference, as in processMemoryInfo, so an exit on another processor cannot free the address
+  // space, or the account it holds, while the limit is set.
+  auto targetSpace = target->addressSpaceRef();
+  auto *account = targetSpace ? targetSpace->account() : nullptr;
   if (!account) {
     return SystemCallError::kPeerClosed;
   }
 
-  auto &targetSpace = target->addressSpace();
-  auto was = (limit == ProcessLimit::kPages) ? targetSpace.pageLimit() : account->kernelLimit();
+  auto was = (limit == ProcessLimit::kPages) ? targetSpace->pageLimit() : account->kernelLimit();
 
   // Zero is no limit, so it is the highest of all. Every process holds a handle to itself with
   // every right, so without this rule a program could lift whatever limit it was given.
@@ -310,7 +320,7 @@ SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit, uint6
   }
 
   if (limit == ProcessLimit::kPages) {
-    targetSpace.setPageLimit(value);
+    targetSpace->setPageLimit(value);
   } else {
     account->setKernelLimit(value);
   }

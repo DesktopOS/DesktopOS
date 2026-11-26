@@ -324,7 +324,13 @@ bool killLargestProcess() {
     return false;
   }
 
-  auto held = victim->addressSpace().ownedPages();
+  // Chosen while running, but it may have ended since on another processor, and its teardown would
+  // free the address space under a plain reference. Ending it again below does nothing then. The
+  // reference is dropped before the wait, since the pages come back with the last one.
+  uint64_t held = 0;
+  if (auto space = victim->addressSpaceRef()) {
+    held = space->ownedPages();
+  }
   reportPrintf("Out of memory: ending process %llu (%s), which owns %llu page(s)",
                static_cast<unsigned long long>(victim->getId()), victim->getImageName().c_str(),
                static_cast<unsigned long long>(held));

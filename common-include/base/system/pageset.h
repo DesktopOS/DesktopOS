@@ -39,6 +39,10 @@ inline constexpr uint32_t kPagesetVolatile = 1u << 3;
 // Mappings must use the cache mode PagesetInfo::cache names (pagesetCreateView).
 inline constexpr uint32_t kPagesetCacheFixed = 1u << 4;
 
+// How deep views nest: a view of a pageset that is not one is one deep, and pagesetCreateView
+// refuses a source already this deep.
+inline constexpr unsigned kPagesetViewDepth = 4;
+
 // Where a pageset's pages come from when one is first touched.
 enum class PagesetSource : uint32_t {
   // The kernel produces zeroed pages, as pagesetCreate's are, and may compress them under memory
@@ -175,19 +179,23 @@ SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t 
 //
 // `source` must be a pageset over a physical range (pagesetCreatePhysical and its views, as the
 // Device Manager gives drivers their registers), and the range `offset` (page-aligned) and `size`
-// must lie within it: kInvalid for another kind of pageset, a revoked one or a misaligned offset,
-// and kOutOfBounds past its end. A source that is itself fixed to one cache mode only gives views
-// with that mode (kInvalid otherwise). The view carries the source handle's kRead, kWrite and
-// kExecute, which a view needs kRead of to be made at all (kAccessDenied), and every other right
-// as pagesetCreate's handle does. `options` is as for pagesetCreate; a view lent to another
-// process is usually revocable, so the range can be reassigned.
+// must lie within it: kInvalid for another kind of pageset, a revoked one, one kPagesetViewDepth
+// views deep or a misaligned offset, and kOutOfBounds past its end. A source that is itself fixed
+// to one cache mode only gives views with that mode (kInvalid otherwise). The view carries the
+// source handle's kRead, kWrite and kExecute, which a view needs kRead of to be made at all
+// (kAccessDenied), and every other right as pagesetCreate's handle does. `options` is as for
+// pagesetCreate; a view lent to another process is usually revocable, so the range can be
+// reassigned.
+//
+// Revoking the source revokes the view too, and the views made of it, so a process lent a
+// revocable view cannot keep the range past its lender's pagesetRevoke by making one of its own.
 SystemCall SystemCallError pagesetCreateView(PagesetHandle source, size_t offset, size_t size,
                                              MemoryCache cache, uint32_t options,
                                              PagesetHandle *view);
 
-// Permanently removes a pageset from every address space. Existing and future accesses fail, even
-// through duplicated handles. Requires kRevoke on the pageset, which only a pageset created with
-// kPagesetRevocable has.
+// Permanently removes a pageset, and every view made of it (pagesetCreateView), from every address
+// space before returning. Existing and future accesses fail, even through duplicated handles.
+// Requires kRevoke on the pageset, which only a pageset created with kPagesetRevocable has.
 SystemCall SystemCallError pagesetRevoke(PagesetHandle pageset);
 
 // Returns the archive the system booted from, which contains the first program's image.

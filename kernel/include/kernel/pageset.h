@@ -68,6 +68,10 @@ using DeviceMemoryHook = boost::intrusive::list_base_hook<boost::intrusive::tag<
 struct ReclaimTag;
 using ReclaimHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ReclaimTag>>;
 
+// The views made of one pageset (createView), so revoking it reaches them.
+struct PagesetViewTag;
+using PagesetViewHook = boost::intrusive::list_base_hook<boost::intrusive::tag<PagesetViewTag>>;
+
 // Pagesets whose pages can be compressed: every pageset the kernel fills with zeroes. This needs
 // its own hook because an offered pageset is on both lists, a sweep treats it differently depending
 // on which list it came from, and an intrusive hook can only be on one list at a time.
@@ -195,6 +199,7 @@ class Pageset : public Object,
                 public ReclaimHook,
                 public CompressHook,
                 public DeviceMemoryHook,
+                public PagesetViewHook,
                 public ChargedPageset {
 public:
   // Rights a handle to a pageset can carry. HandleTable::lookup reads the type from here.
@@ -250,10 +255,16 @@ public:
   static PagesetRef createPhysicalView(physaddr_t address, size_t size, MemoryCache cache);
 
   // A view of part of a physical pageset with one permitted cache mode, for pagesetCreateView.
-  // Throws InvalidParameterException unless `source` is a physical range that is not revoked and
-  // allows `cache`, and OutOfBoundsException for a range past its end.
-  static PagesetRef createView(const Pageset &source, size_t offset, size_t size,
-                               MemoryCache cache);
+  // Throws InvalidParameterException unless `source` is a physical range that is not revoked,
+  // allows `cache` and is fewer than kPagesetViewDepth views deep, and OutOfBoundsException for a
+  // range past its end.
+  //
+  // The view holds `source` and is revoked with it (see revokeAll), so a holder of a lent view
+  // cannot make one of its own that keeps the range after the lender revokes it. Holding the source
+  // is what makes nesting matter: releasing the last view of a chain releases each pageset in it
+  // from inside the destructor of the one after, so the depth bounds how deep that goes on a kernel
+  // stack.
+  static PagesetRef createView(Pageset &source, size_t offset, size_t size, MemoryCache cache);
 
   // One physically contiguous allocator block, for a device that needs one run of addresses. With
   // no IOMMU on either architecture, that means one run of physical memory.
@@ -344,8 +355,10 @@ public:
   void handleOpened(HandleRights rights) override;
   void handleClosed(HandleRights rights) override;
 
-  // Permanent. Existing page-table entries are removed before this returns; later faults and maps
-  // fail. The pageset object and its handles may survive as revoked capabilities.
+  // Permanent, and reaches every view made of this pageset and of those views. Existing page-table
+  // entries of all of them are removed before this returns, even when another revoke of any of them
+  // is still running; later faults and maps fail. The pageset objects and their handles may survive
+  // as revoked capabilities.
   void revokeAll();
 
   // Physical base address of a fixed or contiguous pageset; zero otherwise.
@@ -658,6 +671,10 @@ private:
   // can then take region locks.
   void mappers(std::vector<VmarRef> &into);
 
+  // Collects a reference to every view made of this, under mappingsLock_, so the caller can revoke
+  // them without holding it.
+  void views(std::vector<PagesetRef> &into);
+
   // The outstanding request awaiting a byte offset, or null: the newest covering it, which is the
   // one that claimed the page last. Called with pagesLock_ held.
   PagerRequest *requestFor(size_t at, PagerCommand command) const;
@@ -760,6 +777,19 @@ private:
   boost::intrusive::list<PagesetMapping, boost::intrusive::base_hook<PagesetMappingHook>> mappings_;
   size_t mappingCount_ = 0;
   Spinlock mappingsLock_{"pageset mappings"};
+
+  // The pageset this is a view of, or null. Set by createView before the view is given out, and
+  // never changed. A view holds its source, so the source is there for the view's destructor to
+  // leave the list below.
+  PagesetRef viewOf_;
+
+  // Zero for a pageset that is not a view, and one more than its source's for one that is.
+  unsigned viewDepth_ = 0;
+
+  // Views of this pageset, revoked with it. Under mappingsLock_, since the two lists are what
+  // revokeAll walks: everything that reaches these pages. Each view holds this pageset, so the list
+  // is empty by the time it is destroyed.
+  boost::intrusive::list<Pageset, boost::intrusive::base_hook<PagesetViewHook>> views_;
 
   // How many reservations show this as part of a program's image, and how many map it shared and
   // writable; never both nonzero. Under mappingsLock_.

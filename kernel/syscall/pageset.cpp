@@ -171,8 +171,9 @@ SystemCallError pagesetCreateView(PagesetHandle source, size_t offset, size_t si
     return SystemCallError::kFault;
   }
 
-  // A source of the wrong kind, a cache mode it does not allow or a range outside it throws and
-  // reaches user mode as an errno through the dispatcher.
+  // A source of the wrong kind, revoked or nested too deep, a cache mode it does not allow or a
+  // range outside it throws and reaches user mode as an errno through the dispatcher. The view is
+  // revoked with its source, so it reaches nothing the source's owner can withdraw.
   auto created = Pageset::createView(*parent, offset, size, cache);
 
   // No access the source handle lacks: the view would otherwise write what its holder could only

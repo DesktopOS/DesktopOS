@@ -559,8 +559,9 @@ mapped memory because copying uses the direct map.
 A driver lending part of a window to another process, such as VirtioGpu's host-
 visible aperture or amdgpu's VRAM, makes it with `pagesetCreateView`: a view of part
 of a physical pageset it already holds, fixed to one cache mode, which it can revoke
-before the range is reused. No System right is involved, since the view cannot reach
-past the pageset it was made from.
+before the range is reused. Revoking it also revokes any view the borrower made of it.
+No System right is involved, since the view cannot reach past the pageset it was made
+from.
 
 The Device Manager allocates a contiguous DMA pool per device through the device
 handle, below 4 GB where the machine has memory there. The manifest `dma` field

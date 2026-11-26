@@ -547,6 +547,34 @@ void pagesetSelfTest() {
   if (refusals != 6) {
     panic("A view was made of a revoked pageset");
   }
+
+  // Revoking a pageset revokes the views made of it, so a process lent one cannot make a view of
+  // its own that keeps the memory past the lender's revoke. Its source and its siblings are left
+  // alone.
+  auto lent = Pageset::createView(*window, 0, size_t{2} * kPageSize, MemoryCache::kWriteCombining);
+  auto kept = Pageset::createView(*lent, kPageSize, kPageSize, MemoryCache::kWriteCombining);
+  lent->revokeAll();
+  auto keptFault = kept->fault(0, false);
+  if (!kept->revoked() || (keptFault.kind != PagesetFault::Kind::kFailed) ||
+      (keptFault.error != SystemCallError::kCanceled) || window->revoked() || part->revoked()) {
+    panic("A revoke missed a view made of the pageset, or reached past it");
+  }
+
+  // Views nest only so deep, since each holds its source and releasing a chain runs one destructor
+  // inside another. Revoking the first pageset still reaches the deepest.
+  auto nested = window;
+  for (unsigned depth = 0; depth < kPagesetViewDepth; ++depth) {
+    nested = Pageset::createView(*nested, 0, kPageSize, MemoryCache::kWriteCombining);
+  }
+  refuse([&] { Pageset::createView(*nested, 0, kPageSize, MemoryCache::kWriteCombining); });
+  if (refusals != 7) {
+    panic("A view was made deeper than kPagesetViewDepth");
+  }
+
+  window->revokeAll();
+  if (!nested->revoked() || !part->revoked()) {
+    panic("A revoke missed a view of a view");
+  }
 }
 } // namespace desktop::kernel
 #endif

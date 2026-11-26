@@ -9,6 +9,7 @@
 #include "memory_int.h"
 
 #include <algorithm>
+#include <base/system/pageset.h>
 #include <cstring>
 #include <kernel/address_space.h>
 #include <kernel/compress.h>
@@ -230,6 +231,16 @@ Pageset::~Pageset() {
   reclaimableRemove(*this);
   compressibleRemove(*this);
 
+  // Off its source's list of views, unless createView refused it before linking it. Its own views
+  // each held it, so it has none.
+  assert(views_.empty());
+  if (viewOf_) {
+    Spinlock::Region lock(viewOf_->mappingsLock_);
+    if (PagesetViewHook::is_linked()) {
+      viewOf_->views_.erase(viewOf_->views_.iterator_to(*this));
+    }
+  }
+
   // Off its account's list before anything is freed. An account closing at the same moment may have
   // taken it off already; it leaves the counts to this.
   {
@@ -369,12 +380,12 @@ PagesetRef Pageset::createPhysicalView(physaddr_t address, size_t size, MemoryCa
   return created;
 }
 
-PagesetRef Pageset::createView(const Pageset &source, size_t offset, size_t size,
-                               MemoryCache cache) {
+PagesetRef Pageset::createView(Pageset &source, size_t offset, size_t size, MemoryCache cache) {
   // Only a range the pageset does not own: a view of a contiguous block would outlive the block's
   // owner and keep its address after the allocator handed it to someone else.
   if ((source.source_ != Source::kFixed) || (source.ownership_ != Ownership::kNothing) ||
-      source.revoked() || !source.allowsCache(cache) || (offset % kPageSize)) {
+      !source.allowsCache(cache) || (offset % kPageSize) ||
+      (source.viewDepth_ >= kPagesetViewDepth)) {
     throw InvalidParameterException();
   }
 
@@ -383,7 +394,26 @@ PagesetRef Pageset::createView(const Pageset &source, size_t offset, size_t size
     throw OutOfBoundsException();
   }
 
-  return createPhysicalView(source.base_ + offset, rounded, cache);
+  auto created = createPhysicalView(source.base_ + offset, rounded, cache);
+  created->viewOf_ = &source;
+  created->viewDepth_ = source.viewDepth_ + 1;
+
+  // Checked under the lock revokeAll collects views under, and revokeAll marks the source revoked
+  // before taking it, so a revoke running now either finds this view or has already refused it.
+  bool linked = false;
+  {
+    Spinlock::Region lock(source.mappingsLock_);
+    if (!source.revoked()) {
+      source.views_.push_back(*created);
+      linked = true;
+    }
+  }
+
+  if (!linked) {
+    throw InvalidParameterException();
+  }
+
+  return created;
 }
 
 PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
@@ -629,6 +659,31 @@ void Pageset::mappers(std::vector<VmarRef> &into) {
         for (auto &mapping : mappings_) {
           if (mapping.vmar->tryReference()) {
             into.emplace_back(mapping.vmar, false);
+          }
+        }
+
+        return;
+      }
+    }
+
+    into.reserve(wanted + 4);
+  }
+}
+
+void Pageset::views(std::vector<PagesetRef> &into) {
+  // Sized outside the lock and retried if views were made in between, as mappers() does.
+  for (;;) {
+    size_t wanted = 0;
+    {
+      Spinlock::Region lock(mappingsLock_);
+      wanted = views_.size();
+      if (into.capacity() >= wanted) {
+        // A view whose last reference is gone is waiting in its destructor to leave the list, and
+        // nothing reaches its memory any more: its mappings, its handles and its own views each
+        // held a reference.
+        for (auto &view : views_) {
+          if (view.tryReference()) {
+            into.emplace_back(&view, false);
           }
         }
 
@@ -920,14 +975,23 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager, size_t w
 }
 
 void Pageset::revokeAll() {
-  if (revoked_.exchange(true, std::memory_order_acq_rel)) {
-    return;
-  }
+  // Walked again even when already revoked: an earlier revoke, of this pageset or of one it is a
+  // view of, may still be removing entries, and this caller is promised they are gone when it
+  // returns. Removing an entry that is already gone does nothing.
+  revoked_.store(true, std::memory_order_release);
 
   std::vector<VmarRef> walking;
   mappers(walking);
   for (const auto &vmar : walking) {
     vmar->space().revokeAllIn(*vmar, *this);
+  }
+
+  // Then the views made of it, which show the same memory and would otherwise keep it for whoever
+  // holds them. Recursion is bounded by kPagesetViewDepth.
+  std::vector<PagesetRef> derived;
+  views(derived);
+  for (const auto &view : derived) {
+    view->revokeAll();
   }
 }
 

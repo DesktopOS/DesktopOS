@@ -316,7 +316,8 @@ SystemCall SystemCallError processTerminate(ProcessHandle process, long code);
 SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitCode);
 
 // Reports a process's memory usage. Requires kObserve; a process's reserved self-handle has every
-// right, so reading one's own usage always works.
+// right, so reading one's own usage always works. kPeerClosed once the process has ended and
+// released its memory.
 SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
                                              desktop::ProcessMemoryInfo *info);
 
@@ -326,7 +327,7 @@ SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
 // Requires kTerminate, since a limit can end the process or fail its calls. A process may lower its
 // own limits but not raise them, so a limit is more than advice to the program it bounds: raising
 // one, including removing it, is kAccessDenied unless the caller is another process. kInvalid for
-// an unknown limit.
+// an unknown limit, and kPeerClosed once the process has ended and released its memory.
 SystemCall SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit,
                                            uint64_t value, uint64_t *previous);
 
