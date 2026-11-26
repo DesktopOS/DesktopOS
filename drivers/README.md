@@ -192,10 +192,11 @@ and checks the state took. Waking writes D0, waits again, and restores the saved
 header, command register last, unless the function reports No_Soft_Reset.
 
 On the HP EliteBook 745 G6 these are the Realtek Ethernet's four companion
-functions, the Intel Wi-Fi card, unclaimed HDMI/DP and Audio Coprocessor
-functions, and the second USB controller. The Ryzen HDA function stays active
-when [Hda](hda.md) binds its analog codec. A link whose functions are all in D3hot can
-enter L1, which is where most of the saving is expected. That has not been measured.
+functions (two UARTs, IPMI and EHCI) and the Audio Coprocessor. The Wi-Fi card,
+both HD audio functions and both USB controllers have drivers. A link whose
+functions are all in D3hot can enter L1, but the Realtek link's Ethernet function
+stays in D0 under [Rtl8168](ethernet.md), with the chip's own ASPM off, so that
+link stays up. The saving has not been measured.
 
 Test runs in the hardware device sets on both architectures power down QEMU's
 e1000e network function, which is there because it has no driver; the virtio sets'
