@@ -143,7 +143,8 @@ which the `policy folders` host test checks.
 The launch entries an application keeps for itself ([kept entries](open.md#kept-entries)) are kept
 by `keepEntry`, as the Open service asks, for an application only, in
 `/User/State/Policy/Entries.json`, which only the service writes. Each is checked as a manifest's
-launch entry is, with an id (`loader::checkKeptEntry` in [manifest.h](loader/manifest.h)); one of
+launch entry is, with an id, and what it opens as a manifest's `opens` is, without `related`
+(`loader::checkKeptEntry` in [manifest.h](loader/manifest.h)); one of
 the same id replaces the application's, and an application keeps at most
 `Entries::kPerApplication` (64). An entry's icon set is checked with the reader that draws it and
 kept in `/User/State/Policy/Entries`, named by the first 16 bytes of its SHA-256, so entries with

@@ -278,6 +278,58 @@ void ranking(const Types &types) {
          "URLs go to the applications that declare their scheme.");
   expect(schemes({{"https", "Editor"}}, "https") == Names{"Chromium"},
          "A choice of an application that does not open the scheme is passed over.");
+
+  // Entries a program keeps for itself, as Chromium keeps its web apps: after every application
+  // that declares what they open, however particularly, unless a person chooses one.
+  auto entry = [&](std::string name, std::string id, std::vector<std::string> opens,
+                   std::vector<std::string> schemes = {}) {
+    auto made = handler(name, "/User/Apps/Chromium", std::move(opens), std::move(schemes));
+    made.program = "Chromium";
+    made.path = "/User/Apps/Chromium/Chromium";
+    made.kept = std::move(id);
+    made.arguments = {"--app-id=" + made.kept};
+    return made;
+  };
+  auto withEntries = handlers;
+  withEntries.push_back(entry("Notes", "notes", {"text/markdown"}, {"mailto", "https"}));
+  withEntries.push_back(entry("Archives", "archives", {"application/zip"}));
+  withEntries.push_back(entry("Albums", "albums", {"image/*"}));
+  auto ranked = [&](const Chosen &chosen, std::vector<std::string> asked) {
+    std::vector<std::string> made;
+    for (const auto &each : rank(withEntries, types, chosen, asked)) {
+      made.push_back(each.handler->name + (each.chosen ? "*" : ""));
+    }
+    return made;
+  };
+  expect(ranked({}, {"text/markdown"}) == Names{"Editor", "Terminal", "Notes"},
+         "A kept entry comes after every application that opens the type, even one that declares "
+         "only a broader type.");
+  expect(ranked({}, {"image/png"}) == Names{"Viewer", "Chromium", "Albums"},
+         "A kept entry comes after bundles too.");
+  expect(ranked({}, {"application/zip"}) == Names{"Archives"},
+         "A kept entry is first where nothing declares the type.");
+  const auto notes = entryIdentity("/User/Apps/Chromium/Chromium", "notes");
+  expect(ranked({{"text/markdown", notes}}, {"text/markdown"}) ==
+             Names{"Notes*", "Editor", "Terminal"},
+         "A person chooses a kept entry by its identity.");
+  expect(ranked({{"text/plain", notes}}, {"text/markdown"}) ==
+             Names{"Notes*", "Editor", "Terminal"},
+         "A choice of a kept entry for a broader type covers the narrower one it opens.");
+  expect(ranked({{"text/plain", notes}}, {"text/plain"}) == Names{"Editor", "Terminal"},
+         "A choice of a kept entry that does not open the type is passed over.");
+  auto entrySchemes = [&](const Chosen &chosen, std::string_view scheme) {
+    std::vector<std::string> made;
+    for (const auto &each : rankScheme(withEntries, chosen, scheme)) {
+      made.push_back(each.handler->name + (each.chosen ? "*" : ""));
+    }
+    return made;
+  };
+  expect(entrySchemes({}, "mailto") == Names{"Notes"},
+         "A kept entry opens a scheme nothing declares.");
+  expect(entrySchemes({}, "https") == Names{"Chromium", "Notes"},
+         "A kept entry comes after the applications that declare its scheme.");
+  expect(entrySchemes({{"https", notes}}, "https") == Names{"Notes*", "Chromium"},
+         "Unless a person chooses it.");
 }
 
 int run(const char *installedPath) {

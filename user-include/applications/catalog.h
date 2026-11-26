@@ -100,10 +100,12 @@ struct Entry {
   bool operator==(const Entry &) const = default;
 };
 
-// An installed program that opens files or URLs, as its manifest's `opens` declares: one the Open
-// service may choose for them. See services/open.md#handlers.
+// An installed program that opens files or URLs, as its manifest's `opens` declares, or an entry
+// it keeps for itself that opens some: one the Open service may choose for them. See
+// services/open.md#handlers.
 struct Handler {
-  // The program as people see it: its first launch entry's name, or the program's own.
+  // The program as people see it: its first launch entry's name, or the program's own; for an
+  // entry it keeps, the entry's name.
   std::string name;
 
   // The program as its manifest names it, the absolute path that starts it, and the bundle's
@@ -118,9 +120,18 @@ struct Handler {
   std::vector<std::string> schemes;
   std::vector<std::string> related;
 
+  // For an entry the program keeps for itself, the id it keeps it by and the entry's arguments,
+  // which the program is opened with before the intent; empty for what its manifest declares.
+  std::string kept;
+  std::vector<std::string> arguments;
+
   // What the person's choices name it by, its identity (security.md#identity): its name for a
-  // system program, the path of its program for a bundle.
-  std::string application() const { return bundle.empty() ? program : path; }
+  // system program, the path of its program for a bundle, and for an entry it keeps the entry's
+  // identity (entryIdentity).
+  std::string application() const {
+    auto program = bundle.empty() ? this->program : path;
+    return kept.empty() ? program : entryIdentity(program, kept);
+  }
 
   bool operator==(const Handler &) const = default;
 };
@@ -225,9 +236,10 @@ private:
   void readSystem();
 
   // The entries programs keep for themselves, adding to `entries` those of an application the
-  // system has or `installed` holds, by its program's path with its manifest's name for it.
+  // system has or `installed` holds, by its program's path with its manifest's name for it, and to
+  // `handlers` those of them that open anything.
   void readKept(const std::map<std::string, std::string> &installed, std::vector<Entry> &entries,
-                std::vector<std::string> &problems) const;
+                std::vector<Handler> &handlers, std::vector<std::string> &problems) const;
 
   Roots roots_;
   bool systemRead_ = false;

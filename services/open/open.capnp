@@ -191,15 +191,17 @@ interface Open {
   # services/loader/manifest.h), an id empty, longer than KeptEntry::kMaximumId bytes or holding a
   # control character, or an icon past the bounds below; kExists for a name a program of the
   # system's has, or one of its entries; kOutOfBounds when the application keeps as many as it may
-  # (KeptEntry::kPerApplication).
+  # (KeptEntry::kPerApplication). kInvalid too for more types and extensions together than
+  # Opens::kMaximumTypes, or more schemes than Opens::kMaximumSchemes (services/loader/manifest.h);
+  # a type, an extension or a scheme the system has no use for is left out rather than refused.
   keepEntry @13 (entry :KeptEntry) -> ();
 
   # Forgets the entry this application keeps as `id`, as when the web application it opened is
   # removed. kAccessDenied as for keepEntry; kNotFound if it keeps no such entry.
   forgetEntry @14 (id :Text) -> ();
 
-  # The entries this application keeps, in the order each was first kept, without their icons.
-  # kAccessDenied as for keepEntry.
+  # The entries this application keeps, in the order each was first kept, without their icons, and
+  # with what each opens as it was kept. kAccessDenied as for keepEntry.
   entries @15 () -> (entries :List(KeptEntry));
 }
 
@@ -219,6 +221,17 @@ struct KeptEntry {
   # Its icon, drawn 16 units square, as pictures at up to kMaximumEntryPictures sizes, each square,
   # a different size and at most kMaximumEntryPicture pixels a side; empty for the generic one.
   icon @4 :List(IconPicture);
+
+  # What the entry opens, as a manifest's `opens` declares it: media types, the extensions of files
+  # whose types it opens too, and URL schemes, which Open.files, Open.url and plumbing may open with
+  # the entry, giving the application its arguments and the intent, after every application that
+  # declares them (services/open.md#kept-entries). The service keeps the types of the system's
+  # registry that `types` names and that `extensions`, without the dot, name, and the schemes
+  # written as a manifest's are, in lower case; what it keeps, which Open.entries answers with,
+  # lists those types and no extensions.
+  types @5 :List(Text);
+  extensions @6 :List(Text);
+  schemes @7 :List(Text);
 }
 
 # An icon at one size in pixels: premultiplied BGRA, four bytes a pixel, row after row with nothing

@@ -366,7 +366,8 @@ void Catalog::readSystem() {
 }
 
 void Catalog::readKept(const std::map<std::string, std::string> &installed,
-                       std::vector<Entry> &entries, std::vector<std::string> &problems) const {
+                       std::vector<Entry> &entries, std::vector<Handler> &handlers,
+                       std::vector<std::string> &problems) const {
   auto path = roots_.kept + '/' + kKeptEntries;
   std::string text;
   auto missing = false;
@@ -412,6 +413,18 @@ void Catalog::readKept(const std::map<std::string, std::string> &installed,
       problems.push_back(entry.application + " keeps an entry named " + entry.launch.name +
                          ", which a program of the system's is called, so it is not listed.");
       continue;
+    }
+    if (!entry.opens.types.empty() || !entry.opens.schemes.empty()) {
+      handlers.push_back({
+          .name = entry.launch.name,
+          .program = program,
+          .path = path,
+          .bundle = bundle,
+          .types = std::move(entry.opens.types),
+          .schemes = std::move(entry.opens.schemes),
+          .kept = entry.id,
+          .arguments = entry.launch.arguments,
+      });
     }
     entries.push_back({
         .name = std::move(entry.launch.name),
@@ -474,11 +487,11 @@ bool Catalog::read() {
   entries.insert(entries.end(), system_.begin(), system_.end());
   handlers.insert(handlers.end(), systemHandlers_.begin(), systemHandlers_.end());
   single.insert(single.end(), systemSingle_.begin(), systemSingle_.end());
-  readKept(installed, entries, problems);
+  readKept(installed, entries, handlers, problems);
 
   // Stable, so that two kept entries of one program and one name stay in the order kept.
   std::ranges::stable_sort(entries, lessByName<Entry>);
-  std::ranges::sort(handlers, lessByName<Handler>);
+  std::ranges::stable_sort(handlers, lessByName<Handler>);
   std::ranges::sort(bundles);
   std::ranges::sort(directories);
 

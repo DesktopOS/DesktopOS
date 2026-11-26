@@ -594,100 +594,6 @@ std::vector<std::pair<std::string, std::string>> keptBy(const std::string &progr
   return found;
 }
 
-// Launch entries an application keeps for itself: an installed bundle given open:entries keeps
-// one, which the catalog lists and Open.application opens it with, replaces it by its id and
-// forgets it; a name the system has is refused, and so is a program not opened as itself or not
-// given the scope. EntryProbe, a bundle of AccessProbe, keeps them. See
-// services/open.md#kept-entries.
-void keptEntries(Checks &checks) {
-  const std::string apps = "/User/Apps";
-  const auto bundle = apps + "/EntryProbe";
-  const auto program = bundle + "/EntryProbe";
-  const auto manifest = bundle + "/Manifest.json";
-  auto madeApps = !mkdir(apps.c_str(), 0755);
-  auto approvals = read(kApprovals);
-  auto remove = [&] {
-    (void)unlink(manifest.c_str());
-    (void)unlink(program.c_str());
-    (void)rmdir(bundle.c_str());
-  };
-  remove();
-
-  auto image = read(kProbe);
-  char text[2048];
-  std::snprintf(text, sizeof(text),
-                R"({"program": "EntryProbe", "uses": ["open", "open:entries"],
-                    "application": {"launch": [
-                      {"name": "Keep", "arguments": ["keep", "web/one", "Web One", "read", "%s"]},
-                      {"name": "Again", "arguments": ["keep", "web/one", "Web Again", "read",
-                                                      "%s/Missing"]},
-                      {"name": "Taken", "arguments": ["keep", "web/taken", "settings"]},
-                      {"name": "Empty", "arguments": ["keep", "web/empty", ""]},
-                      {"name": "Kept", "arguments": ["kept", "web/one"]},
-                      {"name": "Forget", "arguments": ["forget", "web/one"]}
-                    ]}})",
-                manifest.c_str(), bundle.c_str());
-  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
-      chmod(program.c_str(), 0755) || !write(manifest, text)) {
-    desktop::base::logError("Opening: the entry bundle could not be written (errno %d).", errno);
-    ++checks.failures;
-    remove();
-    return;
-  }
-
-  checks.expect(application(program, "Keep", kNoTerminal), kAllowed, "keeping an entry");
-  auto kept = keptBy(program);
-  checks.expect(kept == std::vector<std::pair<std::string, std::string>>{{"web/one", "Web One"}},
-                true, "the catalog listing the entry kept");
-  checks.expect(application(program, "", kNoTerminal, {}, "web/one"), kAllowed,
-                "opening a kept entry with its arguments");
-  checks.expect(application(program, "Kept", kNoTerminal), kAllowed, "the entry among those kept");
-
-  // Its icon is kept beside the entries, as a set the catalog names.
-  applications::Catalog catalog;
-  catalog.read();
-  auto found =
-      std::ranges::find(catalog.entries(), std::string("web/one"), &applications::Entry::kept);
-  checks.expect((found != catalog.entries().end()) && !found->icon.empty() &&
-                    (access(catalog.iconOf(*found).set.c_str(), R_OK) == 0),
-                true, "a kept entry's icon set");
-
-  checks.expect(application(program, "Again", kNoTerminal), kAllowed, "keeping an entry again");
-  checks.expect(keptBy(program) ==
-                    std::vector<std::pair<std::string, std::string>>{{"web/one", "Web Again"}},
-                true, "an entry kept again by its id replacing the one before");
-  checks.expect(application(program, "", kNoTerminal, {}, "web/one"), kMissing,
-                "a kept entry opening with its new arguments");
-  checks.expect(application(program, "Taken", kNoTerminal), kTaken,
-                "an entry named like a system program");
-  checks.expect(application(program, "Empty", kNoTerminal), kInvalidEntry, "an entry with no name");
-
-  // Only an application opened as itself keeps entries, and only given the scope: the bundle's
-  // program started by the suite is not opened as itself, and the system's AccessProbe, opened, has
-  // no open:entries.
-  checks.expect(run(program, {"keep", "web/two", "Web Two"}), kRefused,
-                "a program not opened as itself keeping an entry");
-  checks.expect(command({"AccessProbe", "keep", "web/two", "Web Two"}), kRefused,
-                "an application without open:entries keeping an entry");
-
-  checks.expect(application(program, "Forget", kNoTerminal), kAllowed, "forgetting an entry");
-  checks.expect(keptBy(program).empty(), true, "the catalog no longer listing a forgotten entry");
-  checks.expect(application(program, "Forget", kNoTerminal), kMissing,
-                "forgetting an entry not kept");
-  checks.expect(application(program, "", kNoTerminal, {}, "web/one"),
-                -static_cast<int>(SystemCallError::kNotFound), "opening a forgotten entry");
-
-  remove();
-  if (approvals.empty()) {
-    (void)unlink(kApprovals.c_str());
-  } else {
-    (void)write(kApprovals, approvals);
-  }
-  if (madeApps) {
-    (void)rmdir(apps.c_str());
-  }
-}
-
 // What an opening answered: its status, whether it was given to a running instance, and otherwise
 // the process it started.
 struct Answered {
@@ -1157,6 +1063,151 @@ std::vector<std::string> urlHandlers(const std::string &url) {
     handlers.emplace_back(handler.getApplication().cStr());
   }
   return handlers;
+}
+
+// Launch entries an application keeps for itself: an installed bundle given open:entries keeps
+// one, which the catalog lists and Open.application opens it with, replaces it by its id and
+// forgets it; a name the system has is refused, and so is a program not opened as itself or not
+// given the scope. An entry that opens files' types and URLs' schemes is a handler, after those
+// applications declare, that opens its program with its arguments and the intent. EntryProbe, a
+// bundle of AccessProbe, keeps them. See services/open.md#kept-entries.
+void keptEntries(Checks &checks, const std::string &root) {
+  const std::string apps = "/User/Apps";
+  const auto bundle = apps + "/EntryProbe";
+  const auto program = bundle + "/EntryProbe";
+  const auto manifest = bundle + "/Manifest.json";
+  auto madeApps = !mkdir(apps.c_str(), 0755);
+  auto approvals = read(kApprovals);
+  auto remove = [&] {
+    (void)unlink(manifest.c_str());
+    (void)unlink(program.c_str());
+    (void)rmdir(bundle.c_str());
+  };
+  remove();
+
+  const auto notes = root + "/opening-notes.md";
+  auto image = read(kProbe);
+  char text[4096];
+  std::snprintf(text, sizeof(text),
+                R"({"program": "EntryProbe", "uses": ["open", "open:entries"],
+          "application": {"launch": [
+            {"name": "Keep", "arguments": ["keep", "web/one", "Web One", "read", "%s"]},
+            {"name": "Again", "arguments": ["keep", "web/one", "Web Again", "read",
+                                            "%s/Missing"]},
+            {"name": "Taken", "arguments": ["keep", "web/taken", "settings"]},
+            {"name": "Empty", "arguments": ["keep", "web/empty", ""]},
+            {"name": "Kept", "arguments": ["kept", "web/one"]},
+            {"name": "Forget", "arguments": ["forget", "web/one"]},
+            {"name": "Notes", "arguments": ["keep", "--opens",
+              "type:Text/Markdown,ext:WASM,ext:.md,type:application/x-unheard,ext:unheard",
+              "web/notes", "Web Notes", "intent", "", "%s"]},
+            {"name": "Link", "arguments": ["keep", "--opens", "scheme:Web+Probe,scheme:no scheme",
+              "web/link", "Web Link", "intent", "web+probe:link"]},
+            {"name": "Unnote", "arguments": ["forget", "web/notes"]},
+            {"name": "Unlink", "arguments": ["forget", "web/link"]}
+          ]}})",
+                manifest.c_str(), bundle.c_str(), notes.c_str());
+  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
+      chmod(program.c_str(), 0755) || !write(manifest, text) || !write(notes, "# Notes\n")) {
+    desktop::base::logError("Opening: the entry bundle could not be written (errno %d).", errno);
+    ++checks.failures;
+    remove();
+    return;
+  }
+
+  checks.expect(application(program, "Keep", kNoTerminal), kAllowed, "keeping an entry");
+  auto kept = keptBy(program);
+  checks.expect(kept == std::vector<std::pair<std::string, std::string>>{{"web/one", "Web One"}},
+                true, "the catalog listing the entry kept");
+  checks.expect(application(program, "", kNoTerminal, {}, "web/one"), kAllowed,
+                "opening a kept entry with its arguments");
+  checks.expect(application(program, "Kept", kNoTerminal), kAllowed, "the entry among those kept");
+
+  // Its icon is kept beside the entries, as a set the catalog names.
+  applications::Catalog catalog;
+  catalog.read();
+  auto found =
+      std::ranges::find(catalog.entries(), std::string("web/one"), &applications::Entry::kept);
+  checks.expect((found != catalog.entries().end()) && !found->icon.empty() &&
+                    (access(catalog.iconOf(*found).set.c_str(), R_OK) == 0),
+                true, "a kept entry's icon set");
+
+  checks.expect(application(program, "Again", kNoTerminal), kAllowed, "keeping an entry again");
+  checks.expect(keptBy(program) ==
+                    std::vector<std::pair<std::string, std::string>>{{"web/one", "Web Again"}},
+                true, "an entry kept again by its id replacing the one before");
+  checks.expect(application(program, "", kNoTerminal, {}, "web/one"), kMissing,
+                "a kept entry opening with its new arguments");
+  checks.expect(application(program, "Taken", kNoTerminal), kTaken,
+                "an entry named like a system program");
+  checks.expect(application(program, "Empty", kNoTerminal), kInvalidEntry, "an entry with no name");
+
+  // Only an application opened as itself keeps entries, and only given the scope: the bundle's
+  // program started by the suite is not opened as itself, and the system's AccessProbe, opened, has
+  // no open:entries.
+  checks.expect(run(program, {"keep", "web/two", "Web Two"}), kRefused,
+                "a program not opened as itself keeping an entry");
+  checks.expect(command({"AccessProbe", "keep", "web/two", "Web Two"}), kRefused,
+                "an application without open:entries keeping an entry");
+
+  // An entry opening types and schemes keeps those the system can match, in lower case.
+  const auto notesEntry = applications::entryIdentity(program, "web/notes");
+  const auto linkEntry = applications::entryIdentity(program, "web/link");
+  checks.expect(application(program, "Notes", kNoTerminal), kAllowed,
+                "keeping an entry that opens types");
+  checks.expect(application(program, "Link", kNoTerminal), kAllowed,
+                "keeping an entry that opens a scheme");
+  catalog.read();
+  auto opener = [&](const std::string &id) -> const applications::Handler * {
+    auto found = std::ranges::find(catalog.handlers(), id, &applications::Handler::kept);
+    return (found != catalog.handlers().end()) ? &*found : nullptr;
+  };
+  checks.expect(opener("web/notes") &&
+                    (opener("web/notes")->types ==
+                     std::vector<std::string>{"text/markdown", "application/wasm"}) &&
+                    opener("web/notes")->schemes.empty() && opener("web/link") &&
+                    (opener("web/link")->schemes == std::vector<std::string>{"web+probe"}) &&
+                    opener("web/link")->types.empty(),
+                true, "an entry keeping the types and schemes the system can match");
+
+  // It comes after the applications that declare a type, and opens its program with its
+  // arguments and the intent where it is named, or where nothing declares the scheme.
+  auto ranked = handlers({notes});
+  checks.expect((ranked.status == SystemCallError::kSuccess) && (ranked.handlers.size() > 1) &&
+                    (ranked.handlers.front().first != notesEntry) &&
+                    (ranked.handlers.back() == std::pair<std::string, bool>{notesEntry, false}),
+                true, "an entry ranked after the applications declaring its type");
+  checks.expect(files({notes}, notesEntry), kAllowed,
+                "a file opened with an entry, given its arguments and the file");
+  auto linked = openUrl("web+probe:link");
+  checks.expect((linked.status == SystemCallError::kSuccess) && (linked.application == linkEntry) &&
+                    (linked.exit == kAllowed),
+                true,
+                "a URL opened with the entry for its scheme, given its arguments and the URL");
+  checks.expect(application(program, "Unnote", kNoTerminal), kAllowed,
+                "forgetting an entry that opens types");
+  checks.expect(application(program, "Unlink", kNoTerminal), kAllowed,
+                "forgetting an entry that opens a scheme");
+  checks.expect(openUrl("web+probe:link").status == SystemCallError::kNotFound, true,
+                "a forgotten entry opening nothing");
+
+  checks.expect(application(program, "Forget", kNoTerminal), kAllowed, "forgetting an entry");
+  checks.expect(keptBy(program).empty(), true, "the catalog no longer listing a forgotten entry");
+  checks.expect(application(program, "Forget", kNoTerminal), kMissing,
+                "forgetting an entry not kept");
+  checks.expect(application(program, "", kNoTerminal, {}, "web/one"),
+                -static_cast<int>(SystemCallError::kNotFound), "opening a forgotten entry");
+
+  remove();
+  (void)unlink(notes.c_str());
+  if (approvals.empty()) {
+    (void)unlink(kApprovals.c_str());
+  } else {
+    (void)write(kApprovals, approvals);
+  }
+  if (madeApps) {
+    (void)rmdir(apps.c_str());
+  }
 }
 
 // A program the suite launches to stand for a Terminal's shell: sleep, seeing only `view`, to
@@ -1728,7 +1779,7 @@ int useOpening(const std::string &root) {
   }
   commands(checks, outside);
   bundled(checks, root, outside);
-  keptEntries(checks);
+  keptEntries(checks, root);
   handled(checks, root);
   single(checks, root);
   settingsOnce(checks);

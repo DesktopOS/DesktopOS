@@ -255,16 +255,23 @@ struct KeptEntry {
   // applications::kKeptIcon (user-include/applications/catalog.h).
   LaunchEntry launch;
 
+  // The media types and URL schemes it opens, as a manifest's `opens` declares them, without
+  // `related`: the Open service may open files and URLs with the entry, after every application
+  // that declares them (services/open.md#kept-entries).
+  Opens opens;
+
   bool operator==(const KeptEntry &) const = default;
 };
 
 // Whether `entry` is one an application may keep, `application` aside, which its keeper checks: an
-// id without control characters, a launch entry within a manifest's bounds, and an icon named as an
-// icon set is. False, with `error` set to the reason, otherwise.
+// id without control characters, a launch entry within a manifest's bounds, an icon named as an
+// icon set is, and what it opens written and bounded as a manifest's `opens` is, with no `related`.
+// False, with `error` set to the reason, otherwise.
 bool checkKeptEntry(const KeptEntry &entry, std::string &error);
 
 // The kept entries in `text`, as formatKeptEntries writes them: `{"entries": [...]}`, each an
-// object of `application`, `id` and `launch`, a launch entry as a manifest writes one. One that is
+// object of `application`, `id` and `launch`, a launch entry as a manifest writes one, and `opens`
+// where it opens anything, as a manifest's `opens` writes it. One that is
 // malformed is left out, with a sentence in `problems` saying why. False if `text` is not that
 // shape at all.
 bool parseKeptEntries(std::string_view text, std::vector<KeptEntry> &entries,

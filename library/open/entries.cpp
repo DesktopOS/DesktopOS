@@ -51,6 +51,14 @@ SystemCallError keepEntry(const KeptEntry &entry) {
     for (unsigned index = 0; index < keywords.size(); ++index) {
       keywords.set(index, entry.keywords[index].c_str());
     }
+    auto texts = [](auto list, const std::vector<std::string> &from) {
+      for (unsigned index = 0; index < list.size(); ++index) {
+        list.set(index, from[index].c_str());
+      }
+    };
+    texts(kept.initTypes(static_cast<unsigned>(entry.types.size())), entry.types);
+    texts(kept.initExtensions(static_cast<unsigned>(entry.extensions.size())), entry.extensions);
+    texts(kept.initSchemes(static_cast<unsigned>(entry.schemes.size())), entry.schemes);
     auto icon = kept.initIcon(static_cast<unsigned>(entry.icon.size()));
     for (unsigned index = 0; index < icon.size(); ++index) {
       const auto &picture = entry.icon[index];
@@ -84,6 +92,12 @@ SystemCallError keptEntries(std::vector<KeptEntry> &entries) {
         }
         for (auto keyword : kept.getKeywords()) {
           entry.keywords.emplace_back(keyword.cStr());
+        }
+        for (auto type : kept.getTypes()) {
+          entry.types.emplace_back(type.cStr());
+        }
+        for (auto scheme : kept.getSchemes()) {
+          entry.schemes.emplace_back(scheme.cStr());
         }
       }
     }

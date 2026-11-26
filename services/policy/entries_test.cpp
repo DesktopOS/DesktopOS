@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <string>
+#include <tuple>
 
 namespace desktop::policy {
 namespace {
@@ -78,11 +79,34 @@ int run() {
             many.add(entry("Other", "more", "More"), replaced) == Entries::Added::kAdded,
         "the most an application keeps was not kept to, or was kept to for another");
 
-  // Saved and loaded again as they were, in order.
-  (void)entries.add(entry(kBrowser, "Default/photos", "Photos", "cc"), replaced);
+  // Saved and loaded again as they were, in order, with what they open.
+  auto photos = entry(kBrowser, "Default/photos", "Photos", "cc");
+  photos.opens.types = {"image/png", "image/*"};
+  photos.opens.schemes = {"web+photos"};
+  (void)entries.add(photos, replaced);
   Entries loaded;
-  check(loaded.load(entries.save()) && (loaded.all() == entries.all()),
+  check(loaded.load(entries.save()) && (loaded.all() == entries.all()) &&
+            (loaded.all().back().opens == photos.opens),
         "entries did not load as they were saved");
+
+  // What an entry opens is written as a manifest's `opens` is, with no related files.
+  std::string error;
+  auto opening = entry(kBrowser, "Default/notes", "Notes");
+  opening.opens.types = {"text/markdown"};
+  check(loader::checkKeptEntry(opening, error), "an entry opening a type was refused");
+  for (auto [types, schemes, related] :
+       {std::tuple<std::string, std::string, std::string>{"Text/Markdown", "", ""},
+        {"text/markdown", "Mailto", ""},
+        {"text/markdown", "mail to", ""},
+        {"text/markdown", "", "srt"}}) {
+    auto wrong = opening;
+    wrong.opens.types = {types};
+    wrong.opens.schemes =
+        schemes.empty() ? std::vector<std::string>{} : std::vector<std::string>{schemes};
+    wrong.opens.related =
+        related.empty() ? std::vector<std::string>{} : std::vector<std::string>{related};
+    check(!loader::checkKeptEntry(wrong, error), "an entry opening what it may not was kept");
+  }
 
   // A malformed entry is left out, and what is not the file's shape at all is refused.
   check(loaded.load(R"({"entries": [
@@ -94,6 +118,10 @@ int run() {
            "icon": "Not An Icon"}},
           {"application": "/User/Apps/Browser/Browser", "id": "f", "launch": {"name": "F",
            "colour": "red"}},
+          {"application": "/User/Apps/Browser/Browser", "id": "h", "launch": {"name": "H"},
+           "opens": {"types": ["text/plain"], "related": ["srt"]}},
+          {"application": "/User/Apps/Browser/Browser", "id": "i", "launch": {"name": "I"},
+           "opens": {}},
           "g"
         ]})") &&
             (loaded.all().size() == 1) && (loaded.all().front().id == "a"),

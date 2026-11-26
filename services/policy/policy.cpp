@@ -1109,6 +1109,13 @@ public:
     for (auto keyword : given.getKeywords()) {
       entry.launch.keywords.emplace_back(keyword.cStr());
     }
+    // The Open service has turned extensions into the types they name.
+    for (auto type : given.getTypes()) {
+      entry.opens.types.emplace_back(type.cStr());
+    }
+    for (auto scheme : given.getSchemes()) {
+      entry.opens.schemes.emplace_back(scheme.cStr());
+    }
     auto icon = params.getIcon();
     auto status = keeper_.keepEntry(params.getApplication().cStr(), std::move(entry),
                                     std::vector<uint8_t>(icon.begin(), icon.end()));
@@ -1157,6 +1164,14 @@ private:
     auto keywords = into.initKeywords(static_cast<unsigned>(entry.launch.keywords.size()));
     for (unsigned index = 0; index < keywords.size(); ++index) {
       keywords.set(index, entry.launch.keywords[index].c_str());
+    }
+    auto types = into.initTypes(static_cast<unsigned>(entry.opens.types.size()));
+    for (unsigned index = 0; index < types.size(); ++index) {
+      types.set(index, entry.opens.types[index].c_str());
+    }
+    auto schemes = into.initSchemes(static_cast<unsigned>(entry.opens.schemes.size()));
+    for (unsigned index = 0; index < schemes.size(); ++index) {
+      schemes.set(index, entry.opens.schemes[index].c_str());
     }
   }
 

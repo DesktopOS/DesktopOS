@@ -172,6 +172,20 @@ writes the entry, and the entry can only start the application that asked for it
   ([intent.h](../user-include/open/intent.h)): the service writes them into an icon set of one
   [picture icon](../icons/README.md#pictures), which the Policy service checks and keeps, so no
   service decodes an image file.
+- **What they open.** An entry can open files and URLs, as a web application declares the files
+  and the schemes it handles: `types`, `extensions` and `schemes`, as a manifest's `opens` names
+  them ([handlers](#handlers)). The service keeps the types of the registry that the types and
+  extensions name and the schemes written as a manifest's are, in lower case, and leaves out the
+  rest, which nothing could match; more types and extensions together than a manifest may declare
+  types, or more schemes than it may declare, is `kInvalid`. An entry that opens anything is a handler
+  of its own, named by its identity, the application's, `//` and the id
+  (`applications::entryIdentity`), which the person's choices name it by. Opening files or a URL
+  with it opens the application with the entry's arguments and the intent: for Chromium,
+  `--app-id` and the file or URL, which the web application then opens.
+  An entry comes after every application that declares what it opens
+  ([choosing an application](#choosing-an-application)), so keeping one never changes what opens a
+  file or URL unless nothing declares it, until a person chooses the entry in the Files window's
+  Open With dialog or on the Settings window's Default Apps page.
 - **Windows.** A tiled window the application opens for one of its entries (`Window::open`'s
   `entry`, Compositor.createWindow's) is that entry's, with its name and icon, and goes back where
   that entry's windows were ([where windows go back to](windows.md#where-windows-go-back-to)).
@@ -181,8 +195,9 @@ writes the entry, and the entry can only start the application that asked for it
   id is at most 128 bytes without control characters, and an application keeps at most 64
   (`loader::KeptEntry` in [manifest.h](loader/manifest.h)), past which `kOutOfBounds`.
 
-`useOpening` keeps, replaces, opens and forgets an entry, and checks the refusals; the
-`policy entries` and `application catalog` host tests check the rules of keeping and listing them.
+`useOpening` keeps, replaces, opens and forgets an entry, and checks the refusals, and opens a file
+and a URL with entries that open them; the `policy entries` and `application catalog` host tests
+check the rules of keeping and listing them, and `file types` how they rank.
 
 ## File types
 
@@ -231,6 +246,8 @@ declares text, opens HTML and C++ source too. `schemes` names URL schemes, in lo
 the colon, which [plumbing](#plumbing) opens URLs by: Settings declares `settings`. The [application catalog](../apps/shell/launcher.md#application-catalog) lists every
 installed program that declares either as a handler (`Catalog::handlers`), a bundle's replacing a
 system program's of its name as its entries do, and one may declare `opens` without launch entries.
+An entry an application keeps for itself may open types and schemes too
+([kept entries](#kept-entries)), and is listed as a handler of its own.
 `parseApplication` checks the names; the build refuses a system manifest naming a type the registry
 lacks, and a bundle's such type is never matched. Files opens folders, `inode/directory`, and the
 [Editor](../apps/editor/README.md) text, before the Terminal, which declares text too and runs an
@@ -261,7 +278,9 @@ if some application declares that type itself, the one that does comes first; ot
 goes on to the next type. So a choice for text covers HTML, unless HTML has a choice of its own or
 an application that declares HTML. The rest follow by the nearest type of the lineage each declares,
 the system's programs before bundles where two declare the same, then by name, so a bundle a
-person installs does not take text from the Terminal until they choose it. A choice naming an
+person installs does not take text from the Terminal until they choose it. Entries applications
+keep come after all of these, in the same order among themselves, and are first only where a
+person chooses one or no application opens the files, however broadly. A choice naming an
 application that is not installed, or that does not open the type, is passed over.
 
 The opening is an [opened launch](#opening-an-application) of the application with no launch
@@ -324,7 +343,8 @@ characters, else `kInvalid`. The [sniffer](#the-sniffer) matches it, seeing no f
 
 - **A URL** goes to the application the person chose for its scheme in `system.opening.schemes`,
   if it declares the scheme, or else to one that declares it, the system's before bundles, then by
-  name. The application is given an intent of the URL. `Open.url` opens a URL a program already
+  name, and then the [kept entries](#kept-entries) that open it. The application is given an
+  intent of the URL. `Open.url` opens a URL a program already
   has the same way, with no rule between, as a browser opens a link it does not show itself, and
   `Open.urlHandlers` names the applications it would choose among, in that order, as
   `Open.handlers` does for files, so the browser can say which one a link would open. Both refuse

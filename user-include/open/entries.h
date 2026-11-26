@@ -48,6 +48,15 @@ struct KeptEntry {
   // one, and in what keptEntries answers.
   std::vector<EntryPicture> icon;
 
+  // What it opens: media types, extensions of files, without the dot, whose types it opens too,
+  // and URL schemes. Files and URLs of these are opened with this application, given the entry's
+  // arguments and the intent, where a person chooses the entry for them or no application
+  // declares them. The service keeps only the registry's types and schemes written as a
+  // manifest's are; keptEntries answers with those types and no extensions.
+  std::vector<std::string> types;
+  std::vector<std::string> extensions;
+  std::vector<std::string> schemes;
+
   bool operator==(const KeptEntry &) const = default;
 };
 

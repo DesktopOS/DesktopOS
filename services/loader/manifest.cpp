@@ -1389,7 +1389,7 @@ bool parseKeptEntry(const boost::json::value &value, KeptEntry &entry, std::stri
   }
   for (const auto &member : *object) {
     auto key = member.key();
-    if ((key != "application") && (key != "id") && (key != "launch")) {
+    if ((key != "application") && (key != "id") && (key != "launch") && (key != "opens")) {
       error = "unknown kept entry key \"" + std::string(key) + "\"";
       return false;
     }
@@ -1401,10 +1401,44 @@ bool parseKeptEntry(const boost::json::value &value, KeptEntry &entry, std::stri
     error = "a kept entry has an \"application\", an \"id\" and a \"launch\"";
     return false;
   }
-  return checkText(*application, kMaximumApplication, false, "a kept entry's \"application\"",
-                   entry.application, error) &&
-         checkText(*id, KeptEntry::kMaximumId, false, "a kept entry's \"id\"", entry.id, error) &&
-         parseLaunchEntry(*launch, entry.launch, error);
+  if (!checkText(*application, kMaximumApplication, false, "a kept entry's \"application\"",
+                 entry.application, error) ||
+      !checkText(*id, KeptEntry::kMaximumId, false, "a kept entry's \"id\"", entry.id, error) ||
+      !parseLaunchEntry(*launch, entry.launch, error)) {
+    return false;
+  }
+  if (auto opens = object->if_contains("opens")) {
+    if (!parseOpens(*opens, entry.opens, error)) {
+      return false;
+    }
+    if (!entry.opens.related.empty()) {
+      error = "a kept entry opens no related files";
+      return false;
+    }
+  }
+  return true;
+}
+
+// What a kept entry opens, as a manifest's `opens` writes it, or null when it opens nothing.
+boost::json::value opensValue(const Opens &opens) {
+  if (opens.types.empty() && opens.schemes.empty() && opens.related.empty()) {
+    return nullptr;
+  }
+  boost::json::object value;
+  auto list = [&](const char *key, const std::vector<std::string> &texts) {
+    if (texts.empty()) {
+      return;
+    }
+    boost::json::array made;
+    for (const auto &text : texts) {
+      made.emplace_back(text);
+    }
+    value[key] = std::move(made);
+  };
+  list("types", opens.types);
+  list("schemes", opens.schemes);
+  list("related", opens.related);
+  return value;
 }
 } // namespace
 
@@ -1414,6 +1448,9 @@ bool checkKeptEntry(const KeptEntry &entry, std::string &error) {
   value["application"] = entry.application.empty() ? std::string("-") : entry.application;
   value["id"] = entry.id;
   value["launch"] = launchValue(entry.launch);
+  if (auto opens = opensValue(entry.opens); !opens.is_null()) {
+    value["opens"] = std::move(opens);
+  }
   KeptEntry parsed;
   return parseKeptEntry(value, parsed, error);
 }
@@ -1447,6 +1484,9 @@ std::string formatKeptEntries(const std::vector<KeptEntry> &entries) {
     value["application"] = entry.application;
     value["id"] = entry.id;
     value["launch"] = launchValue(entry.launch);
+    if (auto opens = opensValue(entry.opens); !opens.is_null()) {
+      value["opens"] = std::move(opens);
+    }
     list.emplace_back(std::move(value));
   }
   boost::json::object file;

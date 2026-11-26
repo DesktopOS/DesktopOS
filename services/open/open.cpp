@@ -6,6 +6,7 @@
  *   Opening programs as themselves
  *   Desktop Open Service
  **********************************************************/
+#include "../loader/manifest.h"
 #include "chooser.h"
 #include "sniffer.h"
 #include <algorithm>
@@ -1177,6 +1178,15 @@ std::string urlScheme(std::string_view url) {
   return schemeOf(url);
 }
 
+// Makes `opening` start the application `handler` is: its program, given the arguments of the entry
+// it keeps, for an entry's handler, before the intent (services/open.md#kept-entries).
+void openWith(Asked &opening, const applications::Handler &handler) {
+  opening.name = handler.path;
+  opening.arguments.push_back(handler.program);
+  opening.arguments.insert(opening.arguments.end(), handler.arguments.begin(),
+                           handler.arguments.end());
+}
+
 // Whether an intent is within the bounds one may carry, with paths a view could hold.
 bool checkIntent(const Intent &intent) {
   if ((intent.url.size() > Intent::kMaximumUrl) || (intent.files.size() > Intent::kMaximumFiles)) {
@@ -1311,8 +1321,7 @@ public:
       co_return;
     }
     std::string chosen = handler->application();
-    opening.name = handler->path;
-    opening.arguments.push_back(handler->program);
+    openWith(opening, *handler);
     opening.intent.type = (types.size() == 1) ? types.front() : broker_.types()->common(types);
     if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -1406,8 +1415,7 @@ public:
         co_return;
       }
       chosen = ranked.front().handler->application();
-      opening.name = ranked.front().handler->path;
-      opening.arguments.push_back(ranked.front().handler->program);
+      openWith(opening, *ranked.front().handler);
       opening.intent.url = url;
       results.setUrl(url.c_str());
     } else {
@@ -1447,8 +1455,7 @@ public:
         co_return;
       }
       chosen = ranked.front().handler->application();
-      opening.name = ranked.front().handler->path;
-      opening.arguments.push_back(ranked.front().handler->program);
+      openWith(opening, *ranked.front().handler);
       opening.grantor = program ? program : session_;
       opening.asker = program ? session_ : 0;
       opening.intent.type = types.front();
@@ -1500,8 +1507,7 @@ public:
     Asked opening;
     opening.grantor = session_;
     std::string chosen = ranked.front().handler->application();
-    opening.name = ranked.front().handler->path;
-    opening.arguments.push_back(ranked.front().handler->program);
+    openWith(opening, *ranked.front().handler);
     opening.intent.url = url;
     if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -1700,6 +1706,13 @@ public:
       }
     }
 
+    std::vector<std::string> types;
+    std::vector<std::string> schemes;
+    if (!opensOf(given, types, schemes)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
     std::string name = given.getName().cStr();
     if (broker_.systemName(name)) {
       base::logWarning("%s asked to keep an entry named %s, which a program of the system's is "
@@ -1722,6 +1735,14 @@ public:
     entry.setName(given.getName());
     entry.setArguments(given.getArguments());
     entry.setKeywords(given.getKeywords());
+    auto keptTypes = entry.initTypes(static_cast<unsigned>(types.size()));
+    for (unsigned index = 0; index < keptTypes.size(); ++index) {
+      keptTypes.set(index, types[index].c_str());
+    }
+    auto keptSchemes = entry.initSchemes(static_cast<unsigned>(schemes.size()));
+    for (unsigned index = 0; index < keptSchemes.size(); ++index) {
+      keptSchemes.set(index, schemes[index].c_str());
+    }
     request.setIcon(kj::arrayPtr(icon.data(), icon.size()));
     auto answer = co_await request.send();
     if (!answer.ok()) {
@@ -1730,6 +1751,55 @@ public:
     }
     context.reply();
     co_return;
+  }
+
+  // What an entry kept as `given` opens, as the system can match it: the registry's types that its
+  // types and extensions name, and its schemes written as a manifest's are, in lower case, each
+  // once. False for more than a manifest's `opens` may declare.
+  bool opensOf(::KeptEntry::Reader given, std::vector<std::string> &types,
+               std::vector<std::string> &schemes) {
+    auto namedTypes = given.getTypes();
+    auto extensions = given.getExtensions();
+    auto namedSchemes = given.getSchemes();
+    if ((namedTypes.size() + extensions.size() > loader::Opens::kMaximumTypes) ||
+        (namedSchemes.size() > loader::Opens::kMaximumSchemes)) {
+      return false;
+    }
+    auto lower = [](std::string_view text) {
+      std::string lowered(text);
+      for (auto &character : lowered) {
+        character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+      }
+      return lowered;
+    };
+    auto add = [](std::vector<std::string> &into, std::string text) {
+      if (!text.empty() && !std::ranges::contains(into, text)) {
+        into.push_back(std::move(text));
+      }
+    };
+    if ((namedTypes.size() != 0) || (extensions.size() != 0)) {
+      if (const auto *registry = broker_.types()) {
+        for (auto type : namedTypes) {
+          auto name = lower(type.cStr());
+          if (registry->find(name)) {
+            add(types, std::move(name));
+          }
+        }
+        for (auto extension : extensions) {
+          auto name = lower(extension.cStr());
+          if (!name.empty() && (name.find_first_of("./") == std::string::npos)) {
+            add(types, registry->byExtension("file." + name));
+          }
+        }
+      }
+    }
+    for (auto scheme : namedSchemes) {
+      auto name = lower(scheme.cStr());
+      if (applications::isScheme(name)) {
+        add(schemes, std::move(name));
+      }
+    }
+    return true;
   }
 
   base::rpc::Handled forgetEntry(ForgetEntryContext context) override {

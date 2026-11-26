@@ -42,11 +42,13 @@
 #include <signal.h>
 #include <spawn.h>
 #include <string>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 #include <window.capnp.h>
 #include <window.rpc.h>
@@ -135,10 +137,12 @@
 //   AccessProbe recent <path>    checks that <path> is missing, asks the Open service for its
 //                                recent documents, and reads <path> if it is among them: kMissing
 //                                if it is not
-//   AccessProbe keep <id> <name> [<argument>...]
+//   AccessProbe keep [--opens <what>] <id> <name> [<argument>...]
 //                                asks the Open service to keep a launch entry for its application,
-//                                <id> named <name>, opening it with <argument>s, with an icon:
-//                                kTaken for a name the system has, kInvalidEntry for one it refuses
+//                                <id> named <name>, opening it with <argument>s, with an icon, and
+//                                opening what <what> lists, each item type:<type>, ext:<extension>
+//                                or scheme:<scheme>, separated by commas: kTaken for a name the
+//                                system has, kInvalidEntry for one it refuses
 //   AccessProbe forget <id>      asks it to forget that entry: kMissing if none is kept
 //   AccessProbe kept <id>        asks it for the entries kept: kMissing if <id> is not among them
 //   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
@@ -497,7 +501,7 @@ std::vector<uint8_t> solidPicture(uint32_t side) {
 // an icon at 16 and 32 pixels (services/open.md#kept-entries); forgets it; or says whether it is
 // kept, kMissing if not.
 int probeEntry(const char *action, const char *id, const char *name,
-               std::vector<const char *> arguments) {
+               std::vector<const char *> arguments, std::string_view opens = {}) {
   auto opened = desktop::base::openService("open");
   if (!opened.ok()) {
     return exitFor(opened.status());
@@ -531,6 +535,28 @@ int probeEntry(const char *action, const char *id, const char *name,
   for (unsigned index = 0; index < list.size(); ++index) {
     list.set(index, arguments[index]);
   }
+  std::vector<std::string> types, extensions, schemes;
+  while (!opens.empty()) {
+    auto comma = opens.find(',');
+    auto item = opens.substr(0, comma);
+    opens = (comma == std::string_view::npos) ? std::string_view() : opens.substr(comma + 1);
+    for (auto [prefix, into] :
+         {std::pair<std::string_view, std::vector<std::string> *>{"type:", &types},
+          {"ext:", &extensions},
+          {"scheme:", &schemes}}) {
+      if (item.starts_with(prefix)) {
+        into->emplace_back(item.substr(prefix.size()));
+      }
+    }
+  }
+  auto texts = [](auto list, const std::vector<std::string> &from) {
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list.set(index, from[index].c_str());
+    }
+  };
+  texts(entry.initTypes(static_cast<unsigned>(types.size())), types);
+  texts(entry.initExtensions(static_cast<unsigned>(extensions.size())), extensions);
+  texts(entry.initSchemes(static_cast<unsigned>(schemes.size())), schemes);
   auto small = solidPicture(16);
   auto large = solidPicture(32);
   auto icon = entry.initIcon(2);
@@ -1345,6 +1371,10 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 4) && !strcmp(argv[1], "inherits") && !strcmp(argv[3], "write")) {
     return probeInherits(argv[0], argv[2], "write");
+  }
+  if ((argc >= 6) && !strcmp(argv[1], "keep") && !strcmp(argv[2], "--opens")) {
+    return probeEntry("keep", argv[4], argv[5], std::vector<const char *>(argv + 6, argv + argc),
+                      argv[3]);
   }
   if ((argc >= 4) && !strcmp(argv[1], "keep")) {
     return probeEntry("keep", argv[2], argv[3], std::vector<const char *>(argv + 4, argv + argc));

@@ -119,7 +119,7 @@ interface Policy {
   # icon set holding the entry's icon under applications::kKeptIcon, as drawing::Icons::pictured
   # writes one; it is kept beside the entries under a name made from what it holds, so entries with
   # the same picture share one. The entry's own `icon` is ignored, and empty in what entries
-  # answers.
+  # answers, and so are its `extensions`, which the Open service has made types of.
   #
   # kAccessDenied without `policy:open`; kInvalid for a program nothing is kept for, an entry
   # loader::checkKeptEntry refuses or an icon set that does not open or holds no such icon;

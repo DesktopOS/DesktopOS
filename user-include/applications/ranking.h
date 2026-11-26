@@ -47,8 +47,19 @@ inline bool opens(const Handler &handler, const Types &registry, std::string_vie
   });
 }
 
+// Where `left` comes before `right` among handlers that open the same thing equally: what manifests
+// declare before entries programs keep, so a kept entry never takes what an application declares
+// unless the person chooses it (services/open.md#kept-entries), then the system's before bundles.
+inline bool declaredFirst(const Handler &left, const Handler &right) {
+  if (left.kept.empty() != right.kept.empty()) {
+    return left.kept.empty();
+  }
+  return left.bundle.empty() && !right.bundle.empty();
+}
+
 // The installed applications that open URLs of `scheme`, first the one the person chose for it,
-// then the system's before bundles, then by name. See services/open.md#plumbing.
+// then those declaring it, the system's before bundles, then the entries programs keep, each by
+// name. See services/open.md#plumbing.
 inline std::vector<Ranked> rankScheme(std::span<const Handler> handlers, const Chosen &chosen,
                                       std::string_view scheme) {
   std::vector<Ranked> ranked;
@@ -58,7 +69,7 @@ inline std::vector<Ranked> rankScheme(std::span<const Handler> handlers, const C
     }
   }
   std::ranges::stable_sort(ranked, [](const Ranked &left, const Ranked &right) {
-    return left.handler->bundle.empty() && !right.handler->bundle.empty();
+    return declaredFirst(*left.handler, *right.handler);
   });
   if (const auto *application = chosenFor(chosen, scheme)) {
     auto found = std::ranges::find_if(ranked, [&](const Ranked &candidate) {
@@ -74,7 +85,8 @@ inline std::vector<Ranked> rankScheme(std::span<const Handler> handlers, const C
 
 // The installed applications that open files of every one of `types`, first the one the person
 // chose or the system would choose, then the rest in order of how particularly they open them, the
-// system's before bundles, then by name. See services/open.md#choosing-an-application.
+// system's before bundles, then by name, and after all of them the entries programs keep, in the
+// same order. See services/open.md#choosing-an-application.
 inline std::vector<Ranked> rank(std::span<const Handler> handlers, const Types &registry,
                                 const Chosen &chosen, const std::vector<std::string> &types) {
   std::vector<Ranked> ranked;
@@ -98,16 +110,20 @@ inline std::vector<Ranked> rank(std::span<const Handler> handlers, const Types &
     }
   }
   std::ranges::stable_sort(ranked, [&](const Ranked &left, const Ranked &right) {
+    if (left.handler->kept.empty() != right.handler->kept.empty()) {
+      return left.handler->kept.empty();
+    }
     auto first = nearness(*left.handler);
     auto second = nearness(*right.handler);
     if (first != second) {
       return first < second;
     }
-    return left.handler->bundle.empty() && !right.handler->bundle.empty();
+    return declaredFirst(*left.handler, *right.handler);
   });
 
   // The first is the one chosen for the nearest type that has a choice of an application here, or
-  // the nearest that some application opens in particular, whichever comes first.
+  // the nearest that the first application opens in particular, whichever comes first: a kept
+  // entry only where nothing a manifest declares opens them.
   for (size_t level = 0; level < lineage.size(); ++level) {
     if (const auto *application = chosenFor(chosen, lineage[level])) {
       auto found = std::ranges::find_if(ranked, [&](const Ranked &candidate) {

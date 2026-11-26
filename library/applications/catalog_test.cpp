@@ -7,6 +7,7 @@
  **********************************************************/
 #include <applications/catalog.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -281,7 +282,10 @@ int run() {
   write(roots.kept + "/Entries.json", R"({"entries": [
       {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/mail",
        "launch": {"name": "Mail", "arguments": ["--app=mail"], "keywords": ["post"],
-                  "icon": "0123abcd"}},
+                  "icon": "0123abcd"},
+       "opens": {"types": ["text/csv"], "schemes": ["mailto"]}},
+      {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/related",
+       "launch": {"name": "Related"}, "opens": {"types": ["video/mp4"], "related": ["srt"]}},
       {"application": ")" + roots.user + R"(/Doom/Doom", "id": "web/plain",
        "launch": {"name": "Plain Web"}},
       {"application": "Terminal", "id": "agent", "launch": {"name": "Agent Terminal",
@@ -336,6 +340,26 @@ int run() {
              catalog.forProgram(entryIdentity("Terminal", "web/mail")) ==
                  catalog.forProgram("Terminal"),
          "A window for an entry its program does not keep finds the program's own.");
+  const Handler *mailHandler = nullptr;
+  for (const auto &handler : catalog.handlers()) {
+    mailHandler = (handler.kept == "web/mail") ? &handler : mailHandler;
+  }
+  expect(mailHandler && (mailHandler->name == "Mail") &&
+             (mailHandler->path == roots.user + "/Doom/Doom") &&
+             (mailHandler->arguments == std::vector<std::string>{"--app=mail"}) &&
+             (mailHandler->types == std::vector<std::string>{"text/csv"}) &&
+             (mailHandler->schemes == std::vector<std::string>{"mailto"}) &&
+             (mailHandler->application() == entryIdentity(roots.user + "/Doom/Doom", "web/mail")),
+         "A kept entry that opens something is a handler of its own, named by the entry's "
+         "identity, that opens its program with the entry's arguments.");
+  expect(std::ranges::none_of(catalog.handlers(),
+                              [](const Handler &handler) {
+                                return (handler.kept == "web/plain") ||
+                                       (handler.kept == "web/related");
+                              }) &&
+             hasProblem(catalog, "a kept entry opens no related files"),
+         "A kept entry that opens nothing is no handler, and one naming related files is left "
+         "out.");
   expect(!catalog.read(), "Reading kept entries again with nothing changed reports no change.");
   write(roots.kept + "/Entries.json", "not JSON");
   expect(catalog.read() && hasProblem(catalog, "does not hold kept entries"),

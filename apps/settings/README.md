@@ -267,7 +267,8 @@ is the one selected, with its program's path for an installed bundle:
 - how many recent documents it may open again, with Show, which lists each with Forget, and Forget
   All ([recent documents](../../services/open.md#recent-documents));
 - each entry it keeps in the launcher's Apps, such as a browser's web applications, with Remove,
-  which takes it out of the launcher ([kept entries](../../services/open.md#kept-entries));
+  which takes it out of the launcher and out of what opens files and URLs
+  ([kept entries](../../services/open.md#kept-entries));
 - each key it may use or was refused, with Ask Again, which forgets the answer so that the key's
   next use there asks again;
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
@@ -327,7 +328,9 @@ order [applications/ranking.h](../../user-include/applications/ranking.h) gives,
 
 Below each table, Open with is a drop-down of the applications that open the selected row, in the
 order they would be chosen, or for a type no application opens itself, those that open a type
-beneath it; it is disabled where only one does. Choosing one writes it to `schemes`, or to
+beneath it, the entries applications keep that open it among them, such as a browser's web apps
+([kept entries](../../services/open.md#kept-entries)), named as the launcher names them; it is
+disabled where only one does. Choosing one writes it to `schemes`, or to
 `types`, as the Files window's Open With dialog does, for the row's type if it opens it and for
 each type beneath it that it opens and would not open otherwise, so a choice for a type covers what
 is beneath it. Use Default, enabled where the row or a type beneath it has a choice, resets those,
