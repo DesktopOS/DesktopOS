@@ -130,8 +130,13 @@ bool readFile(const std::string &path, std::string &text, bool &missing) {
 }
 
 // Replaces the file at `path` with `bytes`, in one rename, so that a reader finds the old file or
-// the new one. False if it could not be written.
+// the new one, making the directories that lead to it, as a new user volume lacks /User/State.
+// False if it could not be written.
 bool writeFile(const std::string &path, const void *bytes, size_t length) {
+  for (auto slash = path.find('/', 1); slash != std::string::npos;
+       slash = path.find('/', slash + 1)) {
+    (void)::mkdir(path.substr(0, slash).c_str(), 0700);
+  }
   auto temporary = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
   ::unlink(temporary.c_str());
   auto descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -371,8 +376,6 @@ public:
       auto path = iconPath(name);
       struct stat status{};
       if (::stat(path.c_str(), &status) != 0) {
-        (void)::mkdir(directory().c_str(), 0700);
-        (void)::mkdir(settings::state::file(kProgram, kIconsFolder).c_str(), 0700);
         if (!writeFile(path, icon.data(), icon.size())) {
           base::logWarning("%s's entry's icon could not be kept (errno %d).", application.c_str(),
                            errno);
@@ -757,16 +760,12 @@ private:
 
   bool keepEntries(const Entries &entries) {
     auto text = entries.save();
-    (void)::mkdir(directory().c_str(), 0700);
     if (!writeFile(settings::state::file(kProgram, kEntriesFile), text.data(), text.size())) {
       base::logWarning("The entries applications keep could not be kept (errno %d).", errno);
       return false;
     }
     return true;
   }
-
-  // This service's own directory, which holds what it keeps.
-  static std::string directory() { return std::string(settings::state::kRoot) + "/" + kProgram; }
 
   static std::string iconPath(const std::string &name) {
     return settings::state::file(kProgram, std::string(kIconsFolder) + "/" + name + ".icons");

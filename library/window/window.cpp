@@ -201,12 +201,12 @@ namespace {
 } // namespace
 
 base::Async<bool> Window::open(const char *title, Role role, Presentation presentation,
-                               uint32_t placement) {
+                               uint32_t placement, std::string entry) {
   if (role != Role::kTiled) {
     co_return co_await create(title, role, presentation, 0);
   }
   joinInstance(executor_);
-  if (!co_await create(title, role, presentation, 0, placement)) {
+  if (!co_await create(title, role, presentation, 0, placement, std::move(entry))) {
     co_return false;
   }
   std::lock_guard lock(windowsMutex);
@@ -219,7 +219,7 @@ base::Async<bool> Window::openPanel(const char *title, uint32_t output) {
 }
 
 base::Async<bool> Window::create(const char *title, Role role, Presentation presentation,
-                                 uint32_t output, uint32_t placement) {
+                                 uint32_t output, uint32_t placement, std::string entry) {
   if (state_ || acquiring_) {
     co_return false;
   }
@@ -253,6 +253,7 @@ base::Async<bool> Window::create(const char *title, Role role, Presentation pres
     request.setPresentation(presentationOf(presentation));
     request.setOutput(output);
     request.setPlacement(placement);
+    request.setEntry(entry.c_str());
 
     // This program pays for its own buffers. The handle lets the compositor make it do so and
     // nothing else; kTransfer is only what sending it takes.

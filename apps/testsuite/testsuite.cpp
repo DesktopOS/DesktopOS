@@ -39,6 +39,7 @@
 #include <base/timer.h>
 #include <base/trace.h>
 #include <base/vfs.h>
+#include <open/entries.h>
 // For the declaration of main. A program cannot simply define one; see the comment there.
 #include <base/process.h>
 #include <base/registry.h>
@@ -19448,6 +19449,47 @@ static int useCurrentWindow() {
     panel.close();
     check((co_await ask(0)).status() == desktop::SystemCallError::kNotFound,
           "asking for a menu without a panel was not refused with kNotFound.");
+
+    // A window opened for an entry its program keeps is that entry's, as an application of its
+    // own, once the compositor's catalog lists the entry; one for an entry it does not keep is
+    // the program's. See services/windows.md, Where windows go back to.
+    {
+      desktop::open::KeptEntry entry{.id = "suite/window", .name = "Suite Window Entry"};
+      check(desktop::open::keepEntry(entry) == desktop::SystemCallError::kSuccess,
+            "the suite could not keep an entry.");
+      auto opened = [&](const char *kept) -> desktop::base::Async<std::string> {
+        Window window(executor);
+        std::string application;
+        if (co_await window.open("Entry window", Role::kTiled,
+                                 desktop::window::Presentation::kNormal, 0, kept) &&
+            co_await waitFor(window, Input::kFocused)) {
+          if (auto shown = co_await current(0)) {
+            application = shown->application;
+          }
+        }
+        window.stop();
+        window.close();
+        co_return application;
+      };
+      auto wanted = desktop::applications::entryIdentity("TestSuite", "suite/window");
+      std::string seen;
+      auto timer = desktop::base::Timer::create();
+      for (int tries = 0; (tries < 40) && (seen != wanted); ++tries) {
+        seen = co_await opened("suite/window");
+        if (seen != wanted) {
+          timer.setAfter(std::chrono::milliseconds(100));
+          (void)co_await desktop::base::Awaitable(executor, timer.handle());
+        }
+      }
+      if (seen != wanted) {
+        debugf("  the window was for \"%s\"\n", seen.c_str());
+      }
+      check(seen == wanted, "a window for a kept entry was not that entry's.");
+      check(co_await opened("suite/unkept") == "TestSuite",
+            "a window for an entry not kept was not its program's.");
+      check(desktop::open::forgetEntry(entry.id) == desktop::SystemCallError::kSuccess,
+            "the suite could not forget its entry.");
+    }
     executor.stop();
   }(executor, compositor, panel, owner, menu, failures));
   executor.run();

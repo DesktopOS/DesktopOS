@@ -11,7 +11,7 @@ open_shared_libraries = {}
 foreach build, options : library_builds
   open_library = static_library(
     options['prefix'] + 'open',
-    files('instance.cpp', 'intent.cpp', 'recent.cpp'),
+    files('entries.cpp', 'instance.cpp', 'intent.cpp', 'recent.cpp'),
     sources: system_call_generated_headers + [capnp_generated['open'][0], capnp_rpc_generated['open']],
     cpp_args: open_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
     pic: true,

@@ -444,12 +444,18 @@ public:
   // tiled window where that drag was released, in place of `presentation`; one that lapsed or was
   // used is ignored. See services/windows.md, Carrying a window.
   //
+  // `entry`, for a tiled window, is the id of a launch entry the program keeps for itself
+  // (open::keepEntry), such as a browser's for a web application: the window is for that entry,
+  // with its name and icon, and goes back where that entry's windows were rather than its
+  // program's. Empty for the program's own window; an entry it does not keep is ignored.
+  //
   // Opening a tiled window first joins the program's application's single instance, once
   // (open::join, services/open.md#single-instances): a copy started while the instance runs hands
   // it an empty opening and ends here, and the instance's later openings bring its newest tiled
   // window forward unless the program follows them itself (open::follow).
   base::Async<bool> open(const char *title, Role role = Role::kTiled,
-                         Presentation presentation = Presentation::kNormal, uint32_t placement = 0);
+                         Presentation presentation = Presentation::kNormal, uint32_t placement = 0,
+                         std::string entry = {});
 
   // Opens the panel of one output, by the identifier Compositor.outputs gives it, as a shell does
   // for each output in use. open() with Role::kPanel opens the first output's.
@@ -738,7 +744,7 @@ private:
   void noteReleased(std::span<const uint32_t> identifiers);
   // open() and openPanel(): the window asked of the compositor, and attached.
   base::Async<bool> create(const char *title, Role role, Presentation presentation, uint32_t output,
-                           uint32_t placement = 0);
+                           uint32_t placement = 0, std::string entry = {});
   struct State;
 
   base::Executor &executor_;

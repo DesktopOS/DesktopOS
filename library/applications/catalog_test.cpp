@@ -328,6 +328,14 @@ int run() {
              hasProblem(catalog, "keeps an entry named Network") &&
              hasProblem(catalog, "kept entry's \"id\" is empty"),
          "A kept entry named like the system's, or malformed, is reported.");
+  expect(catalog.forProgram(entryIdentity(roots.user + "/Doom/Doom", "web/mail")) == mail &&
+             catalog.forProgram(entryIdentity("terminal", "agent")) == agent,
+         "A window for a kept entry finds that entry, its program named as the Loader names it.");
+  expect(catalog.forProgram(entryIdentity(roots.user + "/Doom/Doom", "web/gone")) ==
+                 catalog.forProgram(roots.user + "/Doom/Doom") &&
+             catalog.forProgram(entryIdentity("Terminal", "web/mail")) ==
+                 catalog.forProgram("Terminal"),
+         "A window for an entry its program does not keep finds the program's own.");
   expect(!catalog.read(), "Reading kept entries again with nothing changed reports no change.");
   write(roots.kept + "/Entries.json", "not JSON");
   expect(catalog.read() && hasProblem(catalog, "does not hold kept entries"),

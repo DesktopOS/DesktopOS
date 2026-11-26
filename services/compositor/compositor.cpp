@@ -930,9 +930,16 @@ public:
   uint32_t scale() const { return scale_; }
   uint32_t generation() const { return out().generation; }
 
+  // What a window of the program `program`, as the Loader names it, is for when it asks to be for
+  // `entry` (Compositor.createWindow's `entry`): that entry, if the program keeps it, named as
+  // applications::entryIdentity names one, and otherwise the program. See services/windows.md,
+  // Where windows go back to.
+  std::string applicationFor(const std::string &program, const std::string &entry);
+
   // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
   // only in the window's frame. `application` is the Loader's name for the program the window is
-  // for, which decides where it opens; see Workspaces::open. A `parent` makes the window a dialog
+  // for, or the entry's identity for a window of an entry it keeps (applicationFor), which decides
+  // where it opens; see Workspaces::open. A `parent` makes the window a dialog
   // of it: floating, centered over it, and modal to it, or with `modeless` neither modal nor ever
   // focused. `popupOwner` instead links an undecorated overlay to its anchor owner, without making
   // it modal. See Window.dialog and Window.popup.
@@ -2745,6 +2752,15 @@ void Screen::followApplications() {
     entry.icon = iconFor(entry.application);
   }
   redecorate();
+}
+
+std::string Screen::applicationFor(const std::string &program, const std::string &entry) {
+  if (entry.empty() || !catalogWatcher_) {
+    return program;
+  }
+  auto identity = desktop::applications::entryIdentity(program, entry);
+  const auto *found = catalog_.forProgram(identity);
+  return (found && (found->kept == entry)) ? identity : program;
 }
 
 std::shared_ptr<const desktop::drawing::Icon> Screen::iconFor(const std::string &application) {
@@ -8981,7 +8997,12 @@ public:
 
     // A placement means something only for a tiled window, and only to the program it was left for.
     auto placement = role == ::WindowRole::TILED ? context.params().getPlacement() : 0;
-    auto window = screen_.createWindow(title.cStr(), role, application_, session_, std::move(payer),
+    // Only a tiled window is for an entry: what it is for decides where it goes back to.
+    auto application =
+        role == ::WindowRole::TILED
+            ? screen_.applicationFor(application_, context.params().getEntry().cStr())
+            : application_;
+    auto window = screen_.createWindow(title.cStr(), role, application, session_, std::move(payer),
                                        0, 0, {}, false, presentation, nullptr, false, false, false,
                                        context.params().getOutput(), placement);
     if (!window.isValid()) {

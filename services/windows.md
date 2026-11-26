@@ -1233,7 +1233,14 @@ compositor connection the window was made on, which is its name in `/Desktop/App
 `/Desktop/Tools` or `/Desktop/Services`, or the absolute path it was launched from anywhere else. The Loader passes
 it with each connection (`Provider.connect` in
 [service_registry.capnp](loader/service_registry.capnp)), so a program cannot claim another's
-name or a name of its own choosing. Dialogs float over their parents and are not remembered,
+name or a name of its own choosing. A tiled window opened for a launch entry its program keeps for
+itself ([kept entries](open.md#kept-entries)), as a browser opens a web application's window for
+that application's entry, is for the entry instead: the program's name, `//` and the entry's id
+(`applications::entryIdentity` in [catalog.h](../user-include/applications/catalog.h)), which no
+program's name or path holds. So its frame shows the entry's icon, the panel names it, Quick Launch
+pins it, and it goes back where that entry's windows were rather than its program's. The compositor
+takes the entry only if its catalog lists it for that program, so a program can be only its own
+entries, and what the window may do is still its program's. Dialogs float over their parents and are not remembered,
 nor are windows that asked to float (see [Floating windows](#floating-windows)), the panel or
 overlays.
 

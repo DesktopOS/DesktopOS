@@ -172,6 +172,11 @@ writes the entry, and the entry can only start the application that asked for it
   ([intent.h](../user-include/open/intent.h)): the service writes them into an icon set of one
   [picture icon](../icons/README.md#pictures), which the Policy service checks and keeps, so no
   service decodes an image file.
+- **Windows.** A tiled window the application opens for one of its entries (`Window::open`'s
+  `entry`, Compositor.createWindow's) is that entry's, with its name and icon, and goes back where
+  that entry's windows were ([where windows go back to](windows.md#where-windows-go-back-to)).
+- **From a program.** [entries.h](../user-include/open/entries.h) keeps, forgets and lists them
+  without throwing, from any thread, as the Chromium port does for web applications.
 - **Bounds.** The name, arguments and keywords are bounded as a manifest's launch entry's are, the
   id is at most 128 bytes without control characters, and an application keeps at most 64
   (`loader::KeptEntry` in [manifest.h](loader/manifest.h)), past which `kOutOfBounds`.

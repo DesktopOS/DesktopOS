@@ -168,9 +168,12 @@ and Unpin from Quick Launch, and one on the [current window](#current-window) of
 Launch, or Unpin when it is there; a program with no launcher entry cannot be pinned.
 
 The programs are the `system.panel.quickLaunch` setting ([panel.json](panel.json)), each named as
-the Loader names it: Terminal and Files unless changed. The shell saves each change to it and
-follows it, so a change saved by the Settings window or the `Settings` command reaches the bar too.
-A program the setting names that has no launcher entry, as a bundle that has been removed, is left
+the Loader names it, or for a window of an entry its program keeps, such as a browser's web
+application, as the compositor names that entry
+([where windows go back to](../../services/windows.md#where-windows-go-back-to)): Terminal and Files
+unless changed. The shell saves each change to it and follows it, so a change saved by the Settings
+window or the `Settings` command reaches the bar too. A program the setting names that has no
+launcher entry, as a bundle that has been removed, or an entry its program no longer keeps, is left
 off the bar and kept in the setting.
 
 ## Current window

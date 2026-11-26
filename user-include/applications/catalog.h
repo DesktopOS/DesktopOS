@@ -49,6 +49,17 @@ inline constexpr const char *kKeptEntries = "Entries.json";
 inline constexpr const char *kKeptIcons = "Entries";
 inline constexpr const char *kKeptIcon = "icon";
 
+// What a window opened for an entry its program keeps is for (Compositor.createWindow's `entry`):
+// the program as the Loader names it, kEntrySeparator, then the entry's id. No program's name or
+// path holds the separator, since a path has no empty component, so where windows go back to,
+// Quick Launch and the current window know the entry as an application of its own. See
+// services/windows.md#where-windows-go-back-to.
+inline constexpr std::string_view kEntrySeparator = "//";
+
+inline std::string entryIdentity(std::string_view application, std::string_view id) {
+  return std::string(application) + std::string(kEntrySeparator) + std::string(id);
+}
+
 // The name of a bundle's own icon set, beside its program, compiled with the SDK's mkicons.py.
 inline constexpr const char *kBundleIcons = "Icons.icons";
 
@@ -189,7 +200,8 @@ public:
   // The first of its manifest's entries naming an icon of the program a window belongs to, which
   // the Loader names by its name for a program under /Desktop and by its path for a bundle
   // (services/windows.md), or the first of them, or null. Entries it keeps for itself are not
-  // its own icon.
+  // its own icon. For an entry's identity (entryIdentity), the entry the program keeps by that id,
+  // or the program's own when it keeps none.
   const Entry *forProgram(std::string_view application) const;
 
   // Whether the application, named as forProgram names it, declares `"instances": "single"`, so

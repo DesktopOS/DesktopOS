@@ -237,6 +237,18 @@ IconSource Catalog::iconOf(const Entry &entry) const {
 }
 
 const Entry *Catalog::forProgram(std::string_view application) const {
+  if (auto separator = application.find(kEntrySeparator); separator != std::string_view::npos) {
+    auto program = application.substr(0, separator);
+    auto id = application.substr(separator + kEntrySeparator.size());
+    for (const auto &entry : entries_) {
+      if ((entry.kept == id) && (entry.bundle.empty() ? filesystem::sameName(entry.program, program)
+                                                      : entry.path == program)) {
+        return &entry;
+      }
+    }
+    return forProgram(program);
+  }
+
   const Entry *first = nullptr;
   for (const auto &entry : entries_) {
     if (!entry.kept.empty()) {

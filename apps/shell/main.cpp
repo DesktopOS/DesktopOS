@@ -120,9 +120,9 @@ public:
       if (index >= model_.quickLaunch.size()) {
         return;
       }
-      if (const auto *entry = catalog_.forProgram(model_.quickLaunch[index].program)) {
+      if (const auto *entry = pinnedEntry(model_.quickLaunch[index].program)) {
         status_.clear();
-        executor_.spawn(open({.path = entry->path, .entry = entry->name}));
+        executor_.spawn(open({.path = entry->path, .entry = entry->name, .kept = entry->kept}));
       }
     };
     model_.unpin = [this](size_t index) {
@@ -1889,7 +1889,7 @@ private:
   void resolvePinned() {
     model_.quickLaunch.clear();
     for (const auto &program : pinned_) {
-      if (const auto *entry = catalog_.forProgram(program)) {
+      if (const auto *entry = pinnedEntry(program)) {
         model_.quickLaunch.push_back({program, entry->name, iconOf(*entry)});
       }
     }
@@ -1898,7 +1898,7 @@ private:
 
   void markPinned() {
     auto &current = model_.current;
-    current.pinnable = !current.application.empty() && catalog_.forProgram(current.application);
+    current.pinnable = !current.application.empty() && pinnedEntry(current.application);
     current.pinned = std::ranges::any_of(model_.quickLaunch, [&](const Model::Pinned &each) {
       return each.program == current.application;
     });
@@ -1927,6 +1927,15 @@ private:
     }
     resolvePinned();
     invalidate();
+  }
+
+  // The entry Quick Launch opens for an application as the setting names it: a program's own, or
+  // for an entry's identity (applications::entryIdentity) the entry its program keeps, and none
+  // once the program keeps it no longer, rather than the program in its place.
+  const applications::Entry *pinnedEntry(std::string_view application) const {
+    const auto *entry = catalog_.forProgram(application);
+    auto kept = application.find(applications::kEntrySeparator) != std::string_view::npos;
+    return (entry && (kept != entry->kept.empty())) ? entry : nullptr;
   }
 
   // The icon of a program as the Loader names it, by its launcher entries, or null for the generic
