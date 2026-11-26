@@ -24,6 +24,7 @@ namespace {
 using desktop::drawing::Icon;
 using desktop::drawing::Icons;
 using desktop::drawing::Palette;
+using desktop::drawing::Picture;
 
 int failures = 0;
 
@@ -279,7 +280,7 @@ void refusals() {
   refused("nothing", [](auto &bytes) { bytes.clear(); });
   refused("a short header", [](auto &bytes) { bytes.resize(20); });
   refused("another magic", [](auto &bytes) { bytes[0] = 'X'; });
-  refused("another version", [&](auto &bytes) { put(bytes, 4, 3); });
+  refused("another version", [&](auto &bytes) { put(bytes, 4, 2); });
   refused("a truncated file", [](auto &bytes) { bytes.pop_back(); });
   refused("a longer file", [](auto &bytes) { bytes.push_back(0); });
 
@@ -293,13 +294,14 @@ void refusals() {
     // Swap the first two icons' names.
     auto first = get(bytes, icons);
     auto firstLength = get(bytes, icons + 4);
-    put(bytes, icons, get(bytes, icons + 40));
-    put(bytes, icons + 4, get(bytes, icons + 44));
-    put(bytes, icons + 40, first);
-    put(bytes, icons + 44, firstLength);
+    put(bytes, icons, get(bytes, icons + 48));
+    put(bytes, icons + 4, get(bytes, icons + 52));
+    put(bytes, icons + 48, first);
+    put(bytes, icons + 52, firstLength);
   });
   refused("a zero width", [&](auto &bytes) { put(bytes, icons + 8, 0); });
   refused("layers past the table", [&](auto &bytes) { put(bytes, icons + 28, layerCount + 1); });
+  refused("pictures past the table", [&](auto &bytes) { put(bytes, icons + 44, 1); });
   refused("an unknown style", [&](auto &bytes) { bytes[layers] = 7; });
   refused("a role that is not declared", [&](auto &bytes) { put(bytes, layers + 8, 99); });
   refused("a path inside the header", [&](auto &bytes) { put(bytes, layers + 20, 4); });
@@ -330,6 +332,82 @@ void refusals() {
     put(bytes, path + 8 + ((verbs + 3) & ~3u), 0x7f800000);
   });
 }
+// A square picture of one color, premultiplied BGRA.
+std::vector<uint8_t> solid(uint32_t side, uint8_t blue, uint8_t green, uint8_t red, uint8_t alpha) {
+  std::vector<uint8_t> pixels;
+  for (uint32_t index = 0; index < side * side; ++index) {
+    pixels.insert(pixels.end(), {blue, green, red, alpha});
+  }
+  return pixels;
+}
+
+// Icons a program gives at run time, as pictures at several sizes, which the system keeps in a set
+// of their own.
+void pictures() {
+  // Red at 16 pixels, green at 32: drawn 16 units square, scale 1 takes the red one and scale 2,
+  // or anything between, the green one.
+  auto red = solid(16, 0, 0, 255, 255);
+  auto green = solid(32, 0, 255, 0, 255);
+  desktop::drawing::Picture given[] = {{32, 32, green}, {16, 16, red}};
+  auto bytes = Icons::pictured("icon", SkSize::Make(16, 16), given);
+  check("a set is made of pictures", !bytes.empty());
+  auto set = Icons::copy(bytes);
+  check("and opens", set != nullptr);
+  if (!set) {
+    return;
+  }
+  check("holding the one icon", set->count() == 1 && set->name(0) == "icon");
+  auto icon = set->find("icon");
+  check("which is found", icon.has_value());
+  if (!icon) {
+    return;
+  }
+  check("at the size it was given", icon->size() == SkSize::Make(16, 16));
+
+  auto small = draw(*icon, 1.0f);
+  auto large = draw(*icon, 2.0f);
+  auto between = draw(*icon, 1.5f);
+  auto middle = [](const Drawn &drawn) { return drawn.at(drawn.width / 2, drawn.height / 2); };
+  check("scale 1 draws the narrower picture", middle(small) == 0xffff0000);
+  check("scale 2 the wider", middle(large) == 0xff00ff00);
+  check("and a scale between them the wider", middle(between) == 0xff00ff00);
+  check("covering its size", small.count(0xffff0000) == 16 * 16);
+  check("and nothing outside it", !inkOutside(small) && !inkOutside(large));
+  check("whatever the palette",
+        draw(*icon, 1.0f, Palette().set("text", 0xff0000ff)).pixels == small.pixels);
+  check("its silhouette is its size",
+        icon->silhouette().computeTightBounds() == SkRect::MakeWH(16, 16));
+
+  // What the writer refuses, and what the reader does when the pixels are changed after.
+  auto wrong = solid(16, 0, 0, 255, 255);
+  wrong.pop_back();
+  auto unpremultiplied = solid(16, 0, 0, 255, 128);
+  auto huge = solid(Picture::kMaximumPicture + 1, 0, 0, 0, 0);
+  desktop::drawing::Picture truncated[] = {{16, 16, wrong}};
+  desktop::drawing::Picture straight[] = {{16, 16, unpremultiplied}};
+  desktop::drawing::Picture twice[] = {{16, 16, red}, {16, 16, red}};
+  desktop::drawing::Picture oversized[] = {
+      {Picture::kMaximumPicture + 1, Picture::kMaximumPicture + 1, huge}};
+  check("refuses pixels of the wrong length",
+        Icons::pictured("icon", SkSize::Make(16, 16), truncated).empty());
+  check("refuses colors above their alpha",
+        Icons::pictured("icon", SkSize::Make(16, 16), straight).empty());
+  check("refuses two pictures of one width",
+        Icons::pictured("icon", SkSize::Make(16, 16), twice).empty());
+  check("refuses a picture too large",
+        Icons::pictured("icon", SkSize::Make(16, 16), oversized).empty());
+  check("refuses no pictures", Icons::pictured("icon", SkSize::Make(16, 16), {}).empty());
+  check("refuses no name", Icons::pictured("", SkSize::Make(16, 16), given).empty());
+
+  auto changed = bytes;
+  // The narrower picture's first pixel, after the header, the icon and two picture records.
+  auto first = 52 + 48 + 2 * 16;
+  changed[first + 3] = 1;
+  check("refuses a picture changed to be unpremultiplied", Icons::copy(changed) == nullptr);
+  changed = bytes;
+  std::memcpy(changed.data() + 52 + 48 + 16, changed.data() + 52 + 48, 4);
+  check("refuses pictures out of order", Icons::copy(changed) == nullptr);
+}
 } // namespace
 
 int main() {
@@ -339,6 +417,7 @@ int main() {
   palettes();
   anchors();
   refusals();
+  pictures();
 
   if (failures) {
     printf("%d icon check(s) failed.\n", failures);

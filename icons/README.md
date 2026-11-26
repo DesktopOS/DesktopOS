@@ -116,19 +116,32 @@ For an outline inside it, clip the stroke to the same shape.
 
 ## Bundle layout
 
-Little-endian, every table four-byte aligned. Offsets are from the start of the file. Version 2.
+Little-endian, every table four-byte aligned. Offsets are from the start of the file. Version 3.
 
 | Part | Contents |
 |---|---|
-| Header, 44 bytes | `DICN`, version, file size, icon count and offset, role count and offset, layer count and offset, anchor count and offset |
-| Icons, 40 bytes each | name offset and length, width, height, hotspot x and y (floats), first layer, layer count, first anchor, anchor count; sorted by name bytes |
+| Header, 52 bytes | `DICN`, version, file size, icon count and offset, role count and offset, layer count and offset, anchor count and offset, picture count and offset |
+| Icons, 48 bytes each | name offset and length, width, height, hotspot x and y (floats), first layer, layer count, first anchor, anchor count, first picture, picture count; sorted by name bytes |
 | Roles, 8 bytes each | name offset and length |
 | Anchors, 24 bytes each | name offset and length, x, y, width, height (floats); each icon's sorted by name bytes |
 | Layers, 32 bytes each | style (fill or stroke), fill rule, cap, join; ARGB color; role index or `0xffffffff`; stroke width; miter limit; path offset; clip offset or 0; clip rule |
+| Pictures, 16 bytes each | width and height in pixels, pixel offset and length; each icon's narrowest first |
+| Pixels | premultiplied BGRA, row after row |
 | Paths | verb count, point count, verbs (move, line, quad, cubic, close) padded to four bytes, then x/y float pairs |
 | Strings | UTF-8 names, unterminated |
 
 Nothing outside this tree reads the format, so it changes with the compiler and reader together.
+
+### Pictures
+
+An icon is drawn from layers or from pictures, never both. The compiler makes only layers. Pictures
+are for an icon a program gives while the system runs, such as a web application's, which nothing
+on the machine compiles from SVG: `drawing::Icons::pictured` writes a set of one icon from them,
+each a different width and at most 256 pixels a side, and the reader refuses a picture whose colors
+exceed its alpha, which drawing it premultiplied relies on. `Icon::draw` draws the narrowest picture
+at least as wide in pixels as the icon covers on the device, or else the widest, scaled to the
+icon's size with mipmaps, so a picture is drawn at its own size where one fits. A palette changes
+nothing in one, and its silhouette is its whole size.
 
 ## Proposed work
 

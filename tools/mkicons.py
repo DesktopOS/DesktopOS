@@ -27,9 +27,9 @@ from pathlib import Path
 SVG = "http://www.w3.org/2000/svg"
 
 MAGIC = b"DICN"
-VERSION = 2
-HEADER = struct.Struct("<4s10I")
-ICON = struct.Struct("<2I4f4I")
+VERSION = 3
+HEADER = struct.Struct("<4s12I")
+ICON = struct.Struct("<2I4f6I")
 ROLE = struct.Struct("<2I")
 ANCHOR = struct.Struct("<2I4f")
 LAYER = struct.Struct("<4B2I2f2IB3x")
@@ -926,6 +926,9 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
             len(icon.layers),
             first_anchor,
             len(icon.anchors),
+            # Compiled icons are drawn from layers; only the system's own writer makes pictures.
+            0,
+            0,
         )
         first += len(icon.layers)
         # Sorted by name within the icon, so the reader can binary search them as it does icons.
@@ -966,6 +969,8 @@ def build_bundle(roles: list[str], icons: list[Icon]) -> bytes:
         layers_offset,
         anchor_count,
         anchors_offset,
+        0,
+        paths_offset,
     )
     return header + icon_table + role_table + anchor_table + layer_table + path_data + strings
 

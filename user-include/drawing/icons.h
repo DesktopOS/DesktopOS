@@ -1,5 +1,6 @@
 #pragma once
 #include "include/core/SkCanvas.h"
+#include "include/core/SkImage.h"
 #include "include/core/SkPath.h"
 #include <cstdint>
 #include <desktop/export.h>
@@ -25,8 +26,22 @@ private:
   std::vector<std::pair<std::string, SkColor>> colors_;
 };
 
-// One icon, built from a bundle into Skia paths it owns: it does not borrow the bundle and can
-// outlive the set it was found in. Cheap to copy, because SkPath shares its storage.
+// A picture an icon is drawn from at one size in pixels: premultiplied BGRA, four bytes a pixel,
+// row after row with nothing between, as Skia's kBGRA_8888_SkColorType lays them out. What an icon
+// a program gives at run time is made of, such as a web application's, since only the build machine
+// compiles SVG. See icons/README.md#pictures.
+struct Picture {
+  // At most kMaximumPicture pixels a side.
+  static constexpr uint32_t kMaximumPicture = 256;
+
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::span<const uint8_t> pixels;
+};
+
+// One icon, built from a bundle into Skia paths, or pictures, it owns: it does not borrow the
+// bundle and can outlive the set it was found in. Cheap to copy, because SkPath and SkImage share
+// their storage.
 class Export Icon {
 public:
   // In the icon's own units, which are its SVG's viewBox and logical units wherever a caller
@@ -42,12 +57,15 @@ public:
   std::optional<SkRect> anchor(std::string_view name) const;
 
   // Draws in the icon's own units with its viewBox's corner at the canvas origin. The caller
-  // translates and scales the canvas; nothing here clips to the icon's size.
+  // translates and scales the canvas; nothing here clips to the icon's size. An icon made of
+  // pictures draws the smallest at least as many pixels wide as it covers on the canvas's device,
+  // or the largest, scaled to its size; a palette changes nothing in a picture.
   void draw(SkCanvas &canvas, const Palette &palette = {}) const;
 
   // Everything the icon covers as one filled path, in the same units: each layer's fill or stroke
-  // outline within its clip, unioned. What a shadow is cast from. It runs path operations on every
-  // call, so a caller that draws it repeatedly keeps the result.
+  // outline within its clip, unioned, or for an icon made of pictures its whole size. What a shadow
+  // is cast from. It runs path operations on every call, so a caller that draws it repeatedly keeps
+  // the result.
   SkPath silhouette() const;
 
 private:
@@ -64,6 +82,9 @@ private:
   SkPoint hotspot_ = {0, 0};
   std::vector<Layer> layers_;
   std::vector<std::pair<std::string, SkRect>> anchors_;
+
+  // An icon is made of layers or of pictures, these narrowest first.
+  std::vector<sk_sp<SkImage>> pictures_;
 };
 
 // A compiled set of icons: one file per set, produced from SVG by tools/mkicons.py. Everything in
@@ -82,6 +103,12 @@ public:
 
   // A copy of a bundle already in memory. Null when it does not check.
   static std::unique_ptr<Icons> copy(std::span<const uint8_t> bytes);
+
+  // The bytes of a set holding one icon, `name`, `size` units, made of `pictures`, as a program's
+  // icon given at run time is kept: each a different width, premultiplied, and at most
+  // Picture::kMaximumPicture pixels a side. Empty when a picture is not, or `name` is empty.
+  static std::vector<uint8_t> pictured(std::string_view name, SkSize size,
+                                       std::span<const Picture> pictures);
 
   ~Icons();
   Icons(const Icons &) = delete;

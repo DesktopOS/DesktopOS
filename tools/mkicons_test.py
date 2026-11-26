@@ -401,10 +401,23 @@ class BundleTest(CompilerTest):
 
     def test_layout(self):
         data, _ = self.bundle()
-        magic, version, size, icon_count, icons, role_count, _, layer_count, layers, anchor_count, anchors = (
-            mkicons.HEADER.unpack_from(data)
-        )
-        self.assertEqual((magic, version, size), (b"DICN", 2, len(data)))
+        (
+            magic,
+            version,
+            size,
+            icon_count,
+            icons,
+            role_count,
+            _,
+            layer_count,
+            layers,
+            anchor_count,
+            anchors,
+            picture_count,
+            _,
+        ) = mkicons.HEADER.unpack_from(data)
+        self.assertEqual((magic, version, size), (b"DICN", 3, len(data)))
+        self.assertEqual(picture_count, 0)
         self.assertEqual(anchor_count, 1)
         name, length, *rectangle = mkicons.ANCHOR.unpack_from(data, anchors)
         self.assertEqual(data[name : name + length], b"spot")
@@ -420,6 +433,7 @@ class BundleTest(CompilerTest):
         self.assertEqual(sum(e[7] for e in entries), layer_count)
         self.assertEqual((entries[0][8], entries[0][9]), (0, 1))
         self.assertEqual(entries[1][9], 0)
+        self.assertEqual([e[11] for e in entries], [0, 0])
 
         # The stroke and its clip are the same outline, stored once.
         layer = mkicons.LAYER.unpack_from(data, layers + entries[1][6] * mkicons.LAYER.size)

@@ -8,6 +8,7 @@
  **********************************************************/
 #include <drawing/icons.h>
 
+#include "include/core/SkData.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkPathUtils.h"
 #include "include/pathops/SkPathOps.h"
@@ -23,14 +24,15 @@ namespace desktop::drawing {
 namespace {
 
 constexpr char kMagic[4] = {'D', 'I', 'C', 'N'};
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 constexpr uint32_t kNoRole = 0xffffffff;
 
-constexpr size_t kHeaderSize = 44;
-constexpr size_t kIconSize = 40;
+constexpr size_t kHeaderSize = 52;
+constexpr size_t kIconSize = 48;
 constexpr size_t kRoleSize = 8;
 constexpr size_t kAnchorSize = 24;
 constexpr size_t kLayerSize = 32;
+constexpr size_t kPictureSize = 16;
 constexpr size_t kPathHeaderSize = 8;
 
 enum Verb : uint8_t { kMove, kLine, kQuad, kCubic, kClose };
@@ -46,6 +48,8 @@ struct Header {
   uint32_t layers;
   uint32_t anchorCount;
   uint32_t anchors;
+  uint32_t pictureCount;
+  uint32_t pictures;
 };
 
 struct IconRecord {
@@ -59,6 +63,15 @@ struct IconRecord {
   uint32_t layerCount;
   uint32_t firstAnchor;
   uint32_t anchorCount;
+  uint32_t firstPicture;
+  uint32_t pictureCount;
+};
+
+struct PictureRecord {
+  uint32_t width;
+  uint32_t height;
+  uint32_t pixels;
+  uint32_t length;
 };
 
 struct LayerRecord {
@@ -89,7 +102,8 @@ bool fits(std::span<const uint8_t> bytes, uint64_t offset, uint64_t length) {
 Header header(std::span<const uint8_t> bytes) {
   return {read<uint32_t>(bytes, 8),  read<uint32_t>(bytes, 12), read<uint32_t>(bytes, 16),
           read<uint32_t>(bytes, 20), read<uint32_t>(bytes, 24), read<uint32_t>(bytes, 28),
-          read<uint32_t>(bytes, 32), read<uint32_t>(bytes, 36), read<uint32_t>(bytes, 40)};
+          read<uint32_t>(bytes, 32), read<uint32_t>(bytes, 36), read<uint32_t>(bytes, 40),
+          read<uint32_t>(bytes, 44), read<uint32_t>(bytes, 48)};
 }
 
 IconRecord icon(std::span<const uint8_t> bytes, const Header &top, size_t index) {
@@ -98,7 +112,30 @@ IconRecord icon(std::span<const uint8_t> bytes, const Header &top, size_t index)
           read<float>(bytes, at + 8),     read<float>(bytes, at + 12),
           read<float>(bytes, at + 16),    read<float>(bytes, at + 20),
           read<uint32_t>(bytes, at + 24), read<uint32_t>(bytes, at + 28),
-          read<uint32_t>(bytes, at + 32), read<uint32_t>(bytes, at + 36)};
+          read<uint32_t>(bytes, at + 32), read<uint32_t>(bytes, at + 36),
+          read<uint32_t>(bytes, at + 40), read<uint32_t>(bytes, at + 44)};
+}
+
+PictureRecord picture(std::span<const uint8_t> bytes, const Header &top, size_t index) {
+  auto at = top.pictures + index * kPictureSize;
+  return {read<uint32_t>(bytes, at), read<uint32_t>(bytes, at + 4), read<uint32_t>(bytes, at + 8),
+          read<uint32_t>(bytes, at + 12)};
+}
+
+// Whether `pixels` are a picture's, `width` by `height`, premultiplied: no color above its alpha,
+// which drawing them as premultiplied relies on.
+bool checkPixels(uint32_t width, uint32_t height, std::span<const uint8_t> pixels) {
+  if (width == 0 || height == 0 || width > Picture::kMaximumPicture ||
+      height > Picture::kMaximumPicture || pixels.size() != size_t{width} * height * 4) {
+    return false;
+  }
+  for (size_t at = 0; at < pixels.size(); at += 4) {
+    auto alpha = pixels[at + 3];
+    if (pixels[at] > alpha || pixels[at + 1] > alpha || pixels[at + 2] > alpha) {
+      return false;
+    }
+  }
+  return true;
 }
 
 LayerRecord layer(std::span<const uint8_t> bytes, const Header &top, size_t index) {
@@ -226,6 +263,23 @@ std::optional<SkRect> Icon::anchor(std::string_view name) const {
 }
 
 void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
+  if (!pictures_.empty()) {
+    // The pixels the icon's width covers on the device, however the canvas is scaled or rotated.
+    auto covered = canvas.getTotalMatrix().mapVector(size_.width(), 0).length();
+    auto chosen = pictures_.back();
+    for (const auto &picture : pictures_) {
+      if (static_cast<float>(picture->width()) >= covered - 0.5f) {
+        chosen = picture;
+        break;
+      }
+    }
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    canvas.drawImageRect(chosen, SkRect::MakeSize(size_),
+                         SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), &paint);
+    return;
+  }
+
   for (const auto &layer : layers_) {
     SkAutoCanvasRestore restore(&canvas, layer.clip.has_value());
     if (layer.clip) {
@@ -253,6 +307,9 @@ void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
 }
 
 SkPath Icon::silhouette() const {
+  if (!pictures_.empty()) {
+    return SkPath::Rect(SkRect::MakeSize(size_));
+  }
   SkOpBuilder builder;
   for (const auto &layer : layers_) {
     if (SkColorGetA(layer.paint.getColor()) == 0) {
@@ -296,8 +353,17 @@ bool Icons::check() {
   if (top.size != bytes_.size() || !fits(bytes_, top.icons, uint64_t{top.iconCount} * kIconSize) ||
       !fits(bytes_, top.roles, uint64_t{top.roleCount} * kRoleSize) ||
       !fits(bytes_, top.layers, uint64_t{top.layerCount} * kLayerSize) ||
-      !fits(bytes_, top.anchors, uint64_t{top.anchorCount} * kAnchorSize)) {
+      !fits(bytes_, top.anchors, uint64_t{top.anchorCount} * kAnchorSize) ||
+      !fits(bytes_, top.pictures, uint64_t{top.pictureCount} * kPictureSize)) {
     return false;
+  }
+
+  for (uint32_t index = 0; index < top.pictureCount; ++index) {
+    auto record = picture(bytes_, top, index);
+    if (record.pixels < kHeaderSize || !fits(bytes_, record.pixels, record.length) ||
+        !checkPixels(record.width, record.height, bytes_.subspan(record.pixels, record.length))) {
+      return false;
+    }
   }
 
   // Each icon's anchors are sorted by name, like the icons, and every rectangle is finite and not
@@ -341,8 +407,17 @@ bool Icons::check() {
         !finite(record.width) || !finite(record.height) || record.width <= 0 ||
         record.height <= 0 || !finite(record.hotspotX) || !finite(record.hotspotY) ||
         uint64_t{record.firstLayer} + record.layerCount > top.layerCount ||
-        uint64_t{record.firstAnchor} + record.anchorCount > top.anchorCount) {
+        uint64_t{record.firstAnchor} + record.anchorCount > top.anchorCount ||
+        uint64_t{record.firstPicture} + record.pictureCount > top.pictureCount ||
+        (record.layerCount != 0 && record.pictureCount != 0)) {
       return false;
+    }
+    // Narrowest first, each wider than the last, so draw() finds the one to use in order.
+    for (uint32_t index = 1; index < record.pictureCount; ++index) {
+      if (picture(bytes_, top, record.firstPicture + index).width <=
+          picture(bytes_, top, record.firstPicture + index - 1).width) {
+        return false;
+      }
     }
     std::string_view previousAnchor;
     for (uint32_t anchor = 0; anchor < record.anchorCount; ++anchor) {
@@ -424,6 +499,18 @@ std::optional<Icon> Icons::find(std::string_view wanted) const {
     result.layers_.push_back(std::move(built));
   }
 
+  for (uint32_t index = 0; index < record.pictureCount; ++index) {
+    auto source = picture(bytes_, top, record.firstPicture + index);
+    auto info = SkImageInfo::Make(static_cast<int>(source.width), static_cast<int>(source.height),
+                                  kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+    auto image = SkImages::RasterFromData(
+        info, SkData::MakeWithCopy(bytes_.data() + source.pixels, source.length),
+        size_t{source.width} * 4);
+    if (image) {
+      result.pictures_.push_back(image->withDefaultMipmaps());
+    }
+  }
+
   for (uint32_t index = 0; index < record.anchorCount; ++index) {
     auto at = top.anchors + (record.firstAnchor + index) * kAnchorSize;
     result.anchors_.emplace_back(
@@ -432,5 +519,73 @@ std::optional<Icon> Icons::find(std::string_view wanted) const {
                          read<float>(bytes_, at + 16), read<float>(bytes_, at + 20)));
   }
   return result;
+}
+
+std::vector<uint8_t> Icons::pictured(std::string_view name, SkSize size,
+                                     std::span<const Picture> pictures) {
+  std::vector<Picture> sorted(pictures.begin(), pictures.end());
+  std::ranges::sort(sorted, {}, &Picture::width);
+  for (size_t index = 0; index < sorted.size(); ++index) {
+    if (!checkPixels(sorted[index].width, sorted[index].height, sorted[index].pixels) ||
+        (index > 0 && sorted[index].width == sorted[index - 1].width)) {
+      return {};
+    }
+  }
+  if (name.empty() || sorted.empty() || !finite(size.width()) || !finite(size.height()) ||
+      size.width() <= 0 || size.height() <= 0) {
+    return {};
+  }
+
+  // The header, one icon, its pictures, their pixels, each a multiple of four bytes, then the name.
+  auto picturesAt = kHeaderSize + kIconSize;
+  auto pixelsAt = picturesAt + sorted.size() * kPictureSize;
+  auto nameAt = pixelsAt;
+  for (const auto &each : sorted) {
+    nameAt += each.pixels.size();
+  }
+  std::vector<uint8_t> bytes(nameAt + name.size());
+  auto put = [&](size_t offset, auto value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  };
+
+  std::memcpy(bytes.data(), kMagic, sizeof(kMagic));
+  put(4, kVersion);
+  put(8, static_cast<uint32_t>(bytes.size()));
+  put(12, uint32_t{1});
+  put(16, static_cast<uint32_t>(kHeaderSize));
+  // No roles, layers or anchors: an empty table anywhere in the file.
+  for (size_t field = 20; field < 44; field += 8) {
+    put(field, uint32_t{0});
+    put(field + 4, static_cast<uint32_t>(kHeaderSize));
+  }
+  put(44, static_cast<uint32_t>(sorted.size()));
+  put(48, static_cast<uint32_t>(picturesAt));
+
+  auto icon = kHeaderSize;
+  put(icon, static_cast<uint32_t>(nameAt));
+  put(icon + 4, static_cast<uint32_t>(name.size()));
+  put(icon + 8, size.width());
+  put(icon + 12, size.height());
+  put(icon + 16, 0.0f);
+  put(icon + 20, 0.0f);
+  put(icon + 24, uint32_t{0});
+  put(icon + 28, uint32_t{0});
+  put(icon + 32, uint32_t{0});
+  put(icon + 36, uint32_t{0});
+  put(icon + 40, uint32_t{0});
+  put(icon + 44, static_cast<uint32_t>(sorted.size()));
+
+  auto pixels = pixelsAt;
+  for (size_t index = 0; index < sorted.size(); ++index) {
+    auto at = picturesAt + index * kPictureSize;
+    put(at, sorted[index].width);
+    put(at + 4, sorted[index].height);
+    put(at + 8, static_cast<uint32_t>(pixels));
+    put(at + 12, static_cast<uint32_t>(sorted[index].pixels.size()));
+    std::memcpy(bytes.data() + pixels, sorted[index].pixels.data(), sorted[index].pixels.size());
+    pixels += sorted[index].pixels.size();
+  }
+  std::memcpy(bytes.data() + nameAt, name.data(), name.size());
+  return bytes;
 }
 } // namespace desktop::drawing
