@@ -127,10 +127,11 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
     return SystemCallError::kInvalid;
   }
 
-  // Nor does the right reach memory the allocator hands out, which would let a program read or
-  // write whatever the kernel or another process later receives there, or an IOMMU's registers,
+  // Nor does the right reach RAM the kernel uses: memory the allocator hands out, which would let a
+  // program read or write whatever the kernel or another process later receives there, or what the
+  // kernel reserved for itself at boot, among it the kernel's own code. Nor an IOMMU's registers,
   // through which it could turn translation off.
-  if (containsAllocatableMemory(address, size) || iommu::containsUnitRegisters(address, size)) {
+  if (containsKernelMemory(address, size) || iommu::containsUnitRegisters(address, size)) {
     return SystemCallError::kAccessDenied;
   }
 

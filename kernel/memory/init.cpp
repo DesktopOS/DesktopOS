@@ -411,12 +411,13 @@ void initializeMemory() {
 // Marked reserved rather than in use, because nothing reserved at boot is ever freed (the kernel
 // image, the trampoline, the boot archive). An accidental free of the kernel's own text then panics
 // instead of corrupting memory.
-void markPageRangeInUse(physaddr_t address, size_t size) {
+static void reservePages(physaddr_t address, size_t size, PageState state) {
   // Mark every page the range touches, including partial pages.
   auto pages = pagesInSpan(address, size);
   address = pageAlign(address);
 
-  DbgPrintf("Reserving %lx-%lx", address, address + pages * kPageSize);
+  DbgPrintf("Reserving %lx-%lx%s", address, address + pages * kPageSize,
+            (state == PageState::kDevice) ? " as a device" : "");
 
   for (size_t i = 0; i < pages; ++i) {
     auto page = address + i * kPageSize;
@@ -425,18 +426,31 @@ void markPageRangeInUse(physaddr_t address, size_t size) {
 
     // The page must be in the memory map and not already in another state. Already reserved is
     // fine, since the ranges boot withholds can overlap.
-    if (!info ||
-        ((info->state != PageState::kAvailable) && (info->state != PageState::kReserved))) {
+    if (!info || ((info->state != PageState::kAvailable) && (info->state != PageState::kReserved) &&
+                  (info->state != PageState::kDevice))) {
       panic("The memory map provided by the boot loader is invalid");
     }
 
-    if (info->state == PageState::kReserved) {
+    // Where a device overlaps what the kernel keeps, the kernel's claim wins, so the overlap is not
+    // open to programs.
+    if (info->state != PageState::kAvailable) {
+      if (state == PageState::kReserved) {
+        info->state = state;
+      }
       continue;
     }
 
-    info->state = PageState::kReserved;
+    info->state = state;
     ++region->reservedPages;
   }
+}
+
+void markPageRangeInUse(physaddr_t address, size_t size) {
+  reservePages(address, size, PageState::kReserved);
+}
+
+void markDevicePages(physaddr_t address, size_t size) {
+  reservePages(address, size, PageState::kDevice);
 }
 
 } // namespace desktop::kernel::boot

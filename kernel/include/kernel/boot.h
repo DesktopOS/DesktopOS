@@ -79,11 +79,15 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count);
 
 // Permanently removes pages from what may be allocated: the kernel image, the boot archive,
 // firmware reservations, the page database itself. Every page must be known to the database and not
-// otherwise claimed.
+// otherwise claimed. No physical pageset a program asks for may cover them.
 //
 // Only valid before initializeMemory publishes free memory. A reservation after that is a bug, and
 // the page states make it fail loudly.
 void markPageRangeInUse(physaddr_t address, size_t size);
+
+// As markPageRangeInUse, for RAM published as a device, which a holder of physical-memory may map:
+// the RAM disks the loader placed. A page both calls name stays the kernel's.
+void markDevicePages(physaddr_t address, size_t size);
 
 template <class T> physaddr_t virtualAddressToPhysical(T address) {
   auto addr = reinterpret_cast<uintptr_t>(address);

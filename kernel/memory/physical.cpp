@@ -52,7 +52,7 @@ MemoryRegion *findRegion(physaddr_t address) {
 
 bool isPhysicalMemory(physaddr_t address) { return findRegion(address) != nullptr; }
 
-bool containsAllocatableMemory(physaddr_t address, size_t size) {
+bool containsKernelMemory(physaddr_t address, size_t size) {
   auto first = address / kPageSize;
   if (size > UINT64_MAX - address) {
     return true;
@@ -64,7 +64,7 @@ bool containsAllocatableMemory(physaddr_t address, size_t size) {
     auto from = (first > region.basePfn) ? first : region.basePfn;
     auto to = ((end < region.basePfn + region.pages) ? end : (region.basePfn + region.pages));
     for (auto pfn = from; pfn < to; ++pfn) {
-      if (region.info[pfn - region.basePfn].state != PageState::kReserved) {
+      if (region.info[pfn - region.basePfn].state != PageState::kDevice) {
         return true;
       }
     }

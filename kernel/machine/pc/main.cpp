@@ -73,13 +73,14 @@ static void markLoaderPages() {
 static void markBootArchivePages() { markPageRangeInUse(Boot.archiveBase, Boot.archiveSize); }
 
 // The disk images the loader placed in memory. Kept for the life of the system, since each is a
-// device: buildDeviceTable publishes them and drivers/ramdisk serves them.
+// device: buildDeviceTable publishes them, the Device Manager maps them and drivers/ramdisk serves
+// them.
 static void markRamDiskPages() {
   for (uint32_t i = 0; i < Boot.ramDiskCount; ++i) {
     DbgPrintf("RAM disk at %llx, size %llx",
               static_cast<unsigned long long>(Boot.ramDisks[i].start),
               static_cast<unsigned long long>(Boot.ramDisks[i].size));
-    markPageRangeInUse(Boot.ramDisks[i].start, Boot.ramDisks[i].size);
+    markDevicePages(Boot.ramDisks[i].start, Boot.ramDisks[i].size);
   }
 }
 

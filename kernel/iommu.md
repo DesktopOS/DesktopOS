@@ -245,7 +245,7 @@ not charged; the memory they map is charged as `deviceAllocate`'s already is.
 
 Out of user space's reach:
 
-- **The units' registers.** `pagesetCreatePhysical` refuses them, as it refuses RAM. Otherwise any
+- **The units' registers.** `pagesetCreatePhysical` refuses them, as it refuses RAM the kernel uses. Otherwise any
   holder of `physical-memory`, among them the ACPI service running firmware's bytecode, could turn
   translation off. The SMMU's devicetree node is also left out of the device table, so the Device
   Manager never offers it, or its interrupts, to a driver.
@@ -299,7 +299,8 @@ Only the PC suspends; the virt board's SMMUv3 keeps its state for as long as the
   functions of the GPU's device ([below](#what-the-laptops-firmware-describes)).
 - **The GPU's carve-out.** The integrated GPU reaches its firmware-reserved memory by its own path,
   not through the IOMMU, and AmdGpu holds `physical-memory` to map it, which lets it map, from the
-  processor, any range the kernel does not allocate.
+  processor, any hole in the memory map, the firmware's runtime services and ACPI tables among
+  them, though not RAM the kernel uses.
 - **Units whose IVRS has IVMD entries**, which the kernel leaves as firmware left it, so every
   device behind them is untranslated. The laptop's IVRS has none.
 - **Before translation starts:** the firmware and the boot loader.

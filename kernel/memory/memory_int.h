@@ -46,9 +46,15 @@ constexpr uint64_t bytesInOrder(unsigned order) { return uint64_t{kPageSize} << 
 // The state makes the buddy test exact: merging asks whether the block at the buddy's address is
 // free and of the same order, both answered by the two bytes at a known index.
 enum class PageState : uint8_t {
-  // Memory withheld permanently: the kernel image, the page database, the boot archive, firmware
-  // reservations. Freeing one is a bug and panics.
+  // Memory withheld permanently for the kernel's own use: its image, the page database, the boot
+  // archive, the kept log, firmware reservations. Freeing one is a bug and panics, and no physical
+  // pageset a program asks for may cover one.
   kReserved,
+
+  // Memory withheld permanently and published as a device: the RAM disks the loader placed. Like a
+  // hole in the memory map, a holder of physical-memory may map it, which is how the Device Manager
+  // hands a RAM disk to its driver. Freeing one panics as for kReserved.
+  kDevice,
 
   // Usable memory not yet published to the allocator. Only exists between initializePageDatabase
   // and publishFreePages, which makes markPageRangeInUse's precondition an exact check.
