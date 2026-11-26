@@ -511,6 +511,18 @@ address could not be read is declined.
   before; joins that way completed on the laptop. With no beacon heard at all it assumes
   a period of one, which the first beacon corrects; that fallback has not been seen on
   hardware.
+- **Power saving.** iwm lets the firmware turn the radio off but never tells it to save
+  power with the access point, so the receiver stays on between beacons, and it leaves
+  beacon filtering off, so each of the access point's beacons, about ten a second, reaches
+  the host. Once each association's link is up, which with WPA is once the handshake has
+  made the port valid, [iwm/power.c](wireless/iwm/power.c) turns beacon filtering on and
+  sends the MAC power command again with power management on and receive and transmit
+  data timeouts of 100 ms, as Linux's iwlwifi does by default, which turns beacon abort on
+  with it. OpenBSD leaves filtering off because net80211 learns protection changes from
+  beacons; the firmware's filter still passes a beacon whose elements changed, as Linux's
+  mac80211 relies on, one whose signal moved by 5 dB, and one in every 50. `wifipm=0` on the
+  boot line leaves power management off, and `wifibf=0` beacon filtering. It logs `saving
+  power with` and the access point once per association. Not yet tried on the laptop.
 
 The platform's kill switch and stopping the machine are described in
 [Turning the radio off](#turning-the-radio-off).
@@ -678,6 +690,6 @@ Proposed, not implemented:
   SAE authentication frames over the `wireless` class; OpenSSL is already ported for
   its cryptography.
 - A secret store for network keys.
-- Power saving tuned beyond the firmware's defaults.
+- Power saving beyond Linux's defaults: low-power receive and U-APSD.
 - Other cards: iwm covers Intel's 7000, 8000 and 9000 series; OpenBSD's `iwx` covers
   the AX200 and later over the same layer.

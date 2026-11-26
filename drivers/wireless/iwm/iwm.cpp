@@ -12,11 +12,13 @@
 #include "../radio.h"
 #include "beacon.h"
 #include "killswitch.h"
+#include "power.h"
 #include "timeouts.h"
 
 #include <algorithm>
 #include <array>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/device.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -318,6 +320,8 @@ public:
     kept->interrupts->attached(kept->softc, interface);
     iwm_watch_timeouts(kept->softc);
     iwm_carry_beacon_timing(kept->softc);
+    iwm_save_power(kept->softc, base::commandLineOption("wifipm") != "0",
+                   base::commandLineOption("wifibf") != "0");
     bsd_host_unlock();
     auto &mac = kept->radio->address;
     if (std::all_of(std::begin(mac), std::end(mac), [](uint8_t byte) { return byte == 0; })) {

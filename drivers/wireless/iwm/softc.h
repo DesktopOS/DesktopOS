@@ -47,5 +47,10 @@ int iwm_nic_lock(struct iwm_softc *);
 void iwm_nic_unlock(struct iwm_softc *);
 uint32_t iwm_read_prph(struct iwm_softc *, uint32_t);
 void iwm_nic_error(struct iwm_softc *);
+int iwm_send_cmd_pdu(struct iwm_softc *, uint32_t, uint32_t, uint16_t, const void *);
+void iwm_add_task(struct iwm_softc *, struct taskq *, struct task *);
+void iwm_power_build_cmd(struct iwm_softc *, struct iwm_node *, struct iwm_mac_power_cmd *);
+int iwm_enable_beacon_filter(struct iwm_softc *, struct iwm_node *);
+int iwm_update_beacon_abort(struct iwm_softc *, struct iwm_node *, int);
 
 #endif

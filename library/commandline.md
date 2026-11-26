@@ -47,6 +47,8 @@ the log and trace settings to child environments.
 | `displaydcc=0` | none | The AMD GPU driver's display scans out nothing compressed: it offers only the tiled layout and refuses a compressed present; see [its README](../drivers/amdgpu/README.md#compressed-surfaces) |
 | `displaycg=0` | none | The AMD GPU driver leaves the display controller's clock gating as firmware left it, which on the laptop is off; see [its README](../drivers/amdgpu/README.md#waking-the-display) |
 | `hdmipoll=0` | none | The HDA driver does not read an HDMI codec's pins every two seconds while it waits for the codec's first unsolicited response; see [drivers/hda.md](../drivers/hda.md) |
+| `wifipm=0` | none | The Intel Wi-Fi driver does not save power with the access point, so the radio's receiver stays on between beacons; see [drivers/wireless.md](../drivers/wireless.md#the-iwm-driver) |
+| `wifibf=0` | none | The Intel Wi-Fi driver does not have the firmware filter beacons, so each one reaches the host; see [drivers/wireless.md](../drivers/wireless.md#the-iwm-driver) |
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, then resets the GPU and serves clients if that brings it back; see [its README](../drivers/amdgpu/README.md#resetting-the-gpu) |
 | `amdgpucycle=1` | none | The AMD GPU driver suspends and resumes itself once bring-up settles, with the power on, so the panel goes dark and comes back; see [its README](../drivers/amdgpu/README.md#checking-without-sleeping) |
 
