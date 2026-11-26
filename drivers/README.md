@@ -385,9 +385,10 @@ creation and whole-space I/O port grants each require their corresponding System
 right; the Device Manager holds the first three. Even with its right, a physical
 pageset may not cover RAM the kernel uses: memory its allocator manages, or what it
 reserved for itself at boot, such as its own image, the page database and the boot
-archive. `pagesetCreatePhysical` refuses such a range with `kAccessDenied`. It accepts
-holes in the memory map, such as device registers and memory firmware keeps for
-itself, and RAM disks, the one part of RAM the kernel publishes as a device.
+archive, or the firmware's runtime services, which a panic calls on the PC.
+`pagesetCreatePhysical` refuses such a range with `kAccessDenied`. It accepts the
+other holes in the memory map, such as device registers and memory firmware keeps
+for itself, and RAM disks, the one part of RAM the kernel publishes as a device.
 
 A driver normally needs no System right: the handles bind brings, its device handle
 among them, cover what it does. Two declare one. amdgpu holds `physical-memory` for
@@ -670,7 +671,8 @@ it the whole space in one call. AML reaches ports through OperationRegions not k
 until the containing method runs, and ACPICA has no callback announcing which ports a
 method will access, so there is no narrower set to request. That service also holds
 `physical-memory`, so the process running firmware-supplied bytecode has authority
-over every hole in the memory map, including memory firmware keeps for itself.
+over every hole in the memory map but the runtime services', including memory
+firmware keeps for itself.
 
 Enforcement is by the processor: each processor's task state segment carries an I/O
 permission bitmap, and a thread switch opens the incoming process's ports and closes

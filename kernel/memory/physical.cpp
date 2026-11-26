@@ -52,10 +52,35 @@ MemoryRegion *findRegion(physaddr_t address) {
 
 bool isPhysicalMemory(physaddr_t address) { return findRegion(address) != nullptr; }
 
+// Ranges outside the page database that physical pagesets may not cover (withholdFirmwareRange).
+// Written only before user space starts, so containsKernelMemory reads them without a lock. A
+// machine's firmware groups its runtime allocations into a few runs, and this leaves room for a
+// fragmented map.
+constexpr size_t kMaxWithheldRanges = 64;
+static boot::MemoryRange Withheld[kMaxWithheldRanges];
+static size_t WithheldCount;
+
+bool boot::withholdFirmwareRange(physaddr_t address, size_t size) {
+  if (WithheldCount == kMaxWithheldRanges) {
+    return false;
+  }
+
+  DbgPrintf("Withholding firmware memory %lx-%lx", address, address + size);
+  Withheld[WithheldCount++] = {address, size};
+  return true;
+}
+
 bool containsKernelMemory(physaddr_t address, size_t size) {
   auto first = address / kPageSize;
   if (size > UINT64_MAX - address) {
     return true;
+  }
+
+  for (size_t i = 0; i < WithheldCount; ++i) {
+    const auto &range = Withheld[i];
+    if ((address < range.start + range.size) && (address + size > range.start)) {
+      return true;
+    }
   }
 
   auto end = (address + size + kPageSize - 1) / kPageSize;

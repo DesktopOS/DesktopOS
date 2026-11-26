@@ -63,8 +63,9 @@ the kernel's `PT_LOAD` segments at their own `p_paddr`, describes the machine in
 address in `rdi`.
 
 `BootInfo` carries the memory map, the ACPI RSDP, the framebuffer, the command
-line, an optional firmware random seed, where the boot archive was placed, and
-any [RAM disks](#ram-disks).
+line, an optional firmware random seed, where the boot archive was placed, any
+[RAM disks](#ram-disks), and the runtime services' memory, which the kernel keeps
+from programs since [a panic calls them](watchdog.md#the-panics-text).
 Four things about it are easy to break:
 
 - **The block must be below one gigabyte physical.** The kernel reads it as
@@ -313,8 +314,9 @@ sudo sgdisk -n 0:0:+256M -c 0:"Desktop System" /dev/nvme0n1
 The EFI system partition is the disk's own, shared with whatever else it boots.
 `\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
 so it is left alone unless `--removable` says the disk is ours alone. The firmware
-needs a boot entry naming the loader. The kernel does not call UEFI runtime
-services, so `sysinstall` cannot make one; make it once from Linux, and every
+needs a boot entry naming the loader. The kernel calls UEFI runtime services
+only for [a panic's text](watchdog.md#the-panics-text), so `sysinstall` cannot
+make one; make it once from Linux, and every
 later install keeps the path it names:
 
 ```sh

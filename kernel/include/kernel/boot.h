@@ -89,6 +89,12 @@ void markPageRangeInUse(physaddr_t address, size_t size);
 // the RAM disks the loader placed. A page both calls name stays the kernel's.
 void markDevicePages(physaddr_t address, size_t size);
 
+// Refuses physical pagesets over a range outside the page database that the kernel runs or trusts:
+// the firmware's runtime services, which a panic calls. Returns false, refusing nothing more, once
+// the kernel's table of such ranges is full, and the caller must then stop relying on the range.
+// Only valid before user space starts, since containsKernelMemory reads the table without a lock.
+bool withholdFirmwareRange(physaddr_t address, size_t size);
+
 template <class T> physaddr_t virtualAddressToPhysical(T address) {
   auto addr = reinterpret_cast<uintptr_t>(address);
   auto start = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);

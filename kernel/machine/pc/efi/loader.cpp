@@ -28,6 +28,7 @@ using kernel::boot::kApTrampolineBase;
 using kernel::boot::kApTrampolinePages;
 using kernel::boot::kBootInfoMagic;
 using kernel::boot::kBootInfoMaxRanges;
+using kernel::boot::kBootInfoMaxRuntimeRanges;
 using kernel::boot::kBootInfoVersion;
 
 constexpr uint64_t kPageSize = 0x1000;
@@ -1263,6 +1264,48 @@ bool usable(MemoryType type) {
   }
 }
 
+// The firmware's runtime services, which a panic calls (kernel/watchdog.md#the-panics-text).
+bool runtime(MemoryType type) {
+  return (type == MemoryType::kRuntimeServicesCode) || (type == MemoryType::kRuntimeServicesData);
+}
+
+// Calls `visit` with the start and end of each descriptor of a type `wanted` accepts, in ascending
+// order, which UEFI does not guarantee. Callers coalesce with the last range they added, so one
+// out-of-order descriptor would split a run into two entries, each counting against a cap.
+// Selecting the next smallest start costs one pass over the map per descriptor and needs no memory,
+// which cannot be allocated after ExitBootServices.
+template <class Wanted, class Visit>
+void ascending(const uint8_t *map, uint64_t mapSize, uint64_t descriptorSize, Wanted wanted,
+               Visit visit) {
+  uint64_t previous = 0;
+  bool first = true;
+  for (;;) {
+    const MemoryDescriptor *next = nullptr;
+    for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
+      const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
+      if (!wanted(descriptor->type) || !descriptor->pageCount) {
+        continue;
+      }
+
+      if (!first && (descriptor->physicalStart <= previous)) {
+        continue;
+      }
+
+      if (!next || (descriptor->physicalStart < next->physicalStart)) {
+        next = descriptor;
+      }
+    }
+
+    if (!next) {
+      return;
+    }
+
+    previous = next->physicalStart;
+    first = false;
+    visit(next->physicalStart, next->physicalStart + next->pageCount * kPageSize);
+  }
+}
+
 // Runs after ExitBootServices, so ConOut is gone and fail() only reaches the debug port, which a
 // real PC does not have. Everything here must be survivable.
 void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64_t descriptorSize) {
@@ -1313,45 +1356,14 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
   auto scanoutEnd =
       (info->framebufferBase + info->framebufferSize + kPageSize - 1) & ~(kPageSize - 1);
 
-  // Emit ranges in ascending order, which UEFI does not guarantee. append() only coalesces with the
-  // last range added, so one out-of-order descriptor would split a run into two entries, each
-  // counting against the cap. Selecting the next smallest start costs one pass over the map per
-  // range and needs no memory, which cannot be allocated after ExitBootServices.
-  uint64_t previous = 0;
-  bool first = true;
-  for (;;) {
-    const MemoryDescriptor *next = nullptr;
-    for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
-      const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
-      if (!usable(descriptor->type) || !descriptor->pageCount) {
-        continue;
-      }
-
-      if (!first && (descriptor->physicalStart <= previous)) {
-        continue;
-      }
-
-      if (!next || (descriptor->physicalStart < next->physicalStart)) {
-        next = descriptor;
-      }
-    }
-
-    if (!next) {
-      break;
-    }
-
-    previous = next->physicalStart;
-    first = false;
-
-    auto start = next->physicalStart;
-    auto end = start + next->pageCount * kPageSize;
+  ascending(map, mapSize, descriptorSize, usable, [&](uint64_t start, uint64_t end) {
     if (info->framebufferBase && start < scanoutEnd && end > scanoutStart) {
       append(start, scanoutStart > start ? scanoutStart : start);
       append(scanoutEnd < end ? scanoutEnd : end, end);
     } else {
       append(start, end);
     }
-  }
+  });
 
   if (droppedRanges) {
     debugHex("boot: memory ranges dropped", droppedRanges);
@@ -1360,6 +1372,52 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
 
   if (!info->rangeCount) {
     fail(u"the firmware describes no usable memory", "boot: empty memory map");
+  }
+}
+
+// Lists the runtime services' memory for the kernel, which refuses physical pagesets over it: a
+// panic calls SetVariable with every address mapped, so a program that could change that code, or
+// the table that leads to it, could have the panic run its own. The kernel calls them only when the
+// list is whole and holds both; otherwise a panic keeps no text. Runs after ExitBootServices, like
+// describeMemory, and reads the table where the firmware left it, since the kernel never calls
+// SetVirtualAddressMap.
+void describeRuntime(BootInfo *info, const uint8_t *map, uint64_t mapSize,
+                     uint64_t descriptorSize) {
+  bool whole = true;
+  ascending(map, mapSize, descriptorSize, runtime, [&](uint64_t start, uint64_t end) {
+    if (info->runtimeRangeCount) {
+      auto &last = info->runtimeRanges[info->runtimeRangeCount - 1];
+      if (last.start + last.size == start) {
+        last.size += end - start;
+        return;
+      }
+    }
+
+    if (info->runtimeRangeCount == kBootInfoMaxRuntimeRanges) {
+      whole = false;
+      return;
+    }
+
+    info->runtimeRanges[info->runtimeRangeCount++] = BootRange{start, end - start};
+  });
+
+  auto listed = [&](uint64_t address, uint64_t size) {
+    for (uint32_t i = 0; i < info->runtimeRangeCount; ++i) {
+      const auto &range = info->runtimeRanges[i];
+      if ((address >= range.start) && (size <= range.size) &&
+          (address - range.start <= range.size - size)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const auto *table = reinterpret_cast<const RuntimeServices *>(info->runtimeServices);
+  info->runtimeContained = table && whole &&
+                           listed(info->runtimeServices, sizeof(RuntimeServices)) &&
+                           listed(reinterpret_cast<uint64_t>(table->setVariable), 1);
+  if (table && !info->runtimeContained) {
+    debug("boot: the runtime services are not all in their own memory; a panic keeps no text");
   }
 }
 
@@ -1401,6 +1459,7 @@ void exitBootServices(Handle image, BootInfo *info) {
       asm volatile("cli");
       BootServicesLive = false;
       describeMemory(info, map, size, descriptorSize);
+      describeRuntime(info, map, size, descriptorSize);
       return;
     }
   }

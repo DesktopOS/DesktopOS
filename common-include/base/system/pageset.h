@@ -160,11 +160,11 @@ SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVola
 
 // Wraps a page-aligned physical range without owning its backing memory. Size rounds up.
 // Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccessDenied. A
-// range containing RAM the kernel uses also returns kAccessDenied: the right covers device memory,
-// memory firmware keeps, and RAM disks, not memory the kernel's allocator manages or what the
-// kernel reserved for itself at boot, such as its own image. So does one reaching the registers of
-// an IOMMU the kernel drives, through which a holder could turn translation off. `options` is as
-// for pagesetCreate.
+// range containing memory the kernel uses also returns kAccessDenied: the right covers device
+// memory, memory firmware keeps, and RAM disks, not memory the kernel's allocator manages, what the
+// kernel reserved for itself at boot, such as its own image, or the firmware's runtime services,
+// which a panic calls. So does one reaching the registers of an IOMMU the kernel drives, through
+// which a holder could turn translation off. `options` is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, uint32_t options,
                                                  PagesetHandle *pageset);

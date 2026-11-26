@@ -187,6 +187,16 @@ also writes the end of the log, which its report ends, into firmware variables
   those tables, with the kernel's half copied in, and calls the firmware on a
   16 KB stack of its own, since the one it panicked on may be the stack that
   overflowed.
+- **Who can change what it calls.** Nothing but the firmware. The loader lists
+  the runtime services' code and data, as the memory map types them, and the
+  kernel refuses physical pagesets over that memory as it refuses its own, so a
+  holder of `physical-memory`, such as AmdGpu, cannot plant code for the panic
+  to run. The kernel calls `SetVariable` only when the loader found it and the
+  runtime services table in that memory and every range of it is withheld;
+  otherwise the boot log says
+  `Panic text: the firmware's runtime services are not all in the memory it marks as theirs, so a panic keeps no text.`
+  The runtime code may still read memory the firmware typed otherwise, such
+  as ACPI NVS, which the ACPI service maps for AML.
 - **The next boot.** The loader reads the variables, deletes them, and hands
   the text to the kernel, which takes it as the last boot's log only where the
   kept log's pages hold none, since those hold the whole megabyte. `logview -p`

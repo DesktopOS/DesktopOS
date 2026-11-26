@@ -70,6 +70,11 @@ constexpr uint32_t kBootInfoDirectory = 64;
 constexpr unsigned kPanicChunks = 16;
 constexpr uint64_t kPanicChunkBytes = 1024;
 
+// The most runs of the firmware's runtime services' memory the loader lists. Firmware groups their
+// allocations, so a handful is usual; a map with more than this leaves a panic without its text
+// rather than anything a program could change in reach of it.
+constexpr uint32_t kBootInfoMaxRuntimeRanges = 64;
+
 // BootInfo::bootTriesLeft when the loader's directory holds no boot counter.
 constexpr uint32_t kBootUncounted = ~uint32_t{0};
 
@@ -167,5 +172,13 @@ struct BootInfo {
   uint64_t runtimeServices;
   uint64_t panicTextBase;
   uint64_t panicTextSize;
+
+  // Optional tail. The runtime services' memory, their code and data as the memory map types them,
+  // coalesced and ascending, which the kernel refuses physical pagesets over, since a panic runs
+  // that code with every address mapped. `runtimeContained` is 1 when the list is whole and holds
+  // both `runtimeServices` and its SetVariable, and 0 otherwise, when the kernel calls nothing.
+  uint32_t runtimeRangeCount;
+  uint32_t runtimeContained;
+  BootRange runtimeRanges[kBootInfoMaxRuntimeRanges];
 };
 } // namespace desktop::kernel::boot

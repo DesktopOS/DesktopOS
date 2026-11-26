@@ -107,6 +107,41 @@ static void markKeptLogPages() {
   }
 }
 
+// Refuses physical pagesets over the runtime services' memory, since a panic calls their
+// SetVariable with every address mapped, and says whether a panic may: only when the loader found
+// the table and SetVariable in that memory, and all of it is withheld. Before user space, which
+// could otherwise map the memory first. See kernel/watchdog.md#the-panics-text.
+static bool withholdRuntimeServices() {
+  if ((Boot.size < offsetof(BootInfo, runtimeRanges) + sizeof(Boot.runtimeRanges)) ||
+      !Boot.runtimeServices) {
+    return false;
+  }
+
+  if (Boot.runtimeRangeCount > kBootInfoMaxRuntimeRanges) {
+    panic("The boot loader described more runtime ranges than there is room for");
+  }
+
+  bool withheld = true;
+  for (uint32_t i = 0; i < Boot.runtimeRangeCount; ++i) {
+    withheld =
+        withholdFirmwareRange(Boot.runtimeRanges[i].start, Boot.runtimeRanges[i].size) && withheld;
+  }
+
+  if (!Boot.runtimeContained) {
+    printf("Panic text: the firmware's runtime services are not all in the memory it marks as "
+           "theirs, so a panic keeps no text.\n");
+    return false;
+  }
+
+  if (!withheld) {
+    printf("Panic text: the firmware's runtime services are in more ranges than the kernel can "
+           "withhold, so a panic keeps no text.\n");
+    return false;
+  }
+
+  return true;
+}
+
 // The loader process's initial thread, suspended. The thread holds the process, which holds its
 // address space, so this is the only reference boot needs.
 static ThreadRef LoaderThread;
@@ -293,7 +328,7 @@ int initializationThread(void *context) {
              static_cast<unsigned long long>(Boot.panicTextSize));
     }
   }
-  if (Boot.size >= offsetof(BootInfo, runtimeServices) + sizeof(Boot.runtimeServices)) {
+  if (withholdRuntimeServices()) {
     panicvariables::prepare(Boot.runtimeServices);
   }
   startLockupWatchdog();
