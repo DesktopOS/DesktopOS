@@ -33185,6 +33185,8 @@ int useRestrictedDirectories(const std::string &root);
 int useFileViews(const std::string &root);
 int useSandboxProfiles(const std::string &root);
 int useOpening(const std::string &root);
+int fuzzServices(const std::string &seed, const std::string &calls, const std::string &services);
+int fuzzSystemCalls(const std::string &seed, const std::string &children, const std::string &calls);
 int useAutomation();
 int useCodeFiles(const std::string &root);
 int useDeviceFiles();
@@ -34502,6 +34504,22 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("usePreparedDevices", usePreparedDevices)) {
+    return result;
+  }
+
+  // Last, since they leave whatever random calls leave behind in the kernel and the services they
+  // reached.
+  if (auto result = runTest("fuzzSystemCalls", [] {
+        return fuzzSystemCalls(bootOption("fuzz.seed", "1"), bootOption("fuzz.children", "4"),
+                               bootOption("fuzz.syscalls", "1000"));
+      })) {
+    return result;
+  }
+
+  if (auto result = runTest("fuzzServices", [] {
+        return fuzzServices(bootOption("fuzz.seed", "1"), bootOption("fuzz.calls", "500"),
+                            bootOption("fuzz.services", ""));
+      })) {
     return result;
   }
 

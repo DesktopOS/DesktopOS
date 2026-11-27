@@ -731,7 +731,7 @@ interface Compositor {
   createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
                    presentation :Presentation = normal, output :UInt32 = 0, placement :UInt32 = 0,
                    entry :Text)
-      -> (window :UInt32 $Rpc.handle(channel));
+      -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # Asks every window to close and returns how many were asked.
   #
@@ -852,7 +852,8 @@ interface Compositor {
   # no listed window has, kNoCall for a window that does not offer its controls, kBusy while
   # window::kMaximumAutomationWaiting channels are waiting for the window to take them, and
   # kAccessDenied without `windows:automate`. See services/windows.md, Automation.
-  automate @19 (window :UInt32) -> (automation :UInt32 $Rpc.handle(channel));
+  automate @19 (window :UInt32)
+      -> (automation :UInt32 $Rpc.handle(channel) $Rpc.speaks("Automation"));
 
   # Highlights a rectangle of `window`'s content, in its logical units, as an inspector shows where
   # a control is: the selection color, a quarter opaque, inside a two-unit rule of it, clipped to
@@ -921,7 +922,8 @@ interface Compositor {
   # kInvalid for a channel that is not a dialog's own as Window.dialog gave it: one leading to no
   # window, to a window that is not a dialog, or a Window.connect channel; kBusy for a dialog taken
   # over already, and kNoMemory when the new channel cannot be made.
-  adopt @28 (dialog :UInt32 $Rpc.handle(channel)) -> (window :UInt32 $Rpc.handle(channel));
+  adopt @28 (dialog :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"))
+      -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # The mice, pointing sticks and tablets the compositor reads, each identity once, in the order it
   # found them, and a generation that changes as one comes or goes. Answers at once when `since`
@@ -1059,7 +1061,8 @@ interface Window {
   # selection. See services/windows.md, Dialogs.
   #
   # kNoCall for an overlay, and kNoMemory if the compositor could not make it.
-  dialog @7 (title :Text, modeless :Bool) -> (window :UInt32 $Rpc.handle(channel));
+  dialog @7 (title :Text, modeless :Bool)
+      -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # The content size this window would like while it floats, in logical units, and the size
   # granted: no larger than the screen, and no smaller than a frame can be. A floating window or
@@ -1106,7 +1109,8 @@ interface Window {
   # popups.
   popup @10 (x :Int32, y :Int32, anchorWidth :UInt32, anchorHeight :UInt32,
              width :UInt32, height :UInt32, tooltip :Bool, placement :PopupPlacement = below)
-      -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
+      -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"), x :Int32, y :Int32,
+          width :UInt32, height :UInt32);
 
   # Shared, session-scoped data, held in each of the formats a write offers, as a list of files
   # may be offered both as paths for a file manager and as their text. A write replaces every
@@ -1154,7 +1158,7 @@ interface Window {
   # released when it closes, each once nothing shows it. The window still ends when the channel
   # createWindow, dialog or popup gave closes, which ends the others too. Every channel reads the one
   # input queue, so only one should. See services/windows.md, Buffers drawn on a GPU.
-  connect @16 () -> (window :UInt32 $Rpc.handle(channel));
+  connect @16 () -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # Makes memory the client drew on the GPU a buffer of this window, as acquire makes one in memory
   # the compositor allocates: `resource` is a channel to a GpuResource of the GPU the compositor
@@ -1181,10 +1185,10 @@ interface Window {
   # width, a format or layout the compositor does not sample, planes that are not the layout's, or
   # a layout larger than the memory, and kNoMemory past eight buffers, or for a surface embedded in
   # a window, window::kMaximumEmbeddedAttached attached ones.
-  attach @17 (resource :UInt32 $Rpc.handle(channel), width :UInt32, height :UInt32,
-              format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64,
+  attach @17 (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"), width :UInt32,
+              height :UInt32, format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64,
               planes :List(BufferPlane), matrix :SampleMatrix = bt709, fullRange :Bool = false,
-              chroma :UInt32 $Rpc.handle(channel))
+              chroma :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"))
       -> (buffer :UInt32);
 
   # Opens a HUD surface of the panel: an overlay with no frame that the compositor places by
@@ -1207,7 +1211,8 @@ interface Window {
   # overlay limit or when its channel cannot be created. See services/windows.md, HUD surfaces.
   hud @18 (width :UInt32, height :UInt32, placement :HudPlacement, interactive :Bool,
            over :UInt32 = 0)
-      -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
+      -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"), x :Int32, y :Int32,
+          width :UInt32, height :UInt32);
 
   # Opens this window's menu: a popup, as Window.popup makes one, that the compositor places with
   # its top left corner below the caption icon, or at the content's top left where there is no
@@ -1220,7 +1225,8 @@ interface Window {
   # oversized dimension, and kNoMemory if its channel cannot be created. See services/windows.md,
   # Window menus.
   menu @19 (width :UInt32, height :UInt32)
-      -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
+      -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"), x :Int32, y :Int32,
+          width :UInt32, height :UInt32);
 
   # Says where the panel shows each workspace, replacing what it said before, so a window dragged
   # by its caption or tab and dropped on one is sent to that workspace, as Super+Shift and the
@@ -1377,7 +1383,7 @@ interface Window {
   # window::kMaximumEmbeddedAttached (32) it attached. `surface` names it to placeEmbedded. kNoCall
   # on an embedded surface's own channel, and kNoMemory past window::kMaximumEmbedded (4) surfaces
   # a window has open. See services/windows.md, Embedded surfaces.
-  embed @33 () -> (surface :UInt32, channel :UInt32 $Rpc.handle(channel));
+  embed @33 () -> (surface :UInt32, channel :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # Places the embedded surface `surface` beneath the rectangle `x`, `y`, `width` by `height` of
   # this window's buffer, in its pixels, from this window's next commit on, so it moves with what

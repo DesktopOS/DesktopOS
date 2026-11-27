@@ -96,9 +96,9 @@ interface Loader {
   #
   # `session` identifies the program to its services (Provider.connect) and to `widen`.
   launch @0 (name          :Text,
-             standardOut   :UInt32 $Rpc.handle(channel),
-             standardError :UInt32 $Rpc.handle(channel),
-             standardIn    :UInt32 $Rpc.handle(channel),
+             standardOut   :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream"),
+             standardError :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream"),
+             standardIn    :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream"),
              arguments     :List(Text),
              environment   :List(Text),
              terminal      :Bool,

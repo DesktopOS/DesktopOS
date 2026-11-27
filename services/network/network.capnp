@@ -126,8 +126,8 @@ interface Network {
   # user-include/network/socket.h, to be mapped read/write; `event` is the client's end of the pair
   # both sides signal. The socket lasts until the channel closes. See services/network.md#sockets.
   socket @3 (family :Family, type :SocketType)
-    -> (socket :UInt32 $Rpc.handle(channel), pages :UInt32 $Rpc.handle(pageset),
-        event :UInt32 $Rpc.handle(event));
+    -> (socket :UInt32 $Rpc.handle(channel) $Rpc.speaks("Socket"),
+        pages :UInt32 $Rpc.handle(pageset), event :UInt32 $Rpc.handle(event));
 
   # A host name's addresses of the families asked for, in the order to try them, and the name they
   # belong to after any aliases. The service asks the DNS servers `configuration` lists and keeps
@@ -211,8 +211,8 @@ interface Socket {
   # Takes the oldest connection that arrived on a listening socket, with the same handles
   # Network.socket returns. EAGAIN when none is waiting; the readable bit says one is.
   accept @3 ()
-    -> (socket :UInt32 $Rpc.handle(channel), pages :UInt32 $Rpc.handle(pageset),
-        event :UInt32 $Rpc.handle(event), remote :Endpoint);
+    -> (socket :UInt32 $Rpc.handle(channel) $Rpc.speaks("Socket"),
+        pages :UInt32 $Rpc.handle(pageset), event :UInt32 $Rpc.handle(event), remote :Endpoint);
 
   # Ends receiving, sending or both. Bytes already in the transmit ring are sent before the end of
   # the stream.

@@ -70,8 +70,9 @@ interface Open {
   #
   # kAccessDenied for `application` without `open:folders`; kInvalid for no dialog, or for
   # `application` with another mode or naming no application.
-  choose @2 (dialog :UInt32 $Rpc.handle(channel), mode :DialogMode, title :Text, path :Text,
-             name :Text, filters :List(DialogFilter), write :Bool, application :Text)
+  choose @2 (dialog :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"), mode :DialogMode,
+             title :Text, path :Text, name :Text, filters :List(DialogFilter), write :Bool,
+             application :Text)
       -> (path :Text);
 
   # This application's recent documents, the files and folders a file dialog, a drop or an opening

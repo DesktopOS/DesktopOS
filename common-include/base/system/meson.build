@@ -1,6 +1,7 @@
 # System-call generation from the headers below:
 #   numbers.h: call IDs; kernel.h: handler and dispatch declarations;
-#   dispatch.cpp: register-unpacking thunks; stubs.cpp: user-side traps;
+#   dispatch.cpp: register-unpacking thunks; stubs.cpp: user-side traps; description.h: every
+#   call as an X macro, for the system call fuzzer;
 #   <header>.calls.h: that header's exported C entry points and inline desktop::base wrappers,
 #   which the header includes at its end.
 # Header/declaration order assigns IDs, which are not stable between kernel builds.
@@ -41,7 +42,7 @@ endforeach
 system_calls = custom_target(
   'systemcalls',
   input: system_call_headers,
-  output: ['numbers.h', 'kernel.h', 'dispatch.cpp', 'stubs.cpp'] + system_call_wrappers,
+  output: ['numbers.h', 'kernel.h', 'dispatch.cpp', 'stubs.cpp', 'description.h'] + system_call_wrappers,
   command: [
     syscalls_tool,
     '--numbers',
@@ -52,6 +53,8 @@ system_calls = custom_target(
     '@OUTPUT2@',
     '--stubs',
     '@OUTPUT3@',
+    '--description',
+    '@OUTPUT4@',
     '--calls',
     '@OUTDIR@',
     '@INPUT@',

@@ -39,7 +39,7 @@ interface Gpu {
   # `progress` is one read-only page laid out as <gpu/progress.h>'s desktop_gpu_progress, which
   # the driver updates as this context's submissions complete.
   createContext @1 (name :Text, timelines :UInt32, payer :UInt32 $Rpc.handle(process))
-                   -> (context :UInt32 $Rpc.handle(channel),
+                   -> (context :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuContext"),
                        progress :UInt32 $Rpc.handle(pageset));
 
   # Another channel to a resource this driver serves, given `resource`, a channel to it made through
@@ -48,7 +48,8 @@ interface Gpu {
   # through a gpu device is presented by adopting it through the display's accelerator. kNotFound
   # if `resource` does not lead to one of this driver's resources, and kNoCall where the driver
   # cannot share resources.
-  adopt @2 (resource :UInt32 $Rpc.handle(channel)) -> (resource :UInt32 $Rpc.handle(channel));
+  adopt @2 (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"))
+      -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 
   # What of the device is powered, what keeps it on and how it is clocked, in a few lines for a
   # person to read: `gpupower` prints them. Fails where the driver has nothing to report.
@@ -100,7 +101,7 @@ interface GpuContext {
   # Values are the virtio-gpu blob memory and usage flag fields. Unsupported combinations fail
   # before a resource is created. Host-only blobs have no guest backing entries.
   createBlob @0 (memory :UInt32, flags :UInt32, blobId :UInt64, size :UInt64)
-                -> (resource :UInt32 $Rpc.handle(channel));
+                -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 
   # Answers once the command is queued to the device, before the host processes it, so a later
   # call from this client reaches the device after it. The token's low 32 bits are its sequence:
@@ -121,7 +122,8 @@ interface GpuContext {
   # the context that made it, and counts against that context's memory only. The new channel cannot
   # map the memory. kNotFound if `resource` does not lead to one of this driver's buffers, and
   # kNoCall where the driver cannot share resources.
-  attach @3 (resource :UInt32 $Rpc.handle(channel)) -> (resource :UInt32 $Rpc.handle(channel));
+  attach @3 (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"))
+      -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 }
 
 interface GpuResource {
@@ -170,5 +172,5 @@ interface GpuResource {
   # Another channel to the same resource, which may be given to someone else: whoever holds it can
   # do everything this one can. The resource lasts until destroy or until its last channel closes.
   # kNoCall where the driver cannot share resources.
-  share @5 () -> (resource :UInt32 $Rpc.handle(channel));
+  share @5 () -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 }

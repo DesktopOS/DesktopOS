@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate syscall numbers, dispatch and stubs from SystemCall declarations in
 common-include/base/system. Outputs: numbers.h, kernel.h, dispatch.cpp, stubs.cpp,
-and a <header>.calls.h beside each interface header. C entry points use
+description.h, and a <header>.calls.h beside each interface header. C entry points use
 __desktop_<call> names and register-width arguments; inline C++ wrappers retain
 typed interfaces.
 Numbers follow declaration order and are not a stable binary ABI.
@@ -299,6 +299,21 @@ def generate_numbers(path: str, calls: list[Call]) -> None:
     write(path, "".join(body))
 
 
+def generate_description(path: str, headers: list[str], calls: list[Call]) -> None:
+    """Every call as an X macro, for code that has to know them all, as the system call fuzzer does
+    (fuzzing.md#system-calls): DESKTOP_SYSTEM_CALLS(CALL, ARGUMENT) expands CALL(name, number,
+    noreturn, arguments) for each, its arguments ARGUMENT(type, name) in order, so the user can
+    classify each type with the type traits of C++ rather than this script parsing them.
+    """
+    body = [includes(headers, "numbers.h"), "\n// clang-format off\n#define DESKTOP_SYSTEM_CALLS(CALL, ARGUMENT) \\\n"]
+    for call in calls:
+        arguments = " ".join(f"ARGUMENT({argument.type}, {argument.name})" for argument in call.arguments)
+        no_return = "true" if call.no_return else "false"
+        body.append(f"  CALL({call.name}, {call.constant}, {no_return}, {arguments}) \\\n")
+    body.append("\n// clang-format on\n")
+    write(path, "".join(body))
+
+
 def generate_kernel(path: str, headers: list[str], calls: list[Call]) -> None:
     body = [
         "#pragma once\n",
@@ -531,6 +546,7 @@ def main() -> int:
         help="the directory to write each header's C entry points and C++ wrappers into, as <header>.calls.h",
     )
     parser.add_argument("--stubs", required=True, help="where to write the user mode stubs")
+    parser.add_argument("--description", required=True, help="where to write every call as an X macro")
     parser.add_argument("headers", nargs="+", help="the interface headers, in the order that numbers follow")
     args = parser.parse_args()
 
@@ -564,6 +580,7 @@ def main() -> int:
             os.path.join(args.calls, calls_name(name)), name, [call for call in calls if call.header == name]
         )
     generate_stubs(args.stubs, args.headers, calls)
+    generate_description(args.description, args.headers, calls)
     return 0
 
 

@@ -287,6 +287,7 @@ program_sources += {
     'testsuite/views.cpp',
     'testsuite/reach.cpp',
     'testsuite/opening.cpp',
+    'testsuite/fuzzing.cpp',
     'testsuite/automation.cpp',
     'testsuite/codefiles.cpp',
     'testsuite/devices.cpp',
@@ -338,6 +339,7 @@ program_sources += {
   ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source,
   'Hello': files('hello/hello.cpp'),
   'AccessProbe': files('accessprobe/accessprobe.cpp'),
+  'Fuzz': files('fuzz/fuzz.cpp', 'fuzz/calls.cpp'),
   'zsh': zsh_sources,
 }
 
@@ -452,11 +454,37 @@ program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_ind
 
 tool_programs += ['zsh']
 
-# The suite, the program it launches to check loading from the volume, and the one it launches to
-# check what a manifest allows, are installed only in the test media.
-test_app_programs += ['TestSuite', 'AccessProbe']
+# The fuzzer (fuzzing.md), which the suite runs for system calls, and installs as a bundle and opens
+# for services. Its generated headers are added in the top-level meson.build, where the schemas are
+# compiled.
+program_schemas += {
+  'Fuzz': [
+    'service_registry',
+    'logger',
+    'vfs',
+    'filesystem',
+    'loader',
+    'time',
+    'window',
+    'keyboard',
+    'pointer',
+    'playback',
+    'network',
+    'stats',
+    'open',
+    'keys',
+    'device',
+    'gpu',
+    'wirelessnetworks',
+    'wireless',
+  ],
+}
+
+# The suite, the program it launches to check loading from the volume, the one it launches to check
+# what a manifest allows, and the fuzzer are installed only in the test media.
+test_app_programs += ['TestSuite', 'AccessProbe', 'Fuzz']
 test_tool_programs += ['Hello']
-test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json')
+test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json', 'fuzz/fuzz.json')
 
 #############################################################
 #   The statistics utilities

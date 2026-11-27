@@ -8,7 +8,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 interface Vfs {
   # The device is the identity of the namespace's own synthetic directories. A walk begins with it
   # and replaces it whenever Directory.openDirectory says it crossed a mount.
-  root @0 () -> (root :UInt32 $Rpc.handle(channel), device :UInt64);
+  root @0 () -> (root :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"), device :UInt64);
 
   # Every mount the namespace has made, in order.
   #

@@ -143,7 +143,7 @@ interface Display {
   # The same GPU is also the gpu device this display presents, which programs that only draw
   # open instead. Only resources made or adopted through this channel can be presented on the
   # display's outputs, each named by GpuResource.present; see drivers/gpu.md.
-  accelerator @3 () -> (gpu :UInt32 $Rpc.handle(channel));
+  accelerator @3 () -> (gpu :UInt32 $Rpc.handle(channel) $Rpc.speaks("Gpu"));
 }
 
 # One output: CPU presentation through a shared RAM pageset and damaged rectangles. Pixel data does

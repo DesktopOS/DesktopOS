@@ -892,6 +892,51 @@ foreach name, schema : capnp_schemas
   }
 endforeach
 
+# The service fuzzer's generators (fuzzing.md#service-interfaces): for each schema whose interfaces a
+# bundle reaches, directly or through a channel one returns, a function per struct its methods take
+# that fills a builder at random, and a table of its methods. Only apps/fuzz includes them.
+capnp_fuzz_tool = files('tools/capnpc-fuzz.py')
+fuzz_schemas = [
+  'service_registry',
+  'logger',
+  'vfs',
+  'filesystem',
+  'loader',
+  'time',
+  'window',
+  'playback',
+  'network',
+  'stats',
+  'open',
+  'keys',
+  'device',
+  'gpu',
+  'wirelessnetworks',
+]
+capnp_fuzz_generated = []
+foreach name : fuzz_schemas
+  schema = capnp_schemas[name]
+  capnp_fuzz_generated += custom_target(
+    name + '-fuzz',
+    input: files(schema),
+    output: fs.stem(fs.name(schema)) + '.fuzz.h',
+    depends: capnp_generated[name],
+    depend_files: rpc_describe_tool,
+    command: [
+      rpc_python,
+      capnp_fuzz_tool,
+      '--output',
+      '@OUTPUT@',
+      '--capnp',
+      capnp_tool,
+      '--schema-header',
+      fs.name(schema) + '.h',
+    ] + capnp_rpc_import_flags + ['@INPUT@'],
+  )
+endforeach
+program_generated_headers += {'Fuzz': capnp_fuzz_generated}
+program_extra_flags += {'Fuzz': ['-I' + src_root / 'apps' / 'fuzz']}
+
 # Every schema's interfaces, structs and enums as JSON, which tools/trace-report.py --messages decodes
 # traced messages with (library/trace.md#messages). It goes into no image; each mode's system target
 # builds it so the report finds it beside the build that ran.

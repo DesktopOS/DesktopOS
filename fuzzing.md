@@ -13,8 +13,8 @@ answering. None is guided by coverage; the kernel has no coverage counters.
 | Harness | Where it runs | Status |
 |---|---|---|
 | [desktopfs crash points](#desktopfs-crash-points) | the build machine | Built |
-| [Service interfaces](#service-interfaces) | the system, as a bundle | Proposal |
-| [System calls](#system-calls) | the system, as an expendable process | Proposal |
+| [Service interfaces](#service-interfaces) | the system, as a bundle | Built |
+| [System calls](#system-calls) | the system, as an expendable process | Built |
 
 ## desktopfs crash points
 
@@ -110,66 +110,148 @@ every request, and `--keep DIRECTORY` writes the first failing stop's image ther
 
 ## Service interfaces
 
-**Proposal.** Random but well-formed calls to every interface a sandboxed bundle can reach, as that
-bundle.
+`Fuzz` ([fuzz.cpp](apps/fuzz/fuzz.cpp)) makes random but well-formed calls to every interface a
+sandboxed bundle can reach, as one.
 
-- **Generators from the schemas.** `tools/capnpc-desktop.py --fuzz` writes `<schema>.fuzz.h` beside
-  each `.rpc.h`, which only the fuzzer includes: a function per struct filling a builder from a
-  seeded generator, with values drawn toward boundaries (zero, one, the largest, lengths at a page
-  and at the 64 KiB message limit, empty and very long text, paths with `..` and NUL bytes, unknown
-  enumerants and union members), nesting to a bounded depth; and a table per interface of its
-  methods, each building its parameters and saying which fields carry handles of which kind and
-  whether it is one-way.
-- **Handles.** The fuzzer holds handles of every kind it can make, at full rights and reduced by
-  `handleDuplicate`. A handle field gets the declared kind, the declared kind with rights removed
-  one at a time, another kind, nothing, or one more handle than the method declares. The generated
-  `take()` checks only kinds, so rights are checked by whatever the service does with the handle
-  ([security.md](security.md#services-acting-for-clients)).
-- **Below the generated code.** Some calls go out through `base::rpc::send` or `channelWrite` with
-  a header no generated client writes: an unknown ordinal, another interface's identifier, a call
-  to a one-way method, a payload cut short or padded, and payloads near capnp's nesting and
-  traversal limits, which no reader sets lower than capnp's defaults.
-- **Reach.** The fuzzer is an installed bundle opened through `Open.application`, as
-  [opening.cpp](apps/testsuite/opening.cpp)'s tests open theirs, with every use a bundle may
-  declare, so it reaches exactly what one does: the baseline, then windows, audio, network, stats,
-  open, keys and devices:gpu. It follows the channels results return: a Directory or File from
-  Vfs, a Window from the compositor, a Socket from the network service, a GPU context. Knowing
-  which interface a returned channel speaks needs the schema to say so, a new annotation on handle
-  fields of kind channel.
-- **Seeds.** A run's seed and the number of each call are logged before the call goes out, in
-  batches, so the last batch logged names the call that broke something. A boot option repeats a
-  run, or one call of it, on a fresh machine.
-- **What fails a run.** A service ending, which the crash reporter and the Loader log; a kernel
-  panic; a call not answered within a deadline; a reply whose handles are not the kinds its schema
-  declares; and a service's memory, as Stats reports it, growing across the run past a bound.
-- **Running.** A test-suite step that starts nothing unless its boot option is given, run with
-  `tools/run.py test aarch64 --headless --tests <step> --command-line <options>`, and a short
-  fixed-seed slice of it in every whole run.
+### Generators
+
+[tools/capnpc-fuzz.py](tools/capnpc-fuzz.py) writes `<schema>.fuzz.h` for each schema
+`fuzz_schemas` lists in [meson.build](meson.build). It holds a function per struct the schema's
+methods take, which fills a builder with values drawn from a [Source](apps/fuzz/fuzzsource.h), and a
+table per interface of its methods, each building its parameters and reading which handles a reply
+carries. It reads the schema with [capnpc-desktop.py](tools/capnpc-desktop.py)'s own functions, so
+the two agree on which fields are handles and in what order a message carries them. Only the fuzzer
+includes these headers.
+
+A Source draws values toward their edges: zero, one, all ones, the smallest and largest, powers of
+two, page and message sizes. Text comes from words services act on (service names, `..`, `/User`,
+format directives, bytes that are not UTF-8, an embedded NUL), paths of them, long runs and random
+bytes. Lists are mostly a few long and now and then hundreds; enumerants and union members are now
+and then past the last; structs are filled less often the deeper they nest. Most messages stay
+under the 64 KiB a channel carries.
+
+### Handles
+
+A handle field asks the fuzzer for a handle. One time in 16 it is absent, one in 128 its marker is
+neither present nor absent, and otherwise it is one the fuzzer makes: of the declared kind except
+one time in eight, and with fewer rights one time in four. The fuzzer makes channels, pagesets,
+ports, timers, events, reservations of its address space, and handles to its own process, thread
+and address space without the rights to end, change or write them. One call in 32 carries an event
+more than its method declares.
+
+`$Rpc.speaks("Interface")` on a channel field ([desktop.capnp](user-include/base/rpc/desktop.capnp))
+names the interface its far end serves. A result channel that says so joins the channels the fuzzer
+calls, and a parameter channel that says so is, three times in four, another handle to one of those
+of that interface, so `Directory.rename` is given a directory and `File.exchange` a file.
+
+### Below the generated code
+
+The fuzzer writes each message's header itself. One call in 64 names another interface, one in 64
+is sent one-way when its method is a call or the reverse, one in 128 has flags no message has, and
+one in 64 goes to an ordinal past the interface's last. One message in 32 is cut short, padded, or
+has a byte changed.
+
+### Reach
+
+The suite's `fuzzServices` ([fuzzing.cpp](apps/testsuite/fuzzing.cpp)) installs the fuzzer as the
+bundle `/User/Apps/Fuzzer`, answers its review sheet in advance, and opens it through Open. It
+declares windows, audio, network, stats, open, keys and devices:gpu, besides the baseline logger,
+vfs, loader and time. Uses a person must approve (network:internet, network:local and wireless)
+are left out, so nothing it sends leaves the machine. It calls each of those services and every
+channel a result returns that says what it speaks: the Directory and File of Vfs, FileLocks, the
+compositor's Window, the network's Socket, and a GPU's context and resources. It keeps up to 48
+channels, a returned one giving way to a newer one.
+
+### Seeds and what fails a run
+
+Call k draws everything from a generator seeded with the run's seed and k, so a run repeats on a
+fresh machine. The fuzzer logs which calls it is making every 256 calls, or every call with
+`--verbose`, before they go out. A call not answered within a second is logged and its channel let
+go, since many services hold a call until something happens; a call whose header names another
+interface, is the wrong kind or has unknown flags is one a server drops without answering, and is
+only counted.
+
+`fuzzServices` fails if the fuzzer ends with anything but zero, or if the crash reporter recorded a
+crash while it ran (`CrashReporter.recent`). [tools/run.py](tools/run.py) fails a run that panics.
+
+### Running
+
+Every whole run ends with `fuzzSystemCalls` and then `fuzzServices`, at seed 1 and 500 calls.
+For a longer run:
+
+```bash
+tools/run.py test aarch64 --headless --tests fuzzServices --command-line "fuzz.seed=7 fuzz.calls=20000"
+```
+
+`fuzz.services=vfs,windows` narrows it to those services.
+
+### What it does not cover
+
+- **Hangs and leaks.** An unanswered call is logged; nothing checks that the service still answers
+  others, or what its memory does across the run.
+- **Replies.** The kinds of the handles a reply carries are not checked against the schema.
+- **Traversal limits.** Nothing builds the deep or wide messages that would test the readers'
+  limits, which are capnp's defaults; only random damage reaches them.
+- **Interfaces outside a bundle's reach**: those only full-access programs or system services can
+  open, the sides a bundle serves (Automation, Stream), the raw messages of Open.claim's openings,
+  and the channel DeviceRegistry.open returns, whose interface depends on the device.
 
 ## System calls
 
-**Proposal.** Random but well-typed system calls from an expendable process.
+`Fuzz calls` ([calls.cpp](apps/fuzz/calls.cpp)) makes random system calls, typed by their
+declarations, from a process that is expected to die.
 
-- **Descriptions from the declarations.** [tools/syscalls.py](tools/syscalls.py) already parses
-  every call's declaration in `common-include/base/system`. It would also write a table giving each
-  argument a kind from its C++ type: a handle of the kind its `TypedHandle` names or of any kind, a
-  pointer to so many bytes in or out, a buffer and the length after it, option bits, and an enum.
-  Required rights are stated only in comments, so the fuzzer tries them all.
-- **Arguments.** Handles from a pool the child holds of every kind it can make, at full and reduced
-  rights, closed and stale values and the reserved ones; pointers to valid, read-only, unmapped and
-  kernel memory and across page edges; lengths at zero, one, page edges and the largest value;
-  undefined option bits and enumerants; the high halves of 32-bit arguments set. Raw numbers zero
-  and past the last call go through the trap directly.
-- **Containment.** A parent starts children with `processCreate`, each running a seeded batch of
-  calls on several threads, and ends any that has not finished by a deadline, which also tests
-  ending threads blocked in the kernel. Calls that act on the whole machine or that a child could
-  not recover from are left out or pinned: `debugHang`, `systemSimulateShortage`, `traceControl`,
-  `debugConsoleRelease`, and `debugWrite`, which could print the lines
-  [tools/run.py](tools/run.py) judges a run by. A child that kills or corrupts itself is expected.
-- **What fails a run.** A kernel panic, including an undefined behavior trap in a test kernel and a
-  lockup the [watchdog](kernel/watchdog.md) catches; `kUnexpected`, which dispatch returns for an
-  exception the kernel did not map to an error; and the kernel's memory and handle counts not
-  returning to where they were once a child has ended.
-- **Coverage.** Privileged Access Never is present under the Hypervisor framework but not under
-  TCG's `cortex-a72`, so on aarch64 a run under TCG misses the kernel reading user memory directly
+### Descriptions
+
+[tools/syscalls.py](tools/syscalls.py) writes `description.h`: every call as an X macro of its name,
+number, and each argument's declared type and name. The fuzzer classifies each type with C++'s type
+traits rather than the script parsing them: a handle of the kind its `TypedHandle` names or of any
+kind, rights, a pointer to so many bytes to read or write, an untyped buffer or text with the length
+after it, an enumeration, a boolean, a deadline (by its name), or an integer.
+
+### Arguments
+
+- **Handles** come from a pool the process fills with channels, events, pagesets, ports, timers,
+  reservations of its address space and its own process, thread and address space, and adds every
+  handle a call writes out to. One draw in 32 is zero, one a random value, one a reserved handle,
+  and one a handle the pool has closed; one in 16 is of any kind.
+- **Pointers** are, one in 16 each, null, a small number, unmapped memory, read-only memory, the
+  first page past user memory, the kernel's half, and 16 bytes before the end of a mapping; the
+  rest point into the process's own buffer, mostly zero.
+- **Lengths** after a buffer are mostly its own; **deadlines** are mostly now or a few milliseconds
+  ahead, and one in 64 never; **integers** are at their edges; enumerations are mostly small.
+- One call in 256 goes to number zero or past the last, which must be answered kNoCall.
+
+Calls that would only end, wedge or corrupt the process, or act on the whole machine, are left out
+(`kLeftOut` in [calls.cpp](apps/fuzz/calls.cpp)): ending itself, setting its own registers, thread
+pointer, memory or limits, `debugHang`, `systemSimulateShortage`, `traceControl`, `debugConsoleRelease`,
+and `debugWrite`, which could print the lines [tools/run.py](tools/run.py) judges a run by. Calls
+needing a SystemHandle are made, and refused, since the process has none.
+
+### Running
+
+The suite's `fuzzSystemCalls` starts `/Desktop/Apps/Fuzz calls` once per seed, from `fuzz.seed` on,
+`fuzz.children` times (4), each making `fuzz.syscalls` calls (1000) on two threads that share the
+pool. A child still running after four seconds is killed, which also tests ending threads blocked
+in the kernel. A child may crash; the run fails if a call is answered kUnexpected, which dispatch
+returns for an exception the kernel did not map to an error, or a number naming no call is answered
+anything but kNoCall, either of which ends the child with 3; if a child cannot be ended; or if the
+kernel panics, including an undefined behavior trap in a test kernel and a lockup the
+[watchdog](kernel/watchdog.md) catches.
+
+```bash
+tools/run.py test aarch64 --headless --tests fuzzSystemCalls --command-line "fuzz.seed=100 fuzz.children=50"
+```
+
+A child's seed is in the log; `Fuzz calls --seed N --verbose` logs each call it makes.
+
+### What it does not cover
+
+- **Leaks.** The kernel's memory and handle counts are not compared before and after a child.
+- **Structs.** A pointer to a struct holding handles or pointers, such as `VmarMapRequest` or
+  `ChannelCallArguments`, points at bytes that are mostly zero, so the calls behind them mostly
+  refuse it early.
+- **Privileged calls.** Nothing reaches what a SystemHandle, Device or Interrupt handle allows.
+- **Privileged Access Never** is present under the Hypervisor framework but not under TCG's
+  `cortex-a72`, so on aarch64 a run under TCG misses the kernel reading user memory directly
   ([hardening.md](hardening.md#the-kernel-and-user-memory)).

@@ -50,6 +50,11 @@ through the server, checking the returned error and transaction identity.
 `useRpcEnvelope` separately exercises envelope and handle validation cases that a
 well-formed generated call does not produce.
 
+Every whole run ends with two randomized tests: `fuzzSystemCalls`, random system calls from
+expendable processes, and `fuzzServices`, random calls to every interface a bundle reaches, made
+by an installed bundle. Each takes its seed from `fuzz.seed`; [fuzzing.md](../../fuzzing.md)
+describes them, what fails them, and how to run them longer.
+
 [RPC send ownership tests](rpc.cpp) check that a request keeps its handle after
 closed-peer, full-queue and missing-transfer-right failures and closes it with
 itself, that a direct `Client::call` leaves the caller's handle alone after an

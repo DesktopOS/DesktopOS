@@ -30,7 +30,8 @@ interface ServiceRegistry {
 
   # Serves this interface on `registry` too, for the same program. The caller keeps the other end
   # and reads its replies there; closing it ends the connection.
-  connect @1 (registry :UInt32 $Rpc.handle(channel)) -> () $Rpc.oneWay;
+  connect @1 (registry :UInt32 $Rpc.handle(channel) $Rpc.speaks("ServiceRegistry"))
+      -> () $Rpc.oneWay;
 }
 
 # Called by the Loader when someone opens one of a service's names.

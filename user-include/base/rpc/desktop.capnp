@@ -38,6 +38,14 @@ annotation handle @0xa90665240d42bad6 (field, param) :HandleType;
 # carries at most base::rpc::kMaxMessageHandles in all.
 # The generator sees both declarations as fields, including implicit parameter structs.
 
+annotation speaks @0x8ae7c05520564dd5 (field, param) :Text;
+# Names the interface spoken over a handle of kind channel, or over each in a list of them: the one
+# its far end serves, by the interface's name in its own schema, which need not be imported here.
+#   root @0 () -> (root :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"));
+# Nothing checks it on arrival. It is for whatever has to know a channel's interface without being
+# told otherwise, as the service fuzzer does to call what a result returns and to pass a parameter a
+# channel of its kind (fuzzing.md#service-interfaces).
+
 annotation oneWay @0x8ac7a994bcf57158 (method) :Void;
 # Marks a method one-way: send() reports channel-write status without awaiting a reply.
 #   write @0 (message :Text) -> () $oneWay;

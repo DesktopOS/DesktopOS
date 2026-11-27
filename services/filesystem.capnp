@@ -64,8 +64,8 @@ interface FileSystem {
   # Repeated mounts reuse the same volume state and return another root connection.
   # Access cannot be widened by a later request.
   mount @0 (source :Text, readOnly :Bool) ->
-      (root :UInt32 $Rpc.handle(channel), label :Text, identifier :Text, readOnly :Bool,
-       format :Text);
+      (root :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"), label :Text, identifier :Text,
+       readOnly :Bool, format :Text);
 
   # Creates a named snapshot, written back first. kNoCall means unsupported, kExists a duplicate
   # name, kInvalid an invalid name, kNotFound an unknown source, kNoMemory a volume without the room
@@ -229,12 +229,14 @@ interface Directory {
   # The File channel may write only if the owner may write the file now, as well as the mount and
   # this channel: changing the file's mode later does not change what an open channel may do, as
   # POSIX has it for an open descriptor.
-  open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel), device :UInt64, stream :Bool,
-                           modified :UInt64, inode :UInt64, socket :Bool, mode :UInt16);
+  open @0 (name :Text)
+      -> (file :UInt32 $Rpc.handle(channel) $Rpc.speaks("File"), device :UInt64, stream :Bool,
+          modified :UInt64, inode :UInt64, socket :Bool, mode :UInt16);
 
   # The same for directories, which need a separate call since they are served by a different
   # interface and each channel speaks one. `device` has the same meaning as for open().
-  openDirectory @1 (name :Text) -> (directory :UInt32 $Rpc.handle(channel), device :UInt64);
+  openDirectory @1 (name :Text)
+      -> (directory :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"), device :UInt64);
 
   # Returns a symlink's target and attributes without mapping file data.
   # kInvalid means the entry is not a link; kNotFound means it is absent.
@@ -265,7 +267,8 @@ interface Directory {
   # directory creation. kExists means a duplicate name, kAccessDenied read-only access,
   # kIllegalSequence a name that is not UTF-8 (library/text.md), and kBadFormat a name the format
   # cannot store.
-  create @4 (name :Text, directory :Bool, mode :UInt16) -> (file :UInt32 $Rpc.handle(channel));
+  create @4 (name :Text, directory :Bool, mode :UInt16)
+      -> (file :UInt32 $Rpc.handle(channel) $Rpc.speaks("File"));
 
   # Makes `name` a symbolic link to `target`. The target is stored as given and not resolved, so it
   # need not exist, and a relative one is relative to this directory. kExists means a duplicate name,
@@ -293,7 +296,9 @@ interface Directory {
   # directory. kInvalid too for moving a directory into itself or one below it. The replacement is
   # one request, so no other request to this service and no watcher sees the destination missing.
   # Whether it is also one step on disk depends on the format; see services/files.md.
-  rename @6 (name :Text, to :Text, replace :Bool, into :UInt32 $Rpc.handle(channel)) -> ();
+  rename @6 (name :Text, to :Text, replace :Bool,
+             into :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"))
+      -> ();
 
   # Sets a name's modification time. A parent operation, since formats such as FAT store the
   # timestamp in the parent. The value is whole seconds since the epoch; access times are not part
@@ -355,7 +360,7 @@ interface Directory {
   # read-only setting covers its whole volume for every caller, so this is how one caller is given
   # a part of a volume to read. kNoCall from a file system that cannot restrict a channel. See
   # services/files.md#file-views.
-  restrict @14 () -> (directory :UInt32 $Rpc.handle(channel));
+  restrict @14 () -> (directory :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"));
 
   # Makes this directory's names durable, as fsync on a directory asks: a name created, removed or
   # renamed in it is on the device once this replies, at once if no name has changed since the
@@ -371,8 +376,9 @@ interface Directory {
   # which say why. Never fails for a name; kNotFound from a directory that does not walk, which the
   # caller then walks a component at a time. `device` is as for openDirectory. See
   # services/files.md#walking-a-path.
-  walk @16 (names :List(Text)) -> (consumed :UInt32, directory :UInt32 $Rpc.handle(channel),
-                                   device :UInt64);
+  walk @16 (names :List(Text))
+      -> (consumed :UInt32, directory :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"),
+          device :UInt64);
 }
 
 # One change to one name in a directory, as Directory.watch reports it.
@@ -454,13 +460,13 @@ interface File {
   # it releases them, so whoever holds it owns them: the C library keeps one per file in each
   # process. `process` is reported with them to whoever finds one in the way (F_GETLK's l_pid); the
   # file system takes it as given. See services/files.md#byte-range-locks.
-  openLocks @5 (process :UInt64) -> (locks :UInt32 $Rpc.handle(channel));
+  openLocks @5 (process :UInt64) -> (locks :UInt32 $Rpc.handle(channel) $Rpc.speaks("FileLocks"));
 
   # Returns a new File channel on the same file, which allows what this one does. It is a channel of
   # its own: it holds none of the ranges `allocate` held for this one, and closing either leaves
   # the other open. This is how a file descriptor is passed to another process, which then speaks
   # to the file system itself (services/local-sockets.md#what-can-be-passed).
-  clone @7 () -> (file :UInt32 $Rpc.handle(channel));
+  clone @7 () -> (file :UInt32 $Rpc.handle(channel) $Rpc.speaks("File"));
 
   # A hint that bytes [offset, offset + length) of the file are about to be read through a mapping
   # where a program's calls lead rather than in order, as the Loader sends for a large program's
@@ -484,7 +490,7 @@ interface File {
   # O_TMPFILE files do: where a program writes what is to replace this file's contents before
   # `exchange` swaps them. kAccessDenied if this channel may not write, and kNoCall from a file
   # system without drafts. See services/files.md#safe-saves.
-  draft @10 () -> (file :UInt32 $Rpc.handle(channel));
+  draft @10 () -> (file :UInt32 $Rpc.handle(channel) $Rpc.speaks("File"));
 
   # Swaps what this file and `other` hold, their bytes, length and modification time, in one step,
   # each keeping its name, inode, mode and creation time, so a program can replace a file it was
@@ -493,7 +499,7 @@ interface File {
   # recognizes `into`: kBadFile for any other channel, which the C library reports as EXDEV, kInvalid
   # for this file itself or one that is not a regular file, kAccessDenied if either channel may not
   # write, and kNoCall from a file system that cannot. See services/files.md#safe-saves.
-  exchange @11 (other :UInt32 $Rpc.handle(channel)) -> ();
+  exchange @11 (other :UInt32 $Rpc.handle(channel) $Rpc.speaks("File")) -> ();
 
   # Makes this file hold what `from` holds, its bytes and length, sharing the blocks they are stored
   # in rather than copying them: a clone, which takes little space and no time in proportion to the
@@ -503,7 +509,7 @@ interface File {
   # for this file itself or one the file system cannot clone, such as a file nothing names or a
   # compressed one, kAccessDenied if this channel may not write or `from` may not read, and kNoCall
   # from a file system that cannot. The caller copies instead. See services/files.md#clones.
-  cloneFrom @12 (from :UInt32 $Rpc.handle(channel)) -> ();
+  cloneFrom @12 (from :UInt32 $Rpc.handle(channel) $Rpc.speaks("File")) -> ();
 }
 
 enum LockKind {
