@@ -50,6 +50,23 @@ public:
   // must be paying for them now. For memory a service holds on a client's behalf.
   void charge(ProcessHandle payer) const { check(pagesetCharge(handle_, payer)); }
 
+  // As charge, for a connection's payer (Provider.connect), which is absent for the Loader's own
+  // connections and may have ended by now: this process goes on paying for an invalid handle or an
+  // ended process. Returns whether the charge moved.
+  bool chargeIfRunning(ProcessHandle payer) const {
+    if (!payer.isValid()) {
+      return false;
+    }
+
+    auto status = pagesetCharge(handle_, payer);
+    if (status == SystemCallError::kPeerClosed) {
+      return false;
+    }
+
+    check(status);
+    return true;
+  }
+
   // An empty pageset of `size` bytes, with every right but kRevoke, which only `options`
   // kPagesetRevocable adds. Each factory below takes the same options.
   static Pageset create(size_t size, uint32_t options = 0);

@@ -12,6 +12,7 @@
 #include <base/pageset.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/process.h>
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <cstdio>
@@ -721,10 +722,22 @@ base::Task exercise(base::Executor &executor, int &failures) {
       check(false, "invalid pool metadata");
       co_return false;
     }
+    // The pool is charged to this program, the connection's payer (Provider.connect), so the pages
+    // it writes count here. One page of slack for another thread letting go of one meanwhile; a
+    // pool charged to the service would add nothing.
+    auto charged = [] {
+      ProcessMemoryInfo info = {};
+      return base::processMemoryInfo(kCurrentProcess, &info) == SystemCallError::kSuccess
+                 ? info.pagesetPages + info.pagesetCompressedPages
+                 : 0;
+    };
+    auto chargedBefore = charged();
     auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
     auto *pcm =
         reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
     memset(pcm, 0, size);
+    check(charged() + 1 >= chargedBefore + size / 0x1000,
+          "the stream's pool was not charged to its client");
     check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccessDenied,
           "client received pool revocation authority");
     auto invalidLease = co_await audio.acquireRequest().send();

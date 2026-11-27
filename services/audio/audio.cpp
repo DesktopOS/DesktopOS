@@ -207,9 +207,9 @@ private:
 
 class Stream : public rpc::Audio::Service {
 public:
-  explicit Stream(Audio &audio)
-      : audio(audio), changed(audio.executor), volumeChanged(audio.executor),
-        outputsChanged(audio.executor) {}
+  Stream(Audio &audio, base::Process payer)
+      : audio(audio), payer(std::move(payer)), changed(audio.executor),
+        volumeChanged(audio.executor), outputsChanged(audio.executor) {}
   struct Slot {
     uint64_t lease = 0;
     bool held = false, submitted = false, mixed = false;
@@ -259,6 +259,7 @@ public:
     try {
       auto pool = base::Pageset::create(kPoolSize, kPagesetRevocable);
       pool.alloc(0, kPoolSize);
+      pool.chargeIfRunning(payer.handle());
       auto shared =
           pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                          PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
@@ -520,6 +521,9 @@ public:
     co_return;
   }
   Audio &audio;
+  // The process the stream's pool is charged to: the caller's, from Provider.connect, or none for
+  // the Loader's own connections, whose pools this service pays for.
+  base::Process payer;
   Changed changed, volumeChanged, outputsChanged;
   bool volumeWaiting = false, outputsWaiting = false;
   base::Pageset pages;
@@ -697,7 +701,7 @@ base::rpc::Handled Audio::connect(ConnectContext context) {
   }
   auto caller = std::make_unique<Caller>();
   caller->application = context.params().getApplication().cStr();
-  caller->stream = std::make_unique<Stream>(*this);
+  caller->stream = std::make_unique<Stream>(*this, context.paramHandles.payer.take());
   caller->server =
       std::make_unique<rpc::Audio::Server>(executor, std::move(client), *caller->stream);
   caller->server->onEnded(Stream::disconnected, caller->stream.get());

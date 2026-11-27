@@ -122,14 +122,37 @@ agree to pay. The Loader charges each process it builds for the pagesets it make
 writable segments, segment tail pages, the module table, TLS descriptor arguments and the
 initial stack. A file's reference copy, the writable segments every process placing the file
 at its base shares, is charged to the first of them, and moves with the rule below
-([shared relocated copies](../../library/address-randomization.md#shared-relocated-copies)). The AMD GPU driver charges the system memory each GPU context allocates to the process
-`Gpu.createContext` names ([drivers/gpu.md](../../drivers/gpu.md#each-contexts-memory)). The
-compositor charges each window buffer it makes to the process `Compositor.createWindow` names
-(see [windows.md](../../services/windows.md)), passing on the charge for one in system memory
-the GPU driver allocated for it. Tmpfs files, socket buffers, audio pools and Device Manager DMA
-pools stay charged to the service that makes them: none of those services holds a handle to the
-process it serves, and tmpfs in particular can become the out-of-memory killer's choice
-when `/tmp` is large.
+([shared relocated copies](../../library/address-randomization.md#shared-relocated-copies)).
+
+### Charging a service's clients
+
+Every connection the Loader makes to a service carries a payer: the caller's process, by a
+handle with only `kCharge`, `kDuplicate` and `kTransfer`, in `Provider.connect`
+([service_registry.capnp](../../services/loader/service_registry.capnp)). A caller cannot
+choose it, and the Loader's own connections have none. A service charges the bulk memory it
+makes for a connection to it, with `pagesetCharge` before the client is given the pages,
+so the program that asked for the memory is what its page limit and the out-of-memory
+killer count it against:
+
+| Service | Charged to the connection's payer |
+|---|---|
+| Compositor | each window buffer, and its dialogs' and popups' ([windows.md](../../services/windows.md)), passing on the charge for one the GPU driver allocated in system memory |
+| Network | each socket's rings, and an accepted connection's to the listener's payer ([network.md](../../services/network.md#sockets)) |
+| Audio | each stream's sample pool ([audio.md](../../services/audio.md)) |
+
+Only pagesets that grow with what the client asks for are charged this way. What a service
+keeps in its own heap for a connection stays the service's: a heap per connection would cost
+more than the out-of-memory killer's better aim saves. A connection's payer is whoever opened
+it, so a channel handed to another program goes on charging the opener.
+
+The AMD GPU driver charges the system memory each GPU context allocates to the process
+`Gpu.createContext` names ([drivers/gpu.md](../../drivers/gpu.md#each-contexts-memory)) rather
+than to a connection's payer, since a device connection passes through the Device Manager,
+which does not yet carry the payer on. Device Manager DMA pools stay the Device Manager's: a
+driver's manifest sizes its pool, a few megabytes at most, and the Device Manager is the
+driver's client rather than the other way round.
+
+### When the payer exits
 
 When that process exits, `Process::teardown` closes its account after releasing its
 handles and address space, so what remains charged there is mapped elsewhere or held

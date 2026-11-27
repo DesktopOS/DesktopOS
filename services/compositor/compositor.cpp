@@ -9010,11 +9010,14 @@ desktop::base::Task Screen::sendBrightness() {
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
-                    uint64_t session, bool desktop, bool trusted, bool automate, bool displays,
-                    bool activate, bool lock)
+                    uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
+                    bool automate, bool displays, bool activate, bool lock)
       : screen_(screen), settings_(settings), application_(std::move(application)),
-        session_(session), desktop_(desktop), trusted_(trusted), automate_(automate),
-        displays_(displays), activate_(activate), lock_(lock) {}
+        session_(session),
+        payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
+                             : nullptr),
+        desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
+        activate_(activate), lock_(lock) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -9049,15 +9052,6 @@ public:
       co_return;
     }
 
-    // Required, and checked here rather than when the first buffer is charged, so a client that
-    // cannot pay finds out from the call that set it up.
-    auto payer = std::make_shared<const desktop::base::Process>(context.paramHandles.payer.take());
-    if (!payer->valid() || !desktop::hasRights(payer->info().rights.as<desktop::ProcessRights>(),
-                                               desktop::ProcessRights::kCharge)) {
-      context.fail(desktop::SystemCallError::kAccessDenied);
-      co_return;
-    }
-
     // Only a tiled window can ask to be fullscreen or float: the panel and overlays are outside
     // the tree, with no normal placement to go back to.
     auto role = context.params().getRole();
@@ -9082,8 +9076,8 @@ public:
         role == ::WindowRole::TILED
             ? screen_.applicationFor(application_, context.params().getEntry().cStr())
             : application_;
-    auto window = screen_.createWindow(title.cStr(), role, application, session_, std::move(payer),
-                                       0, 0, {}, false, presentation, nullptr, false, false, false,
+    auto window = screen_.createWindow(title.cStr(), role, application, session_, payer_, 0, 0, {},
+                                       false, presentation, nullptr, false, false, false,
                                        context.params().getOutput(), placement);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
@@ -9503,6 +9497,11 @@ private:
   std::string application_;
   // The program's session, as the Loader names it to its services.
   uint64_t session_ = 0;
+
+  // The process the buffers of this connection's windows are charged to, which their dialogs and
+  // popups share: the caller's, from Provider.connect. Null for the Loader's own connections, whose
+  // buffers the compositor pays for.
+  std::shared_ptr<const desktop::base::Process> payer_;
   bool desktop_;
   bool trusted_;
   bool automate_;
@@ -9591,8 +9590,8 @@ public:
 
     Caller caller;
     caller.service = std::make_unique<CompositorService>(
-        screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(), desktop,
-        trusted, automate, displays, activate, lock);
+        screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
+        context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

@@ -911,9 +911,6 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
                     : (call == "overlay") ? ::WindowRole::OVERLAY
                     : (call == "trusted") ? ::WindowRole::TRUSTED
                                           : ::WindowRole::TILED);
-    request.handles.payer =
-        desktop::base::ProcessRef(desktop::kCurrentProcess)
-            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
     auto made = co_await request.send();
     status = made.ok() ? SystemCallError::kSuccess : made.status();
     if (made.ok() && (call == "clipboard")) {

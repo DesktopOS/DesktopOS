@@ -13,6 +13,7 @@
 #include <base/channel.h>
 #include <base/event.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/vmar.h>
 #include <deque>
 #include <lwip/err.h>
@@ -45,10 +46,15 @@ struct Handed {
 // serves. Bytes move between the rings and lwIP on this executor, woken by the client's doorbell
 // bits and by lwIP's callbacks. The socket stays until its client's channel has closed and its pcb
 // has been closed, which for a stream waits for the transmit ring to drain. It reaches only what
-// its client's connection may: see services/network.md#sockets and #reach.
+// its client's connection may, and its pages are charged to that connection's payer: see
+// services/network.md#sockets and #reach.
 class Socket : public rpc::Socket::Service, public std::enable_shared_from_this<Socket> {
 public:
-  Socket(Sockets &table, std::shared_ptr<const Reach> reach, bool ipv6, bool datagram);
+  // The process that pays for its pages; see Provider.connect. Null for the Loader's own
+  // connections, whose sockets the service pays for.
+  using Payer = std::shared_ptr<const base::Process>;
+
+  Socket(Sockets &table, std::shared_ptr<const Reach> reach, Payer payer, bool ipv6, bool datagram);
   ~Socket() override;
   Socket(const Socket &) = delete;
   Socket &operator=(const Socket &) = delete;
@@ -145,6 +151,7 @@ private:
   Sockets &table_;
   Stack &stack_;
   std::shared_ptr<const Reach> reach_;
+  Payer payer_;
   bool ipv6_;
   bool datagram_;
 
@@ -201,14 +208,15 @@ public:
 
   Stack &stack() { return stack_; }
 
-  // Network.socket: a new socket reaching what `reach` allows, its client's handles in `handed`.
-  // Returns an errno-valued error.
-  SystemCallError open(std::shared_ptr<const Reach> reach, bool ipv6, bool datagram,
-                       Handed &handed);
+  // Network.socket: a new socket reaching what `reach` allows and paid for by `payer`, its client's
+  // handles in `handed`. Returns an errno-valued error.
+  SystemCallError open(std::shared_ptr<const Reach> reach, Socket::Payer payer, bool ipv6,
+                       bool datagram, Handed &handed);
 
-  // A socket for a connection a listener accepted, reaching what the listener does, or null if it
-  // could not be created.
-  std::shared_ptr<Socket> adopt(std::shared_ptr<const Reach> reach, bool ipv6, tcp_pcb *accepted);
+  // A socket for a connection a listener accepted, reaching what the listener does and paid for by
+  // the listener's payer, or null if it could not be created.
+  std::shared_ptr<Socket> adopt(std::shared_ptr<const Reach> reach, Socket::Payer payer, bool ipv6,
+                                tcp_pcb *accepted);
 
   // Drops a finished socket, from a task of its own rather than the caller's frame, since the
   // caller may be the socket's own server loop.

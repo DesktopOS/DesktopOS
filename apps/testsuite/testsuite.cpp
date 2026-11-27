@@ -17050,24 +17050,9 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
                                         desktop::rpc::Compositor::Client &compositor,
                                         uint32_t displayWidth, uint32_t displayHeight,
                                         int &failures) {
-  // A window needs a process to charge its buffers to.
-  auto unpaid = co_await [&] {
-    auto request = compositor.createWindowRequest();
-    request.setTitle("Test");
-    return request.send();
-  }();
-  if (unpaid.status() != desktop::SystemCallError::kAccessDenied) {
-    debugf("  a window with no process to charge was not refused (%ld).\n",
-           static_cast<long>(unpaid.status()));
-    ++failures;
-  }
-
   auto made = co_await [&] {
     auto request = compositor.createWindowRequest();
     request.setTitle("Test");
-    request.handles.payer =
-        desktop::base::ProcessRef(desktop::kCurrentProcess)
-            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
     return request.send();
   }();
 
@@ -17232,6 +17217,11 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     return request.send();
   };
 
+  // The buffer is charged to this process, the connection's payer (Provider.connect), so the pages
+  // drawn into it below count here rather than in the compositor's figures.
+  uint64_t chargedBefore = 0;
+  failures += !pagesetChargeOf(desktop::kCurrentProcess, chargedBefore);
+
   auto first = co_await take(pixelWidth, pixelHeight);
   if (!first.ok()) {
     debugf("  acquiring a %ux%u buffer failed with %ld.\n", pixelWidth, pixelHeight,
@@ -17267,6 +17257,22 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * stride);
     for (uint32_t x = 0; x < pixelWidth; ++x) {
       row[x] = kColors[((y >= pixelHeight / 2) ? 2 : 0) + ((x >= pixelWidth / 2) ? 1 : 0)];
+    }
+  }
+
+  // Other threads may let go of a few pages meanwhile, so a little short of the buffer is allowed;
+  // a buffer charged to the compositor would add nothing here.
+  {
+    constexpr uint64_t kSlack = 64;
+    uint64_t chargedAfter = 0;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, chargedAfter);
+    auto drawn = extent / 0x1000;
+    if (chargedAfter + kSlack < chargedBefore + drawn) {
+      debugf("  drawing a %zu-page window buffer took this process's charge from %llu to %llu "
+             "page(s).\n",
+             drawn, static_cast<unsigned long long>(chargedBefore),
+             static_cast<unsigned long long>(chargedAfter));
+      ++failures;
     }
   }
 
@@ -17465,9 +17471,6 @@ static desktop::base::Task makeWindow(desktop::base::Executor &executor,
                                       int &failures) {
   auto request = compositor.createWindowRequest();
   request.setTitle(title);
-  request.handles.payer =
-      desktop::base::ProcessRef(desktop::kCurrentProcess)
-          .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
 
   auto made = co_await request.send();
   if (made.ok()) {
@@ -17649,9 +17652,6 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
     auto request = compositor.createWindowRequest();
     request.setTitle(title);
     request.setRole(role);
-    request.handles.payer =
-        desktop::base::ProcessRef(desktop::kCurrentProcess)
-            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
 
     auto made = co_await request.send();
     co_return made.ok() ? made.handles.window.release() : desktop::ChannelHandle();
@@ -20379,9 +20379,6 @@ static int openPresented() {
       request.setTitle("Presented overlay");
       request.setRole(::WindowRole::OVERLAY);
       request.setPresentation(presentation);
-      request.handles.payer =
-          desktop::base::ProcessRef(desktop::kCurrentProcess)
-              .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
       if ((co_await request.send()).status() != desktop::SystemCallError::kInvalid) {
         fail("an overlay asking to be fullscreen or float was not refused with kInvalid.");
       }

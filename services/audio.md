@@ -49,7 +49,8 @@ Clients receive read, write, observe, duplicate, and transfer rights. They canno
 allocate, resize, execute, or revoke the pool. As with window buffers and device
 PCM, lease ownership is a protocol obligation: the writable mapping does not
 prevent a producer from corrupting its own queued samples. Each configuration
-gets a new pool.
+gets a new pool, charged to the payer of the stream's connection, the program that opened
+`audio` ([charging a service's clients](../kernel/memory/memory.md#charging-a-services-clients)).
 
 ## Mixing and pacing
 

@@ -708,10 +708,10 @@ interface Compositor {
   # for the output `output` names, by the identifier Compositor.outputs gives it, and is shown while
   # that output is in use; `output` means nothing for any other role.
   #
-  # `payer` is the process the window's buffers are charged to, normally the caller itself, by a
-  # handle with kCharge (kAccessDenied without one), and kTransfer, which sending it takes. The compositor makes the buffers and passes
-  # their charge on (see pagesetCharge), so the program drawing them is the one a page limit or the
-  # out-of-memory killer counts them against. Its dialogs and popups are charged to the same process.
+  # The window's buffers are charged to the connection's payer (Provider.connect), the program that
+  # opened `windows`: the compositor makes the buffers and passes their charge on (see
+  # pagesetCharge), so the program drawing them is the one a page limit or the out-of-memory killer
+  # counts them against. Its dialogs and popups are charged to the same process.
   #
   # `presentation` asks how a tiled window opens; see Presentation. kInvalid for the panel or an
   # overlay asking for anything but normal, and kIllegalSequence for a title that is not UTF-8.
@@ -728,9 +728,8 @@ interface Compositor {
   # the window is then for that entry, with its name, icon and place to go back to, rather than for
   # the program, wherever the program's own windows are (services/windows.md, Where windows go back
   # to). An entry the program does not keep is ignored. It changes nothing the window may do.
-  createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
-                   presentation :Presentation = normal, output :UInt32 = 0, placement :UInt32 = 0,
-                   entry :Text)
+  createWindow @0 (title :Text, role :WindowRole = tiled, presentation :Presentation = normal,
+                   output :UInt32 = 0, placement :UInt32 = 0, entry :Text)
       -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # Asks every window to close and returns how many were asked.

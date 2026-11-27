@@ -1534,9 +1534,9 @@ public:
       constexpr auto kRights = desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
                                desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve;
       if (memory->charged && payer_) {
-        memory->pages.charge(payer_->handle());
+        memory->pages.chargeIfRunning(payer_->handle());
         if (memory->samples) {
-          memory->chroma.charge(payer_->handle());
+          memory->chroma.chargeIfRunning(payer_->handle());
         }
       }
       copy = memory->pages.duplicate(kRights).release();
@@ -2177,7 +2177,8 @@ private:
   std::string title_;
   std::vector<desktop::window::Command> commands_;
 
-  // Null until setPayer, which every window the compositor makes for a client gets.
+  // Null until setPayer, which every window the compositor makes for a client gets, and for a
+  // window of a connection with no payer, whose buffers the compositor pays for.
   std::shared_ptr<const desktop::base::Process> payer_;
   // Rebuilds captions, including the visible caption when this window is a hidden tab.
   std::function<void()> redecorate_;

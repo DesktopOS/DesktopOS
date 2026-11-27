@@ -1928,6 +1928,14 @@ public:
         request.setApplication(asking->application);
         request.setSandbox(asking->permissions.files.temporary);
         request.setKept(asking->kept);
+
+        // The handle lets the service charge the caller and nothing else; kDuplicate lets it pass
+        // the charge on with work it hands another service.
+        if (asking->launched.process.valid()) {
+          request.handles.payer = asking->launched.process.duplicate(
+              desktop::ProcessRights::kCharge | desktop::ProcessRights::kDuplicate |
+              desktop::ProcessRights::kTransfer);
+        }
       }
 
       auto scopeList = request.initScopes(static_cast<unsigned>(scopes.size()));

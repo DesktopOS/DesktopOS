@@ -338,9 +338,9 @@ private:
 class NetworkService : public rpc::Network::Service {
 public:
   NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver,
-                 Clock &clock, std::shared_ptr<const Reach> reach)
+                 Clock &clock, std::shared_ptr<const Reach> reach, Socket::Payer payer)
       : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver),
-        clock_(clock), reach_(std::move(reach)) {}
+        clock_(clock), reach_(std::move(reach)), payer_(std::move(payer)) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     auto since = context.params().getSince();
@@ -514,7 +514,7 @@ public:
   base::rpc::Handled socket(SocketContext context) override {
     Handed handed;
     auto status =
-        sockets_.open(reach_, context.params().getFamily() == ::Network::Family::IPV6,
+        sockets_.open(reach_, payer_, context.params().getFamily() == ::Network::Family::IPV6,
                       context.params().getType() == ::Network::SocketType::DATAGRAM, handed);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -708,6 +708,7 @@ private:
   Resolver &resolver_;
   Clock &clock_;
   std::shared_ptr<const Reach> reach_;
+  Socket::Payer payer_;
   bool waiting_ = false;
   bool warnedLookup_ = false;
 };
@@ -796,8 +797,10 @@ public:
       reach->local = reach->local || (scope == "local");
     }
 
-    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_,
-                                           std::move(reach));
+    base::Process payer = context.paramHandles.payer.take();
+    auto caller = std::make_unique<Caller>(
+        stack_, interfaces_, sockets_, resolver_, clock_, std::move(reach),
+        payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr);
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), context.paramHandles.client.take(), caller->service);
     caller->server->onEnded(NetworkService::disconnected, &caller->service);
@@ -811,8 +814,9 @@ public:
 private:
   struct Caller {
     Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver, Clock &clock,
-           std::shared_ptr<const Reach> reach)
-        : service(stack, interfaces, sockets, resolver, clock, std::move(reach)) {}
+           std::shared_ptr<const Reach> reach, Socket::Payer payer)
+        : service(stack, interfaces, sockets, resolver, clock, std::move(reach), std::move(payer)) {
+    }
     NetworkService service;
     std::unique_ptr<rpc::Network::Server> server;
   };

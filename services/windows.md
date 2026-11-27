@@ -76,9 +76,10 @@ into a raster surface over the display's framebuffer, and a pass sends all of it
 rectangles in one `Output.flush`, which the driver shows together. A failed flush marks
 every rectangle damaged again, since it does not say which reached the screen.
 
-The compositor makes these pagesets but the client pays for them: `Compositor.createWindow`
-takes a `payer` process handle carrying `kCharge`, normally the client's own, and each
-buffer's charge is passed to it with `pagesetCharge` before the client gets its handle. A
+The compositor makes these pagesets but the client pays for them: each buffer's charge is
+passed with `pagesetCharge`, before the client gets its handle, to the payer of the
+connection the window was made on, the program that opened `windows`
+([Provider.connect](loader/service_registry.capnp)). A
 program drawing large or many windows is then what its page limit and the out-of-memory
 killer count them against; see
 [pageset charges](../kernel/memory/memory.md#pageset-charges). The window's dialogs and

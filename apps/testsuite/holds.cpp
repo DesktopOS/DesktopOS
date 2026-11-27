@@ -170,8 +170,6 @@ base::Task exercise(base::Executor &executor, int &failures) {
 
   auto request = windows->second->createWindowRequest();
   request.setTitle("Holding the display");
-  request.handles.payer = base::ProcessRef(kCurrentProcess)
-                              .duplicate(ProcessRights::kCharge | ProcessRights::kTransfer);
   auto made = co_await request.send();
   check(made.ok(), "the window holding the display could not be made");
   base::Channel window = made.ok() ? made.handles.window.take() : base::Channel();

@@ -189,6 +189,13 @@ datagram ring holds records of an address, a port and the payload, and is 128 Ki
 the largest UDP datagram always fits once it drains. A datagram arriving at a full ring
 is dropped, as UDP allows.
 
+The pages are charged to the payer of the connection the socket was made on, the program
+that opened `network`, and an accepted connection's to the listener's, so a program holding
+many sockets, or leaving what arrives unread, is what its page limit and the out-of-memory
+killer count rather than the service
+([charging a service's clients](../kernel/memory/memory.md#charging-a-services-clients)).
+`useSockets` checks that bytes left unread in a loopback connection count against the suite.
+
 The client can write every byte of the pages, so the service takes nothing it relies on
 from them: it keeps the layout and the indices it advances itself and only stores the
 indices there, and bounds the client's indices by the ring before they count. A client

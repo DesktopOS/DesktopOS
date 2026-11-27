@@ -150,9 +150,10 @@ Destination destinationOf(const ip_addr_t &address) {
   return classify(addressOf(address), surroundings());
 }
 
-Socket::Socket(Sockets &table, std::shared_ptr<const Reach> reach, bool ipv6, bool datagram)
-    : table_(table), stack_(table.stack()), reach_(std::move(reach)), ipv6_(ipv6),
-      datagram_(datagram) {}
+Socket::Socket(Sockets &table, std::shared_ptr<const Reach> reach, Payer payer, bool ipv6,
+               bool datagram)
+    : table_(table), stack_(table.stack()), reach_(std::move(reach)), payer_(std::move(payer)),
+      ipv6_(ipv6), datagram_(datagram) {}
 
 Socket::~Socket() {
   for (auto *chain : pending_) {
@@ -173,9 +174,14 @@ void Socket::start(tcp_pcb *accepted) {
   auto ringSize = datagram_ ? kDatagramRingSize : kStreamRingSize;
   auto size = size_t{kSocketHeaderSize} + 2 * size_t{ringSize};
 
-  // Allocated whole, which costs nothing until a side touches a page.
+  // Allocated whole, which costs nothing until a side touches a page, and charged to the client,
+  // whose sockets and what it leaves unread in them are then what its page limit and the
+  // out-of-memory killer count.
   pages_ = base::Pageset::create(size);
   pages_.alloc(0, size);
+  if (payer_) {
+    pages_.chargeIfRunning(payer_->handle());
+  }
   mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
   auto *base = reinterpret_cast<uint8_t *>(mapping_.map(
       pages_, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping_.start()));
@@ -662,7 +668,7 @@ err_t Socket::accepted(void *state, tcp_pcb *pcb, err_t error) {
     return ERR_ABRT;
   }
 
-  auto socket = listener->table_.adopt(listener->reach_, listener->ipv6_, pcb);
+  auto socket = listener->table_.adopt(listener->reach_, listener->payer_, listener->ipv6_, pcb);
   if (!socket) {
     tcp_abort(pcb);
     return ERR_ABRT;
@@ -1206,10 +1212,11 @@ void Socket::finish() {
   table_.remove(this);
 }
 
-SystemCallError Sockets::open(std::shared_ptr<const Reach> reach, bool ipv6, bool datagram,
-                              Handed &handed) {
+SystemCallError Sockets::open(std::shared_ptr<const Reach> reach, Socket::Payer payer, bool ipv6,
+                              bool datagram, Handed &handed) {
   try {
-    auto socket = std::make_shared<Socket>(*this, std::move(reach), ipv6, datagram);
+    auto socket =
+        std::make_shared<Socket>(*this, std::move(reach), std::move(payer), ipv6, datagram);
     socket->start(nullptr);
     handed = std::move(socket->handed());
     sockets_.push_back(std::move(socket));
@@ -1220,10 +1227,10 @@ SystemCallError Sockets::open(std::shared_ptr<const Reach> reach, bool ipv6, boo
   }
 }
 
-std::shared_ptr<Socket> Sockets::adopt(std::shared_ptr<const Reach> reach, bool ipv6,
-                                       tcp_pcb *accepted) {
+std::shared_ptr<Socket> Sockets::adopt(std::shared_ptr<const Reach> reach, Socket::Payer payer,
+                                       bool ipv6, tcp_pcb *accepted) {
   try {
-    auto socket = std::make_shared<Socket>(*this, std::move(reach), ipv6, false);
+    auto socket = std::make_shared<Socket>(*this, std::move(reach), std::move(payer), ipv6, false);
     socket->start(accepted);
     sockets_.push_back(socket);
     return socket;

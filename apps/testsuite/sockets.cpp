@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <base/commandline.h>
 #include <base/log.h>
+#include <base/system/process.h>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -223,6 +224,59 @@ void exchange(Checks &checks, int family) {
   checks.check(recv(client, reply, sizeof(reply), 0) == 0, "the end of the stream after close");
   ::close(client);
   ::close(listener);
+}
+
+// The pages of this process's pagesets, wherever they are mapped, or zero if it cannot say.
+uint64_t pagesetCharge() {
+  ProcessMemoryInfo info = {};
+  if (base::processMemoryInfo(kCurrentProcess, &info) != SystemCallError::kSuccess) {
+    return 0;
+  }
+  return info.pagesetPages + info.pagesetCompressedPages;
+}
+
+// A socket's rings are charged to the program that opened it, through its connection to the
+// service (Provider.connect), and an accepted socket to the program listening: bytes left unread
+// in a loopback connection count here, not in the network service's figures. Rings charged to the
+// service would add nothing.
+//
+// The service frees a closed socket's rings once its connection has drained, which can still be
+// happening for an earlier test's while this one measures, so this is tried up to three times and
+// one attempt that sees the charge grow by what was written is enough.
+void charged(Checks &checks) {
+  constexpr size_t kWritten = 512 * 1024;
+  constexpr int kAttempts = 3;
+  auto counted = false;
+  for (int attempt = 0; (attempt < kAttempts) && !counted; ++attempt) {
+    auto before = pagesetCharge();
+    uint16_t port = 0;
+    auto listener = listenOn(checks, AF_INET, SOCK_STREAM, port);
+    auto client = connectTo(AF_INET, SOCK_STREAM, port);
+    if (!checks.check(client >= 0, "connect over loopback to fill a connection")) {
+      ::close(listener);
+      return;
+    }
+    auto server = accept(listener, nullptr, nullptr);
+    checks.check(server >= 0, "accept a connection to fill");
+
+    // Written and left unread: what the server's ring has not taken stays in the client's.
+    checks.check(sendPattern(client, kWritten), "writing half a megabyte to leave unread");
+    auto after = pagesetCharge();
+    counted = after >= before + kWritten / 0x1000;
+    if (!counted) {
+      base::logInfo("Attempt %d: the charge went from %llu to %llu page(s) with %zu bytes unread.",
+                    attempt + 1, static_cast<unsigned long long>(before),
+                    static_cast<unsigned long long>(after), kWritten);
+    }
+
+    ::close(server);
+    ::close(client);
+    ::close(listener);
+    if (!counted) {
+      usleep(200000);
+    }
+  }
+  checks.check(counted, "the bytes in a connection's rings were charged to the program");
 }
 
 // A connection to a port nothing listens on is refused.
@@ -636,6 +690,7 @@ void routedSources(Checks &checks) {
 int useSockets() {
   using namespace desktop::sockets_test;
   Checks checks;
+  charged(checks);
   exchange(checks, AF_INET);
   refused(checks);
   nonblocking(checks);
