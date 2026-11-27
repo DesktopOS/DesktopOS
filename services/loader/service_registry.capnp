@@ -57,10 +57,11 @@ interface ServiceRegistry {
 #
 # `payer` is the caller's process, by a handle carrying only kCharge, kDuplicate and kTransfer: the
 # account the service charges the bulk memory it makes for this connection to (pagesetCharge), such
-# as a window's buffers or a socket's rings, so the program that asked for the memory is what its
-# page limit and the out-of-memory killer count it against. A service that hands the connection's
-# work to another passes a duplicate on. Absent for the Loader's own opens, whose memory stays the
-# service's. See kernel/memory/memory.md#charging-a-services-clients.
+# as a window's buffers, a socket's rings or a file in /tmp, so the program that asked for the memory
+# is what its page limit and the out-of-memory killer count it against. A service that hands the
+# connection's work to another, as Vfs mounts /tmp for a caller, passes a duplicate on. Absent for
+# the Loader's own opens, whose memory stays the service's. See
+# kernel/memory/memory.md#charging-a-services-clients.
 #
 # The Loader supplies all of these on this private channel; a caller cannot choose another
 # session's identity, another program's name, scopes it did not declare, another sandbox, an

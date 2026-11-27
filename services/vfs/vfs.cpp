@@ -95,6 +95,11 @@ constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 constexpr const char *kProgramsMount = "bin";
 constexpr const char *kProgramsTarget = "/Desktop/Tools";
 
+// The process a caller's connection charges the files it makes in memory to, as the Loader gave it
+// with the connection (Provider.connect), passed with each mount made for that caller so TmpFs
+// charges its files in /tmp to it. Null for the Loader's own connections and Vfs's own mounts.
+using Payer = std::shared_ptr<const base::Process>;
+
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
 // assembled.
@@ -391,7 +396,9 @@ public:
   // Mounts a source again and returns a fresh root. Sending a handle transfers it, so the held one
   // cannot be handed out; the file system service's caching makes remounting cheap, and a client
   // keeps the root it is given (see services/files.md#the-namespace-table), so it is asked once.
-  base::Async<base::Channel> remount(const std::string &source, size_t format, bool readOnly) {
+  // `payer` is the caller the root is for, whose files a format holding them in memory charges it.
+  base::Async<base::Channel> remount(const std::string &source, size_t format, bool readOnly,
+                                     Payer payer = nullptr) {
     if ((format >= formats_.size()) || !co_await reach(format)) {
       co_return base::Channel();
     }
@@ -399,6 +406,10 @@ public:
     auto request = formats_[format]->client->mountRequest();
     request.setSource(source.c_str());
     request.setReadOnly(readOnly);
+    if (payer) {
+      request.handles.payer = payer->duplicate(ProcessRights::kCharge | ProcessRights::kDuplicate |
+                                               ProcessRights::kTransfer);
+    }
 
     auto mounted = co_await request.send();
     if (!mounted.ok()) {
@@ -576,6 +587,36 @@ public:
   Mounts *rootDirectory() { return root_.get(); }
   bool ready() const { return ready_; }
 
+  // Records the payer of a Vfs connection, by its server, so the root it asks for mounts for it,
+  // and forgets it once the connection has gone. Connections that share this service, as every
+  // caller seeing the whole namespace does, are told apart by their servers.
+  void payFor(const void *connection, Payer payer) {
+    if (payer) {
+      payers_.emplace_back(connection, std::move(payer));
+    }
+  }
+  void forgetPayer(const void *connection) {
+    std::erase_if(payers_, [connection](const auto &held) { return held.first == connection; });
+  }
+  Payer connectionPayer(const void *connection) const {
+    for (const auto &[known, payer] : payers_) {
+      if (known == connection) {
+        return payer;
+      }
+    }
+    return nullptr;
+  }
+
+  // The payer a channel to one of the namespace's own directories mounts for, by its server.
+  Payer directoryPayer(const void *server) const {
+    for (const auto &caller : servers_) {
+      if (caller->server.get() == server) {
+        return caller->payer;
+      }
+    }
+    return nullptr;
+  }
+
   // Serves a directory of a file view on a new channel; defined after ViewDirectory.
   ChannelHandle serveView(std::unique_ptr<ViewDirectory> directory);
 
@@ -621,13 +662,16 @@ public:
     return path;
   }
 
-  ChannelHandle serve(Mounts &directory) {
+  // A channel to one of the namespace's own directories, whose mounts are made for `payer`.
+  ChannelHandle serve(Mounts &directory, Payer payer = nullptr) {
     auto pair = base::Channel::create();
 
-    // One Mounts serves every channel to it, so waiting callers are found by their server.
+    // One Mounts serves every channel to it, so waiting callers are found by their server, and so
+    // is whom a mount through it is for.
     auto caller = std::make_unique<Caller>();
     caller->owner = this;
     caller->directory = &directory;
+    caller->payer = std::move(payer);
     caller->server =
         std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), directory);
     caller->server->onEnded(
@@ -1127,7 +1171,8 @@ public:
       co_return;
     }
 
-    context.handles.root = base::Channel(serve(*root_));
+    context.handles.root =
+        base::Channel(serve(*root_, connectionPayer(context.replyTarget().server)));
     context.results().setDevice(kNamespaceDevice);
     context.reply();
     co_return;
@@ -1937,6 +1982,7 @@ private:
   struct Caller {
     Namespace *owner = nullptr;
     Mounts *directory = nullptr;
+    Payer payer;
     std::unique_ptr<rpc::Directory::Server> server;
   };
 
@@ -1960,6 +2006,9 @@ private:
 
   std::vector<std::unique_ptr<Caller>> servers_;
   bool reaping_ = false;
+
+  // The payer of each Vfs connection with one, by its server, for root; see payFor.
+  std::vector<std::pair<const void *, Payer>> payers_;
   filesystem::ServedChannels<ViewDirectory, rpc::Directory::Server> views_{executor_};
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
@@ -1992,11 +2041,11 @@ class ViewDirectory : public rpc::Directory::Service {
 public:
   enum class Place { kRoot, kVolumes, kInside };
 
-  ViewDirectory(Namespace &owner, std::shared_ptr<const filesystem::FileView> view,
+  ViewDirectory(Namespace &owner, std::shared_ptr<const filesystem::FileView> view, Payer payer,
                 std::string path, Place place, base::Channel real = base::Channel(),
                 uint64_t device = 0)
-      : owner_(owner), view_(std::move(view)), path_(std::move(path)), place_(place),
-        device_(device) {
+      : owner_(owner), view_(std::move(view)), payer_(std::move(payer)), path_(std::move(path)),
+        place_(place), device_(device) {
     if (real.valid()) {
       realTransport_ = std::make_unique<base::rpc::Client>(owner_.executor(), std::move(real),
                                                            rpc::Directory::kInterfaceId);
@@ -2509,6 +2558,9 @@ private:
   Namespace &owner_;
   std::shared_ptr<const filesystem::FileView> view_;
 
+  // Whom the mounts it makes are for, which the directories served from it share.
+  Payer payer_;
+
   // Where this is, with the namespace's links resolved.
   std::string path_;
   Place place_;
@@ -2547,8 +2599,8 @@ base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
 
     // /Volumes, which holds only mount points.
     if (point->source.empty()) {
-      context.handles.directory = base::Channel(owner_.serveView(
-          std::make_unique<ViewDirectory>(owner_, view_, child, ViewDirectory::Place::kVolumes)));
+      context.handles.directory = base::Channel(owner_.serveView(std::make_unique<ViewDirectory>(
+          owner_, view_, payer_, child, ViewDirectory::Place::kVolumes)));
       context.reply();
       co_return;
     }
@@ -2564,7 +2616,7 @@ base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
-    opened = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
+    opened = co_await owner_.remount(selected.source, selected.format, selected.readOnly, payer_);
     device = selected.device;
     if (!opened.valid()) {
       context.fail(SystemCallError::kUnexpected);
@@ -2604,7 +2656,7 @@ base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
     context.handles.directory = std::move(opened);
   } else {
     context.handles.directory = base::Channel(owner_.serveView(std::make_unique<ViewDirectory>(
-        owner_, view_, child, ViewDirectory::Place::kInside, std::move(opened), device)));
+        owner_, view_, payer_, child, ViewDirectory::Place::kInside, std::move(opened), device)));
   }
 
   if (place_ != Place::kInside) {
@@ -2685,7 +2737,7 @@ base::rpc::Handled ViewDirectory::walk(WalkContext context) {
     context.handles.directory = std::move(opened);
   } else {
     context.handles.directory = base::Channel(owner_.serveView(std::make_unique<ViewDirectory>(
-        owner_, view_, child, ViewDirectory::Place::kInside, std::move(opened), device_)));
+        owner_, view_, payer_, child, ViewDirectory::Place::kInside, std::move(opened), device_)));
   }
 
   context.results().setConsumed(consumed);
@@ -2708,8 +2760,10 @@ ChannelHandle Namespace::serveView(std::unique_ptr<ViewDirectory> directory) {
 // the mount table cut to match. See services/files.md#file-views.
 class ViewedNamespace : public rpc::Vfs::Service {
 public:
-  ViewedNamespace(Namespace &tree, uint64_t session, filesystem::FileView view, bool whole = false)
-      : tree_(tree), session_(session), whole_(whole), requested_(std::move(view)),
+  ViewedNamespace(Namespace &tree, uint64_t session, Payer payer, filesystem::FileView view,
+                  bool whole = false)
+      : tree_(tree), session_(session), payer_(std::move(payer)), whole_(whole),
+        requested_(std::move(view)),
         view_(std::make_shared<filesystem::FileView>(tree.prepare(requested_, whole_))) {}
 
   uint64_t session() const { return session_; }
@@ -2782,7 +2836,7 @@ public:
     }
 
     context.handles.root = base::Channel(tree_.serveView(
-        std::make_unique<ViewDirectory>(tree_, view_, "/", ViewDirectory::Place::kRoot)));
+        std::make_unique<ViewDirectory>(tree_, view_, payer_, "/", ViewDirectory::Place::kRoot)));
     context.results().setDevice(kNamespaceDevice);
     context.reply();
     co_return;
@@ -2850,6 +2904,9 @@ private:
   Namespace &tree_;
   uint64_t session_;
 
+  // The connection's payer, whom the mounts its directories make are for.
+  Payer payer_;
+
   // Whether it is the whole namespace with only the system's guarded paths taken out, rather than
   // a confined program's view. See Namespace::prepare.
   bool whole_;
@@ -2867,6 +2924,9 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
     co_return;
   }
 
+  // Whom this channel mounts for, which what it opens passes on.
+  auto payer = owner_.directoryPayer(context.replyTarget().server);
+
   // A link is not a directory even if its target is. kInvalid tells the walker to call readLink and
   // continue, the same answer library/filesystem gives for a link on a volume.
   if (!point->target.empty()) {
@@ -2877,7 +2937,7 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   // The one mount point this layer serves itself: /Volumes holds only mount points, so there is no
   // file system to ask.
   if (point->source.empty()) {
-    context.handles.directory = base::Channel(owner_.serve(*owner_.volumes()));
+    context.handles.directory = base::Channel(owner_.serve(*owner_.volumes(), std::move(payer)));
     context.reply();
     co_return;
   }
@@ -2891,7 +2951,8 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
     context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
-  auto root = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
+  auto root = co_await owner_.remount(selected.source, selected.format, selected.readOnly,
+                                      std::move(payer));
   if (!root.valid()) {
     context.fail(SystemCallError::kUnexpected);
     co_return;
@@ -3248,13 +3309,16 @@ public:
         whole = !view.full;
       }
     }
+    base::Process taken = context.paramHandles.payer.take();
+    auto payer = taken.valid() ? std::make_shared<const base::Process>(std::move(taken)) : nullptr;
     Caller caller;
     rpc::Vfs::Service *answering = (session == 0) ? static_cast<rpc::Vfs::Service *>(&loader_)
                                    : attaches     ? static_cast<rpc::Vfs::Service *>(&attaching_)
                                    : granted      ? static_cast<rpc::Vfs::Service *>(granted)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
-      caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view), whole);
+      caller.viewed =
+          std::make_unique<ViewedNamespace>(tree_, session, payer, std::move(view), whole);
       if (unlocks) {
         caller.viewed->allowUnlocking(*granted);
       }
@@ -3265,6 +3329,7 @@ public:
     }
     caller.server = std::make_unique<rpc::Vfs::Server>(
         executor_, context.paramHandles.client.take(), *answering);
+    tree_.payFor(caller.server.get(), std::move(payer));
     caller.server->onEnded(
         [](void *state) { static_cast<ProviderImplementation *>(state)->scheduleReap(); }, this);
     caller.server->start();
@@ -3292,8 +3357,12 @@ private:
 
   base::Task reap() {
     reaping_ = false;
-    std::erase_if(callers_, [](const Caller &caller) {
-      return caller.server->finished() && caller.server->idle();
+    std::erase_if(callers_, [this](const Caller &caller) {
+      if (!caller.server->finished() || !caller.server->idle()) {
+        return false;
+      }
+      tree_.forgetPayer(caller.server.get());
+      return true;
     });
     co_return;
   }

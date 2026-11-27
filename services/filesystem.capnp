@@ -63,7 +63,13 @@ interface FileSystem {
   # readOnly requests restricted access; device and format restrictions also apply.
   # Repeated mounts reuse the same volume state and return another root connection.
   # Access cannot be widened by a later request.
-  mount @0 (source :Text, readOnly :Bool) ->
+  #
+  # `payer` is the process the root is for, by a handle carrying kCharge, which Vfs passes on from
+  # that caller's connection (Provider.connect in services/loader/service_registry.capnp): a format
+  # holding files in memory, as TmpFs does, charges each file made through the root, or a directory
+  # opened from it, to that process (pagesetCharge). Formats whose files are on a volume ignore it,
+  # since those pages are the file cache, which no process pays for. Absent for Vfs's own mounts.
+  mount @0 (source :Text, readOnly :Bool, payer :UInt32 $Rpc.handle(process)) ->
       (root :UInt32 $Rpc.handle(channel) $Rpc.speaks("Directory"), label :Text, identifier :Text,
        readOnly :Bool, format :Text);
 

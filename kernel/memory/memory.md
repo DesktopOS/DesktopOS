@@ -139,11 +139,13 @@ killer count it against:
 | Compositor | each window buffer, and its dialogs' and popups' ([windows.md](../../services/windows.md)), passing on the charge for one the GPU driver allocated in system memory |
 | Network | each socket's rings, and an accepted connection's to the listener's payer ([network.md](../../services/network.md#sockets)) |
 | Audio | each stream's sample pool ([audio.md](../../services/audio.md)) |
+| TmpFs | each file in `/tmp`, through Vfs, which passes the payer of the connection a mount is for with `FileSystem.mount` ([files.md](../../services/files.md#temporary-files)) |
 
 Only pagesets that grow with what the client asks for are charged this way. What a service
 keeps in its own heap for a connection stays the service's: a heap per connection would cost
 more than the out-of-memory killer's better aim saves. A connection's payer is whoever opened
-it, so a channel handed to another program goes on charging the opener.
+it, so a channel handed to another program goes on charging the opener: a file a shell
+creates for `cmd > /tmp/out` is the shell's, however much `cmd` writes to it.
 
 The AMD GPU driver charges the system memory each GPU context allocates to the process
 `Gpu.createContext` names ([drivers/gpu.md](../../drivers/gpu.md#each-contexts-memory)) rather
@@ -171,7 +173,9 @@ staging pageset) leaves them unattributed.
 
 Ending a process does not free a pageset another process maps, so ranking by charge
 can choose a process whose death only moves its charge; the next kill then finds the
-new payer. The usual holders let go once the payer ends.
+new payer. The usual holders let go once the payer ends. TmpFs does not: ending the
+program that filled `/tmp` frees the files it held open with no name, and gives the
+named ones back to TmpFs, which the next kill finds.
 
 One `ChargeLock` (in [account.cpp](account.cpp)) guards every account's list and every
 pageset's choice of account. It is outside a pageset's `mappingsLock_` and `pagesLock_`

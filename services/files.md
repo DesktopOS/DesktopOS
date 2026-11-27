@@ -690,11 +690,18 @@ the system volume the first time something reaches `/tmp` or asks for its free
 space. Until then `Vfs.flush` counts it as flushed without starting it; afterwards
 asking it succeeds with nothing to write.
 
-The pages belong to no process, so the out-of-memory killer cannot recover them.
-TmpFs therefore limits the sum of its files' lengths, each rounded up to a page, to
-half the machine's memory as `systemMemoryInfo` reports it at startup. A length past
-the limit fails with `kNoMemory`, which `write` and `ftruncate` report as ENOSPC. The
-limit counts lengths, not touched pages, so a sparse file costs its whole length.
+Each file is charged to the program that created it: Vfs mounts `/tmp` for each caller
+with the payer of the caller's connection (`FileSystem.mount`), and TmpFs passes the
+charge for every file made through that root to it, so the program filling `/tmp` is
+what its page limit and the out-of-memory killer count
+([charging a service's clients](../kernel/memory/memory.md#charging-a-services-clients)).
+A named file outlives its creator, and is then charged to TmpFs again, unless another
+program maps it. Ending its creator does not free it, so TmpFs also limits the sum of
+its files' lengths, each rounded up to a page, to half the machine's memory as
+`systemMemoryInfo` reports it at startup. A length past the limit fails with
+`kNoMemory`, which `write` and `ftruncate` report as ENOSPC. The limit counts lengths,
+not touched pages, so a sparse file costs its whole length. `useTemporaryFiles` checks
+that a file's pages are charged to the program that made it and leave with the file.
 
 Removing a name does not free the file while anything holds it open, as
 [on a volume](#removing-open-files) and as `tmpfile` relies on, but TmpFs needs no

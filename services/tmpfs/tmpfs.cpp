@@ -40,6 +40,10 @@
 // A file system with no device: every file is an anonymous pageset, and every directory a list in
 // this program. The namespace mounts it at /tmp. See services/files.md#temporary-files.
 //
+// A file's pages are charged to the program that made it: each root is mounted for a caller of
+// Vfs, whose payer comes with the mount, and the directories opened from it make files for the
+// same one.
+//
 // A file's pages are the pageset's, so they are written by storing through a mapping like any other
 // file's, and nothing here sees the bytes. There is no pager: an anonymous page is produced zeroed
 // on first touch, kept until discarded, and compressed under memory pressure like any other
@@ -93,6 +97,10 @@ bool storable(const std::string &name) {
 }
 
 class Volume;
+
+// The process the files made through a channel are charged to; see FileSystem.mount. Null for a
+// root Vfs mounted for itself, whose files this program pays for.
+using Payer = std::shared_ptr<const base::Process>;
 
 // A local socket listening on a name: the channel its connections are sent down, and its type. Held
 // by the volume until the socket closes its end, so removing the name does not stop it accepting
@@ -283,8 +291,10 @@ public:
 
   // A file's channels are destroyed once their callers have gone, which is what lets go of a
   // removed file's pages.
-  // A restricted channel changes nothing; see Directory.restrict.
-  ChannelHandle serveDirectory(std::shared_ptr<Node> directory, bool restricted = false);
+  // A restricted channel changes nothing; see Directory.restrict. Files made through it are charged
+  // to `payer`.
+  ChannelHandle serveDirectory(std::shared_ptr<Node> directory, Payer payer,
+                               bool restricted = false);
   // A file's channel may not write if `restricted`, nor map anything unless `readable`.
   ChannelHandle serveFile(std::shared_ptr<Node> file, bool restricted = false,
                           bool readable = true);
@@ -389,11 +399,12 @@ SystemCallError Volume::resize(Node &file, uint64_t size) {
 // opens nothing that can; see Directory.restrict.
 class DirectoryService : public rpc::Directory::Service {
 public:
-  DirectoryService(Volume &volume, std::shared_ptr<Node> directory, bool restricted)
-      : volume_(volume), directory_(std::move(directory)), restricted_(restricted) {}
+  DirectoryService(Volume &volume, std::shared_ptr<Node> directory, Payer payer, bool restricted)
+      : volume_(volume), directory_(std::move(directory)), payer_(std::move(payer)),
+        restricted_(restricted) {}
 
   base::rpc::Handled restrict(RestrictContext context) override {
-    context.handles.directory = base::Channel(volume_.serveDirectory(directory_, true));
+    context.handles.directory = base::Channel(volume_.serveDirectory(directory_, payer_, true));
     context.reply();
     co_return;
   }
@@ -448,7 +459,7 @@ public:
       co_return;
     }
 
-    context.handles.directory = base::Channel(volume_.serveDirectory(*found, restricted_));
+    context.handles.directory = base::Channel(volume_.serveDirectory(*found, payer_, restricted_));
     context.reply();
     co_return;
   }
@@ -531,6 +542,12 @@ public:
     std::shared_ptr<Node> made;
     try {
       made = volume_.make(isDirectory, context.params().getMode() & kModeBits);
+
+      // The program making the file pays for it from now on, however long it is or whoever writes
+      // it, and this program again once that one has ended with nothing else mapping the file.
+      if (made->pages.valid() && payer_) {
+        made->pages.chargeIfRunning(payer_->handle());
+      }
     } catch (const std::exception &thrown) {
       desktop::base::logWarning("Creating %s failed: %s.", name.c_str(), thrown.what());
       context.fail(SystemCallError::kNoMemory);
@@ -982,6 +999,7 @@ private:
 
   Volume &volume_;
   std::shared_ptr<Node> directory_;
+  Payer payer_;
   bool restricted_ = false;
   bool ended_ = false;
 
@@ -1184,9 +1202,10 @@ Volume::Volume(base::Executor &executor, uint64_t limit)
 
 Volume::~Volume() = default;
 
-ChannelHandle Volume::serveDirectory(std::shared_ptr<Node> directory, bool restricted) {
-  return directoryChannels_.serve(
-      std::make_unique<DirectoryService>(*this, std::move(directory), restricted));
+ChannelHandle Volume::serveDirectory(std::shared_ptr<Node> directory, Payer payer,
+                                     bool restricted) {
+  return directoryChannels_.serve(std::make_unique<DirectoryService>(*this, std::move(directory),
+                                                                     std::move(payer), restricted));
 }
 
 std::shared_ptr<Node> Volume::servedDirectory(uint64_t peer, bool &restricted) const {
@@ -1234,7 +1253,10 @@ public:
     auto root = source.starts_with(kPrivatePrefix)
                     ? volume_.privateRoot(std::string(source.substr(kPrivatePrefix.size())))
                     : volume_.root();
-    context.handles.root = base::Channel(volume_.serveDirectory(std::move(root)));
+    base::Process payer = context.paramHandles.payer.take();
+    context.handles.root = base::Channel(volume_.serveDirectory(
+        std::move(root),
+        payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr));
     context.results().setLabel(kLabel);
     context.results().setIdentifier(kSource);
     context.results().setFormat(kFormat);

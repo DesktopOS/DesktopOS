@@ -5,6 +5,7 @@
  **********************************************************/
 #include <algorithm>
 #include <base/log.h>
+#include <base/system/process.h>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -231,6 +232,51 @@ void removedWhileOpen(Checks &checks) {
   }
 }
 
+// The pages of this process's pagesets, wherever they are mapped, or zero if it cannot say.
+uint64_t pagesetCharge() {
+  ProcessMemoryInfo info = {};
+  if (base::processMemoryInfo(kCurrentProcess, &info) != SystemCallError::kSuccess) {
+    return 0;
+  }
+  return info.pagesetPages + info.pagesetCompressedPages;
+}
+
+// A file in /tmp is charged to the program that made it, so filling /tmp is what that program's
+// page limit and the out-of-memory killer count, and removing the file lets go of the charge. A
+// file charged to TmpFs would add nothing here.
+//
+// Other threads of this process may make or drop pagesets meanwhile, so this is tried up to three
+// times, and one attempt that sees the file's pages come and go is enough.
+void charged(Checks &checks) {
+  constexpr size_t kPages = 64;
+  constexpr int kAttempts = 3;
+  auto path = in("charged");
+  auto counted = false;
+  for (int attempt = 0; (attempt < kAttempts) && !counted; ++attempt) {
+    auto before = pagesetCharge();
+    auto descriptor = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+    if (!checks.check(descriptor >= 0, "creating a file to fill failed")) {
+      return;
+    }
+    checks.check(writeAll(descriptor, std::string(kPages * kPageSize, 'c')),
+                 "filling a file failed");
+    close(descriptor);
+    auto filled = pagesetCharge();
+    checks.check(unlink(path.c_str()) == 0, "removing a filled file failed");
+    auto removed = pagesetCharge();
+
+    counted = (filled >= before + kPages) && (removed + kPages <= filled);
+    if (!counted) {
+      desktop::base::logInfo("Attempt %d: the charge went from %llu to %llu page(s) with a "
+                             "%zu-page file in /tmp, and to %llu once it was removed.",
+                             attempt + 1, static_cast<unsigned long long>(before),
+                             static_cast<unsigned long long>(filled), kPages,
+                             static_cast<unsigned long long>(removed));
+    }
+  }
+  checks.check(counted, "a file in /tmp was not charged to the program that made it");
+}
+
 // Two mappings of one file share its pages: a store through mmap is what a later read finds.
 void sharedMapping(Checks &checks) {
   auto path = in("mapped");
@@ -288,6 +334,7 @@ int useTemporaryFiles() {
   names(checks);
   truncation(checks);
   removedWhileOpen(checks);
+  charged(checks);
   sharedMapping(checks);
   directories(checks);
 
