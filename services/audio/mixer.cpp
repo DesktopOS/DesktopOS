@@ -106,11 +106,15 @@ void Source::push() {
   history_[head_] = history_[head_ + taps_] = value;
 }
 void Source::mix(std::span<int64_t> stereo) {
+  sounded_ = false;
   for (size_t frame = 0; frame < stereo.size() / 2 && !empty(); ++frame) {
     if (!taps_) {
       auto value = read();
-      for (size_t channel = 0; channel < 2; ++channel)
-        stereo[frame * 2 + channel] += int64_t(value[channel]) * gain_ / 65536;
+      for (size_t channel = 0; channel < 2; ++channel) {
+        auto scaled = int64_t(value[channel]) * gain_ / 65536;
+        sounded_ |= scaled != 0;
+        stereo[frame * 2 + channel] += scaled;
+      }
       continue;
     }
     for (uint32_t step = 0; step < advance_; ++step)
@@ -132,6 +136,7 @@ void Source::mix(std::span<int64_t> stereo) {
         a += (b - a) * fraction / outputRate_;
       }
       auto value = (a / kCoefficientScale) * gain_ / 65536;
+      sounded_ |= value != 0;
       stereo[frame * 2 + channel] += value;
       if (channels_ == 1)
         stereo[frame * 2 + 1] += value;
@@ -147,18 +152,21 @@ void Source::mix(std::span<int64_t> stereo) {
     advance_ = 1;
   }
 }
-void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t masterGain) {
+bool render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t masterGain) {
   assert(stereo.size() % 4 == 0 && stereo.size() <= 4096);
   std::array<int64_t, 2048> accumulated{};
   auto samples = std::span(accumulated).first(stereo.size() / 2);
   for (auto *source : sources) {
     source->mix(samples);
   }
+  auto audible = false;
   for (size_t sample = 0; sample < samples.size(); ++sample) {
     auto value = static_cast<uint16_t>(
         std::clamp<int64_t>((samples[sample] * masterGain) / 65536, -32768, 32767));
+    audible |= value != 0;
     stereo[sample * 2] = static_cast<uint8_t>(value);
     stereo[sample * 2 + 1] = static_cast<uint8_t>(uint32_t{value} >> 8u);
   }
+  return audible;
 }
 } // namespace desktop::audio

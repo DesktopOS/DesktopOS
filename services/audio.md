@@ -190,6 +190,28 @@ stream's resampler takes it with fresh filter history. A device whose playback f
 no longer offered, and streams move to the output then wanted; only when none is offered
 do they fail.
 
+## Keeping the machine awake
+
+While anything but silence plays, the service holds the machine awake
+([Holding the machine awake](power.md#holding-the-machine-awake)), so music or a call
+is not cut off by idle sleep; the screen still goes dark on its own timeout. Each
+period mixed counts as sound if one of its output samples is not zero after the master
+volume, so a muted service, a volume of zero and streams submitting zeros hold nothing.
+The hold's reason names the programs whose streams sounded, as the Loader names them,
+such as "playing sound from Viewer and Chromium", and goes once five seconds pass with
+nothing sounding or the last stream stops. When the programs sounding change, the
+service takes a hold with the new reason before closing the old, so the machine is
+never left unheld between them. [keeping.h](audio/keeping.h) is the policy, tested on
+the build machine (`meson test -C build/aarch64 'audio keeping the machine awake'`),
+and the suite's audio test checks that silence holds nothing, sound holds the machine
+for the suite, and the hold goes after the stream stops.
+
+A hold Power refuses, or one taken while Power cannot be reached, is not asked for
+again until the programs sounding change; the warning is logged. The hold is taken
+through `power.hold`, which the service opens the first time something sounds, and
+opens again after Power has ended; a hold lost with Power is taken again only when the
+programs sounding change.
+
 ## Drain, cancellation, and errors
 
 `drain` waits for all input accepted before the call and the resampler's remaining

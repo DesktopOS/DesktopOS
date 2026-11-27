@@ -311,6 +311,9 @@ its tooltip with them; both phrase each as `describe` in
 [base/power.h](../user-include/base/power.h) does. The log records each hold as it is
 taken.
 
+The Audio service holds the machine while it plays anything but silence, naming the
+programs playing in its reason; see [audio.md](audio.md#keeping-the-machine-awake).
+
 Holds last only as long as the service. If Power ends, every holder's end sees
 `kSignalPeerClosed`, the compositor drops the display's holders with Power's
 connection, and the restarted service has none; it does not take them again for the

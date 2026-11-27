@@ -34,6 +34,8 @@ public:
   void retarget(uint32_t outputRate);
   void clear();
   void mix(std::span<int64_t> stereo);
+  // Whether the last mix added anything but silence, after this source's gain.
+  bool sounded() const { return sounded_; }
   std::vector<uint32_t> completed;
 
 private:
@@ -43,6 +45,7 @@ private:
   std::deque<Packet> packets_;
   uint32_t rate_, channels_, outputRate_, gain_ = 65536;
   uint32_t cursor_ = 0;
+  bool sounded_ = false;
   uint64_t phase_ = 0;
   uint32_t advance_ = 1, remaining_ = 0, phases_ = 0;
   size_t taps_ = 0, head_ = 0;
@@ -52,6 +55,7 @@ private:
 };
 
 // Accumulate all sources before applying master gain and saturating, so stream order does not
-// affect clipping.
-void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t masterGain = 65536);
+// affect clipping. True if the period holds anything but silence, which a master gain of zero
+// never does.
+bool render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t masterGain = 65536);
 } // namespace desktop::audio

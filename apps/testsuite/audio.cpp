@@ -23,7 +23,10 @@
 #include <limits>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
+#include <power.capnp.h>
+#include <power.rpc.h>
 #include <settings/registry.h>
+#include <string_view>
 #include <vector>
 
 namespace desktop::audio_test {
@@ -337,6 +340,124 @@ base::Async<bool> exerciseChoice(base::Executor &executor, int &failures) {
     check(false, "audio setting did not open");
   }
   transport.stop();
+  co_return true;
+}
+
+// The service holds the machine awake while it plays anything but silence, naming the program
+// playing, and lets go once nothing plays (services/audio.md#keeping-the-machine-awake).
+base::Async<bool> exerciseHold(base::Executor &executor, int &failures) {
+  auto check = [&](bool okay, const char *message) {
+    if (!okay) {
+      printf("Audio hold: %s\n", message);
+      ++failures;
+    }
+  };
+  auto statusOpened = co_await base::openService(executor, "power.status");
+  auto opened = co_await base::openService(executor, "audio");
+  if (!statusOpened.ok() || !opened.ok()) {
+    check(false, "power.status or audio did not open");
+    co_return false;
+  }
+  base::rpc::Client statusTransport(executor, statusOpened.handles.service.take(),
+                                    rpc::PowerStatus::kInterfaceId);
+  rpc::PowerStatus::Client status(statusTransport);
+  statusTransport.start();
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Audio::kInterfaceId);
+  rpc::Audio::Client audio(transport);
+  transport.start();
+
+  auto timer = base::Timer::create();
+  auto pause = [&](uint64_t delay) -> base::Async<bool> {
+    timer.setAfter(std::chrono::microseconds(delay));
+    co_return (co_await base::Awaitable(executor, timer.handle())) == SystemCallError::kSuccess;
+  };
+  // Whether the service holds the machine for this program, waiting up to `wait` microseconds for
+  // it to be as `wanted`.
+  auto held = [&](bool wanted, uint64_t wait) -> base::Async<bool> {
+    for (uint64_t waited = 0;; waited += 100'000) {
+      auto answer = co_await status.holdersRequest().send();
+      auto found = false;
+      if (answer.ok()) {
+        for (auto holder : answer.results().getHolders()) {
+          found |= std::string_view(holder.getApplication().cStr()).ends_with("Audio") &&
+                   std::string_view(holder.getReason().cStr()).find("TestSuite") !=
+                       std::string_view::npos;
+        }
+      }
+      if (found == wanted || waited >= wait) {
+        co_return found;
+      }
+      (void)co_await pause(100'000);
+    }
+  };
+
+  // Heard, whatever the volume image kept from earlier runs; put back after.
+  auto before = co_await audio.masterVolumeRequest().send();
+  auto setMuted = audio.setMasterMutedRequest();
+  setMuted.setMuted(false);
+  auto setVolume = audio.setMasterVolumeRequest();
+  setVolume.setPercent(50);
+  check(before.ok() && (co_await setMuted.send()).ok() && (co_await setVolume.send()).ok(),
+        "the master volume could not be set");
+
+  auto configure = audio.configureRequest();
+  configure.setSampleRate(48000);
+  configure.setChannels(2);
+  auto configured = co_await configure.send();
+  if (!configured.ok()) {
+    check(false, "a stream was not configured");
+    co_return false;
+  }
+  base::Pageset pages = configured.handles.pages.take();
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, pages.size());
+  auto *pcm =
+      reinterpret_cast<uint8_t *>(mapping.map(pages, pages.size(), MemoryPermissions::kReadWrite));
+  auto frames = configured.results().getMaxFrames();
+  auto play = [&](unsigned buffers, int16_t level) -> base::Async<bool> {
+    std::vector<rpc::Audio::SubmitSend> sent;
+    for (unsigned index = 0; index < buffers; ++index) {
+      auto acquired = co_await audio.acquireRequest().send();
+      if (!acquired.ok()) {
+        co_return false;
+      }
+      auto *samples = reinterpret_cast<int16_t *>(pcm + acquired.results().getOffset());
+      for (uint32_t frame = 0; frame < frames; ++frame) {
+        samples[frame * 2] = samples[frame * 2 + 1] =
+            static_cast<int16_t>((frame / 50) % 2 ? level : -level);
+      }
+      std::atomic_thread_fence(std::memory_order_release);
+      auto submit = audio.submitRequest();
+      submit.setBuffer(acquired.results().getBuffer());
+      submit.setLease(acquired.results().getLease());
+      submit.setFrames(frames);
+      sent.push_back(submit.send());
+    }
+    auto ok = true;
+    for (auto &each : sent) {
+      ok = (co_await each).ok() && ok;
+    }
+    co_return ok;
+  };
+
+  check(co_await play(4, 0) && !co_await held(false, 0), "silence held the machine awake");
+  check(co_await play(8, 500) && co_await held(true, 5'000'000),
+        "playing sound did not hold the machine awake");
+  check((co_await audio.drainRequest().send()).ok() && (co_await audio.stopRequest().send()).ok(),
+        "the stream did not drain and stop");
+  // At once if no other stream is configured, and otherwise once five seconds pass in silence.
+  check(!co_await held(false, 10'000'000), "the hold outlasted the sound");
+
+  if (before.ok()) {
+    auto putMuted = audio.setMasterMutedRequest();
+    putMuted.setMuted(before.results().getMuted());
+    auto putVolume = audio.setMasterVolumeRequest();
+    putVolume.setPercent(before.results().getPercent());
+    // Setting the volume unmutes, so the mute goes back last.
+    check((co_await putVolume.send()).ok() && (co_await putMuted.send()).ok(),
+          "the master volume could not be put back");
+  }
+  transport.stop();
+  statusTransport.stop();
   co_return true;
 }
 
@@ -799,6 +920,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
       }
       newTransport.stop();
     }
+    co_await exerciseHold(executor, failures);
     if (std::atoi(base::commandLineOption("audiodevices").value_or("1").c_str()) >= 2) {
       co_await exerciseChoice(executor, failures);
     }

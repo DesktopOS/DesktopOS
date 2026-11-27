@@ -5,6 +5,7 @@
  *
  *   Application PCM playback and mixing
  **********************************************************/
+#include "keeping.h"
 #include "mixer.h"
 #include <algorithm>
 #include <array>
@@ -13,6 +14,8 @@
 #include <audio.rpc.h>
 #include <bar/publisher.h>
 #include <base/channel.h>
+#include <base/clock.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/pageset.h>
@@ -32,6 +35,8 @@
 #include <optional>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
+#include <power.capnp.h>
+#include <power.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
@@ -153,9 +158,26 @@ private:
   // Stops the session's device and awaits every period it was given.
   base::Async<bool> endSession();
   base::Async<SystemCallError> enqueue();
+  // Holds the machine awake while sound plays, as keeping_ says: takes a hold through `power.hold`,
+  // swaps it for another when the reason changes, and closes it when nothing sounds. See
+  // services/audio.md#keeping-the-machine-awake.
+  void rethinkHold();
+  base::Task holdWhilePlaying();
+  base::Async<base::Event> takeHold(const std::string &reason);
+  Keeping keeping_;
+  std::vector<std::string> sounding_;
+  base::Event hold_;
+  std::string held_;
+  bool holding_ = false;
+  base::Waiters holdChanged_{executor};
+  std::unique_ptr<base::rpc::Client> powerTransport_;
+  std::unique_ptr<rpc::PowerHold::Client> power_;
+  bool powerReached_ = false;
   struct Caller {
     std::unique_ptr<Stream> stream;
     std::unique_ptr<rpc::Audio::Server> server;
+    // The program it plays for, as the Loader names it.
+    std::string application;
   };
   std::vector<std::unique_ptr<Caller>> callers_;
   base::rpc::Client registryTransport_;
@@ -674,6 +696,7 @@ base::rpc::Handled Audio::connect(ConnectContext context) {
     co_return;
   }
   auto caller = std::make_unique<Caller>();
+  caller->application = context.params().getApplication().cStr();
   caller->stream = std::make_unique<Stream>(*this);
   caller->server =
       std::make_unique<rpc::Audio::Server>(executor, std::move(client), *caller->stream);
@@ -962,8 +985,22 @@ base::Async<SystemCallError> Audio::enqueue() {
     }
     sources[count++] = stream.source.get();
   }
-  render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
-         muted ? 0 : gainOf(volume));
+  auto audible = render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
+                        muted ? 0 : gainOf(volume));
+  // Who sounded, for the hold on the machine; a silent period, as a muted one is, names nobody.
+  sounding_.clear();
+  if (audible) {
+    for (auto &caller : callers_) {
+      if (caller->stream->configured && caller->stream->source->sounded()) {
+        sounding_.push_back(caller->application);
+      }
+    }
+  }
+  if (keeping_.period(
+          sounding_,
+          static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count() / 1000))) {
+    rethinkHold();
+  }
   std::atomic_thread_fence(std::memory_order_release);
   auto submit = output.submitRequest();
   submit.setBuffer(lease.getBuffer());
@@ -1084,7 +1121,74 @@ base::Task Audio::pump() {
   }
   rate = 0;
   pumping = false;
+  if (keeping_.stopped()) {
+    rethinkHold();
+  }
   changed.notify();
+}
+
+void Audio::rethinkHold() {
+  if (keeping_.reason() == held_) {
+    return;
+  }
+  if (!holding_) {
+    holding_ = true;
+    executor.spawn(holdWhilePlaying());
+  }
+  holdChanged_.notify();
+}
+
+base::Task Audio::holdWhilePlaying() {
+  for (;;) {
+    auto wanted = keeping_.reason();
+    if (wanted == held_) {
+      co_await holdChanged_;
+      continue;
+    }
+    // A new hold before the old one goes, so the machine is never left unheld between them.
+    auto taken = wanted.empty() ? base::Event() : co_await takeHold(wanted);
+    hold_ = std::move(taken);
+    // Recorded even when the hold was refused, so a refusal is not asked again every period; the
+    // next change of reason tries again.
+    held_ = std::move(wanted);
+  }
+}
+
+base::Async<base::Event> Audio::takeHold(const std::string &reason) {
+  if (!powerReached_) {
+    powerReached_ = true;
+    auto request = registry_.openRequest();
+    request.setName("power.hold");
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      base::logWarning("Could not reach power.hold (%ld); playing sound will not keep the machine "
+                       "awake.",
+                       static_cast<long>(opened.status()));
+      co_return base::Event();
+    }
+    powerTransport_ = std::make_unique<base::rpc::Client>(executor, opened.handles.service.take(),
+                                                          rpc::PowerHold::kInterfaceId);
+    power_ = std::make_unique<rpc::PowerHold::Client>(*powerTransport_);
+    powerTransport_->start();
+  }
+  if (!power_) {
+    co_return base::Event();
+  }
+  // The Power service restarts if it ends, and is opened again here.
+  if (base::connectionLost(*powerTransport_)) {
+    powerReached_ = false;
+    co_return co_await takeHold(reason);
+  }
+  auto request = power_->holdRequest();
+  request.setKind(::HoldKind::MACHINE);
+  request.setReason(reason);
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    base::logWarning("Holding the machine awake for sound failed with %ld.",
+                     static_cast<long>(answered.status()));
+    co_return base::Event();
+  }
+  co_return answered.handles.hold.take();
 }
 } // namespace
 } // namespace desktop::audio

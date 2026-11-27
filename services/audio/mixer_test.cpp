@@ -226,8 +226,25 @@ int main(int argc, char **argv) {
     return 0;
   }
   std::array<uint8_t, 16> output{};
-  render({}, output);
+  require(!render({}, output), "no sources play silence");
   require(output == std::array<uint8_t, 16>{}, "silence without sources");
+  {
+    auto zeros = pcm({0, 0, 0, 0});
+    auto tone = pcm({1000, -1000, 1000, -1000});
+    Source quiet(48000, 2, 48000), loud(48000, 2, 48000);
+    quiet.enqueue({zeros.data(), 2, 1});
+    loud.enqueue({tone.data(), 2, 2});
+    std::array<Source *, 2> both{&quiet, &loud};
+    require(render(both, output) && !quiet.sounded() && loud.sounded(),
+            "a period with sound in it is audible, and says which source sounded");
+    loud.enqueue({tone.data(), 2, 3});
+    require(!render(std::span(both).last(1), output, 0) && loud.sounded(),
+            "a master gain of zero plays silence whatever the sources hold");
+    loud.gain(0);
+    loud.enqueue({tone.data(), 2, 4});
+    require(!render(std::span(both).last(1), output) && !loud.sounded(),
+            "a source at no gain does not sound");
+  }
 
   auto left = pcm({30000, -30000, 30000, -30000});
   auto right = pcm({30000, -30000, 30000, -30000});

@@ -1144,7 +1144,7 @@ capnp_schemas += {'playback': 'services/audio/playback.capnp'}
 program_libraries += {'Audio': ['settings', 'bar']}
 program_sources += {'Audio': files('audio/audio.cpp', 'audio/mixer.cpp')}
 program_schemas += {
-  'Audio': ['playback', 'audio', 'device', 'service_registry', 'logger', 'baritem'],
+  'Audio': ['playback', 'audio', 'device', 'service_registry', 'logger', 'baritem', 'power'],
 }
 service_programs += ['Audio']
 package_manifests += files('audio/audio.json')
@@ -1310,3 +1310,11 @@ mixer_test = executable(
   cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
 )
 test('audio mixing', mixer_test)
+
+keeping_test = executable(
+  'keeping-test',
+  files('audio/keeping_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('audio keeping the machine awake', keeping_test)
