@@ -1077,6 +1077,15 @@ public:
   void locked(desktop::rpc::Compositor::LockedContext context);
   void answerLocked();
 
+  // The programs holding the display (Compositor.holdDisplay), from the connection `from`, and
+  // Compositor.displayHolders. followDisplayHolders notices which of them show a window, which
+  // holds the screen lit while any does; arrange calls it, since that is where windows come and go
+  // from the screen. See services/windows.md, Display blanking.
+  void holdDisplay(std::vector<uint64_t> sessions, const desktop::base::rpc::Server *from);
+  void displayHolders(desktop::rpc::Compositor::DisplayHoldersContext context);
+  void followDisplayHolders();
+  void answerDisplayHolders();
+
   // A trusted window's area for a content size, in logical units, centered on output `key`.
   Rectangle trustedArea(uint32_t width, uint32_t height, uint32_t key) const;
 
@@ -2184,6 +2193,19 @@ private:
     uint32_t since = 0;
   };
   std::vector<LockedWait> lockedWaits_;
+
+  // The programs holding the display, sorted, and the connection that named them, which takes them
+  // with it when it closes; those of them showing a window, counted from 1 by each change; and the
+  // Compositor.displayHolders calls waiting for one.
+  std::vector<uint64_t> displayHolders_;
+  const desktop::base::rpc::Server *displayHoldersFrom_ = nullptr;
+  std::vector<uint64_t> displayShowing_;
+  uint64_t displayShowingCount_ = 1;
+  struct DisplayHoldersWait {
+    desktop::rpc::Compositor::DisplayHoldersContext context;
+    uint64_t seen = 0;
+  };
+  std::vector<DisplayHoldersWait> displayHoldersWaits_;
 
   // How long a dragged window has been held over a panel's workspace target, and the timer that
   // shows its workspace when it is due.
@@ -6778,6 +6800,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   noticeCurrent();
   placeHighlight();
   noticeOutputs();
+  followDisplayHolders();
 }
 
 void Screen::redecorate() {
@@ -7905,6 +7928,15 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(lockedWaits_, [&caller](const LockedWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  std::erase_if(displayHoldersWaits_, [&caller](const DisplayHoldersWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
+  // The Power service ending lets go of the display; another names its holders again.
+  if (displayHoldersFrom_ == &caller) {
+    displayHoldersFrom_ = nullptr;
+    displayHolders_.clear();
+    followDisplayHolders();
+  }
   std::erase_if(workspacesWaits_, [&caller](const WorkspacesWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
@@ -8821,6 +8853,54 @@ void Screen::locked(desktop::rpc::Compositor::LockedContext context) {
   answerLocked();
 }
 
+void Screen::holdDisplay(std::vector<uint64_t> sessions, const desktop::base::rpc::Server *from) {
+  std::ranges::sort(sessions);
+  sessions.erase(std::unique(sessions.begin(), sessions.end()), sessions.end());
+  displayHolders_ = std::move(sessions);
+  displayHoldersFrom_ = from;
+  followDisplayHolders();
+}
+
+void Screen::displayHolders(desktop::rpc::Compositor::DisplayHoldersContext context) {
+  auto seen = context.params().getSeen();
+  displayHoldersWaits_.push_back({std::move(context), seen});
+  answerDisplayHolders();
+}
+
+void Screen::followDisplayHolders() {
+  std::vector<uint64_t> showing;
+  for (auto session : displayHolders_) {
+    if (std::ranges::any_of(windows_, [&](const Entry &entry) {
+          return entry.session == session && visible(entry.service->identifier());
+        })) {
+      showing.push_back(session);
+    }
+  }
+  if (showing != displayShowing_) {
+    displayShowing_ = std::move(showing);
+    ++displayShowingCount_;
+    answerDisplayHolders();
+  }
+  if (idle_.hold(!displayShowing_.empty(), monotonicNow())) {
+    countDown(true);
+  }
+}
+
+void Screen::answerDisplayHolders() {
+  std::erase_if(displayHoldersWaits_, [this](DisplayHoldersWait &wait) {
+    if (wait.seen == displayShowingCount_) {
+      return false;
+    }
+    wait.context.results().setCount(displayShowingCount_);
+    auto showing = wait.context.results().initShowing(displayShowing_.size());
+    for (unsigned index = 0; index < displayShowing_.size(); ++index) {
+      showing.set(index, displayShowing_[index]);
+    }
+    wait.context.reply();
+    return true;
+  });
+}
+
 void Screen::answerLocked() {
   std::erase_if(lockedWaits_, [this](LockedWait &wait) {
     if (wait.since == lockedGeneration_) {
@@ -9276,6 +9356,27 @@ public:
     }
     screen_.unlockSession();
     context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled holdDisplay(HoldDisplayContext context) override {
+    if (!allowed(context, "hold the display")) {
+      co_return;
+    }
+    std::vector<uint64_t> sessions;
+    for (auto session : context.params().getSessions()) {
+      sessions.push_back(session);
+    }
+    screen_.holdDisplay(std::move(sessions), context.replyTarget().server);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled displayHolders(DisplayHoldersContext context) override {
+    if (!allowed(context, "follow who holds the display")) {
+      co_return;
+    }
+    screen_.displayHolders(std::move(context));
     co_return;
   }
 

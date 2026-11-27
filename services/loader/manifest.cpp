@@ -912,6 +912,10 @@ BundleUse bundleUse(std::string_view entry) {
       // Launch entries an application keeps for itself, which only ever open it, so they give
       // nothing it did not have (services/open.md#kept-entries).
       {"open:entries", BundleUse::kGiven},
+      // Keeping the machine awake, or the screen while it shows a window. Every hold is listed by
+      // the battery command and on the bar's battery, by the program's name and its reason
+      // (services/power.md#holding-the-machine-awake).
+      {"power.hold", BundleUse::kGiven},
       // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
       // device, which cannot set modes, blank the screen or present on it, and whose driver keeps
       // each client to its own memory and its share of contexts and stops serving a program whose

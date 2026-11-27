@@ -1818,8 +1818,20 @@ or `system.power.displayOffOnAC` minutes otherwise, ten by default
 only when the firmware's AC adapter reports itself offline, so a machine with no adapter, or none
 the system can read, counts as plugged in. The adapter is read at startup and after the firmware
 reports a battery change or waking. The countdown starts when the Compositor starts, and a changed
-setting or power source applies at once, counted from the last input. Nothing else holds the screen
-on: a program playing video cannot ask for it to stay lit. Every display in use is blanked. A
+setting or power source applies at once, counted from the last input. Every display in use is
+blanked.
+
+A program can hold the screen lit with a display hold
+([Holding the machine awake](power.md#holding-the-machine-awake)). The Power service names the
+programs holding one with `Compositor.holdDisplay`, and while any of them has a window on screen
+(one the compositor would tell its client is shown) the screen does not go dark when idle; a closed
+lid still blanks it, and a hold does not light a screen already dark. The Compositor works out who
+shows a window whenever it arranges the windows, which every window opening, closing, moving,
+changing workspace or going fullscreen does, and answers `Compositor.displayHolders` with the
+programs that do, which tells Power whether each hold applies. When the last of them stops showing
+one, the countdown starts over from then. The holders go with the connection that named them, so
+the Power service ending lets the screen go dark again. The rules are in [idle.h](compositor/idle.h)
+with the rest. A
 laptop panel's backlight goes off, and on the AMD driver the panel is then switched off
 ([Blanking the panel](../drivers/amdgpu/README.md#blanking-the-panel)); a monitor on the AMD
 driver loses its link, so it goes into standby ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)). A display put
@@ -1829,7 +1841,7 @@ whose standby took its hot plug pin away and gave it back, is blanked again.
 The machine waking from a suspend counts as input, so the power button that woke it lights the
 screen and the countdown starts again. A brightness key the firmware reports counts too.
 `Compositor.idle` in [window.capnp](compositor/window.capnp) answers how long it has been since
-the last of these; the Power service sleeps the machine by it (see
+the last of these or the end of a display hold; the Power service sleeps the machine by it (see
 [sleeping when idle](power.md#sleeping-when-idle)).
 
 Closing the first ACPI lid blanks the display through the same path, even when idle blanking is

@@ -23,6 +23,17 @@ bool Idle::touch(uint64_t now) {
   return waking_ && !lidClosed_;
 }
 
+bool Idle::hold(bool held, uint64_t now) {
+  if (held_ == held) {
+    return false;
+  }
+  held_ = held;
+  if (!held) {
+    last_ = now;
+  }
+  return true;
+}
+
 bool Idle::lid(bool open, uint64_t now) {
   if (lidClosed_ == !open) {
     return false;
@@ -55,7 +66,7 @@ bool Idle::pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action) {
 }
 
 std::optional<uint64_t> Idle::deadline() const {
-  if (blank_ || lidClosed_ || !timeout_) {
+  if (blank_ || lidClosed_ || held_ || !timeout_) {
     return std::nullopt;
   }
   return last_ + timeout_;

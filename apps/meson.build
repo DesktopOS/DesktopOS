@@ -298,6 +298,7 @@ program_sources += {
     'testsuite/locales.cpp',
     'testsuite/executor.cpp',
     'testsuite/suspend.cpp',
+    'testsuite/holds.cpp',
     'testsuite/openssl.cpp',
     'testsuite/cipher.cpp',
     'testsuite/sockets.cpp',
@@ -477,6 +478,7 @@ program_schemas += {
     'gpu',
     'wirelessnetworks',
     'wireless',
+    'power',
   ],
 }
 

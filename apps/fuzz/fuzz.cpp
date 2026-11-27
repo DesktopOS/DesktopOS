@@ -39,6 +39,7 @@
 #include <network.fuzz.h>
 #include <open.fuzz.h>
 #include <playback.fuzz.h>
+#include <power.fuzz.h>
 #include <service_registry.fuzz.h>
 #include <stats.fuzz.h>
 #include <time.fuzz.h>
@@ -122,6 +123,7 @@ const Service kServices[] = {
     {"keys", KeysInterface},
     {"devices", DeviceRegistryInterface},
     {"wireless", WirelessNetworksInterface},
+    {"power.hold", PowerHoldInterface},
 };
 
 // Every interface a returned or given channel may speak, by its schema's name.
@@ -147,6 +149,7 @@ const Interface &(*const kInterfaces[])() = {
     GpuContextInterface,
     GpuResourceInterface,
     WirelessNetworksInterface,
+    PowerHoldInterface,
 };
 
 const Interface *interfaceNamed(const char *name) {

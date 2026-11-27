@@ -50,6 +50,22 @@ int main() {
   }
 
   {
+    Idle idle(kMinute, 0);
+    check("holding the display changes the deadline", idle.hold(true, 10));
+    check("held, nothing blanks", !idle.deadline() && !idle.expire(2 * kMinute) && !idle.blank());
+    check("holding again changes nothing", !idle.hold(true, 20));
+    idle.touch(3 * kMinute);
+    check("input while held sets no deadline", !idle.deadline());
+    check("releasing counts from the release, not the last input",
+          idle.hold(false, 5 * kMinute) && idle.deadline() == 6 * kMinute &&
+              idle.last() == 5 * kMinute);
+    check("and blanks after it", idle.expire(6 * kMinute) && idle.blank());
+    idle.hold(true, 7 * kMinute);
+    check("a hold does not light a blank screen", idle.blank() && idle.touch(8 * kMinute));
+    check("a closed lid blanks while held", idle.lid(false, 9 * kMinute) && idle.blank());
+  }
+
+  {
     Idle idle(0, 0);
     check("no timeout never blanks", !idle.deadline() && !idle.expire(UINT64_MAX));
 

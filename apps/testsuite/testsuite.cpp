@@ -33209,6 +33209,7 @@ int useOpenSsl();
 int useSmbVectors();
 int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
+int usePowerHolds();
 int useWallpaper();
 int usePreviews(std::string media);
 int useLargeReservations();
@@ -34428,6 +34429,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useShell", useShell)) {
+    return result;
+  }
+
+  if (auto result = runTest("usePowerHolds", usePowerHolds)) {
     return result;
   }
 

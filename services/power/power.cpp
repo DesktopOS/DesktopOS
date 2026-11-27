@@ -6,6 +6,7 @@
  *   Power
  *   Desktop Core Program
  **********************************************************/
+#include "holds.h"
 #include "item.h"
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -13,6 +14,8 @@
 #include <bar/publisher.h>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/error.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
@@ -39,6 +42,7 @@
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
+#include <text/utf8.h>
 #include <utility>
 #include <vector>
 #include <vfs.capnp.h>
@@ -47,8 +51,9 @@
 #include <window.rpc.h>
 
 // Shuts down or restarts the machine: closes windows, ends apps, flushes volumes, then asks the
-// firmware or kernel to power off. Suspends it too, and decides what closing the lid, the buttons
-// and a long enough time without input do. See services/power.md.
+// firmware or kernel to power off. Suspends it too, decides what closing the lid, the buttons and a
+// long enough time without input do, and keeps the holds that keep it or the screen awake. See
+// services/power.md.
 namespace desktop::power {
 namespace {
 
@@ -78,6 +83,10 @@ uint64_t monotonicNow() {
   }
   return nanoseconds / 1000;
 }
+
+// The rights a hold's end is handed out with: enough to pass it on and to see the service end, not
+// to signal the end the service watches.
+constexpr EventRights kHoldRights = EventRights::kTransfer | EventRights::kObserve;
 
 ::Power::Stage StageNow = ::Power::Stage::IDLE;
 
@@ -234,6 +243,71 @@ public:
     co_return;
   }
 
+  // Power.hold or PowerHold.hold from `session`'s program, which the Loader names `application`.
+  // The hold is an event pair: the caller gets one end, and the hold lasts until this end sees it
+  // close, which the caller ending does too. See services/power.md#holding-the-machine-awake.
+  template <typename Context>
+  base::rpc::Handled holdInto(Context context, uint64_t session, std::string application) {
+    auto kind = context.params().getKind();
+    auto reason = context.params().getReason();
+    std::string_view text(reason.cStr(), reason.size());
+    if (((kind != ::HoldKind::MACHINE) && (kind != ::HoldKind::DISPLAY)) || text.empty() ||
+        (text.size() > Holds::kLongestReason)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!desktop::text::valid(text)) {
+      context.fail(SystemCallError::kIllegalSequence);
+      co_return;
+    }
+    if (!holds_.room(session)) {
+      context.fail(SystemCallError::kNoMemory);
+      co_return;
+    }
+
+    base::Event kept;
+    base::Event given;
+    try {
+      auto [first, second] = base::EventRef::create();
+      kept = std::move(first);
+      given = second.duplicate(kHoldRights);
+    } catch (const std::exception &thrown) {
+      context.fail(base::errorOf(thrown));
+      co_return;
+    }
+
+    auto display = kind == ::HoldKind::DISPLAY;
+    auto identifier = holds_.add(session, display ? HoldKind::kDisplay : HoldKind::kMachine,
+                                 std::string(text), application, monotonicNow());
+    base::logInfo("%s %s: %s.", application.c_str(),
+                  display ? "keeps the screen on while it shows a window"
+                          : "keeps the machine awake",
+                  reason.cStr());
+    executor_.spawn(release(identifier, std::move(kept)));
+
+    context.handles.hold = std::move(given);
+    context.reply();
+    holdsChanged();
+    co_return;
+  }
+
+  // Power.holders or PowerStatus.holders.
+  template <typename Context> base::rpc::Handled holdersInto(Context context) {
+    auto listed = holds_.holders();
+    auto holders = context.results().initHolders(listed.size());
+    for (unsigned index = 0; index < listed.size(); ++index) {
+      const auto &holder = listed[index];
+      auto built = holders[index];
+      built.setKind(holder.kind == HoldKind::kDisplay ? ::HoldKind::DISPLAY : ::HoldKind::MACHINE);
+      built.setReason(holder.reason);
+      built.setApplication(holder.application);
+      built.setSince(holder.since);
+      built.setInEffect(holder.inEffect);
+    }
+    context.reply();
+    co_return;
+  }
+
   // Follows the firmware's buttons, lid and batteries from the first connection, which is the
   // Loader's at boot: the manifest starts this service then, so the lid is acted on whether or not
   // anything has opened it. Not before the first connection; see watch().
@@ -353,6 +427,102 @@ public:
   }
 
 private:
+  // Ends a hold once its holder closes its end, or ends.
+  base::Task release(uint64_t identifier, base::Event kept) {
+    auto status = co_await base::Awaitable(executor_, kept.handle(), kSignalPeerClosed);
+    if (status != SystemCallError::kSuccess) {
+      // The hold would otherwise last for the rest of the service's run.
+      base::logError("Watching a hold failed with %ld; it is released.", static_cast<long>(status));
+    }
+    if (holds_.remove(identifier)) {
+      holdsChanged();
+    }
+  }
+
+  // A hold was taken or released, or a display hold's effect changed: watchers and the bar's
+  // battery hear of it, the compositor is told who holds the display, and idle sleep decides
+  // again. The idle countdown starts over when the last hold in effect ends, as after a suspend,
+  // so the machine does not sleep the moment a long video ends.
+  void holdsChanged() {
+    report(::Power::Event::HOLDERS_CHANGED);
+    tellCompositor();
+
+    auto awake = holds_.awake();
+    if (awake != awake_) {
+      awake_ = awake;
+      if (!awake) {
+        quietSince_ = monotonicNow();
+      }
+      rethinkIdle();
+    }
+  }
+
+  // Sends the compositor the programs holding the display, one call at a time and in order, the
+  // latest set last. The first starts following which of them show a window.
+  void tellCompositor() {
+    if (tellingCompositor_) {
+      tellAgain_ = true;
+      return;
+    }
+    if (holds_.displaySessions() == toldCompositor_) {
+      return;
+    }
+    tellingCompositor_ = true;
+    executor_.spawn(sendDisplayHolders());
+  }
+
+  base::Task sendDisplayHolders() {
+    auto *compositor = co_await reachCompositor();
+    if (compositor && !followingShowing_) {
+      followingShowing_ = true;
+      executor_.spawn(followShowing(*compositor));
+    }
+    do {
+      tellAgain_ = false;
+      auto sessions = holds_.displaySessions();
+      if (!compositor || (sessions == toldCompositor_)) {
+        continue;
+      }
+      auto request = compositor->holdDisplayRequest();
+      auto listed = request.initSessions(sessions.size());
+      for (unsigned index = 0; index < sessions.size(); ++index) {
+        listed.set(index, sessions[index]);
+      }
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logError("Telling the compositor who holds the screen on failed with %ld.",
+                       static_cast<long>(answered.status()));
+      }
+      toldCompositor_ = std::move(sessions);
+    } while (tellAgain_);
+    tellingCompositor_ = false;
+  }
+
+  // Follows which programs holding the display show a window, which decides whether their holds
+  // apply. The compositor answers once when asked and then whenever that changes.
+  base::Task followShowing(rpc::Compositor::Client &compositor) {
+    uint64_t seen = 0;
+    for (;;) {
+      auto request = compositor.displayHoldersRequest();
+      request.setSeen(seen);
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logError("Following which display holders show a window failed with %ld; their "
+                       "holds no longer change.",
+                       static_cast<long>(answered.status()));
+        co_return;
+      }
+      seen = answered.results().getCount();
+      std::vector<uint64_t> showing;
+      for (auto session : answered.results().getShowing()) {
+        showing.push_back(session);
+      }
+      if (holds_.show(showing)) {
+        holdsChanged();
+      }
+    }
+  }
+
   // Tells Lock the machine is about to sleep, which covers the session, or has woken, whether or
   // not it slept. A Lock that cannot be reached leaves the session as it was.
   base::Async<bool> tellLock(bool sleeping) {
@@ -589,6 +759,11 @@ private:
   // Suspends the machine if it has been idle long enough. Returns how long until it could next be,
   // or nothing if it never will until rethinkIdle: no timeout, or no compositor to ask.
   base::Async<std::optional<uint64_t>> untilIdleSleep(rpc::Acpi::Client &firmware) {
+    // A hold in effect keeps the machine up until it ends, which starts the countdown over.
+    if (holds_.awake()) {
+      co_return std::nullopt;
+    }
+
     // As the compositor decides which screen timeout applies: on battery only when an adapter says
     // it is offline, so a machine that cannot tell counts as plugged in.
     auto adapter = co_await firmware.acAdapterRequest().send();
@@ -622,6 +797,10 @@ private:
     quiet = std::min(quiet, idle.results().getMicroseconds());
     if (quiet < after) {
       co_return after - quiet;
+    }
+    // Taken while the compositor was asked.
+    if (holds_.awake()) {
+      co_return std::nullopt;
     }
 
     char reason[64];
@@ -679,7 +858,7 @@ private:
         break;
       }
     }
-    battery_.publish(batteryItem(first ? &*first : nullptr, online, present));
+    battery_.publish(batteryItem(first ? &*first : nullptr, online, present, holds_.holders()));
     co_return true;
   }
 
@@ -1051,6 +1230,15 @@ private:
   std::unique_ptr<base::rpc::Client> firmwareTransport_;
   std::unique_ptr<rpc::Acpi::Client> firmwareClient_;
 
+  // The holds, whether any in effect kept the machine awake when they last changed, and what the
+  // compositor was last told of those on the display.
+  Holds holds_;
+  bool awake_ = false;
+  std::vector<uint64_t> toldCompositor_;
+  bool tellingCompositor_ = false;
+  bool tellAgain_ = false;
+  bool followingShowing_ = false;
+
   // The bar's battery, which only reads.
   bar::Actions batteryActions_;
   bar::Publisher battery_{executor_, batteryActions_};
@@ -1061,8 +1249,8 @@ private:
 // The shared implementation still owns the single stop sequence and the firmware watchers.
 class CallerImplementation : public rpc::Power::Service {
 public:
-  CallerImplementation(PowerImplementation &service, uint64_t session)
-      : service_(service), session_(session) {}
+  CallerImplementation(PowerImplementation &service, uint64_t session, std::string application)
+      : service_(service), session_(session), application_(std::move(application)) {}
 
   base::rpc::Handled shutdown(ShutdownContext context) override {
     return service_.request(std::move(context), desktop::SystemPowerAction::kOff, session_);
@@ -1084,9 +1272,34 @@ public:
     return service_.suspend(std::move(context));
   }
 
+  base::rpc::Handled hold(HoldContext context) override {
+    return service_.holdInto(std::move(context), session_, application_);
+  }
+
+  base::rpc::Handled holders(HoldersContext context) override {
+    return service_.holdersInto(std::move(context));
+  }
+
 private:
   PowerImplementation &service_;
   uint64_t session_;
+  std::string application_;
+};
+
+// A `power.hold` connection, which holds the machine or the screen awake, and can stop nothing.
+class HolderImplementation : public rpc::PowerHold::Service {
+public:
+  HolderImplementation(PowerImplementation &service, uint64_t session, std::string application)
+      : service_(service), session_(session), application_(std::move(application)) {}
+
+  base::rpc::Handled hold(HoldContext context) override {
+    return service_.holdInto(std::move(context), session_, application_);
+  }
+
+private:
+  PowerImplementation &service_;
+  uint64_t session_;
+  std::string application_;
 };
 
 // A `power.status` connection, which reads the status and watches, and can stop nothing.
@@ -1102,6 +1315,10 @@ public:
     return service_.statusInto(std::move(context));
   }
 
+  base::rpc::Handled holders(HoldersContext context) override {
+    return service_.holdersInto(std::move(context));
+  }
+
 private:
   PowerImplementation &service_;
 };
@@ -1112,6 +1329,14 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    // Connections that have closed, with no call of theirs still being answered.
+    auto ended = [](const auto &connection) {
+      return connection->server.finished() && connection->server.idle();
+    };
+    std::erase_if(callers_, ended);
+    std::erase_if(readers_, ended);
+    std::erase_if(holders_, ended);
+
     if (context.params().getService() == "bar.battery") {
       service_.connectBattery(context.paramHandles.client.take());
       context.reply();
@@ -1125,8 +1350,17 @@ public:
       service_.following();
       co_return;
     }
+    if (context.params().getService() == "power.hold") {
+      holders_.push_back(std::make_unique<HoldCaller>(executor_, context.paramHandles.client.take(),
+                                                      service_, context.params().getSession(),
+                                                      context.params().getApplication().cStr()));
+      context.reply();
+      service_.following();
+      co_return;
+    }
     callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client.take(),
-                                                service_, context.params().getSession()));
+                                                service_, context.params().getSession(),
+                                                context.params().getApplication().cStr()));
 
     context.reply();
 
@@ -1138,8 +1372,9 @@ public:
 private:
   struct Caller {
     Caller(base::Executor &executor, base::Channel channel, PowerImplementation &power,
-           uint64_t session)
-        : service(power, session), server(executor, std::move(channel), service) {
+           uint64_t session, std::string application)
+        : service(power, session, std::move(application)),
+          server(executor, std::move(channel), service) {
       server.start();
     }
 
@@ -1157,10 +1392,23 @@ private:
     rpc::PowerStatus::Server server;
   };
 
+  struct HoldCaller {
+    HoldCaller(base::Executor &executor, base::Channel channel, PowerImplementation &power,
+               uint64_t session, std::string application)
+        : service(power, session, std::move(application)),
+          server(executor, std::move(channel), service) {
+      server.start();
+    }
+
+    HolderImplementation service;
+    rpc::PowerHold::Server server;
+  };
+
   base::Executor &executor_;
   PowerImplementation &service_;
   std::vector<std::unique_ptr<Caller>> callers_;
   std::vector<std::unique_ptr<Reader>> readers_;
+  std::vector<std::unique_ptr<HoldCaller>> holders_;
 };
 } // namespace
 } // namespace desktop::power

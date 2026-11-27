@@ -40,14 +40,46 @@ struct Battery {
   bool critical = false;
 };
 
+// What a hold keeps awake; see HoldKind in services/power/power.capnp.
+enum class HoldKind : uint8_t { kMachine, kDisplay };
+
+// One hold on the machine or the screen, as Power.holders lists it; see Holder in
+// services/power/power.capnp.
+struct Holder {
+  std::string application;
+  std::string reason;
+  // Microseconds on the monotonic clock.
+  uint64_t since = 0;
+  HoldKind kind = HoldKind::kMachine;
+  bool inEffect = true;
+};
+
+// A hold in a sentence, as the battery command and the bar's battery list them: "Audio keeps the
+// machine awake: playing sound from Viewer", or for a display hold whose program shows no window,
+// "Viewer would keep the screen on, but shows no window: playing a video".
+inline std::string describe(const Holder &holder) {
+  std::string text = holder.application;
+  if (holder.kind == HoldKind::kMachine) {
+    text += " keeps the machine awake";
+  } else if (holder.inEffect) {
+    text += " keeps the screen on";
+  } else {
+    text += " would keep the screen on, but shows no window";
+  }
+  return text + ": " + holder.reason;
+}
+
 struct Status {
   std::vector<Battery> batteries;
   bool acPresent = false;
   bool acOnline = false;
+  // Oldest first.
+  std::vector<Holder> holders;
 };
 
-// The machine's power status, from `power.status`, which a program that only reads it declares in
-// its manifest's `uses` rather than `power`. False if there is no power service.
+// The machine's power status and what holds it awake, from `power.status`, which a program that
+// only reads it declares in its manifest's `uses` rather than `power`. False if there is no power
+// service.
 Export bool readStatus(Status &into);
 
 // Shuts down or restarts the machine, and only returns on failure. `error` receives the

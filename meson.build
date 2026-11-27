@@ -912,6 +912,7 @@ fuzz_schemas = [
   'device',
   'gpu',
   'wirelessnetworks',
+  'power',
 ]
 capnp_fuzz_generated = []
 foreach name : fuzz_schemas

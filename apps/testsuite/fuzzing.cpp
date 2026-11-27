@@ -115,7 +115,7 @@ int fuzzServices(const std::string &seed, const std::string &calls, const std::s
   if (image.empty() || !write(program, image) || chmod(program.c_str(), 0755) ||
       !write(manifest,
              R"({"program": "Fuzzer", "uses": ["windows", "audio", "network", "stats", "open",
-                 "keys", "devices:gpu"],
+                 "keys", "devices:gpu", "power.hold"],
                  "application": {"launch": [{"name": "Fuzzer", "arguments": [)" +
                  arguments + "]}]}}")) {
     desktop::base::logError("Fuzzing: the bundle could not be written.");

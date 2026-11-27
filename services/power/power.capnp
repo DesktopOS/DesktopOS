@@ -2,8 +2,9 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# Shutdown, restart, suspend, and battery and AC adapter status. See services/power.md, and
-# PowerStatus below for the status alone.
+# Shutdown, restart, suspend, holding the machine or the screen awake, and battery and AC adapter
+# status. See services/power.md, PowerStatus below for the status alone, and PowerHold for holding
+# alone.
 interface Power {
   # Ends every app, flushes every volume, and powers off.
   #
@@ -50,6 +51,22 @@ interface Power {
   # `reason` is logged before anything is done.
   suspend @4 (reason :Text, force :Bool) -> (woken :Woken);
 
+  # Keeps the machine from sleeping when idle, or the screen from going dark when idle and the
+  # machine with it, for as long as the returned event end stays open. Closing it releases the
+  # hold, and so does the holder ending, since that closes its handles. See services/power.md,
+  # Holding the machine awake.
+  #
+  # A display hold applies only while the holder shows a window. Neither kind keeps the machine
+  # up when the lid closes or a button is pressed, or holds the screen lit while the lid is closed.
+  #
+  # `reason` says what the holder is doing, such as "playing a video", for the lists of holders:
+  # kInvalid if it is empty or longer than 160 bytes, and kIllegalSequence if it is not UTF-8.
+  # kNoMemory past 16 holds at once for one program (services/power/holds.h).
+  hold @5 (kind :HoldKind, reason :Text) -> (hold :UInt32 $Rpc.handle(event));
+
+  # Every hold, oldest first.
+  holders @6 () -> (holders :List(Holder));
+
   # What a suspend left behind once the machine woke. See DeviceRegistry.suspend.
   struct Woken {
     # Devices `force` left as they were, since their drivers cannot bring them back.
@@ -76,6 +93,10 @@ interface Power {
     # The machine woke from a suspend. Batteries and the AC adapter may have changed while it slept,
     # so callers re-read `status`.
     resumed @5;
+
+    # A hold was taken or released, or a display hold started or stopped applying. Callers re-read
+    # `holders`.
+    holdersChanged @6;
   }
 
   # Stop sequence stages, in order. After `refused`, the stage returns to `idle` once the caller has
@@ -106,6 +127,43 @@ interface PowerStatus {
   # As Power.watch.
   watch @1 (seen :UInt64)
         -> (count :UInt64, event :Power.Event, stage :Power.Stage, woken :Power.Woken);
+
+  # As Power.holders.
+  holders @2 () -> (holders :List(Holder));
+}
+
+# Power.hold alone, as `power.hold`, for programs that keep the machine or the screen awake and
+# have no business stopping it, such as the Audio service and applications. See services/power.md.
+interface PowerHold {
+  # As Power.hold.
+  hold @0 (kind :HoldKind, reason :Text) -> (hold :UInt32 $Rpc.handle(event));
+}
+
+# What a hold keeps awake.
+enum HoldKind {
+  # The machine: it does not sleep when idle. The screen may still go dark.
+  machine @0;
+
+  # The screen, while the holder shows a window: it does not go dark when idle, and the machine
+  # does not sleep.
+  display @1;
+}
+
+# One hold, as Power.holders lists it.
+struct Holder {
+  kind @0 :HoldKind;
+  reason @1 :Text;
+
+  # The program holding it, as the Loader names it to services (Provider.connect's `application`):
+  # the name it was installed under, or the path it was started from.
+  application @2 :Text;
+
+  # When it was taken, in microseconds on the monotonic clock, which does not count time asleep.
+  since @3 :UInt64;
+
+  # Whether it applies now: always for the machine, and for the display while the holder shows a
+  # window.
+  inEffect @4 :Bool;
 }
 
 # A decoded battery reading. Defined here rather than in the Acpi interface so other firmware can fill

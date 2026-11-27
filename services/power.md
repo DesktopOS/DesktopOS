@@ -1,8 +1,8 @@
 # Power
 
-The `Power` service shuts down, restarts and suspends the machine, and decides
+The `Power` service shuts down, restarts and suspends the machine, decides
 what closing the lid, the power and sleep buttons, and a long enough time without
-input do. Callers ask it for a stop instead of coordinating one
+input do, and keeps the holds programs take to stay awake. Callers ask it for a stop instead of coordinating one
 themselves, because the steps span several components, some of which exist on
 only one architecture: the compositor owns the windows, the Loader holds the
 process handles, the namespace holds the mount table, the firmware provides
@@ -259,15 +259,67 @@ which can mean the adapter changed, has the check run again at once. A machine
 without a firmware device, as every aarch64 board is, cannot suspend and has no
 idle check.
 
-Only input to the compositor counts. Typing over a network connection, a
-program running, or a closed lid (with `lidClose` set to `blank`) keeps nothing
-awake, and nothing can ask for the machine to stay up.
+Only input to the compositor counts, and a [hold](#holding-the-machine-awake) in
+effect keeps the machine up whatever the countdown says. Typing over a network
+connection, a program running, or a closed lid (with `lidClose` set to `blank`) keeps
+nothing awake unless a program holds it.
 
 ### Requesting a suspend
 
 The shell's power menu offers Sleep
 ([apps/shell/README.md](../apps/shell/README.md#power)), and `shutdown -s` suspends
 from the command line; see [Requesting a stop](#requesting-a-stop).
+
+## Holding the machine awake
+
+A program that idleness must not interrupt takes a hold with `Power.hold(kind,
+reason)`, or `PowerHold.hold` through `power.hold`, which stops nothing
+([power.capnp](power/power.capnp)). The answer is one end of an event pair. The
+service watches the other end, and the hold lasts until that end sees
+`kSignalPeerClosed`: closing the handle releases it, and so does the holder ending
+for any reason, since the kernel closes a process's handles as it ends, so a program
+that crashes holding one leaves nothing held. An end passed to another process takes
+the hold with it, still listed under the program that took it.
+
+There are two kinds:
+
+- **`machine`** keeps the machine from [sleeping when idle](#sleeping-when-idle). The
+  screen still goes dark on its own timeout.
+- **`display`** keeps the screen from [going dark when
+  idle](windows.md#display-blanking), and the machine with it, while the holder shows
+  a window: one on screen, in a workspace a display in use shows, not behind another
+  window that is fullscreen, and not while the session is locked. Until then it holds
+  nothing, so a video player whose workspace is not shown keeps nothing on. Power
+  tells the compositor which programs hold the display (`Compositor.holdDisplay`), by
+  the Loader sessions the compositor also knows windows' programs by, and follows
+  which of them show one (`Compositor.displayHolders`), both in
+  [window.capnp](compositor/window.capnp).
+
+Holds are about idleness only. Neither kind keeps the machine up when the lid closes,
+a button is pressed or someone chooses Sleep, lights a dark screen, or keeps a closed
+lid's display lit. When the last hold in effect ends, both countdowns start over from
+then, as if input had arrived, so the screen does not go dark the moment a long video
+ends.
+
+A reason says what the holder is doing, such as "playing a video", in 1 to 160 bytes
+of UTF-8, and a program may have 16 holds at once across its connections
+([holds.h](power/holds.h)). `holders`, on `power` and `power.status`, lists them
+oldest first: the program's name as the Loader gives it, the reason, when it was taken
+and whether it applies now, and `watch` reports `holdersChanged` when any of that
+changes. `battery` prints them, and the [bar's battery](#the-battery-on-the-bar) ends
+its tooltip with them; both phrase each as `describe` in
+[base/power.h](../user-include/base/power.h) does. The log records each hold as it is
+taken.
+
+Holds last only as long as the service. If Power ends, every holder's end sees
+`kSignalPeerClosed`, the compositor drops the display's holders with Power's
+connection, and the restarted service has none; it does not take them again for the
+holders.
+
+The suite's `usePowerHolds` ([apps/testsuite/holds.cpp](../apps/testsuite/holds.cpp))
+checks the listing, the refusals, the limit, release on closing, and a display hold
+following a window it opens and closes. `useIdleSleep` checks that a hold keeps the
+x86-64 machine from sleeping when idle; see [Testing](#testing).
 
 ## Batteries and the AC adapter
 
@@ -307,7 +359,9 @@ show its power state.
 Its tooltip gives the charge and power state, the AC adapter's status, the reported
 model and serial, the remaining, full and design capacities, the full capacity as a
 percentage of the design's, the rate, the estimated time to full or remaining while
-charging or discharging, and the voltage. Missing readings are left out or said to
+charging or discharging, and the voltage, and ends with the
+[holds](#holding-the-machine-awake), one to a line. It is published again whenever they
+change; a machine without a battery shows no item, and so no holds on the bar. Missing readings are left out or said to
 be unknown; a rate in mA stays in mA when the voltage is unknown. Pressing the icon
 does nothing. [item.h](power/item.h) describes it, so the build machine tests it.
 
@@ -315,7 +369,8 @@ does nothing. [item.h](power/item.h) describes it, so the build machine tests it
 
 On battery, `battery --sample SECONDS [--every SECONDS]` measures what the
 machine draws, in watts, so a power change can be compared before and after.
-Plain `battery` shows each battery's reading once. Source:
+Plain `battery` shows each battery's reading once, and then each
+[hold](#holding-the-machine-awake) with how many minutes it has been held. Source:
 [apps/power/battery.cpp](../apps/power/battery.cpp).
 
 A sample reports three figures, all taken from the fuel gauge through `_BST`:
@@ -386,7 +441,11 @@ Several grants are involved, and none can be claimed by the caller.
   `shutdown` and `sysinstall` declare it. Any of them can stop or suspend the
   machine; the service does not distinguish between its callers. Opening
   `power.status` needs `power.status`, and stops nothing: it reads the batteries,
-  the AC adapter and the stage, and watches for their changes.
+  the AC adapter, the stage and the holds, and watches for their changes.
+- Opening `power.hold` needs `power.hold`, which a bundle may declare
+  ([what a bundle may use](../library/loader.md#what-a-bundle-may-use)). It holds the
+  machine or the screen awake, and does nothing else. Every hold is listed under its
+  program's name, which is how a person finds a program holding more than it should.
 
 See [Declared use](../library/loader.md#declared-use).
 
@@ -437,9 +496,10 @@ the refusal described below. `useSuspend`
 through `suspend` and prints `SUSPEND requested` first, which makes sure the
 harness is connected to QMP. From then on the harness answers every `SUSPEND`
 event from QEMU by waiting a second and sending `system_wakeup`. `useIdleSleep`
-sets `system.power.sleepOnAC` to fifteen seconds, which a QEMU machine uses since
-it has no AC adapter, waits for the suspend the Power service then starts, and
-puts the setting back. QEMU resets every device on
+holds the machine awake, sets `system.power.sleepOnAC` to six seconds, which a QEMU
+machine uses since it has no AC adapter, checks that nothing sleeps for twice that,
+releases the hold, waits for the suspend the Power service then starts, and puts the
+setting back. QEMU resets every device on
 waking, so every driver's resume runs. After waking the test checks that the
 monotonic clock did not count the sleep and the realtime clock did, and writes,
 syncs and reads back a file on the data volume, and every test after it runs on

@@ -6,11 +6,13 @@
  *   The battery on the bar
  *   Desktop Core Program
  **********************************************************/
+#include "holds.h"
 #include "item.h"
 
 #include <cstdio>
 
-// The bar's battery on the build machine: what its icon shows and what its tooltip says.
+// The bar's battery on the build machine: what its icon shows and what its tooltip says, and the
+// bookkeeping of holds that the tooltip lists.
 namespace {
 using namespace desktop;
 
@@ -82,6 +84,52 @@ int main() {
         "a full battery without mains shows its percentage");
   battery.charging = true;
   check(power::supply(battery, true) == bar::Supply::Charging, "a charging battery shows the bolt");
+
+  // What holds the machine awake ends the tooltip, oldest first, and a display hold whose program
+  // shows no window says so.
+  std::vector<power::Holder> holders = {
+      {.application = "Audio", .reason = "playing sound from Viewer"},
+      {.application = "Viewer",
+       .reason = "playing a video",
+       .kind = power::HoldKind::kDisplay,
+       .inEffect = false},
+  };
+  state = power::batteryItem(&battery, true, true, holders);
+  check(says(state, "Audio keeps the machine awake: playing sound from Viewer\nViewer would keep "
+                    "the screen on, but shows no window: playing a video"),
+        "the tooltip lists the holders");
+  holders[1].inEffect = true;
+  check(power::describe(holders[1]) == "Viewer keeps the screen on: playing a video",
+        "a display hold in effect keeps the screen on");
+  check(!says(power::batteryItem(&battery, true, true), "keeps"),
+        "without holders the tooltip lists none");
+
+  // The service's bookkeeping: a program's display holds apply while it shows a window, any hold
+  // in effect keeps the machine awake, and a program's holds are limited.
+  power::Holds holds;
+  check(!holds.awake(), "no holds keep nothing awake");
+  auto screen = holds.add(7, power::HoldKind::kDisplay, "playing a video", "Viewer", 1);
+  check(!holds.awake() && !holds.holders()[0].inEffect,
+        "a display hold from a program showing no window keeps nothing awake");
+  check(holds.displaySessions() == std::vector<uint64_t>{7}, "the compositor is told the program");
+  uint64_t showing[] = {7};
+  check(holds.show(showing) && holds.awake() && holds.holders()[0].inEffect,
+        "once the program shows a window its display hold applies");
+  check(!holds.show(showing), "the same programs showing change nothing");
+  auto machine = holds.add(9, power::HoldKind::kMachine, "copying files", "Files", 2);
+  holds.add(7, power::HoldKind::kDisplay, "presenting", "Viewer", 3);
+  check(holds.displaySessions() == std::vector<uint64_t>{7} && holds.holders().size() == 3 &&
+            holds.holders()[2].inEffect,
+        "a program holding twice is named once, and a new hold sees what it shows");
+  check(holds.show({}) && holds.awake(), "a machine hold applies whatever shows");
+  check(holds.remove(machine) && !holds.remove(machine) && !holds.awake(),
+        "releasing a hold forgets it once");
+  check(holds.remove(screen) && holds.holders().size() == 1, "releasing leaves the others");
+  for (size_t index = holds.holders().size(); index < power::Holds::kMostPerProgram; ++index) {
+    check(holds.room(7), "a program may hold up to the limit");
+    holds.add(7, power::HoldKind::kMachine, "holding", "Viewer", 4);
+  }
+  check(!holds.room(7) && holds.room(9), "the limit is each program's own");
 
   if (failures) {
     printf("%d check(s) failed.\n", failures);

@@ -757,6 +757,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `open:entries` | Given: launch entries it keeps for itself, which open only it ([kept entries](../services/open.md#kept-entries)) |
 | `keys`, `keys:ssh`, `keys:password` and the scopes below them | Given: the [key sheet](../services/policy.md#keys) asks the first time it uses each key or password |
 | `keys:secret` and the scopes below it | Given: its own [secrets](../services/keys.md#secrets), which no other application is given |
+| `power.hold` | Given: keeping the machine awake, or the screen while it shows a window, which the [lists of holders](../services/power.md#holding-the-machine-awake) name it for |
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `network:internet`, `network:local` | Asked |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |

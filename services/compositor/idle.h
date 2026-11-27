@@ -32,6 +32,12 @@ public:
   // Input arrived at `now`. True if it wakes the screen. A closed lid keeps it blank.
   bool touch(uint64_t now);
 
+  // Whether a program holding the display shows a window (Power.hold), which keeps the screen from
+  // blanking when idle. It does not light a blank screen, and a closed lid blanks regardless. The
+  // countdown starts over when the hold ends, as if input had arrived then, so the screen does not
+  // go dark the moment a long video ends. True if the deadline changed.
+  bool hold(bool held, uint64_t now);
+
   // A lid reading. True if the desired blank state changed. Closing blanks even with no timeout;
   // reopening lights it and starts a fresh countdown, without swallowing the next input batch.
   // Repeated readings leave the countdown alone.
@@ -53,7 +59,7 @@ public:
   // anyone could see.
   bool passScroll() const { return !waking_; }
 
-  // When the screen should blank, or nothing if it never will: already blank, or no timeout.
+  // When the screen should blank, or nothing if it never will: already blank, held, or no timeout.
   std::optional<uint64_t> deadline() const;
 
   // True if the deadline has passed at `now`, and the screen is now blank. The caller then blanks
@@ -65,7 +71,8 @@ public:
 
   bool blank() const { return blank_; }
 
-  // When input last arrived or the lid last opened, or when this was made if neither has.
+  // When input last arrived, the lid last opened or a hold ended, or when this was made if none
+  // has.
   uint64_t last() const { return last_; }
 
 private:
@@ -75,6 +82,7 @@ private:
   uint64_t last_;
   bool blank_ = false;
   bool lidClosed_ = false;
+  bool held_ = false;
 
   // Whether this batch woke the screen or arrived while the lid was closed.
   bool waking_ = false;

@@ -457,11 +457,12 @@ int useSuspend(const std::string &dataRoot) {
 #endif
 }
 
-// Has the Power service suspend the machine for having had no input: sets system.power.sleepOnAC to
-// fifteen seconds, which a machine without an AC adapter, as QEMU's are, uses, and waits for the
+// Has the Power service suspend the machine for having had no input: holds the machine awake, sets
+// system.power.sleepOnAC to six seconds, which a machine without an AC adapter, as QEMU's are,
+// uses, checks that nothing sleeps while it is held, then releases the hold and waits for the
 // suspend. Nothing in the suite types or points, so the compositor has been idle long enough
-// already, and the suspend starts as soon as Power follows the setting. The setting is put back
-// as soon as the machine wakes, before its next fifteen seconds run out.
+// already, and the suspend comes once the countdown that the release starts over runs out. The
+// setting is put back as soon as the machine wakes, before its next six seconds run out.
 //
 // Only on x86-64 under the harness, for the same reasons as useSuspend.
 int useIdleSleep() {
@@ -508,24 +509,53 @@ int useIdleSleep() {
     rpc::Power::Client power(transport);
     transport.start();
 
+    // Held before the setting changes, so nothing sleeps until the hold is released
+    // (services/power.md#holding-the-machine-awake).
+    auto hold = power.holdRequest();
+    hold.setKind(::HoldKind::MACHINE);
+    hold.setReason("testing idle sleep");
+    auto held = co_await hold.send();
+    if (!held.ok()) {
+      base::logError("Idle sleep: holding the machine failed with %ld.",
+                     static_cast<long>(held.status()));
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+    auto holding = held.handles.hold.take();
+
     // Watching before the setting changes, so the suspend it causes is the one followed.
     executor.spawn(followSuspend(power, refuses, "the idle suspend", settled, failures,
                                  [&executor] { executor.stop(); }));
 
+    // Six seconds.
     settings::Diagnostic error;
-    if (!store.set("sleepOnAC", settings::Value(0.25), error) || !store.save(error)) {
+    if (!store.set("sleepOnAC", settings::Value(0.1), error) || !store.save(error)) {
       base::logError("Idle sleep: setting sleepOnAC failed: %s.", error.format().c_str());
       ++failures;
       executor.stop();
       co_return;
     }
 
-    // Power follows the setting within a moment and the suspend takes seconds; a minute means
-    // something is stuck.
+    // Past the timeout, the hold has kept the machine up.
+    timer.setAfter(std::chrono::microseconds(12'000'000));
+    co_await base::Awaitable(executor, timer.handle());
+    auto stage = co_await power.statusRequest().send();
+    if (settled || !stage.ok() || (stage.results().getStage() != ::Power::Stage::IDLE)) {
+      base::logError("Idle sleep: the machine began to sleep while it was held.");
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    // Released, the countdown starts over, and the suspend comes once it runs out. Power follows
+    // the release within a moment and the suspend takes seconds; a minute means something is
+    // stuck.
+    holding = {};
     timer.setAfter(std::chrono::microseconds(60'000'000));
     co_await base::Awaitable(executor, timer.handle());
     if (!settled) {
-      base::logError("Idle sleep: no suspend finished within a minute of the setting changing.");
+      base::logError("Idle sleep: no suspend finished within a minute of the hold's release.");
       ++failures;
       executor.stop();
     }

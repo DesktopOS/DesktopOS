@@ -15,7 +15,8 @@
 #include <optional>
 #include <string_view>
 
-// Shows each battery's charge, and with --sample measures the machine's draw over a period.
+// Shows each battery's charge and what holds the machine awake, and with --sample measures the
+// machine's draw over a period.
 //
 // A sample reports up to three figures. The mean of the firmware's present rate follows changes
 // quickly but is whatever average the fuel gauge keeps, and some firmware never reports it while
@@ -32,7 +33,8 @@ using desktop::power::Battery;
 int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out, "usage: battery [--package] [--sample SECONDS] [--every SECONDS]\n");
-  fprintf(out, "  Shows each battery's charge and the rate it is charging or discharging at.\n");
+  fprintf(out, "  Shows each battery's charge and the rate it is charging or discharging at, and\n"
+               "  what keeps the machine or the screen awake.\n");
   fprintf(out, "  --package         the processor package's power from its energy counters\n");
   fprintf(out,
           "  --sample SECONDS  read for this long, one line per reading, then the average draw\n");
@@ -74,6 +76,16 @@ const char *state(const Battery &battery) {
     return "discharging";
   }
   return "idle";
+}
+
+// What keeps the machine or the screen awake, and for how long; nothing when nothing does.
+void showHolders(const std::vector<desktop::power::Holder> &holders) {
+  auto at = static_cast<uint64_t>(now() * 1e6);
+  for (const auto &holder : holders) {
+    auto minutes = (at > holder.since ? at - holder.since : 0) / 60'000'000;
+    printf("%s (%llu min)\n", desktop::power::describe(holder).c_str(),
+           static_cast<unsigned long long>(minutes));
+  }
 }
 
 void show(const desktop::power::Status &status) {
@@ -366,8 +378,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (status.batteries.empty()) {
     printf("No battery.\n");
-    return 0;
+  } else {
+    show(status);
   }
-  show(status);
+  showHolders(status.holders);
   return 0;
 }

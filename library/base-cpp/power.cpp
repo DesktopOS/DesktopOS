@@ -70,6 +70,25 @@ base::Task readStatusFrom(base::Executor &executor, rpc::PowerStatus::Client &po
                    static_cast<long>(answer.status()));
   }
 
+  if (ok) {
+    auto held = co_await power.holdersRequest().send();
+    if (held.ok()) {
+      for (auto reading : held.results().getHolders()) {
+        into.holders.push_back({
+            .application = reading.getApplication().cStr(),
+            .reason = reading.getReason().cStr(),
+            .since = reading.getSince(),
+            .kind =
+                reading.getKind() == ::HoldKind::DISPLAY ? HoldKind::kDisplay : HoldKind::kMachine,
+            .inEffect = reading.getInEffect(),
+        });
+      }
+    } else {
+      base::logError("Reading what holds the machine awake failed with %ld.",
+                     static_cast<long>(held.status()));
+    }
+  }
+
   executor.stop();
 }
 

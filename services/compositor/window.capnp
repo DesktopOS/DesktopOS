@@ -797,8 +797,9 @@ interface Compositor {
   # services/windows.md, Where windows go back to.
   resetWorkspace @11 (workspace :UInt32) -> ();
 
-  # How long it has been since the last keyboard or pointer input, a brightness key or the machine
-  # waking, in microseconds; counted from the compositor's start before any. The monotonic clock it
+  # How long it has been since the last keyboard or pointer input, a brightness key, the machine
+  # waking or a display hold ending (holdDisplay), in microseconds; counted from the compositor's
+  # start before any. The monotonic clock it
   # is measured on does not count time asleep. The Power service suspends the machine by it; see
   # services/power.md, Sleeping when idle.
   idle @12 () -> (microseconds :UInt64);
@@ -930,6 +931,19 @@ interface Compositor {
   # differs from the current generation, and otherwise waits for a change, as outputs does.
   # Settings shows them on its Mouse page. See services/windows.md, Mouse and touchpad settings.
   pointers @29 (since :UInt32) -> (pointers :List(PointerUse), generation :UInt32);
+
+  # The programs holding the screen lit (Power.hold with `display`), by their Loader sessions,
+  # replacing those the last call named. While one of them shows a window the screen does not go
+  # dark when idle; once none does, the countdown starts over. The Power service calls it whenever
+  # its holds change. kAccessDenied without `windows:desktop`. See services/windows.md, Display
+  # blanking.
+  holdDisplay @30 (sessions :List(UInt64)) -> ();
+
+  # Which of the programs holdDisplay named show a window, answered at once when `seen` is not the
+  # current count, and otherwise once that changes. A window shows while it is on screen: in a
+  # workspace a display in use shows, not behind a fullscreen window, and not while the session is
+  # locked. kAccessDenied without `windows:desktop`.
+  displayHolders @31 (seen :UInt64) -> (count :UInt64, showing :List(UInt64));
 }
 
 interface Window {
