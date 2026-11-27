@@ -238,8 +238,13 @@ interface DeviceProvider {
   # (Provider.connect in services/loader/service_registry.capnp): its session, its program's name
   # and the `devices` scopes it declared. A driver that limits what each caller may take, or stops
   # serving one, uses these. They are zero and empty for the manager's own opens.
+  #
+  # `payer` is the caller's process as the Loader passed it to the manager, by a handle carrying
+  # kCharge, kDuplicate and kTransfer: the account a driver charges the memory it allocates for this
+  # connection to, as the AMD driver charges a GPU context's system memory. Absent for the
+  # manager's own opens and the Loader's. See kernel/memory/memory.md#charging-a-services-clients.
   connect @0 (client :UInt32 $Rpc.handle(channel), class :Text, session :UInt64,
-              application :Text, scopes :List(Text)) -> ();
+              application :Text, scopes :List(Text), payer :UInt32 $Rpc.handle(process)) -> ();
 
   # The device disappeared. Stop new work, cancel outstanding work, and reply once no operation can
   # still touch it.

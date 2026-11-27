@@ -95,8 +95,9 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
   the Loader may hold four contexts, and the last two of the device's fourteen VMIDs are kept for
   programs that may open the display: the compositor holds one, and two while a context a reset
   lost still has buffers on the screen. Frame buffer memory is shared, with a share kept for the
-  display's clients, and system memory is charged to each context's payer, within a limit per
-  context ([Each context's memory](#each-contexts-memory)). VirtioGpu has no such limits.
+  display's clients, and system memory is charged to the program that opened the connection each
+  context was made through, within a limit per context
+  ([Each context's memory](#each-contexts-memory)). VirtioGpu has no such limits.
 - **Hardening.** The per-VMID GDS, GWS and OA ranges and shader memory bases are programmed for VMID
   0 only, which amdgpu sets for every VMID; and an attached resource is writable by whoever holds
   it.
@@ -160,9 +161,13 @@ memory:
   keeps it until it frees it. Mesa asks for VRAM with GTT as the fallback (RADV by default,
   radeonsi on an APU), so a context that finds the heap taken goes on in system memory, which on
   an APU is the same memory. The carve-out is no process's memory, so it counts against no page limit.
-- **GTT is charged to the client.** `Gpu.createContext` takes a payer, normally the caller, and
-  every page of system memory the context allocates is charged to it with `pagesetCharge`, so its
-  page limit and the out-of-memory killer count it against the client rather than the driver.
+- **GTT is charged to the client.** Every page of system memory a context allocates is charged
+  with `pagesetCharge` to its payer: the program that opened the connection it was made through,
+  the `gpu` device or the display whose accelerator it is, which the Device Manager passes on
+  with the connection
+  ([charging a service's clients](../kernel/memory/memory.md#charging-a-services-clients)). Its
+  page limit and the out-of-memory killer then count it against the client rather than the
+  driver, and a context whose payer has ended can allocate no more.
   The pages stay charged to that payer while any context holds the buffer, and move to the
   driver if the payer exits first, as the driver maps them too
   ([pageset charges](../kernel/memory/memory.md#pageset-charges)). Each context may hold half

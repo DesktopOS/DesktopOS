@@ -32,13 +32,13 @@ interface Gpu {
   # work done off the GPU's rings. Context and resource channels are capabilities, not numeric
   # device ids.
   #
-  # `payer` is the process the context's memory is charged to where the driver allocates it from
-  # the machine's memory, normally the caller itself, by a handle carrying kCharge; without one
-  # the call fails with kAccessDenied. See drivers/gpu.md.
+  # Where the driver allocates the context's memory from the machine's memory, it charges it to
+  # the program that opened the device this connection reached (`payer` in DeviceProvider.connect,
+  # services/devicemanager/device.capnp), whoever holds the channel now. See drivers/gpu.md.
   #
   # `progress` is one read-only page laid out as <gpu/progress.h>'s desktop_gpu_progress, which
   # the driver updates as this context's submissions complete.
-  createContext @1 (name :Text, timelines :UInt32, payer :UInt32 $Rpc.handle(process))
+  createContext @1 (name :Text, timelines :UInt32)
                    -> (context :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuContext"),
                        progress :UInt32 $Rpc.handle(pageset));
 

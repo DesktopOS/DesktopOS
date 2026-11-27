@@ -84,7 +84,7 @@ program drawing large or many windows is then what its page limit and the out-of
 killer count them against; see
 [pageset charges](../kernel/memory/memory.md#pageset-charges). The window's dialogs and
 popups share its payer. On the GPU a buffer is allocated through the compositor's GPU
-context, and one in system memory is charged to the compositor as that context's payer, so it
+context, and one in system memory is charged to the compositor, which opened the GPU, so it
 passes the charge on the same way; frame buffer memory is no process's
 ([Each context's memory](../drivers/gpu.md#each-contexts-memory)).
 

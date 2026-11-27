@@ -140,6 +140,7 @@ killer count it against:
 | Network | each socket's rings, and an accepted connection's to the listener's payer ([network.md](../../services/network.md#sockets)) |
 | Audio | each stream's sample pool ([audio.md](../../services/audio.md)) |
 | TmpFs | each file in `/tmp`, through Vfs, which passes the payer of the connection a mount is for with `FileSystem.mount` ([files.md](../../services/files.md#temporary-files)) |
+| AMD GPU driver | each GPU context's buffers in system memory, through the Device Manager, which passes the payer of the connection it opens a device for with `DeviceProvider.connect` ([drivers/gpu.md](../../drivers/gpu.md#each-contexts-memory)) |
 
 Only pagesets that grow with what the client asks for are charged this way. What a service
 keeps in its own heap for a connection stays the service's: a heap per connection would cost
@@ -147,12 +148,9 @@ more than the out-of-memory killer's better aim saves. A connection's payer is w
 it, so a channel handed to another program goes on charging the opener: a file a shell
 creates for `cmd > /tmp/out` is the shell's, however much `cmd` writes to it.
 
-The AMD GPU driver charges the system memory each GPU context allocates to the process
-`Gpu.createContext` names ([drivers/gpu.md](../../drivers/gpu.md#each-contexts-memory)) rather
-than to a connection's payer, since a device connection passes through the Device Manager,
-which does not yet carry the payer on. Device Manager DMA pools stay the Device Manager's: a
-driver's manifest sizes its pool, a few megabytes at most, and the Device Manager is the
-driver's client rather than the other way round.
+Device Manager DMA pools stay the Device Manager's: a driver's manifest sizes its pool, a few
+megabytes at most, and the Device Manager is the driver's client rather than the other way
+round.
 
 ### When the payer exits
 

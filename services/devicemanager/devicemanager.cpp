@@ -1482,13 +1482,14 @@ public:
   }
 
   desktop::base::rpc::Handled open(OpenContext context) override {
-    return openFor(std::move(context), 0, {}, {});
+    return openFor(std::move(context), 0, {}, {}, nullptr);
   }
 
-  // Opens the device for a caller whose session, program and `devices` scopes the Loader named,
-  // which the driver is told.
+  // Opens the device for a caller whose session, program, `devices` scopes and process the Loader
+  // named, which the driver is told. `payer` is null for the manager's own opens and the Loader's.
   desktop::base::rpc::Handled openFor(OpenContext context, uint64_t session,
-                                      std::string application, std::vector<std::string> scopes) {
+                                      std::string application, std::vector<std::string> scopes,
+                                      std::shared_ptr<const desktop::base::Process> payer) {
     std::string wanted = context.params().getName().cStr();
 
     auto found = find(wanted);
@@ -1511,6 +1512,16 @@ public:
     auto given = request.initScopes(static_cast<unsigned>(scopes.size()));
     for (unsigned index = 0; index < scopes.size(); ++index) {
       given.set(index, scopes[index]);
+    }
+    if (payer) {
+      try {
+        request.handles.payer =
+            payer->duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kDuplicate |
+                             desktop::ProcessRights::kTransfer);
+      } catch (const std::exception &) {
+        context.fail(desktop::SystemCallError::kNoMemory);
+        co_return;
+      }
     }
 
     auto response = co_await request.send();
@@ -2251,9 +2262,11 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
 class CallerRegistry final : public desktop::rpc::DeviceRegistry::Service {
 public:
   CallerRegistry(Manager &manager, uint64_t session, std::string application,
-                 std::vector<std::string> scopes)
+                 std::vector<std::string> scopes, desktop::base::Process payer)
       : manager_(manager), session_(session), application_(std::move(application)),
-        scopes_(std::move(scopes)) {}
+        scopes_(std::move(scopes)),
+        payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
+                             : nullptr) {}
 
   desktop::base::rpc::Handled list(ListContext context) override {
     return manager_.list(std::move(context));
@@ -2276,7 +2289,7 @@ public:
         return {};
       }
     }
-    return manager_.openFor(std::move(context), session_, application_, scopes_);
+    return manager_.openFor(std::move(context), session_, application_, scopes_, payer_);
   }
 
   desktop::base::rpc::Handled rescan(RescanContext context) override {
@@ -2321,6 +2334,9 @@ private:
   const uint64_t session_;
   const std::string application_;
   const std::vector<std::string> scopes_;
+  // The caller's process, which each driver it opens is given to charge the connection's memory
+  // to. Null for the Loader's own opens.
+  const std::shared_ptr<const desktop::base::Process> payer_;
 };
 
 // Called by the Loader when someone opens the name this process declares.
@@ -2341,9 +2357,9 @@ public:
     });
 
     Caller caller;
-    caller.registry = std::make_unique<CallerRegistry>(manager_, context.params().getSession(),
-                                                       context.params().getApplication().cStr(),
-                                                       std::move(scopes));
+    caller.registry = std::make_unique<CallerRegistry>(
+        manager_, context.params().getSession(), context.params().getApplication().cStr(),
+        std::move(scopes), desktop::base::Process(context.paramHandles.payer.take()));
     caller.server = std::make_unique<desktop::rpc::DeviceRegistry::Server>(
         executor_, context.paramHandles.client.take(), *caller.registry);
     caller.server->start();

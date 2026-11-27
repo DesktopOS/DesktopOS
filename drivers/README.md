@@ -417,7 +417,8 @@ function's BAR indices remain stable, including empty BARs.
 `DeviceProvider.connect` creates a class-interface connection for each caller, and names the
 caller as the Loader named it to the Device Manager: its session, its program and the `devices`
 scopes it declared, for a driver that limits or stops serving each program, as the AMD GPU driver
-does.
+does. It also passes the caller's process on, for a driver to charge the memory it allocates for
+the connection to ([charging a service's clients](../kernel/memory/memory.md#charging-a-services-clients)).
 The Device Registry lists and opens names such as `block/0` and `entropy/0`.
 A class interface is one Cap'n Proto interface per channel. See
 [devicemanager.capnp](../services/devicemanager/device.capnp).

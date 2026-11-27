@@ -20,7 +20,6 @@
 #include <base/interrupt.h>
 #include <base/log.h>
 #include <base/pageset.h>
-#include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/futex.h>
@@ -1939,15 +1938,6 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    // Required as Gpu.createContext says, though nothing this driver allocates for a context comes
-    // from the machine's memory but its progress page.
-    desktop::base::Process payer(context.paramHandles.payer.take());
-    if (!payer.valid() || !desktop::hasRights(payer.info().rights.as<desktop::ProcessRights>(),
-                                              desktop::ProcessRights::kCharge)) {
-      context.fail(desktop::SystemCallError::kAccessDenied);
-      co_return;
-    }
-
     auto pair = desktop::base::Channel::create();
     auto id = device_.nextContextId++;
     if (!id) {

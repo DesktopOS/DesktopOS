@@ -32,6 +32,10 @@ struct Client {
   // Whether the caller may open the display, as only system programs such as the compositor may.
   // Such a client is not limited in contexts and may take the VMIDs kept back from the others.
   bool display = false;
+  // The process its contexts' system memory is charged to: the program that opened the gpu
+  // device, or the display whose accelerator this is, as the Device Manager passed it on. Null for
+  // the manager's own opens, whose memory stays the driver's.
+  Payer payer;
 };
 
 // The Gpu interface over the amdgpu native-context protocol: the capset libdrm would describe the
@@ -62,10 +66,10 @@ public:
   // display's clients (`display`), and what is left of it once the display's share is kept for
   // anyone else's.
   base::rpc::Handled capabilities(CapabilitiesContext context, bool display);
-  // Refused without a payer holding kCharge (kAccessDenied) or if the client's program is barred
-  // (kAccessDenied), or, for a client not the display's, if it holds kContextsPerClient already or
-  // only the VMIDs kept for the display are left (kNotReady, as when none is left). The context's
-  // system memory is charged to the payer.
+  // Refused if the client's program is barred (kAccessDenied), or, for a client not the display's,
+  // if it holds kContextsPerClient already or only the VMIDs kept for the display are left
+  // (kNotReady, as when none is left). The context's system memory is charged to the client's
+  // payer.
   base::rpc::Handled createContext(CreateContextContext context, bool presents, Client client);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
   base::rpc::Handled powerReport(PowerReportContext context);

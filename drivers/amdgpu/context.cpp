@@ -48,7 +48,7 @@ uint32_t VmidPool::available() const {
 }
 
 Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
-                 base::DeviceRef device, base::Process payer)
+                 base::DeviceRef device, Payer payer)
     : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), device_(device),
       payer_(std::move(payer)), tables_(heap) {
   changed();
@@ -58,8 +58,7 @@ void Context::changed() { generation_ = ++lastGeneration; }
 
 std::unique_ptr<Context> Context::create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
                                          VmidPool &vmids, const Limits &limits,
-                                         base::DeviceRef device, base::Process payer,
-                                         const char *&reason) {
+                                         base::DeviceRef device, Payer payer, const char *&reason) {
   std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits, device, std::move(payer)));
   context->videoHub_ = videoHub;
   if (!context->tables_.valid()) {
@@ -174,8 +173,8 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
                                MemoryCache::kWriteBack, 0, buffer->mapping_.start()));
       // The client pays for what it has the driver allocate, so its page limit and the
       // out-of-memory killer count the pages against it rather than the driver.
-      if (payer_.valid()) {
-        buffer->pages_.charge(payer_.handle());
+      if (payer_) {
+        buffer->pages_.charge(payer_->handle());
       }
     } catch (const std::exception &) {
       return nullptr;

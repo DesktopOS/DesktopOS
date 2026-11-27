@@ -8,7 +8,6 @@
 #include <base/files.h>
 #include <base/log.h>
 #include <base/pageset.h>
-#include <base/process.h>
 #include <base/readiness.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -271,17 +270,6 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
   auto request = gpu.client->createContextRequest();
   request.setName(name);
   request.setTimelines(timelines);
-  // This process pays for the memory the driver allocates for the context. The handle lets the
-  // driver make it do so and nothing else; kTransfer is only what sending it takes.
-  try {
-    request.handles.payer =
-        desktop::base::ProcessRef(desktop::kCurrentProcess)
-            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
-  } catch (const std::exception &error) {
-    desktop::base::logWarning("Creating GPU context %s failed: %s", name, error.what());
-    done.signal();
-    co_return;
-  }
   auto created = co_await request.send();
   if (created.ok()) {
     auto context = std::make_unique<desktop_gpu_context>();

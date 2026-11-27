@@ -587,12 +587,12 @@ protected:
 // answers them as a display, whose accelerator is the GPU behind the gate, or, for the gpu device
 // it presents, as that GPU. Each gpu connection names its caller, as the Device Manager does, so
 // the server can limit and blame each client; the display's accelerator serves only programs that
-// may open the display.
-class Callers : public rpc::DeviceProvider::Service {
+// may open the display. Each connection's contexts are charged to the program that opened it,
+// which the Device Manager passes with the connection.
+class Callers : public rpc::DeviceProvider::Service, public Accelerators {
 public:
   Callers(base::Executor &executor, Suspendable &device)
-      : executor_(executor), device_(device), gate_(executor),
-        displayGpu_(gate_, true, Client{.display = true}) {}
+      : executor_(executor), device_(device), gate_(executor) {}
 
   // Refused (kNotFound) when the device cannot be brought back; see Suspend and resume in the
   // README.
@@ -619,7 +619,8 @@ public:
         return caller.server->finished() && caller.server->idle();
       });
       Client client{.session = context.params().getSession(),
-                    .application = context.params().getApplication().cStr()};
+                    .application = context.params().getApplication().cStr(),
+                    .payer = payerOf(context)};
       for (auto scope : context.params().getScopes()) {
         client.display = client.display || (std::string_view(scope.cStr()) == "display");
       }
@@ -639,29 +640,51 @@ public:
     // Callers that have gone, swept here since a connection is the next thing to happen. A server
     // goes once idle too, and the Display.outputs calls a caller left waiting are dropped first,
     // or it never would be.
-    std::erase_if(servers_, [this](const auto &server) {
-      if (!server->finished()) {
+    std::erase_if(servers_, [this](const DisplayCaller &caller) {
+      if (!caller.server->finished()) {
         return false;
       }
-      display_->forget(server->transport());
-      return server->idle();
+      display_->forget(caller.server->transport());
+      return caller.server->idle();
     });
-    auto server = std::make_unique<rpc::Display::Server>(
+    DisplayCaller caller;
+    caller.payer = payerOf(context);
+    caller.server = std::make_unique<rpc::Display::Server>(
         executor_, context.paramHandles.client.take(), *display_);
-    server->start();
-    servers_.push_back(std::move(server));
+    caller.server->start();
+    servers_.push_back(std::move(caller));
     context.reply();
     co_return;
+  }
+
+  // The accelerator asked for on a display connection presents, and charges its contexts to the
+  // connection's payer. The service outlives the connection if its caller keeps the accelerator.
+  std::unique_ptr<rpc::Gpu::Service> accelerate(const base::rpc::Server &caller) override {
+    auto found = std::find_if(servers_.begin(), servers_.end(), [&caller](const auto &server) {
+      return &server.server->transport() == &caller;
+    });
+    return std::make_unique<GpuFront>(
+        gate_, true,
+        Client{.display = true, .payer = (found == servers_.end()) ? nullptr : found->payer});
   }
 
   void show(AmdDisplay &display) { display_ = &display; }
 
   Gate &gate() { return gate_; }
 
-  // What the display's accelerator serves.
-  rpc::Gpu::Service &displayGpu() { return displayGpu_; }
-
 private:
+  // The process a connection's memory is charged to, null if it carries none.
+  static Payer payerOf(ConnectContext &context) {
+    base::Process payer(context.paramHandles.payer.take());
+    return payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr;
+  }
+
+  // A display connection's server and the process that opened it.
+  struct DisplayCaller {
+    std::unique_ptr<rpc::Display::Server> server;
+    Payer payer;
+  };
+
   // A gpu connection's server and the front naming its caller, destroyed server first since it
   // refers to the front.
   struct GpuCaller {
@@ -672,9 +695,8 @@ private:
   base::Executor &executor_;
   Suspendable &device_;
   Gate gate_;
-  GpuFront displayGpu_;
   AmdDisplay *display_ = nullptr;
-  std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
+  std::vector<DisplayCaller> servers_;
   std::vector<GpuCaller> gpuServers_;
 };
 
@@ -1257,8 +1279,7 @@ private:
     if (base::commandLineOption(kPanelOffOption) != "0") {
       panelOutput_->onSwitch([this](bool on) { return switchPanel(on); });
     }
-    display_ =
-        std::make_unique<AmdDisplay>(executor_, *presenter_, *panelOutput_, callers_.displayGpu());
+    display_ = std::make_unique<AmdDisplay>(executor_, *presenter_, *panelOutput_, callers_);
     callers_.show(*display_);
     giveCursorMemory();
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",

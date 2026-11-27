@@ -601,15 +601,6 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
-  // Required, and checked here rather than when the first buffer is charged, so a client that
-  // cannot pay finds out from the call that set it up.
-  base::Process payer(context.paramHandles.payer.take());
-  if (!payer.valid() ||
-      !hasRights(payer.info().rights.as<ProcessRights>(), ProcessRights::kCharge)) {
-    context.fail(SystemCallError::kAccessDenied);
-    co_return;
-  }
-
   co_await device_.untilAwake();
   if (device_.failed) {
     context.fail(SystemCallError::kNoCall);
@@ -650,7 +641,7 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
   }
 
   const char *reason = nullptr;
-  auto native = NativeContext::create(device_, client.display, std::move(payer), reason);
+  auto native = NativeContext::create(device_, client.display, client.payer, reason);
   if (!native) {
     base::logWarning("No GPU context for %s: %s.", name.cStr(), reason);
     context.fail(SystemCallError::kNotReady);

@@ -1277,8 +1277,8 @@ bool subsampled(const Connector &connector, const display::Timing &timing,
 }
 
 AmdDisplay::AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
-                       rpc::Gpu::Service &gpu)
-    : executor_(executor), presenter_(presenter), panel_(panel), gpu_(gpu),
+                       Accelerators &accelerators)
+    : executor_(executor), presenter_(presenter), panel_(panel), makeAccelerator_(accelerators),
       panelChannels_([&panel](const base::rpc::Server &caller) { panel.forget(caller); }) {}
 
 void AmdDisplay::attach(const Connectors &connectors) {
@@ -1700,12 +1700,16 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
 
 base::rpc::Handled AmdDisplay::accelerator(AcceleratorContext context) {
   // The gate's calls wait for bring-up to decide, so a finished server can still have one.
-  std::erase_if(accelerators_,
-                [](const auto &server) { return server->finished() && server->idle(); });
+  std::erase_if(accelerators_, [](const Accelerator &accelerator) {
+    return accelerator.server->finished() && accelerator.server->idle();
+  });
   auto pair = base::Channel::create();
-  auto server = std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), gpu_);
-  server->start();
-  accelerators_.push_back(std::move(server));
+  Accelerator accelerator;
+  accelerator.service = makeAccelerator_.accelerate(*context.replyTarget().server);
+  accelerator.server =
+      std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), *accelerator.service);
+  accelerator.server->start();
+  accelerators_.push_back(std::move(accelerator));
   context.handles.gpu = std::move(pair.second);
   context.reply();
   co_return;

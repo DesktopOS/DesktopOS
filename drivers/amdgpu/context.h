@@ -30,6 +30,10 @@
 
 namespace desktop::amdgpu {
 
+// The process a context's system memory is charged to, shared by the contexts made through one
+// connection. Null for the driver's own, whose memory stays the driver's.
+using Payer = std::shared_ptr<const base::Process>;
+
 // A hub's process VMIDs, 1 to 15. VMID 0 is the driver's own.
 class VmidPool {
 public:
@@ -120,12 +124,11 @@ public:
   // A context with a VMID from `vmids`, its root table from `heap` and a zeroed progress page,
   // enabled on `hub` over the whole 48-bit range, and with the same VMID and tables on `videoHub`
   // if given, the MMHUB the video engine reaches memory through. Its system memory is charged to
-  // `payer`, which holds kCharge, or to the driver if it is empty (see pagesetCharge). Null, with
+  // `payer`, which holds kCharge, or to the driver if it is null (see pagesetCharge). Null, with
   // `reason` set, if any is exhausted or a hub does not acknowledge its flush.
   static std::unique_ptr<Context> create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
                                          VmidPool &vmids, const Limits &limits,
-                                         base::DeviceRef device, base::Process payer,
-                                         const char *&reason);
+                                         base::DeviceRef device, Payer payer, const char *&reason);
 
   // Unmaps and frees everything, disables the VMID on its hubs and returns it to the pool.
   ~Context();
@@ -283,7 +286,7 @@ private:
   void reuse(uint64_t address, uint64_t size);
 
   Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
-          base::DeviceRef device, base::Process payer);
+          base::DeviceRef device, Payer payer);
 
   // A buffer this context holds, and whether it allocated it, so it counts against its limits.
   struct Held {
@@ -298,7 +301,7 @@ private:
   Limits limits_;
   // What GTT buffers are allocated through, and who pays for them.
   base::DeviceRef device_;
-  base::Process payer_;
+  Payer payer_;
   uint32_t vmid_ = 0;
   std::string owner_;
   PageTables tables_;

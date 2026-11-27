@@ -488,15 +488,28 @@ private:
   display::Showing showing_;
 };
 
+// What serves the GPU a display connection's accelerator reaches: the driver's Callers, which know
+// who opened each connection.
+class Accelerators {
+public:
+  // A Gpu service for the accelerator asked for on `caller`, a Display connection's server: one
+  // whose resources may be presented, and whose contexts are charged to the program that opened
+  // that connection.
+  virtual std::unique_ptr<rpc::Gpu::Service> accelerate(const base::rpc::Server &caller) = 0;
+
+protected:
+  ~Accelerators() = default;
+};
+
 // Display for the first pipe's display, output 0, at the mode it was lit in: the panel, or the
 // monitor firmware lit in its place until the driver lights the panel there. And the connectors
 // besides it, which it reports with what is plugged into them, and lights through the driver's
 // ConnectorLighting once it has one. A connector's display that goes away puts its output out. The
-// GPU is reached through accelerator, which hands callers to `gpu`.
+// GPU is reached through accelerator, which serves each caller a Gpu service `accelerators` makes.
 class AmdDisplay final : public rpc::Display::Service {
 public:
   AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
-             rpc::Gpu::Service &gpu);
+             Accelerators &accelerators);
 
   // The connectors besides the panel's, once the video BIOS has named them. They must outlive this.
   void attach(const Connectors &connectors);
@@ -583,7 +596,7 @@ private:
   base::Executor &executor_;
   Presenter &presenter_;
   PanelOutput &panel_;
-  rpc::Gpu::Service &gpu_;
+  Accelerators &makeAccelerator_;
   display::OutputChannels panelChannels_;
   const Connectors *connectors_ = nullptr;
   ConnectorLighting *lighting_ = nullptr;
@@ -592,7 +605,13 @@ private:
   std::vector<uint8_t> panelEdid_;
   uint32_t generation_ = 1;
   std::vector<OutputsContext> waiting_;
-  std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
+  // An accelerator's server and the service it serves, destroyed server first since it refers to
+  // the service.
+  struct Accelerator {
+    std::unique_ptr<rpc::Gpu::Service> service;
+    std::unique_ptr<rpc::Gpu::Server> server;
+  };
+  std::vector<Accelerator> accelerators_;
   bool busy_ = false;
   bool suspended_ = false;
   base::Waiters idle_{executor_};

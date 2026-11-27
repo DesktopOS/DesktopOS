@@ -88,7 +88,7 @@ public:
   // A context within the device's limits, which may take the frame buffer memory kept for the
   // display's clients if `display`, charging its system memory to `payer`. Null, with `reason` set,
   // if the device has no VMID or memory for another context.
-  static std::unique_ptr<NativeContext> create(Device &device, bool display, base::Process payer,
+  static std::unique_ptr<NativeContext> create(Device &device, bool display, Payer payer,
                                                const char *&reason);
   ~NativeContext();
 

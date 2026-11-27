@@ -162,8 +162,8 @@ uint32_t requestSize(uint32_t command) {
 }
 } // namespace
 
-std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool display,
-                                                     base::Process payer, const char *&reason) {
+std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool display, Payer payer,
+                                                     const char *&reason) {
   std::unique_ptr<NativeContext> native(new NativeContext(device));
   auto limits = device.limits;
   if (display) {
