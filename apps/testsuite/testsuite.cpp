@@ -934,9 +934,9 @@ static int chargesPagesetsToTheirCreator() {
 }
 
 // pagesetCharge: a pageset's charge moves to a process whose handle carries kCharge, only from the
-// process paying for it, and comes back to this process, the oldest surviving mapper, once that
-// process is gone. The other process is an empty one from processCreate, which never runs: its
-// account closes when its last handle does.
+// process paying for it, and comes back to this process once that process is gone: as the oldest
+// surviving mapper, or as the process that passed it on when nothing maps it. The other process is
+// an empty one from processCreate, which never runs: its account closes when its last handle does.
 //
 // Checked up to three times, as in chargesPagesetsToTheirCreator, since other threads of this
 // process may create pagesets meanwhile.
@@ -1017,6 +1017,57 @@ static int chargesPagesetsToAnotherProcess() {
 
   if (!counted) {
     debugf("  no attempt saw the charge move and come back exactly.\n");
+    ++failures;
+  }
+
+  // With nothing mapping the pageset, the charge comes back to this process anyway, as the one that
+  // passed it on, as a service's does when the client it charged ends.
+  counted = false;
+  for (int attempt = 0; (attempt < kAttempts) && !counted && !failures; ++attempt) {
+    uint64_t before = 0;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, before);
+
+    desktop::PagesetHandle pages;
+    desktop::VmarHandle vmar;
+    uintptr_t at = 0;
+    if (auto built = makeFilledPageset(kPages, 0x71, &pages, &vmar, &at);
+        built != desktop::SystemCallError::kSuccess) {
+      debugf("  building the pageset failed with %ld.\n", static_cast<long>(built));
+      return failures + 1;
+    }
+    failures +=
+        desktop::base::vmarFree(vmar, at, kPages * kPageSize) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+
+    constexpr char kName[] = "ChargeTest";
+    desktop::ProcessHandle child;
+    desktop::AddressSpaceHandle space;
+    if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+        desktop::SystemCallError::kSuccess) {
+      debugf("  processCreate failed.\n");
+      return failures + 1;
+    }
+
+    uint64_t moved = 0;
+    uint64_t returned = 0;
+    failures += desktop::base::pagesetCharge(pages, child) != desktop::SystemCallError::kSuccess;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, moved);
+    failures += desktop::base::handleClose(child) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(space) != desktop::SystemCallError::kSuccess;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, returned);
+    failures += desktop::base::handleClose(pages) != desktop::SystemCallError::kSuccess;
+
+    counted = (moved == before) && (returned == before + kPages);
+    if (!counted) {
+      debugf("  attempt %d: this process paid for %llu page(s), then %llu with an unmapped pageset "
+             "passed on, and %llu once the other ended.\n",
+             attempt + 1, static_cast<unsigned long long>(before),
+             static_cast<unsigned long long>(moved), static_cast<unsigned long long>(returned));
+    }
+  }
+
+  if (!counted) {
+    debugf("  no attempt saw an unmapped pageset's charge come back exactly.\n");
     ++failures;
   }
 

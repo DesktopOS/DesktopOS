@@ -147,6 +147,7 @@ void MemoryAccount::close() {
     // takes it.
     PagesetRef pageset;
     MemoryAccountRef previous;
+    MemoryAccountRef lender;
 
     Spinlock::Region lock(ChargeLock);
     open_ = false;
@@ -163,8 +164,17 @@ void MemoryAccount::close() {
       continue;
     }
 
+    // A pageset a service passed on, such as a client's file in /tmp, goes back to that service if
+    // nothing else maps it, rather than becoming nobody's while the service still holds it.
     pageset = PagesetRef(&found, false);
-    previous = found.moveChargeLocked(found.oldestMapperLocked());
+    auto *heir = found.oldestMapperLocked();
+    if (!heir) {
+      lender = found.takeLenderLocked();
+      if (lender && lender->open_) {
+        heir = lender.get();
+      }
+    }
+    previous = found.moveChargeLocked(heir);
   }
 }
 

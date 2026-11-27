@@ -149,6 +149,9 @@ SystemCall SystemCallError pagesetWrite(PagesetHandle pageset, size_t offset, co
 // For a service holding memory on a client's behalf, such as a window buffer or a new process's
 // data. See "Pageset charges" in kernel/memory/memory.md.
 //
+// If the payer ends while nothing maps the pageset, the charge comes back to the calling process if
+// it is still running.
+//
 // Only the process paying for the pageset may pass it on (kAccessDenied otherwise), and only to a
 // process whose handle carries kCharge (kAccessDenied). kInvalid for a pageset that is not charged
 // to anyone because it holds no allocated memory: physical and pager-backed pagesets. kPeerClosed

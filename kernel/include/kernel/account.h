@@ -72,8 +72,9 @@ public:
   static void countKernel(MemoryAccount *account, int64_t bytes);
 
   // Ends the account when its process exits. No charge is accepted afterwards, and each pageset
-  // still charged here moves to the account of its oldest surviving mapping, or to none. Safe to
-  // call more than once.
+  // still charged here moves to the account of its oldest surviving mapping, or else back to the
+  // account that passed its charge here if that is still open, or else to none. Safe to call more
+  // than once.
   void close();
 
   // A change in the pages charged to this account, or with no account, to unattributed memory.
@@ -102,7 +103,7 @@ private:
 };
 
 // Pages of pagesets no account pays for: chargeable pagesets whose account closed with no surviving
-// mapping to move to. Reported system-wide, since no process's figures include them.
+// mapping or open lender to move to. Reported system-wide, since no process's figures include them.
 uint64_t unattributedPagesetPages();
 
 // The kernel memory limit a new account starts with: a sixteenth of the machine's memory, and no

@@ -546,7 +546,8 @@ public:
     kClosed
   };
 
-  // Moves the charge from `from`, which must be paying for it, to `to`. For pagesetCharge.
+  // Moves the charge from `from`, which must be paying for it, to `to`, and remembers `from` as
+  // the account the charge returns to (see takeLenderLocked). For pagesetCharge.
   TransferResult transfer(const MemoryAccount &from, MemoryAccount &to);
 
   // Moves the charge to `to`, or to unattributed memory if null, and returns the account that paid
@@ -557,6 +558,12 @@ public:
   // The account of the oldest mapping whose address space's account is still open, or null.
   // ChargeLock must be held, since that is what keeps an account open.
   MemoryAccount *oldestMapperLocked();
+
+  // Takes the account that last passed the charge on with transfer, for a payer closing with no
+  // mapping to move the charge to: the charge goes back to it if it is still open. Null if the
+  // charge was never passed on, or was already taken back. ChargeLock must be held; the caller
+  // drops the reference after releasing it.
+  MemoryAccountRef takeLenderLocked() { return std::move(lender_); }
 
 private:
   // How an empty slot is filled when its page is requested.
@@ -836,6 +843,11 @@ private:
   // The account this is charged to, or null for unattributed memory. Changed under both ChargeLock
   // and pagesLock_, so either lock is enough to read it.
   MemoryAccountRef payer_;
+
+  // The account that passed the charge to payer_ with transfer, as a service passes a client's
+  // memory to it, which takes the charge back if payer_ closes with nothing mapping this. Under
+  // ChargeLock.
+  MemoryAccountRef lender_;
 
   // What this pageset holds that its account pays for: frames (including one being compressed),
   // compressed pages, and the store bytes those occupy. Kept here so moving the charge moves exact

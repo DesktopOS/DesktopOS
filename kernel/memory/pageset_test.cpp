@@ -206,8 +206,9 @@ void checkDevice() {
 }
 
 // Checks that a pageset's account follows its pages: produced, compressed, restored, discarded and
-// destroyed, and that a closed account leaves the pageset unattributed until another adopts it. The
-// slot table's pages follow them as kernel memory.
+// destroyed, that a closed account leaves the pageset unattributed until another adopts it, and
+// that a charge passed on returns to its lender. The slot table's pages follow them as kernel
+// memory.
 //
 // Run before any process exists, so nothing else changes the unattributed count meanwhile. Mapped
 // pagesets moving to a surviving mapper are left to the test suite, which has address spaces.
@@ -273,6 +274,38 @@ void checkCharges() {
   pageset = nullptr;
   if (adopter->pagesetPages() || adopter->kernelBytes()) {
     panic("A destroyed pageset left its pages charged");
+  }
+
+  // A charge passed on with transfer, as a service passes a client's memory to it, comes back when
+  // the payer closes with nothing mapping the pageset; with the account that passed it closed too,
+  // it is nobody's.
+  auto lender = MemoryAccount::create();
+  auto borrower = MemoryAccount::create();
+  auto passed = Pageset::createAnonymous(kPageSize);
+  passed->charge(*lender);
+  passed->allocate(0, kPageSize);
+  passed->fault(0, true);
+  if ((passed->transfer(*lender, *borrower) != Pageset::TransferResult::kMoved) ||
+      lender->pagesetPages() || (borrower->pagesetPages() != 1)) {
+    panic("A pageset's charge was not passed on");
+  }
+
+  borrower->close();
+  if ((lender->pagesetPages() != 1) || borrower->pagesetPages()) {
+    panic("A charge passed on did not return to its lender when the payer closed");
+  }
+
+  auto later = MemoryAccount::create();
+  passed->transfer(*lender, *later);
+  lender->close();
+  later->close();
+  if (later->pagesetPages() || (unattributedPagesetPages() != unattributed + 1)) {
+    panic("A charge whose lender had closed did not become unattributed");
+  }
+
+  passed = nullptr;
+  if (unattributedPagesetPages() != unattributed) {
+    panic("A destroyed unattributed pageset left its pages counted");
   }
 
   // The other kinds the kernel allocates for: a contiguous block is charged whole from creation,

@@ -137,8 +137,11 @@ by a handle. Each such pageset moves to the account of its oldest surviving mapp
 the first reservation in its mapping list whose address space's account is still
 open. A reservation keeps its mapping record until it is destroyed, so this can be an
 address space that mapped the pageset and still holds the reservation. With no such
-mapping the pageset is unattributed: counted system-wide as `unattributedPages` and
-against nobody's limit. `vmarMap` charges an unattributed pageset to the address
+mapping it goes back to the process that last passed its charge on with
+`pagesetCharge`, if that one is still running: a service that charged a client for a
+file in `/tmp` pays for it again once the client is gone and nothing else maps it,
+since the service still holds it. With neither, the pageset is unattributed: counted
+system-wide as `unattributedPages` and against nobody's limit. `vmarMap` charges an unattributed pageset to the address
 space it maps it into, so pages produced through a mapping are always charged to
 someone. Producing pages without a mapping (`pagerCollect` into an unattributed
 staging pageset) leaves them unattributed.
@@ -151,10 +154,11 @@ One `ChargeLock` (in [account.cpp](account.cpp)) guards every account's list and
 pageset's choice of account. It is outside a pageset's `mappingsLock_` and `pagesLock_`
 and inside an address space's `regionLock_`, and is taken only when a pageset is
 created, destroyed, moved or mapped, never on a fault.
-`checkCharges` in [pageset_test.cpp](pageset_test.cpp) covers counting, closing and
-adoption; `chargesPagesetsToTheirCreator` in the suite covers a process's own figures, and
-`chargesPagesetsToAnotherProcess` covers `pagesetCharge` and the charge returning to the
-oldest surviving mapper.
+`checkCharges` in [pageset_test.cpp](pageset_test.cpp) covers counting, closing, adoption
+and the return to a lender; `chargesPagesetsToTheirCreator` in the suite covers a process's
+own figures, and `chargesPagesetsToAnotherProcess` covers `pagesetCharge` and the charge
+returning to the oldest surviving mapper, and to the process that passed it on when nothing
+maps it.
 
 ## Pageset slot tables
 

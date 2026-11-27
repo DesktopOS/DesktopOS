@@ -1403,6 +1403,7 @@ Pageset::TransferResult Pageset::transfer(const MemoryAccount &from, MemoryAccou
   }
 
   MemoryAccountRef previous;
+  MemoryAccountRef replaced;
   Spinlock::Region lock(ChargeLock);
   if (payer_.get() != &from) {
     return TransferResult::kNotPayer;
@@ -1413,6 +1414,8 @@ Pageset::TransferResult Pageset::transfer(const MemoryAccount &from, MemoryAccou
   }
 
   previous = moveChargeLocked(&to);
+  replaced = std::move(lender_);
+  lender_ = previous;
   return TransferResult::kMoved;
 }
 
