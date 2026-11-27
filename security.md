@@ -469,7 +469,7 @@ message, and checks against it. Known cases:
   for a file named as a film. Files has no thumbnails.
 
 Every interface a bundle can reach also needs Cap'n Proto traversal limits, checks on the kind and
-rights of carried handles, and fuzzing. Shared memory another process can change while one reads it
+rights of carried handles, and fuzzing ([proposed](fuzzing.md#service-interfaces)). Shared memory another process can change while one reads it
 holds no layout the reader takes from it: window buffers hold only pixels, and a pipe's or
 pseudoterminal's rings have fixed places and sizes, with every copy bounded by the ring whatever
 the indices in the pages say ([pipes](services/files.md#pipes)). A pseudoterminal's line being

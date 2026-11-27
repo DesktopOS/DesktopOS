@@ -73,6 +73,7 @@ program_sources += {
     'desktopfs/desktopfs_service.cpp',
     'desktopfs/desktopformat.cpp',
     'desktopfs/scrub.cpp',
+    'desktopfs/power.cpp',
     'desktopfs/repair.cpp',
     'desktopfs/convert.cpp',
   ) + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
@@ -784,6 +785,38 @@ cipher_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('desktopfs cipher', cipher_test)
+
+# desktopfs's crash points: random workloads driven through DesktopFormat as the library drives it,
+# over a device in memory that records every write and flush, and every volume a stop could leave
+# mounted, read and repaired. See fuzzing.md#desktopfs-crash-points. The format's sources build as
+# they are, except power.cpp, which asks a service and which the harness answers instead; the base
+# library's executor, logging and clock come from host.cpp, and the Reader from memoryreader.cpp.
+# getentropy is declared by <sys/random.h> on the build machine rather than <unistd.h>.
+desktopfs_crashpoints = executable(
+  'desktopfs-crashpoints',
+  files(
+    'desktopfs/crashpoints.cpp',
+    'desktopfs/desktopformat.cpp',
+    'desktopfs/scrub.cpp',
+    'desktopfs/repair.cpp',
+    'desktopfs/convert.cpp',
+    '../library/base-cpp/host.cpp',
+    '../library/filesystem/memoryreader.cpp',
+  ) + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-O2',
+    '-include',
+    'sys/random.h',
+    '-I' + src_root / 'common-include',
+    '-I' + generated_include,
+    '-I' + src_root / 'user-include',
+    '-I' + src_root / 'library',
+  ] + first_party_warning_flags,
+)
+test('desktopfs crash points', desktopfs_crashpoints, args: ['--workloads', '32'], timeout: 300)
 
 test(
   'desktopfs empty volume',

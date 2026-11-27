@@ -352,6 +352,7 @@ start:
 - [library/settings.md](library/settings.md): settings domains, their schemas and their files
 - [library/sdk.md](library/sdk.md): building programs outside the tree
 - [apps/testsuite/README.md](apps/testsuite/README.md): the system tests
+- [fuzzing.md](fuzzing.md): randomized testing, and desktopfs's crash points
 - [library/trace.md](library/trace.md): measuring where time goes
 - [building.md](building.md): the build directories, the two modes and what the test mode checks
 

@@ -479,8 +479,11 @@ change to the directory is among them; a file made, renamed over another and syn
 as saving through a draft does. `fsync` of a file nothing names, a draft or one removed while open,
 does nothing, since nothing names it after a stop. Anything else commits:
 
-- a change to names no record says, from then until the next commit: a directory or a link made,
-  removed or renamed, and a time or mode set on one;
+- a record that changes to names would have to go before, from a change to names no record says
+  until the next commit: a directory's `fsync`, and a file's while changes to names wait to be
+  recorded. Those changes are a directory or a link made, removed or renamed, and a time or mode set
+  on one. A file's record with no changes to names waiting is written alone, since replaying it
+  needs none of them and `fsync` of a file promises what it holds, not names (`Format::sync`);
 - a record naming an object that neither the checkpoint holds nor a record before it makes, as an
   exchange with an orphan made before the checkpoint would, which also breaks it so;
 - a compressed file;
@@ -517,8 +520,10 @@ returned. It also stops at a record that what came before does not allow, such a
 anything but a file or a name its directory does not hold,
 and says so. What it applied stays in memory, marked changed, until the next commit
 publishes it, and a mount before then applies it again. The blocks after the first,
-and the data the records name, are free in the checkpoint's map, and replay takes
-them as it finds them.
+and the data the records name, are free in the checkpoint's map, so replay reads the
+whole log and takes all of them before it applies the first record: the directories'
+new blocks come from what that map has free too, and must not land on anything a
+record names.
 
 [mkdesktopfs.py](../tools/mkdesktopfs.py) counts a log's first block among the
 volume's own structures, `--check` notes records, and `--update` refuses a volume
@@ -528,7 +533,9 @@ and shortened on its scratch volume, withdraws the volume without a flush by cla
 its partition, and checks that the mount made afterward reads what the last `fsync`
 left (`keepsWhatFsyncLogged`); and saves a file through a draft, makes one, renames, removes and
 renames one over another, syncs them and the directory, and checks the same
-(`keepsWhatNamesLogged`).
+(`keepsWhatNamesLogged`). On the build machine, `desktopfs-crashpoints` mounts every volume a stop
+could leave behind a random workload's writes and flushes and holds each to what the workload's
+commits and fsyncs promised ([crash points](../fuzzing.md#desktopfs-crash-points)).
 
 ### Exchanging contents
 

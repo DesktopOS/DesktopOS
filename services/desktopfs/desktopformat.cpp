@@ -4492,7 +4492,12 @@ base::Async<bool> DesktopFormat::replay(Reader &reader) {
 }
 
 base::Async<bool> DesktopFormat::replayLog(Reader &reader) {
-  uint64_t records = 0;
+  // Read whole before any of it is applied. Applying a record of names writes its directories' new
+  // blocks, taken from what the checkpoint's map has free, and that is where every block of the log
+  // after the first went, and every block of data its records name, written after the checkpoint.
+  // So all of those are taken first, and nothing a record names can become a directory before the
+  // record is applied.
+  std::vector<desktopfs::LogBlock> log;
   std::unordered_set<uint64_t> named;
   for (;;) {
     auto held = co_await reader.read(deviceBlock(logNext_), perBlock_);
@@ -4549,30 +4554,27 @@ base::Async<bool> DesktopFormat::replayLog(Reader &reader) {
       break;
     }
 
+    // Taken now, as applying the record will: a block within the length the record gives, written
+    // since the checkpoint. One an earlier record named is taken already.
     for (const auto &record : block.records) {
-      auto applied = (record.kind == desktopfs::kLogData)
-                         ? co_await applyRecord(reader, record, named)
-                         : co_await applyNames(reader, record);
-      if (!applied) {
-        desktop::base::logError("%s's intent log has a record of kind %u for object %llu that its "
-                                "checkpoint and the records before it do not allow; the log ends "
-                                "there.",
-                                superblock_.label.c_str(), static_cast<unsigned>(record.kind),
-                                static_cast<unsigned long long>(record.object));
-        whole = false;
-        break;
+      if (record.kind != desktopfs::kLogData) {
+        continue;
       }
-      ++records;
+      auto count = (record.size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+      for (const auto &entry : record.entries) {
+        auto at = entry.pointer.block;
+        if ((entry.index < count) && at && !entry.pointer.birth && !used(at)) {
+          mark(at);
+          --free_;
+          named.insert(at);
+        }
+      }
     }
-
-    if (!whole) {
-      logNext_ = 0;
-      break;
-    }
+    auto next = block.next;
+    log.push_back(std::move(block));
 
     // The next block is the log's too until the next commit, whether or not it was written: the
     // next record goes there. One the map already gives to something ends the log.
-    auto next = block.next;
     if (!next || (next >= superblock_.blockCount) || used(next)) {
       logNext_ = 0;
       break;
@@ -4583,6 +4585,46 @@ base::Async<bool> DesktopFormat::replayLog(Reader &reader) {
     logBlocks_.push_back(next);
     logNext_ = next;
     ++logSequence_;
+  }
+
+  // Applied in order. A record what came before does not allow ends the log there; the blocks of
+  // data only later records named are given back.
+  uint64_t records = 0;
+  std::unordered_set<uint64_t> applied;
+  auto stopped = false;
+  for (const auto &block : log) {
+    for (const auto &record : block.records) {
+      auto ok = (record.kind == desktopfs::kLogData) ? co_await applyRecord(reader, record, named)
+                                                     : co_await applyNames(reader, record);
+      if (!ok) {
+        desktop::base::logError("%s's intent log has a record of kind %u for object %llu that its "
+                                "checkpoint and the records before it do not allow; the log ends "
+                                "there.",
+                                superblock_.label.c_str(), static_cast<unsigned>(record.kind),
+                                static_cast<unsigned long long>(record.object));
+        stopped = true;
+        break;
+      }
+      if (record.kind == desktopfs::kLogData) {
+        for (const auto &entry : record.entries) {
+          applied.insert(entry.pointer.block);
+        }
+      }
+      ++records;
+    }
+    if (stopped) {
+      break;
+    }
+  }
+
+  if (stopped) {
+    logNext_ = 0;
+    for (auto at : named) {
+      if (!applied.count(at)) {
+        unmark(at);
+        ++free_;
+      }
+    }
   }
 
   if (records) {
