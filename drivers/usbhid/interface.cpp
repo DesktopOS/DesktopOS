@@ -52,6 +52,7 @@ constexpr uint16_t kProtocolReport = 1;
 constexpr size_t kDeviceDescriptorLength = 18;
 constexpr size_t kManufacturerIndexAt = 14;
 constexpr size_t kProductIndexAt = 15;
+constexpr size_t kSerialIndexAt = 16;
 
 // The language asked for when the device lists none: US English.
 constexpr uint16_t kEnglish = 0x0409;
@@ -289,24 +290,25 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
     co_return false;
   }
 
-  productName_ = co_await readName();
+  (void)co_await readStrings();
   co_return co_await configure();
 }
 
-// As Linux names a HID device: the product string, after the manufacturer's unless the product
-// already starts with it. Each descriptor is read at its exact length, its header first, as the
-// configuration is, rather than by asking for more than it holds.
-base::Async<std::string> Interface::readName() {
+// The name is as Linux names a HID device: the product string, after the manufacturer's unless the
+// product already starts with it. Each descriptor is read at its exact length, its header first, as
+// the configuration is, rather than by asking for more than it holds.
+base::Async<bool> Interface::readStrings() {
   auto *bytes = memory_ + kControlOffset;
   auto device = co_await control(0x80, kRequestGetDescriptor, kDescriptorDevice << 8, 0,
                                  kControlOffset, kDeviceDescriptorLength);
   if (!device.ok() || (device.transferred < kDeviceDescriptorLength)) {
-    co_return std::string();
+    co_return false;
   }
   auto manufacturerIndex = bytes[kManufacturerIndexAt];
   auto productIndex = bytes[kProductIndexAt];
-  if (!manufacturerIndex && !productIndex) {
-    co_return std::string();
+  auto serialIndex = bytes[kSerialIndexAt];
+  if (!manufacturerIndex && !productIndex && !serialIndex) {
+    co_return true;
   }
 
   // String zero lists the languages the others come in; the first is asked for.
@@ -320,10 +322,13 @@ base::Async<std::string> Interface::readName() {
 
   auto manufacturer = co_await readString(manufacturerIndex, language);
   auto product = co_await readString(productIndex, language);
+  serial_ = co_await readString(serialIndex, language);
   if (product.empty() || manufacturer.empty() || product.starts_with(manufacturer)) {
-    co_return product.empty() ? manufacturer : product;
+    productName_ = product.empty() ? manufacturer : product;
+  } else {
+    productName_ = manufacturer + " " + product;
   }
-  co_return manufacturer + " " + product;
+  co_return true;
 }
 
 base::Async<std::string> Interface::readString(uint8_t index, uint16_t language) {

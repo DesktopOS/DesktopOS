@@ -41,7 +41,10 @@ std::string describe(SystemCallError status) {
 // words for anything else.
 template <typename Item> std::string shortName(const Item &item) {
   static constexpr std::pair<std::string_view, const char *> kShort[] = {
-      {"network:internet", "Internet"}, {"network:local", "Local network"}, {"wireless", "Wi-Fi"}};
+      {"network:internet", "Internet"},
+      {"network:local", "Local network"},
+      {"wireless", "Wi-Fi"},
+      {"devices:hid", "Input devices"}};
   for (const auto &[name, shown] : kShort) {
     if (item.name == name) {
       return shown;

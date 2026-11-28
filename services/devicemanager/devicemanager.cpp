@@ -147,6 +147,12 @@ struct Driver {
   }
 };
 
+// One more class a device presents, under a name of its own.
+struct Presented {
+  std::string name;
+  std::string deviceClass;
+};
+
 // One device waiting to be matched.
 //
 // The kernel's table and bus drivers' children share one list and one matching rule, which is the
@@ -174,6 +180,11 @@ struct Pending {
   // has, resumes once its supplier has, and suspends before it. See DeviceManager.publish.
   uint64_t supplier = 0;
   std::shared_ptr<desktop::base::Channel> childTransport;
+
+  // The names of the classes its bus serves for it, whatever driver binds it
+  // (DeviceManager.publish's `presents`). Listed and opened while it is published and its bus is
+  // bound; opening one reaches the bus's provider, which is told this device's identity.
+  std::vector<Presented> busPresented;
 
   // The wired line, claimed on the first offer and held until a driver takes the device, so each
   // driver receives a duplicate. A driver that declines replies before its handler returns and
@@ -215,12 +226,6 @@ struct Pending {
 
     return false;
   }
-};
-
-// One more class a bound device presents, under a name of its own.
-struct Presented {
-  std::string name;
-  std::string deviceClass;
 };
 
 // One device a driver took, and the channel callers reach it through.
@@ -298,8 +303,10 @@ public:
   // Keeps the entry's facts, not the handles it shares with the queue: those must go when the
   // queue's entry lets them go, however long the driver keeps this channel open. Retired records
   // held here would keep an ended driver's memory mapped after the device was reset.
-  DeviceChannel(Manager &manager, Pending device, bool bus, uint64_t publisher)
-      : manager_(manager), device_(std::move(device)), bus_(bus), publisher_(publisher) {
+  DeviceChannel(Manager &manager, Pending device, bool bus, uint64_t publisher,
+                std::vector<std::string> presents)
+      : manager_(manager), device_(std::move(device)), bus_(bus), publisher_(publisher),
+        presents_(std::move(presents)) {
     device_.retired.clear();
     device_.line.reset();
     device_.childTransport.reset();
@@ -331,6 +338,9 @@ private:
   Pending device_;
   bool bus_;
   uint64_t publisher_;
+
+  // The classes the bus's manifest presents, which it may present for the devices it publishes.
+  std::vector<std::string> presents_;
   std::shared_ptr<bool> enumerated_ = std::make_shared<bool>(false);
 };
 
@@ -907,7 +917,7 @@ public:
     // Every driver gets one: it is how a device with multiple register windows, such as any
     // PCI function, reaches the others. Only a declared bus may publish on it, which the
     // channel enforces.
-    manager = openDeviceChannel(device, driver.bus);
+    manager = openDeviceChannel(device, driver.bus, driver.presents);
     auto enumerated = conversations_.back()->device->enumeratedFlag();
 
     auto request = driver.provider->bindRequest();
@@ -1158,7 +1168,10 @@ public:
   // It joins the same list as everything else and is matched against the same manifests by the same
   // rule. A binding pass walks the list by index, so a device published while one runs is started
   // by it, as soon as its bus has been.
-  uint64_t add(Pending device, uint64_t publisher) {
+  //
+  // `presents` are the classes the bus serves for it itself, already checked against the bus's
+  // manifest, each given a name here.
+  uint64_t add(Pending device, uint64_t publisher, const std::vector<std::string> &presents) {
     device.id = nextDeviceId_++;
     device.publisher = publisher;
     auto id = device.id;
@@ -1168,10 +1181,20 @@ public:
       identifiers += ' ';
       identifiers += identifier;
     }
+    for (const auto &presented : presents) {
+      device.busPresented.push_back(
+          {presented + "/" + std::to_string(nextClassIndex_[presented]++), presented});
+      identifiers += " as ";
+      identifiers += device.busPresented.back().name;
+    }
 
     desktop::base::logInfo("A bus published %s:%s.", device.name.c_str(), identifiers.c_str());
+    auto named = !device.busPresented.empty();
     queue_.push_back(std::move(device));
     bindingChanged_.notify();
+    if (named) {
+      membershipChanged();
+    }
 
     if (bootComplete_ && !bindScheduled_) {
       bindScheduled_ = true;
@@ -1219,6 +1242,9 @@ public:
     pending->line.reset();
     pending->retired.clear();
     pending->childTransport.reset();
+    if (!pending->busPresented.empty()) {
+      membershipChanged();
+    }
 
     Bound *bound = nullptr;
     for (auto &candidate : bound_) {
@@ -1383,17 +1409,34 @@ public:
   }
 
   // The manager's end of one driver's connection about one device; see Conversation.
-  desktop::base::Channel openDeviceChannel(const Pending &device, bool bus);
+  desktop::base::Channel openDeviceChannel(const Pending &device, bool bus,
+                                           std::vector<std::string> presents);
 
-  // One name of an active bound device: its own, or one of a class it presents.
+  // One name: an active bound device's own, one of a class it presents, or one a bus published a
+  // device with, which `device`, the bus, serves for device `child`.
   struct Named {
     Bound *device = nullptr;
     const std::string *name = nullptr;
     const std::string *deviceClass = nullptr;
+    uint64_t child = 0;
   };
 
-  // The names of class `wanted`, or every name if it is empty, each device's own before those it
-  // presents.
+  // The active bound bus that published `device`, or null.
+  Bound *busOf(const Pending &device) const {
+    auto bus = publishedBy_.find(device.publisher);
+    if (!device.publisher || (bus == publishedBy_.end())) {
+      return nullptr;
+    }
+    for (const auto &candidate : bound_) {
+      if ((candidate->deviceId == bus->second) && candidate->active) {
+        return candidate.get();
+      }
+    }
+    return nullptr;
+  }
+
+  // The names of class `wanted`, or every name if it is empty: each bound device's own before those
+  // it presents, then those buses published devices with.
   std::vector<Named> named(std::string_view wanted) const {
     std::vector<Named> matched;
     for (const auto &device : bound_) {
@@ -1406,6 +1449,20 @@ public:
       for (const auto &presented : device->presented) {
         if (wanted.empty() || (presented.deviceClass == wanted)) {
           matched.push_back({device.get(), &presented.name, &presented.deviceClass});
+        }
+      }
+    }
+    for (const auto &device : queue_) {
+      if (device.removed || device.busPresented.empty()) {
+        continue;
+      }
+      auto *bus = busOf(device);
+      if (!bus) {
+        continue;
+      }
+      for (const auto &presented : device.busPresented) {
+        if (wanted.empty() || (presented.deviceClass == wanted)) {
+          matched.push_back({bus, &presented.name, &presented.deviceClass, device.id});
         }
       }
     }
@@ -1445,11 +1502,13 @@ public:
       listed[i].setClass(matched[i].deviceClass->c_str());
       listed[i].setDriver(bound.driver.c_str());
 
-      // The rest is in the queue entry the binding came from, found by identity rather than copied:
-      // the queue keeps removed entries, so any identity that was ever bound still resolves.
+      // The rest is in the queue entry the binding came from, or the bus's child the name is for,
+      // found by identity rather than copied: the queue keeps removed entries, so any identity that
+      // was ever bound still resolves.
+      auto id = matched[i].child ? matched[i].child : bound.deviceId;
       const Pending *found = nullptr;
       for (const auto &pending : queue_) {
-        if (pending.id == bound.deviceId) {
+        if (pending.id == id) {
           found = &pending;
           break;
         }
@@ -1507,6 +1566,7 @@ public:
     auto request = device->connect->connectRequest();
     request.handles.client = std::move(pair.second);
     request.setClass(*found.deviceClass);
+    request.setChild(found.child);
     request.setSession(session);
     request.setApplication(application);
     auto given = request.initScopes(static_cast<unsigned>(scopes.size()));
@@ -2187,6 +2247,22 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
     co_return;
   }
 
+  // A bus serves a class for its children only as its manifest presents it, as for itself.
+  std::vector<std::string> presents;
+  for (auto presented : context.params().getPresents()) {
+    std::string presentedClass = presented.cStr();
+    auto allowed = std::find(presents_.begin(), presents_.end(), presentedClass) != presents_.end();
+    auto repeated = std::find(presents.begin(), presents.end(), presentedClass) != presents.end();
+    if (!allowed || repeated) {
+      desktop::base::logError("%s presented %s as %s, which its manifest does not present or it "
+                              "already did.",
+                              device_.name.c_str(), context.params().getName().cStr(),
+                              presentedClass.c_str());
+      continue;
+    }
+    presents.push_back(std::move(presentedClass));
+  }
+
   published.supplier = supplier;
   published.messageRequester = requester;
   published.isolationGroup = context.params().getIsolationGroup();
@@ -2197,7 +2273,7 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
         std::make_shared<desktop::base::Channel>(context.paramHandles.transport.take());
   }
 
-  auto id = manager_.add(std::move(published), publisher_);
+  auto id = manager_.add(std::move(published), publisher_, presents);
   context.results().setDeviceId(id);
   context.reply();
   co_return;
@@ -2233,7 +2309,8 @@ desktop::base::rpc::Handled DeviceChannel::remove(RemoveContext context) {
 
 Manager::~Manager() = default;
 
-desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bus) {
+desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bus,
+                                                  std::vector<std::string> presents) {
   // Before adding one, so each offer reclaims what earlier offers left. Nothing else grows this
   // list, so collecting here bounds it, whether or not the offer is taken.
   collect();
@@ -2245,7 +2322,8 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
   if (publisher) {
     publishedBy_[publisher] = device.id;
   }
-  conversation->device = std::make_unique<DeviceChannel>(*this, device, bus, publisher);
+  conversation->device =
+      std::make_unique<DeviceChannel>(*this, device, bus, publisher, std::move(presents));
   conversation->server = std::make_unique<desktop::rpc::DeviceManager::Server>(
       executor_, std::move(pair.first), *conversation->device);
   conversation->server->start();

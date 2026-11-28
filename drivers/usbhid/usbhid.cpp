@@ -6,7 +6,7 @@
  *   HID over USB
  *   Desktop Drivers
  **********************************************************/
-#include "../hid/report.h"
+#include "../hid/functions.h"
 #include "interface.h"
 
 #include <algorithm>
@@ -16,14 +16,13 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
-#include <base/waiters.h>
 #include <cstdint>
-#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <hid.capnp.h>
 #include <hid.rpc.h>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -31,37 +30,35 @@
 #include <vector>
 
 // The USB transport for HID: each HID interface Xhci publishes is published again as a HidDevice
-// for each of its functions, which the class driver for that function's collections binds, as
-// I2cHid does for HID over I2C. See drivers/i2c.md#hid-devices.
+// for each of its functions, which the class driver for that function's collections binds and
+// programs open by its `hid` name, as I2cHid does for HID over I2C. See drivers/i2c.md#hid-devices.
 namespace desktop::usb_hid {
 namespace {
-// Reports held for a class driver that is not reading.
-constexpr size_t kBufferedReports = 256;
-constexpr uint32_t kReadBatch = 64;
+struct Device : hid::Transport {
+  explicit Device(base::Executor &executor) : interface(executor), functions(executor, *this) {}
 
-struct Report {
-  std::vector<uint8_t> data;
-  uint64_t time = 0;
-};
+  bool gone() const override { return !interface.online(); }
 
-struct Device {
-  explicit Device(base::Executor &executor) : interface(executor), ready(executor) {}
+  base::Async<std::optional<std::vector<uint8_t>>> getFeature(uint8_t id) override {
+    co_return co_await interface.getFeature(id);
+  }
+
+  base::Async<bool> setFeature(uint8_t id, std::vector<uint8_t> body) override {
+    co_return co_await interface.setFeature(id, body);
+  }
+
+  base::Async<bool> setOutput(uint8_t id, std::vector<uint8_t> body, bool) override {
+    co_return co_await interface.setOutput(id, body);
+  }
 
   Interface interface;
-
-  // The functions the interface is published as, and the reports waiting for each.
-  std::vector<hid::Function> functions;
-  std::vector<std::deque<Report>> queued;
-
-  // Reads waiting for a report, woken when one is queued and when the device goes.
-  base::Waiters ready;
+  hid::Functions functions;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<base::Channel> held;
-  std::vector<std::unique_ptr<rpc::HidDevice::Server>> hidServers;
 };
 
-// Reads the interrupt endpoint into the queue until the device goes.
+// Reads the interrupt endpoint into the functions' queues until the device goes.
 base::Task pump(Device &device) {
   while (device.interface.online()) {
     auto length = co_await device.interface.read();
@@ -71,110 +68,29 @@ base::Task pump(Device &device) {
     if (!length) {
       continue;
     }
-
-    const auto *bytes = device.interface.data();
-    auto function = hid::functionOf(device.functions, device.interface.reports(), bytes, length);
-    if (function == device.functions.size()) {
-      continue;
-    }
-    auto &queued = device.queued[function];
-    if (queued.size() == kBufferedReports) {
-      queued.pop_front();
-    }
-    queued.push_back({std::vector<uint8_t>(bytes, bytes + length), device.interface.arrived()});
-    device.ready.notify();
+    device.functions.deliver(device.interface.data(), length, device.interface.arrived());
   }
 
-  device.ready.notify();
+  device.functions.changed();
 }
 } // namespace
 
-// One published function, as its class driver reaches it. Every function reads and writes any
-// feature report, since a feature in one collection can govern another's input.
-class HidService : public rpc::HidDevice::Service {
-public:
-  HidService(Device &device, size_t function) : device_(device), function_(function) {}
-
-  base::rpc::Handled describe(DescribeContext context) override {
-    const auto &interface = device_.interface;
-    context.results().setVendor(interface.vendor());
-    context.results().setProduct(interface.product());
-    context.results().setVersion(interface.release());
-    const auto &bytes = interface.descriptor();
-    context.results().setReportDescriptor(capnp::Data::Reader(bytes.data(), bytes.size()));
-    context.results().setName(interface.productName().c_str());
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled read(ReadContext context) override {
-    auto wanted = std::min(context.params().getCount(), kReadBatch);
-    auto &queued = device_.queued[function_];
-    while (wanted && queued.empty()) {
-      if (!device_.interface.online()) {
-        context.fail(SystemCallError::kCanceled);
-        co_return;
-      }
-      co_await device_.ready;
-    }
-
-    auto count = std::min<size_t>(wanted, queued.size());
-    auto reports = context.results().initReports(static_cast<unsigned>(count));
-    for (unsigned i = 0; i < count; ++i) {
-      const auto &report = queued.front();
-      reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
-      reports[i].setTime(report.time);
-      queued.pop_front();
-    }
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled getFeature(GetFeatureContext context) override {
-    auto report = co_await device_.interface.getFeature(context.params().getReportId());
-    if (!report) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-    context.results().setReport(capnp::Data::Reader(report->data(), report->size()));
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setFeature(SetFeatureContext context) override {
-    auto body = context.params().getReport();
-    std::vector<uint8_t> bytes(body.begin(), body.end());
-    if (!(co_await device_.interface.setFeature(context.params().getReportId(), bytes))) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setOutput(SetOutputContext context) override {
-    auto body = context.params().getReport();
-    std::vector<uint8_t> bytes(body.begin(), body.end());
-    if (!(co_await device_.interface.setOutput(context.params().getReportId(), bytes))) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-    context.reply();
-    co_return;
-  }
-
-private:
-  Device &device_;
-  size_t function_;
-};
-
-// The interface's own device. Opening it provides nothing, as with every bus: its HID devices are
-// published as children.
+// The interface's own device. Opening it provides nothing, as with every bus; opening one of its
+// functions' `hid` names reaches the function.
 class InterfaceProvider : public rpc::DeviceProvider::Service {
 public:
   explicit InterfaceProvider(Device &device) : device_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    auto child = context.params().getChild();
+    if (child) {
+      if (!device_.functions.connect(child, context.paramHandles.client.take())) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      context.reply();
+      co_return;
+    }
     device_.held.emplace_back(context.paramHandles.client.take());
     context.reply();
     co_return;
@@ -182,7 +98,7 @@ public:
 
   base::rpc::Handled detach(DetachContext context) override {
     device_.interface.detach();
-    device_.ready.notify();
+    device_.functions.changed();
     context.reply();
     co_return;
   }
@@ -253,11 +169,16 @@ private:
     co_await manager.enumeratedRequest().send();
 
     const auto &interface = device.interface;
-    device.functions =
-        hid::deviceFunctions(interface.vendor(), interface.product(), interface.reports());
-    device.queued.resize(device.functions.size());
+    hid::Identity identity;
+    identity.vendor = interface.vendor();
+    identity.product = interface.product();
+    identity.version = interface.release();
+    identity.name = interface.productName();
+    identity.serial = interface.serial();
+    identity.bus = ::HidBus::USB;
+    device.functions.start(std::move(identity), interface.descriptor(), interface.reports());
     std::string collections;
-    for (const auto &function : device.functions) {
+    for (const auto &function : device.functions.functions()) {
       for (size_t i = 1; i < function.identifiers.size(); ++i) {
         collections += " " + function.identifiers[i].substr(15);
       }
@@ -266,38 +187,7 @@ private:
                   interface.name().c_str(), interface.vendor(), interface.product(),
                   interface.release(), interface.productName().c_str(), collections.c_str());
 
-    for (size_t index = 0; index < device.functions.size(); ++index) {
-      const auto &function = device.functions[index];
-      services_.push_back(std::make_unique<HidService>(device, index));
-      auto pair = base::Channel::create();
-      device.hidServers.push_back(std::make_unique<rpc::HidDevice::Server>(
-          executor_, std::move(pair.first), *services_.back()));
-      device.hidServers.back()->start();
-
-      auto request = manager.publishRequest();
-      request.setParent(node);
-      auto childName = interface.name() + "/hid";
-      if (!function.suffix.empty()) {
-        childName += "/" + function.suffix;
-      }
-      request.setName(childName.c_str());
-      const auto &identifiers = function.identifiers;
-      auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
-      for (unsigned i = 0; i < identifiers.size(); ++i) {
-        names.set(i, identifiers[i].c_str());
-      }
-      request.initRegisters(0);
-      request.setInterruptNumber(0);
-      request.setInterruptFlags(0);
-      request.setMessageRequester(0xffffffffu);
-      request.handles.transport = std::move(pair.second);
-
-      auto response = co_await request.send();
-      if (!response.ok()) {
-        base::logError("Publishing %s failed with %ld.", childName.c_str(),
-                       static_cast<long>(response.status()));
-      }
-    }
+    (void)co_await device.functions.publish(manager, node, interface.name() + "/hid");
 
     // Kept for as long as the device is, as I2cHid keeps its own.
     *told = transport.take();
@@ -308,7 +198,6 @@ private:
   base::Executor &executor_;
   std::vector<std::unique_ptr<Device>> devices_;
   std::vector<std::unique_ptr<InterfaceProvider>> providers_;
-  std::vector<std::unique_ptr<HidService>> services_;
   std::vector<std::unique_ptr<base::Channel>> managers_;
 };
 

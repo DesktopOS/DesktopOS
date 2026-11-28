@@ -45,10 +45,11 @@ and SELinux do, the guarantee gives way:
   did not declare is refused and logged, not prompted for. The exception is a confined program's
   first use of one of the person's [keys](#keys), which asks.
 - **Only what a person can judge is asked.** A sheet asks about what reaches past the application:
-  the internet, the local network, Wi-Fi and folders of the person's files. What stays within it,
-  such as its windows, its sound and its contexts on the [GPU](#gpu), what asks at the moment of
-  use, such as file dialogs and keys, and what a person could not weigh, such as `jit`, an
-  application has as its manifest declares, which still bounds an exploited one.
+  the internet, the local network, Wi-Fi, [input devices](#input-devices) and folders of the
+  person's files. What stays within it, such as its windows, its sound and its contexts on the
+  [GPU](#gpu), what asks at the moment of use, such as file dialogs and keys, and what a person
+  could not weigh, such as `jit`, an application has as its manifest declares, which still bounds
+  an exploited one.
 - **The command line has no hoops.** A program compiled or downloaded and run from a full-access
   terminal has the terminal's authority, with no review and no flag to clear.
 - **A refusal names its gap.** "Doom has no `internet` grant", not a bare `EACCES`.
@@ -224,7 +225,7 @@ Approving internet access lets an application send out anything it can read, whi
 
 ### GPU
 
-`devices:gpu`, the one device scope a bundle may declare, is given as declared, with nothing on
+`devices:gpu`, the one device scope a bundle has as declared, is given with nothing on
 the [review sheet](#the-review-sheet): what it reaches is bounded by the driver, which a person
 could not judge. A client submitting command buffers is only as contained as the driver's
 per-client GPU address spaces; an IOMMU translating the GPU bounds what an escaped client reaches
@@ -237,6 +238,17 @@ again until the machine restarts; and each program's contexts are limited, with 
 the compositor. So a hostile application can cost others their work in flight a few times before
 it loses the GPU, which is the denial of service the [threat model](#threat-model) leaves out.
 VirtioGpu's contexts are as isolated as the host's virglrenderer keeps them.
+
+### Input devices
+
+`devices:hid` opens HID devices beside the drivers bound to them, as WebHID in Chromium and tools
+for game controllers, security keys and keyboards' own settings need. The review sheet asks about it.
+Whatever is approved, the input and output reports of keyboards, pointers, digitizers and system
+controls are withheld from every program, which may still read and write their feature reports, so
+what a person types and where they point reaches only the system's drivers
+([HID devices for programs](drivers/i2c.md#programs)). A vendor's collection is not withheld, and
+some devices take new firmware through one, so a program approved for input devices could rewrite a
+keyboard to type what it likes.
 
 ### Keys
 

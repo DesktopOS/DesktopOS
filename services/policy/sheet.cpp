@@ -43,6 +43,10 @@ Meaning meaningOfUse(const std::string &entry) {
        {"See and change your Wi-Fi networks",
         "It can join, leave and forget networks and turn Wi-Fi off and on. The networks nearby "
         "can tell where you are."}},
+      {"devices:hid",
+       {"Use game controllers and other input devices",
+        "Such as security keys, and keyboards' and mice's own settings. It cannot see what you "
+        "type or where you point."}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {

@@ -302,7 +302,9 @@ its functions, with the identifiers and names every HID transport uses
 ([HID devices](i2c.md#hid-devices)): `<controller>/<address>` for a peer that is one function, and
 `<controller>/<address>/<page>:<usage>` for each function of one that is several, as the
 MX Master 3S is a mouse and a HID++ collection, and the M720 a keyboard as well. Class drivers
-claim collections, so nothing above the transport knows a device is Bluetooth.
+claim collections, so nothing above the transport knows a device is Bluetooth. Each function also
+has a `hid` name, which the controller's provider serves to programs
+([Programs](i2c.md#programs)).
 
 - **HOGP** ([hogp.cpp](bluetooth/hogp.cpp)). The Report Map is the descriptor. Input Report
   notifications become `read`'s reports, with the report ID from each characteristic's Report
@@ -628,6 +630,9 @@ the bluetooth service and the driver beneath it:
 - `HidPointer` binds the device, which the device registry then lists in the class `pointer`.
 - A report the mouse sends reaches the driver, and a battery level it notifies reaches the service
   and the bar item.
+- A program opening the mouse's functions by their `hid` names is refused the mouse collection's
+  input and output, and through the HID++ collection sends HID++ 2.0's GetProtocolVersion and reads
+  the mouse's answer ([Programs](i2c.md#programs)).
 - The mouse sleeps and the service sees it disconnect, its battery unknown; it wakes, sends
   directed advertisements and is connected and encrypted again under the same device, whose
   battery is read again and whose next report reaches the driver.

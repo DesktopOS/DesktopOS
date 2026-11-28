@@ -8,7 +8,7 @@
  **********************************************************/
 #include "../firmware/firmware.h"
 #include "../gpio.h"
-#include "../hid/report.h"
+#include "../hid/functions.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -22,10 +22,8 @@
 #include <base/rpc/server.h>
 #include <base/system/time.h>
 #include <base/timer.h>
-#include <base/waiters.h>
 #include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <gpio.capnp.h>
@@ -99,10 +97,6 @@ constexpr uint64_t kDescriptorRetries[] = {500, 10 * 1000, 100 * 1000, 500 * 100
 // How many failed reads in a row end polling, rather than logging one failure per interval forever.
 constexpr unsigned kFailureLimit = 16;
 
-// Reports held for a class driver that is not reading.
-constexpr size_t kBufferedReports = 256;
-constexpr uint32_t kReadBatch = 64;
-
 uint64_t now() {
   uint64_t nanoseconds = 0;
   (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
@@ -142,12 +136,6 @@ std::string failure(SystemCallError status) {
   }
 }
 
-// An input report and when its read finished; see HidReport in drivers/hid.capnp.
-struct Report {
-  std::vector<uint8_t> data;
-  uint64_t time = 0;
-};
-
 // The fields of the HID descriptor this driver uses.
 struct Descriptor {
   uint16_t reportDescriptorLength = 0;
@@ -162,15 +150,13 @@ struct Descriptor {
 };
 } // namespace
 
-class HidService;
-
-// One device, from its I2C transport.
-class HidDevice {
+// One device, from its I2C transport, and the functions it is published as.
+class HidDevice : public hid::Transport {
 public:
   HidDevice(base::Executor &executor, std::string name, base::Channel transport)
       : executor_(executor), name_(std::move(name)),
         transport_(executor, std::move(transport), rpc::I2cDevice::kInterfaceId), i2c_(transport_),
-        lock_(executor), ready_(executor) {
+        lock_(executor), functions_(executor, *this) {
     transport_.start();
   }
 
@@ -179,16 +165,9 @@ public:
   const std::vector<uint8_t> &reportDescriptor() const { return reportDescriptor_; }
   const hid::ReportMap &reports() const { return reports_; }
 
-  base::Waiters &ready() { return ready_; }
-
-  // The functions the device is published as, set before it is, and the reports waiting for each.
-  const std::vector<hid::Function> &functions() const { return functions_; }
-  void setFunctions(std::vector<hid::Function> functions) {
-    functions_ = std::move(functions);
-    queued_.resize(functions_.size());
-  }
-  std::deque<Report> &queued(size_t function) { return queued_[function]; }
+  hid::Functions &functions() { return functions_; }
   bool online() const { return online_; }
+  bool gone() const override { return !online_; }
 
   // Brings the device up. False if it is not a HID over I2C device this can drive.
   base::Async<bool> start() {
@@ -266,7 +245,7 @@ public:
 
   // GET_REPORT for a feature (7.2.2): the answer is in the data register, its length first, then
   // the ID when the descriptor declares IDs. Returns the body.
-  base::Async<std::optional<std::vector<uint8_t>>> getFeature(uint8_t id) {
+  base::Async<std::optional<std::vector<uint8_t>>> getFeature(uint8_t id) override {
     std::vector<uint8_t> bytes;
     appendLittle16(bytes, descriptor_.commandRegister);
     auto opcode = reportOpcode(kReportFeature, id, kOpcodeGetReport);
@@ -288,11 +267,11 @@ public:
   // SET_REPORT for a feature or an output report (7.2.3): the command, then the data register, then
   // the report with its length first. An output report goes this way rather than to the output
   // register, which a device need not have.
-  base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body) {
+  base::Async<bool> setFeature(uint8_t id, std::vector<uint8_t> body) override {
     co_return co_await setReport(kReportFeature, id, body);
   }
 
-  base::Async<bool> setOutput(uint8_t id, const std::vector<uint8_t> &body) {
+  base::Async<bool> setOutput(uint8_t id, std::vector<uint8_t> body, bool) override {
     co_return co_await setReport(kReportOutput, id, body);
   }
 
@@ -339,7 +318,7 @@ private:
       if (++failures_ == kFailureLimit) {
         base::logError("%s stopped answering; no longer reading it.", name_.c_str());
         online_ = false;
-        signal();
+        functions_.changed();
       }
       co_return Input::kFailed;
     }
@@ -356,16 +335,7 @@ private:
       co_return Input::kEmpty;
     }
 
-    auto function = hid::functionOf(functions_, reports_, bytes->data() + 2, length - 2);
-    if (function == functions_.size()) {
-      co_return Input::kReport;
-    }
-    auto &queued = queued_[function];
-    if (queued.size() == kBufferedReports) {
-      queued.pop_front();
-    }
-    queued.push_back({std::vector<uint8_t>(bytes->begin() + 2, bytes->begin() + length), arrived});
-    signal();
+    functions_.deliver(bytes->data() + 2, length - 2, arrived);
     co_return Input::kReport;
   }
 
@@ -471,8 +441,6 @@ private:
     }
     co_return true;
   }
-
-  void signal() { ready_.notify(); }
 
   struct Answer {
     SystemCallError status = SystemCallError::kSuccess;
@@ -660,109 +628,30 @@ private:
   std::unique_ptr<rpc::Gpio::Client> gpio_;
   base::Event event_;
 
-  std::vector<hid::Function> functions_;
-  std::vector<std::deque<Report>> queued_;
-
-  // Reads waiting for a report, woken when one is queued and when the device goes.
-  base::Waiters ready_;
-};
-
-// One published function, as its class driver reaches it. Every function reads and writes any
-// feature report, since a feature in one collection can govern another's input.
-class HidService : public rpc::HidDevice::Service {
-public:
-  HidService(HidDevice &device, size_t function) : device_(device), function_(function) {}
-
-  base::rpc::Handled describe(DescribeContext context) override {
-    const auto &descriptor = device_.descriptor();
-    context.results().setVendor(descriptor.vendor);
-    context.results().setProduct(descriptor.product);
-    context.results().setVersion(descriptor.version);
-    const auto &bytes = device_.reportDescriptor();
-    context.results().setReportDescriptor(capnp::Data::Reader(bytes.data(), bytes.size()));
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled read(ReadContext context) override {
-    auto wanted = context.params().getCount();
-    if (wanted > kReadBatch) {
-      wanted = kReadBatch;
-    }
-
-    auto &queued = device_.queued(function_);
-    while (wanted && queued.empty()) {
-      if (!device_.online()) {
-        context.fail(SystemCallError::kCanceled);
-        co_return;
-      }
-
-      co_await device_.ready();
-    }
-
-    auto count = wanted < queued.size() ? wanted : queued.size();
-    auto reports = context.results().initReports(static_cast<unsigned>(count));
-    for (unsigned i = 0; i < count; ++i) {
-      const auto &report = queued.front();
-      reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
-      reports[i].setTime(report.time);
-      queued.pop_front();
-    }
-
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled getFeature(GetFeatureContext context) override {
-    auto report = co_await device_.getFeature(context.params().getReportId());
-    if (!report) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-
-    context.results().setReport(capnp::Data::Reader(report->data(), report->size()));
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setFeature(SetFeatureContext context) override {
-    auto body = context.params().getReport();
-    std::vector<uint8_t> bytes(body.begin(), body.end());
-    if (!(co_await device_.setFeature(context.params().getReportId(), bytes))) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setOutput(SetOutputContext context) override {
-    auto body = context.params().getReport();
-    std::vector<uint8_t> bytes(body.begin(), body.end());
-    if (!(co_await device_.setOutput(context.params().getReportId(), bytes))) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  HidDevice &device_;
-  size_t function_;
+  hid::Functions functions_;
 };
 
 // Opening the transport's own device provides nothing, as with every bus: its HID devices are
-// published as children.
+// published as children. Opening one of their `hid` names reaches the function.
 class Callers : public rpc::DeviceProvider::Service {
 public:
   explicit Callers(std::vector<std::unique_ptr<HidDevice>> &devices) : devices_(devices) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(context.paramHandles.client.take());
-    context.reply();
+    auto child = context.params().getChild();
+    if (!child) {
+      held_.emplace_back(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
+    for (auto &device : devices_) {
+      if (device->functions().publishedAs(child)) {
+        (void)device->functions().connect(child, context.paramHandles.client.take());
+        context.reply();
+        co_return;
+      }
+    }
+    context.fail(SystemCallError::kNotFound);
     co_return;
   }
 
@@ -846,10 +735,14 @@ private:
     }
 
     const auto &descriptor = device.descriptor();
-    device.setFunctions(
-        hid::deviceFunctions(descriptor.vendor, descriptor.product, device.reports()));
+    hid::Identity identity;
+    identity.vendor = descriptor.vendor;
+    identity.product = descriptor.product;
+    identity.version = descriptor.version;
+    identity.bus = ::HidBus::I2C;
+    device.functions().start(std::move(identity), device.reportDescriptor(), device.reports());
     std::string collections;
-    for (const auto &function : device.functions()) {
+    for (const auto &function : device.functions().functions()) {
       for (size_t i = 1; i < function.identifiers.size(); ++i) {
         collections += " " + function.identifiers[i].substr(15);
       }
@@ -858,39 +751,7 @@ private:
                   device.name().c_str(), descriptor.vendor, descriptor.product, descriptor.version,
                   collections.c_str());
 
-    for (size_t index = 0; index < device.functions().size(); ++index) {
-      const auto &function = device.functions()[index];
-      auto pair = base::Channel::create();
-      services_.push_back(std::make_unique<HidService>(device, index));
-      auto server = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
-                                                             *services_.back());
-      server->start();
-      servers_.push_back(std::move(server));
-
-      auto request = manager.publishRequest();
-      request.setParent(node);
-      auto childName = device.name() + "/hid";
-      if (!function.suffix.empty()) {
-        childName += "/" + function.suffix;
-      }
-      request.setName(childName.c_str());
-      const auto &identifiers = function.identifiers;
-      auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
-      for (unsigned i = 0; i < identifiers.size(); ++i) {
-        names.set(i, identifiers[i].c_str());
-      }
-      request.initRegisters(0);
-      request.setInterruptNumber(0);
-      request.setInterruptFlags(0);
-      request.setMessageRequester(0xffffffffu);
-      request.handles.transport = std::move(pair.second);
-
-      auto response = co_await request.send();
-      if (!response.ok()) {
-        base::logError("Publishing %s failed with %ld.", childName.c_str(),
-                       static_cast<long>(response.status()));
-      }
-    }
+    (void)co_await device.functions().publish(manager, node, device.name() + "/hid");
 
     *told = transport.take();
     managers_.push_back(std::move(told));
@@ -900,8 +761,6 @@ private:
   base::Executor &executor_;
   std::vector<std::unique_ptr<HidDevice>> devices_;
   Callers callers_;
-  std::vector<std::unique_ptr<HidService>> services_;
-  std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers_;
   std::vector<std::unique_ptr<base::Channel>> managers_;
   std::vector<std::unique_ptr<rpc::DeviceProvider::Server>> providers_;
 };

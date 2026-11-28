@@ -4,6 +4,7 @@
   "uses": ["devices:firmware", "devices:gpio"],
   "devices": ["acpi:PNP0C50"],
   "class": "bus",
+  "presents": ["hid"],
   "bus": true,
   "dma": 0,
   "priority": "high"

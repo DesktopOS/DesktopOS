@@ -11,24 +11,48 @@ struct HidReport {
   time @1 :UInt64;
 }
 
-# One function of a HID device, as a HID transport provides it to a class driver.
+# The bus a HID device is reached over.
+enum HidBus {
+  unknown @0;
+  usb @1;
+  i2c @2;
+  bluetooth @3;
+}
+
+# One function of a HID device, as a HID transport provides it to a class driver and to programs.
 #
 # HID describes itself: the report descriptor says what every report holds, independent of the bus
 # that carries it. So a transport (HID over I2C, USB, Bluetooth) publishes each function of the
 # device it reaches with this interface, under identifiers naming the function's application
 # collections, and the class driver for one of those collections reads the descriptor and the
 # function's reports. See drivers/i2c.md#hid-devices.
+#
+# A program reaches a function through its `hid` name in the device registry ("hid/0"), which needs
+# the scope `devices:hid`. Its connection has a FIFO of its own, beside the class driver's, and
+# reaches only the function's own reports: input reports of the function's collections, and the
+# output and feature reports whose fields are in them. The input and output reports of a keyboard,
+# pointer, digitizer or system control are withheld from programs, which may still read and write
+# their feature reports. A report outside what a connection reaches fails with kAccessDenied. See
+# drivers/i2c.md#programs.
 interface HidDevice {
   # The device's identity and its whole report descriptor, every function's collections included.
   # `name` is what the device calls itself, for people to see it by: a USB device's manufacturer and
   # product strings, or a Bluetooth peer's name. Empty where the bus gives none, as HID over I2C
-  # does not.
+  # does not. `serial` is a USB device's serial number string, empty where it has none.
+  #
+  # `device` is the transport's name for the whole device, the same for each of its functions,
+  # which a program groups them by. `collections` are this function's application collections, as
+  # indexes among the descriptor's top-level application collections in the order the descriptor
+  # declares them. `withheld` says this connection is kept from the function's input and output
+  # reports, which a class driver's never is.
   describe @0 () -> (vendor :UInt16, product :UInt16, version :UInt16, reportDescriptor :Data,
-                     name :Text);
+                     name :Text, serial :Text, bus :HidBus, device :Text,
+                     collections :List(UInt16), withheld :Bool);
 
-  # Up to `count` of the function's input reports in arrival order. Reads consume one FIFO and stay pending while it
-  # is empty, as Pointer.read does. A report the reader is too slow for is dropped, oldest first.
-  # kCanceled once the device is gone.
+  # Up to `count` of the function's input reports in arrival order. Reads consume the connection's
+  # FIFO and stay pending while it is empty, as Pointer.read does. A report the reader is too slow
+  # for is dropped, oldest first. kCanceled once the device is gone, and kAccessDenied on a
+  # connection the function's input is withheld from.
   read @1 (count :UInt32) -> (reports :List(HidReport));
 
   # A feature report's body, after its ID. kUnexpected if the device does not answer: some features

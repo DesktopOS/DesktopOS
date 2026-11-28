@@ -188,17 +188,53 @@ transports:
 - [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`). It derives presses and
   releases from the difference between successive reports, ignoring a report that carries no
   keyboard fields, such as a keyboard's media keys, and generates repeats itself after 500 ms
-  at 30 per second, since HID has no repeat. Output reports are unsupported, so keyboard LEDs do
-  not light.
+  at 30 per second, since HID has no repeat. It lights Caps Lock through an output report
+  ([Keyboard lights](README.md#keyboard-lights)).
 
 `describe` gives the whole descriptor, and a class driver reads the first collection of its kind
 in it, so both pointer drivers of a device with two mouse collections would read the first.
 
-The transports and class drivers share [report.cpp](hid/report.cpp), which parses input and
-feature fields, every collection with its parent, and each field's collection, physical extent
+The transports and class drivers share [report.cpp](hid/report.cpp), which parses input, output
+and feature fields, every collection with its parent, and each field's collection, physical extent
 and unit, and the decoders beside it for touchpads, pointers and keyboards. They are tested on
 the build machine (`meson test "HID reports"`) against the EliteBook touchpad's descriptor and
-reports, a Logitech MX Master 3S's, and descriptors written out by hand.
+reports, a Logitech MX Master 3S's, and descriptors written out by hand. The transports also share
+[functions.cpp](hid/functions.cpp), which serves each function to its class driver and to programs.
+
+## Programs
+
+A program reaches a HID device as WebHID in Chromium and tools for game controllers, security keys
+and keyboards' own settings need: each function a transport publishes also has a name in the class
+`hid` ("hid/0"), whatever class driver is bound to it, or with none, as a game controller has. The
+transport serves that name itself ([bus-presented classes](README.md#authority-and-binding)), so
+opening it needs the scope `devices:hid`, which an installed application has only once a person
+approves it on its review sheet ([what a bundle may use](../library/loader.md#what-a-bundle-may-use))
+and a full-access program has. Programs and class drivers speak the same
+[HidDevice](hid.capnp), with these differences for a program:
+
+- **Its own FIFO.** Each connection queues the function's input reports for itself, up to 256,
+  dropping the oldest, so a program reading takes nothing from the class driver or from other
+  programs.
+- **Only the function's own reports.** A program reaches the input reports of the function's
+  collections and the output and feature reports whose fields are in them, and is refused any
+  other report ID with kAccessDenied. A class driver reaches every feature report of the device,
+  since a feature in one collection can govern another's input.
+- **Withheld input and output.** A function with a keyboard, keypad, pointer, mouse, digitizer
+  or system control collection (`withheld` in [report.h](hid/report.h)) gives a program none of
+  its input reports and takes none of its output reports: `read` and `setOutput` fail with
+  kAccessDenied, and `describe` says so. Its feature reports are not withheld. Chromium protects
+  the same collections, but digitizers, from web pages. Since a device that declares no report IDs
+  is one function, a keyboard with a vendor collection and no IDs is withheld whole.
+- **Requests of the moment.** A program's output report to a Bluetooth peer that is disconnected
+  fails, where a class driver's is kept for the next connection.
+
+`describe` adds the facts a program groups and remembers a device by: the bus, the transport's
+name for the whole device, the same for each of its functions, a USB device's serial number string,
+and which of the descriptor's application collections the function holds. The suite's
+`useHidDevices` opens every function as a program and checks what is withheld (the USB keyboard,
+tablet and mouse in the aarch64 hardware set), and `useBluetooth` sends the simulated MX Master 3S
+a HID++ request through its vendor collection and reads the answer, which its class driver never
+sees.
 
 ## Touchpads
 

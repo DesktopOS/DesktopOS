@@ -98,7 +98,8 @@ struct DeviceSummary {
   # Most specific first, as the firmware listed them.
   identifiers @3 :List(Text);
 
-  # The service name of the driver that took it.
+  # The service name of the driver that serves the name: the one that took the device, or its
+  # bus's, for a name the bus published the device with.
   driver @4 :Text;
 
   # The firmware's first register window and the device's interrupt line. Zero if absent, as for
@@ -157,7 +158,15 @@ interface DeviceManager {
               # has resumed, and suspended and prepared to stop before it. Another bus's device is
               # refused with kInvalid. PciBus names a GPU for the HD audio function beside it; see
               # drivers/README.md#starting-devices.
-              supplier        :UInt64)
+              supplier        :UInt64,
+              # Classes the bus serves for this device itself, whatever driver binds it, or none:
+              # each gets a name of its own ("hid/0"), which programs list and open as they do a
+              # bound device's, and opening it reaches the bus's provider, whose connect is told the
+              # class and this device's identity. The names last while the device is published and
+              # its bus bound. A class the bus's manifest does not present is logged and given no
+              # name. The HID transports present `hid` for each function they publish, so programs
+              # reach a HID device beside its class driver (drivers/i2c.md#programs).
+              presents        :List(Text))
           -> (deviceId :UInt64);
 
   # Called once by a bus that has published everything.
@@ -233,7 +242,9 @@ interface DriverProvider {
 # driver does not listen for callers but is handed the end each caller uses.
 interface DeviceProvider {
   # A caller opened one of this device's names. `class` is that name's class, which decides the
-  # interface `client` speaks: the manifest's `class`, or one of the classes bind presented.
+  # interface `client` speaks: the manifest's `class`, or one of the classes bind presented. For a
+  # bus, `child` is the device the name belongs to when it is one of the names a child was published
+  # with (DeviceManager.publish's `presents`), as publish returned it, and zero otherwise.
   # `session`, `application` and `scopes` say who the caller is, as the Loader told the manager
   # (Provider.connect in services/loader/service_registry.capnp): its session, its program's name
   # and the `devices` scopes it declared. A driver that limits what each caller may take, or stops
@@ -244,7 +255,8 @@ interface DeviceProvider {
   # connection to, as the AMD driver charges a GPU context's system memory. Absent for the
   # manager's own opens and the Loader's. See kernel/memory/memory.md#charging-a-services-clients.
   connect @0 (client :UInt32 $Rpc.handle(channel), class :Text, session :UInt64,
-              application :Text, scopes :List(Text), payer :UInt32 $Rpc.handle(process)) -> ();
+              application :Text, scopes :List(Text), payer :UInt32 $Rpc.handle(process),
+              child :UInt64) -> ();
 
   # The device disappeared. Stop new work, cancel outstanding work, and reply once no operation can
   # still touch it.
@@ -314,8 +326,8 @@ interface DeviceRegistry {
   # The devices of a class, by name. An empty class names all of them.
   list @0 (class :Text) -> (devices :List(Text));
 
-  # A channel to the named device, speaking its class's interface. kNotFound if no bound device has
-  # the name, and kAccessDenied if the caller did not declare the device's class as a scope, such as
+  # A channel to the named device, speaking its class's interface. kNotFound if no device has the
+  # name, and kAccessDenied if the caller did not declare the device's class as a scope, such as
   # `devices:block` for "block/0".
   open @1 (name :Text) -> (device :UInt32 $Rpc.handle(channel));
 

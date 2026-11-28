@@ -916,8 +916,9 @@ BundleUse bundleUse(std::string_view entry) {
       // the battery command and on the bar's battery, by the program's name and its reason
       // (services/power.md#holding-the-machine-awake).
       {"power.hold", BundleUse::kGiven},
-      // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
-      // device, which cannot set modes, blank the screen or present on it, and whose driver keeps
+      // Drawing on a GPU is the one device access a bundle has as declared: `devices:gpu` opens a
+      // `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver
+      // keeps
       // each client to its own memory and its share of contexts and stops serving a program whose
       // work keeps hanging it (drivers/gpu.md#client-isolation).
       {"devices:gpu", BundleUse::kGiven},
@@ -925,6 +926,10 @@ BundleUse bundleUse(std::string_view entry) {
       {"network:internet", BundleUse::kAsked},
       {"network:local", BundleUse::kAsked},
       {"wireless", BundleUse::kAsked},
+      // The person's input devices, such as game controllers and security keys, by their `hid`
+      // names: what is typed and pointed at is withheld whatever is approved
+      // (drivers/i2c.md#programs).
+      {"devices:hid", BundleUse::kAsked},
   };
   for (const auto &[known, use] : kUses) {
     if (entry == known) {

@@ -579,8 +579,8 @@ int run() {
         loader::covers(full, "loader:open") || loader::covers(full, "keys:wireless") ||
         !loader::covers(full, "windows") || !loader::covers(full, "devices:gpu") ||
         !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
-        !loader::allows(full, "devices", scopes) || (scopes != std::vector<std::string>{"gpu"}) ||
-        !full.jit) {
+        !loader::allows(full, "devices", scopes) ||
+        (scopes != std::vector<std::string>{"gpu", "hid"}) || !full.jit) {
       std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;
     }
@@ -993,6 +993,8 @@ int run() {
              std::pair{"network:internet", BundleUse::kAsked},
              std::pair{"network:local", BundleUse::kAsked},
              std::pair{"devices:gpu", BundleUse::kGiven},
+             std::pair{"devices:hid", BundleUse::kAsked},
+             std::pair{"devices:keyboard", BundleUse::kRefused},
              std::pair{"wireless", BundleUse::kAsked},
              std::pair{"keys:manage", BundleUse::kRefused},
              std::pair{"loader:signal", BundleUse::kRefused},

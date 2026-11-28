@@ -27,6 +27,7 @@ constexpr uint16_t kPageConsumer = 0x0c;
 constexpr uint32_t kUsagePointer = 0x01;
 constexpr uint32_t kUsageMouse = 0x02;
 constexpr uint32_t kUsageKeyboard = 0x06;
+constexpr uint32_t kUsageKeypad = 0x07;
 constexpr uint32_t kUsageX = 0x30;
 constexpr uint32_t kUsageY = 0x31;
 constexpr uint32_t kUsageWheel = 0x38;
@@ -177,7 +178,27 @@ struct Function {
 
   // The input reports the function receives, by ID, or 0 alone when the descriptor declares no IDs.
   std::vector<uint8_t> reportIds;
+
+  // The output and feature reports whose fields are in the function's collections, by ID, or 0
+  // alone when the descriptor declares no IDs and has any.
+  std::vector<uint8_t> outputIds;
+  std::vector<uint8_t> featureIds;
+
+  // The function's application collections, as indexes into ReportMap::applications(), in the order
+  // `identifiers` names them.
+  std::vector<uint16_t> applications;
+
+  // Whether any of them is one whose input and output the system keeps from programs; see withheld.
+  bool withheld = false;
 };
+
+// Whether the system keeps an application collection's input and output reports from programs, so
+// that only its own drivers read them: keyboards and keypads, mice and other pointers, digitizers
+// (touchpads, touchscreens and pens), and system controls such as the power and sleep buttons. A
+// program reading them could see what a person types or where they point, and one sending them
+// could act as the person. Their feature reports are not withheld. Chromium protects the same
+// collections from web pages, but digitizers. See drivers/i2c.md#programs.
+bool withheld(uint16_t usagePage, uint16_t usage);
 
 // The functions a transport publishes a device as. Each application collection is a function,
 // except that a device with a digitizer collection, or one declaring no report IDs, is one function

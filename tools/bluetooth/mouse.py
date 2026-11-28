@@ -4,7 +4,10 @@
 It runs on Bumble as a second controller of RootCanal, the virtual controller the guest's Bluetooth
 driver reaches, so the guest scans for it, pairs with it and reads it over a simulated radio. Its
 services, report map and report references are the real mouse's, read from the laptop's Linux
-(drivers/bluetooth.md#the-mouse); its address and keys are its own.
+(drivers/bluetooth.md#the-mouse); its address and keys are its own. Of Logitech's HID++ 2.0, which
+the real mouse speaks through report 0x11, it answers only the root feature's GetProtocolVersion, as
+the real mouse does, with version 4.5 and the ping byte back, which a program reading the vendor
+collection checks (drivers/i2c.md#programs).
 
 The suite steers it over TCP, one command a line, each answered by one line starting "ok" or
 "error":
@@ -63,11 +66,20 @@ def mouse_report(buttons: int, dx: int, dy: int, wheel: int, pan: int) -> bytes:
     return struct.pack("<H", buttons & 0xFFFF) + axes.to_bytes(3, "little") + struct.pack("<bb", wheel, pan)
 
 
-def report_characteristic(report_id: int, kind: int, properties) -> gatt.Characteristic:
+def hidpp_answer(request: bytes) -> bytes | None:
+    """The HID++ report the mouse answers a request's body with, or nothing: the root feature (index 0)'s
+    GetProtocolVersion (function 1, in the high nibble beside the software ID) answers 4.5 and the ping byte."""
+    if len(request) < 6 or request[1] != 0x00 or (request[2] >> 4) != 1:
+        return None
+    return bytes([request[0], 0x00, request[2], 4, 5, request[5]]).ljust(19, b"\0")
+
+
+def report_characteristic(report_id: int, kind: int, properties, value=None) -> gatt.Characteristic:
     reference = gatt.Descriptor(
         gatt.GATT_REPORT_REFERENCE_DESCRIPTOR, gatt.Descriptor.Permissions.READABLE, bytes([report_id, kind])
     )
-    value = bytes(7 if report_id == MOUSE_REPORT else 19)
+    if value is None:
+        value = bytes(7 if report_id == MOUSE_REPORT else 19)
     return gatt.Characteristic(
         gatt.GATT_REPORT_CHARACTERISTIC,
         properties,
@@ -91,6 +103,7 @@ class Mouse:
         # 7.5 to 11.25 ms, peripheral latency 44, supervision timeout 2.16 s.
         preferred = struct.pack("<HHHH", 6, 9, 44, 216)
         self.input = report_characteristic(MOUSE_REPORT, INPUT, properties.READ | properties.NOTIFY)
+        self.hidpp = report_characteristic(HIDPP_REPORT, INPUT, properties.READ | properties.NOTIFY)
         self.battery = gatt.Characteristic(
             gatt.GATT_BATTERY_LEVEL_CHARACTERISTIC, properties.READ | properties.NOTIFY, readable, bytes([60])
         )
@@ -135,9 +148,12 @@ class Mouse:
                     ),
                     gatt.Characteristic(gatt.GATT_REPORT_MAP_CHARACTERISTIC, properties.READ, encrypted, REPORT_MAP),
                     self.input,
-                    report_characteristic(HIDPP_REPORT, INPUT, properties.READ | properties.NOTIFY),
+                    self.hidpp,
                     report_characteristic(
-                        HIDPP_REPORT, OUTPUT, properties.READ | properties.WRITE | properties.WRITE_WITHOUT_RESPONSE
+                        HIDPP_REPORT,
+                        OUTPUT,
+                        properties.READ | properties.WRITE | properties.WRITE_WITHOUT_RESPONSE,
+                        gatt.CharacteristicValue(read=lambda _: bytes(19), write=self.hidpp_written),
                     ),
                     gatt.Characteristic(
                         gatt.GATT_HID_CONTROL_POINT_CHARACTERISTIC,
@@ -196,6 +212,11 @@ class Mouse:
 
     async def bonded(self) -> bool:
         return bool(self.device.keystore and await self.device.keystore.get_all())
+
+    async def hidpp_written(self, _connection: Connection, value: bytes) -> None:
+        answer = hidpp_answer(bytes(value))
+        if answer is not None and self.connection:
+            await self.device.notify_subscribers(self.hidpp, answer)
 
     def subscribed(self) -> bool:
         if not self.connection:

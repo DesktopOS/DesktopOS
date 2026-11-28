@@ -434,6 +434,14 @@ and they are withdrawn together. Lifecycle calls, such as `suspend`, go to the d
 once, whatever its names. Callers need the scope of the class they open, so a program
 can be given the GPU without the display.
 
+A bus can also serve a class for a device it publishes, whatever driver binds that
+device, or with none bound: `DeviceManager.publish` names the classes under `presents`,
+each one its manifest's `presents` must list, and each gets a name of its own while the
+device is published and the bus bound. Opening it reaches the bus's `DeviceProvider`,
+whose `connect` is told the class and the device's identity as `child`. The HID
+transports present `hid` for each function they publish, so a program reaches a HID
+device beside its class driver ([HID devices for programs](i2c.md#programs)).
+
 ## Interrupts
 
 Interrupt objects are waitable through ports. Wired interrupts mask the line in the

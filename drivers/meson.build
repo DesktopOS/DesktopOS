@@ -21,8 +21,9 @@ program_sources += {
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp', 'block/buffers.cpp'),
   # The HID transport for USB, which publishes each HID interface as a HID device for the class
-  # drivers below; see drivers/i2c.md#hid-devices.
-  'UsbHid': files('usbhid/usbhid.cpp', 'usbhid/interface.cpp', 'hid/report.cpp'),
+  # drivers below and for programs; see drivers/i2c.md#hid-devices. hid/functions.cpp serves each
+  # function for every HID transport.
+  'UsbHid': files('usbhid/usbhid.cpp', 'usbhid/interface.cpp', 'hid/report.cpp', 'hid/functions.cpp'),
   'Hda': files('hda/hda.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
@@ -103,7 +104,7 @@ if arch == 'x86_64'
   program_sources += {
     'AmdGpio': files('amdgpio/amdgpio.cpp'),
     'AmdMp2': files('amdmp2/amdmp2.cpp', 'firmware/firmware.cpp'),
-    'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'hid/report.cpp'),
+    'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'hid/report.cpp', 'hid/functions.cpp'),
   }
   program_schemas += {
     'AmdGpio': ['device', 'gpio', 'service_registry', 'logger'],

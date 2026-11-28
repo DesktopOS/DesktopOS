@@ -322,14 +322,39 @@ inline constexpr size_t kMaximumShared = 64;
 // policy, opening programs as themselves, presenting on the display or driving other windows. A
 // service or scope added later is the system's until it is added here. See
 // library/loader.md#bounded-launches.
-inline constexpr std::string_view kFullAccess[] = {
-    "logger",         "vfs",           "loader",        "time",         "audio",
-    "bluetooth",      "crashreporter", "devices",       "keys",         "media",
-    "network",        "open",          "power",         "power.status", "smb",
-    "stats",          "windows",       "wireless",      "devices:gpu",  "keys:manage",
-    "keys:ntlm",      "keys:password", "keys:secret",   "keys:ssh",     "loader:delegate",
-    "loader:profile", "loader:signal", "logger:levels", "logger:read",  "network:internet",
-    "network:local",  "lock"};
+inline constexpr std::string_view kFullAccess[] = {"logger",
+                                                   "vfs",
+                                                   "loader",
+                                                   "time",
+                                                   "audio",
+                                                   "bluetooth",
+                                                   "crashreporter",
+                                                   "devices",
+                                                   "keys",
+                                                   "media",
+                                                   "network",
+                                                   "open",
+                                                   "power",
+                                                   "power.status",
+                                                   "smb",
+                                                   "stats",
+                                                   "windows",
+                                                   "wireless",
+                                                   "devices:gpu",
+                                                   "devices:hid",
+                                                   "keys:manage",
+                                                   "keys:ntlm",
+                                                   "keys:password",
+                                                   "keys:secret",
+                                                   "keys:ssh",
+                                                   "loader:delegate",
+                                                   "loader:profile",
+                                                   "loader:signal",
+                                                   "logger:levels",
+                                                   "logger:read",
+                                                   "network:internet",
+                                                   "network:local",
+                                                   "lock"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
 // after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the

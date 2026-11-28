@@ -11,6 +11,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -243,6 +244,16 @@ void testFunctions() {
           std::vector<std::string>{"hid:046d:b034", "hid-collection:ff43:0202"}));
   assert((functions[1].reportIds == std::vector<uint8_t>{0x11}));
 
+  // Each knows its collections and the output and feature reports in them, and programs are kept
+  // from the mouse's input and output but not from the vendor's.
+  assert((functions[0].applications == std::vector<uint16_t>{0}));
+  assert(functions[0].outputIds.empty() && functions[0].featureIds.empty());
+  assert(functions[0].withheld);
+  assert((functions[1].applications == std::vector<uint16_t>{1}));
+  assert((functions[1].outputIds == std::vector<uint8_t>{0x11}));
+  assert(functions[1].featureIds.empty());
+  assert(!functions[1].withheld);
+
   // A keyboard and mouse in one descriptor goes to a keyboard driver and a pointer driver.
   auto map = keyboardAndMouse();
   ReportMap both;
@@ -271,6 +282,16 @@ void testFunctions() {
   assert(functions[0].identifiers[3] == "hid-collection:0001:0002");
   const uint8_t contact[] = {0x03, 0x00};
   assert(functionOf(functions, touchpad, contact, sizeof(contact)) == 0);
+  assert(functions[0].withheld);
+  assert(!functions[0].featureIds.empty());
+  assert(functions[0].applications.size() == 4);
+  for (size_t i = 0; i < functions[0].applications.size(); ++i) {
+    const auto &application = touchpad.applications()[functions[0].applications[i]];
+    char name[40];
+    snprintf(name, sizeof(name), "hid-collection:%04x:%04x", application.usagePage,
+             application.usage);
+    assert(functions[0].identifiers[i + 1] == name);
+  }
 
   // A device declaring no IDs is one function receiving every report.
   ReportMap keyboard;
@@ -279,6 +300,26 @@ void testFunctions() {
   assert(functions.size() == 1);
   assert((functions[0].reportIds == std::vector<uint8_t>{0}));
   assert(functionOf(functions, keyboard, key, sizeof(key)) == 0);
+  assert((functions[0].outputIds == std::vector<uint8_t>{0}));
+  assert(functions[0].featureIds.empty());
+  assert(functions[0].withheld);
+}
+
+void testWithheld() {
+  // Keyboards, keypads, pointers, mice, digitizers and system controls.
+  assert(withheld(kPageGenericDesktop, kUsageKeyboard));
+  assert(withheld(kPageGenericDesktop, kUsageKeypad));
+  assert(withheld(kPageGenericDesktop, kUsagePointer));
+  assert(withheld(kPageGenericDesktop, kUsageMouse));
+  assert(withheld(kPageGenericDesktop, 0x80));
+  assert(withheld(kPageKeyboard, 0x00));
+  assert(withheld(kPageDigitizer, 0x02));
+  // Not joysticks and gamepads, consumer controls, security keys or vendors' collections.
+  assert(!withheld(kPageGenericDesktop, 0x04));
+  assert(!withheld(kPageGenericDesktop, 0x05));
+  assert(!withheld(kPageConsumer, 0x01));
+  assert(!withheld(0xf1d0, 0x01));
+  assert(!withheld(0xff43, 0x0202));
 }
 
 void testMouse() {
@@ -404,6 +445,7 @@ void testIdentifiedLights() {
 } // namespace
 
 int main() {
+  testWithheld();
   testCollections();
   testLayout();
   testFrames();

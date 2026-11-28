@@ -435,14 +435,25 @@ std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const R
     snprintf(text, sizeof(text), "%04x:%04x", application.usagePage, application.usage);
     return std::string(text);
   };
-  auto addReports = [&](Function &function, uint16_t application) {
-    for (const auto &field : reports.fields()) {
+  auto addIds = [&](std::vector<uint8_t> &ids, const std::vector<Field> &fields,
+                    uint16_t application) {
+    for (const auto &field : fields) {
       if ((reports.outermost(field.collection) == application) &&
-          (std::find(function.reportIds.begin(), function.reportIds.end(), field.reportId) ==
-           function.reportIds.end())) {
-        function.reportIds.push_back(field.reportId);
+          (std::find(ids.begin(), ids.end(), field.reportId) == ids.end())) {
+        ids.push_back(field.reportId);
       }
     }
+  };
+  auto addReports = [&](Function &function, uint16_t application) {
+    addIds(function.reportIds, reports.fields(), application);
+    addIds(function.outputIds, reports.outputs(), application);
+    addIds(function.featureIds, reports.features(), application);
+  };
+  auto addApplication = [&](Function &function, size_t index) {
+    const auto &application = reports.applications()[index];
+    function.identifiers.push_back("hid-collection:" + collectionName(application));
+    function.applications.push_back(static_cast<uint16_t>(index));
+    function.withheld = function.withheld || withheld(application.usagePage, application.usage);
   };
 
   const auto &applications = reports.applications();
@@ -455,14 +466,20 @@ std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const R
     Function function;
     function.identifiers.push_back(device);
     for (auto digitizers : {true, false}) {
-      for (const auto &application : applications) {
-        if ((application.usagePage == kPageDigitizer) == digitizers) {
-          function.identifiers.push_back("hid-collection:" + collectionName(application));
+      for (size_t index = 0; index < applications.size(); ++index) {
+        if ((applications[index].usagePage == kPageDigitizer) == digitizers) {
+          addApplication(function, index);
         }
       }
     }
     if (!reports.identified()) {
       function.reportIds.push_back(0);
+      if (!reports.outputs().empty()) {
+        function.outputIds.push_back(0);
+      }
+      if (!reports.features().empty()) {
+        function.featureIds.push_back(0);
+      }
     } else {
       for (const auto &application : applications) {
         addReports(function, application.collection);
@@ -472,10 +489,12 @@ std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const R
     return functions;
   }
 
-  for (const auto &application : applications) {
+  for (size_t index = 0; index < applications.size(); ++index) {
+    const auto &application = applications[index];
     Function function;
     auto name = collectionName(application);
-    function.identifiers = {device, "hid-collection:" + name};
+    function.identifiers = {device};
+    addApplication(function, index);
     auto same = std::count_if(functions.begin(), functions.end(), [&](const Function &other) {
       return other.identifiers[1] == function.identifiers[1];
     });
@@ -487,6 +506,19 @@ std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const R
     functions.front().suffix.clear();
   }
   return functions;
+}
+
+bool withheld(uint16_t usagePage, uint16_t usage) {
+  if ((usagePage == kPageKeyboard) || (usagePage == kPageDigitizer)) {
+    return true;
+  }
+  if (usagePage != kPageGenericDesktop) {
+    return false;
+  }
+  // System Control to System Warm Restart, and System Dock to System Display Swap.
+  return (usage == kUsagePointer) || (usage == kUsageMouse) || (usage == kUsageKeyboard) ||
+         (usage == kUsageKeypad) || ((usage >= 0x80) && (usage <= 0x8f)) ||
+         ((usage >= 0xa0) && (usage <= 0xb7));
 }
 
 size_t functionOf(const std::vector<Function> &functions, const ReportMap &reports,

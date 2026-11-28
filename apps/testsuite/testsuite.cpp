@@ -33394,6 +33394,7 @@ int useEthernet();
 int useWireless();
 int useWirelessService();
 int useBluetooth();
+int useHidDevices();
 int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
@@ -34280,6 +34281,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useBluetooth", useBluetooth)) {
+    return result;
+  }
+
+  if (auto result = runTest("useHidDevices", useHidDevices)) {
     return result;
   }
 

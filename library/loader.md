@@ -183,7 +183,7 @@ program has what its declaration and its launcher's **authority** both allow, as
   person's programs do on a system without sandboxes, and executable memory: the services they
   use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
   `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` for its own secrets, `logger:read`
-  and `logger:levels`, `devices:gpu`, `loader:signal` for ending other programs, `lock` for locking
+  and `logger:levels`, `devices:gpu`, `devices:hid`, `loader:signal` for ending other programs, `lock` for locking
   the session and setting the password, which that asks for on the trusted path, and
   `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
   a program it starts has what of its declaration that list names, so a command line cannot start
@@ -744,7 +744,8 @@ Bundles are built outside this tree with the SDK ([sdk.md](sdk.md)).
 
 A bundle's `uses` may name only these, `bundleUse` in [manifest.cpp](../services/loader/manifest.cpp)
 being the list. Anything else, such as `windows:desktop`, `logger:read`, `power`, a device but the
-GPU, a wildcard or a service added to the system later, only the system's manifests grant. An
+GPU and HID devices, a wildcard or a service added to the system later, only the system's manifests
+grant. An
 [installed](#installed-bundles) application has some as declared, and the rest only once a person
 approves them on its [review sheet](../services/policy.md#the-review-sheet):
 
@@ -761,6 +762,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `network:internet`, `network:local` | Asked |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
+| `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |
 
 `jit` is given as declared too: a hostile program has no need of it, since it runs native code
 already, and declaring it bounds an exploited one. Why a sheet asks about these and not the rest is

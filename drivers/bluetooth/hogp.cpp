@@ -10,8 +10,6 @@
 
 #include "answer.h"
 
-#include "../hid/report.h"
-
 #include <algorithm>
 #include <base/log.h>
 #include <base/system/time.h>
@@ -35,10 +33,6 @@ constexpr uint8_t kOutputReport = 2;
 
 // HOGP limits a report map to 512 bytes.
 constexpr size_t kLongestReportMap = 512;
-
-// Reports held for a class driver that is not reading, as the other HID transports hold.
-constexpr size_t kBufferedReports = 256;
-constexpr uint32_t kReadBatch = 64;
 
 uint64_t now() {
   uint64_t nanoseconds = 0;
@@ -69,8 +63,8 @@ auto valueTo(std::shared_ptr<Answer<Value>> answer) {
 
 HidPeer::HidPeer(base::Executor &executor, bt::gatt::GATT &gatt, bt::PeerId peer, std::string name,
                  std::function<void()> changed)
-    : executor_(executor), gatt_(gatt), peer_(peer), name_(std::move(name)), ready_(executor),
-      changed_(std::move(changed)) {}
+    : executor_(executor), gatt_(gatt), peer_(peer), name_(std::move(name)),
+      changed_(std::move(changed)), functions_(executor, *this) {}
 
 base::Async<bool> HidPeer::attach() {
   auto generation = ++generation_;
@@ -150,13 +144,18 @@ base::Async<bool> HidPeer::attach() {
     }
   }
 
-  if (functions_.empty()) {
+  if (!functions_.started()) {
     if (!reports_.parse(reportMap_.data(), reportMap_.size())) {
       base::logWarning("%s's report map does not parse.", name_.c_str());
       co_return false;
     }
-    functions_ = hid::deviceFunctions(vendor_, product_, reports_);
-    queued_.resize(functions_.size());
+    hid::Identity identity;
+    identity.vendor = vendor_;
+    identity.product = product_;
+    identity.version = version_;
+    identity.name = label_.empty() ? name_ : label_;
+    identity.bus = ::HidBus::BLUETOOTH;
+    functions_.start(std::move(identity), reportMap_, reports_);
   }
   auto identified = reports_.identified();
 
@@ -202,24 +201,14 @@ base::Async<bool> HidPeer::attach() {
           if (generation != generation_) {
             return;
           }
-          Report report;
-          report.time = now();
+          auto time = now();
+          std::vector<uint8_t> report;
           if (identified) {
-            report.data.push_back(id);
+            report.push_back(id);
           }
-          report.data.insert(report.data.end(), value.begin(), value.end());
+          report.insert(report.end(), value.begin(), value.end());
           ++received_;
-          auto function =
-              hid::functionOf(functions_, reports_, report.data.data(), report.data.size());
-          if (function == functions_.size()) {
-            return;
-          }
-          auto &queued = queued_[function];
-          if (queued.size() == kBufferedReports) {
-            queued.pop_front();
-          }
-          queued.push_back(std::move(report));
-          ready_.notify();
+          functions_.deliver(report.data(), report.size(), time);
         },
         [enabled](bt::att::Result<> status, bt::gatt::IdType) { enabled->set(status.is_ok()); });
     if (co_await enabled->wait()) {
@@ -298,10 +287,12 @@ base::Async<bool> HidPeer::followBattery(bt::gatt::RemoteService::WeakPtr servic
   co_return false;
 }
 
-base::Async<bool> HidPeer::output(uint8_t reportId, std::vector<uint8_t> body) {
-  sent_[reportId] = body;
+base::Async<bool> HidPeer::setOutput(uint8_t reportId, std::vector<uint8_t> body, bool keep) {
+  if (keep) {
+    sent_[reportId] = body;
+  }
   if (!connected_) {
-    co_return true;
+    co_return keep;
   }
   co_return co_await write(reportId, body);
 }
@@ -335,72 +326,8 @@ void HidPeer::detach() {
 void HidPeer::end() {
   gone_ = true;
   detach();
-  ready_.notify();
   connection.reset();
-  for (auto &server : servers) {
-    server->close();
-  }
+  functions_.close();
 }
 
-base::rpc::Handled HidPeerService::describe(DescribeContext context) {
-  context.results().setVendor(peer_.vendor());
-  context.results().setProduct(peer_.product());
-  context.results().setVersion(peer_.version());
-  const auto &map = peer_.reportMap();
-  context.results().setReportDescriptor(capnp::Data::Reader(map.data(), map.size()));
-  context.results().setName(peer_.name().c_str());
-  context.reply();
-  co_return;
-}
-
-// Reads wait while the peer is disconnected rather than failing, since it comes back under the same
-// device, and fail once it is gone.
-base::rpc::Handled HidPeerService::read(ReadContext context) {
-  auto wanted = std::min(context.params().getCount(), kReadBatch);
-  auto &queued = peer_.queued(function_);
-  while (wanted && queued.empty() && !peer_.gone()) {
-    co_await peer_.ready();
-  }
-  if (peer_.gone()) {
-    context.fail(SystemCallError::kNotFound);
-    co_return;
-  }
-
-  auto count = std::min<size_t>(wanted, queued.size());
-  auto reports = context.results().initReports(static_cast<unsigned>(count));
-  for (unsigned i = 0; i < count; ++i) {
-    const auto &report = queued.front();
-    reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
-    reports[i].setTime(report.time);
-    queued.pop_front();
-  }
-  context.reply();
-  co_return;
-}
-
-// Feature reports are characteristics of the same service; no device this serves has one yet.
-base::rpc::Handled HidPeerService::getFeature(GetFeatureContext context) {
-  context.fail(SystemCallError::kUnexpected);
-  co_return;
-}
-
-base::rpc::Handled HidPeerService::setFeature(SetFeatureContext context) {
-  context.fail(SystemCallError::kUnexpected);
-  co_return;
-}
-
-base::rpc::Handled HidPeerService::setOutput(SetOutputContext context) {
-  if (peer_.gone()) {
-    context.fail(SystemCallError::kCanceled);
-    co_return;
-  }
-  auto body = context.params().getReport();
-  if (!(co_await peer_.output(context.params().getReportId(),
-                              std::vector<uint8_t>(body.begin(), body.end())))) {
-    context.fail(SystemCallError::kUnexpected);
-    co_return;
-  }
-  context.reply();
-  co_return;
-}
 } // namespace desktop::bluetooth

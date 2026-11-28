@@ -618,6 +618,11 @@ base::Async<Served> serve(Controller &controller, HidPeer &hid,
     base::logInfo("%s: %s disconnected.", controller.name.c_str(), hid.name().c_str());
   });
 
+  // What it calls itself, which its HID devices are described by, once the cache knows it.
+  if (auto *peer = controller.adapter->peer_cache()->FindById(id); peer && peer->name()) {
+    hid.setLabel(*peer->name());
+  }
+
   auto secured = std::make_shared<Answer<bool>>(controller.executor);
   controller.adapter->le()->Pair(
       id, level, bt::sm::BondableMode::Bondable,
@@ -640,42 +645,13 @@ base::Async<bool> publish(Controller &controller, HidPeer &hid) {
   if (!hid.device.empty()) {
     co_return true;
   }
-  const auto &functions = hid.functions();
-  if (functions.empty()) {
+  if (!hid.functions().started() || hid.functions().functions().empty()) {
     co_return false;
   }
 
   auto base = controller.name + "/" + hid.name();
-  for (size_t index = hid.deviceIds.size(); index < functions.size(); ++index) {
-    const auto &function = functions[index];
-    hid.services.push_back(std::make_unique<HidPeerService>(hid, index));
-    auto pair = base::Channel::create();
-    hid.servers.push_back(std::make_unique<rpc::HidDevice::Server>(
-        controller.executor, std::move(pair.first), *hid.services.back()));
-    hid.servers.back()->start();
-
-    auto name = function.suffix.empty() ? base : base + "/" + function.suffix;
-    auto request = controller.manager->publishRequest();
-    request.setParent(controller.node);
-    request.setName(name.c_str());
-    const auto &identifiers = function.identifiers;
-    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
-    for (unsigned i = 0; i < identifiers.size(); ++i) {
-      names.set(i, identifiers[i].c_str());
-    }
-    request.initRegisters(0);
-    request.setInterruptNumber(0);
-    request.setInterruptFlags(0);
-    request.setMessageRequester(0xffffffffu);
-    request.handles.transport = std::move(pair.second);
-    auto response = co_await request.send();
-    if (!response.ok()) {
-      base::logError("Publishing %s failed with %ld.", name.c_str(),
-                     static_cast<long>(response.status()));
-      hid.servers.back()->close();
-      co_return false;
-    }
-    hid.deviceIds.push_back(response.results().getDeviceId());
+  if (!(co_await hid.functions().publish(*controller.manager, controller.node, base))) {
+    co_return false;
   }
   hid.device = base;
   controller.changed();
@@ -685,7 +661,7 @@ base::Async<bool> publish(Controller &controller, HidPeer &hid) {
 // Withdraws a peer's published devices, so their class drivers let go of them, and ends the peer.
 base::Async<bool> withdraw(Controller &controller, std::unique_ptr<HidPeer> hid) {
   bool withdrawn = true;
-  for (auto deviceId : hid->deviceIds) {
+  for (auto deviceId : hid->functions().published()) {
     auto request = controller.manager->removeRequest();
     request.setDeviceId(deviceId);
     auto response = co_await request.send();
@@ -1298,7 +1274,20 @@ public:
   explicit ControllerProvider(Controller &controller)
       : controller_(controller), service_(controller) {}
 
+  // The controller is opened as `bluetooth`, and a peer's function by its `hid` name.
   base::rpc::Handled connect(ConnectContext context) override {
+    auto child = context.params().getChild();
+    if (child) {
+      for (auto &[id, hid] : controller_.peers) {
+        if (hid->functions().publishedAs(child)) {
+          (void)hid->functions().connect(child, context.paramHandles.client.take());
+          context.reply();
+          co_return;
+        }
+      }
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
     auto server = std::make_unique<rpc::Bluetooth::Server>(
         controller_.executor, context.paramHandles.client.take(), service_);
     server->start();

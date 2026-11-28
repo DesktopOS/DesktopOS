@@ -49,6 +49,7 @@
     "devices:bus",
     "devices:display",
     "devices:gpu",
+    "devices:hid",
     "devices:entropy",
     "devices:ethernet",
     "devices:firmware",

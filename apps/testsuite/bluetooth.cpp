@@ -27,6 +27,8 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <functional>
+#include <hid.capnp.h>
+#include <hid.rpc.h>
 #include <memory>
 #include <netinet/in.h>
 #include <optional>
@@ -154,6 +156,166 @@ base::Async<std::string> pointerOf(base::Executor &executor, const std::string &
     (void)co_await pause(executor);
   }
   co_return std::string();
+}
+
+// Stops `transport` once `limit` passes unless `done` is set first, which fails a call waiting on
+// it, so a reply that never comes fails a check rather than the run.
+base::Task watchdog(base::Executor &executor, std::shared_ptr<base::rpc::Client> transport,
+                    std::shared_ptr<bool> done, std::chrono::milliseconds limit) {
+  auto timer = base::Timer::create();
+  timer.setAfter(limit);
+  (void)co_await base::Awaitable(executor, timer.handle());
+  if (!*done) {
+    transport->stop();
+  }
+}
+
+// A program opens the mouse's functions by their `hid` names (drivers/i2c.md#programs): its mouse
+// collection's input and output are withheld, and its HID++ collection, which is not, answers the
+// request the program sends with the report its class driver never sees.
+base::Async<bool> programReaches(base::Executor &executor, const std::string &device,
+                                 const std::function<void(const char *)> &fail) {
+  auto service = co_await base::openService(executor, "devices");
+  if (!service.ok()) {
+    fail("the device registry would not open");
+    co_return false;
+  }
+  base::rpc::Client registryTransport(executor, service.handles.service.take(),
+                                      rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client registry(registryTransport);
+  registryTransport.start();
+
+  // Each function's `hid` name, by its collection.
+  std::string mouseName;
+  std::string vendorName;
+  for (int attempt = 0; attempt < kReadyAttempts && (mouseName.empty() || vendorName.empty());
+       ++attempt) {
+    auto request = registry.describeRequest();
+    request.setClass("hid");
+    auto described = co_await request.send();
+    if (described.ok()) {
+      for (auto summary : described.results().getDevices()) {
+        std::string_view firmwareName = summary.getFirmwareName().cStr();
+        if (!firmwareName.starts_with(device + "/")) {
+          continue;
+        }
+        for (auto identifier : summary.getIdentifiers()) {
+          std::string_view text = identifier.cStr();
+          if (text == "hid-collection:0001:0002") {
+            mouseName = summary.getName().cStr();
+          } else if (text == "hid-collection:ff43:0202") {
+            vendorName = summary.getName().cStr();
+          }
+        }
+      }
+    }
+    if (mouseName.empty() || vendorName.empty()) {
+      (void)co_await pause(executor);
+    }
+  }
+  if (mouseName.empty() || vendorName.empty()) {
+    fail("the mouse's functions have no hid names");
+    registryTransport.stop();
+    co_return false;
+  }
+
+  auto openAs = [&](const std::string &name) -> base::Async<std::shared_ptr<base::rpc::Client>> {
+    auto open = registry.openRequest();
+    open.setName(name.c_str());
+    auto opened = co_await open.send();
+    if (!opened.ok()) {
+      co_return nullptr;
+    }
+    auto transport = std::make_shared<base::rpc::Client>(executor, opened.handles.device.take(),
+                                                         rpc::HidDevice::kInterfaceId);
+    transport->start();
+    co_return transport;
+  };
+
+  auto ok = true;
+  auto mouseTransport = co_await openAs(mouseName);
+  if (!mouseTransport) {
+    fail("the mouse's function would not open as a program");
+    ok = false;
+  } else {
+    rpc::HidDevice::Client mouse(*mouseTransport);
+    auto about = co_await mouse.describeRequest().send();
+    if (!about.ok() || !about.results().getWithheld() ||
+        (about.results().getBus() != ::HidBus::BLUETOOTH) ||
+        (std::string_view(about.results().getDevice().cStr()) != device) ||
+        (std::string_view(about.results().getName().cStr()) != kMouseName) ||
+        (about.results().getCollections().size() != 1) ||
+        (about.results().getCollections()[0] != 0)) {
+      fail("the mouse's function did not describe itself as withheld, on Bluetooth, as the mouse");
+      ok = false;
+    }
+    auto read = mouse.readRequest();
+    read.setCount(1);
+    auto output = mouse.setOutputRequest();
+    output.setReportId(2);
+    output.initReport(7);
+    if (((co_await read.send()).status() != SystemCallError::kAccessDenied) ||
+        ((co_await output.send()).status() != SystemCallError::kAccessDenied)) {
+      fail("a program reached the mouse's withheld input or output");
+      ok = false;
+    }
+    mouseTransport->stop();
+  }
+
+  auto vendorTransport = co_await openAs(vendorName);
+  if (!vendorTransport) {
+    fail("the mouse's HID++ function would not open as a program");
+    registryTransport.stop();
+    co_return false;
+  }
+  rpc::HidDevice::Client vendor(*vendorTransport);
+  auto about = co_await vendor.describeRequest().send();
+  if (!about.ok() || about.results().getWithheld() ||
+      (about.results().getCollections().size() != 1) ||
+      (about.results().getCollections()[0] != 1)) {
+    fail("the mouse's HID++ function did not describe itself as the second collection, readable");
+    ok = false;
+  }
+
+  // HID++ 2.0's root feature, GetProtocolVersion with software ID 0xa and ping byte 0x5a, to the
+  // device index a Bluetooth device answers to.
+  std::vector<uint8_t> request(19, 0);
+  request[0] = 0xff;
+  request[2] = 0x1a;
+  request[5] = 0x5a;
+  auto send = vendor.setOutputRequest();
+  send.setReportId(0x11);
+  send.setReport(capnp::Data::Reader(request.data(), request.size()));
+  auto done = std::make_shared<bool>(false);
+  executor.spawn(watchdog(executor, vendorTransport, done, std::chrono::seconds(10)));
+  if (!(co_await send.send()).ok()) {
+    fail("the HID++ request was not sent");
+    ok = false;
+  } else {
+    auto read = vendor.readRequest();
+    read.setCount(1);
+    auto answer = co_await read.send();
+    std::vector<uint8_t> expected = {0x11, 0xff, 0x00, 0x1a, 4, 5, 0x5a};
+    expected.resize(20, 0);
+    if (!answer.ok() || (answer.results().getReports().size() != 1)) {
+      fail("the HID++ answer was not read");
+      ok = false;
+    } else {
+      auto data = answer.results().getReports()[0].getData();
+      if (std::vector<uint8_t>(data.begin(), data.end()) != expected) {
+        fail("the HID++ answer read was not the mouse's");
+        ok = false;
+      }
+    }
+  }
+  *done = true;
+  vendorTransport->stop();
+  registryTransport.stop();
+  if (ok) {
+    printf("  A program read the mouse's HID++ answer through %s; %s's input was withheld.\n",
+           vendorName.c_str(), mouseName.c_str());
+  }
+  co_return ok;
 }
 
 // Runs the bt command, answering its exit status, or -1 if it did not run, and what it printed.
@@ -821,6 +983,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
   if (!(co_await reported("report 1 10 -5 1 0"))) {
     fail("the mouse's report did not arrive");
   }
+  (void)co_await programReaches(executor, mouse.device, fail);
 
   // The battery the mouse notifies reaches the service and the bar.
   if (steer.ask("battery 35") != "ok") {
