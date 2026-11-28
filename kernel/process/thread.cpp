@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <kernel/energy.h>
+#include <kernel/layout.h>
 #include <kernel/sampling.h>
 #include <kernel/trace.h>
 #include <utility>
@@ -842,8 +843,9 @@ void Thread::selectThread() {
       values[count++] = selected->waker_;
       values[count++] = (now > wokenAt) ? (now - wokenAt) : 0;
       values[count++] = selected->wokenSignalled_;
+      // A kernel function, recorded as Kernel.dbg names it, as sampling's frames are.
       if (selected->wakeSource_) {
-        values[count++] = selected->wakeSource_;
+        values[count++] = kernelLinkAddress(selected->wakeSource_);
       }
     }
 

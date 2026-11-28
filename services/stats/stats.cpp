@@ -470,7 +470,6 @@ public:
     }
 
     auto described = answer.initPool();
-    described.setBase(pool.base);
     described.setPages(pool.pages);
     described.setFreePages(pool.freePages);
 

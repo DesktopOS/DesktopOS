@@ -21,8 +21,9 @@
 // before anything can be mapped, and ICC_PMR_EL1 corresponds directly to the x86 task priority
 // register that Irql is defined in terms of.
 //
-// The distributor and redistributors are memory-mapped below RAM, inside the Device block
-// kernel/arch/aarch64 maps at kKernelMappingBase, so they need no mappings of their own.
+// The distributor and redistributors are memory-mapped below RAM, inside the Device gigabyte
+// kernel/arch/aarch64 maps at Layout.earlyDevices (deviceAddress), so they need no mappings of
+// their own.
 
 namespace desktop::kernel {
 namespace {

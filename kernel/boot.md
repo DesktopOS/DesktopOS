@@ -80,8 +80,9 @@ Four things about it are easy to break:
   `kApTrampolineBase` before leaving boot services, because firmware that describes
   low memory as reserved would otherwise keep them out of the page database, and
   reserving a page that is not in it is a panic.
-- **The kernel is not relocatable.** It is linked non-PIC at
-  `physical_load_addr`, so the loader allocates that exact address and fails if
+- **The kernel's physical address is fixed.** It is loaded at
+  `physical_load_addr` and moves only in virtual memory, which it does itself
+  ([layout.md](layout.md)), so the loader allocates that exact address and fails if
   the firmware owns it.
 - **`p_paddr` must be page aligned**, which `markKernelPages` checks and the
   linker script's `AT(ADDR(.rodata) - kernel_mapping_addr)` is written to preserve.

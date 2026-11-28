@@ -9,8 +9,8 @@
 #include <kernel/boot.h>
 
 namespace desktop::kernel::boot {
-// Nothing to map. The only device this machine has a driver for is the PL011, and the Device block
-// descriptor that kernel/arch/aarch64 installs over the gigabyte below kernel_mapping_addr already
-// reaches it -- which is the whole reason that block exists.
+// Nothing to map. The devices the kernel itself drives, the PL011 and the interrupt controller, are
+// in the Device gigabyte kernel/arch/aarch64 maps at Layout.earlyDevices, which every address space
+// it builds keeps (deviceAddress).
 void machineMapEarlyDevices() {}
 } // namespace desktop::kernel::boot

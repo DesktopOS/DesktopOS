@@ -7,8 +7,10 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "runtime_int.h"
+#include <algorithm>
 #include <cstring>
 #include <dlfcn.h>
+#include <kernel/layout.h>
 #include <kernel/runtime.h>
 #include <link.h>
 #include <sys/types.h>
@@ -21,8 +23,11 @@ extern "C" int dladdr(const void *addr, Dl_info *info) noexcept {
   return 0;
 }
 
-// The kernel is the only module and runs at its link address, so dlpi_addr is zero and libunwind
-// finds GNU_EH_FRAME where the program header says.
+// The kernel is the only module. It runs where boot moved it (kernel/layout.md), so it is described
+// by its program headers with the slide added to each address and a dlpi_addr of zero, rather than
+// the headers as linked and the slide as dlpi_addr: libunwind skips an object whose dlpi_addr is
+// above the address it is looking for, which a slide that moves the image down is as an unsigned
+// number.
 extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t size, void *data),
                                void *data) noexcept {
   // KernelExecutable has a dynamic initializer, so before _init runs it is still zero. A panic then
@@ -35,11 +40,21 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
     return 0;
   }
 
+  // On the caller's stack, since the unwinder runs on whatever stack a throw or a panic is on, from
+  // any processor at once. link.ld gives the image five.
+  constexpr size_t kMaxHeaders = 8;
+  ElfW(Phdr) headers[kMaxHeaders];
+  auto count = std::min<size_t>(KernelExecutable.ehdr()->e_phnum, kMaxHeaders);
+  for (size_t index = 0; index < count; ++index) {
+    headers[index] = *KernelExecutable.phdr(static_cast<ElfW(Half)>(index));
+    headers[index].p_vaddr += Layout.slide;
+  }
+
   struct dl_phdr_info info = {};
 
   info.dlpi_name = KernelExecutable.name();
-  info.dlpi_phdr = KernelExecutable.phdr(0);
-  info.dlpi_phnum = KernelExecutable.ehdr()->e_phnum;
+  info.dlpi_phdr = headers;
+  info.dlpi_phnum = static_cast<ElfW(Half)>(count);
 
   return callback(&info, sizeof(info), data);
 }

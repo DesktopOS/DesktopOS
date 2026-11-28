@@ -68,7 +68,11 @@ The first CPU entering panic claims the display and prints the reason before
 requesting that other CPUs stop. Concurrent or recursive panics halt without
 clearing it again. Every build then dumps the trap frame, when the panic came from a
 trap: its instruction pointer, which `llvm-symbolizer` places with
-`build/<arch>/kernel/<mode>-Kernel.dbg`, and its stack pointer, among others. Debug
+`build/<arch>/kernel/<mode>-Kernel.dbg`, and its stack pointer, among others. Then
+`Kernel slide:`, how far boot moved the image from where it was linked
+([kernel/layout.md](../kernel/layout.md#debugging)): every code address the report prints
+is the linked one, which `Kernel.dbg` names, and any other pointer into the image, such
+as one on the stack, is the linked address plus the slide. Debug
 builds then attempt a stack trace of at most 16 frames with the unwinder, which starts
 on the stack the panic runs on. Every build prints the return addresses from the frame
 records on the thread's kernel stack, starting at the trapped code for a trap in the

@@ -13,8 +13,15 @@
 
 namespace desktop::kernel::boot {
 
-// Physical memory the direct map can reach: one level 3 table of 1 GB pages.
-static constexpr physaddr_t kDirectMapLimit = countof(DirectMap3) * kLargePageSize;
+// Physical memory the direct map can reach: a level 3 table's worth of 1 GB pages.
+static constexpr physaddr_t kDirectMapLimit = 512 * kLargePageSize;
+
+// The level 3 entry mapping the direct map's gigabyte `index`. DirectMap3 is the two tables behind
+// the one or two level 4 slots the direct map spans, in order, and the direct map starts this many
+// gigabytes into the first (kernel/layout.md).
+static Pte &directMapEntry(size_t index) {
+  return DirectMap3[((Layout.directMap / kLargePageSize) % 512) + index];
+}
 
 // Physical addresses at which ranges are split into separate regions.
 //
@@ -74,7 +81,7 @@ static bool regionsTouch(physaddr_t start, physaddr_t end) {
 // alias of up to 2 MB can remain at each end of a run of memory. Removing it entirely would need
 // level 1 tables.
 static void initializeDirectMap() {
-  for (size_t i = 0; i < countof(DirectMap3); ++i) {
+  for (size_t i = 0; i < kDirectMapLimit / kLargePageSize; ++i) {
     auto start = i * kLargePageSize;
     auto end = start + kLargePageSize;
 
@@ -83,13 +90,13 @@ static void initializeDirectMap() {
     }
 
     if (regionsCover(start, end)) {
-      DirectMap3[i].update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
+      directMapEntry(i).update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
       continue;
     }
 
     if (PartialGigabytesUsed == kPartialGigabytes) {
       DbgPrintf("More partial gigabytes than the direct map has tables for; mapping %lu whole", i);
-      DirectMap3[i].update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
+      directMapEntry(i).update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
       continue;
     }
 
@@ -101,8 +108,8 @@ static void initializeDirectMap() {
       }
     }
 
-    DirectMap3[i].update(Pte(Pte::Type::kPhysical, boot::virtualAddressToPhysical(table),
-                             MemoryPermissions::kReadWrite));
+    directMapEntry(i).update(Pte(Pte::Type::kPhysical, boot::virtualAddressToPhysical(table),
+                                 MemoryPermissions::kReadWrite));
   }
 
   invalidateTlb();
@@ -357,7 +364,8 @@ void initializeMemory() {
 
   archPrepareKernelAddressSpace();
 
-  // Map each kernel segment with small pages and the appropriate permissions.
+  // Map each kernel segment with small pages and the appropriate permissions, where boot moved the
+  // image rather than where it was linked.
   for (ElfW(Half) i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
     auto phdr = KernelExecutable.phdr(i);
     if (phdr->p_type == PT_LOAD) {
@@ -374,8 +382,8 @@ void initializeMemory() {
         panic("The Desktop kernel is corrupt");
       }
 
-      mapPageRange(reinterpret_cast<void *>(phdr->p_vaddr), phdr->p_paddr, phdr->p_memsz,
-                   permissions);
+      mapPageRange(reinterpret_cast<void *>(phdr->p_vaddr + Layout.slide), phdr->p_paddr,
+                   phdr->p_memsz, permissions);
     }
   }
 
@@ -391,6 +399,7 @@ void initializeMemory() {
   // After archActivateKernelAddressSpace, because reserveMapping builds page tables in the loaded
   // address space. The early device mappings above are already reservations, so the test compares
   // against its own snapshot rather than an empty pool.
+  layoutSelfTest();
   poolSelfTest();
   heapSelfTest();
   rangeAllocatorSelfTest();

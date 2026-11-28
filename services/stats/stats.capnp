@@ -323,10 +323,9 @@ struct RegionInfo {
 }
 
 struct PoolInfo {
-  base @0 :UInt64;
-  pages @1 :UInt64;
-  freePages @2 :UInt64;
-  freeBlocks @3 :List(UInt32);
+  pages @0 :UInt64;
+  freePages @1 :UInt64;
+  freeBlocks @2 :List(UInt32);
 }
 
 # One thread of one process.

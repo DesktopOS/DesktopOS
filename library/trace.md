@@ -472,7 +472,10 @@ the address in a process whose own records were lost or never made.
 
 The host tool reads each object's `.dbg` file from the build with `llvm-symbolizer`,
 finding it by label as [tools/faults.py](../tools/faults.py) does, and the kernel's from
-`build/<arch>/kernel/<mode>-Kernel.dbg`. Both default from a log in `out/<arch>/<mode>`;
+`build/<arch>/kernel/<mode>-Kernel.dbg`. The kernel records its own frames, and the
+functions in its wake records, at the addresses the image was linked at rather than
+where boot moved it ([kernel/layout.md](../kernel/layout.md#debugging)), so they read
+against that file as they are. Both default from a log in `out/<arch>/<mode>`;
 `--symbols` and `--kernel` name them for a log elsewhere. `--symbols` can be given more than
 once, and is searched in order: a directory, or `LABEL=FILE` for the unstripped file of the
 objects labelled `LABEL`, such as a port's program built in its own checkout:

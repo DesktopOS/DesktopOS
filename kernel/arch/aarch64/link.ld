@@ -5,13 +5,14 @@
 
    kernel_mapping_addr is the same 0xffffffff80000000 the PC uses.  With a
    48-bit VA and a 4 KB granule that is TTBR1 level 0 slot 511, level 1 slot
-   510, and kDirectMapBase (0xffffff0000000000) is level 0 slot 510 -- two
-   distinct subtrees, exactly as on x86-64.  Nothing in kernel/memory/ has to
-   know which architecture it is running on.
+   510, as on x86-64.  Nothing in kernel/memory/ has to know which architecture
+   it is running on.
 
-   There are no .ltext/.lrodata/.ldata/.lbss sections here.  Those are what
-   x86-64's -mcmodel=large emits; aarch64 builds with the default small model,
-   which reaches the whole image PC-relative through ADRP.  */
+   The image is linked there, which is where it runs with aslr=0. Boot usually
+   runs it elsewhere and relocates it there (kernel/layout.md), so nothing may
+   take an address in the image as a constant: code reaches it PC-relative, and
+   the symbols below are defined relative to sections so that they move with
+   it.  */
 
 OUTPUT_FORMAT("elf64-littleaarch64")
 OUTPUT_ARCH(aarch64)
@@ -52,9 +53,6 @@ PHDRS
 
 SECTIONS
 {
-  PROVIDE (__kernel_mapping_start = kernel_mapping_addr);
-  PROVIDE (__executable_start = virtual_load_addr);
-
   /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
      of the segment and .rodata begins directly after them.
 
@@ -70,10 +68,33 @@ SECTIONS
     {
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
+
+  /* The ELF header, which starts the image, and the base virtualAddressToPhysical subtracts:
+     kernel_mapping_addr at the link address, plus the slide wherever boot moves the image. Both are
+     relative to the header, which lld names __ehdr_start, rather than absolute, so they move with
+     it. Not ADDR(.rodata) - SIZEOF_HEADERS: .rodata's alignment can leave a gap after the headers.  */
+  __executable_start = __ehdr_start;
+  __kernel_mapping_start = __ehdr_start - physical_load_addr;
+
   .interp         : { *(.interp) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }
-  .rela.dyn       :
+
+  /* What -pie makes for a dynamic linker. The kernel has none and reads none of it, except the
+     relocations, which kernel/kernel/layout.cpp finds by the symbols around them.  */
+  .hash           : { *(.hash) }
+  .gnu.hash       : { *(.gnu.hash) }
+  .dynsym         : { *(.dynsym) }
+  .dynstr         : { *(.dynstr) }
+  .relr.dyn       : ALIGN(8)
     {
+      __relr_start = .;
+      *(.relr.dyn)
+      __relr_end = .;
+    }
+  .rela.dyn       : ALIGN(8)
+    {
+      __rela_start = .;
+      *(.rela.dyn)
       *(.rela.init)
       *(.rela.text .rela.text.* .rela.gnu.linkonce.t.*)
       *(.rela.fini)
@@ -86,6 +107,7 @@ SECTIONS
       *(.rela.got)
       *(.rela.bss .rela.bss.* .rela.gnu.linkonce.b.*)
       *(.rela.ifunc)
+      __rela_end = .;
     }
   .rela.plt       :
     {
@@ -137,6 +159,7 @@ SECTIONS
   .gcc_except_table   : ONLY_IF_RW { *(.gcc_except_table .gcc_except_table.*) } : data
   .exception_ranges   : ONLY_IF_RW { *(.exception_ranges .exception_ranges*) } : data
 
+  .dynamic        : { *(.dynamic) } : data
   .got.plt        : { *(.got.plt)  *(.igot.plt) } : data
   .got            : { *(.got) *(.igot) }  : data
   .data.rel.ro : { *(.data.rel.ro.local* .gnu.linkonce.d.rel.ro.local.*) *(.data.rel.ro* .gnu.linkonce.d.rel.ro.*) } : data

@@ -35,6 +35,25 @@ def function_names(objcopy: str, image: str, listing: str) -> None:
         file.writelines(name + "\n" for name in sorted(names))
 
 
+def check_relative_only(objcopy: str, image: str) -> None:
+    """Refuses a kernel holding any relocation but a relative one. Boot relocates the kernel itself by
+    adding its slide to the words those name (kernel/layout.md), and would leave any other kind, such as a
+    symbol bound at run time, holding its value at the link address."""
+    readelf = os.path.join(os.path.dirname(objcopy), "llvm-readelf")
+    result = subprocess.run([readelf, "--relocations", "--wide", image], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        raise SystemExit(f"link-and-split: listing the relocations of {image} failed")
+    kinds = {word for line in result.stdout.splitlines() for word in line.split() if word.startswith("R_")}
+    others = sorted(kind for kind in kinds if not kind.endswith("_RELATIVE"))
+    if others:
+        os.unlink(image)
+        raise SystemExit(
+            f"link-and-split: {image} needs relocations boot does not apply ({', '.join(others)}); "
+            "something refers to a symbol the link left unresolved, or a weak one"
+        )
+
+
 def link_and_split(
     ld: str,
     objcopy: str,
@@ -74,6 +93,8 @@ def link_and_split(
         ld_args = ["-z", "now", "-z", "pack-relative-relocs", build_id, *ld_args]
 
     run([ld, *ld_args, "-o", output])
+    if style == "kernel":
+        check_relative_only(objcopy, output)
 
     # objcopy embeds only the basename of the path given to --add-gnu-debuglink;
     # gdb then resolves it relative to the stripped binary.

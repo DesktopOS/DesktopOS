@@ -118,23 +118,31 @@ const FdtHeader *validate(physaddr_t physical) {
 // So x0 is used when nonzero, and otherwise the blob is looked for where QEMU leaves it, at the
 // base of RAM (below the kernel, which is why the linker script does not load at 0x40000000). Both
 // are validated rather than trusted before building a memory map from them.
-const FdtHeader *findDevicetree(uintptr_t fromRegister) {
+const FdtHeader *locateDevicetree(uintptr_t fromRegister) {
   if (auto header = validate(fromRegister)) {
-    DbgPrintf("Devicetree at %lx, %u bytes (from x0)", fromRegister,
-              readBigEndian(header->totalSize));
     return header;
   }
 
   for (physaddr_t candidate = kRamBase; candidate < kRamBase + physaddr_t{kPageSize} * 16;
        candidate += kPageSize) {
     if (auto header = validate(candidate)) {
-      DbgPrintf("Devicetree at %lx, %u bytes (found below the kernel; x0 held %lx)", candidate,
-                readBigEndian(header->totalSize), fromRegister);
       return header;
     }
   }
 
   return nullptr;
+}
+
+const FdtHeader *findDevicetree(uintptr_t fromRegister) {
+  auto header = locateDevicetree(fromRegister);
+  if (header) {
+    auto physical = bootVirtualToPhysical(header);
+    DbgPrintf("Devicetree at %lx, %u bytes (%s; x0 held %lx)", physical,
+              readBigEndian(header->totalSize),
+              (physical == fromRegister) ? "from x0" : "found below the kernel", fromRegister);
+  }
+
+  return header;
 }
 // Reads the /memory nodes. A node is a memory node if its device_type says so, which is the test
 // the specification defines (not the conventional memory@address name). Since the two relevant
@@ -319,56 +327,46 @@ bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range) {
 //
 // The result points into the blob and is not necessarily terminated, so its length is returned too.
 // The caller must copy it, since the tree may not stay mapped.
-bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length) {
-  const char *found = nullptr;
-  uint32_t size = 0;
+namespace {
+// The value of the /chosen property `wanted`, pointing into the blob. False if there is none.
+bool chosenProperty(const FdtHeader *fdt, const char *wanted, const uint8_t *&found,
+                    size_t &length) {
+  found = nullptr;
+  length = 0;
 
   walk(
       fdt, [](unsigned, const char *) {},
       [&](unsigned depth, const char *node, const char *name, const uint32_t *value,
           uint32_t valueLength) {
-        if ((depth != 2) || strcmp(node, "chosen") || strcmp(name, "bootargs")) {
-          return;
-        }
-
-        found = reinterpret_cast<const char *>(value);
-        size = valueLength;
-      },
-      [](unsigned, const char *) {});
-
-  if (!found) {
-    return false;
-  }
-
-  text = found;
-  length = size;
-  return true;
-}
-
-bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length) {
-  const uint8_t *found = nullptr;
-  uint32_t size = 0;
-
-  walk(
-      fdt, [](unsigned, const char *) {},
-      [&](unsigned depth, const char *node, const char *name, const uint32_t *value,
-          uint32_t valueLength) {
-        if ((depth != 2) || strcmp(node, "chosen") || strcmp(name, "rng-seed")) {
+        if ((depth != 2) || strcmp(node, "chosen") || strcmp(name, wanted)) {
           return;
         }
 
         found = reinterpret_cast<const uint8_t *>(value);
-        size = valueLength;
+        length = valueLength;
       },
       [](unsigned, const char *) {});
 
-  if (!found || !size) {
+  return found;
+}
+} // namespace
+
+bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &length) {
+  const uint8_t *found;
+  if (!chosenProperty(fdt, "bootargs", found, length)) {
     return false;
   }
 
-  seed = found;
-  length = size;
+  text = reinterpret_cast<const char *>(found);
   return true;
+}
+
+bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length) {
+  return chosenProperty(fdt, "rng-seed", seed, length) && length;
+}
+
+bool devicetreeLayoutSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length) {
+  return chosenProperty(fdt, "kaslr-seed", seed, length) && length;
 }
 
 // Reads the memory reservation block: address and length pairs terminated by a pair of zeroes. It

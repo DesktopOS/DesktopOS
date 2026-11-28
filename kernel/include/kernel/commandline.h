@@ -28,6 +28,10 @@ const char *commandLine();
 // library/commandline.md for program options.
 uint64_t commandLineNumber(const char *key, uint64_t fallback);
 
+// The same, from `line` rather than the stored line, reading at most `bound` bytes of it, for boot
+// before the line is stored: placeKernel reads aslr= while it may print nothing.
+uint64_t commandLineNumber(const char *line, size_t bound, const char *key, uint64_t fallback);
+
 // Copies at most `bound` bytes, stopping at the first zero byte, so callers can pass the size of
 // the field the line arrived in.
 //

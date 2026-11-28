@@ -13,10 +13,11 @@
 // sets the ELF entry point to _start - kernel_mapping_addr for this reason: the image is linked high
 // and entered low.
 //
-// So until the jump to the high half, this code runs at a physical address and may only refer to a
-// symbol as `symbol - kernel_mapping_addr`. No compiled function may be called: the small code
-// model addresses code and data PC-relative, which works at the load address, but anything using an
-// absolute address from .data.rel.ro would not.
+// Everything here reaches the image PC-relative, with adr and adrp, so it works at the physical
+// address before the MMU is on, at the link address after, and wherever placeKernel moves the image
+// (kernel/layout.md). No compiled function may be called before the MMU is on: the small code model
+// addresses code and data PC-relative, which works at the load address, but caches are off and
+// llvm-libc's unaligned accesses would fault.
 
 #include <arch/asmoffsets.h>
 
@@ -24,10 +25,10 @@
 .extern _ZN7desktop6kernel4boot11BootTtbr0L0E
 .extern _ZN7desktop6kernel4boot11BootTtbr0L1E
 .extern _ZN7desktop6kernel4boot8KernelL1E
-.extern _ZN7desktop6kernel10DirectMap3E
 .extern _ZN7desktop6kernel19KernelPageDirectoryE
+.extern _ZN7desktop6kernel4boot11placeKernelEm
 .extern _ZN7desktop6kernel4boot7startupEm
-.extern _ZN7desktop6kernel4boot11StartApDataE
+.extern _ZN7desktop6kernel4boot9ApStartupE
 .extern _ZN7desktop6kernel4boot27applicationProcessorStartupEv
 .extern exceptionVectors
 .extern _init
@@ -37,10 +38,14 @@
 // inner-shareable write-back walks. The physical address size is ORed in from ID_AA64MMFR0_EL1
 // below.
 //
-// 48 bits so the constants in kernel/include/kernel/memory.h mean the same as on x86-64:
-// kDirectMapBase is level 0 slot 510 and the kernel mapping slot 511, neither of which exists in a
-// 39-bit space.
+// 48 bits so the constants in kernel/include/kernel/memory.h mean the same as on x86-64: the kernel
+// is linked in level 0 slot 511, and the regions kernel/layout.md places are in slots 256 to 510,
+// none of which exist in a 39-bit space.
 .set TCR_VALUE, 0xb5103510
+
+// Where the image is linked, less its physical address (kLinkMappingBase, kernel_mapping_addr in
+// link.ld): adding it to a physical address in the image gives the linked one.
+.set LINK_MAPPING, 0xffffffff80000000
 
 // MAIR_EL1, matching the attribute indices in <arch/pte.h>: normal write-back, normal
 // non-cacheable, Device-nGnRnE, normal write-through.
@@ -116,19 +121,16 @@ el1Entry:
     msr cpacr_el1, x0
     isb
 
-    // The offset that converts each symbol below to its current physical address.
-    ldr x20, =kernel_mapping_addr
-
     // Everything up to enabling the MMU is done once, by the primary. A secondary uses the tables
     // the primary left: the identity map that carries execution across enabling translation is
     // still in .bss, but the kernel root has since been replaced, so the secondary is given the
     // current one.
     cbnz x21, secondaryTables
 
-    // Zero .bss at its physical address. The page tables below live in it, so this comes first; the
-    // linker script gives its size in eight-byte words for this loop.
-    ldr x0, =__bss_start
-    sub x0, x0, x20
+    // Zero .bss. The page tables below live in it, so this comes first; the linker script gives its
+    // size in eight-byte words for this loop.
+    adrp x0, __bss_start
+    add x0, x0, :lo12:__bss_start
     ldr x1, =__bss_words
     cbz x1, bssDone
 bssLoop:
@@ -143,40 +145,36 @@ bssDone:
 
     // TTBR0 identity-maps the gigabyte the kernel was loaded into, only so the instruction after
     // enabling the MMU can still be fetched. startup() removes it.
-    ldr x0, =_ZN7desktop6kernel4boot11BootTtbr0L0E
-    sub x0, x0, x20
-    ldr x1, =_ZN7desktop6kernel4boot11BootTtbr0L1E
-    sub x1, x1, x20
+    adrp x0, _ZN7desktop6kernel4boot11BootTtbr0L0E
+    add x0, x0, :lo12:_ZN7desktop6kernel4boot11BootTtbr0L0E
+    adrp x1, _ZN7desktop6kernel4boot11BootTtbr0L1E
+    add x1, x1, :lo12:_ZN7desktop6kernel4boot11BootTtbr0L1E
     orr x1, x1, #PTE_TABLE
     str x1, [x0]
 
-    // TTBR1 is the kernel's root and is not reloaded: slot 510 is the direct map, slot 511 covers
-    // kernel_mapping_addr and up.
-    ldr x2, =_ZN7desktop6kernel19KernelPageDirectoryE
-    sub x2, x2, x20
-    ldr x1, =_ZN7desktop6kernel10DirectMap3E
-    sub x1, x1, x20
-    orr x1, x1, #PTE_TABLE
-    str x1, [x2, #(510 * 8)]
-    ldr x1, =_ZN7desktop6kernel4boot8KernelL1E
-    sub x1, x1, x20
+    // TTBR1 is the kernel's root and is not reloaded. Slot 511 covers LINK_MAPPING and up, where
+    // the image is linked; placeKernel adds the rest once it has chosen where everything goes.
+    adrp x2, _ZN7desktop6kernel19KernelPageDirectoryE
+    add x2, x2, :lo12:_ZN7desktop6kernel19KernelPageDirectoryE
+    adrp x1, _ZN7desktop6kernel4boot8KernelL1E
+    add x1, x1, :lo12:_ZN7desktop6kernel4boot8KernelL1E
     orr x1, x1, #PTE_TABLE
     str x1, [x2, #(511 * 8)]
 
+    // The primary enters the image where it was linked.
+    ldr x20, =LINK_MAPPING
     b tablesReady
 
 secondaryTables:
     // The same identity map, but the kernel root the primary is currently using rather than the one
-    // built above. StartApData is a pointer, so this takes two loads: the pointer at its physical
-    // address, then the field, which is already a physical address.
-    ldr x0, =_ZN7desktop6kernel4boot11BootTtbr0L0E
-    sub x0, x0, x20
+    // built above, and the image where it now runs: both in ApStartup, read at its physical address.
+    adrp x0, _ZN7desktop6kernel4boot11BootTtbr0L0E
+    add x0, x0, :lo12:_ZN7desktop6kernel4boot11BootTtbr0L0E
 
-    ldr x2, =_ZN7desktop6kernel4boot11StartApDataE
-    sub x2, x2, x20
-    ldr x2, [x2]
-    sub x2, x2, x20
-    ldr x2, [x2, #ApKernelRoot]
+    adrp x3, _ZN7desktop6kernel4boot9ApStartupE
+    add x3, x3, :lo12:_ZN7desktop6kernel4boot9ApStartupE
+    ldr x2, [x3, #ApKernelRoot]
+    ldr x20, [x3, #ApVirtualOffset]
 
 tablesReady:
     ldr x1, =MAIR_VALUE
@@ -209,20 +207,23 @@ tablesReady:
     msr sctlr_el1, x0
     isb
 
-    // Translation is on, running from the identity map. An absolute branch through the literal pool
-    // moves execution to the high half.
-    ldr x0, =highHalf
+    // Translation is on, running from the identity map. x20 turns this code's physical address into
+    // its virtual one: the link address for the primary, where the image now runs for a secondary.
+    adr x0, highHalf
+    add x0, x0, x20
     br x0
 
 highHalf:
-    ldr x0, =exceptionVectors
+    adrp x0, exceptionVectors
+    add x0, x0, :lo12:exceptionVectors
     msr vbar_el1, x0
     isb
 
     // The stand-in control block, which holds the protection level until this processor publishes
     // its own (adoptControlBlock): every lock reads and writes the level there, and the boot
     // processor allocates its block, taking the heap's lock to do so (kernel/interrupt-levels.md).
-    ldr x0, =_ZN7desktop6kernel17EarlyControlBlockE
+    adrp x0, _ZN7desktop6kernel17EarlyControlBlockE
+    add x0, x0, :lo12:_ZN7desktop6kernel17EarlyControlBlockE
     msr tpidr_el1, x0
 
     // The stack grows down from the end of the array, and AAPCS64 requires 16-byte alignment (which
@@ -230,17 +231,9 @@ highHalf:
     // this one.
     cbz x21, primaryStack
 
-    ldr x0, =_ZN7desktop6kernel4boot11StartApDataE
-    ldr x0, [x0]
+    adrp x0, _ZN7desktop6kernel4boot9ApStartupE
+    add x0, x0, :lo12:_ZN7desktop6kernel4boot9ApStartupE
     ldr x0, [x0, #ApStack]
-    b stackReady
-
-primaryStack:
-    ldr x0, =_ZN7desktop6kernel4boot12InitialStackE
-    mov x1, #INITIAL_STACK_SIZE
-    add x0, x0, x1
-
-stackReady:
     mov sp, x0
 
     // Zero the frame pointer and link register so unwinding stops at the first frame instead of
@@ -248,9 +241,47 @@ stackReady:
     mov x29, xzr
     mov x30, xzr
 
-    // A secondary skips this: the constructors have run, and it starts the per-processor setup
+    // A secondary skips the rest: the constructors have run, and it starts the per-processor setup
     // rather than the kernel.
-    cbnz x21, secondaryStartup
+    bl _ZN7desktop6kernel4boot27applicationProcessorStartupEv
+    b hang
+
+primaryStack:
+    adrp x0, _ZN7desktop6kernel4boot12InitialStackE
+    add x0, x0, :lo12:_ZN7desktop6kernel4boot12InitialStackE
+    mov x1, #INITIAL_STACK_SIZE
+    add x0, x0, x1
+    mov sp, x0
+    mov x29, xzr
+    mov x30, xzr
+
+    // Choose where the image and the kernel's regions go, map them, and relocate the image to run
+    // where it now is (kernel/layout.md). Returns how far that is from here.
+    mov x0, x19
+    bl _ZN7desktop6kernel4boot11placeKernelEm
+    adr x1, slid
+    add x1, x1, x0
+    br x1
+
+slid:
+    // The vectors, control block and stack again, where the image now runs. Nothing on the stack is
+    // needed.
+    adrp x0, exceptionVectors
+    add x0, x0, :lo12:exceptionVectors
+    msr vbar_el1, x0
+    isb
+
+    adrp x0, _ZN7desktop6kernel17EarlyControlBlockE
+    add x0, x0, :lo12:_ZN7desktop6kernel17EarlyControlBlockE
+    msr tpidr_el1, x0
+
+    adrp x0, _ZN7desktop6kernel4boot12InitialStackE
+    add x0, x0, :lo12:_ZN7desktop6kernel4boot12InitialStackE
+    mov x1, #INITIAL_STACK_SIZE
+    add x0, x0, x1
+    mov sp, x0
+    mov x29, xzr
+    mov x30, xzr
 
     // Static constructors, before any C++ that reads a dynamically initialized global.
     // KernelExecutable is one, and libunwind reaches it through dl_iterate_phdr, so a panic before
@@ -259,10 +290,6 @@ stackReady:
 
     mov x0, x19
     bl _ZN7desktop6kernel4boot7startupEm
-    b hang
-
-secondaryStartup:
-    bl _ZN7desktop6kernel4boot27applicationProcessorStartupEv
 
     // startup() does not return.
 hang:

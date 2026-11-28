@@ -15,7 +15,8 @@
 
 namespace desktop::kernel {
 
-// Buddy allocator for 1 GB of kernel virtual address space at kPoolBase.
+// Buddy allocator for 1 GB of kernel virtual address space at Layout.pool, which boot chooses
+// (kernel/layout.md).
 // Free blocks use bitmaps because unmapped addresses cannot store free-list links.
 // Requests round up to a power of two; physical pages are committed separately.
 
@@ -29,7 +30,7 @@ static std::atomic<uint64_t> &kernelPagesFor(KernelUse use) {
 }
 
 static constexpr size_t kNumPages = 0x40000;
-static void *const kPoolBase = reinterpret_cast<void *>(0xfffffe8000000000);
+static void *poolBase() { return reinterpret_cast<void *>(Layout.pool); }
 
 // The largest block is the whole pool, so the pool starts as one block and a buddy index is a plain
 // XOR, with no base to subtract (unlike physical memory, whose regions start wherever the firmware
@@ -181,11 +182,11 @@ static unsigned orderCovering(size_t index, size_t &base) {
 // The pool page index of an address, panicking for anything outside the pool (for example a direct
 // map pointer, which would otherwise index far past the bitmap).
 static size_t pageIndex(const void *address) {
-  if ((address < kPoolBase) || (address >= addPtr(kPoolBase, kNumPages * kPageSize))) {
+  if ((address < poolBase()) || (address >= addPtr(poolBase(), kNumPages * kPageSize))) {
     panic("An address outside the pool was given back to it");
   }
 
-  return (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(kPoolBase)) /
+  return (reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(poolBase())) /
          kPageSize;
 }
 
@@ -390,7 +391,7 @@ void *reserveMapping(size_t size) {
     throw OutOfMemoryException();
   }
 
-  auto address = addPtr(kPoolBase, index * kPageSize);
+  auto address = addPtr(poolBase(), index * kPageSize);
 
   // Reserve entries for every page of the block, not just those requested. The block is what gets
   // freed, and freeReservation is only given an address; it works out the rest from the recorded
@@ -510,7 +511,6 @@ static_assert(kPoolOrderCount == desktop::kPoolOrderCount);
 
 void poolInfo(desktop::SystemPoolInfo &into) {
   into = {};
-  into.base = reinterpret_cast<uint64_t>(kPoolBase);
   into.pages = kNumPages;
   into.freePages = FreePages;
   into.magazinePages = magazinePageCount();
@@ -526,7 +526,7 @@ void dumpPoolMemory() {
   poolInfo(described);
 
   DbgPrintf("Kernel pool: %zu MB free of %zu MB at %p", described.freePages * kPageSize / 0x100000,
-            described.pages * kPageSize / 0x100000, kPoolBase);
+            described.pages * kPageSize / 0x100000, poolBase());
 
 #ifdef DBG
   // Built into one line, since DbgPrintf prefixes every call with a file and line and nineteen of

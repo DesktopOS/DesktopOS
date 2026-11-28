@@ -39,6 +39,7 @@ void desktop::kernel::asmoffsets() {
 #define ENTRY(sym, mem) OFFSET(Ap##sym, desktop::kernel::boot::ApStartupData, mem)
   ENTRY(Stack, stack);
   ENTRY(KernelRoot, kernelRoot);
+  ENTRY(VirtualOffset, virtualOffset);
 #undef ENTRY
 
   // Thread

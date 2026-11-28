@@ -2598,7 +2598,6 @@ static int useAllocatorInfo() {
 
   failures += !pool.pages;
   failures += pool.freePages > pool.pages;
-  failures += !pool.base;
 
   uint64_t fromPoolBlocks = 0;
   for (unsigned order = 0; order < desktop::kPoolOrderCount; ++order) {

@@ -47,14 +47,14 @@ void writeBackToMemory(const void *address, size_t size) {
 void synchronizeInstructions(const void *, size_t) {}
 void invalidateDataCache(void *, size_t) {}
 
-// constinit for the same reason as the boot tables in memory/init.cpp: boot.asm uses them before
-// any C++ runs (level 4 entry 510 points at DirectMap3 and CR3 at Initial4), so they must be
+// constinit for the same reason as the boot tables in memory/init.cpp: boot uses them before the
+// static constructors run (placeKernel points level 4 entries at DirectMap3), so they must be
 // statically initialized. A dynamic initializer would run later and wipe them.
 //
-// DirectMap3 is the level 3 table behind kDirectMapBase. It starts empty and is filled by
-// initializeDirectMap once the memory map is known, so it stops at the end of RAM instead of
+// DirectMap3 is the two level 3 tables behind Layout.directMap. They start empty and are filled by
+// initializeDirectMap once the memory map is known, so they stop at the end of RAM instead of
 // mapping 512 GB.
-alignas(kPageSize) constinit Pte DirectMap3[512] = {};
+alignas(kPageSize) constinit Pte DirectMap3[1024] = {};
 alignas(kPageSize) constinit Pte KernelPageDirectory[512] = {};
 static constexpr int kTlbFlushThreshold = 33;
 
@@ -124,12 +124,17 @@ void freePte(void *address) {
   pte->update(Pte(Pte::Type::kInvalid));
 }
 
+// The loaded address space's entry for `address` at `level`, through the recursive self map: level
+// 4 slot Layout.selfMapSlot names the root itself, so indexing through it once, twice, three or
+// four times reaches the leaf entries, the level 2, level 3 and level 4 tables. The slot is in the
+// kernel half, so every address it makes is.
 Pte *getPte(void *address, int level) {
   const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
-  constexpr uintptr_t kOffset1 = 0xffff800000000000;
-  constexpr uintptr_t kOffset2 = kOffset1 + 0x4000000000;
-  constexpr uintptr_t kOffset3 = kOffset2 + 0x20000000;
-  constexpr uintptr_t kOffset4 = kOffset3 + 0x100000;
+  const uintptr_t slot = Layout.selfMapSlot;
+  const uintptr_t offset1 = 0xffff000000000000 | (slot << 39);
+  const uintptr_t offset2 = offset1 | (slot << 30);
+  const uintptr_t offset3 = offset2 | (slot << 21);
+  const uintptr_t offset4 = offset3 | (slot << 12);
   constexpr uintptr_t kMask4 = 0xff8;
   constexpr uintptr_t kMask3 = kMask4 + 0x1ff000;
   constexpr uintptr_t kMask2 = kMask3 + 0x3fe00000;
@@ -137,16 +142,16 @@ Pte *getPte(void *address, int level) {
 
   switch (level) {
   case 4:
-    return reinterpret_cast<Pte *>(kOffset4 + ((addr >> 36) & kMask4));
+    return reinterpret_cast<Pte *>(offset4 + ((addr >> 36) & kMask4));
 
   case 3:
-    return reinterpret_cast<Pte *>(kOffset3 + ((addr >> 27) & kMask3));
+    return reinterpret_cast<Pte *>(offset3 + ((addr >> 27) & kMask3));
 
   case 2:
-    return reinterpret_cast<Pte *>(kOffset2 + ((addr >> 18) & kMask2));
+    return reinterpret_cast<Pte *>(offset2 + ((addr >> 18) & kMask2));
 
   case 1:
-    return reinterpret_cast<Pte *>(kOffset1 + ((addr >> 9) & kMask1));
+    return reinterpret_cast<Pte *>(offset1 + ((addr >> 9) & kMask1));
 
   default:
     assert(false);
@@ -275,7 +280,8 @@ physaddr_t createUserAddressSpace() {
 
   // Except the recursive self map, which must point at this table. Inheriting the kernel's would
   // make getPte edit the kernel's tables while this address space is loaded.
-  level4[256] = Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute);
+  level4[Layout.selfMapSlot] =
+      Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute);
   return root;
 }
 

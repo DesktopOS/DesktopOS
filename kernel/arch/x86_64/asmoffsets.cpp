@@ -35,6 +35,7 @@ void desktop::kernel::asmoffsets() {
   ENTRY(Gdtr, gdtr);
   ENTRY(InitializeProcessor, initializeProcessor);
   ENTRY(PageDirectory, pageDirectory);
+  ENTRY(Stack, stack);
 #undef ENTRY
 
   // ProcessorControlBlock

@@ -946,25 +946,30 @@ void archReserveBootPages() {}
 
 // Builds the kernel's final address space alongside the one it is running in.
 //
-// start.S came up on two block descriptors: 1 GB of Device memory at kernel_mapping_addr and 1 GB
-// of normal memory covering the image. The image needs remapping page by page so each program
-// header gets its own permissions, but a block cannot be split into a table while executing from
-// it: break-before-make would invalidate the mapping of the code doing the invalidation.
+// start.S came up on two block descriptors: 1 GB of Device memory at kLinkMappingBase and 1 GB of
+// normal memory covering the image where it was linked, and placeKernel added 2 MB blocks where it
+// moved the image. The image needs remapping page by page so each program header gets its own
+// permissions, but a block cannot be split into a table while executing from it: break-before-make
+// would invalidate the mapping of the code doing the invalidation.
 //
 // So a second root is built here and used for everything reserved or mapped from now on. The direct
-// map is copied as is, the Device gigabyte is kept as a block, and the kernel's gigabyte is left
-// empty for the program headers to fill.
+// map is copied as is, the Device gigabyte is kept as a block at Layout.earlyDevices, and the
+// image's slot is left empty for the program headers to fill.
 void archPrepareKernelAddressSpace() {
   KernelRootPhysical = allocatePage(true);
   auto root = static_cast<Pte *>(physicalAddressToVirtual(KernelRootPhysical));
 
-  root[indexAt(kDirectMapBase, 4)] = KernelPageDirectory[indexAt(kDirectMapBase, 4)];
+  auto directMapSlot = indexAt(Layout.directMap, 4);
+  root[directMapSlot] = KernelPageDirectory[directMapSlot];
+  if (indexAt(Layout.directMap, 3)) {
+    root[directMapSlot + 1] = KernelPageDirectory[directMapSlot + 1];
+  }
 
   auto levelOnePhysical = allocatePage(true);
   auto levelOne = static_cast<Pte *>(physicalAddressToVirtual(levelOnePhysical));
-  levelOne[indexAt(kKernelMappingBase, 3)] = KernelL1[indexAt(kKernelMappingBase, 3)];
+  levelOne[indexAt(Layout.earlyDevices, 3)] = KernelL1[indexAt(kLinkMappingBase, 3)];
 
-  root[indexAt(kKernelMappingBase, 4)] =
+  root[indexAt(Layout.earlyDevices, 4)] =
       Pte(Pte::Type::kPhysical, levelOnePhysical, MemoryPermissions::kReadWriteExecute)
           .global(true);
 

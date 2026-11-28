@@ -398,20 +398,25 @@ Pte *getPte(void *address, int level);
 void invalidateLocalTlb();
 void reservePte(void *address);
 
-// Where the kernel is mapped; virtualAddressToPhysical() subtracts it. The first gigabyte here is
-// the Device block start.S installs over everything below RAM; the next is where the image was
-// loaded.
-constexpr uintptr_t kKernelMappingBase = 0xffffffff80000000;
+// The Device gigabyte, the physical address space below RAM, is the early devices region here:
+// start.S maps it at kLinkMappingBase, and with aslr=0 it stays there.
+constexpr uintptr_t kFixedEarlyDeviceBase = kLinkMappingBase;
+
+// The kernel's tables are reached through the direct map; there is no self map.
+constexpr bool kHasSelfMap = false;
 
 // A device address in the gigabyte below RAM, by physical address. Usable from the instruction
-// after the MMU is enabled, and unaffected by the kernel's later address space, which keeps the
-// same block descriptor.
+// after the MMU is enabled: start.S maps the gigabyte at kLinkMappingBase, which Layout starts
+// with, and once boot has chosen the layout, every address space it builds maps it at
+// Layout.earlyDevices with the same block descriptor.
 inline void *deviceAddress(physaddr_t address) {
   assert(address < kLargePageSize);
-  return reinterpret_cast<void *>(kKernelMappingBase + address);
+  return reinterpret_cast<void *>(Layout.earlyDevices + address);
 }
 
-extern Pte DirectMap3[512];
+// The direct map's two level 1 tables, for the two level 0 slots it spans unless it starts on a
+// slot's boundary (kernel/layout.md).
+extern Pte DirectMap3[1024];
 extern Pte KernelPageDirectory[512];
 
 namespace boot {

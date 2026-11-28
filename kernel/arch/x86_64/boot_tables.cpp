@@ -20,9 +20,9 @@ namespace desktop::kernel::boot {
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 
-// Initial L3 table: entry 0 identity-maps LargePageSize for the 32-bit boot path; entry 510
-// maps it at kernel_mapping_addr for start64. Both are global and executable; only the
-// kernel alias is writable. std::array permits sparse initialization with C++.
+// Initial L3 table: entry 0 identity-maps the first gigabyte, where boot.S runs; entry 510 maps it
+// at kLinkMappingBase, where the image is linked and placeKernel runs. Both are global and
+// executable; only the kernel alias is writable. std::array permits sparse initialization with C++.
 // Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 alignas(kPageSize) constinit std::array<Pte, 512> Identity3 = []() noexcept {
@@ -34,19 +34,21 @@ alignas(kPageSize) constinit std::array<Pte, 512> Identity3 = []() noexcept {
 
 // The level 4 table cannot be built this way: its entries hold the physical addresses of other
 // tables, which are linker-resolved, and reinterpret_cast is not allowed in a constant expression,
-// so boot.asm fills it in. constinit guarantees static initialization; a dynamic initializer would
-// run later from .init_array and wipe what boot.asm wrote.
+// so boot.S fills in the first gigabyte's two and archMapKernelLayout the rest. constinit
+// guarantees static initialization; a dynamic initializer would run later from .init_array and wipe
+// them.
 alignas(kPageSize) constinit Pte Initial4[512] = {};
+
+// The image where boot moved it, with 2 MB pages, until the kernel's own address space maps it a
+// page at a time. Unused with aslr=0, when the image runs where it was linked.
+alignas(kPageSize) constinit Pte Image3[512] = {};
+alignas(kPageSize) constinit Pte Image2[512] = {};
 
 // The level 2 table the framebuffer aperture is mapped through. A 1 GB page at level 3 would be
 // one entry, but the gigabyte containing the framebuffer also holds the local APIC, the I/O APIC,
 // other firmware devices at the top of the 32-bit space, and undecoded space, all of which would
 // get one memory type. This table maps only the aperture and leaves the rest absent, so stray
 // accesses fault instead of reaching a device.
-//
-// boot.S also fills this in, for the markers it paints before any C++ runs, and points the same two
-// level 3 entries at it. Both derive the layout from the framebuffer's base and size, so they
-// agree.
 alignas(kPageSize) constinit Pte Aperture2[512] = {};
 
 // Maps a physical range through the boot page tables, before the kernel's own address space exists.
@@ -80,24 +82,72 @@ void *archMapBootAperture(physaddr_t physical, size_t size) {
       Pte(Pte::Type::kPhysical, virtualAddressToPhysical(Aperture2), MemoryPermissions::kReadWrite);
   invalidateTlb();
 
-  // Entry 510 is the kernel's gigabyte at kernel_mapping_addr, so 509 is the gigabyte below it.
-  auto address = reinterpret_cast<uintptr_t>(&__kernel_mapping_start) - kLargePageSize;
-  return reinterpret_cast<void *>(address + (physical - base));
+  // Entry 510 is the gigabyte at kLinkMappingBase, so 509 is the gigabyte below it.
+  return reinterpret_cast<void *>(kLinkMappingBase - kLargePageSize + (physical - base));
+}
+
+namespace {
+// An entry naming `table`, which is part of the image. Not global: the bit means something only in
+// an entry that maps a page, and AMD requires it clear in one that names a table.
+Pte tableEntry(const Pte *table) {
+  return Pte(Pte::Type::kPhysical, virtualAddressToPhysical(table),
+             MemoryPermissions::kReadWriteExecute);
+}
+
+unsigned slotOf(uintptr_t address) { return (address >> 39) & 0x1ff; }
+
+// The level 4 slots the direct map spans: its first, and the next unless it starts on the first's
+// boundary.
+unsigned directMapSlots(unsigned &first) {
+  first = slotOf(Layout.directMap);
+  return ((Layout.directMap / kLargePageSize) % 512) ? 2 : 1;
+}
+} // namespace
+
+void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t size) {
+  Initial4[Layout.selfMapSlot] = tableEntry(Initial4);
+
+  unsigned first;
+  auto slots = directMapSlots(first);
+  for (unsigned slot = 0; slot < slots; ++slot) {
+    Initial4[first + slot] = tableEntry(&DirectMap3[512 * slot]);
+  }
+
+  // Not global, so the switch to the kernel's own tables drops these translations, which are
+  // writable and executable, with the rest of this table's.
+  if (virtualStart != kLinkMappingBase + physicalStart) {
+    for (size_t at = 0; at < size; at += kMediumPageSize) {
+      Image2[((virtualStart + at) / kMediumPageSize) % 512] =
+          Pte::mediumPage(physicalStart + at, MemoryPermissions::kReadWriteExecute);
+    }
+
+    Image3[(virtualStart / kLargePageSize) % 512] = tableEntry(Image2);
+    Initial4[slotOf(virtualStart)] = tableEntry(Image3);
+  }
+
+  // Nothing here replaced an entry that was present, so this discards no translation boot relies
+  // on; it only keeps the processor from holding on to the absence of these.
+  switchPageTables(currentPageDirectory());
 }
 
 void archPrepareKernelAddressSpace() {
   // Allocate a new level 4 page table. Not global, since this entry points to a table.
-  Pte level4 = Pte(Pte::Type::kPhysical, virtualAddressToPhysical(KernelPageDirectory),
-                   MemoryPermissions::kReadWriteExecute);
+  Pte level4 = tableEntry(KernelPageDirectory);
 
   // Add the self map and the direct map to the new table. The direct map now covers all of physical
-  // memory, so reaching it is a plain addition.
+  // memory, so reaching it is a plain addition. The image is not copied: it is mapped a page at a
+  // time into the new table, at the same addresses as the 2 MB pages placeKernel put in this one.
   auto level4pte = static_cast<Pte *>(physicalAddressToVirtual(level4.physicalAddress()));
-  level4pte[256] = level4;
-  level4pte[510] = Initial4[510];
+  level4pte[Layout.selfMapSlot] = level4;
+
+  unsigned first;
+  auto slots = directMapSlots(first);
+  for (unsigned slot = first; slot < first + slots; ++slot) {
+    level4pte[slot] = Initial4[slot];
+  }
 
   // Switch current self-map to point to the new page table.
-  Initial4[256].update(level4);
+  Initial4[Layout.selfMapSlot].update(level4);
   invalidateTlb();
 }
 
@@ -108,8 +158,10 @@ void archReserveBootPages() {
 }
 
 void archActivateKernelAddressSpace() {
-  // Start using the newly-constructed page tables.
-  switchPageTables(Initial4[256].physicalAddress());
+  // Start using the newly-constructed page tables, and drop what the boot tables' global pages left
+  // behind: the alias of the first gigabyte, and the framebuffer's.
+  switchPageTables(Initial4[Layout.selfMapSlot].physicalAddress());
+  invalidateTlb();
 
   // Identity-map the AP startup pages. Done after the switch because the trampoline enables paging
   // and needs these addresses to mean the same thing in the address space it enters.

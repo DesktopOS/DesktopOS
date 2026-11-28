@@ -199,7 +199,7 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
   PsciHypervisorCall = hypervisorCall;
   PsciCpuOn = cpuOn;
 
-  auto entry = reinterpret_cast<uintptr_t>(&secondaryEntry) - kKernelMappingBase;
+  auto entry = virtualAddressToPhysical(&secondaryEntry);
 
   // As on the PC: the number of processors to start, for telling faults that need more than one
   // processor from faults that do not.
@@ -234,6 +234,7 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
     StartApData->pcb = block;
     StartApData->stack = reinterpret_cast<uintptr_t>(stack) + kBootStackPages * kPageSize;
     StartApData->kernelRoot = kernelPageDirectory();
+    StartApData->virtualOffset = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);
     StartApData->initFinished = false;
 
     // Published before the processor that reads it starts. It comes up with caches and MMU off, so

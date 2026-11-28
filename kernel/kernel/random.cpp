@@ -66,7 +66,8 @@ void quarterRound(uint32_t &a, uint32_t &b, uint32_t &c, uint32_t &d) {
   b = std::rotl(b ^ c, 7);
 }
 
-// The ChaCha20 block function, RFC 8439 section 2.3.
+} // namespace
+
 void chachaBlock(const uint8_t *key, uint32_t counter, const uint8_t *nonce, uint8_t *out) {
   uint32_t input[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
   for (size_t index = 0; index < 8; ++index) {
@@ -98,6 +99,8 @@ void chachaBlock(const uint8_t *key, uint32_t counter, const uint8_t *nonce, uin
   wipe(state, sizeof(state));
   wipe(input, sizeof(input));
 }
+
+namespace {
 
 // Signalled once, when the credited bits reach kSeededBits. No handle refers to it.
 class SeededEvent : public Object {

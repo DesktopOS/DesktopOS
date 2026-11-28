@@ -9,6 +9,7 @@
 #include <arch/context.h>
 #include <kernel/address_space.h>
 #include <kernel/kernel.h>
+#include <kernel/layout.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/sampling.h>
@@ -154,7 +155,14 @@ size_t walk(uintptr_t framePointer, uintptr_t low, uintptr_t high, Read &&read, 
 // program's frames from `user` if it is given: the walk of the program's stack, whose program
 // counter the caller has already put in `stack`. The loaded address space is the thread's, since
 // the processor is on its stack.
+//
+// The kernel's frames are recorded as Kernel.dbg names them (kernelLinkAddress), so a trace reads
+// against it whatever the slide and gives it away to nothing that reads the trace.
 void record(Thread &thread, uint64_t now, uint64_t *stack, size_t count, const TrapFrame *user) {
+  for (size_t index = 0; index < count; ++index) {
+    stack[index] = kernelLinkAddress(stack[index]);
+  }
+
   if (user) {
     auto at = locateFrame(*user);
     count += walk(at.framePointer, at.stackPointer, kUserAddressLimit,

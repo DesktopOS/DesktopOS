@@ -114,9 +114,9 @@ struct SystemRegionInfo {
   uint32_t freeBlocks[kAllocatorOrderCount];
 };
 
-// The kernel's address space allocator.
+// The kernel's address space allocator. Not where its addresses are, which boot chooses at random
+// (kernel/layout.md).
 struct SystemPoolInfo {
-  uint64_t base;
   uint64_t pages;
   uint64_t freePages;
   uint32_t freeBlocks[kPoolOrderCount];

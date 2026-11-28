@@ -333,6 +333,14 @@ Pte *getPte(void *address, int level);
 void invalidateLocalTlb();
 void reservePte(void *address);
 
-extern Pte DirectMap3[512];
+// 1 GB below the pool, for the firmware framebuffer, with aslr=0.
+constexpr uintptr_t kFixedEarlyDeviceBase = 0xfffffe0000000000;
+
+// Kernel page tables are edited through the recursive self map, at Layout.selfMapSlot.
+constexpr bool kHasSelfMap = true;
+
+// The direct map's two level 3 tables, for the two level 4 slots it spans unless it starts on a
+// slot's boundary (kernel/layout.md).
+extern Pte DirectMap3[1024];
 extern Pte KernelPageDirectory[512];
 } // namespace desktop::kernel

@@ -410,18 +410,17 @@ c_flags = preproc_flags + [
 
 # Kernel flags. Keep _LIBUNWIND_IS_NATIVE_ONLY consistent across libunwind and
 # its callers: it controls unwind cursor size and limits kernel stack use.
-# x86-64 uses the large code model; aarch64 uses its default PC-relative model.
 # Runtime math code uses FP/SIMD, so the trap frame saves those registers instead
 # of applying -mgeneral-regs-only to only part of the kernel.
-arch_kernel_flags = {
-  'x86_64': ['-mcmodel=large'],
-  'aarch64': [],
-}
-
-# -fstack-protector-strong guards every function with an array or an address-taken local against
-# its frame being overwritten past its end, with the canary in kernel/kernel/interop.cpp. It covers
-# the kernel's libc++, libc++abi, libunwind and llvm-libc as well as its own code. See hardening.md.
-kernel_flags = arch_kernel_flags[arch] + [
+#
+# The kernel is position independent, in each architecture's default code model, so boot can run it
+# wherever it chooses (kernel/layout.md): code reaches the image relative to itself, and only the
+# pointers stored in it need relocating. -fstack-protector-strong guards every function with an
+# array or an address-taken local against its frame being overwritten past its end, with the canary
+# in kernel/kernel/interop.cpp. It covers the kernel's libc++, libc++abi, libunwind and llvm-libc as
+# well as its own code. See hardening.md.
+kernel_flags = [
+  '-fPIE',
   '-fstack-protector-strong',
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
   '-D_LIBCPP_BUILDING_LIBRARY',

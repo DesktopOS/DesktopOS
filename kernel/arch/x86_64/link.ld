@@ -3,6 +3,12 @@ OUTPUT_FORMAT("elf64-x86-64", "elf64-x86-64",
         "elf64-x86-64")
 OUTPUT_ARCH(i386:x86-64)
 ENTRY(start)
+
+/* Where the image is linked, which is where it runs with aslr=0. Boot usually runs it elsewhere and
+   relocates it there (kernel/layout.md), so nothing may take an address in the image as a
+   constant: code reaches it relative to itself, and the symbols below are defined relative to
+   sections so that they move with it. kernel_mapping_addr itself is the fixed alias of low physical
+   memory the boot page tables keep (kLinkMappingBase).  */
 kernel_mapping_addr = 0xffffffff80000000;
 physical_load_addr = 0x00100000;
 virtual_load_addr = kernel_mapping_addr + physical_load_addr;
@@ -21,9 +27,6 @@ PHDRS
 
 SECTIONS
 {
-  PROVIDE (__kernel_mapping_start = kernel_mapping_addr);
-  PROVIDE (__executable_start = virtual_load_addr);
-
   /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
      of the segment and .rodata begins directly after them.
 
@@ -39,10 +42,33 @@ SECTIONS
     {
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
+
+  /* The ELF header, which starts the image, and the base virtualAddressToPhysical subtracts:
+     kernel_mapping_addr at the link address, plus the slide wherever boot moves the image. Both are
+     relative to the header, which lld names __ehdr_start, rather than absolute, so they move with
+     it. Not ADDR(.rodata) - SIZEOF_HEADERS: .rodata's alignment can leave a gap after the headers.  */
+  __executable_start = __ehdr_start;
+  __kernel_mapping_start = __ehdr_start - physical_load_addr;
+
   .interp         : { *(.interp) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }
-  .rela.dyn       :
+
+  /* What -pie makes for a dynamic linker. The kernel has none and reads none of it, except the
+     relocations, which kernel/kernel/layout.cpp finds by the symbols around them.  */
+  .hash           : { *(.hash) }
+  .gnu.hash       : { *(.gnu.hash) }
+  .dynsym         : { *(.dynsym) }
+  .dynstr         : { *(.dynstr) }
+  .relr.dyn       : ALIGN(8)
     {
+      __relr_start = .;
+      *(.relr.dyn)
+      __relr_end = .;
+    }
+  .rela.dyn       : ALIGN(8)
+    {
+      __rela_start = .;
+      *(.rela.dyn)
       *(.rela.init)
       *(.rela.text .rela.text.* .rela.gnu.linkonce.t.*)
       *(.rela.fini)
@@ -58,6 +84,7 @@ SECTIONS
       *(.rela.lbss .rela.lbss.* .rela.gnu.linkonce.lb.*)
       *(.rela.lrodata .rela.lrodata.* .rela.gnu.linkonce.lr.*)
       *(.rela.ifunc)
+      __rela_end = .;
     }
   .rela.plt       :
     {
@@ -77,21 +104,6 @@ SECTIONS
   .eh_frame       : ONLY_IF_RO { KEEP (*(.eh_frame)) } : rodata
   .gcc_except_table   : ONLY_IF_RO { *(.gcc_except_table .gcc_except_table.*) } : rodata
 
-  /* Large-model read-only data (-mcmodel=large).  The stock GNU script puts
-     this between .data and .bss, which only works because it lets ld
-     synthesise segments.  Here it is assigned to the `rodata` phdr, so placing
-     it there would stretch that PT_LOAD over the whole image, overlapping
-     `text` and `data`.
-
-     No address expression either: the stock script starts this section at the
-     next page plus the current offset so a synthesised segment starts on a
-     page boundary, which gains nothing for a section in an existing phdr and
-     could leave it misaligned for its 16-byte-aligned contents.  */
-  .lrodata :
-  {
-    *(.lrodata .lrodata.* .gnu.linkonce.lr.*)
-  } : rodata
-
   /* Code */
   . = ALIGN(4096);
   .init           :
@@ -106,10 +118,6 @@ SECTIONS
     *(.text.startup .text.startup.*)
     *(.text.hot .text.hot.*)
     *(.text .stub .text.* .gnu.linkonce.t.*)
-    /* -mcmodel=large puts code in .ltext (one section per function with
-       -ffunction-sections).  Placed explicitly, since orphan handling could put
-       it with read-only data in a non-executable segment.  */
-    *(.ltext .ltext.*)
     /* .gnu.warning sections are handled specially by elf32.em.  */
     *(.gnu.warning)
   } : text
@@ -128,6 +136,7 @@ SECTIONS
   .gcc_except_table   : ONLY_IF_RW { *(.gcc_except_table .gcc_except_table.*) } : data
   .exception_ranges   : ONLY_IF_RW { *(.exception_ranges .exception_ranges*) } : data
 
+  .dynamic        : { *(.dynamic) } : data
   .got.plt        : { *(.got.plt)  *(.igot.plt) } : data
   .got            : { *(.got) *(.igot) }  : data
   .data.rel.ro : { *(.data.rel.ro.local* .gnu.linkonce.d.rel.ro.local.*) *(.data.rel.ro* .gnu.linkonce.d.rel.ro.*) } : data
@@ -185,13 +194,6 @@ SECTIONS
   _edata = .;
   PROVIDE (edata = .);
   . = ALIGN(64 / 8);
-  /* Pinned to the `data` phdr, so no address expression: see .lrodata above.  */
-  .ldata :
-  {
-    *(.ldata .ldata.* .gnu.linkonce.l.*)
-    . = ALIGN(. != 0 ? 64 / 8 : 1);
-  } : data
-  . = ALIGN(64 / 8);
   .bss            :
   {
     PROVIDE (__bss_start = .);
@@ -205,12 +207,6 @@ SECTIONS
        pad the .data section.  */
    . = ALIGN(. != 0 ? 64 / 8 : 1);
   } : data
-  .lbss   :
-  {
-    *(.dynlbss)
-    *(.lbss .lbss.* .gnu.linkonce.lb.*)
-    *(LARGE_COMMON)
-  }
   _end = .; PROVIDE (end = .);
   . = DATA_SEGMENT_END (.);
   

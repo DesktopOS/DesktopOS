@@ -201,7 +201,6 @@ struct Region {
 };
 
 struct Pool {
-  uint64_t base = 0;
   uint64_t pages = 0;
   uint64_t freePages = 0;
   std::vector<uint32_t> freeBlocks;

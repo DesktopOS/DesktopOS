@@ -12,6 +12,7 @@
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/layout.h>
 #include <kernel/power.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -35,7 +36,8 @@ namespace {
 // where a stack overflow leaves it, still has its frame records above it, on the stack.
 //
 // A run of the same address, as recursion leaves, is printed once with its count, so a deep one
-// does not hide the callers that started it.
+// does not hide the callers that started it. Addresses are printed as Kernel.dbg names them
+// (kernelLinkAddress).
 void printReturnAddresses(const TrapFrame *frame) {
   auto *thread = currentThread();
   if (!thread) {
@@ -70,11 +72,11 @@ void printReturnAddresses(const TrapFrame *frame) {
   char trace[640];
   size_t used = static_cast<size_t>(snprintf(trace, sizeof(trace), "Return addresses:\n"));
   for (size_t index = 0; index < count; ++index) {
+    auto address = reinterpret_cast<void *>(kernelLinkAddress(returns[index]));
     auto written = (repeats[index] > 1)
-                       ? snprintf(trace + used, sizeof(trace) - used, "  %p (%u times)\n",
-                                  reinterpret_cast<void *>(returns[index]), repeats[index])
-                       : snprintf(trace + used, sizeof(trace) - used, "  %p\n",
-                                  reinterpret_cast<void *>(returns[index]));
+                       ? snprintf(trace + used, sizeof(trace) - used, "  %p (%u times)\n", address,
+                                  repeats[index])
+                       : snprintf(trace + used, sizeof(trace) - used, "  %p\n", address);
     if ((written < 0) || (static_cast<size_t>(written) >= sizeof(trace) - used)) {
       break;
     }
@@ -102,6 +104,13 @@ void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor)
     dumpTrapFrame(frame);
   }
 
+  // Code addresses in this report are where the image was linked, which Kernel.dbg names. The slide
+  // is what turns those, or any other pointer into the image a register held, into where it ran
+  // (kernel/layout.md).
+  char slide[48];
+  snprintf(slide, sizeof(slide), "Kernel slide: %lx\n", Layout.slide);
+  panicWrite(slide);
+
 #ifdef DBG
   unw_cursor_t cursor;
   unw_context_t uc;
@@ -113,8 +122,8 @@ void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor)
   size_t used = static_cast<size_t>(snprintf(trace, sizeof(trace), "Stack trace:\n"));
   for (unsigned depth = 0; depth < 16 && unw_step(&cursor) > 0; ++depth) {
     unw_get_reg(&cursor, UNW_REG_IP, &ip);
-    auto count =
-        snprintf(trace + used, sizeof(trace) - used, "  %p\n", reinterpret_cast<void *>(ip));
+    auto count = snprintf(trace + used, sizeof(trace) - used, "  %p\n",
+                          reinterpret_cast<void *>(kernelLinkAddress(ip)));
     if (count < 0 || static_cast<size_t>(count) >= sizeof(trace) - used) {
       break;
     }

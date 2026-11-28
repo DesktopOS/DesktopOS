@@ -2,8 +2,10 @@
 
 #include <arch/xstate.inc>
 
-# Used to convert virtual addresses to physical
-#define OFFSET 0xffffffff80000000
+# Where the image is linked and the boot page tables map the first gigabyte of physical memory
+# (kLinkMappingBase). This file runs at the image's physical address, through the firmware's identity
+# map, so a RIP-relative address is a physical one, and adding this makes it the linked one.
+#define LINK_MAPPING 0xffffffff80000000
 
 # CR4 flags
 #define PSE 0x10
@@ -40,8 +42,6 @@
 .extern _ZN7desktop6kernel4boot9Identity3E
 .extern _ZN7desktop6kernel4boot8Initial4E
 .extern _ZN7desktop6kernel6GdtBspE
-.extern _ZN7desktop6kernel10DirectMap3E
-.extern _ZN7desktop6kernel6TssBspE
 .extern starthigh
 
 .code64
@@ -59,31 +59,20 @@ start:
     mov r12, rdi
 
     # Clear BSS, which is where the page tables and the initial stack both live
-    mov edi, offset __bss_start - OFFSET # load physical address of .bss
-    mov ecx, offset _end - OFFSET        # load physical address of end of .bss
-    sub ecx, edi                         # size of .bss
-    shr ecx, 2                           # number of dwords to clear
+    lea rdi, [rip + __bss_start]
+    lea rcx, [rip + _end]
+    sub rcx, rdi                         # size of .bss
+    shr rcx, 2                           # number of dwords to clear
     xor eax, eax                         # initialize with 0
     cld
     rep stosd
 
-    # Initialize the GDT
-    mov edx, offset _ZN7desktop6kernel6GdtBspE - OFFSET # load physical address of GDT
-    mov ecx, offset _ZN7desktop6kernel6TssBspE - OFFSET # load physical address of TSS
-    shl ecx, 16                                        # low word is stored in upper half of dword
-    or dword ptr [rdx+0x20], ecx                       # TSS descriptor
-    mov ecx, offset _ZN7desktop6kernel6TssBspE - OFFSET # load physical address of TSS
-    shr ecx, 16
-    and ecx, 0xff
-    or dword ptr [rdx+0x24], ecx
-    mov ecx, offset _ZN7desktop6kernel6TssBspE - OFFSET # load physical address of TSS
-    and ecx, 0xff000000
-    or dword ptr [rdx+0x24], ecx
-
-    # Load the GDT. The register's base is 64 bits wide and its limit is already set, so the whole
-    # base is written rather than its low half.
-    mov eax, offset _ZN7desktop6kernel4boot11GdtRegisterE - OFFSET # physical address of GDTR
-    mov qword ptr [rax+2], rdx                                    # physical address of GDT
+    # Load the GDT, at its physical address for now: starthigh loads it again where the image runs,
+    # once it has filled in the TSS descriptor there. The register's base is 64 bits wide and its
+    # limit is already set, so the whole base is written rather than its low half.
+    lea rdx, [rip + _ZN7desktop6kernel6GdtBspE]
+    lea rax, [rip + _ZN7desktop6kernel4boot11GdtRegisterE]
+    mov qword ptr [rax+2], rdx
     lgdt [rax]
 
     # Data segments out of the new table, so that nothing below depends on a firmware descriptor.
@@ -107,26 +96,17 @@ start:
     mov cr4, rax
     enable_xstate
 
-    # Direct map PDPT. Only its address is needed: the entries are written by
-    # initializeDirectMap once the memory map says how much RAM to cover.
-    mov esi, offset _ZN7desktop6kernel10DirectMap3E - OFFSET    # load physical address of PDPT
-
-    # Identity mapping PDPT. Its two entries are compile-time constants and are
-    # built in memory/init.cpp, so only its address is needed here.
-    mov edx, offset _ZN7desktop6kernel4boot9Identity3E - OFFSET # load physical address of PDPT
-
-    # Initialize initial PML4. No global bit on any of these. It is meaningful only in an entry that
-    # maps a page, and an entry naming another table is not one: Intel ignores it there, AMD requires
-    # it to be zero and faults every translation through an entry that sets it -- on the instruction
-    # after cr3 is loaded, with no interrupt table to say so.
-    mov eax, offset _ZN7desktop6kernel4boot8Initial4E - OFFSET  # load physical address of PML4
-    or edx, RW | P                                              # set attributes for identity PDPT
-    mov dword ptr [rax], edx                                    # set PML4E to point to identity PDPT
-    mov dword ptr [rax+0x800], eax                              # set PML4E to point to PML
-    or dword ptr [rax+0x800], RW | P                            # set attributes for PML4
-    or esi, RW | P                                              # set attributes for direct map PDPT
-    mov dword ptr [rax+0xff0], esi                              # set PML4E to point to direct map PDPT
-    mov dword ptr [rax+0xff8], edx                              # set PML4E to point to identity PDPT
+    # The initial PML4: the first gigabyte identity mapped, where this runs, and at LINK_MAPPING,
+    # where the image is linked; both through Identity3. placeKernel adds the rest once it has chosen
+    # where everything goes (kernel/layout.md). No global bit on either: it is meaningful only in an
+    # entry that maps a page, and an entry naming another table is not one: Intel ignores it there,
+    # AMD requires it to be zero and faults every translation through an entry that sets it -- on the
+    # instruction after cr3 is loaded, with no interrupt table to say so.
+    lea rdx, [rip + _ZN7desktop6kernel4boot9Identity3E]
+    lea rax, [rip + _ZN7desktop6kernel4boot8Initial4E]
+    or rdx, RW | P
+    mov qword ptr [rax], rdx                                    # slot 0: the identity map
+    mov qword ptr [rax+0xff8], rdx                              # slot 511: the linked image
 
     # Load page directory. The kernel is executing inside the gigabyte the identity entry covers,
     # so the instruction after this one is still mapped.
@@ -144,8 +124,9 @@ start:
     # A stack of the kernel's own, at the alias of low memory rather than at its physical address:
     # the identity entry those tables carry is read only, and the far return at the end of this
     # needs somewhere it may push to. The firmware's stack is not reachable at all from here.
-    movabs rsp, offset _ZN7desktop6kernel4boot12InitialStackE
-    add rsp, 0x2ff0
+    lea rsp, [rip + _ZN7desktop6kernel4boot12InitialStackE + 0x2ff0]
+    movabs rax, LINK_MAPPING
+    add rsp, rax
 
     # Enable syscalls and no-execute. Long mode is already enabled; it is set here as well so that
     # the value written is the whole of what this kernel requires rather than a difference.
@@ -160,9 +141,11 @@ start:
     or eax, MA | WP | NE
     mov cr0, rax
 
-    # Reload the code segment out of the new GDT and enter the high half in one step: a far return
-    # is the only way to write CS in long mode.
-    movabs rax, offset starthigh
+    # Reload the code segment out of the new GDT and enter the image where it was linked in one
+    # step: a far return is the only way to write CS in long mode.
+    lea rax, [rip + starthigh]
+    movabs rcx, LINK_MAPPING
+    add rax, rcx
     push KCODE64
     push rax
 .att_syntax

@@ -40,7 +40,15 @@
 .extern _init
 .extern _ZN7desktop6kernel4boot12InitialStackE
 .extern _ZN7desktop6kernel6GdtBspE
+.extern _ZN7desktop6kernel6TssBspE
+.extern _ZN7desktop6kernel4boot11placeKernelEm
 .extern _ZN7desktop6kernel4boot7startupEPKNS1_8BootInfoE
+
+# Where boot.S maps the first gigabyte of physical memory (kLinkMappingBase).
+#define LINK_MAPPING 0xffffffff80000000
+
+# Entered from boot.S at the image's link address, with the BootInfo's physical address in r12.
+# Everything here reaches the image relative to itself, so it works wherever the image runs.
 .global starthigh
 starthigh:
 .cfi_startproc
@@ -58,8 +66,7 @@ starthigh:
     out 0x21, al
 
     # Initialize stack
-    lea rsp, _ZN7desktop6kernel4boot12InitialStackE
-    add rsp, 0x2ff0
+    lea rsp, [rip + _ZN7desktop6kernel4boot12InitialStackE + 0x2ff0]
 .cfi_def_cfa rsp, 8
     mov rbp, rsp
     fninit
@@ -68,10 +75,41 @@ starthigh:
     ldmxcsr [rsp]
     add rsp, 16
 
-    # Reload GDT at high address
-    lea rax, _ZN7desktop6kernel4boot11GdtRegisterE
-    lea rdi, _ZN7desktop6kernel6GdtBspE
-    mov qword ptr [rax+2], rdi
+    # Choose where the image and the kernel's regions go, map them, and relocate the image to run
+    # where it now is (kernel/layout.md). Returns how far that is from here, in rax.
+    mov rdi, r12
+    call _ZN7desktop6kernel4boot11placeKernelEm
+
+    lea rcx, [rip + slid]
+    add rcx, rax
+    jmp rcx
+
+slid:
+    # The same stack where the image now runs. Nothing on it is needed.
+    lea rsp, [rip + _ZN7desktop6kernel4boot12InitialStackE + 0x2ff0]
+    mov rbp, rsp
+
+    # The TSS descriptor, which holds the TSS's address in four pieces: bits 15:0 above the limit in
+    # the first doubleword, 23:16 and 31:24 around the type in the second, 63:32 in the third.
+    lea rdx, [rip + _ZN7desktop6kernel6GdtBspE]
+    lea rcx, [rip + _ZN7desktop6kernel6TssBspE]
+    mov eax, ecx
+    shl eax, 16
+    or dword ptr [rdx+0x20], eax
+    mov rax, rcx
+    shr rax, 16
+    and eax, 0xff
+    or dword ptr [rdx+0x24], eax
+    mov eax, ecx
+    and eax, 0xff000000
+    or dword ptr [rdx+0x24], eax
+    mov rax, rcx
+    shr rax, 32
+    mov dword ptr [rdx+0x28], eax
+
+    # Reload the GDT where the image runs
+    lea rax, [rip + _ZN7desktop6kernel4boot11GdtRegisterE]
+    mov qword ptr [rax+2], rdx
     lgdt [rax]
 
     # Load the TSS
@@ -82,7 +120,7 @@ starthigh:
     # initializeProcessor publishes this processor's own; every lock reads and writes the level
     # there, and the heap takes one to allocate that block (kernel/interrupt-levels.md). After the
     # selector loads above, which zero the base.
-    lea rax, _ZN7desktop6kernel17EarlyControlBlockE
+    lea rax, [rip + _ZN7desktop6kernel17EarlyControlBlockE]
     mov rdx, rax
     shr rdx, 32
     mov ecx, 0xc0000101
@@ -92,10 +130,10 @@ starthigh:
     call _init
 
     # Call C++ startup function. boot.S left the BootInfo's physical address in r12; the kernel
-    # reads it through the alias of low memory at kernel_mapping_addr, which is why the loader
-    # places the block in the first gigabyte.
+    # reads it through the alias of low memory at LINK_MAPPING, which is why the loader places the
+    # block in the first gigabyte.
     mov rdi, r12
-    mov rax, 0xffffffff80000000
+    movabs rax, LINK_MAPPING
     or rdi, rax
     call _ZN7desktop6kernel4boot7startupEPKNS1_8BootInfoE
 .cfi_endproc
@@ -109,6 +147,7 @@ starthigh:
 .set GDTR, StartApData + SapGdtr
 .set PAGEDIRECTORY, StartApData + SapPageDirectory
 .set INITIALIZEPROCESSOR, StartApData + SapInitializeProcessor
+.set STACK, StartApData + SapStack
 .set START32, StartAp32 - StartAp16 + StartApCode
 .set START64, StartAp64 - StartAp16 + StartApCode
 StartAp16:
@@ -178,9 +217,10 @@ StartAp32:
 .code64
 StartAp64:
 .cfi_startproc
-    # Initialize stack
-    lea rsp, _ZN7desktop6kernel4boot12InitialStackE
-    add rsp, 0x2ff0
+    # Initialize stack. Copied below 1 MB, this code cannot reach the image relative to itself, so
+    # the stack's address is in the startup data.
+    mov rax, STACK
+    mov rsp, qword ptr [rax]
 .cfi_def_cfa rsp, 8
     mov rbp, rsp
     fninit

@@ -58,6 +58,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'kernel/interrupt.cpp',
   'kernel/interrupt_protection.cpp',
   'kernel/interrupt_test.cpp',
+  'kernel/layout.cpp',
   'kernel/lockup.cpp',
   'kernel/panic.cpp',
   'kernel/random.cpp',
@@ -285,16 +286,21 @@ kernel_upstream_asm = static_library(
 #############################################################
 # Final link
 #
-#   ld -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr <archives> -o Kernel
+#   ld -pie -z max-page-size=0x1000 -Tlink.ld --eh-frame-hdr <archives> -o Kernel
 #
 # The archives are wrapped in --whole-archive so every member is pulled in
 # exactly as loose objects were.
+#
+# The image is a static position-independent executable, linked where it runs
+# with aslr=0, which boot relocates itself to run elsewhere (kernel/layout.md).
+# Its relocations are packed as DT_RELR, with each one's linked value written in
+# place (--apply-dynamic-relocs) so the image is already correct at its link
+# address, where boot runs it before relocating. link-and-split.py refuses an
+# image with any relocation boot does not apply.
 #############################################################
 
-# Per-architecture, because the script encodes where the kernel is mapped and
-# loaded and which sections the code model produces: x86-64's -mcmodel=large
-# gives it .ltext/.lrodata/.ldata/.lbss, which aarch64's small model does not
-# emit at all.
+# Per-architecture, because the script encodes where the kernel is linked and
+# loaded.
 link_script = kernel_src / 'arch' / arch / 'link.ld'
 
 kernel_images = {}
@@ -359,6 +365,11 @@ foreach mode : build_modes
       '--style',
       'kernel',
       '--',
+      '-pie',
+      '--no-dynamic-linker',
+      '-z',
+      'pack-relative-relocs',
+      '--apply-dynamic-relocs',
       '-z',
       'max-page-size=0x1000',
       '-T',

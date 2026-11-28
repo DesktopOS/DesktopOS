@@ -32,10 +32,13 @@ protocol a Raspberry Pi's firmware also produces, which is why the architecture
 stays on it rather than moving to UEFI as the PC has. The boot header is placed at
 `0x40100000` and kernel bytes at `0x40200000`.
 
-The virtual layout uses `kernel_mapping_addr = 0xffffffff80000000` and
-`kDirectMapBase = 0xffffff0000000000`, with 48-bit virtual addresses and 4 KB pages.
-Early block mappings make the low MMIO region, including PL011, accessible before
-memory-manager initialization.
+The image is linked at `kernel_mapping_addr = 0xffffffff80000000` plus its physical
+address, with 48-bit virtual addresses and 4 KB pages, and the virtual layout is the
+PC's: boot moves the image and places the direct map, the pool and the early devices
+at random in the kernel half ([layout.md](../../layout.md)). The early devices here are
+the gigabyte of physical address space below RAM as Device memory, which start.S maps
+at `kernel_mapping_addr` and boot again at its chosen place, so the low MMIO region,
+including PL011, is accessible before memory-manager initialization.
 
 TTBR1 holds the kernel root; user page tables are reached through the direct map
 and need no recursive self-map. `archPrepareKernelAddressSpace` builds a replacement
@@ -44,8 +47,9 @@ installs it. Replacing the root avoids breaking the active instruction mapping
 while splitting an early block mapping.
 
 Secondary processors are started with PSCI `CPU_ON`. The devicetree supplies CPU
-affinities and the PSCI conduit. `ApStartupData` carries the stack and the active
-kernel root to secondary startup code, which skips primary-only initialization.
+affinities and the PSCI conduit. `ApStartupData` carries the stack, the active
+kernel root and where the image runs to secondary startup code, which skips
+primary-only initialization.
 
 Stopping the machine is PSCI as well: `SYSTEM_OFF` and `SYSTEM_RESET`, in
 [machine/qemuarm64/power.cpp](../../machine/qemuarm64/power.cpp), reached through

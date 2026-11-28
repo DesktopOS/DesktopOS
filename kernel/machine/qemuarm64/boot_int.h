@@ -47,10 +47,19 @@ struct FdtHeader {
 // Physical memory through start.S's block descriptors, the only way to reach it before the memory
 // manager exists. Valid for the first gigabyte of RAM, where anything the firmware left is.
 inline const void *physicalToBootVirtual(physaddr_t address) {
-  return reinterpret_cast<const void *>(address + 0xffffffff80000000UL);
+  return reinterpret_cast<const void *>(address + kLinkMappingBase);
 }
 
+// The physical address of what physicalToBootVirtual returned.
+inline physaddr_t bootVirtualToPhysical(const void *address) {
+  return reinterpret_cast<uintptr_t>(address) - kLinkMappingBase;
+}
+
+// The devicetree, from x0 or where QEMU leaves it, validated; null if neither holds one. Logs where
+// it was found. locateDevicetree is the same without the log, for placeKernel, which runs before
+// there is anywhere to write it.
 const FdtHeader *findDevicetree(uintptr_t fromRegister);
+const FdtHeader *locateDevicetree(uintptr_t fromRegister);
 
 // The /memory nodes, and the ranges the firmware reserved. Both fill the caller's array and return
 // how many were found, which exceeds `capacity` if they did not fit: a memory map that does not fit
@@ -67,6 +76,10 @@ bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &le
 
 // The bytes of /chosen/rng-seed, pointing into the blob. False if the firmware provided none.
 bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length);
+
+// The bytes of /chosen/kaslr-seed, which the firmware provides for choosing the kernel's layout
+// (kernel/layout.md), pointing into the blob. False if there is none or it is empty.
+bool devicetreeLayoutSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length);
 
 // Every processor's affinity from /cpus, in tree order, which puts the boot processor first.
 // Returns the count, which exceeds `capacity` if they did not fit.

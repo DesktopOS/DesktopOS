@@ -25,20 +25,21 @@ char Line[kCapacity];
 
 const char *commandLine() { return Line; }
 
-uint64_t commandLineNumber(const char *key, uint64_t fallback) {
+uint64_t commandLineNumber(const char *line, size_t bound, const char *key, uint64_t fallback) {
   auto keyLength = strlen(key);
+  auto limit = line + bound;
 
-  for (const char *word = Line; *word;) {
-    while ((*word == ' ') || (*word == '\t')) {
+  for (const char *word = line; (word != limit) && *word;) {
+    while ((word != limit) && ((*word == ' ') || (*word == '\t'))) {
       ++word;
     }
 
-    if (!*word) {
+    if ((word == limit) || !*word) {
       break;
     }
 
     const char *end = word;
-    while (*end && (*end != ' ') && (*end != '\t')) {
+    while ((end != limit) && *end && (*end != ' ') && (*end != '\t')) {
       ++end;
     }
 
@@ -62,6 +63,10 @@ uint64_t commandLineNumber(const char *key, uint64_t fallback) {
   }
 
   return fallback;
+}
+
+uint64_t commandLineNumber(const char *key, uint64_t fallback) {
+  return commandLineNumber(Line, sizeof(Line), key, fallback);
 }
 
 void setCommandLine(const char *text, size_t bound) {

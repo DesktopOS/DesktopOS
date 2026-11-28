@@ -8,6 +8,8 @@ Described elsewhere:
 
 - [Address randomization](library/address-randomization.md) of programs, libraries and process
   memory, and full RELRO.
+- [Kernel layout randomization](kernel/layout.md): where the kernel's image, direct map, pool and
+  page table self map are, chosen at each boot.
 - [Guarded allocation](library/guarded-allocation.md): a sample of every dynamically linked
   program's allocations placed where an overflow or a use after free faults.
 - [Executable memory](library/loader.md#executable-memory): writable memory becomes executable only

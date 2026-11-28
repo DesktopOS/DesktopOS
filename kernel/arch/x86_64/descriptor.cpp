@@ -33,9 +33,9 @@ alignas(16) uint32_t GdtBsp[18] = {
     0xcf9300,   // Kernel data
     0xffff,     // Kernel 32-bit code (0x18)
     0xcf9a00,   // Kernel 32-bit code
-    kTssLimit,  // TSS (kTssSelector)
-    0x80008900, // TSS
-    0xffffffff, // TSS
+    kTssLimit,  // TSS (kTssSelector); startup.S writes TssBsp's address in
+    0x00008900, // TSS
+    0,          // TSS
     0,          // TSS
     0xffff,     // User 32-bit code (kUserCode32Selector), DPL 3
     0x00cffa00, // User 32-bit code

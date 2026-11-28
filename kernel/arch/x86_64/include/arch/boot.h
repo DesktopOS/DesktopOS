@@ -19,6 +19,10 @@ struct ApStartupData {
   uint32_t *gdt;
   void (*initializeProcessor)();
   ProcessorControlBlock *pcb;
+
+  // The top of the stack the trampoline starts on, where the image runs: the trampoline is copied
+  // below 1 MB, so it cannot find the image relative to itself.
+  uintptr_t stack;
   uint32_t pageDirectory;
   GdtRegister gdtr;
   volatile bool initFinished;

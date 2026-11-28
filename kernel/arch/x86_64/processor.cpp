@@ -16,6 +16,7 @@
 #include <emmintrin.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/layout.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 
@@ -249,9 +250,11 @@ void stopOtherProcessors() {
       panicWrite(line);
       continue;
     }
+    // RIP as Kernel.dbg names it (kernelLinkAddress), as the panic's own is.
     const auto &frame = snapshot.frame;
     snprintf(line, sizeof(line), "CPU %u: RIP %lx CS %lx FLAGS %lx IRQL %u CR8 %lu RSP %lx\n", i,
-             frame.rip, frame.cs, frame.rflags, snapshot.irql, frame.previousIrql, frame.rsp);
+             kernelLinkAddress(frame.rip), frame.cs, frame.rflags, snapshot.irql,
+             frame.previousIrql, frame.rsp);
     panicWrite(line);
     snprintf(line, sizeof(line), "  process %llu requesters %llx outstanding %d\n",
              static_cast<unsigned long long>(snapshot.process),
@@ -361,11 +364,12 @@ void dumpTrapFrame(const TrapFrame *frame) {
   char text[256];
   // The same qword the interrupt stubs use for the interrupted protection level; the frame does not
   // say which it holds.
+  // The instruction pointer as Kernel.dbg names it (kernelLinkAddress).
   snprintf(text, sizeof(text),
            "Instruction pointer: %p\nError code or previous level: %lx\n"
            "Code segment: %lx\nFlags: %lx\nStack pointer: %p\n",
-           reinterpret_cast<void *>(frame->rip), frame->errorCode, frame->cs, frame->rflags,
-           reinterpret_cast<void *>(frame->rsp));
+           reinterpret_cast<void *>(kernelLinkAddress(frame->rip)), frame->errorCode, frame->cs,
+           frame->rflags, reinterpret_cast<void *>(frame->rsp));
   panicWrite(text);
 }
 

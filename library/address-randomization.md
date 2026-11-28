@@ -10,6 +10,9 @@ An exploit has to learn an address before it can use one. Two kinds of placement
 - **Everything else a process reserves**, such as its stacks, heap and `mmap`, the kernel places
   from a random point chosen separately for each process.
 
+The kernel's own image and regions are placed at random once per boot, which
+[kernel/layout.md](../kernel/layout.md) describes.
+
 The aim is the lowest cost that gives most of what randomization is for. Sharing makes launching
 cheaper in memory and time than relocating for each process (see [Costs](#costs)). It keeps
 Windows' weakness: an address learned in one process holds in every process that loads the same
@@ -33,7 +36,7 @@ object a running process opens later finds its file's addresses free.
 
 The Loader itself is an `ET_EXEC` the kernel places at its link address, and is not randomized:
 mlibc's static startup finds a position-independent image's bias only through `PT_PHDR`, which lld
-omits for a static PIE. Nor is the kernel.
+omits for a static PIE.
 
 ## Image bases
 
@@ -189,7 +192,7 @@ kernel's bounded search against a walk of the holes.
 ## Limitations
 
 - **The first launch of a graph** still resolves every symbol, as each launch used to.
-- **The Loader and the kernel** are not randomized.
+- **The Loader** is not randomized.
 
 ## Later
 

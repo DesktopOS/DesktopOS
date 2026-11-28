@@ -12,6 +12,7 @@
 #include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/layout.h>
 #include <kernel/lockup.h>
 #include <kernel/power.h>
 #include <kernel/process.h>
@@ -185,14 +186,14 @@ void warnStuck(unsigned number, Irql interrupted, const TrapFrame *frame) {
   char running[160];
   describeSelf(running, sizeof(running));
   char line[320];
-  auto length =
-      snprintf(line, sizeof(line),
-               "Lockup watchdog: processor %u has run at protection level %llu for %llu seconds "
-               "without switching, at %p in %s; a soft lockup panics at %llu.\n",
-               number, static_cast<unsigned long long>(interrupted),
-               static_cast<unsigned long long>((kWarnChecks - 1) * kCheckPeriod / 1'000'000),
-               reinterpret_cast<void *>(frame ? locateFrame(*frame).pc : 0), running,
-               static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000));
+  auto length = snprintf(
+      line, sizeof(line),
+      "Lockup watchdog: processor %u has run at protection level %llu for %llu seconds "
+      "without switching, at %p in %s; a soft lockup panics at %llu.\n",
+      number, static_cast<unsigned long long>(interrupted),
+      static_cast<unsigned long long>((kWarnChecks - 1) * kCheckPeriod / 1'000'000),
+      reinterpret_cast<void *>(frame ? kernelLinkAddress(locateFrame(*frame).pc) : 0), running,
+      static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000));
   writeLine(line, length, sizeof(line));
 }
 

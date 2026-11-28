@@ -12,6 +12,8 @@
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/interrupt.h>
+#include <kernel/layout.h>
+#include <kernel/processor.h>
 #include <kernel/random.h>
 
 char **__environ;
@@ -320,6 +322,48 @@ int initializationThread(void *context) {
   return 0;
 }
 
+// Gathers what the kernel's layout is drawn from (kernel/layout.md): the devicetree's kaslr-seed,
+// which QEMU and the Raspberry Pi firmware provide, its rng-seed, RNDR where the processor has it,
+// and the counter. The kaslr-seed is cleared once read, since the blob stays in memory. The command
+// line is read for aslr=0 first.
+uintptr_t placeKernel(uintptr_t devicetree) {
+  LayoutEntropy entropy;
+  auto randomize = true;
+
+  if (auto fdt = locateDevicetree(devicetree)) {
+    const char *arguments = nullptr;
+    size_t argumentsLength = 0;
+    if (devicetreeBootArguments(fdt, arguments, argumentsLength)) {
+      randomize = commandLineNumber(arguments, argumentsLength, "aslr", 1) != 0;
+    }
+
+    const uint8_t *seed = nullptr;
+    size_t length = 0;
+    if (devicetreeLayoutSeed(fdt, seed, length)) {
+      entropy.add(seed, length, kLayoutFromFirmware);
+      memset(const_cast<uint8_t *>(seed), 0, length);
+    }
+
+    // The generator mixes this in too once it exists, keyed differently.
+    if (devicetreeRandomSeed(fdt, seed, length)) {
+      entropy.add(seed, length, kLayoutFromFirmware);
+    }
+  }
+
+  for (unsigned word = 0; word < 4; ++word) {
+    uint64_t value;
+    if (processorRandom(value)) {
+      entropy.addWord(value, kLayoutFromProcessor);
+    }
+  }
+
+  uint64_t counter;
+  asm volatile("mrs %0, cntpct_el0" : "=r"(counter));
+  entropy.addWord(counter, kLayoutFromCounter);
+
+  return layoutKernel(entropy, randomize);
+}
+
 void startup(uintptr_t devicetree) {
   initializeExceptionHandling();
   initializeDebugging();
@@ -327,13 +371,14 @@ void startup(uintptr_t devicetree) {
 
   DbgPrintf("Desktop Operating System");
   DbgPrintf("Copyright (C) Andrew Harper");
+  reportKernelLayout();
 
   Devicetree = findDevicetree(devicetree);
   if (!Devicetree) {
     panic("The boot loader did not supply a devicetree");
   }
 
-  DevicetreePhysical = virtualAddressToPhysical(Devicetree);
+  DevicetreePhysical = bootVirtualToPhysical(Devicetree);
 
   // Read the command line first, since it sets the log level for the rest of boot.
   const char *arguments = nullptr;

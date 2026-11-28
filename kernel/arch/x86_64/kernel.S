@@ -213,7 +213,7 @@ start_function handler ## Entry; \
 
 # Tells the local controller the interrupt being serviced is finished.
 .macro end_of_interrupt
-    lea rax, _ZN7desktop6kernel8ApicBaseE
+    lea rax, [rip + _ZN7desktop6kernel8ApicBaseE]
     mov rdx, qword ptr [rax]
     mov dword ptr [rdx+0xb0], 0
 .endm
@@ -299,8 +299,9 @@ define_interrupt(_ZN7desktop6kernel14sleepInterruptEv, VecSleep, _ZN7desktop6ker
 # a backtrace through one says which line it was, and each records its own address in the table as
 # it is emitted, so the table is in line order without the stubs having to be a fixed size. The
 # whole table is one input section in one object file, which is what keeps the linker from
-# reordering it.
-.pushsection .rodata.stubs, "a"
+# reordering it. It holds addresses in the image, which boot relocates, so it is in .data.rel.ro
+# rather than .rodata: relocations in a read-only section are refused at link time.
+.pushsection .data.rel.ro.stubs, "aw"
 .balign 8
 .global InterruptLineStubs
 InterruptLineStubs:
@@ -310,7 +311,7 @@ InterruptLineStubs:
 
 .altmacro
 .macro interrupt_line_stub index
-    .pushsection .rodata.stubs, "a"
+    .pushsection .data.rel.ro.stubs, "aw"
     .quad interruptLine\index
     .popsection
 define_interrupt(interruptLine\index\(), VecIrq0 + \index, _ZN7desktop6kernel11isrDispatchEPNS0_9TrapFrameEi)

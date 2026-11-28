@@ -22,6 +22,10 @@ struct ApStartupData {
   uintptr_t stack;
   physaddr_t kernelRoot;
 
+  // What turns a physical address in the image into the address it runs at: the image's start less
+  // its physical address, which includes the slide (kernel/layout.md).
+  uintptr_t virtualOffset;
+
   volatile bool initFinished;
 };
 
@@ -37,6 +41,10 @@ void applicationProcessorStartup() NoReturn;
 // here, so nothing is reserved.
 extern void *StartApCode;
 extern ApStartupData *StartApData;
+
+// What StartApData points to, which start.S reads by name, at its physical address, before the MMU
+// is on.
+extern ApStartupData ApStartup;
 
 // Starts every other processor the machine describes, one at a time, returning once each has an
 // idle thread running. The affinities and PSCI values come from the board, since starting

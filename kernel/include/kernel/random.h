@@ -33,6 +33,11 @@ bool randomWaitSeeded(int64_t timeout);
 // unpredictable as the clocks that went in. Passive or dispatch level.
 void randomRead(void *buffer, size_t length);
 
+// The ChaCha20 block function, RFC 8439 section 2.3: 64 bytes of keystream from a 32-byte key, a
+// block counter and a 12-byte nonce. Reads and writes only its arguments, so boot can use it before
+// the generator exists (kernel/kernel/layout.cpp).
+void chachaBlock(const uint8_t *key, uint32_t counter, const uint8_t *nonce, uint8_t *out);
+
 // Replaces the stack protector's canary with a value from the generator. Only the boot path calls
 // it, once the generator has every seed boot has, from a function that never returns: a frame that
 // was entered before and returned after would hold the old value and fail its check.

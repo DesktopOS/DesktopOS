@@ -10,11 +10,17 @@
 #include <base/system/system.h>
 #include <cassert>
 #include <cstdint>
+#include <desktop/export.h>
 #include <desktop/types.h>
 #include <kernel/memory.h>
 
-extern void *__executable_start Weak;
-extern void *__kernel_mapping_start Weak;
+// The image's first byte, its ELF header, and the end of its .bss; and the image's start less its
+// physical load address, so that an address in the image less this is its physical address. Each is
+// defined by link.ld relative to a section, so code reaching it relative to itself finds where the
+// image runs (kernel/layout.md).
+extern void *__executable_start Hidden;
+extern void *_end Hidden;
+extern void *__kernel_mapping_start Hidden;
 
 namespace desktop::kernel::boot {
 // A physical address range as firmware describes it: a devicetree /memory node, a UEFI memory map
@@ -95,6 +101,9 @@ void markDevicePages(physaddr_t address, size_t size);
 // Only valid before user space starts, since containsKernelMemory reads the table without a lock.
 bool withholdFirmwareRange(physaddr_t address, size_t size);
 
+// The physical address of a byte of the image, through whichever mapping of it the caller runs in:
+// the link address before boot moves the image, its slid address after. Not for anything else, such
+// as a firmware structure reached through kLinkMappingBase.
 template <class T> physaddr_t virtualAddressToPhysical(T address) {
   auto addr = reinterpret_cast<uintptr_t>(address);
   auto start = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);

@@ -384,7 +384,6 @@ base::Task readAllocatorFrom(base::Executor &executor, rpc::Stats::Client &stats
   }
 
   auto pool = described.getPool();
-  into.pool.base = pool.getBase();
   into.pool.pages = pool.getPages();
   into.pool.freePages = pool.getFreePages();
   for (auto blocks : pool.getFreeBlocks()) {

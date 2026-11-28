@@ -11,6 +11,7 @@
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/layout.h>
 
 namespace desktop::kernel {
 typedef uint64_t physaddr_t;
@@ -95,20 +96,25 @@ constexpr uint64_t kLargePageSize = 0x40000000;
 // this, which is as fine as it can go before there is an allocator to build level 1 tables.
 constexpr uint64_t kMediumPageSize = 0x200000;
 
-// Global, non-executable direct map at kDirectMapBase + physical address, in level-4 slot 510. A
+// Where the image is linked, less its physical load address, and where boot reaches low physical
+// memory before the kernel's own address space exists: the image runs at kLinkMappingBase plus its
+// physical address only with aslr=0. kernel_mapping_addr in each architecture's link.ld.
+constexpr uintptr_t kLinkMappingBase = 0xffffffff80000000;
+
+// The regions' places with aslr=0, which Layout starts with; see kernel/layout.md. The direct map
+// is level-4 slot 510, the pool's 1 GB arena starts slot 509, and the self map, on x86-64 only, is
+// slot 256. The early devices' fixed place is the architecture's, kFixedEarlyDeviceBase in
+// <arch/pte.h>.
+constexpr uintptr_t kFixedDirectMapBase = 0xffffff0000000000;
+constexpr uintptr_t kFixedPoolBase = 0xfffffe8000000000;
+constexpr unsigned kFixedSelfMapSlot = 256;
+
+// Global, non-executable direct map at Layout.directMap + physical address, reaching 512 GB. A
 // gigabyte fully covered by a memory region uses one 1 GB mapping, a gigabyte with no memory is
 // left unmapped, and a gigabyte containing a region boundary uses 2 MB entries ending within 2 MB
 // of the boundary. Only use addresses the page database knows about.
-constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
-
-// 1 GB of address space for what boot must map before the pool exists, namely the firmware
-// framebuffer used by the kernel console. Below the pool at 0xfffffe8000000000 and clear of the
-// direct map. Mapped with mapPageRange from machineMapEarlyDevices while the kernel's tables are
-// being built.
-constexpr uintptr_t kEarlyDeviceBase = 0xfffffe0000000000;
-
 inline void *physicalAddressToVirtual(physaddr_t address) {
-  return reinterpret_cast<void *>(kDirectMapBase + address);
+  return reinterpret_cast<void *>(Layout.directMap + address);
 }
 
 // The first address that is not user space; everything above is the non-canonical hole or the

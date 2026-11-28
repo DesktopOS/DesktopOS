@@ -14,24 +14,27 @@
 
 namespace desktop::kernel {
 
-// The direct map's level 1 table, one 1 GB block per entry, reached through slot 510 of the kernel
-// root. Empty here; initializeDirectMap() fills it once the size of physical memory is known, as on
-// x86-64.
-alignas(kPageSize) constinit Pte DirectMap3[512] = {};
+// The direct map's two level 1 tables, one 1 GB block per entry, reached through the one or two
+// slots of the kernel root Layout.directMap spans. Empty here; initializeDirectMap() fills them
+// once the size of physical memory is known, as on x86-64.
+alignas(kPageSize) constinit Pte DirectMap3[1024] = {};
 
 // The TTBR1 root, the kernel's only address space root. Unlike x86-64, where the kernel half is in
 // every process's level 4 table and must be copied into each, the kernel here has its own
 // translation base register, installed once by start.S and never reloaded.
 //
-// Its two entries hold physical addresses of other tables, which are linker-resolved rather than
-// constant expressions, so start.S fills them. constinit guarantees static initialization; a
-// dynamic initializer would run later from .init_array and wipe live page tables.
+// Its entries hold physical addresses of other tables, which are linker-resolved rather than
+// constant expressions, so start.S fills the linked image's and archMapKernelLayout the rest.
+// constinit guarantees static initialization; a dynamic initializer would run later from
+// .init_array and wipe live page tables.
 alignas(kPageSize) constinit Pte KernelPageDirectory[512] = {};
 
 namespace boot {
 
-// Early global 1 GB mappings: slot 511 covers kernel RAM; slot 510 maps Device
-// memory for PL011 access before mapIoSpace is available.
+// Early global 1 GB mappings in slot 511, at kLinkMappingBase: entry 511 covers the RAM the image
+// is loaded in, and entry 510 maps the physical gigabyte below it as Device memory, for the UART
+// before mapIoSpace is available. The boot tables keep both until the kernel's own address space
+// replaces them, which keeps only the Device gigabyte, at Layout.earlyDevices.
 // Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 alignas(kPageSize) constinit std::array<Pte, 512> KernelL1 = []() noexcept {
@@ -61,11 +64,60 @@ alignas(kPageSize) constinit std::array<Pte, 512> BootTtbr0L1 = []() noexcept {
 // manager gives it its own. Secondaries get pool-allocated stacks before they start.
 alignas(kPageSize) uintptr_t InitialStack[0x600];
 
+// The image where placeKernel moved it, with 2 MB blocks, and the Device gigabyte at
+// Layout.earlyDevices, until the kernel's own address space exists. Unused with aslr=0, when both
+// are where start.S mapped them.
+alignas(kPageSize) constinit Pte ImageL1[512] = {};
+alignas(kPageSize) constinit Pte ImageL2[512] = {};
+alignas(kPageSize) constinit Pte EarlyDeviceL1[512] = {};
+
+namespace {
+// An entry naming `table`, which is part of the image. Table descriptors ignore the attributes;
+// only the address and the two type bits count (see reservePte).
+Pte tableEntry(const Pte *table) {
+  return Pte(Pte::Type::kPhysical, virtualAddressToPhysical(table),
+             MemoryPermissions::kReadWriteExecute)
+      .global(true);
+}
+
+unsigned slotOf(uintptr_t address) { return (address >> 39) & 0x1ff; }
+unsigned gigabyteOf(uintptr_t address) { return (address >> 30) & 0x1ff; }
+} // namespace
+
+void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t size) {
+  auto directMapSlot = slotOf(Layout.directMap);
+  KernelPageDirectory[directMapSlot] = tableEntry(DirectMap3);
+  if (gigabyteOf(Layout.directMap)) {
+    KernelPageDirectory[directMapSlot + 1] = tableEntry(&DirectMap3[512]);
+  }
+
+  if (Layout.earlyDevices != kLinkMappingBase) {
+    EarlyDeviceL1[gigabyteOf(Layout.earlyDevices)] = KernelL1[gigabyteOf(kLinkMappingBase)];
+    KernelPageDirectory[slotOf(Layout.earlyDevices)] = tableEntry(EarlyDeviceL1);
+  }
+
+  if (virtualStart != kLinkMappingBase + physicalStart) {
+    for (size_t at = 0; at < size; at += kMediumPageSize) {
+      ImageL2[((virtualStart + at) / kMediumPageSize) % 512] =
+          Pte::mediumPage(physicalStart + at, MemoryPermissions::kReadWriteExecute).global(true);
+    }
+
+    ImageL1[gigabyteOf(virtualStart)] = tableEntry(ImageL2);
+    KernelPageDirectory[slotOf(virtualStart)] = tableEntry(ImageL1);
+  }
+
+  // Each entry was invalid before, so nothing can be cached for it and no invalidation is needed:
+  // only that the walker sees the stores before anything uses the addresses.
+  asm volatile("dsb ishst\n"
+               "isb" ::
+                   : "memory");
+}
+
 // There is no AP trampoline: secondaries start at an address the kernel chooses rather than one the
 // firmware fixes, so nothing needs placing below 1 MB or reserving in kernel/memory/init.cpp.
-static ApStartupData BootApStartupData;
+ApStartupData ApStartup;
 void *StartApCode = nullptr;
-ApStartupData *StartApData = &BootApStartupData;
+ApStartupData *StartApData = &ApStartup;
 
 // Nothing to map: debug output goes to a UART that machineMapEarlyDevices programs, so boot can
 // report before an address space exists without a framebuffer.

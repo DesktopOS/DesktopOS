@@ -12,6 +12,8 @@
 #include "panic_record.h"
 #include "panic_variables.h"
 #include <kernel/interrupt.h>
+#include <kernel/layout.h>
+#include <kernel/processor.h>
 #include <kernel/random.h>
 #include <machine/firmware_tables.h>
 
@@ -349,6 +351,36 @@ int initializationThread(void *context) {
   return 0;
 }
 
+// Gathers what the kernel's layout is drawn from (kernel/layout.md): the loader's EFI_RNG_PROTOCOL
+// seed, RDSEED or RDRAND, and the time stamp counter. The BootInfo is read where boot.S maps the
+// first gigabyte, as startup reads it; the command line is read first for aslr=0. A block from
+// another loader is not read: startup refuses it.
+uintptr_t placeKernel(uintptr_t bootInfoPhysical) {
+  LayoutEntropy entropy;
+  auto randomize = true;
+
+  auto info = reinterpret_cast<const BootInfo *>(kLinkMappingBase + bootInfoPhysical);
+  if ((info->magic == kBootInfoMagic) && (info->version == kBootInfoVersion)) {
+    randomize = commandLineNumber(info->commandLine, sizeof(info->commandLine), "aslr", 1) != 0;
+
+    // The generator mixes the same seed in once it exists, keyed differently.
+    if ((info->size >= offsetof(BootInfo, randomSeed) + sizeof(info->randomSeed)) &&
+        !info->randomSeedStatus && (info->randomSeedSize == sizeof(info->randomSeed))) {
+      entropy.add(info->randomSeed, sizeof(info->randomSeed), kLayoutFromFirmware);
+    }
+  }
+
+  for (unsigned word = 0; word < 4; ++word) {
+    uint64_t value;
+    if (processorRandom(value)) {
+      entropy.addWord(value, kLayoutFromProcessor);
+    }
+  }
+
+  entropy.addWord(__builtin_ia32_rdtsc(), kLayoutFromCounter);
+  return layoutKernel(entropy, randomize);
+}
+
 void startup(const BootInfo *bootInfo) {
   initializeExceptionHandling();
   initializeDebugging();
@@ -378,6 +410,7 @@ void startup(const BootInfo *bootInfo) {
     consoleInitialize(archMapBootAperture(framebuffer, extent), layout);
   }
 
+  reportKernelLayout();
   describeMemory();
   markKernelPages();
   markBootArchivePages();

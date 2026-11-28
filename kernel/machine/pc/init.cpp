@@ -27,7 +27,7 @@ void machineMapEarlyDevices() {
 
   initializeBootPat();
 
-  auto *address = reinterpret_cast<void *>(kEarlyDeviceBase);
+  auto *address = reinterpret_cast<void *>(Layout.earlyDevices);
   mapPageRange(address, framebuffer, extent, MemoryPermissions::kReadWrite,
                MemoryCache::kWriteCombining);
   consoleInitialize(address, layout);

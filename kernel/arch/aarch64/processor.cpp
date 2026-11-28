@@ -15,6 +15,7 @@
 #include <kernel/energy.h>
 #include <kernel/idle.h>
 #include <kernel/kernel.h>
+#include <kernel/layout.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <utility>
@@ -265,12 +266,14 @@ void dumpTrapFrame(const TrapFrame *frame) {
              reinterpret_cast<void *>(frame->faultAddress), frame->spsr,
              reinterpret_cast<void *>(frame->sp), reinterpret_cast<void *>(frame->x[30]));
   } else {
+    // The instruction pointer and link register as Kernel.dbg names them (kernelLinkAddress).
     snprintf(text, sizeof(text),
              "Instruction pointer: %p\nException syndrome: %lx\nFault address: %p\n"
              "Processor state: %lx\nStack pointer: %p\nLink register: %p\n",
-             reinterpret_cast<void *>(frame->elr), frame->errorCode,
+             reinterpret_cast<void *>(kernelLinkAddress(frame->elr)), frame->errorCode,
              reinterpret_cast<void *>(frame->faultAddress), frame->spsr,
-             static_cast<const void *>(frame + 1), reinterpret_cast<void *>(frame->x[30]));
+             static_cast<const void *>(frame + 1),
+             reinterpret_cast<void *>(kernelLinkAddress(frame->x[30])));
   }
   panicWrite(text);
 }

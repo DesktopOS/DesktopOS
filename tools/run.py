@@ -1833,7 +1833,11 @@ def main() -> int:
         help="playback controllers, comma-separated: virtio or hda (hda requires x86_64), one device each",
     )
     parser.add_argument("--audio-file", default="audio.wav", help="host WAV output path for --audio wav")
-    parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="halt at reset with a gdb stub on :1234, booting with aslr=0 unless --command-line names aslr",
+    )
     parser.add_argument(
         "--forward",
         type=int,
@@ -2156,6 +2160,10 @@ def main() -> int:
         command += ["-display", "none"]
     if arguments.debug:
         command += ["-s", "-S"]
+        # The kernel at its link address, so a debugger reads it against Kernel.dbg as it is, unless the
+        # command line already says otherwise (kernel/layout.md#debugging).
+        if not re.search(r"(^|\s)aslr=", line):
+            line = (line + " aslr=0").strip()
     if arguments.forward:
         command = forward_ports(command, arguments.forward)
     if arguments.usb:

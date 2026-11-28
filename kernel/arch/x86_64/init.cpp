@@ -459,8 +459,10 @@ void initializeKernel() {
   memcpy(StartApData->tempGdt, GdtBsp, sizeof(GdtBsp));
   StartApData->gdtr.limit = sizeof(StartApData->tempGdt) - 1;
 
-  // Initialize other startup data.
+  // Initialize other startup data. Processors start one at a time on the boot stack, as the boot
+  // processor did, which has finished with it by now.
   StartApData->initializeProcessor = initializeProcessor;
+  StartApData->stack = reinterpret_cast<uintptr_t>(&InitialStack[countof(InitialStack)]) - 0x10;
 
   // Perform non-BSP-specific processor initialization.
   initializeProcessor();

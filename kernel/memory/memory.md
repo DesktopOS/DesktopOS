@@ -518,7 +518,8 @@ translates the limit bounds its device addresses instead, and the pages come fro
 (see [iommu.md](../iommu.md#device-addresses)). Otherwise `takeBlock` allocates from the highest region first, keeping low memory
 for requests that need it.
 
-The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GB. A
+The direct map at `Layout.directMap`, which boot chooses ([layout.md](../layout.md)),
+reaches 512 GB. A
 gigabyte fully covered by a region is one 1 GB entry, and a gigabyte no region touches
 is left unmapped, so the map does not cover the 32-bit MMIO hole (the local APIC and
 firmware framebuffer, which their owners map uncached or write-combining). A gigabyte a
