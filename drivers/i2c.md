@@ -203,8 +203,8 @@ reports, a Logitech MX Master 3S's, and descriptors written out by hand. The tra
 
 ## Programs
 
-A program reaches a HID device as WebHID in Chromium and tools for game controllers, security keys
-and keyboards' own settings need: each function a transport publishes also has a name in the class
+A program reaches a HID device as WebHID and the Gamepad API in Chromium, and tools for game
+controllers, security keys and keyboards' own settings, need: each function a transport publishes also has a name in the class
 `hid` ("hid/0"), whatever class driver is bound to it, or with none, as a game controller has. The
 transport serves that name itself ([bus-presented classes](README.md#authority-and-binding)), so
 opening it needs the scope `devices:hid`, which an installed application has only once a person

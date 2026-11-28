@@ -2387,11 +2387,11 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def start_bluetooth(output: str) -> tuple[int, int, int] | None:
-    """Starts RootCanal and the simulated mouse and keyboard, logging to rootcanal.log, mouse.log and keyboard.log
-    beside run.log. Returns RootCanal's HCI port, for QEMU's console port to connect to, and the mouse's and the
-    keyboard's control ports, for the suite to steer them through; nothing if any did not start. All end with this
-    program."""
+def start_bluetooth(output: str, peripherals: tuple[str, ...] = ("mouse", "keyboard")) -> tuple[int, ...] | None:
+    """Starts RootCanal and the simulated peripherals, each a script in tools/bluetooth, by default the mouse and
+    keyboard the suite pairs with, logging to rootcanal.log and <peripheral>.log beside run.log. Returns RootCanal's
+    HCI port, for QEMU's console port to connect to, then each peripheral's control port in order, for the suite to
+    steer them through; nothing if any did not start. All end with this program."""
     python = bluetooth_python()
     if not python:
         return None
@@ -2422,7 +2422,7 @@ def start_bluetooth(output: str) -> tuple[int, int, int] | None:
             time.sleep(0.2)
 
     ports = []
-    for peripheral in ("mouse", "keyboard"):
+    for peripheral in peripherals:
         with open(os.path.join(output, f"{peripheral}.log"), "w") as log:
             script = os.path.join(ROOT, "tools", "bluetooth", f"{peripheral}.py")
             started = subprocess.Popen(
@@ -2438,7 +2438,7 @@ def start_bluetooth(output: str) -> tuple[int, int, int] | None:
             print(f"The simulated {peripheral} did not start; see {peripheral}.log.", file=sys.stderr)
             return None
         ports.append(int(ready[1]))
-    return hci, ports[0], ports[1]
+    return (hci, *ports)
 
 
 def add_bluetooth(command: list[str], hci_port: int) -> list[str]:

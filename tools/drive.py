@@ -74,10 +74,10 @@ before QEMU ends may not reach Data.img; --fresh starts from the data volume the
 encrypts Data.img under PASSWORD first, if it is in the clear, so the machine asks for it at boot before the desktop
 starts; "Asking for the password" in the log is how to know it is asking (services/lock.md). --tpm gives the machine a
 TPM through swtpm, as tools/run.py --tpm does, whose state is kept in out/<arch>/production/tpm until --fresh.
---bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, simulated on this machine
-(drivers/bluetooth.md#testing-under-qemu), which the bar's Bluetooth item or `bt pair` in a Terminal pairs with;
-drive-server.log beside drive.log names the ports their control connections listen on, which tools/bluetooth/mouse.py
-describes."""
+--bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, and a gamepad, simulated
+on this machine (drivers/bluetooth.md#testing-under-qemu), which the bar's Bluetooth item or `bt pair` in a Terminal
+pairs with; drive-server.log beside drive.log names the ports their control connections listen on, whose commands each
+script in tools/bluetooth describes."""
 
 from __future__ import annotations
 
@@ -434,13 +434,13 @@ class Machine:
         if arguments.tpm:
             command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True))
         if arguments.bluetooth:
-            started = run.start_bluetooth(self.directory)
+            peripherals = ("mouse", "keyboard", "gamepad")
+            started = run.start_bluetooth(self.directory, peripherals)
             if not started:
                 raise SystemExit("The Bluetooth simulation did not start; see rootcanal.log beside drive.log.")
             command = run.add_bluetooth(command, started[0])
-            print(
-                f"The simulated Bluetooth mouse listens for control on port {started[1]}, the keyboard on {started[2]}."
-            )
+            listening = ", ".join(f"the {name} on {port}" for name, port in zip(peripherals, started[1:]))
+            print(f"The simulated Bluetooth peripherals listen for control: {listening}.", flush=True)
         if arguments.audio_device:
             run.attach_audio(
                 command, self.architecture, "none", run.audio_controllers(arguments.audio_device, self.architecture)
@@ -1109,7 +1109,7 @@ def main() -> int:
         command.add_argument(
             "--bluetooth",
             action="store_true",
-            help="the suite's simulated Bluetooth controller, mouse and keyboard, as tools/run.py gives a test run",
+            help="the suite's simulated Bluetooth controller, mouse and keyboard, and a gamepad",
         )
         command.add_argument(
             "--graphics",

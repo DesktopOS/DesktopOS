@@ -597,6 +597,9 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   keyboard, with no real one's data behind it: a boot-style report, attributes that need an
   authenticated link, and LE Secure Connections with protection against impersonation, so it pairs
   by passkey entry, or by numeric comparison when told it has a display.
+  [tools/bluetooth/gamepad.py](../tools/bluetooth/gamepad.py) is a plain gamepad, which the suite
+  leaves alone and `tools/drive.py start --bluetooth` adds, for checking a program that reads game
+  controllers, such as Chromium's Gamepad API ([Programs](i2c.md#programs)).
 - **Independent implementations.** Because the controller and the peripherals aren't ours, a misreading
   of the specification in our host shows up as a failure. A simulator we wrote, as `WirelessSim`
   is, would share our misreadings.
