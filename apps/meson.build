@@ -330,6 +330,7 @@ program_sources += {
     'testsuite/wallpaper.cpp',
     'testsuite/previews.cpp',
     'testsuite/lock.cpp',
+    'testsuite/tpm.cpp',
     'testsuite/recordings.cpp',
     'testsuite/smb.cpp',
     '../services/compositor/scene.cpp',
@@ -417,6 +418,7 @@ program_schemas += {
     'crashreporter',
     'baritem',
     'iommutest',
+    'tpm',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }

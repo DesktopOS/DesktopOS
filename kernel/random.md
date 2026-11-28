@@ -32,7 +32,7 @@ The kernel's own reads do not wait.
 | RNDR | `processorRandom` on aarch64, at `initializeRandom` | 64 bits per value |
 | UEFI `EFI_RNG_PROTOCOL` | PC loader, consumed after `initializeRandom` | 256 bits on a successful 32-byte seed |
 | `/chosen/rng-seed` | qemuarm64 `addDevicetreeSeed`, then zeroed in the blob | all of it |
-| A driver holding `seed-random` | `randomAdd` system call; VirtioEntropy adds 64 bytes per device it binds | all of it |
+| A driver holding `seed-random` | `randomAdd` system call; VirtioEntropy adds 64 bytes per device it binds, and the TPM driver 32 of TPM2_GetRandom ([drivers/tpm.md](../drivers/tpm.md)) | all of it |
 
 x86-64 refuses processor values of all zeroes or all ones even when the carry flag reports
 success. AMD Zen 2 RDRAND before a firmware fix returned all ones, and Zen 5 RDSEED returned

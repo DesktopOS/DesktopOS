@@ -1,0 +1,8 @@
+{
+  "program": "Tpm",
+  "services": ["driver.tpm"],
+  "devices": ["acpi:MSFT0101", "dt:tcg,tpm-tis-mmio"],
+  "class": "tpm",
+  "dma": 0,
+  "system": ["seed-random"]
+}

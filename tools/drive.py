@@ -72,7 +72,8 @@ it has no VNC server, so the screenshot, golden and resize steps fail there; see
 "Desktop shell is ready" in the log is how to know the desktop is up. Writes the guest made in the last few seconds
 before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made. --encrypt PASSWORD
 encrypts Data.img under PASSWORD first, if it is in the clear, so the machine asks for it at boot before the desktop
-starts; "Asking for the password" in the log is how to know it is asking (services/lock.md)."""
+starts; "Asking for the password" in the log is how to know it is asking (services/lock.md). --tpm gives the machine a
+TPM through swtpm, as tools/run.py --tpm does, whose state is kept in out/<arch>/production/tpm until --fresh."""
 
 from __future__ import annotations
 
@@ -426,6 +427,8 @@ class Machine:
             run.set_memory(command, arguments.memory)
         if arguments.forward:
             command = run.forward_ports(command, arguments.forward)
+        if arguments.tpm:
+            command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True))
         if arguments.audio_device:
             run.attach_audio(
                 command, self.architecture, "none", run.audio_controllers(arguments.audio_device, self.architecture)
@@ -1008,6 +1011,8 @@ def start(arguments) -> int:
         command += ["--command-line", arguments.command_line]
     if arguments.audio_device:
         command += ["--audio-device", arguments.audio_device]
+    if arguments.tpm:
+        command += ["--tpm"]
     command += ["--graphics", arguments.graphics]
     with open(server_log, "w", encoding="utf-8") as output:
         server = subprocess.Popen(
@@ -1081,6 +1086,11 @@ def main() -> int:
             "--audio-device",
             metavar="LIST",
             help="attach sound controllers, comma-separated, as tools/run.py does, playing into a silent backend",
+        )
+        command.add_argument(
+            "--tpm",
+            action="store_true",
+            help="a TPM 2.0 through swtpm, as tools/run.py --tpm gives one, its state kept until --fresh",
         )
         command.add_argument(
             "--graphics",

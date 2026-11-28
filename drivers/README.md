@@ -32,6 +32,8 @@ virtio network driver and the laptop's Realtek RTL8168ep driver.
 for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
 `bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, under
 QEMU and on that card's Bluetooth half, and the bluetooth service that keeps their bonds.
+[The TPM](tpm.md) describes the `tpm` class and the driver for TPMs on the FIFO interface, the
+laptop's and QEMU's.
 
 ## Enumeration and matching
 

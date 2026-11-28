@@ -870,13 +870,19 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
 }
 
 // Publish compatible nodes with ordered dt: identifiers, except the SMMUs the kernel drives.
-// Register addresses are exposed only below the root or through buses with identity ranges.
-// Children of translating buses are left to their bus drivers so bus-relative addresses cannot
-// become physical mappings.
+// Register addresses are exposed below the root, through buses with identity ranges, and through
+// one simple-bus whose ranges move them, as QEMU's virt board puts the devices of its platform bus
+// (a TPM among them) at offsets in a window of its own. A simple-bus only forwards addresses, so
+// its windows translate a child's reg exactly; a child that falls outside every window is left out.
+// Children of other translating buses are left to their bus drivers so bus-relative addresses
+// cannot become physical mappings.
 size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   // Deeper than any tree these boards describe. Deeper nodes are visibly left out; an unbounded
   // walk over a corrupt tree could overflow the kernel stack.
   constexpr unsigned kMaxDepth = 16;
+
+  // More windows than a simple-bus on these boards has; the platform bus has one.
+  constexpr size_t kMaxWindows = 4;
 
   // Three cells because the interrupt controller's #interrupt-cells says so, and the GICv3 binding
   // fixes it at three: interrupt kind, number within that kind, and trigger flags.
@@ -892,11 +898,26 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   // Per-depth state. #address-cells and #size-cells are not inherited (each node has its own
   // defaults), so these hold what a node declared for its children; a node's reg is read with its
   // parent's values.
+  struct Window {
+    uint64_t child = 0;
+    uint64_t parent = 0;
+    uint64_t size = 0;
+  };
+
   struct Level {
     uint32_t addressCells = 2;
     uint32_t sizeCells = 1;
     bool translatable = false;
     bool emptyRanges = false;
+
+    // Its reg is in its parent's bus addresses, which the parent's windows move.
+    bool windowed = false;
+
+    // A simple-bus's ranges as windows from its children's addresses to its own parent's, read when
+    // its first child begins, by which point every property of the bus has been read.
+    bool windowsRead = false;
+    Window windows[kMaxWindows];
+    size_t windowCount = 0;
   };
 
   std::vector<Level> levels(kMaxDepth);
@@ -914,6 +935,58 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
 
   size_t found = 0;
 
+  // Whether the node at `depth` is a simple-bus with windows, reading them the first time it is
+  // asked. One whose ranges do not decode into at most kMaxWindows windows of at most 64-bit
+  // addresses has none, so its children are left out.
+  auto readWindows = [&](unsigned depth) {
+    auto &bus = levels[depth];
+    if (bus.windowsRead) {
+      return bus.windowCount != 0;
+    }
+    bus.windowsRead = true;
+
+    const auto &identifiers = pending[depth].identifiers;
+    if (std::find(identifiers.begin(), identifiers.end(), "dt:simple-bus") == identifiers.end()) {
+      return false;
+    }
+
+    auto childCells = bus.addressCells;
+    auto parentCells = levels[depth - 1].addressCells;
+    auto sizeCells = bus.sizeCells;
+    auto stride = childCells + parentCells + sizeCells;
+    auto cellCount = rangesLength[depth] / sizeof(uint32_t);
+    if (!ranges[depth] || !stride || (cellCount % stride) || (cellCount / stride > kMaxWindows) ||
+        (childCells > 2) || (parentCells > 2) || (sizeCells > 2)) {
+      DbgPrintf("%s has ranges this cannot read; skipping its children",
+                pending[depth].name.c_str());
+      return false;
+    }
+
+    for (uint32_t offset = 0; offset + stride <= cellCount; offset += stride) {
+      auto cells = ranges[depth] + offset;
+      Window window;
+      window.child = readCells(cells, childCells);
+      window.parent = readCells(cells, parentCells);
+      window.size = readCells(cells, sizeCells);
+      bus.windows[bus.windowCount++] = window;
+    }
+    return bus.windowCount != 0;
+  };
+
+  // Moves a child's register range from its bus's addresses to its parent's, false if no window
+  // holds all of it.
+  auto translate = [](const Level &bus, uint64_t &start, uint64_t size) {
+    for (size_t i = 0; i < bus.windowCount; ++i) {
+      const auto &window = bus.windows[i];
+      if ((start >= window.child) && (size <= window.size) &&
+          (start - window.child <= window.size - size)) {
+        start = window.parent + (start - window.child);
+        return true;
+      }
+    }
+    return false;
+  };
+
   walk(
       fdt,
       [&](unsigned depth, const char *name) {
@@ -923,8 +996,18 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
 
         auto &level = levels[depth];
         level = Level();
-        level.translatable = (depth == 2) || ((depth > 2) && levels[depth - 1].translatable &&
-                                              levels[depth - 1].emptyRanges);
+        level.translatable = (depth == 2);
+
+        // Below a bus whose own addresses need no translation: through empty ranges as they are,
+        // and through a simple-bus's windows. A bus behind a window passes nothing further down.
+        if ((depth > 2) && levels[depth - 1].translatable && !levels[depth - 1].windowed) {
+          if (levels[depth - 1].emptyRanges) {
+            level.translatable = true;
+          } else if (readWindows(depth - 1)) {
+            level.translatable = true;
+            level.windowed = true;
+          }
+        }
 
         pending[depth].clear();
         pending[depth].name = name;
@@ -1012,6 +1095,10 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
             auto cells = reg[depth] + offset;
             auto start = readCells(cells, addressCells);
             auto size = readCells(cells, sizeCells);
+            if (levels[depth].windowed && !translate(levels[depth - 1], start, size)) {
+              DbgPrintf("%s is outside its bus's windows; skipping", device.name.c_str());
+              return;
+            }
             device.reg(start, size);
           }
         }

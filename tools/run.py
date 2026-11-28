@@ -9,6 +9,7 @@ build wrote; see building.md#the-build-directories. --fresh starts from a new da
 --relative-pointer replaces a tablet with a relative mouse for pointer-capturing games.
 --audio attaches sound; see drivers/audio.md for playback and host backends.
 --usb adds an unattached drive and monitor support for manual hotplug.
+--tpm attaches a TPM 2.0 through swtpm; see drivers/tpm.md.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
 --ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
@@ -408,6 +409,8 @@ def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool
         for name in removed:
             with suppress(FileNotFoundError):
                 os.remove(os.path.join(output, name))
+        if fresh:
+            shutil.rmtree(os.path.join(output, TPM_STATE), ignore_errors=True)
 
         targets = [target(mode, "system")]
         if medium in MEDIUM_TARGETS:
@@ -493,6 +496,60 @@ def stage_qemu_netboot(directory: str, line: str) -> None:
             os.link(os.path.join(source, name), os.path.join(target, name))
     with open(os.path.join(target, "CommandLine.txt"), "w", encoding="utf-8") as into:
         into.write(line + "\n")
+
+
+# Where a machine's TPM keeps its state between runs, beside Data.img: what Lock seals to it is in the data volume's key
+# area, so --fresh empties both. See drivers/tpm.md.
+TPM_STATE = "tpm"
+
+
+def start_tpm(output: str, kept: bool) -> str:
+    """Starts swtpm, logging to swtpm.log beside run.log, and returns the socket QEMU's TPM connects to. Its state is in
+    out/<arch>/<mode>/tpm when `kept`, and otherwise in a directory of this run's, so the TPM starts empty, its
+    dictionary-attack counter at zero. It ends with this program, outliving each boot a run makes."""
+    swtpm = shutil.which("swtpm")
+    if not swtpm:
+        raise SystemExit("--tpm needs swtpm, which Homebrew has: brew install swtpm.")
+
+    # Somewhere short, since macOS limits a socket's path to 104 bytes, which one under out/ can pass.
+    private = tempfile.mkdtemp(prefix="desktop-tpm-")
+    atexit.register(shutil.rmtree, private, True)
+    state = os.path.join(output, TPM_STATE) if kept else os.path.join(private, "state")
+    os.makedirs(state, exist_ok=True)
+    path = os.path.join(private, "swtpm.sock")
+    with open(os.path.join(output, "swtpm.log"), "w") as log:
+        process = subprocess.Popen(
+            [swtpm, "socket", "--tpm2", "--tpmstate", "dir=" + state, "--ctrl", "type=unixio,path=" + path],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    atexit.register(stop, process)
+    deadline = time.monotonic() + 10
+    while not os.path.exists(path):
+        if process.poll() is not None or time.monotonic() > deadline:
+            raise SystemExit("swtpm did not start; see swtpm.log.")
+        time.sleep(0.05)
+    return path
+
+
+def add_tpm(command: list[str], architecture: str, path: str) -> list[str]:
+    """The machine with a TPM 2.0 behind swtpm's socket at `path`: QEMU's tpm-tis on the PC, which its ACPI tables
+    describe as MSFT0101, and tpm-tis-device on the virt board's platform bus, which its device tree describes. Both
+    speak the FIFO interface drivers/tpm drives. The virt board's has no physical presence interface, whose page of RAM
+    Hypervisor.framework refuses to map, being smaller than its 16 KiB pages, and which nothing here uses."""
+    device = "tpm-tis" if architecture == "x86_64" else "tpm-tis-device,ppi=off"
+    memory = command.index("-m")
+    return [
+        *command[:memory],
+        "-chardev",
+        "socket,id=tpm,path=" + path,
+        "-tpmdev",
+        "emulator,id=tpm0,chardev=tpm",
+        "-device",
+        device + ",tpmdev=tpm0",
+        *command[memory:],
+    ]
 
 
 def start_echo_server() -> int:
@@ -1825,6 +1882,13 @@ def main() -> int:
         help="a USB drive to plug in by hand, and the QEMU monitor on a socket to plug it with",
     )
     parser.add_argument(
+        "--tpm",
+        action="store_true",
+        help="give the machine a TPM 2.0, emulated by swtpm: tpm-tis on the PC and tpm-tis-device on the virt board. A"
+        " test run's starts empty each time, and its suite then requires the driver; a production run's keeps its state"
+        " in out/<arch>/production/tpm, which --fresh empties with the data volume. See drivers/tpm.md",
+    )
+    parser.add_argument(
         "--power",
         default="off",
         choices=("off", "restart", "none"),
@@ -1947,6 +2011,9 @@ def main() -> int:
             "--iommu needs QEMU's own machine: UTM's, which --graphics vulkan boots, has no iommu-testdev and no"
             " message interrupts for the virtio devices --iommu moves to PCI."
         )
+
+    if arguments.tpm and arguments.graphics == "vulkan":
+        raise SystemExit("--tpm needs QEMU's own machine, which --graphics vulkan replaces with UTM's.")
 
     if arguments.outputs != 1 and (
         arguments.mode != "test" or not arguments.headless or arguments.graphics == "vulkan" or arguments.hardware
@@ -2086,6 +2153,10 @@ def main() -> int:
         monitor_port = MONITOR_PORTS[arguments.mode, arguments.architecture]
         command += usb_arguments(directory, monitor_port)
         announce(monitor_port)
+    if arguments.tpm:
+        command = add_tpm(command, arguments.architecture, start_tpm(directory, arguments.mode != "test"))
+        if arguments.mode == "test":
+            line = (line + " tpmtest=required").strip()
 
     # Last, so the devices added above for this run are moved behind the IOMMU with the rest. A test run also gets
     # QEMU's iommu-testdev, which drivers/iommutest makes write where translation should let it and where it should

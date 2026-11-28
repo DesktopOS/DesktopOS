@@ -26,6 +26,8 @@ program_sources += {
   'Hda': files('hda/hda.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
+  # A TPM 2.0 on the FIFO interface, whose commands Lock builds; see drivers/tpm.md.
+  'Tpm': files('tpm/tpm.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp', 'block/buffers.cpp'),
   # The ethernet class half, shared by every ethernet driver: connections, frame path ownership
   # and the pool. See drivers/ethernet.md.
@@ -215,6 +217,7 @@ capnp_schemas += {
   'touchpad': 'drivers/touchpad.capnp',
   'ps2': 'drivers/ps2.capnp',
   'serial': 'drivers/serial.capnp',
+  'tpm': 'drivers/tpm.capnp',
   'usb': 'drivers/usb.capnp',
   'pci': 'drivers/pci.capnp',
   'wireless': 'drivers/wireless.capnp',
@@ -231,6 +234,7 @@ program_schemas += {
   'Hda': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioSound': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
+  'Tpm': ['device', 'tpm', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioNet': ['device', 'ethernet', 'service_registry', 'logger'],
   'Rtl8168': ['device', 'ethernet', 'pci', 'service_registry', 'logger'],
@@ -255,6 +259,7 @@ service_programs += [
   'Hda',
   'VirtioSound',
   'VirtioEntropy',
+  'Tpm',
   'VirtioBlock',
   'VirtioNet',
   'Rtl8168',
@@ -279,6 +284,7 @@ package_manifests += files(
   'hda/hda.json',
   'virtiosound/virtiosound.json',
   'virtioentropy/virtioentropy.json',
+  'tpm/tpm.json',
   'virtioblock/virtioblock.json',
   'virtionet/virtionet.json',
   'rtl8168/rtl8168.json',

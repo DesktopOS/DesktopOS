@@ -33243,6 +33243,7 @@ int useSettingsFilesAtOnce();
 int useClock();
 int useCipher();
 int useKeySlots();
+int useTpm();
 int useLockedSession();
 int measureCrypto();
 int useTimeZones();
@@ -34138,6 +34139,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useKeySlots", useKeySlots)) {
+    return result;
+  }
+  if (auto result = runTest("useTpm", useTpm)) {
     return result;
   }
 

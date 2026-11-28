@@ -54,6 +54,7 @@
     "devices:firmware",
     "devices:keyboard",
     "devices:pointer",
-    "devices:suspend"
+    "devices:suspend",
+    "devices:tpm"
   ]
 }
