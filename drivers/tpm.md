@@ -5,7 +5,9 @@ Profile (PTP), which is what the laptop's discrete TPM speaks: its ACPI tables d
 at `0xFED40000` with start method 6. It binds `acpi:MSFT0101` and the device tree's
 `tcg,tpm-tis-mmio`, and publishes the `tpm` class ([tpm.capnp](tpm.capnp)). The commands are its
 callers' to build. The Lock service is to use it to seal the person's password to the machine
-([proposal](../services/encryption-proposal.md#the-tpm)).
+([proposal](../services/encryption-proposal.md#the-tpm)), through its half of the protocol,
+[tpm.cpp](../services/lock/tpm.cpp): salted, parameter-encrypted HMAC sessions with an ECC storage
+root key made afresh each time, which seal and unseal a secret under an auth value.
 
 ## The interface
 
@@ -58,7 +60,10 @@ of RAM, being smaller than its own 16 KiB pages.
 A test run's TPM starts empty, so its dictionary-attack counter starts at zero, and the suite's
 `useTpm` ([tpm.cpp](../apps/testsuite/tpm.cpp)) then requires the driver: random numbers, a
 malformed command refused, and a second connection waiting while the first holds the TPM and finding
-what the first loaded gone once it closes. A production run keeps the TPM's state in
+what the first loaded gone once it closes. It goes on to Lock's half of sealing
+([tpm.cpp](../services/lock/tpm.cpp)): a secret sealed under an auth value unseals with it, whatever
+zeros end it, and not with another, which the lockout counts, and a sealed object naming another
+storage root key, or changed, is refused. A production run keeps the TPM's state in
 `out/<arch>/production/tpm` beside `Data.img`, whose key area holds what Lock sealed to it, and
 `--fresh` empties both.
 

@@ -20,6 +20,10 @@ desktopfs_cipher_source = files('desktopfs/cipher.cpp')
 # one and `lock` to open one; see services/encryption-proposal.md#the-key-area.
 lock_slots_source = files('lock/slots.cpp')
 
+# Lock's half of the TPM, sealing and unsealing through drivers/tpm, which the suite also compiles to
+# check it against the TPM tools/run.py --tpm attaches; see drivers/tpm.md.
+lock_tpm_source = files('lock/tpm.cpp')
+
 program_sources += {
   'Loader': files(
     'loader/loader.cpp',

@@ -6,6 +6,8 @@
  *   Test suite
  *   Desktop Core Program
  **********************************************************/
+#include "../../services/lock/tpm.h"
+
 #include <algorithm>
 #include <base/commandline.h>
 #include <base/executor.h>
@@ -23,11 +25,13 @@
 #include <tpm.rpc.h>
 #include <vector>
 
-// The TPM through drivers/tpm, when the run gave the machine one: tools/run.py --tpm, which says
-// tpmtest=required, with a TPM that starts empty. See drivers/tpm.md.
+// The TPM through drivers/tpm, and Lock's sealing through it, when the run gave the machine one:
+// tools/run.py --tpm, which says tpmtest=required, with a TPM that starts empty. See
+// drivers/tpm.md.
 namespace desktop::tpm_test {
 namespace {
 using namespace std::chrono_literals;
+namespace lock = desktop::lock;
 
 void put16(std::vector<uint8_t> &into, uint16_t value) {
   into.push_back(static_cast<uint8_t>(value >> 8));
@@ -140,6 +144,80 @@ base::Async<bool> sleep(base::Executor &executor, std::chrono::nanoseconds delay
   co_return co_await base::Awaitable(executor, timer.handle()) == SystemCallError::kSuccess;
 }
 
+// A secret of `size` bytes, each its index plus `first`, so none is zero unless `zeros` asks for
+// that many at its end, which the TPM trims from an auth value.
+lock::Secret pattern(size_t size, uint8_t first, size_t zeros = 0) {
+  lock::Secret secret(size);
+  for (size_t at = 0; at < size; ++at) {
+    secret.data()[at] = (at + zeros >= size) ? 0 : static_cast<uint8_t>(first + at);
+  }
+  return secret;
+}
+
+bool same(const lock::Secret &first, const lock::Secret &second) {
+  return (first.size() == second.size()) &&
+         std::equal(first.data(), first.data() + first.size(), second.data());
+}
+
+// Lock's half: a secret sealed under an auth value unseals with it, whatever zeros end it, and with
+// no other, the wrong one counted against the lockout; a sealed object naming another storage root
+// key, or changed, is refused as another TPM's.
+base::Async<bool> seal(base::Executor &executor, int &failures) {
+  auto check = [&failures](bool okay, const char *what) {
+    if (!okay) {
+      base::logError("TPM sealing: %s.", what);
+      ++failures;
+    }
+  };
+
+  auto tpm = co_await lock::Tpm::open(executor, 0s);
+  if (!tpm) {
+    check(false, "Lock could not open the TPM");
+    co_return false;
+  }
+
+  auto auth = pattern(lock::kTpmAuthSize, 1);
+  auto secret = pattern(lock::kTpmSecretSize, 0x80);
+  std::vector<uint8_t> sealed;
+  check(co_await tpm->seal(auth, secret, sealed) == lock::Unsealed::kUnsealed && !sealed.empty() &&
+            sealed.size() <= lock::kMostSealed,
+        "a secret was not sealed");
+
+  lock::Secret opened;
+  check(co_await tpm->unseal(sealed, auth, opened) == lock::Unsealed::kUnsealed &&
+            same(opened, secret),
+        "what was sealed did not unseal");
+
+  lock::Lockout before;
+  lock::Lockout after;
+  check(co_await tpm->lockout(before) && !before.locked && before.most > 1,
+        "the lockout could not be read, or leaves no room for a wrong auth value");
+  check(co_await tpm->unseal(sealed, pattern(lock::kTpmAuthSize, 2), opened) ==
+                lock::Unsealed::kRefused &&
+            !opened.size(),
+        "a wrong auth value was not refused");
+  check(co_await tpm->lockout(after) && (after.failures == before.failures + 1),
+        "a wrong auth value was not counted toward the lockout");
+
+  // The first byte of the storage root key's name, past its size and algorithm, and the last of the
+  // private area.
+  auto other = sealed;
+  other[4] ^= 1;
+  check(co_await tpm->unseal(other, auth, opened) == lock::Unsealed::kOtherTpm,
+        "a secret naming another storage root key was not refused");
+  auto changed = sealed;
+  changed.back() ^= 1;
+  check(co_await tpm->unseal(changed, auth, opened) == lock::Unsealed::kOtherTpm,
+        "a changed sealed object was not refused");
+
+  auto trailing = pattern(lock::kTpmAuthSize, 1, 2);
+  check(co_await tpm->seal(trailing, secret, sealed) == lock::Unsealed::kUnsealed &&
+            co_await tpm->unseal(sealed, trailing, opened) == lock::Unsealed::kUnsealed &&
+            same(opened, secret),
+        "an auth value ending in zeros did not unseal what it sealed");
+  co_return true;
+}
+
 base::Task exercise(base::Executor &executor, int &failures) {
   auto check = [&failures](bool okay, const char *what) {
     if (!okay) {
@@ -225,6 +303,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
         "what the first connection loaded was still there once it closed");
 
   second->transport->close();
+  (void)co_await seal(executor, failures);
   executor.stop();
 }
 } // namespace
