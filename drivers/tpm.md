@@ -4,8 +4,8 @@
 Profile (PTP), which is what the laptop's discrete TPM speaks: its ACPI tables describe `MSFT0101`
 at `0xFED40000` with start method 6. It binds `acpi:MSFT0101` and the device tree's
 `tcg,tpm-tis-mmio`, and publishes the `tpm` class ([tpm.capnp](tpm.capnp)). The commands are its
-callers' to build. The Lock service is to use it to seal the person's password to the machine
-([proposal](../services/encryption-proposal.md#the-tpm)), through its half of the protocol,
+callers' to build. The Lock service uses it to seal the person's password to the machine
+([services/lock.md](../services/lock.md#the-tpm)), through its half of the protocol,
 [tpm.cpp](../services/lock/tpm.cpp): salted, parameter-encrypted HMAC sessions with an ECC storage
 root key made afresh each time, which seal and unseal a secret under an auth value.
 
@@ -41,9 +41,10 @@ is one that answers TPM2_Startup with a TPM 1.2's tag. Firmware TPMs, AMD's incl
 whatever its code. The TPM is one connection's at a time: a connection's first command waits until
 no other connection holds it, and it holds it until it closes, when the driver flushes the transient
 objects and loaded sessions it left. So a caller that ends part way through, or a crash, leaves
-nothing filling the TPM's few slots, and no caller sees another's handles.
+nothing filling the TPM's few slots, and no caller sees another's handles. Lock opens a connection
+for each seal or unseal and closes it after.
 
-Opening the device takes `devices:tpm`, which only the suite declares; no bundle may.
+Opening the device takes `devices:tpm`, which only LockScreen and the suite declare; no bundle may.
 A connection can do anything the TPM's own authorizations allow, which with the owner hierarchy's
 password empty, as it usually is, includes making keys and counting wrong passwords against the
 lockout, so the class is not for programs.

@@ -1,6 +1,6 @@
 {
   "program": "LockScreen",
   "services": ["lock"],
-  "uses": ["windows:lock", "windows:trusted", "vfs:unlock"],
+  "uses": ["windows:lock", "windows:trusted", "vfs:unlock", "devices:tpm"],
   "start": "boot"
 }

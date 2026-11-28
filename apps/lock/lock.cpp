@@ -243,6 +243,12 @@ bool openWrapping(const std::vector<uint8_t> &area, const std::string &target, b
   case lock::Opened::kFailed:
     fprintf(stderr, "%s: the keys of %s could not be read.\n", kProgram, target.c_str());
     break;
+  case lock::Opened::kSealed:
+    fprintf(stderr,
+            "%s: the password of %s is sealed to this machine's TPM, which only the Lock service "
+            "reaches; give its recovery key with --recovery, or use the Settings window.\n",
+            kProgram, target.c_str());
+    break;
   }
   return false;
 }
@@ -323,6 +329,10 @@ desktop::base::Async<int> status(Volumes &volumes, desktop::rpc::Vfs::Client &vf
       continue;
     }
 
+    // Whether its password needs this machine's TPM, which its key area says in the clear.
+    std::vector<uint8_t> area;
+    auto sealed = (co_await volumes.area(target, area) == SystemCallError::kSuccess) &&
+                  lock::sealedToTpm(area);
     if (locked) {
       printf("%s is locked.\n", target.c_str());
     } else if (state.converting) {
@@ -334,6 +344,9 @@ desktop::base::Async<int> status(Volumes &volumes, desktop::rpc::Vfs::Client &vf
       printf("%s is encrypted.\n", target.c_str());
     } else {
       printf("%s is in the clear.\n", target.c_str());
+    }
+    if (sealed) {
+      printf("  Its password is sealed to this machine's TPM.\n");
     }
 
     // What a conversion that finished left in the key area goes, as unlocking it would.

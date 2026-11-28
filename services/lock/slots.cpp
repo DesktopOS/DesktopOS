@@ -39,9 +39,14 @@ enum Kind : uint16_t {
   // A volume key under the wrapping key: its generation and two bytes of zeros, the salt, then the
   // nonce, the wrapped key and the tag.
   kVolume = 3,
+
+  // The wrapping key under a password and what a TPM sealed: a password slot's fields, then the
+  // length of what the TPM sealed and two bytes of zeros, what it sealed, then the nonce, the
+  // wrapped
+  // key and the tag. Its key needs the TPM's secret as well as the password.
+  kSealedPassword = 4,
 };
 
-constexpr size_t kSaltSize = 16;
 constexpr size_t kNonceSize = 12;
 constexpr size_t kTagSize = 16;
 
@@ -65,6 +70,9 @@ constexpr std::string_view kPasswordInfo = "desktop password slot";
 constexpr std::string_view kRecoveryInfo = "desktop recovery slot";
 constexpr std::string_view kVolumeInfo = "desktop volume key";
 constexpr std::string_view kStoreInfo = "desktop key store";
+constexpr std::string_view kSealedInfo = "desktop sealed password slot";
+constexpr std::string_view kTpmAuthInfo = "desktop tpm auth";
+constexpr std::string_view kCheckInfo = "desktop password check";
 
 void put16(std::vector<uint8_t> &into, uint16_t value) {
   into.push_back(static_cast<uint8_t>(value));
@@ -301,22 +309,101 @@ Opened openVolumes(const std::vector<Record> &found, const uint8_t wrapping[kWra
   });
   return into.empty() ? Opened::kFailed : Opened::kOpened;
 }
-// A password slot wrapping `wrapping` under `password`, appended to `area`.
-bool addPassword(std::vector<uint8_t> &area, std::string_view password, const Stretch &stretch,
-                 const uint8_t wrapping[kWrappingKeySize]) {
-  uint8_t salt[kSaltSize];
-  Secret stretched(kWrappingKeySize);
-  Secret key(kWrappingKeySize);
-  if (password.empty() || !random(salt, sizeof(salt)) ||
-      !argon2id(password, salt, stretch, stretched.data()) ||
-      !hkdf(stretched.data(), stretched.size(), nullptr, 0, kPasswordInfo, key.data())) {
+// A password slot as found: the record, its Argon2id parameters, what a TPM sealed if it is sealed
+// to one, and where its nonce starts.
+struct PasswordSlot {
+  const Record *record = nullptr;
+  Stretch stretch;
+  bool sealed = false;
+  const uint8_t *sealedObject = nullptr;
+  size_t sealedLength = 0;
+  size_t before = 0;
+};
+
+// The area's password slot, of either kind, its sizes and parameters checked against bounds first,
+// since they come from the disk. False for none, or one this does not read.
+bool findPassword(const std::vector<Record> &found, PasswordSlot &into) {
+  auto slot = std::find_if(found.begin(), found.end(), [](const Record &record) {
+    return (record.kind == kPassword) || (record.kind == kSealedPassword);
+  });
+  if (slot == found.end()) {
     return false;
   }
-  std::vector<uint8_t> prefix(salt, salt + kSaltSize);
-  put32(prefix, stretch.memory);
-  put32(prefix, stretch.passes);
-  put32(prefix, stretch.lanes);
-  return addRecord(area, kPassword, prefix, key.data(), wrapping, kWrappingKeySize);
+  into.record = &*slot;
+  if (slot->kind == kPassword) {
+    if (slot->length != kPasswordSize) {
+      return false;
+    }
+    into.before = kPasswordSealed;
+  } else {
+    if (slot->length < kPasswordSealed + 4) {
+      return false;
+    }
+    into.sealed = true;
+    into.sealedLength = get16(slot->bytes + kPasswordSealed);
+    into.sealedObject = slot->bytes + kPasswordSealed + 4;
+    into.before = kPasswordSealed + 4 + into.sealedLength;
+    if (!into.sealedLength || (into.sealedLength > kMostSealed) ||
+        (slot->length != into.before + kNonceSize + kWrappingKeySize + kTagSize)) {
+      return false;
+    }
+  }
+
+  into.stretch = {get32(slot->bytes + kSaltSize), get32(slot->bytes + kSaltSize + 4),
+                  get32(slot->bytes + kSaltSize + 8)};
+  const auto &stretch = into.stretch;
+  return stretch.passes && (stretch.passes <= kMostPasses) && stretch.lanes &&
+         (stretch.lanes <= kMostLanes) && (stretch.memory >= 8 * stretch.lanes) &&
+         (stretch.memory <= kMostMemory);
+}
+
+// The key a password slot wraps under: HKDF-SHA256 of the stretched password, salted for a slot
+// sealed to a TPM with the secret the TPM sealed.
+bool slotKey(const Stretched &stretched, bool sealed, const Secret &unsealed, Secret &into) {
+  into = Secret(kWrappingKeySize);
+  if (stretched.key.size() != kWrappingKeySize) {
+    return false;
+  }
+  if (!sealed) {
+    return hkdf(stretched.key.data(), stretched.key.size(), nullptr, 0, kPasswordInfo, into.data());
+  }
+  return unsealed.size() && hkdf(stretched.key.data(), stretched.key.size(), unsealed.data(),
+                                 unsealed.size(), kSealedInfo, into.data());
+}
+
+// A password slot wrapping `wrapping` under `stretched`, appended to `area`: sealed to a TPM when
+// `sealedObject` holds what one sealed, `unsealed` being the secret it sealed.
+bool addPassword(std::vector<uint8_t> &area, const Stretched &stretched,
+                 const std::vector<uint8_t> &sealedObject, const Secret &unsealed,
+                 const uint8_t wrapping[kWrappingKeySize]) {
+  auto sealed = !sealedObject.empty();
+  Secret key;
+  if ((sealedObject.size() > kMostSealed) || !slotKey(stretched, sealed, unsealed, key)) {
+    return false;
+  }
+  std::vector<uint8_t> prefix(stretched.salt, stretched.salt + kSaltSize);
+  put32(prefix, stretched.stretch.memory);
+  put32(prefix, stretched.stretch.passes);
+  put32(prefix, stretched.stretch.lanes);
+  if (sealed) {
+    put16(prefix, static_cast<uint16_t>(sealedObject.size()));
+    put16(prefix, 0);
+    prefix.insert(prefix.end(), sealedObject.begin(), sealedObject.end());
+  }
+  return addRecord(area, sealed ? kSealedPassword : kPassword, prefix, key.data(), wrapping,
+                   kWrappingKeySize);
+}
+
+// The records but the password slot, of either kind, appended to `into`.
+void keepAllButPassword(const std::vector<Record> &found, std::vector<uint8_t> &into) {
+  for (const auto &record : found) {
+    if ((record.kind == kPassword) || (record.kind == kSealedPassword)) {
+      continue;
+    }
+    put16(into, record.kind);
+    put16(into, record.length);
+    into.insert(into.end(), record.bytes, record.bytes + record.length);
+  }
 }
 
 // A recovery slot wrapping `wrapping` under a new recovery key, appended to `area`, and the key as
@@ -338,37 +425,18 @@ bool addRecovery(std::vector<uint8_t> &area, const uint8_t wrapping[kWrappingKey
   return true;
 }
 
-// The wrapping key under the password slot.
-Opened unwrapPassword(const std::vector<Record> &found, std::string_view password,
+// The wrapping key under the password slot: kSealed for one sealed to a TPM.
+Opened unwrapPassword(const std::vector<uint8_t> &area, std::string_view password,
                       Secret &wrapping) {
-  auto slot = std::find_if(found.begin(), found.end(),
-                           [](const Record &record) { return record.kind == kPassword; });
-  if ((slot == found.end()) || (slot->length != kPasswordSize)) {
-    return Opened::kNoSlot;
+  Stretched stretched;
+  auto stretchedHow = stretchPassword(area, password, stretched);
+  if (stretchedHow != Opened::kOpened) {
+    return stretchedHow;
   }
-
-  // Bounds first, since the parameters come from the disk.
-  Stretch stretch{get32(slot->bytes + kSaltSize), get32(slot->bytes + kSaltSize + 4),
-                  get32(slot->bytes + kSaltSize + 8)};
-  if (!stretch.passes || (stretch.passes > kMostPasses) || !stretch.lanes ||
-      (stretch.lanes > kMostLanes) || (stretch.memory < 8 * stretch.lanes) ||
-      (stretch.memory > kMostMemory)) {
-    return Opened::kNoSlot;
+  if (stretched.sealed) {
+    return Opened::kSealed;
   }
-
-  Secret stretched(kWrappingKeySize);
-  Secret key(kWrappingKeySize);
-  wrapping = Secret(kWrappingKeySize);
-  if (!argon2id(password, slot->bytes, stretch, stretched.data()) ||
-      !hkdf(stretched.data(), stretched.size(), nullptr, 0, kPasswordInfo, key.data())) {
-    return Opened::kFailed;
-  }
-  if (!openRecord(kPassword, slot->bytes, slot->length, kPasswordSealed, key.data(),
-                  wrapping.data(), wrapping.size())) {
-    wrapping.clear();
-    return Opened::kRefused;
-  }
-  return Opened::kOpened;
+  return openStretched(area, stretched, Secret(), wrapping);
 }
 
 // The wrapping key under the recovery slot.
@@ -501,18 +569,34 @@ bool dropVolumeKeys(const std::vector<uint8_t> &area, uint16_t below, std::vecto
 
 bool makeRecord(std::string_view password, const Stretch &stretch, std::vector<uint8_t> &area,
                 Secret &wrapping, std::string &recovery) {
+  Stretched stretched;
+  return stretchNew(password, stretch, stretched) &&
+         makeStretchedRecord(stretched, {}, Secret(), area, wrapping, recovery);
+}
+
+bool makeStretchedRecord(const Stretched &stretched, const std::vector<uint8_t> &sealedObject,
+                         const Secret &unsealed, std::vector<uint8_t> &area, Secret &wrapping,
+                         std::string &recovery) {
   wrapping = Secret(kWrappingKeySize);
-  if (password.empty() || !random(wrapping.data(), wrapping.size())) {
+  if (!random(wrapping.data(), wrapping.size())) {
     return false;
   }
   area.clear();
   put32(area, kVersion);
-  return addPassword(area, password, stretch, wrapping.data()) &&
+  return addPassword(area, stretched, sealedObject, unsealed, wrapping.data()) &&
          addRecovery(area, wrapping.data(), recovery);
 }
 
 bool setPassword(const std::vector<uint8_t> &area, std::string_view password,
                  const Stretch &stretch, const Secret &wrapping, std::vector<uint8_t> &into) {
+  Stretched stretched;
+  return stretchNew(password, stretch, stretched) &&
+         setStretchedPassword(area, stretched, {}, Secret(), wrapping, into);
+}
+
+bool setStretchedPassword(const std::vector<uint8_t> &area, const Stretched &stretched,
+                          const std::vector<uint8_t> &sealedObject, const Secret &unsealed,
+                          const Secret &wrapping, std::vector<uint8_t> &into) {
   std::vector<Record> found;
   if ((wrapping.size() != kWrappingKeySize) || !records(area, found)) {
     return false;
@@ -521,30 +605,113 @@ bool setPassword(const std::vector<uint8_t> &area, std::string_view password,
   // The new slot first, as makeRecord puts it, then everything else as it was.
   into.clear();
   put32(into, kVersion);
-  if (!addPassword(into, password, stretch, wrapping.data())) {
+  if (!addPassword(into, stretched, sealedObject, unsealed, wrapping.data())) {
     return false;
   }
-  for (const auto &record : found) {
-    if (record.kind == kPassword) {
-      continue;
-    }
-    put16(into, record.kind);
-    put16(into, record.length);
-    into.insert(into.end(), record.bytes, record.bytes + record.length);
-  }
+  keepAllButPassword(found, into);
   return true;
 }
 
 bool hasPassword(const std::vector<uint8_t> &area) {
   std::vector<Record> found;
   return records(area, found) && std::any_of(found.begin(), found.end(), [](const Record &record) {
-           return record.kind == kPassword;
+           return (record.kind == kPassword) || (record.kind == kSealedPassword);
          });
 }
 
-Opened openPassword(const std::vector<uint8_t> &area, std::string_view password, Secret &wrapping) {
+bool sealedToTpm(const std::vector<uint8_t> &area) {
   std::vector<Record> found;
-  return records(area, found) ? unwrapPassword(found, password, wrapping) : Opened::kNoSlot;
+  return records(area, found) && std::any_of(found.begin(), found.end(), [](const Record &record) {
+           return record.kind == kSealedPassword;
+         });
+}
+
+Opened stretchPassword(const std::vector<uint8_t> &area, std::string_view password,
+                       Stretched &into) {
+  std::vector<Record> found;
+  PasswordSlot slot;
+  if (!records(area, found) || !findPassword(found, slot)) {
+    return Opened::kNoSlot;
+  }
+  memcpy(into.salt, slot.record->bytes, kSaltSize);
+  into.stretch = slot.stretch;
+  into.sealed = slot.sealed;
+  into.sealedObject.assign(slot.sealedObject, slot.sealedObject + slot.sealedLength);
+  into.key = Secret(kWrappingKeySize);
+  return argon2id(password, into.salt, into.stretch, into.key.data()) ? Opened::kOpened
+                                                                      : Opened::kFailed;
+}
+
+bool stretchNew(std::string_view password, const Stretch &stretch, Stretched &into) {
+  into.stretch = stretch;
+  into.sealed = false;
+  into.sealedObject.clear();
+  into.key = Secret(kWrappingKeySize);
+  return !password.empty() && random(into.salt, kSaltSize) &&
+         argon2id(password, into.salt, stretch, into.key.data());
+}
+
+bool tpmAuth(const Stretched &stretched, Secret &into) {
+  into = Secret(kWrappingKeySize);
+  return (stretched.key.size() == kWrappingKeySize) &&
+         hkdf(stretched.key.data(), stretched.key.size(), nullptr, 0, kTpmAuthInfo, into.data());
+}
+
+bool passwordSlotIs(const std::vector<uint8_t> &area, const Stretched &stretched) {
+  std::vector<Record> found;
+  PasswordSlot slot;
+  return records(area, found) && findPassword(found, slot) &&
+         !memcmp(slot.record->bytes, stretched.salt, kSaltSize) &&
+         (slot.sealed == stretched.sealed);
+}
+
+bool makeCheck(const Stretched &stretched, PasswordCheck &into) {
+  into.value = Secret(kWrappingKeySize);
+  memcpy(into.salt, stretched.salt, kSaltSize);
+  into.stretch = stretched.stretch;
+  return (stretched.key.size() == kWrappingKeySize) &&
+         hkdf(stretched.key.data(), stretched.key.size(), nullptr, 0, kCheckInfo,
+              into.value.data());
+}
+
+bool checkPassword(const PasswordCheck &check, std::string_view password) {
+  Secret stretched(kWrappingKeySize);
+  uint8_t value[kWrappingKeySize];
+  auto same = (check.value.size() == kWrappingKeySize) &&
+              argon2id(password, check.salt, check.stretch, stretched.data()) &&
+              hkdf(stretched.data(), stretched.size(), nullptr, 0, kCheckInfo, value) &&
+              !CRYPTO_memcmp(value, check.value.data(), kWrappingKeySize);
+  OPENSSL_cleanse(value, sizeof(value));
+  return same;
+}
+
+Opened openStretched(const std::vector<uint8_t> &area, const Stretched &stretched,
+                     const Secret &unsealed, Secret &wrapping) {
+  std::vector<Record> found;
+  PasswordSlot slot;
+  if (!records(area, found) || !findPassword(found, slot)) {
+    return Opened::kNoSlot;
+  }
+
+  // Stretched for another slot, as one written in between would be.
+  if (memcmp(slot.record->bytes, stretched.salt, kSaltSize) || (slot.sealed != stretched.sealed)) {
+    return Opened::kFailed;
+  }
+  Secret key;
+  if (!slotKey(stretched, slot.sealed, unsealed, key)) {
+    return Opened::kFailed;
+  }
+  wrapping = Secret(kWrappingKeySize);
+  if (!openRecord(slot.record->kind, slot.record->bytes, slot.record->length, slot.before,
+                  key.data(), wrapping.data(), wrapping.size())) {
+    wrapping.clear();
+    return Opened::kRefused;
+  }
+  return Opened::kOpened;
+}
+
+Opened openPassword(const std::vector<uint8_t> &area, std::string_view password, Secret &wrapping) {
+  return unwrapPassword(area, password, wrapping);
 }
 
 Opened openRecovery(const std::vector<uint8_t> &area, std::string_view recovery, Secret &wrapping) {
@@ -571,7 +738,7 @@ Opened openWithPassword(const std::vector<uint8_t> &area, std::string_view passw
     return Opened::kNoSlot;
   }
   Secret wrapping;
-  auto opened = unwrapPassword(found, password, wrapping);
+  auto opened = unwrapPassword(area, password, wrapping);
   return (opened == Opened::kOpened) ? openVolumes(found, wrapping.data(), into) : opened;
 }
 

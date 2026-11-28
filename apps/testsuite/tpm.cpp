@@ -215,6 +215,30 @@ base::Async<bool> seal(base::Executor &executor, int &failures) {
             co_await tpm->unseal(sealed, trailing, opened) == lock::Unsealed::kUnsealed &&
             same(opened, secret),
         "an auth value ending in zeros did not unseal what it sealed");
+
+  // A password slot sealed as Lock seals one, opened as Lock opens it: the password stretched,
+  // the TPM's half unsealed under the auth value derived from it, then the slot.
+  const lock::Stretch quick{8 * 1024, 1, 1};
+  lock::Stretched made;
+  lock::Secret slotAuth;
+  std::vector<uint8_t> record;
+  lock::Secret wrapping;
+  std::string recovery;
+  check(lock::stretchNew("tpm password", quick, made) && lock::tpmAuth(made, slotAuth) &&
+            co_await tpm->seal(slotAuth, secret, sealed) == lock::Unsealed::kUnsealed &&
+            lock::makeStretchedRecord(made, sealed, secret, record, wrapping, recovery),
+        "a password slot could not be sealed");
+  lock::Stretched typed;
+  lock::Secret typedAuth;
+  lock::Secret unsealed;
+  lock::Secret person;
+  check(lock::stretchPassword(record, "tpm password", typed) == lock::Opened::kOpened &&
+            lock::tpmAuth(typed, typedAuth) &&
+            co_await tpm->unseal(typed.sealedObject, typedAuth, unsealed) ==
+                lock::Unsealed::kUnsealed &&
+            lock::openStretched(record, typed, unsealed, person) == lock::Opened::kOpened &&
+            same(person, wrapping),
+        "a password slot sealed to the TPM did not open with the password");
   co_return true;
 }
 

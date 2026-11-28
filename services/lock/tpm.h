@@ -29,17 +29,13 @@
 // is kept with what it sealed, and unsealing refuses a TPM whose key has another. The sealed object
 // asks its auth value through an HMAC session salted with that key, whose parameters are encrypted
 // with AES-128-CFB both ways, so neither the auth value nor the secret crosses the bus in the
-// clear. See services/encryption-proposal.md#the-tpm.
+// clear. See services/lock.md#the-tpm.
 namespace desktop::lock {
 
 // The secret a TPM seals, the TPM's half of a password slot's key, and the auth value it is sealed
 // under, at most the size of a SHA-256 digest.
 constexpr size_t kTpmSecretSize = 32;
 constexpr size_t kTpmAuthSize = 32;
-
-// The most a sealed object takes as kept: the storage root key's name and the object's public and
-// private areas, as the TPM marshals them. What a key area holds is checked against it.
-constexpr size_t kMostSealed = 1024;
 
 enum class Unsealed {
   kUnsealed,
@@ -80,7 +76,8 @@ public:
                                                 std::chrono::nanoseconds wait);
 
   // Seals `secret`, kTpmSecretSize bytes, under `auth`, kTpmAuthSize bytes, giving what is kept to
-  // unseal it, at most kMostSealed bytes. kRefused does not occur.
+  // unseal it: the storage root key's name and the object's public and private areas, as the TPM
+  // marshals them, at most kMostSealed bytes (slots.h). kRefused does not occur.
   base::Async<Unsealed> seal(const Secret &auth, const Secret &secret,
                              std::vector<uint8_t> &sealed);
 

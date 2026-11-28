@@ -17,6 +17,12 @@
 // slot, each wrapping a key of 256 bits, and under that key, the volume's key for each key
 // generation it is under. See services/encryption-proposal.md#keys and #the-key-area.
 //
+// On a machine with a TPM, the person's password slot is sealed to it: its key needs a secret the
+// TPM unseals only for an auth value derived from the password, as well as the password. Reaching
+// the TPM is the Lock service's (tpm.h), so opening such a slot takes three steps, stretching the
+// password, unsealing, and opening, which these functions split; the plain functions refuse it with
+// kSealed.
+//
 // Over OpenSSL's libcrypto: Argon2id stretches the password, HKDF-SHA256 derives each wrapping key,
 // and AES-256-GCM wraps, so a wrong password or recovery key, or a changed slot, fails to unwrap
 // rather than giving a wrong key. mkdesktopfs --encrypt makes a key area; the `lock` command opens
@@ -32,6 +38,13 @@ constexpr size_t kVolumeKeySize = 64;
 
 // A recovery key's random bits, written as eight groups of four hexadecimal digits.
 constexpr size_t kRecoveryKeySize = 16;
+
+// The salt a password is stretched with.
+constexpr size_t kSaltSize = 16;
+
+// The most a password slot keeps of what a TPM sealed (tpm.h), which a slot read from a disk is
+// held to.
+constexpr size_t kMostSealed = 1024;
 
 // Argon2id's parameters, which a password slot records: memory in KiB, passes and lanes. Each is
 // checked against bounds when read, since whoever holds a disk can write its key area.
@@ -82,6 +95,9 @@ enum class Opened {
   // The area holds no slot of that kind, or one this cannot read.
   kNoSlot,
   kFailed,
+
+  // The password slot is sealed to a TPM, which only the Lock service reaches.
+  kSealed,
 };
 
 // The volume keys a key area holds, opened with its password or its recovery key, oldest
@@ -102,6 +118,66 @@ Opened volumeKeys(const std::vector<uint8_t> &area, const Secret &wrapping,
 
 // Whether a key area has a password slot, which is whether a password is set.
 bool hasPassword(const std::vector<uint8_t> &area);
+
+// Whether its password slot is sealed to a TPM.
+bool sealedToTpm(const std::vector<uint8_t> &area);
+
+// A password stretched by Argon2id, which every key a password slot gives starts from, with the
+// salt and parameters it was stretched with, and for a slot sealed to a TPM, what the TPM sealed.
+struct Stretched {
+  Secret key;
+  uint8_t salt[kSaltSize] = {};
+  Stretch stretch;
+  bool sealed = false;
+  std::vector<uint8_t> sealedObject;
+};
+
+// `password` stretched as `area`'s password slot asks, the slot's parameters checked against bounds
+// first. kNoSlot for an area without a password slot this reads.
+Opened stretchPassword(const std::vector<uint8_t> &area, std::string_view password,
+                       Stretched &into);
+
+// `password` stretched with a new salt, for a new slot. False if libcrypto failed.
+bool stretchNew(std::string_view password, const Stretch &stretch, Stretched &into);
+
+// The auth value a TPM seals the slot's secret under: HKDF-SHA256 of the stretched password.
+bool tpmAuth(const Stretched &stretched, Secret &into);
+
+// The wrapping key under `area`'s password slot, from the password as stretchPassword gave it and,
+// for a slot sealed to a TPM, the secret the TPM unsealed. kRefused for a wrong password, or a
+// changed slot.
+Opened openStretched(const std::vector<uint8_t> &area, const Stretched &stretched,
+                     const Secret &unsealed, Secret &wrapping);
+
+// Whether `area`'s password slot is the one `stretched` was stretched for: the same salt, and
+// sealed to a TPM or not as it says.
+bool passwordSlotIs(const std::vector<uint8_t> &area, const Stretched &stretched);
+
+// What a password typed later is compared with, needing neither the TPM nor the disk: HKDF-SHA256
+// of the stretched password with info of its own, so it opens nothing, and the salt and parameters
+// to stretch what is typed with.
+struct PasswordCheck {
+  Secret value;
+  uint8_t salt[kSaltSize] = {};
+  Stretch stretch;
+};
+bool makeCheck(const Stretched &stretched, PasswordCheck &into);
+
+// Whether `password` is the one `check` was made from, compared in constant time.
+bool checkPassword(const PasswordCheck &check, std::string_view password);
+
+// `area` with its password slot replaced by one wrapping `wrapping` under `stretched`, sealed to a
+// TPM when `sealedObject` is not empty, `unsealed` being the secret the TPM sealed into it. Every
+// other record is kept. False for an area this does not read, or if libcrypto failed.
+bool setStretchedPassword(const std::vector<uint8_t> &area, const Stretched &stretched,
+                          const std::vector<uint8_t> &sealedObject, const Secret &unsealed,
+                          const Secret &wrapping, std::vector<uint8_t> &into);
+
+// A new record, as makeRecord makes one, under `stretched` and, when `sealedObject` is not empty,
+// the TPM's secret: a new wrapping key under the password slot and a new recovery key.
+bool makeStretchedRecord(const Stretched &stretched, const std::vector<uint8_t> &sealedObject,
+                         const Secret &unsealed, std::vector<uint8_t> &area, Secret &wrapping,
+                         std::string &recovery);
 
 // The key generations a key area holds volume slots for, oldest first, which are in the clear
 // beside each slot. Empty for an area this does not read.

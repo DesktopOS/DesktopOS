@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "slots.h"
+#include "tpm.h"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
@@ -29,6 +30,7 @@
 #include <lock.capnp.h>
 #include <lock.rpc.h>
 #include <memory>
+#include <openssl/rand.h>
 #include <optional>
 #include <settings/registry.h>
 #include <settings/watcher.h>
@@ -47,7 +49,7 @@
 // The Lock service: the lock screen, which takes the person's password, and setting that password
 // on the trusted path. The compositor keeps the session locked (Compositor.lock); this asks for the
 // password and unlocks it. The password is kept as the slots of the user volume's key area, which
-// wrap the person's key. See services/lock.md.
+// wrap the person's key, sealed to the machine's TPM where it has one. See services/lock.md.
 namespace desktop::lock {
 namespace {
 
@@ -60,6 +62,14 @@ constexpr double kFallbackIdle = 240;
 // How long to wait before taking another password after each wrong one, doubling up to the most.
 constexpr uint64_t kFirstBackoff = 1'000'000;
 constexpr uint64_t kMostBackoff = 30'000'000;
+
+// How long a password sealed to the TPM waits for its driver, which binds once the system volume is
+// mounted, shortly after LockScreen starts.
+constexpr auto kTpmWait = std::chrono::seconds(10);
+
+// How few wrong passwords the TPM has left to take before its lockout for the lock screen to say
+// so.
+constexpr uint32_t kFewTries = 3;
 
 // The windows' widths and the room their parts take, in logical units, as Policy's sheets.
 constexpr uint32_t kWidth = 360;
@@ -242,14 +252,16 @@ private:
 class PasswordSheet : public Form {
 public:
   enum class Answer { kNone, kSubmitted, kCanceled, kDone };
-  enum class Purpose { kPassword, kEncrypt, kDecrypt, kRekey };
+  enum class Purpose { kPassword, kEncrypt, kDecrypt, kRekey, kReset };
 
   PasswordSheet(base::Executor &executor, Look &look, Purpose purpose, bool current)
       : Form(executor, look, [this] { return view(); }), purpose_(purpose), current_(current),
         waiters_(executor) {}
 
-  // Whether it asks for a new password: to set or change one, or to encrypt with none set.
-  bool choosing() const { return (purpose_ == Purpose::kPassword) || !current_; }
+  // Whether it asks for a new password: to set, change or reset one, or to encrypt with none set.
+  bool choosing() const {
+    return (purpose_ == Purpose::kPassword) || (purpose_ == Purpose::kReset) || !current_;
+  }
 
   const char *title() const {
     switch (purpose_) {
@@ -261,6 +273,8 @@ public:
       return "Decrypt your files";
     case Purpose::kRekey:
       return "Give your files a new key";
+    case Purpose::kReset:
+      return "Set your password again";
     }
     return "";
   }
@@ -352,6 +366,44 @@ public:
   void attempt(std::string typed, bool recovery);
 
 private:
+  // The person's key from `record` and `typed`, the password: Argon2id, then for a slot sealed to
+  // the TPM, unsealing the TPM's half, then the slot. `stretched` is the password as stretched, for
+  // the check the lock screen keeps. kRefused for a wrong password; anything else but kOpened has
+  // `why` say what the person can do, as may kRefused when the TPM's lockout is near.
+  base::Async<Opened> openWithPassword(const std::vector<uint8_t> &record, std::string typed,
+                                       Secret &wrapping, Stretched &stretched, std::string &why);
+
+  // Whether `typed` is the current password, and the person's key in `wrapping` if so: by the check
+  // once a password has opened the record since LockScreen started, needing neither the TPM nor the
+  // disk, and otherwise by opening `record`.
+  base::Async<Opened> checkCurrent(const std::vector<uint8_t> &record, std::string typed,
+                                   Secret &wrapping, std::string &why);
+
+  // A new password slot's pieces: the password stretched with a new salt, and where the machine has
+  // a TPM that seals, what it sealed and the secret it sealed. Without one the slot is the
+  // password's alone.
+  struct NewSlot {
+    Stretched stretched;
+    std::vector<uint8_t> sealed;
+    Secret secret;
+  };
+  base::Async<bool> newSlot(std::string password, NewSlot &into);
+  base::Async<bool> seal(const Stretched &stretched, std::vector<uint8_t> &sealed, Secret &secret);
+
+  // Seals the password slot of the record on `target` to the TPM, if it is the password's alone and
+  // the machine has one, with the password `stretched` as it was just typed.
+  base::Task sealToTpm(std::string target, Stretched stretched);
+
+  // After the recovery key opened the record: a password, chosen on the trusted path, to open it
+  // from then on, in place of one forgotten or sealed to a TPM that no longer opens it. Canceling
+  // keeps the slot there is.
+  base::Task resetPassword();
+
+  // What the lock screen compares a password with, kept from the last that opened or set the
+  // record.
+  void keepCheck(const Stretched &stretched);
+  PasswordCheck check_;
+
   base::Task followLocked();
   base::Task followIdle();
   base::Task showScreen();
@@ -444,6 +496,9 @@ ui::Element LockScreen::view() {
                                    recovery_ = !recovery_;
                                    typed_.set({});
                                    message_.clear();
+                                   if (const auto *field = host.tree().find("password")) {
+                                     host.tree().focusOn(field->id);
+                                   }
                                    host.invalidate();
                                  }}));
   }
@@ -496,6 +551,10 @@ ui::Element PasswordSheet::view() {
   case Purpose::kRekey:
     introduction = "If your password or recovery key leaked.";
     action = "New Key";
+    break;
+  case Purpose::kReset:
+    introduction = "It unlocks the session and your files from now on.";
+    action = "Set";
     break;
   }
   rows.push_back(ui::label("title", title(), ui::LabelStyle::Heading));
@@ -634,6 +693,7 @@ base::Task Lock::tryUnlock(std::string typed, bool recovery) {
     }
   };
   auto booting = !volumeTarget_.empty();
+  auto target = booting ? volumeTarget_ : userTarget();
   auto now = clockNow(Clock::kMonotonic);
   if (now < retryAt_) {
     tell("Wait " + std::to_string((retryAt_ - now + 999'999) / 1'000'000) +
@@ -642,21 +702,34 @@ base::Task Lock::tryUnlock(std::string typed, bool recovery) {
     (void)co_await compositor_->unlockRequest().send();
   } else {
     Secret wrapping;
-    auto opened =
-        recovery ? openRecovery(record_, typed, wrapping) : openPassword(record_, typed, wrapping);
+    Stretched stretched;
+    std::string why;
+    auto opened = Opened::kFailed;
+    if (recovery) {
+      opened = openRecovery(record_, typed, wrapping);
+    } else if (booting) {
+      opened = co_await openWithPassword(record_, typed, wrapping, stretched, why);
+    } else {
+      opened = co_await checkCurrent(record_, typed, wrapping, why);
+    }
     std::fill(typed.begin(), typed.end(), '\0');
     if (opened == Opened::kRefused) {
       auto backoff = std::min(kMostBackoff, kFirstBackoff << std::min(wrong_, 5u));
       ++wrong_;
       retryAt_ = clockNow(Clock::kMonotonic) + backoff;
-      tell(recovery ? "That is not the recovery key." : "That is not the password.");
+      tell(!why.empty() ? why
+           : recovery   ? "That is not the recovery key."
+                        : "That is not the password.");
     } else if (opened != Opened::kOpened) {
-      base::logError("The person's record could not be read (%d); the session stays locked.",
+      base::logError("The person's record could not be opened (%d); the session stays locked.",
                      static_cast<int>(opened));
-      tell("The password could not be checked.");
+      tell(why.empty() ? "The password could not be checked." : why);
     } else {
       wrong_ = 0;
       remember(wrapping);
+      if (stretched.key.size()) {
+        keepCheck(stretched);
+      }
       auto unlocked = true;
 
       // At boot, the user volume's keys, oldest generation first, then the session.
@@ -690,10 +763,200 @@ base::Task Lock::tryUnlock(std::string typed, bool recovery) {
           base::logError("Unlocking the session failed with %ld.",
                          static_cast<long>(answered.status()));
         }
+
+        // The recovery key stands in for a password forgotten or sealed to a TPM that no longer
+        // opens it, so another is asked for; a password the TPM did not seal is sealed now.
+        if (recovery) {
+          executor_.spawn(resetPassword());
+        } else if (stretched.key.size() && !stretched.sealed) {
+          executor_.spawn(sealToTpm(target, std::move(stretched)));
+        }
       }
     }
   }
   attempting_ = false;
+}
+
+base::Async<Opened> Lock::openWithPassword(const std::vector<uint8_t> &record, std::string typed,
+                                           Secret &wrapping, Stretched &stretched,
+                                           std::string &why) {
+  auto how = stretchPassword(record, typed, stretched);
+  std::fill(typed.begin(), typed.end(), '\0');
+  if (how != Opened::kOpened) {
+    co_return how;
+  }
+
+  Secret unsealed;
+  if (stretched.sealed) {
+    auto tpm = co_await Tpm::open(executor_, kTpmWait);
+    if (!tpm) {
+      base::logWarning("The password is sealed to a TPM, and this machine has none.");
+      why = "This machine has no TPM. Use the recovery key.";
+      co_return Opened::kFailed;
+    }
+    Secret auth;
+    auto result = tpmAuth(stretched, auth)
+                      ? co_await tpm->unseal(stretched.sealedObject, auth, unsealed)
+                      : Unsealed::kFailed;
+    Lockout lockout;
+    switch (result) {
+    case Unsealed::kUnsealed:
+      break;
+    case Unsealed::kRefused:
+      if (co_await tpm->lockout(lockout) && (lockout.most > lockout.failures) &&
+          (lockout.most - lockout.failures <= kFewTries)) {
+        why = "Wrong password: " + std::to_string(lockout.most - lockout.failures) +
+              " more and the TPM waits.";
+      }
+      co_return Opened::kRefused;
+    case Unsealed::kLockedOut:
+      why = (co_await tpm->lockout(lockout) && lockout.interval)
+                ? "The TPM waits " + std::to_string((lockout.interval + 59) / 60) +
+                      " min. Use the recovery key."
+                : std::string("The TPM is waiting. Use the recovery key.");
+      base::logWarning("The TPM is in its lockout after %u wrong passwords.", lockout.failures);
+      co_return Opened::kFailed;
+    case Unsealed::kOtherTpm:
+      base::logWarning("The password was sealed by another TPM, or this one before it was "
+                       "cleared.");
+      why = "Sealed by another TPM. Use the recovery key.";
+      co_return Opened::kFailed;
+    case Unsealed::kOwnerPassword:
+      base::logWarning("The TPM's owner hierarchy has a password, so no storage key can be made.");
+      why = "The TPM has an owner password. Use the recovery key.";
+      co_return Opened::kFailed;
+    case Unsealed::kFailed:
+      why = "The TPM did not answer. Use the recovery key.";
+      co_return Opened::kFailed;
+    }
+  }
+
+  how = openStretched(record, stretched, unsealed, wrapping);
+  if ((how != Opened::kOpened) && (how != Opened::kRefused)) {
+    why = "Your record could not be read.";
+  }
+  co_return how;
+}
+
+base::Async<Opened> Lock::checkCurrent(const std::vector<uint8_t> &record, std::string typed,
+                                       Secret &wrapping, std::string &why) {
+  if (check_.value.size() && person_.size()) {
+    auto same = checkPassword(check_, typed);
+    std::fill(typed.begin(), typed.end(), '\0');
+    if (!same) {
+      co_return Opened::kRefused;
+    }
+    wrapping = Secret(person_.size());
+    std::copy(person_.data(), person_.data() + person_.size(), wrapping.data());
+    co_return Opened::kOpened;
+  }
+  Stretched stretched;
+  auto opened = co_await openWithPassword(record, std::move(typed), wrapping, stretched, why);
+  if (opened == Opened::kOpened) {
+    keepCheck(stretched);
+  }
+  co_return opened;
+}
+
+void Lock::keepCheck(const Stretched &stretched) {
+  if (!makeCheck(stretched, check_)) {
+    check_.value.clear();
+  }
+}
+
+base::Async<bool> Lock::seal(const Stretched &stretched, std::vector<uint8_t> &sealed,
+                             Secret &secret) {
+  sealed.clear();
+  secret.clear();
+  auto tpm = co_await Tpm::open(executor_, std::chrono::seconds(0));
+  if (!tpm) {
+    co_return false;
+  }
+  Secret auth;
+  secret = Secret(kTpmSecretSize);
+  auto result = Unsealed::kFailed;
+  if (tpmAuth(stretched, auth) &&
+      (RAND_bytes(secret.data(), static_cast<int>(secret.size())) == 1)) {
+    result = co_await tpm->seal(auth, secret, sealed);
+  }
+  if (result != Unsealed::kUnsealed) {
+    base::logWarning(
+        "The password could not be sealed to the TPM (%d); it is the password's alone.",
+        static_cast<int>(result));
+    sealed.clear();
+    secret.clear();
+    co_return false;
+  }
+  co_return true;
+}
+
+base::Async<bool> Lock::newSlot(std::string password, NewSlot &into) {
+  auto stretched = stretchNew(password, {}, into.stretched);
+  std::fill(password.begin(), password.end(), '\0');
+  if (!stretched) {
+    co_return false;
+  }
+  (void)co_await seal(into.stretched, into.sealed, into.secret);
+  into.stretched.sealed = !into.sealed.empty();
+  into.stretched.sealedObject = into.sealed;
+  co_return true;
+}
+
+base::Task Lock::sealToTpm(std::string target, Stretched stretched) {
+  std::vector<uint8_t> sealed;
+  Secret secret;
+  if (target.empty() || settingPassword_ || !person_.size() ||
+      !co_await seal(stretched, sealed, secret)) {
+    co_return;
+  }
+
+  // Unless the password changed meanwhile.
+  auto record = co_await readRecord(target);
+  std::vector<uint8_t> written;
+  if (!passwordSlotIs(record, stretched) ||
+      !setStretchedPassword(record, stretched, sealed, secret, person_, written) ||
+      !co_await writeRecord(target, written)) {
+    co_return;
+  }
+  stretched.sealed = true;
+  stretched.sealedObject = sealed;
+  keepCheck(stretched);
+  base::logInfo("The person's password is sealed to this machine's TPM.");
+}
+
+base::Task Lock::resetPassword() {
+  auto target = userTarget();
+  if (target.empty() || settingPassword_ || !person_.size()) {
+    co_return;
+  }
+  settingPassword_ = true;
+  PasswordSheet sheet(executor_, look_, PasswordSheet::Purpose::kReset, false);
+  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, sheet.height(), "chosen")) {
+    while (co_await sheet.next() == PasswordSheet::Answer::kSubmitted) {
+      auto chosen = sheet.chosen();
+      sheet.clear();
+      NewSlot slot;
+      auto record = co_await readRecord(target);
+      std::vector<uint8_t> written;
+      if (!co_await newSlot(std::move(chosen), slot) ||
+          !setStretchedPassword(record, slot.stretched, slot.sealed, slot.secret, person_,
+                                written)) {
+        sheet.tell("The password could not be set.");
+        continue;
+      }
+      if (!co_await writeRecord(target, written)) {
+        sheet.tell("The password could not be saved.");
+        continue;
+      }
+      keepCheck(slot.stretched);
+      base::logInfo("The person's password was set again after the recovery key%s.",
+                    slot.sealed.empty() ? "" : ", sealed to the TPM");
+      break;
+    }
+  }
+  sheet.clear();
+  co_await sheet.close();
+  settingPassword_ = false;
 }
 
 base::Async<SystemCallError> Lock::lockNow() {
@@ -859,29 +1122,33 @@ base::Async<SystemCallError> Lock::setPassword() {
       }
 
       // Submitted: the current password opens the record, which is then written with a slot for
-      // the new one; a first password makes the record, with a recovery key to show.
+      // the new one, sealed to the TPM where there is one; a first password makes the record, with
+      // a recovery key to show.
       auto current = sheet.current();
       auto chosen = sheet.chosen();
       sheet.clear();
       std::vector<uint8_t> written;
       std::string recovery;
       Secret wrapping;
-      auto made = false;
       if (had) {
-        auto opened = openPassword(record, current, wrapping);
-        if (opened == Opened::kRefused) {
-          sheet.tell("That is not the current password.");
-        } else if (opened != Opened::kOpened) {
-          sheet.tell("Your record could not be read.");
-        } else {
-          made = lock::setPassword(record, chosen, {}, wrapping, written);
+        std::string why;
+        auto opened = co_await checkCurrent(record, std::move(current), wrapping, why);
+        if (opened != Opened::kOpened) {
+          std::fill(chosen.begin(), chosen.end(), '\0');
+          sheet.tell((opened == Opened::kRefused) ? "That is not the current password."
+                     : why.empty()                ? "Your record could not be read."
+                                                  : why);
+          continue;
         }
-      } else {
-        made = makeRecord(chosen, {}, written, wrapping, recovery);
       }
-      std::fill(current.begin(), current.end(), '\0');
-      std::fill(chosen.begin(), chosen.end(), '\0');
+      NewSlot slot;
+      auto made = co_await newSlot(std::move(chosen), slot) &&
+                  (had ? setStretchedPassword(record, slot.stretched, slot.sealed, slot.secret,
+                                              wrapping, written)
+                       : makeStretchedRecord(slot.stretched, slot.sealed, slot.secret, written,
+                                             wrapping, recovery));
       if (!made) {
+        sheet.tell("The password could not be set.");
         continue;
       }
       if (!co_await writeRecord(target, written)) {
@@ -889,6 +1156,7 @@ base::Async<SystemCallError> Lock::setPassword() {
         continue;
       }
       remember(wrapping);
+      keepCheck(slot.stretched);
       base::logInfo("The person's password was %s.", had ? "changed" : "set");
       status = SystemCallError::kSuccess;
       if (recovery.empty()) {
@@ -957,7 +1225,8 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
         break;
       }
 
-      // The person's key, under the password, or for a first one a new record with a recovery key.
+      // The person's key, under the password, or for a first one a new record with a recovery key,
+      // sealed to the TPM where there is one.
       auto current = sheet.current();
       auto chosen = sheet.chosen();
       sheet.clear();
@@ -966,16 +1235,22 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
       std::string recovery;
       auto opened = false;
       if (had) {
-        auto how = openPassword(record, current, wrapping);
+        std::string why;
+        auto how = co_await checkCurrent(record, std::move(current), wrapping, why);
         opened = how == Opened::kOpened;
         if (how == Opened::kRefused) {
           sheet.tell("That is not your password.");
         } else if (!opened) {
-          sheet.tell("Your record could not be read.");
+          sheet.tell(why.empty() ? "Your record could not be read." : why);
         }
       } else {
-        opened = makeRecord(chosen, {}, area, wrapping, recovery);
-        if (!opened) {
+        NewSlot slot;
+        opened =
+            co_await newSlot(std::move(chosen), slot) &&
+            makeStretchedRecord(slot.stretched, slot.sealed, slot.secret, area, wrapping, recovery);
+        if (opened) {
+          keepCheck(slot.stretched);
+        } else {
           sheet.tell("Your keys could not be made.");
         }
       }

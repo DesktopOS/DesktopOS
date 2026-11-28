@@ -4,7 +4,8 @@ The session locks on Super+L, from the launcher's Power menu, with `lock`, after
 `system.lock.idle` minutes without input, and around sleep. A locked session shows nothing of
 itself until the person's password is typed, or, with none set, until Enter is pressed. An
 [encrypted](storage.md#encryption) user volume is unlocked the same way at boot, before the
-session starts. The plan this is the second and third phases of, and what follows them, is
+session starts. On a machine with a TPM the password is sealed to it ([The TPM](#the-tpm)). The plan
+this is the second, third and sixth phases of, and what follows them, is
 [encryption-proposal.md](encryption-proposal.md#the-lock-screen).
 
 ## The compositor's half
@@ -48,10 +49,10 @@ Its calls ([lock.capnp](lock/lock.capnp)):
 The password is the password slot of the user volume's [key area](storage.md#the-key-area), read
 and written through `Vfs.keyArea` and `Vfs.setKeyArea` (`vfs:unlock`), whether or not the volume is
 encrypted. A first password makes the record: a random 256-bit key, the person's key, wrapped
-under the password and under a new recovery key ([slots.cpp](lock/slots.cpp)). Changing the
-password writes a new password slot over the same key and keeps the rest. Checking a password
-runs Argon2id at 256 MiB on LockScreen's one thread, so its windows do not draw for the fraction of
-a second that takes. Without a user volume (`user=none`), there is no record, and so no password:
+under the password and under a new recovery key ([slots.cpp](lock/slots.cpp)), the password's slot
+sealed to the machine's TPM where it has one. Changing the password writes a new password slot over
+the same key and keeps the rest. Checking a password runs Argon2id at 256 MiB on LockScreen's one
+thread, so its windows do not draw for the fraction of a second that takes. Without a user volume (`user=none`), there is no record, and so no password:
 `setPassword` fails with `kNotFound` and the lock screen takes Enter.
 
 ### Unlocking at boot
@@ -66,13 +67,57 @@ LockScreen finds the volume the same way when it starts, at boot, and locks the 
 no windows yet; opening the compositor starts it. It locks it at boot, too, when the user volume is
 in the clear and the person's record has a password, for the [key store](#the-key-store). The lock screen asks for the volume's password,
 "Unlock" and its label, and offers the recovery key in its place. The password opens the volume's
-key area, which is the person's record, and gives the volume's keys, which go to `Vfs.unlock`,
+key area, which is the person's record, through the TPM where it is sealed to one, and gives the
+volume's keys, which go to `Vfs.unlock`,
 oldest generation first; once the volume opens, the VFS links `/User` and `/Home` to it, the
 session is unlocked, and the Loader starts the initial program. A wrong password or recovery key
 waits as at the lock screen.
 
 The keyboard layout is the system's, US English: the record does not yet name the person's, which
 the unlock screen would need to use theirs. Without a user volume, `user=none`, nothing is asked.
+
+### The TPM
+
+On a machine with a TPM ([drivers/tpm.md](../drivers/tpm.md)), the password slot is sealed to it,
+so a copy of the disk gives nothing to guess against, even to someone who knows the password, and
+the password can be guessed only on that machine, at the TPM's pace. The slot keeps what the TPM
+sealed, a random 256-bit secret, under an auth value derived from the password as Argon2id stretched
+it, and wraps the person's key under HKDF-SHA256 of the stretched password salted with that secret
+([slots.cpp](lock/slots.cpp)). Opening it takes Argon2id, then the TPM unsealing the secret for the
+auth value, then the slot.
+
+- **The TPM's side** ([tpm.cpp](lock/tpm.cpp)). Each seal or unseal makes the storage root key
+  afresh from the owner hierarchy, an ECC P-256 key from the TCG's template, so nothing is kept in
+  the TPM; the slot keeps the key's name, and unsealing refuses a TPM whose key has another. The
+  secret is a keyed-hash data object fixed to the TPM, which takes its auth value through an HMAC
+  session salted by ECDH with that key, its parameters encrypted with AES-128-CFB both ways, so
+  neither the auth value nor the secret crosses a discrete TPM's bus in the clear. The object is not
+  `noDA`, so each wrong password counts toward the TPM's dictionary-attack lockout. Lock opens the
+  TPM for each seal or unseal, and the driver flushes what it left once it closes.
+- **When the password is sealed.** A password set, changed, or chosen to encrypt with is sealed to
+  the TPM the machine has. A slot of the password alone, which `mkdesktopfs --encrypt` writes and a
+  machine without a TPM keeps, is sealed the first time the password opens it on a machine with one.
+  Without a TPM, or with one that does not seal, such as one whose owner hierarchy has a password,
+  the slot stays the password's alone, and the log says why.
+- **The lock screen**, once a password has opened the record since LockScreen started, compares what
+  is typed with a check kept from it, HKDF-SHA256 of the stretched password, in constant time,
+  needing neither the TPM nor the disk, so mistyping it there counts toward nothing. At boot, and
+  after LockScreen restarts, the TPM is asked, and its driver waited for up to ten seconds.
+- **What it says.** A wrong password, with three or fewer left before the TPM's lockout, says how
+  many are left; the lockout says how many minutes until the TPM takes another, from its interval.
+  A TPM that is not there, one whose storage root key is another (cleared, replaced, or another
+  machine's), and one whose owner hierarchy has a password each leave the recovery key.
+- **After the recovery key**, which opens the record without the TPM, the trusted window asks for a
+  password to use from then on, twice, as for a first password, and seals it to the TPM the machine
+  has; canceling keeps the slot there was. So a TPM cleared or replaced, or a password forgotten,
+  costs the recovery key once.
+
+The lockout is the TPM's: how many wrong passwords it takes, and how long it takes to forget one,
+are set through its lockout hierarchy, and Lock leaves them as they are. swtpm takes three.
+
+The `lock` command and the host tools cannot reach the TPM, so they refuse a sealed slot and take
+the recovery key ([storage.md](storage.md#the-key-area)); `lock status` says which volumes' passwords
+are sealed.
 
 ### The key store
 
@@ -121,7 +166,10 @@ the cover; one that was lit may show its last frame of the session until the fir
 
 `useKeySlots` in [lock.cpp](../apps/testsuite/lock.cpp) checks the record: made under a password,
 opened by it and by the recovery key and by nothing else, kept whole when the password changes,
-and a changed slot refused. `useLockedSession` opens a lock window while the session is unlocked,
+and a changed slot refused; and a slot sealed to a TPM, refused by the plain functions, opened in
+steps with the TPM's secret and not another's, and made the password's alone again. With
+`tools/run.py --tpm`, `useTpm` ([tpm.cpp](../apps/testsuite/tpm.cpp)) goes on to seal and unseal
+through the TPM ([drivers/tpm.md](../drivers/tpm.md#under-qemu)), a password slot included. `useLockedSession` opens a lock window while the session is unlocked,
 which stays hidden, locks the session, sees the suite's other window hidden and the lock window
 focused, refuses a second lock window, and unlocks it, which gives the other window back its
 focus. LockScreen then finds the lock window taken and shows none of its own.
@@ -144,3 +192,11 @@ made with `keys generate` and no password set, `lock password` setting one, afte
 wrote the store encrypted, as `tools/mkdesktopfs.py --read` showed on the image; the next boot
 locked the session, and after the password `keys` listed the key. The suite boots with no password,
 so its store stays in the clear.
+
+The TPM was tried on 2026-11-27 with `tools/drive.py --tpm` on an aarch64 production machine, from a
+data volume encrypted by `tools/mkdesktopfs.py`: the password opened it and sealed the slot to the
+TPM, which `mkdesktopfs.py --check` then refused for the password; the next boot took a wrong
+password ("Wrong password: 2 more and the TPM waits.") and then the right one through the TPM; Super+L
+and a wrong password at the lock screen said only that it was wrong. Booted without a TPM, the
+password was refused for want of one, the recovery key opened the volume, and the password set
+again then was sealed to the TPM at the next boot that had one. The laptop has not run it.

@@ -21,7 +21,7 @@ desktopfs_cipher_source = files('desktopfs/cipher.cpp')
 lock_slots_source = files('lock/slots.cpp')
 
 # Lock's half of the TPM, sealing and unsealing through drivers/tpm, which the suite also compiles to
-# check it against the TPM tools/run.py --tpm attaches; see drivers/tpm.md.
+# check it against the TPM tools/run.py --tpm attaches; see lock.md#the-tpm.
 lock_tpm_source = files('lock/tpm.cpp')
 
 program_sources += {
@@ -389,10 +389,12 @@ package_manifests += files('policy/policy.json')
 # The lock screen, and the person's password, set on the trusted path and kept in the user
 # volume's key area; see lock.md. Named apart from the `lock` command, which a build directory on a
 # volume that ignores case could not otherwise hold beside it.
-program_sources += {'LockScreen': files('lock/service.cpp') + lock_slots_source}
+program_sources += {'LockScreen': files('lock/service.cpp') + lock_slots_source + lock_tpm_source}
 program_schemas += {
   'LockScreen': [
     'lock',
+    'device',
+    'tpm',
     'window',
     'keyboard',
     'pointer',

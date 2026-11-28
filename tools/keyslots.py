@@ -3,7 +3,8 @@
 
 A version, then records, each a kind, a length and its bytes, little-endian. A password slot and a recovery slot wrap
 a random 256-bit wrapping key, and a volume slot for each key generation wraps the volume's 512-bit XTS key under it,
-every one with AES-256-GCM and its record's other fields as associated data. See services/storage.md#the-key-area."""
+every one with AES-256-GCM and its record's other fields as associated data. A password slot sealed to a machine's TPM
+needs that TPM, so only its recovery key opens it here. See services/storage.md#the-key-area."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ VERSION = 1
 PASSWORD = 1
 RECOVERY = 2
 VOLUME = 3
+SEALED_PASSWORD = 4
 
 WRAPPING_KEY_SIZE = 32
 VOLUME_KEY_SIZE = 64
@@ -141,6 +143,8 @@ def _volumes(found: list[tuple[int, bytes]], wrapping: bytes) -> list[tuple[int,
 def open_with_password(area: bytes, password: str) -> list[tuple[int, bytes]]:
     """Each volume key and its generation, oldest first. Refused for a wrong password, ValueError for a bad area."""
     found = records(area)
+    if any(kind == SEALED_PASSWORD for kind, _ in found):
+        raise ValueError("the password slot is sealed to a machine's TPM; give the recovery key instead")
     slot = next((record for kind, record in found if kind == PASSWORD), None)
     if slot is None or len(slot) != SALT_SIZE + 12 + NONCE_SIZE + WRAPPING_KEY_SIZE + TAG_SIZE:
         raise ValueError("the key area has no password slot this reads")

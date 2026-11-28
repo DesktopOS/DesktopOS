@@ -29,7 +29,8 @@ constexpr lock::Stretch kQuick{8 * 1024, 1, 1};
 
 // The slots a key area holds, over libcrypto: a record made under a password opens with it and
 // with its recovery key and with nothing else, gives the same wrapping key both ways and no volume
-// key, keeps its recovery slot when its password changes, and refuses the old password then.
+// key, keeps its recovery slot when its password changes, and refuses the old password then. A
+// password slot sealed to a TPM opens in steps with the TPM's secret, and not without it.
 int useKeySlots() {
   int failures = 0;
   auto check = [&](bool held, const char *what) {
@@ -77,6 +78,54 @@ int useKeySlots() {
   damaged[damaged.size() - 1] ^= 1;
   check(lock::openRecovery(damaged, recovery, opened) == lock::Opened::kRefused,
         "a changed slot gave a key");
+
+  // A slot sealed to a TPM, its sealed object here only bytes and the TPM's secret given: the plain
+  // functions refuse it, and the password opens it in steps with that secret and no other.
+  lock::Stretched made;
+  lock::Secret secret(32);
+  std::fill(secret.data(), secret.data() + secret.size(), 9);
+  const std::vector<uint8_t> object(100, 7);
+  std::vector<uint8_t> sealed;
+  lock::Secret sealedWrapping;
+  std::string sealedRecovery;
+  check(lock::stretchNew("sealed password", kQuick, made) &&
+            lock::makeStretchedRecord(made, object, secret, sealed, sealedWrapping, sealedRecovery),
+        "a record sealed to a TPM could not be made");
+  check(lock::hasPassword(sealed) && lock::sealedToTpm(sealed) && !lock::sealedToTpm(record),
+        "a record sealed to a TPM does not say so");
+  check(lock::openPassword(sealed, "sealed password", opened) == lock::Opened::kSealed,
+        "a slot sealed to a TPM was opened without it");
+
+  lock::Stretched typed;
+  check(lock::stretchPassword(sealed, "sealed password", typed) == lock::Opened::kOpened &&
+            typed.sealed && (typed.sealedObject == object) && lock::passwordSlotIs(sealed, typed),
+        "a sealed slot did not give what the TPM sealed");
+  check(lock::openStretched(sealed, typed, secret, opened) == lock::Opened::kOpened &&
+            std::equal(opened.data(), opened.data() + opened.size(), sealedWrapping.data()),
+        "the password and the TPM's secret do not open a sealed slot");
+  lock::Secret other(32);
+  check(lock::openStretched(sealed, typed, other, opened) == lock::Opened::kRefused,
+        "another secret opened a sealed slot");
+  lock::Stretched wrong;
+  check(lock::stretchPassword(sealed, "other password", wrong) == lock::Opened::kOpened &&
+            lock::openStretched(sealed, wrong, secret, opened) == lock::Opened::kRefused,
+        "another password opened a sealed slot");
+  check(lock::openRecovery(sealed, sealedRecovery, opened) == lock::Opened::kOpened,
+        "the recovery key does not open a sealed record");
+
+  // The check the lock screen keeps, which needs neither.
+  lock::PasswordCheck kept;
+  check(lock::makeCheck(typed, kept) && lock::checkPassword(kept, "sealed password") &&
+            !lock::checkPassword(kept, "other password"),
+        "the password check does not tell the password from another");
+
+  // Back to the password alone, keeping the rest.
+  std::vector<uint8_t> unsealed;
+  check(lock::setStretchedPassword(sealed, typed, {}, lock::Secret(), sealedWrapping, unsealed) &&
+            !lock::sealedToTpm(unsealed) &&
+            lock::openPassword(unsealed, "sealed password", opened) == lock::Opened::kOpened &&
+            lock::openRecovery(unsealed, sealedRecovery, opened) == lock::Opened::kOpened,
+        "a sealed slot could not be made the password's alone");
   return failures;
 }
 

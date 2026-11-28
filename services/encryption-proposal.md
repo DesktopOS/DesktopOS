@@ -1,9 +1,10 @@
 # Volume encryption (proposal)
 
-This is a proposal, of which the [first five phases](#phases) are built: encrypted volumes and
+This is a proposal, of which the [first six phases](#phases) are built: encrypted volumes and
 converting them in place ([storage.md](storage.md#encryption)), the lock screen, an encrypted user
-volume unlocked at boot and converted from Settings ([lock.md](lock.md)), and the key store under
-its own key ([keys.md](keys.md#the-store)). It plans encrypting the user volume and others under the person's
+volume unlocked at boot and converted from Settings ([lock.md](lock.md)), the key store under its
+own key ([keys.md](keys.md#the-store)), and the password sealed to the TPM
+([lock.md](lock.md#the-tpm)). It plans encrypting the user volume and others under the person's
 password, with the machine's TPM where it has one, and the lock screen that takes the password. It builds on
 [storage.md](storage.md) for desktopfs and the system and user volumes, [keys.md](keys.md) for the
 key store, and [security.md](../security.md) for the trusted path. What it needs on the volume is
@@ -245,7 +246,7 @@ U ──HKDF("key store")──────────► the key store's key, 
 
 With a TPM, the password slot holds an object the TPM sealed under its storage root key, which Lock
 makes afresh from the owner hierarchy at each use with the standard template, so nothing is kept in
-the TPM. The object's policy requires an auth value derived from P, and unsealing it gives T. So:
+the TPM. The object's auth value is derived from P, and unsealing it gives T. So:
 
 - **The disk alone is useless.** T never leaves the machine's TPM, and W needs it, so a copy of the
   disk gives nothing to guess against, even to someone who knows the password.
@@ -273,12 +274,12 @@ password alone, since that would let a copy of the disk be guessed against after
 TPM, the password is all that stands between a copied disk and a guess at whatever pace Argon2id
 allows, and setting it up says so.
 
-`drivers/tpm` would bind `MSFT0101`, speak the FIFO interface first, for the laptop, and CRB later,
-for firmware TPMs and QEMU's `tpm-crb`, and pass whole commands for one client, Lock. It would also
-add the TPM's random numbers to the kernel's generator as a `seed-random` holder
-([kernel/random.md](../kernel/random.md)). Lock builds the handful of TPM 2.0 commands it needs.
-Under QEMU, swtpm, which Homebrew has and the Mac mini lacks, would sit behind `tpm-tis` on the PC
-and `tpm-tis-device` on virt, started by a `tools/run.py --tpm`.
+[drivers/tpm](../drivers/tpm.md) binds `MSFT0101`, speaks the FIFO interface, for the laptop, and
+is to speak CRB later, for firmware TPMs and QEMU's `tpm-crb`; it passes whole commands for one
+connection at a time, and adds the TPM's random numbers to the kernel's generator as a
+`seed-random` holder ([kernel/random.md](../kernel/random.md)). Lock builds the handful of TPM 2.0
+commands it needs ([lock.md](lock.md#the-tpm)). Under QEMU, swtpm, from Homebrew, sits behind
+`tpm-tis` on the PC and `tpm-tis-device` on virt, started by `tools/run.py --tpm`.
 
 ### The key area
 
@@ -562,8 +563,13 @@ lays out the key area and the pointers' key generations.
    opens the record and gives KeyAgent a key derived from it, the store under a random key wrapped
    under that one, and the session locked at boot whenever a password is set, the user volume in
    the clear included.
-6. **The TPM**: the driver, Lock's TPM slot, sealing again after recovery, and `tools/run.py --tpm`;
-   then the laptop.
+6. **The TPM.** Built, as [drivers/tpm.md](../drivers/tpm.md) and [lock.md](lock.md#the-tpm)
+   describe: the driver for the FIFO interface, Lock's sealed password slot, a slot of the password
+   alone sealed the first time the password opens it on a machine with a TPM, the lock screen
+   comparing with a check kept in memory rather than asking the TPM, a password chosen again after
+   the recovery key, `tools/run.py --tpm` and `tools/drive.py --tpm`, and the suite's `useTpm`. Not
+   built: the CRB interface, the Settings page saying whether a TPM is used, and setting the TPM's
+   lockout, which is left as its owner set it. The laptop has not run it.
 7. **Other volumes**: slots under U, asking when one is attached, and `lock unlock`.
 
 ## Later

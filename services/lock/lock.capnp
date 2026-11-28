@@ -19,8 +19,9 @@ interface Lock {
 
   # Sets the person's password, or changes it, on the trusted path: the trusted window asks for the
   # current one, if there is one, and the new one twice, and for a first password shows the
-  # recovery key once. Answers once the person has. kCanceled if they cancel, kBusy if the trusted
-  # window is in use, and kNotFound without a user volume to keep it on.
+  # recovery key once. The new password is sealed to the machine's TPM where it has one. Answers
+  # once the person has. kCanceled if they cancel, kBusy if the trusted window is in use, and
+  # kNotFound without a user volume to keep it on. See services/lock.md#the-tpm.
   setPassword @1 () -> ();
 
   # Power's, before the machine sleeps: covers the session, answering once it is, so nothing of it

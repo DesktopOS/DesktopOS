@@ -1184,6 +1184,12 @@ key.
   stretched by Argon2id, with the salt and Argon2id's memory, passes and lanes beside it:
   256 MiB, three passes and four lanes, run on one thread. They are checked against bounds when
   read, up to 1 GiB, 16 passes and 16 lanes, since whoever holds a disk can write its key area.
+- **A password slot sealed to a TPM**, which the Lock service keeps in its place on a machine with
+  one, also holds what the TPM sealed, a random 256-bit secret under an auth value derived from the
+  stretched password, and wraps the key under HKDF-SHA256 of the stretched password salted with that
+  secret, so only that machine's TPM and the password together open it
+  ([lock.md](lock.md#the-tpm)). What the TPM sealed is checked against a bound of 1,024 bytes when
+  read.
 - **The recovery slot** wraps the same key under HKDF-SHA256 of a random 128-bit recovery key and
   a salt. The recovery key is printed once, as eight groups of four hexadecimal digits, and read in
   any case with any dashes and spaces.
@@ -1195,7 +1201,9 @@ encrypted: the password and recovery slots, whose wrapping key is the person's k
 slot only if it is encrypted. The [Lock service](lock.md#the-persons-record) reads and writes it.
 
 The `lock` command ([lock.cpp](../apps/lock/lock.cpp)) reads a volume's password, or with
-`--recovery` its recovery key, from standard input, with echo off at a terminal, and opens the slot:
+`--recovery` its recovery key, from standard input, with echo off at a terminal, and opens the slot.
+A password slot sealed to a TPM it refuses for the recovery key, since only the Lock service reaches
+the TPM, as do `tools/mkdesktopfs.py` and the other host tools:
 
 - **`lock unlock VOLUME`** gives the volume each key it unwraps, oldest generation first.
 - **`lock encrypt VOLUME`** adds a volume slot for a new generation, past every one the area has a
@@ -1206,7 +1214,7 @@ The `lock` command ([lock.cpp](../apps/lock/lock.cpp)) reads a volume's password
 - **`lock rekey VOLUME`** does the same for an encrypted volume, and **`lock decrypt VOLUME`**
   converts it to the clear.
 - **`lock status [VOLUME]`** says whether each volume, or one, is locked, encrypted or in the clear,
-  and how far a conversion has got.
+  how far a conversion has got, and whether its password is sealed to the machine's TPM.
 
 Each answers once a conversion has started. The [Lock service](lock.md#encrypting-the-user-volume)
 converts the user volume on the trusted path instead, for the Settings window's Encryption page. A
