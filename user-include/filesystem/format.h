@@ -13,6 +13,7 @@
 #include <base/system/handle.h>
 #include <desktop/export.h>
 #include <filesystem/mode.h>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stddef.h>
@@ -163,6 +164,39 @@ struct SnapshotInfo {
   // to it (Format::revert).
   bool mounted = false;
   bool reverting = false;
+
+  // Its identity across volumes, which a stream sent from it names, and whether it was received
+  // (Format::receive), which a snapshot received keeps from the one it was sent from.
+  std::vector<uint8_t> uuid;
+  bool received = false;
+};
+
+// What a replica is (Format::replica): the identity of the volume whose stream it last received,
+// and whether it is part way through receiving one.
+struct Replica {
+  std::string of;
+  bool receiving = false;
+};
+
+// A stream of a snapshot as a format sends it (Format::send), made a piece at a time as it is read.
+// Holds what it sends: the snapshots it is made from cannot be forgotten until it is destroyed.
+class Sending {
+public:
+  virtual ~Sending() = default;
+
+  // Appends the stream's next bytes to `into`, and nothing once it has ended. False if the volume
+  // could not be read, which ends the stream unfinished.
+  virtual base::Async<bool> next(std::vector<uint8_t> &into) = 0;
+};
+
+// Where a stream a format receives comes from (Format::receive).
+class Incoming {
+public:
+  virtual ~Incoming() = default;
+
+  // Appends up to `wanted` of the stream's next bytes to `into`, at least one unless the stream has
+  // ended. False if it could not be read.
+  virtual base::Async<bool> read(size_t wanted, std::vector<uint8_t> &into) = 0;
 };
 
 struct Extent {
@@ -864,6 +898,42 @@ public:
 
   // The volume is no longer served: its device went, or what it is a snapshot of let it go.
   virtual void detached() {}
+
+  // A stream of the snapshot `name` for another volume to receive: everything it holds, or with
+  // `from`, an older snapshot, only what changed since that one. Neither can be forgotten while the
+  // stream exists. kNotFound for a name the volume has not, kInvalid for a `from` no older than
+  // `name`. See services/storage.md#sending-and-receiving.
+  virtual base::Async<SystemCallError> send(Reader &reader, const std::string &name,
+                                            const std::string &from,
+                                            std::unique_ptr<Sending> &into) {
+    (void)reader, (void)name, (void)from, (void)into;
+    co_return SystemCallError::kNoCall;
+  }
+
+  // Receives a stream another volume sent, which makes this volume a replica of that one, ending in
+  // a snapshot named, taken and identified as the one sent, whose name is `snapshot`. A full stream
+  // goes to a volume holding nothing, or to a replica part way through receiving it; any other to a
+  // replica whose newest snapshot is the one it starts from. Calls `starting` once the stream's
+  // start is accepted, before anything changes, and from then on the volume serves nothing it held
+  // before. Refused, with nothing changed: kInvalid for what is not a stream, kExists for a volume
+  // holding something, or a snapshot of the name or identity the stream ends in, kNotFound for one
+  // without the snapshot the stream starts from, and kBusy for one converting, reverting or
+  // receiving another stream. Once started: kBadFormat for a stream that does not end whole,
+  // kNoMemory for a volume too full and kUnexpected for one that could not be written; receiving
+  // the same stream again goes on from there.
+  virtual base::Async<SystemCallError> receive(Reader &reader, Incoming &from,
+                                               const std::function<void()> &starting,
+                                               std::string &snapshot) {
+    (void)reader, (void)from, (void)starting, (void)snapshot;
+    co_return SystemCallError::kNoCall;
+  }
+
+  // Whether the volume is a replica, which nothing but receive() writes, and if it is, what of.
+  // readOnly() answers true for one.
+  virtual bool replica(Replica &into) const {
+    (void)into;
+    return false;
+  }
 
   // How much space the volume has. False if the format cannot say (an in-memory archive has no free
   // space and no way to get any); not an error.

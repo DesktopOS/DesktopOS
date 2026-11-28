@@ -80,8 +80,10 @@ interface FileSystem {
   # reclaims them. See services/storage.md#snapshots.
   snapshot @2 (source :Text, name :Text) -> ();
 
-  # The snapshots of `source`, oldest first. Empty for formats without snapshots.
-  snapshots @3 (source :Text) -> (snapshots :List(Snapshot));
+  # The snapshots of `source`, oldest first. Empty for formats without snapshots. For a replica
+  # (receive), `replicaOf` is the identifier of the volume whose stream it last received, and
+  # `receiving` says it is part way through receiving one; empty and false for any other volume.
+  snapshots @3 (source :Text) -> (snapshots :List(Snapshot), replicaOf :Text, receiving :Bool);
 
   # Drops a snapshot and reclaims whatever no live root still uses.
   #
@@ -104,6 +106,28 @@ interface FileSystem {
   # is not the newest, and kAccessDenied for a volume read-only or locked. See
   # services/storage.md#reverting.
   revert @16 (source :Text, name :Text) -> ();
+
+  # A stream of the snapshot `name` of `source`, which the caller reads until it ends, as an empty
+  # read says: everything the snapshot holds, or with `from`, an older snapshot, what changed since
+  # that one. Neither can be forgotten until the channel closes. A read fails if the volume could
+  # not be read, which leaves the stream unfinished. kNotFound for a snapshot the volume has not,
+  # kInvalid for a `from` no older than `name`, and kNoCall for a format that does not send. See
+  # services/storage.md#sending-and-receiving.
+  send @17 (source :Text, name :Text, from :Text) ->
+      (stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream"));
+
+  # Receives the stream read from `stream` into `source`, which makes it a replica, read-only from
+  # then on, and answers once it ends in the snapshot it was sent from, `snapshot`. Files and
+  # directories served from the volume before answer kCanceled once the stream is taken. Refused,
+  # with nothing changed: kInvalid for what is not a stream, kExists for a volume that holds
+  # something or the snapshot already, kNotFound for one without the snapshot the stream starts
+  # from, kBusy for one converting, reverting or receiving another stream, and kAccessDenied for a
+  # volume locked or on a device that cannot be written. Part way: kBadFormat for a stream that did
+  # not end whole, kNoMemory for a volume too full, and kUnexpected for one that could not be
+  # written; the same stream received again goes on from where it stopped. See
+  # services/storage.md#sending-and-receiving.
+  receive @18 (source :Text, stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream")) ->
+      (snapshot :Text);
 
   # Probes a source and reports its format and volume identity. VFS asks registered
   # filesystem services and mounts through the first match. Successful probing retains
@@ -214,6 +238,11 @@ struct Snapshot {
   # mounted (FileSystem.revert).
   mounted @4 :Bool;
   reverting @5 :Bool;
+
+  # Its identity across volumes, sixteen bytes, which a stream sent from it names, and whether it
+  # was received (FileSystem.receive), which keeps the identity of the snapshot sent.
+  uuid @6 :Data;
+  received @7 :Bool;
 }
 
 # Directory operations resolve one component relative to the supplied channel.

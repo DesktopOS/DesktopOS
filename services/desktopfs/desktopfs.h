@@ -160,13 +160,17 @@ constexpr uint16_t kChecksSha256 = 2;
 // has it.
 // kFeatureShared: some blocks more than one file names, which the shared-block table counts, and a
 // build that does not know would free one while another file still uses it.
+// kFeatureReplica: the volume is a replica, made by receiving a stream sent from another volume
+// (Checkpoint::replicaOf), whose contents only receiving changes, which a build that does not know
+// would let anything write. See services/storage.md#sending-and-receiving.
 constexpr uint64_t kFeatureMirrored = 1 << 0;
 constexpr uint64_t kFeatureConverting = 1 << 1;
 constexpr uint64_t kFeatureReverting = 1 << 2;
 constexpr uint64_t kFeatureNamesLogged = 1 << 3;
 constexpr uint64_t kFeatureShared = 1 << 4;
+constexpr uint64_t kFeatureReplica = 1 << 5;
 constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting | kFeatureReverting |
-                                    kFeatureNamesLogged | kFeatureShared;
+                                    kFeatureNamesLogged | kFeatureShared | kFeatureReplica;
 
 // Where a mirrored block's copy is: the block with the superblock's mirror distance, a power of
 // two, flipped. Each of the two is the other's partner, and a run of blocks inside one aligned
@@ -388,6 +392,16 @@ struct Checkpoint {
   // list's, which a mount gives back as a removal would. See
   // services/storage.md#removed-open-files.
   ObjectHeader kept;
+
+  // With kFeatureReplica, the UUID of the volume whose stream it last received; zeros without it.
+  uint8_t replicaOf[kUuidSize] = {};
+
+  // With kCheckpointReceiving, the stream a replica is part way through receiving: the UUIDs of the
+  // snapshot it starts from, zeros for a full stream, and of the one it ends in. Only that stream
+  // is received until it is whole. Zeros without the flag. See
+  // services/storage.md#sending-and-receiving.
+  uint8_t receivingFrom[kUuidSize] = {};
+  uint8_t receivingTo[kUuidSize] = {};
 };
 
 // Every block free before the commit that wrote this checkpoint had been discarded, so a mount
@@ -403,6 +417,10 @@ constexpr uint64_t kCheckpointDamaged = 2;
 // A build that does not keep them writes checkpoints without this, and a mount of one that holds
 // snapshots counts them again from the dead lists.
 constexpr uint64_t kCheckpointCounted = 4;
+
+// A replica is part way through receiving the stream Checkpoint::receivingFrom and receivingTo
+// name, so it differs from its newest snapshot.
+constexpr uint64_t kCheckpointReceiving = 8;
 
 // The intent log. Each block holds this header, then records, and is written whole, once, to the
 // block the one before named as `next`, so a torn write fails its check and ends the log.
@@ -530,6 +548,9 @@ struct Record {
 // Reads a superblock. False for anything that is not a volume of this format, which is a normal
 // result used to match volumes to formats, not a failure.
 bool readSuperblock(const uint8_t *block, Superblock &into);
+
+// A UUID as its canonical text names it, as a volume's identifier has it after `desktopfs:`.
+std::string formatUuid(const uint8_t *at);
 
 // How many bytes a checkpoint keeps in the clear: its generation, the key generation of the rest,
 // and its check, which covers the block as stored, so a mount can choose the newest before

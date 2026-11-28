@@ -69,6 +69,7 @@ struct Options {
   uint64_t operations = 40;
   uint64_t subsets = 8;
   int64_t only = -1;
+  bool send = false;
   std::string keep;
   bool verbose = false;
 };
@@ -135,6 +136,9 @@ struct Walked {
   std::map<std::string, std::pair<Inode, bool>> names;
   std::map<std::string, Bytes> contents;
 
+  // Each name's mode, time and length, as listed.
+  std::map<std::string, std::tuple<uint16_t, uint64_t, uint64_t>> attributes;
+
   bool operator==(const Walked &other) const = default;
 };
 
@@ -193,6 +197,7 @@ struct Mounted {
     for (const auto &entry : entries) {
       auto named = path + "/" + entry.name;
       into.names[named] = {entry.inode, entry.directory()};
+      into.attributes[named] = {entry.mode, entry.modified, entry.directory() ? 0 : entry.size};
       if (entry.directory()) {
         if (!walk(entry.inode, named, into, why)) {
           return false;
@@ -1170,8 +1175,8 @@ std::string check(Bytes image, const std::vector<State> &states) {
   return {};
 }
 
-Bytes emptyVolume() {
-  uint8_t uuid[desktopfs::kUuidSize] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+Bytes emptyVolume(uint8_t first = 1) {
+  uint8_t uuid[desktopfs::kUuidSize] = {first, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   desktopfs::EmptyVolume layout;
   if (!layout.layout(kVolumeBlocks, "Crash", uuid, 1700000000)) {
     fprintf(stderr, "desktopfs-crashpoints: %llu blocks cannot hold a volume.\n",
@@ -1333,6 +1338,414 @@ bool runWorkload(const Options &options, uint64_t seed) {
   return !failed;
 }
 
+// A stream as the sending volume makes it, read by the receiving one as it would read a channel.
+// Each volume has an executor of its own, which the sender's pieces are finished on.
+class Pulled : public Incoming {
+public:
+  Pulled(base::Executor &executor, Sending &sending, size_t cut = ~size_t{0})
+      : executor_(executor), sending_(sending), cut_(cut) {}
+
+  base::Async<bool> read(size_t wanted, std::vector<uint8_t> &into) override {
+    while ((held_.size() == at_) && !ended_) {
+      held_.clear();
+      at_ = 0;
+      if (!finish(executor_, sending_.next(held_))) {
+        co_return false;
+      }
+      ended_ = held_.empty();
+    }
+    auto count = std::min({wanted, held_.size() - at_, cut_ - given_});
+    into.insert(into.end(), held_.begin() + static_cast<ptrdiff_t>(at_),
+                held_.begin() + static_cast<ptrdiff_t>(at_ + count));
+    at_ += count;
+    given_ += count;
+    co_return true;
+  }
+
+  size_t given() const { return given_; }
+
+private:
+  base::Executor &executor_;
+  Sending &sending_;
+  std::vector<uint8_t> held_;
+  size_t at_ = 0;
+  bool ended_ = false;
+
+  // Where the stream is cut short, as a sender stopping part way leaves it.
+  size_t cut_;
+  size_t given_ = 0;
+};
+
+// Writes bytes into a file as the library does, outside any workload's model: lengthened first,
+// each page allocated, then placed, written and reported written.
+bool writeDirect(Mounted &mounted, const Place &file, uint64_t offset, const Bytes &bytes,
+                 uint64_t when) {
+  Entry entry;
+  auto &format = mounted.format;
+  auto &reader = mounted.reader;
+  auto &executor = mounted.executor;
+  if (!finish(executor, format.allocate(reader, file, offset, bytes.size(), when, entry))) {
+    return false;
+  }
+  auto first = offset / kPage * kPage;
+  Bytes plain((offset + bytes.size() - first + kPage - 1) / kPage * kPage, 0);
+  std::copy(bytes.begin(), bytes.end(), plain.begin() + static_cast<ptrdiff_t>(offset - first));
+  for (uint64_t moved = 0; moved < plain.size();) {
+    auto where =
+        finish(executor, format.place(reader, file.inode, first + moved, plain.size() - moved));
+    auto chunk = std::min(where.length, plain.size() - moved);
+    auto buffer = finish(executor, reader.claim());
+    if (!where.block || !chunk || !buffer || (chunk > buffer.size())) {
+      return false;
+    }
+    memcpy(buffer.data(), plain.data() + moved, chunk);
+    if (!finish(executor,
+                reader.writeFrom(where.block, static_cast<uint32_t>(chunk / kBlock), buffer, 0))) {
+      return false;
+    }
+    for (uint64_t told = 0; told < chunk; told += kPage) {
+      if (!finish(executor, format.wrote(reader, file.inode, first + moved + told,
+                                         plain.data() + moved + told, kPage))) {
+        return false;
+      }
+    }
+    moved += chunk;
+  }
+  return true;
+}
+
+// What differs between two volumes read whole, for a failure to say.
+std::string compareWalks(const Walked &sent, const Walked &received) {
+  for (const auto &[path, named] : sent.names) {
+    auto found = received.names.find(path);
+    if (found == received.names.end()) {
+      return path + " was not received";
+    }
+    if (found->second != named) {
+      return path + " was received as another object";
+    }
+    if (received.attributes.at(path) != sent.attributes.at(path)) {
+      return path + " was received with another mode, time or length";
+    }
+    if (!named.second && (received.contents.at(path) != sent.contents.at(path))) {
+      return path + " was received holding something else";
+    }
+  }
+  for (const auto &[path, named] : received.names) {
+    if (!sent.names.contains(path)) {
+      return path + " was received, and the snapshot sent does not have it";
+    }
+  }
+  return {};
+}
+
+// Reads a volume whole, and checks a repair of a copy finds nothing to do: so that receiving left
+// what its maps and lists say. Empty if all is well.
+std::string readReceived(MemoryDevice &device, Walked &into) {
+  {
+    Mounted mounted(device);
+    std::string why;
+    if (!mounted.mount()) {
+      return "the replica did not mount";
+    }
+    Replica replica;
+    if (!mounted.format.replica(replica) || replica.receiving) {
+      return "the replica does not say it is one, or says it is receiving";
+    }
+    if (!mounted.walk(mounted.format.root(), "", into, why)) {
+      return why;
+    }
+  }
+  MemoryDevice copy(kBlock, device.contents());
+  Mounted mounted(copy);
+  ScrubReport report;
+  if (!finish(mounted.executor, mounted.reader.describe()) ||
+      !finish(mounted.executor, mounted.format.repair(mounted.reader, false, report))) {
+    return "repairing the replica failed";
+  }
+  if (report.fellBack || report.freed || report.claimed || report.numbers || report.reattached ||
+      report.holes || report.damaged) {
+    char text[256];
+    snprintf(text, sizeof(text),
+             "repairing the replica found work: freed %llu, claimed %llu, numbers %llu, "
+             "reattached %llu, damaged %llu",
+             static_cast<unsigned long long>(report.freed),
+             static_cast<unsigned long long>(report.claimed),
+             static_cast<unsigned long long>(report.numbers),
+             static_cast<unsigned long long>(report.reattached),
+             static_cast<unsigned long long>(report.damaged));
+    return text;
+  }
+  return {};
+}
+
+// Sends `name` of the volume `source` holds, since `from` if not empty, to the volume on `device`,
+// stopping after `cut` bytes of the stream. The receiver's answer.
+SystemCallError sendTo(Mounted &source, const std::string &name, const std::string &from,
+                       MemoryDevice &device, size_t cut = ~size_t{0}) {
+  std::unique_ptr<Sending> sending;
+  auto sent = finish(source.executor, source.format.send(source.reader, name, from, sending));
+  if (sent != SystemCallError::kSuccess) {
+    return sent;
+  }
+  Mounted receiving(device);
+  if (!receiving.mount()) {
+    return SystemCallError::kBadFormat;
+  }
+  Pulled stream(source.executor, *sending, cut);
+  std::string snapshot;
+  auto status = finish(receiving.executor,
+                       receiving.format.receive(receiving.reader, stream, [] {}, snapshot));
+  if ((status == SystemCallError::kSuccess) && (snapshot != name)) {
+    return SystemCallError::kUnexpected;
+  }
+  return status;
+}
+
+// Changes the source outside its workload's model: a file deep enough for a tree of three levels,
+// changed in its middle, a clone of a file and two files' contents exchanged, in a directory of
+// names the workload never makes.
+bool changeOutside(Mounted &source, std::mt19937_64 &random, uint64_t when, bool first) {
+  auto &format = source.format;
+  auto &reader = source.reader;
+  auto &executor = source.executor;
+  auto root = format.root();
+  Entry extra;
+  std::vector<Entry> listed;
+  if (!finish(executor, format.list(reader, root, listed))) {
+    return false;
+  }
+  auto found = std::find_if(listed.begin(), listed.end(),
+                            [](const Entry &entry) { return entry.name == "Extra"; });
+  if (found != listed.end()) {
+    extra = *found;
+  } else if (!finish(executor, format.create(reader, root, "Extra", true, 0755, when, extra))) {
+    return false;
+  }
+
+  auto file = [&](const std::string &name, Entry &into) {
+    std::vector<Entry> inside;
+    if (!finish(executor, format.list(reader, extra.inode, inside))) {
+      return false;
+    }
+    for (const auto &entry : inside) {
+      if (entry.name == name) {
+        into = entry;
+        return true;
+      }
+    }
+    return finish(executor, format.create(reader, extra.inode, name, false, 0644, when, into));
+  };
+  auto bytes = [&](size_t length) {
+    Bytes made(length);
+    for (auto &byte : made) {
+      byte = static_cast<uint8_t>(random());
+    }
+    return made;
+  };
+
+  Entry big;
+  Entry one;
+  Entry other;
+  Entry copy;
+  if (!file("Big", big) || !file("One", one) || !file("Other", other) || !file("Copy", copy)) {
+    return false;
+  }
+  auto place = [&](const Entry &entry) { return Place{extra.inode, entry.name, entry.inode}; };
+
+  if (first) {
+    // Blocks under the first two levels of nodes and one under a third, with holes between.
+    for (auto block : {uint64_t{0}, uint64_t{1}, uint64_t{130}, uint64_t{16500}}) {
+      if (!writeDirect(source, place(big), block * kBlock, bytes(kBlock + 7), when)) {
+        return false;
+      }
+    }
+    return writeDirect(source, place(one), 0, bytes(3 * kBlock), when) &&
+           writeDirect(source, place(other), 0, bytes(kBlock / 2), when);
+  }
+
+  // Changed in its middle and shortened to fewer levels, which frees nodes and blocks past its
+  // end, and then lengthened with a hole; a clone, and an exchange.
+  Entry entry;
+  if (!writeDirect(source, place(big), 130 * kBlock + 100, bytes(300), when) ||
+      !finish(executor, format.truncate(reader, place(big), 140 * kBlock + 5, when, entry)) ||
+      !finish(executor, format.truncate(reader, place(big), 200 * kBlock, when, entry)) ||
+      !finish(executor, format.commit(reader)) ||
+      !finish(executor, format.clone(reader, place(one), place(copy), when, entry))) {
+    return false;
+  }
+  Entry swapped;
+  return finish(executor, format.exchange(reader, place(one), place(other), entry, swapped));
+}
+
+// Sends a snapshot of a volume a random workload made to an empty volume, then what changed by a
+// second snapshot, and checks what the replica holds each time against the snapshot sent; the
+// second stream again from every place a stop during it could leave the replica, and cut short.
+bool runSending(const Options &options, uint64_t seed) {
+  auto fail = [&](const std::string &why) {
+    fprintf(stderr, "Sending %llu: %s\n", static_cast<unsigned long long>(seed), why.c_str());
+    for (const auto &line : TheLog.lines) {
+      fprintf(stderr, "  %s\n", line.c_str());
+    }
+    return false;
+  };
+
+  TheLog.lines.clear();
+  MemoryDevice sourceDevice(kBlock, emptyVolume(1));
+  Mounted source(sourceDevice);
+  if (!source.mount()) {
+    return fail("the empty volume did not mount");
+  }
+  std::mt19937_64 random(seed ^ 0x5e4d);
+  uint64_t clock = 1800000000;
+
+  // Each phase: half the operations, changes outside the model, a snapshot, and the volume read
+  // whole as the snapshot keeps it.
+  Workload workload(source, sourceDevice, seed);
+  auto phase = [&](const std::string &name, bool first, Walked &into) {
+    for (uint64_t step = 0; step < (options.operations + 1) / 2; ++step) {
+      auto ok = false;
+      try {
+        ok = workload.step();
+      } catch (const Stuck &) {
+      }
+      if (!ok) {
+        return fail("the workload failed: " + workload.failure());
+      }
+    }
+    std::string why;
+    if (!changeOutside(source, random, ++clock, first)) {
+      return fail("changing the source failed");
+    }
+    if (finish(source.executor, source.format.snapshot(source.reader, name, ++clock)) !=
+        SystemCallError::kSuccess) {
+      return fail("taking \"" + name + "\" failed");
+    }
+    if (!source.walk(source.format.root(), "", into, why)) {
+      return fail("reading the source: " + why);
+    }
+    return true;
+  };
+
+  Walked one;
+  if (!phase("one", true, one)) {
+    return false;
+  }
+  MemoryDevice replica(kBlock, emptyVolume(2));
+  auto status = sendTo(source, "one", "", replica);
+  if (status != SystemCallError::kSuccess) {
+    return fail("receiving \"one\" failed with " + std::to_string(static_cast<long>(status)));
+  }
+  Walked received;
+  auto why = readReceived(replica, received);
+  if (why.empty()) {
+    why = compareWalks(one, received);
+  }
+  if (!why.empty()) {
+    return fail("after \"one\": " + why);
+  }
+
+  // Refused, with nothing changed: a full stream to a volume holding something, and a stream
+  // from a snapshot the volume does not have.
+  MemoryDevice empty(kBlock, emptyVolume(3));
+  if ((sendTo(source, "one", "", replica) != SystemCallError::kExists) ||
+      (sendTo(source, "one", "", empty) != SystemCallError::kSuccess) ||
+      (sendTo(source, "one", "", empty) != SystemCallError::kExists)) {
+    return fail("a stream the replica should refuse was not refused");
+  }
+
+  Walked two;
+  if (!phase("two", false, two)) {
+    return false;
+  }
+  MemoryDevice fresh(kBlock, emptyVolume(4));
+  if (sendTo(source, "two", "one", fresh) != SystemCallError::kNotFound) {
+    return fail("a stream from a snapshot an empty volume lacks was not refused");
+  }
+
+  auto before = replica.contents();
+  replica.record(true);
+  status = sendTo(source, "two", "one", replica);
+  if (status != SystemCallError::kSuccess) {
+    return fail("receiving \"two\" failed with " + std::to_string(static_cast<long>(status)));
+  }
+  received = {};
+  why = readReceived(replica, received);
+  if (why.empty()) {
+    why = compareWalks(two, received);
+  }
+  if (!why.empty()) {
+    return fail("after \"two\": " + why);
+  }
+
+  // Stopped part way, at every request the receive made: the replica mounts, and receiving the
+  // same stream again ends as receiving it whole did, or finds it whole already.
+  auto events = replica.events();
+  size_t stops = 0;
+  for (size_t prefix = 0; prefix <= events.size(); ++prefix) {
+    auto ends = (prefix == events.size()) || (events[prefix].kind == MemoryDevice::Kind::kFlush);
+    if (!ends && (prefix % 7)) {
+      continue;
+    }
+    ++stops;
+    TheLog.lines.clear();
+    MemoryDevice halted(kBlock, stopped(before, events, Stop{.prefix = prefix}));
+    auto again = sendTo(source, "two", "one", halted);
+    if ((again != SystemCallError::kSuccess) && (again != SystemCallError::kExists)) {
+      return fail("receiving \"two\" again after a stop at request " + std::to_string(prefix) +
+                  " failed with " + std::to_string(static_cast<long>(again)));
+    }
+    Walked after;
+    why = readReceived(halted, after);
+    if (why.empty()) {
+      why = compareWalks(two, after);
+    }
+    if (!why.empty()) {
+      return fail("after a stop at request " + std::to_string(prefix) + ": " + why);
+    }
+  }
+
+  // Cut short, which is refused once it is found out, and then received whole.
+  std::unique_ptr<Sending> sending;
+  size_t length = 0;
+  if (finish(source.executor, source.format.send(source.reader, "two", "one", sending)) !=
+      SystemCallError::kSuccess) {
+    return fail("sending \"two\" failed");
+  }
+  for (std::vector<uint8_t> piece;; piece.clear()) {
+    if (!finish(source.executor, sending->next(piece))) {
+      return fail("sending \"two\" failed part way");
+    }
+    if (piece.empty()) {
+      break;
+    }
+    length += piece.size();
+  }
+  sending.reset();
+  MemoryDevice cut(kBlock, before);
+  auto at = std::uniform_int_distribution<size_t>(1, length - 1)(random);
+  // Cut inside its first record, it is no stream, and nothing changes.
+  auto refused = sendTo(source, "two", "one", cut, at);
+  if ((refused != SystemCallError::kBadFormat) && (refused != SystemCallError::kInvalid)) {
+    return fail("a stream cut short after " + std::to_string(at) + " bytes was not refused");
+  }
+  if (sendTo(source, "two", "one", cut) != SystemCallError::kSuccess) {
+    return fail("receiving a stream cut short again failed");
+  }
+  received = {};
+  why = readReceived(cut, received);
+  if (why.empty()) {
+    why = compareWalks(two, received);
+  }
+  if (!why.empty()) {
+    return fail("after a stream cut short: " + why);
+  }
+
+  printf("Sending %llu: %zu name(s) sent, %zu then, %zu stop(s) received again.\n",
+         static_cast<unsigned long long>(seed), one.names.size(), two.names.size(), stops);
+  return true;
+}
+
 bool parse(int argc, char **argv, Options &options) {
   for (int at = 1; at < argc; ++at) {
     std::string argument = argv[at];
@@ -1374,6 +1787,8 @@ bool parse(int argc, char **argv, Options &options) {
       options.keep = argv[++at];
     } else if (argument == "--verbose") {
       options.verbose = true;
+    } else if (argument == "--send") {
+      options.send = true;
     } else {
       return false;
     }
@@ -1385,16 +1800,17 @@ bool parse(int argc, char **argv, Options &options) {
 int main(int argc, char **argv) {
   Options options;
   if (!parse(argc, argv, options)) {
-    fprintf(stderr,
-            "usage: desktopfs-crashpoints [--seed N | --random] [--workloads N] "
-            "[--operations N] [--subsets N] [--only STOP] [--keep DIRECTORY] [--verbose]\n");
+    fprintf(stderr, "usage: desktopfs-crashpoints [--seed N | --random] [--workloads N] "
+                    "[--operations N] [--subsets N] [--only STOP] [--keep DIRECTORY] [--verbose] "
+                    "[--send]\n");
     return 2;
   }
   base::setHostLogSink(Log::sink, &TheLog);
 
   auto passed = true;
   for (uint64_t workload = 0; workload < options.workloads; ++workload) {
-    passed = runWorkload(options, options.seed + workload) && passed;
+    auto seed = options.seed + workload;
+    passed = (options.send ? runSending(options, seed) : runWorkload(options, seed)) && passed;
   }
   return passed ? 0 : 1;
 }

@@ -380,6 +380,13 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
                            static_cast<unsigned long long>(convertObject_));
   }
 
+  // A replica, which only receiving writes, and the stream it is part way through receiving.
+  replica_ = (checkpoint_.features & desktopfs::kFeatureReplica) != 0;
+  memcpy(replicaOf_, checkpoint_.replicaOf, sizeof(replicaOf_));
+  receiving_ = (checkpoint_.flags & desktopfs::kCheckpointReceiving) != 0;
+  memcpy(receivingFrom_, checkpoint_.receivingFrom, sizeof(receivingFrom_));
+  memcpy(receivingTo_, checkpoint_.receivingTo, sizeof(receivingTo_));
+
   // The object table's tree, held from here on: every object read and every commit goes through
   // it.
   nextObject_ = checkpoint_.nextObject;
@@ -446,6 +453,12 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
                               superblock_.label.c_str());
       co_return false;
     }
+
+    // What a replica had received of a stream, undone, so it takes any that starts from the
+    // snapshot.
+    receiving_ = false;
+    memset(receivingFrom_, 0, sizeof(receivingFrom_));
+    memset(receivingTo_, 0, sizeof(receivingTo_));
   }
 
   // The root must exist for anything to mount. Reading it is also the first end-to-end check that
@@ -3293,18 +3306,38 @@ base::Async<SystemCallError> DesktopFormat::snapshot(Reader &reader, const std::
     co_return SystemCallError::kBusy;
   }
 
+  // A replica holds what it received, and the next stream it receives starts from its newest
+  // snapshot, which one taken here would replace.
+  if (replica_) {
+    co_return SystemCallError::kAccessDenied;
+  }
+
   // Commit everything first, so the kept root is one on the volume rather than only in memory.
   if (!co_await commitLocked(reader)) {
     co_return SystemCallError::kUnexpected;
   }
 
+  desktopfs::Snapshot kept{
+      .time = when * desktopfs::kNanoseconds,
+      .kind = desktopfs::kSnapshotTaken,
+      .name = name,
+  };
+
+  // An identity of its own, which a stream sent from it names.
+  if (getentropy(kept.uuid, sizeof(kept.uuid))) {
+    co_return SystemCallError::kUnexpected;
+  }
+  co_return co_await keep(reader, std::move(kept));
+}
+
+base::Async<SystemCallError> DesktopFormat::keep(Reader &reader, desktopfs::Snapshot adding) {
   std::vector<desktopfs::Snapshot> kept;
   if (!co_await readSnapshots(reader, kept)) {
     co_return SystemCallError::kUnexpected;
   }
 
   for (const auto &one : kept) {
-    if (one.name == name) {
+    if ((one.name == adding.name) || !memcmp(one.uuid, adding.uuid, sizeof(one.uuid))) {
       co_return SystemCallError::kExists;
     }
   }
@@ -3314,7 +3347,7 @@ base::Async<SystemCallError> DesktopFormat::snapshot(Reader &reader, const std::
   // snapshot could otherwise free nothing.
   if (free_ <= commitNeeds(nullptr, true) + deadSpace()) {
     desktop::base::logWarning("Keeping %s as \"%s\" needs room it does not have.", label_.c_str(),
-                              name.c_str());
+                              adding.name.c_str());
     co_return SystemCallError::kNoMemory;
   }
 
@@ -3327,19 +3360,11 @@ base::Async<SystemCallError> DesktopFormat::snapshot(Reader &reader, const std::
   // The live volume's dead list goes with the snapshot. It lists what was freed since the snapshot
   // before this one that the one before may hold, which is this snapshot's to keep; the volume
   // starts a new one. Nothing changes it meanwhile, since only commits do.
-  kept.push_back(desktopfs::Snapshot{
-      .generation = checkpoint_.generation,
-      .time = when * desktopfs::kNanoseconds,
-      .kind = desktopfs::kSnapshotTaken,
-      .table = checkpoint_.table,
-      .dead = dead_.header,
-      .name = name,
-  });
-
-  // An identity of its own, which a stream sent from it names.
-  if (getentropy(kept.back().uuid, sizeof(kept.back().uuid))) {
-    co_return SystemCallError::kUnexpected;
-  }
+  adding.generation = checkpoint_.generation;
+  adding.held = 0;
+  adding.table = checkpoint_.table;
+  adding.dead = dead_.header;
+  kept.push_back(std::move(adding));
 
   Structure table;
   if (!co_await writeStructure(reader, encodeSnapshots(kept), false, table)) {
@@ -3385,6 +3410,8 @@ base::Async<bool> DesktopFormat::listSnapshots(Reader &reader, std::vector<Snaps
         .held = (at + 1 == kept.size()) ? held_ : one.held,
         .mounted = mountedSnapshots_->contains(one.generation),
         .reverting = revert_ && (revert_ == one.generation),
+        .uuid = std::vector<uint8_t>(one.uuid, one.uuid + sizeof(one.uuid)),
+        .received = one.kind == desktopfs::kSnapshotReceived,
     });
   }
 
@@ -3424,9 +3451,11 @@ base::Async<SystemCallError> DesktopFormat::forgetSnapshot(Reader &reader,
     co_return SystemCallError::kNotFound;
   }
 
-  // A mounted snapshot is read from its blocks, which forgetting it would free; and the one a
-  // revert waits for has to be there when the volume is next mounted.
-  if (mountedSnapshots_->contains(kept[at].generation) || (revert_ == kept[at].generation)) {
+  // A mounted snapshot is read from its blocks, which forgetting it would free, as is one a stream
+  // is sent from or since; and the one a revert waits for has to be there when the volume is next
+  // mounted.
+  if (mountedSnapshots_->contains(kept[at].generation) || sending_.contains(kept[at].generation) ||
+      (revert_ == kept[at].generation)) {
     co_return SystemCallError::kBusy;
   }
 
@@ -5494,6 +5523,18 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.features &= ~desktopfs::kFeatureReverting;
   if (revert_) {
     next.features |= desktopfs::kFeatureReverting;
+  }
+
+  // What a replica copies, and the stream it is part way through receiving.
+  next.features &= ~desktopfs::kFeatureReplica;
+  if (replica_) {
+    next.features |= desktopfs::kFeatureReplica;
+    memcpy(next.replicaOf, replicaOf_, sizeof(next.replicaOf));
+  }
+  if (replica_ && receiving_) {
+    next.flags |= desktopfs::kCheckpointReceiving;
+    memcpy(next.receivingFrom, receivingFrom_, sizeof(next.receivingFrom));
+    memcpy(next.receivingTo, receivingTo_, sizeof(next.receivingTo));
   }
 
   // A conversion's progress, and the key that lets a mount read what it has got to, until the

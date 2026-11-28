@@ -597,10 +597,10 @@ program_schemas += {
 tool_programs += ['fsck']
 package_manifests += files('disks/fsck.json')
 
-# Takes, lists, forgets, mounts and reverts to snapshots through the namespace; see
-# services/storage.md#snapshots.
+# Takes, lists, forgets, mounts and reverts to snapshots through the namespace, and sends and
+# receives them; see services/storage.md#snapshots.
 program_sources += {'snapshot': files('disks/snapshot.cpp')}
-program_schemas += {'snapshot': ['vfs', 'service_registry', 'logger']}
+program_schemas += {'snapshot': ['vfs', 'terminal', 'service_registry', 'logger']}
 tool_programs += ['snapshot']
 package_manifests += files('disks/snapshot.json')
 

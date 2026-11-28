@@ -99,10 +99,12 @@ interface Vfs {
        rewritten :UInt64, stopped :Text);
 
   # The snapshots of the volume mounted at `target`, oldest first, as FileSystem.snapshots lists
-  # them, and the size of the blocks their counts are in. Of the mounts the caller can see, as
-  # space; kNotFound if nothing it can see is mounted there. Empty for a format without snapshots.
-  # See services/storage.md#snapshots.
-  snapshots @13 (target :Text) -> (snapshots :List(VolumeSnapshot), blockSize :UInt64);
+  # them, with what a replica copies and whether it is part way through receiving, and the size of
+  # the blocks their counts are in. Of the mounts the caller can see, as space; kNotFound if nothing
+  # it can see is mounted there. Empty for a format without snapshots. See
+  # services/storage.md#snapshots.
+  snapshots @13 (target :Text) ->
+      (snapshots :List(VolumeSnapshot), blockSize :UInt64, replicaOf :Text, receiving :Bool);
 
   # Takes and forgets snapshots of the volume mounted at `target`, as FileSystem.snapshot and forget
   # do. Forgetting a snapshot that is mounted unmounts it first, which open files on it see as a
@@ -123,6 +125,20 @@ interface Vfs {
   # mounted again at once, reverted, which open files on it see as a removed volume; the user
   # volume waits for the next start, which `restart` says. See services/storage.md#reverting.
   revert @18 (target :Text, name :Text) -> (restart :Bool);
+
+  # A stream of the snapshot `name` of the volume mounted at `target`, since `from` if not empty, as
+  # FileSystem.send makes it. Only a caller given `vfs:snapshot` may ask, since a stream holds
+  # every file of the volume; kAccessDenied for any other.
+  send @19 (target :Text, name :Text, from :Text) ->
+      (stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream"));
+
+  # Receives the stream read from `stream` into the volume mounted at `target`, as FileSystem.receive
+  # does, which makes it a replica, and answers the snapshot it ends in. The volume is withdrawn and
+  # mounted again once the stream is taken, whether or not it ends whole, which open files on it see
+  # as a removed volume. Only a caller given `vfs:snapshot` may ask; kAccessDenied for any other, and
+  # for the system and user volumes. See services/storage.md#sending-and-receiving.
+  receive @20 (target :Text, stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream")) ->
+      (snapshot :Text);
 }
 
 # One snapshot, as Vfs.snapshots lists it; see Snapshot in services/filesystem.capnp, whose name
@@ -134,6 +150,8 @@ struct VolumeSnapshot {
   heldBlocks @3 :UInt64;
   mounted @4 :Bool;
   reverting @5 :Bool;
+  uuid @6 :Data;
+  received @7 :Bool;
 }
 
 # One mount, as the namespace made it.

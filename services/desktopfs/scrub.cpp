@@ -429,7 +429,9 @@ base::Async<bool> DesktopFormat::scrubBlocks(Reader &reader,
   }
   constexpr size_t kBlock = desktopfs::kBlockSize;
   auto slots = held.size() / kBlock;
-  auto writable = scrubWrites_ && !readOnly() && !halted_ && !reader.readOnly();
+  // A replica's copies too, which only clients may not write.
+  auto writable =
+      scrubWrites_ && !superblock_.sealed() && !snapshotOf_ && !halted_ && !reader.readOnly();
   auto mirrored = [this](const desktopfs::Pointer &pointer) {
     return superblock_.mirror && (pointer.flags & desktopfs::kPointerMirrored) &&
            (partner(pointer.block) < superblock_.blockCount);

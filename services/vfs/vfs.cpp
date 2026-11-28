@@ -1211,7 +1211,11 @@ public:
       listed[index].setHeldBlocks(kept[index].getHeldBlocks());
       listed[index].setMounted(kept[index].getMounted());
       listed[index].setReverting(kept[index].getReverting());
+      listed[index].setUuid(kept[index].getUuid());
+      listed[index].setReceived(kept[index].getReceived());
     }
+    context.results().setReplicaOf(answer.results().getReplicaOf());
+    context.results().setReceiving(answer.results().getReceiving());
     context.results().setBlockSize(room.ok() ? room.results().getBlockSize() : 0);
     context.reply();
     co_return;
@@ -1236,6 +1240,14 @@ public:
     co_return;
   }
   base::rpc::Handled revert(RevertContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled send(SendContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled receive(ReceiveContext context) override {
     context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
@@ -1384,6 +1396,93 @@ public:
       co_return SystemCallError::kUnexpected;
     }
     co_return SystemCallError::kSuccess;
+  }
+
+  // Vfs.send: a stream of the snapshot `name` of the volume mounted at `target`, since `from`.
+  base::Async<SystemCallError> sendSnapshot(std::string target, std::string name, std::string from,
+                                            base::Channel &stream) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    const auto *point = volumes_->bySource(source);
+    if (!point || !point->snapshot.empty()) {
+      co_return SystemCallError::kInvalid;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+
+    auto request = formats_[format]->client->sendRequest();
+    request.setSource(source.c_str());
+    request.setName(name.c_str());
+    request.setFrom(from.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return answer.status();
+    }
+    stream = answer.handles.stream.take();
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Vfs.receive: receives a stream into the volume mounted at `target`, which is withdrawn and
+  // mounted again once it took the stream, as the volume of a removed disk found again is, since
+  // nothing served from it before is served any more.
+  base::Async<SystemCallError> receiveStream(std::string target, base::Channel stream,
+                                             std::string &snapshot) {
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    const auto *point = volumes_->bySource(source);
+    if (!point || !point->snapshot.empty()) {
+      co_return SystemCallError::kInvalid;
+    }
+
+    // Everything the system and the session run from.
+    if ((source == systemSource_) || (source == userSource_) ||
+        (lockedUser_ && (lockedUser_->source == source))) {
+      co_return SystemCallError::kAccessDenied;
+    }
+    if (!co_await reach(format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+
+    auto request = formats_[format]->client->receiveRequest();
+    request.setSource(source.c_str());
+    request.handles.stream = std::move(stream);
+    auto answer = co_await request.send();
+    auto status = answer.ok() ? SystemCallError::kSuccess : answer.status();
+    if (answer.ok()) {
+      snapshot = answer.results().getSnapshot().cStr();
+    }
+
+    // Refused before anything changed, it is served as it was.
+    switch (status) {
+    case SystemCallError::kInvalid:
+    case SystemCallError::kExists:
+    case SystemCallError::kNotFound:
+    case SystemCallError::kBusy:
+    case SystemCallError::kAccessDenied:
+    case SystemCallError::kNoCall:
+      co_return status;
+    default:
+      break;
+    }
+
+    const auto *received = volumes_->bySource(source);
+    if (received) {
+      auto pointName = received->name;
+      volumes_->withdraw(source);
+      desktop::base::logInfo("/%s/%s is withdrawn and mounted again, having received a stream.",
+                             kVolumesMount, pointName.c_str());
+    }
+    if (!co_await addVolume(source) && (status == SystemCallError::kSuccess)) {
+      status = SystemCallError::kUnexpected;
+    }
+    co_return status;
   }
 
 private:
@@ -2796,6 +2895,12 @@ public:
   base::rpc::Handled revert(RevertContext context) override {
     return snapshotting_ ? snapshotting_->revert(std::move(context)) : deny(std::move(context));
   }
+  base::rpc::Handled send(SendContext context) override {
+    return snapshotting_ ? snapshotting_->send(std::move(context)) : deny(std::move(context));
+  }
+  base::rpc::Handled receive(ReceiveContext context) override {
+    return snapshotting_ ? snapshotting_->receive(std::move(context)) : deny(std::move(context));
+  }
 
   base::rpc::Handled unlock(UnlockContext context) override {
     if (!unlocking_) {
@@ -3090,8 +3195,9 @@ private:
 // What a caller given vfs:unlock or vfs:snapshot reaches: the whole namespace, and with vfs:unlock
 // giving a locked volume its key and reading and replacing key areas, which the Lock service and
 // the `lock` command are given (services/encryption-proposal.md#unlocking-at-boot); with
-// vfs:snapshot taking, forgetting, mounting and reverting to snapshots, which the `snapshot`
-// command is given (services/storage.md#snapshots). What it is not given it is refused.
+// vfs:snapshot taking, forgetting, mounting and reverting to snapshots, and sending and receiving
+// them, which the `snapshot` command is given (services/storage.md#snapshots). What it is not given
+// it is refused.
 class GrantedNamespace : public rpc::Vfs::Service {
 public:
   GrantedNamespace(Namespace &tree, bool unlocks, bool snapshots)
@@ -3257,6 +3363,41 @@ public:
       co_return;
     }
     context.results().setRestart(restart);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled send(SendContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    base::Channel stream;
+    auto status = co_await tree_.sendSnapshot(context.params().getTarget().cStr(),
+                                              context.params().getName().cStr(),
+                                              context.params().getFrom().cStr(), stream);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.handles.stream = std::move(stream);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled receive(ReceiveContext context) override {
+    if (!snapshots_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    std::string snapshot;
+    auto status = co_await tree_.receiveStream(context.params().getTarget().cStr(),
+                                               context.paramHandles.stream.take(), snapshot);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setSnapshot(snapshot.c_str());
     context.reply();
     co_return;
   }

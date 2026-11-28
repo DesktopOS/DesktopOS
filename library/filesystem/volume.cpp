@@ -274,6 +274,21 @@ struct Volume::State {
   // Whether the volume is read-only.
   bool readOnly = true;
 
+  // Whether a read-only volume is a replica on a writable device, which its format may still write
+  // for itself (Format::replica): snapshots forgotten, copies scrubbed, streams received.
+  bool maintains() const {
+    Replica replica;
+    return !reader->readOnly() && format->replica(replica);
+  }
+
+  // Counted up each time the volume serves nothing it served before, as after receiving a stream:
+  // a channel served before answers kCanceled, as on a volume that went.
+  uint64_t epoch = 0;
+
+  // Lets go of every file and directory served, as a volume that went does: their channels answer
+  // kCanceled and their pages are taken back. The volume is served again from its root.
+  void withdrawServed();
+
   // Decoded directories, keyed the same way. A directory is read when opened rather than when first
   // queried, so every handler can answer without waiting.
   struct Directory {
@@ -640,7 +655,7 @@ struct Volume::State {
 class DirectoryService : public rpc::Directory::Service {
 public:
   DirectoryService(Volume::State &volume, Volume::State::Directory &directory, bool restricted)
-      : volume_(volume), directory_(directory), restricted_(restricted) {}
+      : volume_(volume), directory_(directory), restricted_(restricted), epoch_(volume.epoch) {}
 
   base::rpc::Handled open(OpenContext context) override {
     if (!available(context) || !searchable(context) || !co_await current(context)) {
@@ -1366,7 +1381,7 @@ public:
 
 private:
   template <typename Context> bool available(Context &context) const {
-    if (volume_.active) {
+    if (volume_.active && (epoch_ == volume_.epoch)) {
       return true;
     }
 
@@ -1412,6 +1427,9 @@ private:
   Volume::State &volume_;
   Volume::State::Directory &directory_;
   bool restricted_ = false;
+
+  // The volume's epoch when this was served, after which it answers kCanceled.
+  uint64_t epoch_ = 0;
   bool ended_ = false;
 
   // Whether this channel has watched the directory, which counts it among its watchers until it
@@ -1427,7 +1445,8 @@ public:
 class FileService : public rpc::File::Service {
 public:
   FileService(Volume::State &volume, size_t index, bool restricted, bool readable)
-      : volume_(volume), index_(index), restricted_(restricted), readable_(readable) {}
+      : volume_(volume), index_(index), restricted_(restricted), readable_(readable),
+        epoch_(volume.epoch) {}
 
   size_t index() const { return index_; }
 
@@ -1766,7 +1785,7 @@ public:
 
 private:
   template <typename Context> bool available(Context &context) const {
-    if (volume_.active) {
+    if (volume_.active && (epoch_ == volume_.epoch)) {
       return true;
     }
 
@@ -1792,6 +1811,9 @@ private:
   // Whether the owner could read the file when this channel was opened, without which it maps
   // nothing. A file being made is readable whatever its mode, as its writer is writable.
   bool readable_ = true;
+
+  // The volume's epoch when this was served, after which it answers kCanceled.
+  uint64_t epoch_ = 0;
 };
 
 // Takes the whole entry, since everything a file knows about itself comes from it.
@@ -3874,7 +3896,7 @@ base::Async<bool> Volume::open() {
 
 ChannelHandle Volume::serveRoot() {
   for (auto &directory : state_->directories) {
-    if (directory->inode == state_->format->root()) {
+    if (!directory->stale && (directory->inode == state_->format->root())) {
       return state_->serveDirectory(*directory);
     }
   }
@@ -3920,11 +3942,13 @@ base::Async<bool> Volume::scrub(ScrubReport &into) {
     co_return false;
   }
 
-  // Written back first, so the pass reads what the volume holds as readers see it.
+  // Written back first, so the pass reads what the volume holds as readers see it. A replica's
+  // copies are repaired as a writable volume's are.
   if (!state_->readOnly && !co_await state_->flushEverything()) {
     co_return false;
   }
-  co_return co_await state_->format->scrub(*state_->reader, true, !state_->readOnly, into);
+  co_return co_await state_->format->scrub(*state_->reader, true,
+                                           !state_->readOnly || state_->maintains(), into);
 }
 
 base::Async<bool> Volume::repair(bool holes, ScrubReport &into) {
@@ -3945,7 +3969,7 @@ base::Async<bool> Volume::listSnapshots(std::vector<SnapshotInfo> &into) {
 }
 
 base::Async<SystemCallError> Volume::forgetSnapshot(const std::string &name) {
-  if (state_->readOnly || state_->format->locked() || !state_->active) {
+  if ((state_->readOnly && !state_->maintains()) || state_->format->locked() || !state_->active) {
     co_return SystemCallError::kAccessDenied;
   }
 
@@ -3958,7 +3982,7 @@ base::Async<SystemCallError> Volume::forgetSnapshot(const std::string &name) {
 
 // Not written back: what is written now is lost once the volume reverts.
 base::Async<SystemCallError> Volume::revert(const std::string &name) {
-  if (state_->readOnly || state_->format->locked() || !state_->active) {
+  if ((state_->readOnly && !state_->maintains()) || state_->format->locked() || !state_->active) {
     co_return SystemCallError::kAccessDenied;
   }
   co_return co_await state_->format->revert(*state_->reader, name);
@@ -3981,27 +4005,71 @@ void Volume::detach() {
   state_->readOnly = true;
   state_->flushTimer.cancel();
   state_->flushTimer = {};
+  state_->withdrawServed();
+  state_->reader->cancel();
+  state_->format->detached();
+}
 
-  state_->filesByInode.clear();
-  state_->filesByPlace.clear();
-  for (auto &file : state_->files) {
-    state_->dropAhead(*file);
+void Volume::State::withdrawServed() {
+  ++epoch;
+  filesByInode.clear();
+  filesByPlace.clear();
+  for (auto &file : files) {
+    dropAhead(*file);
     file->granted.clear();
     file->pending.bytes.clear();
     file->stale = true;
     if (file->extent) {
-      (void)base::pagerDiscardPages(state_->pager.handle(), file->pages.handle(), 0,
+      (void)base::pagerDiscardPages(pager.handle(), file->pages.handle(), 0,
                                     static_cast<size_t>(file->extent));
     }
-    (void)base::pagerDetachPageset(state_->pager.handle(), file->pages.handle());
+    (void)base::pagerDetachPageset(pager.handle(), file->pages.handle());
   }
 
-  for (auto &directory : state_->directories) {
+  for (auto &directory : directories) {
     directory->stale = true;
     directory->changes.wake();
   }
-
-  state_->reader->cancel();
-  state_->format->detached();
 }
+
+base::Async<SystemCallError> Volume::send(const std::string &name, const std::string &from,
+                                          std::unique_ptr<Sending> &into) {
+  if (state_->format->locked() || !state_->active) {
+    co_return SystemCallError::kAccessDenied;
+  }
+  co_return co_await state_->format->send(*state_->reader, name, from, into);
+}
+
+base::Async<SystemCallError> Volume::receive(Incoming &from, std::string &snapshot) {
+  if (state_->format->locked() || !state_->active || state_->reader->readOnly()) {
+    co_return SystemCallError::kAccessDenied;
+  }
+
+  // What was written to a volume about to become a replica is written back first, which the format
+  // then finds it holds, and refuses the stream. Once it is taken, nothing is written but by the
+  // format, and nothing served before is served again: it may be gone, or hold other bytes.
+  if (!state_->readOnly && !co_await state_->flushEverything()) {
+    co_return SystemCallError::kUnexpected;
+  }
+  auto started = false;
+  auto status = co_await state_->format->receive(
+      *state_->reader, from,
+      [this, &started] {
+        started = true;
+        state_->readOnly = true;
+        state_->withdrawServed();
+      },
+      snapshot);
+
+  // Served again from its root, as the format now has it.
+  if (started && state_->active &&
+      !co_await state_->openDirectory(state_->format->root(), 0, state_->format->rootMode(), false,
+                                      0)) {
+    desktop::base::logError("The root of %s could not be read once it received a stream.",
+                            state_->format->label().c_str());
+  }
+  co_return status;
+}
+
+bool Volume::replica(Replica &into) const { return state_->format->replica(into); }
 } // namespace desktop::filesystem

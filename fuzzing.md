@@ -90,6 +90,24 @@ workload, `--only K` checks stop K alone and shows the format's log as it goes, 
 every request, and `--keep DIRECTORY` writes the first failing stop's image there, for
 `tools/mkdesktopfs.py --check` or `--list`, neither of which replays the intent log.
 
+### Sending and receiving
+
+`--send` runs another kind of workload, which checks [streams and
+replicas](services/storage.md#sending-and-receiving) instead of stops. Each takes half its steps on
+a fresh volume, adds a file three tree levels deep and two small ones beside it in a directory the
+workload's names never reach, keeps a snapshot, and sends it to an empty volume; then the other half,
+with that file changed in its middle and shortened, a clone and an exchange, keeps a second and
+sends what changed since the first. After each, the replica must mount as a replica not part way
+through receiving, read as the snapshot sent did, every name with its inode, mode, time, length and
+bytes, and repair over a copy of it must find nothing to do. The second stream is also received
+again by the replica as a stop after each flush the receive asked for, and after every seventh of
+its requests, left it, which must then read the same; and cut short at a random byte, which must be
+refused and then received whole.
+Streams that must be refused are: everything to a volume holding something, a snapshot a volume
+has, and what changed since a snapshot a volume lacks.
+
+`meson test -C build/aarch64 'desktopfs send and receive'` runs 64 such workloads.
+
 ### What it does not cover
 
 - **Interleaving.** A workload makes one call at a time, so the races between a commit and the
@@ -97,7 +115,8 @@ every request, and `--keep DIRECTORY` writes the first failing stop's image ther
   ([services/storage.md](services/storage.md#transactions-and-free-space)), are out of its reach.
   Completing the device's requests out of order through the host executor would bring them in.
 - **Drafts and exchanges, clones, snapshots and links**, each of which the model would need to know
-  the durability of.
+  the durability of. `--send` makes clones, exchanges and snapshots, but checks only what a replica
+  receives of them.
 - **Encryption.** Every workload is in the clear; `Format::sending` and the deciphering paths do not
   run.
 - **The library itself.** The harness imitates what [volume.cpp](library/filesystem/volume.cpp)

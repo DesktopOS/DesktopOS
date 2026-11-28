@@ -21672,9 +21672,10 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   }
 
   // The build gives both machines three disks with one partition each, so finding none means a
-  // table was not read or was misread. The one examined is the first of those: not the partition
-  // tools/run.py attaches for useFormatting, which holds nothing the build made and may come first.
+  // table was not read or was misread. The one examined is the first of those: not the partitions
+  // tools/run.py attaches for useFormatting, which hold nothing the build made and may come first.
   auto scratch = desktop::base::commandLineOption("formattest");
+  auto replica = desktop::base::commandLineOption("replicatest");
   std::string first;
   for (auto name : names) {
     auto describeRequest = volumes.describeRequest();
@@ -21682,7 +21683,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     auto place = co_await describeRequest.send();
     auto unique = place.ok() ? std::string(place.results().getDescription().getUniqueGuid().cStr())
                              : std::string();
-    if (first.empty() && (!scratch || (unique != *scratch))) {
+    if (first.empty() && (!scratch || (unique != *scratch)) && (!replica || (unique != *replica))) {
       first = name.cStr();
     }
   }
@@ -31568,6 +31569,189 @@ static int keepsSnapshots(const char *target) {
   return failures;
 }
 
+// What differs between the trees at two paths, read through the namespace: each name, and its kind,
+// mode, length, time, inode and contents or target. Empty if nothing does.
+static std::string treesDiffer(const std::string &one, const std::string &other) {
+  auto names = [](const std::string &root, std::set<std::string> &into) {
+    std::error_code error;
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(root, error)) {
+      into.insert(entry.path().string().substr(root.size()));
+    }
+    return !error;
+  };
+  std::set<std::string> ones;
+  std::set<std::string> others;
+  if (!names(one, ones) || !names(other, others)) {
+    return "a tree could not be listed";
+  }
+  if (ones != others) {
+    for (const auto &name : ones) {
+      if (!others.contains(name)) {
+        return name + " is missing";
+      }
+    }
+    return "there are names the snapshot sent does not have";
+  }
+  for (const auto &name : ones) {
+    struct stat first = {};
+    struct stat second = {};
+    if (lstat((one + name).c_str(), &first) || lstat((other + name).c_str(), &second)) {
+      return name + " could not be described";
+    }
+    if ((first.st_mode != second.st_mode) || (first.st_ino != second.st_ino) ||
+        (first.st_mtime != second.st_mtime) ||
+        (!S_ISDIR(first.st_mode) && (first.st_size != second.st_size))) {
+      return name + " has another mode, inode, time or length";
+    }
+    if (S_ISREG(first.st_mode) && (contentsOf(one + name) != contentsOf(other + name))) {
+      return name + " holds something else";
+    }
+    char target[2][PATH_MAX] = {};
+    if (S_ISLNK(first.st_mode) &&
+        ((readlink((one + name).c_str(), target[0], PATH_MAX - 1) < 0) ||
+         (readlink((other + name).c_str(), target[1], PATH_MAX - 1) < 0) ||
+         strcmp(target[0], target[1]))) {
+      return name + " links to something else";
+    }
+  }
+  return {};
+}
+
+// A volume sent to another, which becomes a replica of it
+// (services/storage.md#sending-and-receiving): everything at first, straight into the replica; then
+// what changed by a second snapshot, through a stream in a file; and by a third, sent to the
+// replica from its newest snapshot, found by the command. After each the replica holds what the
+// volume does, name by name, and takes no write. A stream it has already, and one of everything
+// once it holds something, it refuses.
+static int keepsReplicas(const char *target) {
+  auto partition = desktop::base::commandLineOption("replicatest");
+  if (!partition) {
+    debugf("  no replicatest= partition, so nothing is sent.\n");
+    return 0;
+  }
+  constexpr const char *kSnapshot = "/Desktop/Tools/snapshot";
+  constexpr const char *kReplica = "/Volumes/REPLICATEST";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Replicas: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+  auto put = [](const std::string &path, const std::string &contents, off_t at = 0) {
+    auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | (at ? 0 : O_TRUNC), 0644);
+    auto ok = (descriptor >= 0) && (pwrite(descriptor, contents.data(), contents.size(), at) ==
+                                    static_cast<ssize_t>(contents.size()));
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return ok;
+  };
+  auto run = [&](std::vector<std::string> arguments) {
+    arguments.insert(arguments.begin(), kSnapshot);
+    auto output = runToybox(arguments, code, failures);
+    logOutput("snapshot", output);
+    return output;
+  };
+  auto same = [&](const char *when) {
+    auto why = treesDiffer(target, kReplica);
+    if (!why.empty()) {
+      desktop::base::logError("Replicas: %s: %s.", when, why.c_str());
+      ++failures;
+    }
+  };
+
+  auto made = runToybox({"/Desktop/Tools/mkdesktopfs", "--label", "REPLICATEST", *partition}, code,
+                        failures);
+  logOutput("mkdesktopfs", made);
+  if (!expect((code == 0) &&
+                  (made.find(std::string("mounted at ") + kReplica) != std::string::npos),
+              "the replica's partition was not formatted and mounted.")) {
+    return failures;
+  }
+
+  // A tree of each kind of object, a file with holes among them.
+  auto sent = std::string(target) + "/Sent";
+  expect(!mkdir(sent.c_str(), 0755) && !mkdir((sent + "/Inner").c_str(), 0755) &&
+             put(sent + "/One.txt", "one") && put(sent + "/Sparse.bin", "start") &&
+             put(sent + "/Sparse.bin", "end", 5 * 1024 * 1024) &&
+             put(sent + "/Inner/Two.txt", "two") && !symlink("One.txt", (sent + "/Link").c_str()) &&
+             !chmod((sent + "/One.txt").c_str(), 0600),
+         "writing what to send failed.");
+  run({"take", target, "first"});
+  expect(code == 0, "the volume was not kept.");
+  auto received = run({"send", target, "first", kReplica});
+  expect((code == 0) && (received.find("received \"first\"") != std::string::npos),
+         "the volume was not sent to the replica.");
+  same("once all of it was sent");
+
+  auto refused = open((std::string(kReplica) + "/New.txt").c_str(), O_WRONLY | O_CREAT, 0644);
+  expect((refused < 0) && ((errno == EROFS) || (errno == EACCES)), "the replica took a write.");
+  if (refused >= 0) {
+    close(refused);
+  }
+  auto listed = run({"list", kReplica});
+  expect((code == 0) && (listed.find("a replica of desktopfs:") != std::string::npos) &&
+             (listed.find("first, taken") != std::string::npos) &&
+             (listed.find("and received") != std::string::npos),
+         "the replica was not listed as one, holding what it received.");
+
+  // Changed in place, at the end and in a hole, removed, made, cloned and its mode set; sent
+  // through a file.
+  int from = -1;
+  int into = -1;
+  expect(put(sent + "/One.txt", "one, changed") &&
+             put(sent + "/Sparse.bin", "middle", 2 * 1024 * 1024) &&
+             !unlink((sent + "/Inner/Two.txt").c_str()) &&
+             put(sent + "/Inner/Three.txt", "three") &&
+             ((from = open((sent + "/Sparse.bin").c_str(), O_RDONLY)) >= 0) &&
+             ((into = open((sent + "/Copy.bin").c_str(), O_WRONLY | O_CREAT, 0644)) >= 0) &&
+             !fclone(into, from) && !chmod((sent + "/Inner").c_str(), 0700),
+         "changing what was sent failed.");
+  for (auto held : {from, into}) {
+    if (held >= 0) {
+      close(held);
+    }
+  }
+  run({"take", target, "second"});
+  expect(code == 0, "the volume was not kept a second time.");
+  auto stream = std::string("/tmp/Second.stream");
+  run({"send", target, "second", "--from", "first", stream});
+  expect(code == 0, "what changed was not sent to a file.");
+  run({"receive", stream, kReplica});
+  expect(code == 0, "the replica did not receive what changed.");
+  same("once what changed was sent");
+  run({"receive", stream, kReplica});
+  expect(code != 0, "the replica received what it has again.");
+  auto whole = std::string("/tmp/Whole.stream");
+  run({"send", target, "second", whole});
+  expect(code == 0, "all of the volume was not sent to a file.");
+  run({"receive", whole, kReplica});
+  expect(code != 0, "the replica received all of a volume while holding something.");
+  run({"forget", kReplica, "first"});
+  expect(code == 0, "the replica did not forget its oldest snapshot.");
+
+  // From the replica's newest, which the command finds.
+  expect(put(sent + "/Four.txt", "four"), "changing what was sent a third time failed.");
+  run({"take", target, "third"});
+  received = run({"send", target, "third", kReplica});
+  expect((code == 0) && (received.find("what changed since second") != std::string::npos),
+         "what changed since the replica's newest snapshot was not sent.");
+  same("once what changed was sent a second time");
+
+  for (const auto *name : {"first", "second", "third"}) {
+    run({"forget", target, name});
+    expect(code == 0, "a snapshot sent was not forgotten.");
+  }
+  unlink(stream.c_str());
+  unlink(whole.c_str());
+  std::error_code error;
+  std::filesystem::remove_all(sent, error);
+  return failures;
+}
+
 // A volume's metadata has a copy (services/storage.md#mirrored-metadata): with the block of the
 // root directory spoiled on the device, the directory reads from its copy, so a file committed in
 // it is listed and reads back as written. fsck's scrub (services/storage.md#scrubbing) then writes
@@ -32076,6 +32260,7 @@ static int useFormatting() {
   failures += keepsWhatClonesShare(kMount);
   failures += keepsWhatOrphansHeld(kMount);
   failures += keepsSnapshots(kMount);
+  failures += keepsReplicas(kMount);
   failures += readsFromCopies(kMount, *partition);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);

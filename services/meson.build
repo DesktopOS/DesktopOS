@@ -80,6 +80,9 @@ program_sources += {
     'desktopfs/power.cpp',
     'desktopfs/repair.cpp',
     'desktopfs/convert.cpp',
+    'desktopfs/send.cpp',
+    'desktopfs/receive.cpp',
+    'desktopfs/stream.cpp',
   ) + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
   # The archive, a file system already in memory: its bytes are in a pageset before the program
   # starts, so a file is a window onto that pageset and the library is not needed.
@@ -806,6 +809,9 @@ desktopfs_crashpoints = executable(
     'desktopfs/scrub.cpp',
     'desktopfs/repair.cpp',
     'desktopfs/convert.cpp',
+    'desktopfs/send.cpp',
+    'desktopfs/receive.cpp',
+    'desktopfs/stream.cpp',
     '../library/base-cpp/host.cpp',
     '../library/filesystem/memoryreader.cpp',
   ) + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
@@ -823,6 +829,12 @@ desktopfs_crashpoints = executable(
   ] + first_party_warning_flags,
 )
 test('desktopfs crash points', desktopfs_crashpoints, args: ['--workloads', '32'], timeout: 300)
+test(
+  'desktopfs send and receive',
+  desktopfs_crashpoints,
+  args: ['--send', '--workloads', '64'],
+  timeout: 300,
+)
 
 test(
   'desktopfs empty volume',

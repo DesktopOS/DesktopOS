@@ -94,13 +94,17 @@ CHECKS_SHA256 = 2
 # generation, so its blocks are under two. FEATURE_REVERTING: the next mount returns the live volume to a snapshot
 # (services/storage.md#reverting). FEATURE_NAMES_LOGGED: the intent log may hold records of names made, removed and
 # renamed and of files exchanged (services/storage.md#the-intent-log). FEATURE_SHARED: more than one file names some
-# blocks, which the shared-block table counts (services/storage.md#clones).
+# blocks, which the shared-block table counts (services/storage.md#clones). FEATURE_REPLICA: the volume is a replica,
+# made by receiving what another volume sent, which nothing else writes (services/storage.md#sending-and-receiving).
 FEATURE_MIRRORED = 1 << 0
 FEATURE_CONVERTING = 1 << 1
 FEATURE_REVERTING = 1 << 2
 FEATURE_NAMES_LOGGED = 1 << 3
 FEATURE_SHARED = 1 << 4
-KNOWN_FEATURES = FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING | FEATURE_NAMES_LOGGED | FEATURE_SHARED
+FEATURE_REPLICA = 1 << 5
+KNOWN_FEATURES = (
+    FEATURE_MIRRORED | FEATURE_CONVERTING | FEATURE_REVERTING | FEATURE_NAMES_LOGGED | FEATURE_SHARED | FEATURE_REPLICA
+)
 
 
 def partner_of(block: int, distance: int) -> int:
@@ -245,7 +249,9 @@ assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 # object and data block it has got to (services/storage.md#converting), then how many blocks the newest snapshot alone
 # holds, and with FEATURE_REVERTING the generation of the snapshot the next mount reverts to. Then the headers of the
 # volume's own structures: the object table, the object map, the free map, the snapshot table, the live volume's dead
-# list, the shared blocks and the kept list. A structure the volume does not have yet has a header of zeros.
+# list, the shared blocks and the kept list. A structure the volume does not have yet has a header of zeros. At
+# CHECKPOINT_REPLICA_OFFSET, a replica's: the UUID of the volume it copies, and with CHECKPOINT_RECEIVING those of the
+# snapshots the stream it is part way through receiving starts from and ends in. Zeros in every checkpoint this writes.
 CHECKPOINT = struct.Struct("<QH6s16sQQQQQQQHH4sQQQQ")
 CHECKPOINT_CHECK_OFFSET = 16
 
@@ -259,14 +265,17 @@ CHECKPOINT_SNAPSHOTS_OFFSET = 512
 CHECKPOINT_DEAD_OFFSET = 640
 CHECKPOINT_SHARED_OFFSET = 768
 CHECKPOINT_KEPT_OFFSET = 896
+CHECKPOINT_REPLICA_OFFSET = 1024
 
 # The checkpoint's flags. Bit 0 says every block free before the commit that wrote it had been discarded, so a mount
 # need not discard them all (services/storage.md#discarding-free-blocks); bit 1, CHECKPOINT_DAMAGED, that a scrub found
 # a block no copy of which matched its pointer (services/storage.md#scrubbing); bit 2, CHECKPOINT_COUNTED, that the
-# snapshots' counts of what each alone holds are current. Zero in every checkpoint this writes.
+# snapshots' counts of what each alone holds are current; bit 3, CHECKPOINT_RECEIVING, that a replica is part way
+# through receiving a stream. Zero in every checkpoint this writes.
 CHECKPOINT_FLAGS_OFFSET = 72
 CHECKPOINT_DAMAGED = 1 << 1
 CHECKPOINT_COUNTED = 1 << 2
+CHECKPOINT_RECEIVING = 1 << 3
 
 # One block of an intent log: magic, the generation of the checkpoint it extends, its place in the log, the block the
 # next is written to, its check, and the records and bytes after this header it holds. A block that does not carry its

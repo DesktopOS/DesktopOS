@@ -1451,25 +1451,34 @@ def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[
     return kept[:at] + install_drive(disk, True) + kept[at:]
 
 
-# The disk the suite formats with mkdesktopfs, made again for every test run, and the unique GUID of its one partition,
-# which tools/gpt.py derives from "partition:formattest", so no other disk has it. The suite is given the GUID and
-# formats nothing else. The partition starts with an ext2 superblock's magic number, as one of another system's might,
-# which mkdesktopfs formats only with --force. See services/storage.md#formatting-a-partition.
+# The disk the suite formats with mkdesktopfs, made again for every test run, and the unique GUIDs of its two
+# partitions, which tools/gpt.py derives from "partition:formattest" and "partition:replicatest", so no other disk has
+# them. The suite is given the GUIDs and formats nothing else. The first starts with an ext2 superblock's magic number,
+# as one of another system's might, which mkdesktopfs formats only with --force
+# (services/storage.md#formatting-a-partition); the second is blank, and becomes a replica of the first
+# (services/storage.md#sending-and-receiving).
 FORMAT_DISK = "Format.disk"
-FORMAT_DISK_SIZE = 64 * 1024 * 1024
+FORMAT_DISK_SIZE = 128 * 1024 * 1024
+FORMAT_PARTITION_SIZE = 62 * 1024 * 1024
 FORMAT_PARTITION = str(gpt.stable_guid("partition", "formattest"))
+REPLICA_PARTITION = str(gpt.stable_guid("partition", "replicatest"))
 EXT2_MAGIC_OFFSET = 1080
 
 
 def make_format_disk(directory: str) -> str:
-    """A fresh Format.disk: a GUID partition table and one partition, empty but for another file system's signature."""
+    """A fresh Format.disk: a GUID partition table and two partitions, one empty but for another file system's
+    signature and the other blank."""
     disk = os.path.join(directory, FORMAT_DISK)
     sectors = FORMAT_DISK_SIZE // gpt.SECTOR_SIZE
     first = 1024 * 1024 // gpt.SECTOR_SIZE
-    partition = gpt.Partition(first, sectors - 2 * first, gpt.GPT_TYPE_DATA, "Format Test", "formattest")
+    length = FORMAT_PARTITION_SIZE // gpt.SECTOR_SIZE
+    partitions = [
+        gpt.Partition(first, length, gpt.GPT_TYPE_DATA, "Format Test", "formattest"),
+        gpt.Partition(first + length, length, gpt.GPT_TYPE_DATA, "Replica Test", "replicatest"),
+    ]
     with open(disk, "wb") as handle:
         handle.truncate(FORMAT_DISK_SIZE)
-        for lba, data in gpt.guid_partition_table(sectors, [partition], "formattest"):
+        for lba, data in gpt.guid_partition_table(sectors, partitions, "formattest"):
             handle.seek(lba * gpt.SECTOR_SIZE)
             handle.write(data)
         handle.seek(first * gpt.SECTOR_SIZE + EXT2_MAGIC_OFFSET)
@@ -2131,7 +2140,7 @@ def main() -> int:
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
         if drive := format_drive(command, make_format_disk(directory)):
             command = command[: command.index("-m")] + drive + command[command.index("-m") :]
-            line = (line + " formattest=" + FORMAT_PARTITION).strip()
+            line = (line + f" formattest={FORMAT_PARTITION} replicatest={REPLICA_PARTITION}").strip()
     if arguments.install:
         line = (line + " installtest=write").strip()
     if arguments.lockup:

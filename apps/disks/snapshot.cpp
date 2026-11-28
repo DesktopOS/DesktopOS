@@ -6,21 +6,31 @@
  *   snapshot: takes, lists, forgets, mounts and reverts to snapshots
  *   Desktop Core Program
  **********************************************************/
+#include <algorithm>
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/registry.h>
+#include <base/rpc/server.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <functional>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <string>
 #include <string_view>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
 #include <time.h>
+#include <unistd.h>
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
 
 // Snapshots of a volume, through the namespace (Vfs.snapshots and the calls after it), which only a
 // program given vfs:snapshot may change, so all but `list` are run from the launcher's Run row. See
-// services/storage.md#snapshots.
+// services/storage.md#snapshots, and #sending-and-receiving for `send` and `receive`.
 namespace {
 
 constexpr const char *kProgram = "snapshot";
@@ -35,8 +45,10 @@ int usage(int status) {
       "       snapshot unmount MOUNTED\n"
       "       snapshot revert VOLUME NAME\n"
       "       snapshot revert --cancel VOLUME\n"
+      "       snapshot send VOLUME NAME [--from OLDER] TO\n"
+      "       snapshot receive FILE REPLICA\n"
       "Keeps the volume VOLUME is on, such as /User or /Volumes/Data, as it is now under NAME,\n"
-      "and lists, forgets, mounts and returns to what was kept.\n"
+      "and lists, forgets, mounts and returns to what was kept, and copies it to other volumes.\n"
       "  list     each snapshot, when it was taken and what forgetting it would free; every\n"
       "           volume's without VOLUME\n"
       "  take     keeps the volume as it is now\n"
@@ -47,6 +59,16 @@ int usage(int status) {
       "  revert   returns the volume to its newest snapshot, NAME, losing everything since; a\n"
       "           volume the system can let go of is mounted again at once, and the user\n"
       "           volume when the system next starts. --cancel takes that back until then\n"
+      "  send     copies NAME to TO: when TO is where a volume is mounted, into that volume,\n"
+      "           which becomes a replica of VOLUME, holding NAME as a snapshot of its own;\n"
+      "           otherwise to a new file at TO, as a stream that receive takes. Everything is\n"
+      "           copied, or with --from, what changed since OLDER, which the replica must have\n"
+      "           as its newest snapshot; sent to a replica, OLDER is found if not given\n"
+      "  receive  copies the stream in FILE into REPLICA, which holds nothing yet or holds the\n"
+      "           snapshot the stream starts from as its newest\n"
+      "A replica is read-only, but for receiving, forgetting and reverting. A stream cut short\n"
+      "leaves it taking only that stream, which sent again finishes, or a revert to its\n"
+      "newest snapshot undoes. A stream is not encrypted, whether or not its volume is.\n"
       "Every command but list is run from the launcher's Run row.\n");
   return status;
 }
@@ -65,13 +87,107 @@ const char *why(desktop::SystemCallError status) {
   case desktop::SystemCallError::kNoMemory:
     return "the volume is too full";
   case desktop::SystemCallError::kBusy:
-    return "it is mounted, the volume is converting to another key, or a revert is waiting";
+    return "it is mounted or being sent, the volume is converting to another key, a revert is "
+           "waiting, or it is part way through receiving another stream";
   case desktop::SystemCallError::kNoCall:
     return "its file system keeps no snapshots";
   default:
     return "it failed; the log says why";
   }
 }
+
+// What a failed receive said, for a person.
+const char *whyNotReceived(desktop::SystemCallError status) {
+  switch (status) {
+  case desktop::SystemCallError::kAccessDenied:
+    return "this program was not given vfs:snapshot, or the volume is the system's or the user "
+           "volume, locked, or on a device that cannot be written";
+  case desktop::SystemCallError::kInvalid:
+    return "that is not a stream";
+  case desktop::SystemCallError::kExists:
+    return "the volume holds files already, or the snapshot sent; a stream of everything goes "
+           "to a volume holding nothing";
+  case desktop::SystemCallError::kNotFound:
+    return "the volume's newest snapshot is not the one the stream starts from";
+  case desktop::SystemCallError::kBusy:
+    return "the volume is converting to another key, waiting to revert, or part way through "
+           "receiving another stream, which sent again finishes, or a revert to its newest "
+           "snapshot undoes";
+  case desktop::SystemCallError::kBadFormat:
+    return "the stream did not arrive whole; sending it again finishes it";
+  case desktop::SystemCallError::kNoMemory:
+    return "the volume is too full; sending it again once there is room finishes it";
+  default:
+    return "it failed; the log says why";
+  }
+}
+
+// A Stream read from what a Read gives it, until that answers nothing: a file, or another stream.
+class Forwarding : public desktop::rpc::Stream::Service {
+public:
+  using Read = std::function<desktop::base::Async<bool>(uint32_t, std::vector<uint8_t> &)>;
+  explicit Forwarding(Read read) : read_(std::move(read)) {}
+
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    std::vector<uint8_t> bytes;
+    if (!co_await read_(std::min<uint32_t>(context.params().getCount(), kMostPerReply), bytes)) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+    moved += bytes.size();
+    auto data = context.results().initData(static_cast<unsigned>(bytes.size()));
+    memcpy(data.begin(), bytes.data(), bytes.size());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled write(WriteContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  // What one reply can carry, under the kernel's 64 KiB message limit.
+  static constexpr uint32_t kMostPerReply = 32 * 1024;
+
+  uint64_t moved = 0;
+
+private:
+  Read read_;
+};
+
+// A stream a volume sends, read through its channel.
+class Sent {
+public:
+  Sent(desktop::base::Executor &executor, desktop::base::Channel channel)
+      : transport_(executor, std::move(channel), desktop::rpc::Stream::kInterfaceId),
+        stream_(transport_) {
+    transport_.start();
+  }
+  ~Sent() { transport_.close(); }
+
+  // Appends up to `count` bytes; none once the stream has ended. False if the volume could not be
+  // read.
+  desktop::base::Async<bool> read(uint32_t count, std::vector<uint8_t> &into) {
+    auto request = stream_.readRequest();
+    request.setCount(count);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    auto data = answer.results().getData();
+    into.insert(into.end(), data.begin(), data.end());
+    co_return true;
+  }
+
+private:
+  desktop::base::rpc::Client transport_;
+  desktop::rpc::Stream::Client stream_;
+};
 
 // A number of bytes as a person reads it.
 std::string sized(uint64_t bytes) {
@@ -159,22 +275,70 @@ public:
     return found;
   }
 
-  // The mount of a volume whose snapshots can change, having said why if it is not one.
-  const Mount *changeable(const std::string &named) const {
+  // The mount of a volume whose snapshots can change, having said why if it is not one: a replica,
+  // read-only as it is, if `replicas`.
+  desktop::base::Async<const Mount *> changeable(const std::string &named, bool replicas) {
     const auto *mount = mountOf(named);
     if (!mount) {
-      return nullptr;
+      co_return nullptr;
+    }
+    auto replica = false;
+    if (mount->readOnly && mount->snapshot.empty() && !mount->locked) {
+      std::vector<Snapshot> kept;
+      std::string of;
+      replica = co_await snapshots(*mount, kept, of) && !of.empty();
     }
     const char *problem = !mount->target.starts_with("/Volumes/") ? "is no volume of its own"
                           : !mount->snapshot.empty()              ? "is a snapshot"
                           : mount->locked                         ? "is locked"
-                          : mount->readOnly                       ? "is read-only"
-                                                                  : nullptr;
+                          : (replica && !replicas)
+                              ? "is a replica, whose snapshots are those it receives"
+                          : (mount->readOnly && !replica) ? "is read-only"
+                                                          : nullptr;
     if (problem) {
       fprintf(stderr, "%s: %s %s.\n", kProgram, mount->target.c_str(), problem);
+      co_return nullptr;
+    }
+    co_return mount;
+  }
+
+  struct Snapshot {
+    std::string name;
+    std::vector<uint8_t> uuid;
+    bool received = false;
+  };
+
+  // A volume's snapshots, oldest first, and what it is a replica of, empty for a volume that is
+  // not one. False if they could not be read.
+  desktop::base::Async<bool> snapshots(const Mount &mount, std::vector<Snapshot> &into,
+                                       std::string &of) {
+    auto request = vfs_->snapshotsRequest();
+    request.setTarget(mount.target.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    for (auto snapshot : answer.results().getSnapshots()) {
+      auto uuid = snapshot.getUuid();
+      into.push_back(
+          {snapshot.getName().cStr(), {uuid.begin(), uuid.end()}, snapshot.getReceived()});
+    }
+    of = answer.results().getReplicaOf().cStr();
+    co_return true;
+  }
+
+  // The mount at exactly `named`, or null.
+  const Mount *mountAt(const std::string &named) const {
+    char resolved[PATH_MAX];
+    if (!realpath(named.c_str(), resolved)) {
       return nullptr;
     }
-    return mount;
+    for (const auto &mount : mounts_) {
+      if (mount.target == resolved) {
+        return &mount;
+      }
+    }
+    return nullptr;
   }
 
   // Prints one volume's snapshots. False if they could not be read.
@@ -191,14 +355,25 @@ public:
     }
 
     auto kept = answer.results().getSnapshots();
+    std::string of = answer.results().getReplicaOf().cStr();
+    auto receiving = answer.results().getReceiving()
+                         ? ", part way through receiving a stream, which sent again finishes"
+                         : "";
     if (!kept.size()) {
-      if (!quiet) {
+      if (!quiet && of.empty()) {
         printf("%s keeps no snapshots.\n", mount.target.c_str());
+      } else if (!quiet || !of.empty()) {
+        printf("%s is a replica of %s%s, and keeps no snapshots.\n", mount.target.c_str(),
+               of.c_str(), receiving);
       }
       co_return true;
     }
 
-    printf("%s:\n", mount.target.c_str());
+    if (of.empty()) {
+      printf("%s:\n", mount.target.c_str());
+    } else {
+      printf("%s, a replica of %s%s:\n", mount.target.c_str(), of.c_str(), receiving);
+    }
     auto blockSize = answer.results().getBlockSize();
     for (auto snapshot : kept) {
       char when[64] = "an unknown time";
@@ -214,12 +389,58 @@ public:
           mounted = ", mounted at " + other.target;
         }
       }
-      printf("  %s, taken %s, holding %s alone%s%s\n", snapshot.getName().cStr(), when,
+      printf("  %s, taken %s%s, holding %s alone%s%s\n", snapshot.getName().cStr(), when,
+             snapshot.getReceived() ? " and received" : "",
              sized(snapshot.getHeldBlocks() * blockSize).c_str(), mounted.c_str(),
              snapshot.getReverting() ? ", which the volume returns to when next mounted" : "");
     }
     co_return true;
   }
+
+  // Receives what `read` gives into the volume mounted at `target`, serving it as a Stream the
+  // volume reads. The snapshot it ends in, or empty having said why not.
+  desktop::base::Async<std::string> receive(const std::string &target, Forwarding::Read read,
+                                            uint64_t &moved) {
+    auto [served, given] = desktop::base::Channel::create();
+    Forwarding forwarding(std::move(read));
+    desktop::rpc::Stream::Server server(executor_, std::move(served), forwarding);
+    server.start();
+
+    auto request = vfs_->receiveRequest();
+    request.setTarget(target.c_str());
+    request.handles.stream = std::move(given);
+    auto answer = co_await request.send();
+    server.stop();
+    moved = forwarding.moved;
+    if (!answer.ok()) {
+      fprintf(stderr, "%s: %s did not receive the stream: %s.\n", kProgram, target.c_str(),
+              whyNotReceived(answer.status()));
+      co_return std::string();
+    }
+    co_return std::string(answer.results().getSnapshot().cStr());
+  }
+
+  // A stream of the snapshot `name` of the volume mounted at `target`, since `from`; empty, having
+  // said why, if there is none.
+  desktop::base::Async<desktop::base::Channel>
+  send(const std::string &target, const std::string &name, const std::string &from) {
+    auto request = vfs_->sendRequest();
+    request.setTarget(target.c_str());
+    request.setName(name.c_str());
+    request.setFrom(from.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      fprintf(stderr, "%s: \"%s\" of %s could not be sent: %s.\n", kProgram, name.c_str(),
+              target.c_str(),
+              (answer.status() == desktop::SystemCallError::kInvalid)
+                  ? "the snapshot to send since is not older"
+                  : why(answer.status()));
+      co_return desktop::base::Channel();
+    }
+    co_return answer.handles.stream.take();
+  }
+
+  desktop::base::Executor &executor() { return executor_; }
 
 private:
   desktop::base::Executor &executor_;
@@ -227,6 +448,158 @@ private:
   std::unique_ptr<desktop::rpc::Vfs::Client> vfs_;
   std::vector<Mount> mounts_;
 };
+
+// snapshot send VOLUME NAME [--from OLDER] TO.
+desktop::base::Async<bool> send(Command &command, const std::vector<std::string> &arguments) {
+  std::string from;
+  std::vector<std::string> operands;
+  for (size_t at = 1; at < arguments.size(); ++at) {
+    if ((arguments[at] == "--from") && (at + 1 < arguments.size())) {
+      from = arguments[++at];
+    } else {
+      operands.push_back(arguments[at]);
+    }
+  }
+  if (operands.size() != 3) {
+    co_return usage(2) == 0;
+  }
+  const auto *mount = co_await command.changeable(operands[0], true);
+  if (!mount) {
+    co_return false;
+  }
+  const auto &name = operands[1];
+  const auto &to = operands[2];
+  auto source = mount->target;
+
+  // Into a volume: from the snapshot of this one that is the replica's newest, unless told.
+  const auto *replica = command.mountAt(to);
+  if (replica && (replica->target == source)) {
+    fprintf(stderr, "%s: a volume cannot be sent to itself.\n", kProgram);
+    co_return false;
+  }
+  if (replica) {
+    std::vector<Command::Snapshot> theirs;
+    std::vector<Command::Snapshot> ours;
+    std::string of;
+    std::string ignored;
+    if (!co_await command.snapshots(*replica, theirs, of) ||
+        !co_await command.snapshots(*mount, ours, ignored)) {
+      fprintf(stderr, "%s: the snapshots of %s or %s could not be read.\n", kProgram,
+              source.c_str(), replica->target.c_str());
+      co_return false;
+    }
+    if (from.empty() && !theirs.empty()) {
+      for (const auto &one : ours) {
+        if (one.uuid == theirs.back().uuid) {
+          from = one.name;
+        }
+      }
+      if (from.empty()) {
+        fprintf(stderr,
+                "%s: %s's newest snapshot, \"%s\", is none of %s's, so only all of \"%s\" "
+                "could be sent, which goes to a volume holding nothing.\n",
+                kProgram, replica->target.c_str(), theirs.back().name.c_str(), source.c_str(),
+                name.c_str());
+        co_return false;
+      }
+    }
+    if (from == name) {
+      printf("%s holds \"%s\" already.\n", replica->target.c_str(), name.c_str());
+      co_return true;
+    }
+
+    auto channel = co_await command.send(source, name, from);
+    if (!channel.valid()) {
+      co_return false;
+    }
+    Sent sent(command.executor(), std::move(channel));
+    uint64_t moved = 0;
+    auto received = co_await command.receive(
+        replica->target,
+        [&sent](uint32_t count, std::vector<uint8_t> &into) { return sent.read(count, into); },
+        moved);
+    if (received.empty()) {
+      co_return false;
+    }
+    printf("%s received \"%s\" of %s%s%s, %s.\n", replica->target.c_str(), received.c_str(),
+           source.c_str(), from.empty() ? "" : ", what changed since ", from.c_str(),
+           sized(moved).c_str());
+    co_return true;
+  }
+
+  // Into a new file, which is not left behind holding part of a stream.
+  auto descriptor = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (descriptor < 0) {
+    fprintf(stderr, "%s: %s could not be made: %s.\n", kProgram, to.c_str(), strerror(errno));
+    co_return false;
+  }
+  auto channel = co_await command.send(source, name, from);
+  auto ok = channel.valid();
+  uint64_t moved = 0;
+  if (ok) {
+    Sent sent(command.executor(), std::move(channel));
+    for (std::vector<uint8_t> bytes;; bytes.clear()) {
+      if (!co_await sent.read(Forwarding::kMostPerReply, bytes)) {
+        fprintf(stderr, "%s: %s could not be read; the log says why.\n", kProgram, source.c_str());
+        ok = false;
+        break;
+      }
+      if (bytes.empty()) {
+        break;
+      }
+      if (write(descriptor, bytes.data(), bytes.size()) != static_cast<ssize_t>(bytes.size())) {
+        fprintf(stderr, "%s: %s could not be written: %s.\n", kProgram, to.c_str(),
+                strerror(errno));
+        ok = false;
+        break;
+      }
+      moved += bytes.size();
+    }
+  }
+  ok = ok && !fsync(descriptor);
+  close(descriptor);
+  if (!ok) {
+    unlink(to.c_str());
+    co_return false;
+  }
+  printf("\"%s\" of %s%s%s is in %s, %s.\n", name.c_str(), source.c_str(),
+         from.empty() ? "" : ", what changed since ", from.c_str(), to.c_str(),
+         sized(moved).c_str());
+  co_return true;
+}
+
+// snapshot receive FILE REPLICA.
+desktop::base::Async<bool> receive(Command &command, const std::vector<std::string> &arguments) {
+  const auto *replica = command.mountAt(arguments[2]);
+  if (!replica) {
+    fprintf(stderr, "%s: no volume is mounted at %s.\n", kProgram, arguments[2].c_str());
+    co_return false;
+  }
+  auto descriptor = open(arguments[1].c_str(), O_RDONLY);
+  if (descriptor < 0) {
+    fprintf(stderr, "%s: %s could not be opened: %s.\n", kProgram, arguments[1].c_str(),
+            strerror(errno));
+    co_return false;
+  }
+  uint64_t moved = 0;
+  auto received = co_await command.receive(
+      replica->target,
+      [descriptor](uint32_t count, std::vector<uint8_t> &into) -> desktop::base::Async<bool> {
+        auto at = into.size();
+        into.resize(at + count);
+        auto got = read(descriptor, into.data() + at, count);
+        into.resize(at + static_cast<size_t>(std::max<ssize_t>(got, 0)));
+        co_return got >= 0;
+      },
+      moved);
+  close(descriptor);
+  if (received.empty()) {
+    co_return false;
+  }
+  printf("%s received \"%s\" from %s, %s.\n", replica->target.c_str(), received.c_str(),
+         arguments[1].c_str(), sized(moved).c_str());
+  co_return true;
+}
 
 desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::string> arguments,
                         int &result) {
@@ -258,7 +631,7 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
       }
     }
   } else if ((verb == "take") || (verb == "forget")) {
-    const auto *mount = command.changeable(arguments[1]);
+    const auto *mount = co_await command.changeable(arguments[1], verb == "forget");
     if (mount) {
       const auto &name = arguments[2];
       auto taking = verb == "take";
@@ -283,7 +656,7 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
       }
     }
   } else if (verb == "mount") {
-    const auto *mount = command.changeable(arguments[1]);
+    const auto *mount = co_await command.changeable(arguments[1], true);
     if (mount) {
       auto request = command.vfs().mountSnapshotRequest();
       request.setTarget(mount->target.c_str());
@@ -314,7 +687,7 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
     }
   } else if (verb == "revert") {
     auto cancelling = arguments[1] == "--cancel";
-    const auto *mount = command.changeable(arguments[cancelling ? 2 : 1]);
+    const auto *mount = co_await command.changeable(arguments[cancelling ? 2 : 1], true);
     if (mount) {
       std::string name = cancelling ? "" : arguments[2];
       auto request = command.vfs().revertRequest();
@@ -338,6 +711,10 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
         result = 0;
       }
     }
+  } else if (verb == "send") {
+    result = co_await send(command, arguments) ? 0 : 1;
+  } else if (verb == "receive") {
+    result = co_await receive(command, arguments) ? 0 : 1;
   }
 
   command.close();
@@ -359,8 +736,12 @@ int main(int argc, char *argv[], char *[]) {
     if (verb == "unmount") {
       return {2, 2};
     }
-    if ((verb == "take") || (verb == "forget") || (verb == "mount") || (verb == "revert")) {
+    if ((verb == "take") || (verb == "forget") || (verb == "mount") || (verb == "revert") ||
+        (verb == "receive")) {
       return {3, 3};
+    }
+    if (verb == "send") {
+      return {4, 6};
     }
     return {0, 0};
   };
@@ -369,7 +750,8 @@ int main(int argc, char *argv[], char *[]) {
   }
   auto [least, most] = wants(arguments[0]);
   if (!least || (arguments.size() < least) || (arguments.size() > most) ||
-      ((arguments[0] != "revert") && (arguments.size() > 1) && arguments[1].starts_with("-"))) {
+      ((arguments[0] != "revert") && (arguments[0] != "send") && (arguments.size() > 1) &&
+       arguments[1].starts_with("-"))) {
     return usage(2);
   }
 

@@ -6,6 +6,7 @@
  *   Running a file system service
  *   Desktop File System Library
  **********************************************************/
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -28,7 +29,10 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <string.h>
 #include <string>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
 #include <utility>
 #include <vector>
 #include <volume.capnp.h>
@@ -46,6 +50,91 @@
 // that reads a new format is this plus a decoder plus a manifest entry, and nothing else.
 namespace desktop::filesystem {
 namespace {
+
+// A stream a format sends (Format::send), served as a Stream that answers reads, made as they ask:
+// one read takes the format's next pieces until it has as many bytes as were asked for, or the
+// stream has ended, when it answers what it has, and nothing after that. Holds the snapshots sent
+// until the reader closes its channel.
+class SendStream : public rpc::Stream::Service {
+public:
+  explicit SendStream(std::unique_ptr<Sending> sending) : sending_(std::move(sending)) {}
+
+  // What one reply can carry, under the kernel's 64 KiB message limit, as a descriptor's Stream
+  // answers (library/base-cpp/spawn.cpp).
+  static constexpr uint32_t kMostPerReply = 32 * 1024;
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto count = std::min(context.params().getCount(), kMostPerReply);
+    while ((held_.size() - at_ < count) && !ended_) {
+      if (at_) {
+        held_.erase(held_.begin(), held_.begin() + static_cast<long>(at_));
+        at_ = 0;
+      }
+      auto before = held_.size();
+      if (failed_ || !co_await sending_->next(held_)) {
+        failed_ = true;
+        context.fail(SystemCallError::kUnexpected);
+        co_return;
+      }
+      ended_ = held_.size() == before;
+    }
+
+    auto moved = std::min<size_t>(count, held_.size() - at_);
+    auto data = context.results().initData(static_cast<unsigned>(moved));
+    memcpy(data.begin(), held_.data() + at_, moved);
+    at_ += moved;
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled write(WriteContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  // Always ready: a read waits only for the volume.
+  base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.reply();
+    co_return;
+  }
+
+private:
+  std::unique_ptr<Sending> sending_;
+  std::vector<uint8_t> held_;
+  size_t at_ = 0;
+  bool ended_ = false;
+  bool failed_ = false;
+};
+
+// A stream to receive (Format::receive), read from a channel speaking Stream.
+class StreamIncoming : public Incoming {
+public:
+  StreamIncoming(base::Executor &executor, ChannelHandle channel)
+      : transport_(executor, base::Channel(channel), rpc::Stream::kInterfaceId),
+        stream_(transport_) {
+    transport_.start();
+  }
+  ~StreamIncoming() override { transport_.close(); }
+
+  StreamIncoming(const StreamIncoming &) = delete;
+  StreamIncoming &operator=(const StreamIncoming &) = delete;
+
+  base::Async<bool> read(size_t wanted, std::vector<uint8_t> &into) override {
+    auto request = stream_.readRequest();
+    request.setCount(static_cast<uint32_t>(std::min<size_t>(wanted, SendStream::kMostPerReply)));
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    auto data = answer.results().getData();
+    into.insert(into.end(), data.begin(), data.end());
+    co_return true;
+  }
+
+private:
+  base::rpc::Client transport_;
+  rpc::Stream::Client stream_;
+};
 
 class Mounter : public rpc::FileSystem::Service {
 public:
@@ -256,8 +345,62 @@ public:
       listed[index].setHeldBlocks(kept[index].held);
       listed[index].setMounted(kept[index].mounted);
       listed[index].setReverting(kept[index].reverting);
+      listed[index].setUuid(capnp::Data::Reader(kept[index].uuid.data(), kept[index].uuid.size()));
+      listed[index].setReceived(kept[index].received);
     }
 
+    Replica replica;
+    if (known->volume->replica(replica)) {
+      context.results().setReplicaOf(replica.of.c_str());
+      context.results().setReceiving(replica.receiving);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled send(SendContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    std::unique_ptr<Sending> sending;
+    if (auto status = co_await known->volume->send(context.params().getName().cStr(),
+                                                   context.params().getFrom().cStr(), sending);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.handles.stream =
+        base::Channel(streams_.serve(std::make_unique<SendStream>(std::move(sending))));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled receive(ReceiveContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    auto channel = context.paramHandles.stream.take();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!channel.valid()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    StreamIncoming stream(executor_, channel.release());
+    std::string snapshot;
+    if (auto status = co_await known->volume->receive(stream, snapshot);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    desktop::base::logInfo("%s received \"%s\".", wanted.c_str(), snapshot.c_str());
+    context.results().setSnapshot(snapshot.c_str());
     context.reply();
     co_return;
   }
@@ -615,6 +758,9 @@ private:
 
   std::vector<std::unique_ptr<Mounted>> mounted_;
   std::vector<std::unique_ptr<Volume>> retired_;
+
+  // Streams being sent, each until its reader closes its channel.
+  ServedChannels<SendStream, rpc::Stream::Server> streams_{executor_};
 };
 
 } // namespace

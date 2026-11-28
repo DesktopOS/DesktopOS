@@ -11,6 +11,7 @@
 #include "desktopfs.h"
 
 #include <filesystem/format.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -56,9 +57,9 @@ public:
   base::Async<bool> verify(Reader &reader) override;
   std::string seal() const override;
 
-  // A sealed volume, which nothing may write, and a snapshot mounted as a volume. See
-  // Format::readOnly.
-  bool readOnly() const override { return superblock_.sealed() || snapshotOf_; }
+  // A sealed volume, which nothing may write, a snapshot mounted as a volume, and a replica, which
+  // only receive() writes. See Format::readOnly.
+  bool readOnly() const override { return superblock_.sealed() || snapshotOf_ || replica_; }
 
   // An encrypted volume, whose newest checkpoint is under a key: everything but the superblock,
   // the key area and the checkpoints' clear part. See services/encryption-proposal.md.
@@ -157,6 +158,16 @@ public:
   base::Async<SystemCallError> openSnapshot(Reader &reader, const std::string &name,
                                             std::unique_ptr<Format> &into) override;
   void detached() override;
+
+  // Streams of snapshots, and replicas made by receiving them. See
+  // services/storage.md#sending-and-receiving, send.cpp and receive.cpp.
+  base::Async<SystemCallError> send(Reader &reader, const std::string &name,
+                                    const std::string &from,
+                                    std::unique_ptr<Sending> &into) override;
+  base::Async<SystemCallError> receive(Reader &reader, Incoming &from,
+                                       const std::function<void()> &starting,
+                                       std::string &snapshot) override;
+  bool replica(Replica &into) const override;
 
   // See services/storage.md#scrubbing and scrub.cpp, and #repairing and repair.cpp.
   base::Async<bool> scrub(Reader &reader, bool asked, bool writable, ScrubReport &into) override;
@@ -1317,6 +1328,30 @@ private:
 
   // What probe() reads of a snapshot: its table and root, with everything else the live volume's.
   base::Async<bool> probeSnapshot(Reader &reader);
+
+  // Keeps the volume as its last commit left it, under `kept`'s name, time, kind and identity,
+  // with committing_ held: writes the snapshot table and commits it. snapshot() and receive() end
+  // here.
+  base::Async<SystemCallError> keep(Reader &reader, desktopfs::Snapshot kept);
+
+  // A stream being sent (send()), which reads this volume. See send.cpp.
+  class Sender;
+
+  // The snapshots streams are being sent from or since, by generation, each with how many streams:
+  // none can be forgotten until they end.
+  std::map<uint64_t, uint32_t> sending_;
+
+  // A replica's: the volume whose stream it last received, and whether it is part way through
+  // receiving one, and which, as the checkpoint records them (Checkpoint::replicaOf and the rest).
+  // Every commit writes them. See services/storage.md#sending-and-receiving.
+  bool replica_ = false;
+  uint8_t replicaOf_[desktopfs::kUuidSize] = {};
+  bool receiving_ = false;
+  uint8_t receivingFrom_[desktopfs::kUuidSize] = {};
+  uint8_t receivingTo_[desktopfs::kUuidSize] = {};
+
+  // A stream being received (receive()). See receive.cpp.
+  class Receiver;
 
   // The leaves last walked to, least recently used first, at most kCachedLeaves. Several, since
   // fills and a prefetch of one file take turns with each other and with other files' fills, and

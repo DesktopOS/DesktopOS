@@ -17,7 +17,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, what the newest [snapshot](#snapshots) alone holds and a [revert](#reverting) the next mount makes, and the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and the [shared-block table](#clones) |
+| Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, what the newest [snapshot](#snapshots) alone holds and a [revert](#reverting) the next mount makes, the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and the [shared-block table](#clones), and on a [replica](#sending-and-receiving), the volume it copies and the stream it is part way through receiving |
 | Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
 | Objects 0 and 1 | Never allocated |
@@ -33,8 +33,9 @@ refuses a volume using one it does not know: `kFeatureMirrored`, for
 [mirrored metadata](#mirrored-metadata), `kFeatureConverting`, for a volume part way through
 [converting](#converting) to another key, `kFeatureReverting`, for one that is to
 [revert](#reverting) to a snapshot when next mounted, `kFeatureNamesLogged`, for an [intent
-log](#the-intent-log) that may hold records of names, and `kFeatureShared`, for one whose files
-[share blocks](#clones).
+log](#the-intent-log) that may hold records of names, `kFeatureShared`, for one whose files
+[share blocks](#clones), and `kFeatureReplica`, for a [replica](#sending-and-receiving), which
+only receiving writes.
 
 The root area is kept twice so a bad sector in one copy leaves the other. Probing
 reads block 0, and reads the superblock's copy in the partition's last block only
@@ -546,8 +547,8 @@ length, modification time and the header flags that say how the tree is stored, 
 two, so a commit takes both or neither (`swapContents`). Each keeps its number, birth, parent,
 mode and creation time. Both are marked as rewritten, which advances their `contents` generation
 ([File versions](#file-versions)), and as grafted, which stamps the header's `grafted` generation
-with the commit that publishes them, for [send](desktopfs-format-proposal.md#send-and-receive) to
-tell a file that took another's blocks. Nothing is copied: a draft exchanged with a file gives it
+with the commit that publishes them, for a stream to tell a file that took another's blocks
+([Sending and receiving](#sending-and-receiving)). Nothing is copied: a draft exchanged with a file gives it
 the blocks the draft was written to, and takes the file's, which go when it is released, or wait on
 a dead list or the kept list, as any orphan's do.
 
@@ -796,8 +797,9 @@ writes each file whole, so clones it rewrites no longer share.
 
 A snapshot keeps the volume as a checkpoint had it: a record in the snapshot table with a name,
 any valid file name, the generation and object table of that checkpoint, when it was taken, a
-random UUID of its own and who took it, and its dead list (below). The UUID and a source UUID are
-for [send and receive](desktopfs-format-proposal.md#send-and-receive), which do not exist yet.
+random UUID of its own and who took it, and its dead list (below). A stream
+[sent](#sending-and-receiving) from it names it by the UUID, and one received records the UUID of
+the snapshot its stream started from.
 `FileSystem.snapshot`, `snapshots`, `forget`, `openSnapshot` and `revert`
 ([filesystem.capnp](filesystem.capnp)) take, list, drop, mount and revert to them, and the
 `snapshot` command does through the namespace ([The snapshot command](#the-snapshot-command)). A
@@ -926,15 +928,19 @@ snapshot list
 snapshot take /User before-the-upgrade
 snapshot mount /User before-the-upgrade
 snapshot revert /User before-the-upgrade
+snapshot send /User before-the-upgrade /Volumes/Backup
 ```
 
-`list` prints each snapshot, when it was taken, what forgetting it would free, where it is mounted,
-and whether the volume returns to it, for every volume or the one named; `take`, `forget`, `mount`,
-`unmount`, and `revert`, with `--cancel` to take a revert back, change them. Listing needs only
+`list` prints each snapshot, when it was taken, whether it was received, what forgetting it would
+free, where it is mounted, and whether the volume returns to it, and what a replica copies, for
+every volume or the one named; `take`, `forget`, `mount`, `unmount`, and `revert`, with `--cancel`
+to take a revert back, change them; `send` and `receive` copy them to other volumes
+([Sending and receiving](#sending-and-receiving)). Listing needs only
 the mount, as `Vfs.space` does. Everything else needs `vfs:snapshot`, which only the command and
 the suite declare and a command line does not pass on, since forgetting and reverting lose what
-a snapshot was kept for, so it is run from the launcher's Run row
-([bounded launches](../library/loader.md#bounded-launches)).
+a snapshot was kept for and a stream holds every file of a volume, so it is run from the
+launcher's Run row ([bounded launches](../library/loader.md#bounded-launches)). The files `send`
+writes and `receive` reads are opened by the command, with what the Run row gives it.
 
 ### Testing snapshots
 
@@ -946,6 +952,127 @@ older. It leaves `kept-across-boots`, which the next run finds read back from th
 mounts a snapshot and reads what the volume held when it was taken, with no file written after it
 and no write taken; forgets it while it is mounted; and reverts the volume, which comes back
 mounted again with what was written since gone and its space returned.
+
+## Sending and receiving
+
+A snapshot is copied to another desktopfs volume as a *stream*: everything it holds, or only what
+changed since an older snapshot the other volume holds already, so a copy kept current costs what
+changed rather than the volume ([send.cpp](desktopfs/send.cpp)). The volume receiving it becomes a
+*replica* of the one sending, holding the snapshot as one of its own
+([receive.cpp](desktopfs/receive.cpp)). ZFS's `zfs send -i` and Btrfs's `btrfs send -p` work the
+same way. Backups built on this, which keep a replica current and thin its snapshots, are proposed
+in [desktopfs-format-proposal.md](desktopfs-format-proposal.md#send-and-receive).
+
+### Streams
+
+A stream is records, each its kind and length and what the kind holds, laid out in
+[stream.h](desktopfs/stream.h):
+
+- **the start:** the UUID of the volume sending, the snapshot sent, with its UUID, generation, time
+  and name, and the UUID of the snapshot the stream starts from, zeros for one of everything;
+- **an object** that differs from what the snapshot it starts from has at its number, in order of
+  number: its number, type, flags, mode, length, times and parent, followed by its blocks, each with
+  its index, how it is stored (the flags of a [compressed chunk](#compression-and-sealing)'s first
+  block) and its XXH3-128, and by runs of its blocks that are holes;
+- **a removal** of a number the older snapshot has and the one sent does not;
+- **the end:** how many records came before it, and a SHA-256 over them.
+
+Nothing of the sending volume's own layout is in a stream: no block numbers, births or generations,
+and every block is in the clear, whatever key it is stored under. Each object record says how the
+object differs: it is **new**, which replaces whatever has the number, as one the older snapshot
+lacks or one born again under a reused number is; its **contents** were all replaced, as an
+[exchange](#exchanging-contents) or a [clone](#clones) since the older snapshot replaces them, which
+its `grafted` generation says; or it **changed**, and only what changed follows. The first two are
+sent whole; a stream of everything sends every object so, and the root's contents.
+
+What changed is found without reading the rest. A node is never born earlier than what it names, so
+a walk of the sent snapshot's object table and trees skips every node and block born no later than
+the older snapshot: an object table block born no later is that snapshot's block too, holding the
+same objects, and so is any node of a tree. An object changed since then (its `changed`
+generation) sends the blocks born since, and the holes in each node written since, which may have
+been blocks before. Each slot of a table block written since is compared with the older snapshot's
+slot. So a stream costs reading what changed, not the volume.
+
+`DesktopFormat::send` holds both snapshots while the stream exists, so forgetting either is `kBusy`
+until it is closed, and reads through the volume's own reader, every block checked against its
+pointer: a block that does not match ends the stream unfinished.
+
+### Replicas
+
+A replica keeps the sending volume's object numbers, so a directory's blocks arrive as they are and
+name the same objects, and has its own placement, generations and births, written under its own key
+if it has one. Its checkpoint records `kFeatureReplica` and the UUID of the volume whose stream it
+last received (`Checkpoint::replicaOf`), and a mount serves it read-only. Its format still writes
+for itself: receiving, forgetting snapshots, reverting, and the copies `fsck` repairs. It takes no
+snapshot of its own (`kAccessDenied`), since the next stream starts from its newest.
+
+A stream of everything goes to a volume holding nothing but its root, with no snapshots. Any other
+goes to a replica whose newest snapshot has the UUID the stream starts from. A received snapshot is
+named, dated and identified as the one sent (`kSnapshotReceived`, with the UUID its stream started
+from in `Snapshot::source`), so a stream sent on from a replica, or back to the volume it copies,
+starts from a snapshot the receiver knows by the same UUID. A stream whose snapshot the volume has,
+by name or UUID, is refused (`kExists`).
+
+Receiving takes the records as they arrive. A new object takes its number, past the end of the
+table if it must, after whatever had it is freed; the others are loaded and given the header sent,
+with what lies past a shorter length freed. Blocks go to blocks of the replica's own, a file's a run
+of up to 64 at a time placed as writeback places a file, anything else's mirrored as metadata is,
+and are checked against their XXH3-128 as they arrive. A commit every 8,192 blocks publishes what
+came so far and lets go of the block lists of objects done with. The end's count and digest are
+checked before the commit that takes the snapshot.
+
+Each record says what an object is to be, not how to change it, so a stream applied again from its
+start ends as applying it once does. A replica records the stream it is receiving, with the UUIDs of
+the snapshots it starts from and ends in (`kCheckpointReceiving`), in a commit before it changes
+anything, and the commit taking the snapshot clears it. Until then it takes no other stream
+(`kBusy`): a stream cut short, damaged or stopped part way leaves a replica that receives the same
+stream again, which finishes it, or [reverts](#reverting) to its newest snapshot, which undoes it
+and the record. A replica part way through its first stream has no snapshot to revert to: the
+stream is sent again, or the volume formatted again.
+
+`FileSystem.send` serves a stream as a `Stream` that answers reads, and `FileSystem.receive` reads
+one from a `Stream` it is given ([filesystem.capnp](filesystem.capnp)). `Vfs.send` and `Vfs.receive`
+([vfs.capnp](vfs/vfs.capnp)) need `vfs:snapshot`, since a stream holds every file of a volume.
+Once the format has taken a stream, every file and directory served from the volume before answers
+`kCanceled`, as on a volume that went (`Volume::receive`), and the VFS withdraws the mount and mounts
+it again once the stream ends, whole or not. It refuses the system and user volumes.
+
+The `snapshot` command sends a snapshot into a volume mounted at a path, or to a new file, and
+receives a file into a volume:
+
+```sh
+snapshot send /User today /Volumes/Backup
+snapshot send /User today --from yesterday /Volumes/Stick/today.stream
+snapshot receive /Volumes/Stick/today.stream /Volumes/Backup
+```
+
+Sending into a replica without `--from` starts from the sending volume's snapshot with the UUID of
+the replica's newest, or sends everything to a replica with no snapshots.
+
+What is not built:
+
+- **Encrypted streams.** A stream is in the clear, so one in a file holds the files of an encrypted
+  volume unencrypted. The proposal encrypts one written to a file under a key from the person's.
+- **Sharing.** A stream carries no record of the blocks files [share](#clones), so a replica stores
+  a shared block once for each file that names it.
+- **Background scrubs of replicas,** which start after the writeback timer's commit, and nothing
+  writes a replica. `fsck` scrubs one, and repairs its copies.
+- **A writable replica.** Nothing turns a replica back into an ordinary volume; what it holds is
+  copied out of it, or of its mounted snapshots, as from any volume. Nor is a replica's key
+  changed once it is one: [converting](#converting) it is refused.
+- **Measurements.** A stream moves between processes 32 KiB per `Stream.read`, through the
+  `snapshot` command when it goes from one volume to another. Its throughput is unmeasured.
+
+`desktopfs-crashpoints --send` ([crash points](../fuzzing.md#desktopfs-crash-points)) sends a
+snapshot of a volume a random workload made, with a file three tree levels deep, a clone and an
+exchange, to an empty volume, and then what changed by a second, and reads the replica whole each
+time against the snapshot sent: every name and inode, mode, time, length and byte. It also stops the
+second receive after each of its flushes and every seventh of its requests, and cuts its stream
+short, and receives it again; and has a repair of each replica find nothing to do. `keepsReplicas`, in `useFormatting`, does the same
+through the `snapshot` command between `Format.disk`'s two partitions: a stream of everything into
+the replica, one of what changed through a file, a third into it from the newest snapshot the
+command finds, comparing the trees each time; it also checks the replica refuses writes, a stream
+it has, and one of everything.
 
 ## Removed open files
 
@@ -1428,10 +1555,11 @@ any mount of it, then:
    mount's identity is the one written.
 
 `useFormatting` in [testsuite.cpp](../apps/testsuite/testsuite.cpp) formats the
-partition of `Format.disk`, a blank disk `tools/run.py` attaches to a test run's
-machine beside its data volume and names to the suite as `formattest=` with its
-unique GUID. The suite formats no other, and a run without one, such as a network
-boot, skips the test.
+partitions of `Format.disk`, a blank disk `tools/run.py` attaches to a test run's
+machine beside its data volume and names to the suite as `formattest=` and, for a
+[replica](#sending-and-receiving), `replicatest=`, with their unique GUIDs. The
+suite formats no other, and a run without them, such as a network boot, skips the
+test.
 
 ## The system and user volumes
 

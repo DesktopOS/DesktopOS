@@ -91,7 +91,7 @@ public:
 
   // Takes, lists, forgets and reverts to snapshots, written back first, as Format::snapshot and
   // the rest do. kNoCall from a format without snapshots, and kAccessDenied for a volume that is
-  // read-only or locked.
+  // locked, or read-only and not a replica, which takes no snapshot but forgets and reverts.
   base::Async<SystemCallError> snapshot(const std::string &name);
   base::Async<bool> listSnapshots(std::vector<SnapshotInfo> &into);
   base::Async<SystemCallError> forgetSnapshot(const std::string &name);
@@ -100,6 +100,15 @@ public:
   // A format reading the snapshot `name` as a volume of its own, for a Volume over another reader
   // of the same device to serve; see Format::openSnapshot.
   base::Async<SystemCallError> openSnapshot(const std::string &name, std::unique_ptr<Format> &into);
+
+  // A stream of a snapshot, and receiving one, which makes the volume a replica: read-only from
+  // then on, with every file and directory served before answering kCanceled and the root served
+  // afresh. Forgetting snapshots, reverting and scrubbing still write a replica. See Format::send
+  // and Format::receive, and services/storage.md#sending-and-receiving.
+  base::Async<SystemCallError> send(const std::string &name, const std::string &from,
+                                    std::unique_ptr<Sending> &into);
+  base::Async<SystemCallError> receive(Incoming &from, std::string &snapshot);
+  bool replica(Replica &into) const;
 
   // Writes every dirty page and the format's metadata to the device and waits for the device
   // barrier: fsync() for the whole volume.

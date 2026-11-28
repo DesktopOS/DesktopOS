@@ -145,6 +145,9 @@ constexpr size_t kCheckSnapshots = 512;
 constexpr size_t kCheckDead = 640;
 constexpr size_t kCheckShared = 768;
 constexpr size_t kCheckKept = 896;
+constexpr size_t kCheckReplicaOf = 1024;
+constexpr size_t kCheckReceivingFrom = 1040;
+constexpr size_t kCheckReceivingTo = 1056;
 static_assert(kCheckKept + kObjectHeaderSize <= kBlockSize);
 
 constexpr size_t kHeaderType = 0;
@@ -236,9 +239,9 @@ Check checkExcept(const uint8_t *block, size_t at) {
   memset(copy + at, 0, 16);
   return check(copy);
 }
+} // namespace
 
-// The volume UUID in hexadecimal, as identifier() returns it. Formatted here rather than with
-// printf so this file only deals in bytes.
+// Formatted here rather than with printf so this file only deals in bytes.
 std::string formatUuid(const uint8_t *at) {
   static constexpr char kDigits[] = "0123456789abcdef";
   static constexpr unsigned kDashes[] = {4, 6, 8, 10};
@@ -259,7 +262,6 @@ std::string formatUuid(const uint8_t *at) {
 
   return text;
 }
-} // namespace
 
 Check check(const uint8_t block[kBlockSize]) {
   // XXH3's path for inputs longer than 240 bytes, which every block is: rounds of 16 stripes, each
@@ -578,6 +580,9 @@ bool readCheckpointBody(const uint8_t *block, Checkpoint &into) {
   into.convertIndex = read64(block + kCheckConvertIndex);
   into.held = read64(block + kCheckHeld);
   into.revert = read64(block + kCheckRevert);
+  memcpy(into.replicaOf, block + kCheckReplicaOf, kUuidSize);
+  memcpy(into.receivingFrom, block + kCheckReceivingFrom, kUuidSize);
+  memcpy(into.receivingTo, block + kCheckReceivingTo, kUuidSize);
 
   // A revert recorded without the feature, or the feature with none, is no checkpoint any writer
   // made either.
@@ -591,6 +596,17 @@ bool readCheckpointBody(const uint8_t *block, Checkpoint &into) {
   if (converting
           ? (into.convertFrom == into.convertTo)
           : (into.convertFrom || into.convertTo || into.convertObject || into.convertIndex)) {
+    return false;
+  }
+
+  // A replica names what it copies, and only a replica receives, into a snapshot it names.
+  auto zero = [](const uint8_t *uuid) {
+    return std::all_of(uuid, uuid + kUuidSize, [](uint8_t byte) { return !byte; });
+  };
+  auto replica = (into.features & kFeatureReplica) != 0;
+  auto receiving = (into.flags & kCheckpointReceiving) != 0;
+  if ((replica == zero(into.replicaOf)) || (receiving && !replica) ||
+      (receiving == zero(into.receivingTo)) || (!receiving && !zero(into.receivingFrom))) {
     return false;
   }
 
@@ -644,6 +660,9 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   writeObjectHeader(block + kCheckDead, from.dead);
   writeObjectHeader(block + kCheckShared, from.shared);
   writeObjectHeader(block + kCheckKept, from.kept);
+  memcpy(block + kCheckReplicaOf, from.replicaOf, kUuidSize);
+  memcpy(block + kCheckReceivingFrom, from.receivingFrom, kUuidSize);
+  memcpy(block + kCheckReceivingTo, from.receivingTo, kUuidSize);
 
   // Over the block with the check field zeroed, as it already is.
   writeCheck(block + kCheckCheck, check(block));

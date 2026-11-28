@@ -11,8 +11,8 @@ foreach build, options : library_builds
   filesystem_library = static_library(
     options['prefix'] + 'filesystem',
     files('reader.cpp', 'service.cpp', 'volume.cpp'),
-    # The interface headers end with their generated .calls.h, and the four schemas
-    # this speaks are written by targets of their own.
+    # The interface headers end with their generated .calls.h, and the schemas this
+    # speaks are written by targets of their own.
     sources: system_call_generated_headers + [
       capnp_generated['filesystem'][0],
       capnp_rpc_generated['filesystem'],
@@ -22,6 +22,8 @@ foreach build, options : library_builds
       capnp_rpc_generated['block'],
       capnp_generated['service_registry'][0],
       capnp_rpc_generated['service_registry'],
+      capnp_generated['terminal'][0],
+      capnp_rpc_generated['terminal'],
     ],
     c_args: filesystem_library_flags + first_party_warning_flags + options['flags'],
     cpp_args: filesystem_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],

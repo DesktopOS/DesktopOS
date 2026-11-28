@@ -10,9 +10,10 @@ checked on every read; [compression](#compression) a chunk at a time, written by
 [mirrored metadata](#mirrored-metadata); [the scrub and repair](#repair-and-scrubbing);
 [delayed allocation](#delayed-allocation); [snapshots](#snapshots) that can be mounted and
 reverted to; [safe saves](#safe-saves-exchange-and-drafts) through drafts and exchanges, with
-the intent log's records of changes to names; and [clones](#clones). The first seven phases are
-therefore done, but for Settings showing damage. Everything else here is proposed. Every existing volume is refused under a new version and
-has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
+the intent log's records of changes to names; [clones](#clones); and [send and
+receive](#send-and-receive), with replicas. The first eight phases are therefore done, but for
+Settings showing damage. Everything else here is proposed, backups among it. Every existing volume
+is refused under a new version and has to be formatted again, so this plans one breaking change. It covers everything now planned that needs room on the volume, so
 later features only start using that room. It also plans the features themselves:
 
 - redundancy and a repair tool;
@@ -202,7 +203,7 @@ A snapshot record grows to 1 KiB. Besides the generation, time, table and dead l
 - **a name**, any valid file name;
 - **a UUID**, which names the snapshot across volumes for send and receive;
 - **a kind**: taken by a person, automatic, or received;
-- **the source snapshot's UUID**, for a received snapshot;
+- **for a received snapshot, the UUID of the snapshot its stream started from**;
 - **the blocks only it holds**, kept current as dead lists merge, so the volume can say what
   forgetting it would free.
 
@@ -363,31 +364,30 @@ table do the same. OpenZFS's table also counts only the blocks that are shared.
 
 ### Send and receive
 
-A node is never born earlier than what it names, since a change rewrites every node above it.
-Everything born after a generation is therefore found by walking only the nodes born after it, and a
-stream from one snapshot to a later one costs in proportion to what changed between them, not to the
-volume.
+Built, as [storage.md](storage.md#sending-and-receiving) describes: streams of everything a snapshot
+holds or of what changed since an older one, found by walking only the nodes born since; replicas,
+which keep the source's object numbers and are mounted read-only; `FileSystem.send` and `receive`,
+`Vfs.send` and `receive`, and `snapshot send` and `receive`. Where it differs from what was first
+proposed:
 
-- **What a stream holds**, for each object, in number order:
-  - **An object that changed since the older snapshot:** its header, and its blocks born after that
-    snapshot.
-  - **An object born or grafted since then:** all of it. An exchange or clone gives a file blocks
-    older than the snapshot that the file did not hold then.
-  - **An object the older snapshot had that is gone, or whose number was reused:** a removal.
-  - **Directories:** their changed blocks as they are, since a replica's directories match the
-    source byte for byte.
+- **A received snapshot keeps the UUID of the snapshot sent**, as ZFS's received snapshots keep
+  their GUIDs, rather than recording it as its source. So a stream sent on from a replica, or back,
+  starts from a snapshot the receiver knows by the same UUID. Its source field records the UUID the
+  stream started from.
+- **A replica part way through a stream takes only that stream** until it ends, which applied again
+  from its start finishes it, rather than reverting to its newest snapshot before the next. A stream
+  says what each object is to be, so applying it twice changes nothing, and a revert, which a mount
+  makes, still undoes one cut short.
+- **A replica's format still writes**: forgetting its snapshots, reverting and repairing copies,
+  which thinning a backup's snapshots needs. It takes no snapshot of its own.
+- **Streams are not encrypted.** Sending reads through the source's key, and a replica encrypts
+  under its own, as proposed; a stream written to a file is in the clear, where this proposed
+  encrypting it as a whole under a key from the person's key, unless a clear one was asked for.
+- **A replica stores what clones share once for each file**, since a stream carries no record of
+  sharing.
 
-  A full stream is a stream from nothing.
-- **A replica** is a volume made by receiving a full stream, and keeps the source's object numbers.
-  It is mounted read-only. A stream received into it ends in a snapshot that records the source
-  snapshot's UUID. An incremental stream names the source snapshot it starts from, and is refused
-  unless the replica's newest snapshot was received from that snapshot. A replica changed since that
-  snapshot reverts to it first.
-- **Encryption.** Sending reads through the source's key. The replica encrypts under its own key,
-  which unlocks with the person's like any other volume's. A stream written to a file is encrypted
-  as a whole under a key from the person's key, unless a clear one is asked for.
-
-ZFS (`zfs send -i`) and Btrfs (`btrfs send -p`) work the same way. **Backups** are built on this:
+ZFS (`zfs send -i`) and Btrfs (`btrfs send -p`) work the same way. **Backups**, proposed, are built
+on this:
 
 - a backup disk is a replica of `/User`;
 - it receives a stream every hour and keeps snapshots, thinned to hourly for a day, daily for a
@@ -637,8 +637,9 @@ Each can be tested and committed by itself:
 7. **Clones:** the shared-block table, cloning in Files and `cp`, and a test that removing either
    file keeps the other's contents and frees the blocks once both are gone. Built, with `useClones`
    and `keepsWhatClonesShare`.
-8. **Send and receive:** streams, replicas, and `snapshot send` and `receive`. The suite sends a
-   volume to `Format.disk`, changes it, sends the difference, and compares.
+8. **Send and receive:** streams, replicas, and `snapshot send` and `receive`. Built, with
+   `keepsReplicas` in the suite, which sends a volume on `Format.disk` to the disk's second
+   partition, changes it, sends the difference, and compares, and `desktopfs-crashpoints --send`.
 9. **Compression of writable files**, built only if the [measurements made
    first](#compressing-writable-files) show it is faster on the laptop.
 
