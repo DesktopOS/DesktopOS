@@ -90,7 +90,7 @@ as_user() {
 # Tools this script uses and the Arch packages that provide them.
 missing=()
 for pair in iasl:acpica acpidump:acpica dmidecode:dmidecode lspci:pciutils lsusb:usbutils \
-    cpuid:cpuid turbostat:turbostat i2cdetect:i2c-tools edid-decode:v4l-utils nvme:nvme-cli \
+    turbostat:turbostat i2cdetect:i2c-tools edid-decode:v4l-utils nvme:nvme-cli \
     fwupdmgr:fwupd libinput:libinput python3:python alsactl:alsa-utils efibootmgr:efibootmgr \
     tpm2_getcap:tpm2-tools boltctl:bolt upower:upower; do
   have "${pair%%:*}" || missing+=("${pair##*:}")
@@ -250,15 +250,41 @@ msrs() {
   done
 }
 
+read_cpuid() {
+  dd if="/dev/cpu/$1/cpuid" bs=16 count=1 iflag=skip_bytes skip=$((($3 << 32) | $2)) status=none 2>/dev/null | od -An -tx4 | xargs
+}
+
+# Every CPUID leaf on every processor, as eax ebx ecx edx, through the kernel's cpuid device:
+# leaf 0x1a says which kind of core each is, 6 its power-management features (HWP, HFI and
+# Thread Director among them), 0x1f the topology. Leaves with subleaves are read to the count
+# below, which covers what these processors report.
+cpuid_leaves() {
+  local cpu leaf subleaf last maximum base
+  modprobe cpuid 2>/dev/null
+  for cpu in $(ls /dev/cpu | grep -E '^[0-9]+$' | sort -n); do
+    for base in 0 $((0x80000000)); do
+      maximum=$(read_cpuid "$cpu" "$base" 0 | awk '{print $1}')
+      [ -n "$maximum" ] || continue
+      for ((leaf = base; leaf <= 0x$maximum && leaf < base + 0x40; leaf++)); do
+        case $leaf in
+          4|24) last=7 ;; 7|11|31) last=5 ;; 13) last=19 ;; 15|16|18|23|27|35) last=3 ;;
+          20|29|30|32|36) last=1 ;; *) last=0 ;;
+        esac
+        for ((subleaf = 0; subleaf <= last; subleaf++)); do
+          printf 'cpu%s 0x%08x.%d: %s\n' "$cpu" "$leaf" "$subleaf" "$(read_cpuid "$cpu" "$leaf" "$subleaf")"
+        done
+      done
+    done
+  done
+}
+
 processor() {
   echo "The processor: identification, topology, performance and idle states, registers."
   capture cpu/cpuinfo.txt cat /proc/cpuinfo
   capture cpu/lscpu.txt lscpu
   capture cpu/lscpu-extended.txt lscpu --extended=CPU,CORE,SOCKET,NODE,CLUSTER,CACHE,MAXMHZ,MINMHZ,ONLINE
-  if have cpuid; then
-    capture cpu/cpuid-raw.txt cpuid -r
-    capture cpu/cpuid.txt cpuid
-  fi
+  capture cpu/cpuid-raw.txt cpuid_leaves
+  have cpuid && capture cpu/cpuid.txt cpuid
   # Which kind of core each processor is: each hybrid PMU lists its processors.
   capture cpu/core-types.txt sh -c 'for pmu in /sys/devices/cpu /sys/devices/cpu_*; do [ -r $pmu/cpus ] && echo "$(basename $pmu): $(cat $pmu/cpus)"; done'
   capture cpu/topology.txt sh -c 'cd /sys/devices/system/cpu && for cpu in cpu[0-9]*; do printf "%s" $cpu; for f in core_id cluster_id die_id physical_package_id core_cpus_list cluster_cpus_list; do printf " %s=%s" $f "$(cat $cpu/topology/$f 2>/dev/null)"; done; echo; done'
