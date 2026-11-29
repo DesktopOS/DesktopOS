@@ -90,10 +90,13 @@ void operators() {
   check(f.text() == "TWO thre\nfour five\nsix", "dw on a line's last word leaves its newline");
   f.keys("dd");
   check(f.text() == "four five\nsix" && f.caret() == 0, "dd deletes the line");
+  check(f.clipboardKeep == window::ClipboardKeep::kCurrent,
+        "a deletion reaches the clipboard without joining its history");
   f.keys("p");
   check(f.text() == "four five\nTWO thre\nsix" && f.place().first == 2, "p puts lines below");
   f.keys("yyP");
   check(f.text() == "four five\nTWO thre\nTWO thre\nsix", "yy and P copy a line above");
+  check(f.clipboardKeep == window::ClipboardKeep::kHistory, "a yank joins the clipboard's history");
   f.keys("2dd");
   check(f.text() == "four five\nsix", "a count deletes lines");
   f.keys("ggD");

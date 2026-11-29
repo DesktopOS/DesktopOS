@@ -17,6 +17,7 @@
 #include <base/rpc/client.h>
 #include <base/system/thread.h>
 #include <base/vmar.h>
+#include <cstring>
 #include <exception>
 #include <mutex>
 #include <open/instance.h>
@@ -988,14 +989,102 @@ base::Async<base::Channel> Window::automation() {
   co_return answer.handles.automation.take();
 }
 
-base::Async<bool> Window::writeClipboard(std::string_view text) {
+namespace {
+// Puts `items` into `list`, their bytes in the message while they fit kInlineClipboardBytes
+// together, and otherwise in a pageset made for them, which `pages` is set to, each at its
+// offset. False when the pageset cannot be made.
+bool fillClipboardItems(capnp::List<::ClipboardItem>::Builder list,
+                        const std::vector<ClipboardItem> &items, base::Pageset &pages) {
+  uint64_t bytes = 0;
+  for (const auto &item : items) {
+    bytes += item.data.size();
+  }
+  auto inlined = bytes <= kInlineClipboardBytes;
+  uint8_t *at = nullptr;
+  base::Vmar mapping;
+  if (!inlined) {
+    try {
+      pages = base::Pageset::create(bytes);
+      pages.alloc(0, bytes);
+      mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, bytes);
+      at = reinterpret_cast<uint8_t *>(
+          mapping.map(pages, bytes, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+    } catch (const std::exception &thrown) {
+      base::logWarning("A copy of %llu bytes could not be offered: %s.",
+                       static_cast<unsigned long long>(bytes), thrown.what());
+      return false;
+    }
+  }
+  uint64_t offset = 0;
+  for (unsigned i = 0; i < items.size(); ++i) {
+    // Cap'n Proto requires text storage terminated at size(), which std::string has.
+    list[i].setFormat(capnp::Text::Reader(items[i].format.data(), items[i].format.size()));
+    const auto &data = items[i].data;
+    if (inlined) {
+      list[i].setData(
+          capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(data.data()), data.size()));
+    } else {
+      std::memcpy(at + offset, data.data(), data.size());
+      list[i].setOffset(offset);
+      list[i].setSize(data.size());
+      offset += data.size();
+    }
+  }
+  return true;
+}
+
+// `size` bytes from `offset` in `pages`, a pageset a reply carried, or false when they cannot be
+// mapped.
+bool readClipboardPages(const base::Pageset &pages, uint64_t offset, uint64_t size,
+                        std::string &into) {
+  if (!size) {
+    into.clear();
+    return true;
+  }
+  try {
+    auto info = pages.info();
+    if ((info.pageset.source != desktop::PagesetSource::kAnonymous) ||
+        (info.pageset.flags & desktop::kPagesetRevocable) || (offset > info.pageset.size) ||
+        (size > info.pageset.size - offset)) {
+      return false;
+    }
+    auto mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, offset + size);
+    auto *at = reinterpret_cast<const char *>(
+        mapping.map(pages, offset + size, desktop::MemoryPermissions::kRead,
+                    desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+    into.assign(at + offset, size);
+    return true;
+  } catch (const std::exception &thrown) {
+    base::logWarning("What the clipboard holds could not be read: %s.", thrown.what());
+    return false;
+  }
+}
+
+::ClipboardKeep keepOf(ClipboardKeep keep) {
+  switch (keep) {
+  case ClipboardKeep::kHistory:
+    return ::ClipboardKeep::HISTORY;
+  case ClipboardKeep::kAmend:
+    return ::ClipboardKeep::AMEND;
+  case ClipboardKeep::kCurrent:
+    return ::ClipboardKeep::CURRENT;
+  case ClipboardKeep::kSecret:
+    return ::ClipboardKeep::SECRET;
+  }
+  return ::ClipboardKeep::HISTORY;
+}
+} // namespace
+
+base::Async<bool> Window::writeClipboard(std::string_view text, ClipboardOptions options) {
   std::vector<ClipboardItem> items;
   if (!text.empty()) {
     items.push_back({std::string(kClipboardText), std::string(text)});
   }
-  co_return co_await writeClipboard(std::move(items));
+  co_return co_await writeClipboard(std::move(items), options);
 }
-base::Async<bool> Window::writeClipboard(std::vector<ClipboardItem> items) {
+base::Async<bool> Window::writeClipboard(std::vector<ClipboardItem> items,
+                                         ClipboardOptions options) {
   size_t bytes = 0;
   for (const auto &item : items) {
     bytes += item.data.size();
@@ -1004,13 +1093,15 @@ base::Async<bool> Window::writeClipboard(std::vector<ClipboardItem> items) {
     co_return false;
   }
   auto request = state_->window.writeClipboardRequest();
-  auto list = request.initItems(static_cast<unsigned>(items.size()));
-  for (unsigned i = 0; i < items.size(); ++i) {
-    // Cap'n Proto requires text storage terminated at size(), which std::string has.
-    list[i].setFormat(capnp::Text::Reader(items[i].format.data(), items[i].format.size()));
-    list[i].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(items[i].data.data()),
-                                        items[i].data.size()));
+  base::Pageset pages;
+  if (!fillClipboardItems(request.initItems(static_cast<unsigned>(items.size())), items, pages)) {
+    co_return false;
   }
+  if (pages.valid()) {
+    request.handles.pages = std::move(pages);
+  }
+  request.setKeep(keepOf(options.keep));
+  request.setExpires(options.expires);
   auto answer = co_await request.send();
   co_return answer.ok() && valid();
 }
@@ -1028,14 +1119,40 @@ base::Async<bool> Window::readClipboard(std::string_view format, std::string &in
   if (!answer.ok() || !valid()) {
     co_return false;
   }
-  auto data = answer.results().getData();
-  if (data.size() > kMaximumClipboardBytes) {
+  auto results = answer.results();
+  auto size = results.getSize();
+  if (size > kMaximumClipboardBytes) {
+    co_return false;
+  }
+  base::Pageset pages = answer.handles.pages.take();
+  if (pages.valid()) {
+    std::string read;
+    if (!readClipboardPages(pages, 0, size, read)) {
+      co_return false;
+    }
+    into = std::move(read);
+    co_return true;
+  }
+  auto data = results.getData();
+  if (data.size() > kInlineClipboardBytes) {
     co_return false;
   }
   into.assign(reinterpret_cast<const char *>(data.begin()), data.size());
   co_return true;
 }
 base::Async<bool> Window::clipboardFormats(std::vector<std::string> &into) {
+  std::vector<ClipboardFormat> formats;
+  if (!co_await clipboardFormats(formats)) {
+    co_return false;
+  }
+  into.clear();
+  for (auto &format : formats) {
+    into.push_back(std::move(format.format));
+  }
+  co_return true;
+}
+base::Async<bool> Window::clipboardFormats(std::vector<ClipboardFormat> &into,
+                                           uint64_t *generation) {
   if (!valid()) {
     co_return false;
   }
@@ -1043,13 +1160,18 @@ base::Async<bool> Window::clipboardFormats(std::vector<std::string> &into) {
   if (!answer.ok() || !valid()) {
     co_return false;
   }
-  auto formats = answer.results().getFormats();
-  if (formats.size() > kMaximumClipboardFormats) {
+  auto results = answer.results();
+  auto formats = results.getFormats();
+  auto sizes = results.getSizes();
+  if ((formats.size() > kMaximumClipboardFormats) || (sizes.size() != formats.size())) {
     co_return false;
   }
   into.clear();
-  for (auto format : formats) {
-    into.emplace_back(format.cStr(), format.size());
+  for (unsigned i = 0; i < formats.size(); ++i) {
+    into.push_back({std::string(formats[i].cStr(), formats[i].size()), sizes[i]});
+  }
+  if (generation) {
+    *generation = results.getGeneration();
   }
   co_return true;
 }
@@ -1073,11 +1195,12 @@ base::Async<bool> Window::drag(std::vector<ClipboardItem> items, std::vector<Dra
     co_return false;
   }
   auto request = state_->window.dragRequest();
-  auto list = request.initItems(static_cast<unsigned>(items.size()));
-  for (unsigned i = 0; i < items.size(); ++i) {
-    list[i].setFormat(capnp::Text::Reader(items[i].format.data(), items[i].format.size()));
-    list[i].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(items[i].data.data()),
-                                        items[i].data.size()));
+  base::Pageset pages;
+  if (!fillClipboardItems(request.initItems(static_cast<unsigned>(items.size())), items, pages)) {
+    co_return false;
+  }
+  if (pages.valid()) {
+    request.handles.pages = std::move(pages);
   }
   auto given = request.initFiles(static_cast<unsigned>(files.size()));
   for (unsigned i = 0; i < files.size(); ++i) {
@@ -1121,12 +1244,22 @@ base::Async<bool> Window::dropped(std::vector<ClipboardItem> &into) {
   if (items.size() > kMaximumClipboardFormats) {
     co_return false;
   }
-  into.clear();
+  base::Pageset pages = answer.handles.pages.take();
+  std::vector<ClipboardItem> read;
   for (auto item : items) {
-    auto data = item.getData();
-    into.push_back({std::string(item.getFormat().cStr(), item.getFormat().size()),
-                    std::string(reinterpret_cast<const char *>(data.begin()), data.size())});
+    ClipboardItem taken{std::string(item.getFormat().cStr(), item.getFormat().size()), {}};
+    if (pages.valid()) {
+      if ((item.getSize() > kMaximumClipboardBytes) ||
+          !readClipboardPages(pages, item.getOffset(), item.getSize(), taken.data)) {
+        co_return false;
+      }
+    } else {
+      auto data = item.getData();
+      taken.data.assign(reinterpret_cast<const char *>(data.begin()), data.size());
+    }
+    read.push_back(std::move(taken));
   }
+  into = std::move(read);
   co_return true;
 }
 base::Async<bool> Window::cancelDrag() {
@@ -1205,6 +1338,10 @@ Input kindOf(::InputKind kind) {
     return Input::kGuideEnd;
   case ::InputKind::HINTS:
     return Input::kHints;
+  case ::InputKind::CLIPBOARD_CHANGED:
+    return Input::kClipboardChanged;
+  case ::InputKind::CLIPBOARD:
+    return Input::kClipboard;
   }
 
   return Input::kMotion;

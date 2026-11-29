@@ -104,6 +104,10 @@ const char *nameOf(Input kind) {
     return "guideEnd";
   case Input::kHints:
     return "hints";
+  case Input::kClipboardChanged:
+    return "clipboardChanged";
+  case Input::kClipboard:
+    return "clipboard";
   }
 
   return "?";

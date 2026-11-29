@@ -1482,12 +1482,12 @@ is drawn by the same program, as the Loader names it
 ([Provider.connect](loader/service_registry.capnp)), so a program copies and pastes from its own
 dialogs, popups and menus, and one in the background can neither read what another copied nor
 replace it; any of them is `kAccessDenied` otherwise. Opening a window does not get around this,
-since a new window takes focus only for a program a person is using ([Input](#input)).
-[clipboard-proposal.md](clipboard-proposal.md) proposes a history and larger copies. A dialog is drawn by the program that made
-it until another takes it over ([dialogs drawn by another
+since a new window takes focus only for a program a person is using ([Input](#input)). A dialog is
+drawn by the program that made it until another takes it over ([dialogs drawn by another
 program](#dialogs-drawn-by-another-program)), so while a file dialog has the focus only the Open
 service reads the clipboard, not the program it is a dialog of. The compositor owns the stored
 value; closing the writer leaves it available, while restarting the compositor clears it.
+[clipboard-proposal.md](clipboard-proposal.md) plans a history of copies.
 
 What the clipboard holds is a list of formats, each a MIME type naming bytes, so one copy can be
 offered in more than one form, as copied files can be offered both in a file manager's format and
@@ -1501,22 +1501,53 @@ normalization, including embedded NULs. The formats in use are `text/plain`,
 [a file manager's files](../library/ui/files.md#cut-copy-paste-and-delete), and those ported
 programs write beside text, such as Chromium's `text/html`.
 
-Writes whose data together exceed
-[`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h) (32 KiB), with more than
-`kMaximumClipboardFormats` (8) formats, or with a format named twice, unnamed or longer than
-`kMaximumClipboardFormat` (255 bytes), return `kInvalid` and leave the stored value unchanged;
-plain text that is not UTF-8 returns `kIllegalSequence`. The bounds leave space for RPC framing in
-a channel message. A service without shared clipboard storage returns `kNoCall`. There are no lazy
-ownership callbacks, change notifications, history or persistence. A drag carries data the same
-way; see [Drag and drop](#drag-and-drop).
+A copy holds at most [`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h)
+(64 MiB) in at most `kMaximumClipboardFormats` (16) formats, each named by a MIME type without
+parameters, lower case (`window::validClipboardFormat`). Its bytes travel in the call's message
+while they come to at most `kInlineClipboardBytes` (32 KiB) together, which is what fits beside
+RPC framing in a channel message, and otherwise in one anonymous pageset the writer sends with the
+call, each format at an offset in it. The compositor takes such a pageset only when it cannot
+fault or stall copying from it: anonymous, not revocable, holding the range, and given with
+`kRead` and `kAlloc`, so it can claim every page of the range first, as
+[object.h](../common-include/base/system/object.h) asks of a server mapping a client's memory. It
+copies the bytes into memory of its own before it checks any of them, so what the writer changes in
+its pageset afterwards changes nothing. A copy past the inline bound is held in an anonymous
+pageset of the compositor's, charged to the writer while it runs ([Pageset
+charges](../kernel/memory/memory.md#pageset-charges)), which the kernel may compress while
+nothing reads it ([Clip](compositor/clip.h)). A read answers in its message up to the same bound,
+and otherwise with a new pageset holding that format's bytes alone, charged to the reader, so a
+reader holds none of the compositor's memory. Copying 64 MiB in and out takes the compositor's
+thread for the time of the copy; no frame is drawn meanwhile.
+
+Writes past those bounds, with a format named twice or not a MIME type, with bytes in the message
+past the inline bound or beside a pageset, or with a pageset the compositor will not take, return
+`kInvalid` and leave the stored value unchanged; plain text that is not UTF-8 returns
+`kIllegalSequence`, and a copy the compositor cannot hold `kNoMemory`. A service without shared
+clipboard storage returns `kNoCall`. There are no lazy ownership callbacks: what is copied is held
+whole, and outlives the writer. A drag carries data the same way; see [Drag and drop](#drag-and-drop).
+
+`clipboardFormats` gives each format's size and the clipboard's generation, a number that changes
+with each write, clear and expiry. As it changes, the focused window hears `clipboardChanged` on
+its input queue, and a program's window that takes the focus after a change the program was not
+told of hears it then, so a program learns of a change without reading what was copied; a program
+without focus hears nothing. A write says what becomes of the copy (`keep`,
+`window::ClipboardKeep`): it joins the clipboard's history, amends the newest entry, joins none, or
+is a secret, such as a password, which is cleared too when the session locks. A write may also
+expire: the compositor clears the clipboard that many microseconds later if it still holds that
+write, so a password manager's copy goes without the program having the focus to clear it. The
+history itself is not built yet ([clipboard-proposal.md](clipboard-proposal.md#the-history)).
 
 The client helpers [`Window::writeClipboard`, `Window::readClipboard` and
 `Window::clipboardFormats`](../user-include/window/window.h) write a list of formats or plain text
-alone, where empty text clears the clipboard, read one format or plain text, and list the formats.
-They return false on refusal, transport failure or stopping the Window. Reads and lists leave the
-caller's string or list unchanged on failure. Pending calls follow Window's stop/drain/close
-lifetime. Toolkit integration and single-line paste policy are described in
-[text editing](../library/ui/README.md#text-editing).
+alone, with `window::ClipboardOptions`, where empty text clears the clipboard, read one format or
+plain text, and list the formats, with their sizes and the generation; they make and read the
+pagesets themselves. They return false on refusal, transport failure or stopping the Window. Reads
+and lists leave the caller's string or list unchanged on failure. Pending calls follow Window's
+stop/drain/close lifetime. Toolkit integration and single-line paste policy are described in
+[text editing](../library/ui/README.md#text-editing). The suite's window test checks the bounds
+and the pagesets the compositor refuses with a service of its own; `useClipboardChanges` checks a
+copy of several MiB, the change notice and expiry through the compositor, and `useLockedSession`
+a secret cleared by the lock.
 
 #### Files cut and copied
 
@@ -1569,7 +1600,7 @@ is dropped until it answers again. Escape ends the drag without a drop.
 
 The release drops on the target if its last answer was an action: it hears `drop`, with where and
 which action, and then reads the items with `Window.dropped`, in every format, until another drag
-starts. Only the window dropped on can read them, and nothing reads them before the drop, so
+starts, their bytes in a pageset of its own past the inline bound, as a clipboard read's are. Only the window dropped on can read them, and nothing reads them before the drop, so
 holding something over a window shows it the formats and nothing else. The source then hears
 `dragEnded` with the action taken, or none when the release found no target that took it, Escape
 or `Window.cancelDrag` ended it, or the source closed. The action is what the target last

@@ -440,7 +440,7 @@ Output that rewrites it with the same text leaves it selected.
 Super+C, or **Copy** in the [menu](#menu), puts the selected text on the
 [clipboard](windows.md#clipboard) as `text/plain`. Rows are joined by a newline, except a row whose
 text reached the right edge and wrapped onto the next, and the blank cells that end a row are left
-out. Combining marks are copied with their characters. Text longer than the clipboard's 32 KiB is
+out. Combining marks are copied with their characters. Text longer than the clipboard's 64 MiB is
 cut at the last whole character that fits. Super+X copies too: the screen is the program's output,
 so nothing can be cut from it. With nothing selected, both do nothing.
 

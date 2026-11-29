@@ -77,22 +77,58 @@ public:
   bool chromaApart = false;
 };
 
+// A clip of `items`, as the compositor would hold them.
+std::shared_ptr<const compositor::Clip> clipOf(const std::vector<window::ClipboardItem> &items) {
+  std::vector<compositor::Clip::Format> formats;
+  for (const auto &item : items) {
+    formats.push_back({item.format, 0, item.data.size()});
+  }
+  return compositor::Clip::make(
+      std::move(formats),
+      [&](uint8_t *into) {
+        for (const auto &item : items) {
+          std::memcpy(into, item.data.data(), item.data.size());
+          into += item.data.size();
+        }
+        return true;
+      },
+      nullptr);
+}
+
+// The clipboard as the screen holds it, without the history or telling the focused window.
+struct TestClipboard : compositor::ClipboardHost {
+  std::shared_ptr<const compositor::Clip> held;
+  uint64_t generation = 0;
+  window::ClipboardKeep keep = window::ClipboardKeep::kHistory;
+  uint64_t expires = 0;
+
+  std::shared_ptr<const compositor::Clip> clipboard() const override { return held; }
+  uint64_t clipboardGeneration() const override { return generation; }
+  void writeClipboard(uint32_t, std::shared_ptr<const compositor::Clip> clip,
+                      window::ClipboardKeep given, uint64_t expiry) override {
+    held = std::move(clip);
+    keep = given;
+    expires = expiry;
+    ++generation;
+  }
+};
+
 struct Harness {
   base::Executor executor;
   std::vector<uint32_t> pixels = std::vector<uint32_t>(128 * 96);
   sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
   AttachingBuffers buffers;
-  std::vector<window::ClipboardItem> clipboard;
+  TestClipboard clipboard;
   bool clipboardHosted = true;
   // The plain text the clipboard holds, or empty.
   std::string clipboardText() const {
-    for (const auto &item : clipboard) {
-      if (item.format == window::kClipboardText) {
-        return item.data;
-      }
+    std::string text;
+    if (const auto *format =
+            clipboard.held ? clipboard.held->find(window::kClipboardText) : nullptr) {
+      (void)clipboard.held->read(*format, text);
     }
-    return {};
+    return text;
   }
   bool hold = false;
   unsigned redecorations = 0;
@@ -1077,37 +1113,108 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                  std::string(reinterpret_cast<const char *>(copied.results().getData().begin()),
                              copied.results().getData().size()) == text,
              "clipboard storage is shared between dedicated channels");
-  std::string maximum(window::kMaximumClipboardBytes, 'x');
-  test.check(co_await test.window.writeClipboard(maximum) &&
-                 co_await test.window.readClipboard(read) && read == maximum,
-             "clipboard limit fits complete request and reply messages");
-  maximum.push_back('x');
-  test.check(!co_await test.window.writeClipboard(maximum),
-             "client refuses oversized clipboard text");
-  // A write by hand, without the client's checks.
-  auto rawWrite = [&](std::vector<window::ClipboardItem> items) {
+  std::string inlined(window::kInlineClipboardBytes, 'x');
+  test.check(co_await test.window.writeClipboard(inlined) &&
+                 co_await test.window.readClipboard(read) && read == inlined,
+             "the inline bound fits complete request and reply messages");
+  // Past it, the bytes go in a pageset each way, which the reader alone holds.
+  std::string large(3 * 1024 * 1024 + 1, 'y');
+  large[12345] = 'z';
+  uint64_t generation = 0;
+  std::vector<window::ClipboardFormat> sized;
+  test.check(co_await test.window.writeClipboard(large) &&
+                 co_await test.window.readClipboard(read) && read == large &&
+                 co_await test.window.clipboardFormats(sized, &generation) && sized.size() == 1 &&
+                 sized[0].format == "text/plain" && sized[0].size == large.size() &&
+                 generation == test.clipboard.generation,
+             "a copy past the inline bound travels in pagesets, with its size listed");
+  auto largeRequest = test.raw.readClipboardRequest();
+  largeRequest.setFormat("text/plain");
+  auto largeRead = co_await largeRequest.send();
+  test.check(largeRead.ok() && largeRead.results().getData().size() == 0 &&
+                 largeRead.results().getSize() == large.size() &&
+                 largeRead.handles.pages.handle().isValid(),
+             "a large read is answered in a pageset rather than the message");
+  test.check(!co_await test.window.writeClipboard(std::string(), {}) ||
+                 test.clipboard.held == nullptr,
+             "an empty write clears the clipboard");
+  test.check(co_await test.window.writeClipboard(
+                 "secret", {.keep = window::ClipboardKeep::kSecret, .expires = 30'000'000}) &&
+                 test.clipboard.keep == window::ClipboardKeep::kSecret &&
+                 test.clipboard.expires == 30'000'000,
+             "a write says what becomes of it and when it expires");
+
+  // A write by hand, without the client's checks: bytes in the message, or `size` bytes from
+  // `offset` in `pages`.
+  struct RawItem {
+    std::string format;
+    std::string data;
+    uint64_t offset = 0;
+    uint64_t size = 0;
+  };
+  auto rawWrite = [&](std::vector<RawItem> items, base::Pageset pages = {}) {
     auto request = test.raw.writeClipboardRequest();
     auto list = request.initItems(static_cast<unsigned>(items.size()));
     for (unsigned i = 0; i < items.size(); ++i) {
       list[i].setFormat(items[i].format.c_str());
       list[i].setData(capnp::Data::Reader(
           reinterpret_cast<const capnp::byte *>(items[i].data.data()), items[i].data.size()));
+      list[i].setOffset(items[i].offset);
+      list[i].setSize(items[i].size);
+    }
+    if (pages.valid()) {
+      request.handles.pages = std::move(pages);
     }
     return request.send();
   };
-  auto refused = co_await rawWrite({{"text/plain", maximum}});
+  auto before = test.clipboard.generation;
+  auto refused =
+      co_await rawWrite({{"text/plain", std::string(window::kInlineClipboardBytes + 1, 'x')}});
   test.check(!refused.ok() && refused.status() == SystemCallError::kInvalid &&
-                 co_await test.window.readClipboard(read) &&
-                 read.size() == window::kMaximumClipboardBytes,
-             "server independently rejects oversized writes and keeps existing text");
+                 test.clipboard.generation == before,
+             "server refuses bytes in the message past the inline bound and keeps what it held");
   auto refusedLatin = co_await rawWrite({{"text/plain", "caf\xe9"}});
   test.check(!refusedLatin.ok() && refusedLatin.status() == SystemCallError::kIllegalSequence,
              "server refuses clipboard text that is not UTF-8");
   auto repeated = co_await rawWrite({{"text/plain", "a"}, {"text/plain", "b"}});
   auto unnamed = co_await rawWrite({{"", "a"}});
+  auto capital = co_await rawWrite({{"Text/Plain", "a"}});
+  auto parameter = co_await rawWrite({{"text/plain;charset=utf-8", "a"}});
   test.check(!repeated.ok() && repeated.status() == SystemCallError::kInvalid && !unnamed.ok() &&
-                 unnamed.status() == SystemCallError::kInvalid,
-             "server refuses a format named twice or without a name");
+                 unnamed.status() == SystemCallError::kInvalid &&
+                 capital.status() == SystemCallError::kInvalid &&
+                 parameter.status() == SystemCallError::kInvalid,
+             "server refuses a format named twice, or not a MIME type without parameters");
+
+  // Pagesets the compositor could fault or stall copying from, or that do not hold what the items
+  // say, are refused before anything is copied.
+  constexpr uint64_t kPage = 4096;
+  auto pagesWith = [&](PagesetRights rights, uint32_t options = 0) {
+    return base::Pageset::create(4 * kPage, options).duplicate(rights);
+  };
+  constexpr auto kOffered = PagesetRights::kRead | PagesetRights::kAlloc | PagesetRights::kTransfer;
+  auto revocable =
+      co_await rawWrite({{"text/plain", "", 0, kPage}}, pagesWith(kOffered, kPagesetRevocable));
+  auto unclaimable = co_await rawWrite({{"text/plain", "", 0, kPage}},
+                                       pagesWith(PagesetRights::kRead | PagesetRights::kTransfer));
+  auto beyond = co_await rawWrite({{"text/plain", "", 3 * kPage, 2 * kPage}}, pagesWith(kOffered));
+  auto both = co_await rawWrite({{"text/plain", "a", 0, kPage}}, pagesWith(kOffered));
+  auto huge = co_await rawWrite({{"text/plain", "", 0, window::kMaximumClipboardBytes + 1}},
+                                pagesWith(kOffered));
+  test.check(revocable.status() == SystemCallError::kInvalid &&
+                 unclaimable.status() == SystemCallError::kInvalid &&
+                 beyond.status() == SystemCallError::kInvalid &&
+                 both.status() == SystemCallError::kInvalid &&
+                 huge.status() == SystemCallError::kInvalid && test.clipboard.generation == before,
+             "server refuses a revocable pageset, one it may not claim pages of, one too small, "
+             "bytes in both places and more than the clipboard holds");
+  // Pages never touched are claimed and read as zeroes, which are not text the writer chose but
+  // are UTF-8.
+  auto untouched =
+      co_await rawWrite({{"application/x-test", "", kPage, kPage}}, pagesWith(kOffered));
+  test.check(untouched.ok() && co_await test.window.readClipboard("application/x-test", read) &&
+                 read == std::string(kPage, '\0'),
+             "pages of a pageset the writer never touched are claimed and copied as zeroes");
 
   // Files cut or copied: taken only as the program offering them may offer them, which the
   // compositor asks the Open service, each path once, to change them for a cut; data naming none,
@@ -1120,7 +1227,7 @@ base::Task clipboardTests(Harness &test, bool hosted) {
         co_return answer;
       });
   auto filesItem = [](std::string data) {
-    return window::ClipboardItem{std::string(window::kClipboardFiles), std::move(data)};
+    return RawItem{std::string(window::kClipboardFiles), std::move(data)};
   };
   const std::string separator(1, '\0');
   auto relative = co_await rawWrite({filesItem("copy" + separator + "Home/a")});
@@ -1281,7 +1388,7 @@ base::Task dragTests(Harness &test) {
              "a service without drag and drop refuses a drag");
 
   struct Started {
-    std::vector<window::ClipboardItem> items;
+    std::shared_ptr<const compositor::Clip> items;
     std::vector<window::DragFile> files;
     uint8_t actions = 0;
     bool carries = false;
@@ -1290,10 +1397,11 @@ base::Task dragTests(Harness &test) {
   uint8_t accepted = 0xff;
   bool accepting = true;
   std::vector<window::ClipboardItem> dropped{{"text/uri-list", "file:///Home/a\r\n"}};
+  auto droppedClip = clipOf(dropped);
   bool holding = false;
   unsigned canceled = 0;
   test.service.allowDrag(
-      [&](std::vector<window::ClipboardItem> items, std::vector<window::DragFile> files,
+      [&](std::shared_ptr<const compositor::Clip> items, std::vector<window::DragFile> files,
           uint8_t actions, uint32_t, uint32_t, uint32_t, uint32_t, bool carries,
           desktop::ChannelHandle &, SystemCallError &) {
         started.items = std::move(items);
@@ -1308,15 +1416,16 @@ base::Task dragTests(Harness &test) {
         error = SystemCallError::kNotReady;
         return accepting;
       },
-      [&]() -> base::Async<const std::vector<window::ClipboardItem> *> {
-        co_return holding ? &dropped : nullptr;
+      [&]() -> base::Async<std::shared_ptr<const compositor::Clip>> {
+        co_return holding ? droppedClip : nullptr;
       },
       [&] { ++canceled; });
 
   test.check(co_await test.window.drag({{"text/uri-list", "file:///Home/a"}, {"text/plain", "a"}},
                                        window::kDragCopy | window::kDragMove) &&
-                 started.calls == 1 && started.actions == 3 && started.items.size() == 2 &&
-                 started.items[0].format == "text/uri-list" && !started.carries,
+                 started.calls == 1 && started.actions == 3 &&
+                 started.items->formats().size() == 2 &&
+                 started.items->formats()[0].name == "text/uri-list" && !started.carries,
              "a drag reaches the compositor with its items and actions");
   test.check(co_await test.window.drag({{"text/plain", "a"}},
                                        {{"/Home/a", true}, {"/Home/b", false}},
@@ -1373,13 +1482,20 @@ base::Task dragTests(Harness &test) {
   auto flat = co_await rawDrag({{"text/plain", "a"}}, 1, 8, 0);
   auto latin = co_await rawDrag({{"text/plain", "caf\xe9"}}, 1, 0, 0);
   auto large = co_await rawDrag(
-      {{"text/plain", std::string(window::kMaximumClipboardBytes + 1, 'x')}}, 1, 0, 0);
+      {{"text/plain", std::string(window::kInlineClipboardBytes + 1, 'x')}}, 1, 0, 0);
   auto relative = co_await rawDrag({{"text/plain", "a"}}, 1, 0, 0, {"Home/a"});
   auto parent = co_await rawDrag({{"text/plain", "a"}}, 1, 0, 0, {"/Home/../User"});
   auto many = co_await rawDrag({{"text/plain", "a"}}, 1, 0, 0,
                                std::vector<std::string>(window::kMaximumDragFiles + 1, "/Home/a"));
-  auto heavy = co_await rawDrag(
-      {{"text/plain", std::string(window::kMaximumClipboardBytes - 4, 'x')}}, 1, 0, 0, {"/Home/a"});
+  // Items as large as the clipboard holds, in a pageset never touched, leave no room for a path.
+  auto heavyRequest = test.raw.dragRequest();
+  auto heavyItems = heavyRequest.initItems(1);
+  heavyItems[0].setFormat("text/plain");
+  heavyItems[0].setSize(window::kMaximumClipboardBytes - 4);
+  heavyRequest.handles.pages = base::Pageset::create(window::kMaximumClipboardBytes);
+  heavyRequest.initFiles(1)[0].setPath("/Home/a");
+  heavyRequest.setActions(1);
+  auto heavy = co_await heavyRequest.send();
   test.check(
       none.status() == SystemCallError::kInvalid && unknown.status() == SystemCallError::kInvalid &&
           wide.status() == SystemCallError::kInvalid && flat.status() == SystemCallError::kInvalid,

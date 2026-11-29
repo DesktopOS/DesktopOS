@@ -78,7 +78,8 @@ void Fixture::keys(std::string_view written) {
 
 void Fixture::service() {
   if (auto copy = tree.takeCopy()) {
-    clipboard = std::move(*copy);
+    clipboard = std::move(copy->text);
+    clipboardKeep = copy->keep;
   }
   auto edit = tree.takeEdit();
   auto target = tree.textTarget();

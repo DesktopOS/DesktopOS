@@ -20759,6 +20759,82 @@ static int activationChild() {
   return failures;
 }
 
+// The clipboard through the compositor itself: a copy past the inline bound goes both ways in
+// pagesets, the focused window hears of each change, and a copy that expires is cleared. The
+// compositor's checks of what is written are the window test's. See services/windows.md,
+// Clipboard.
+static int useClipboardChanges() {
+  debugf("Large, changing and expiring copies:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::window::Window window(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                    int &failures) -> desktop::base::Task {
+    using desktop::window::Input;
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("Clipboard: %s", what);
+        ++failures;
+      }
+    };
+    // Reads input until `kind` has arrived, the reply to the call that caused it having come after
+    // it was queued.
+    std::vector<desktop::window::Event> events;
+    auto heard = [&](Input kind) -> desktop::base::Async<bool> {
+      for (int reads = 0; reads < 16 && co_await window.input(events); ++reads) {
+        if (std::ranges::any_of(events, [&](const auto &event) { return event.kind == kind; })) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+    if (!co_await window.open("Clipboard test") || !co_await heard(Input::kFocused)) {
+      check(false, "the test's window did not open with the focus");
+      executor.stop();
+      co_return;
+    }
+
+    std::vector<desktop::window::ClipboardFormat> formats;
+    uint64_t before = 0, after = 0;
+    check(co_await window.writeClipboard("first") && co_await heard(Input::kClipboardChanged),
+          "the focused window did not hear that the clipboard changed");
+    check(co_await window.clipboardFormats(formats, &before) && formats.size() == 1 &&
+              formats[0].size == 5,
+          "the clipboard did not list its format with its size");
+
+    // Several MiB of text, which no message holds.
+    std::string large(5 * 1024 * 1024 + 3, 'a');
+    for (size_t at = 0; at < large.size(); at += 4093) {
+      large[at] = static_cast<char>('a' + (at / 4093) % 26);
+    }
+    std::string read;
+    check(co_await window.writeClipboard(large) && co_await window.readClipboard(read) &&
+              read == large,
+          "a copy of several MiB did not come back as it was written");
+    check(co_await window.clipboardFormats(formats, &after) && after != before &&
+              formats.size() == 1 && formats[0].size == large.size(),
+          "the generation and size did not follow the copy");
+
+    // A copy that expires is cleared once it does, and the focused window hears of it.
+    check(co_await window.writeClipboard("fleeting", {.expires = 300'000}) &&
+              co_await window.readClipboard(read) && read == "fleeting",
+          "a copy that expires was not held until it did");
+    (void)co_await heard(Input::kClipboardChanged);
+    usleep(800'000);
+    check(co_await heard(Input::kClipboardChanged) && co_await window.readClipboard(read) &&
+              read.empty(),
+          "a copy was not cleared once it expired");
+    (void)co_await window.writeClipboard("");
+    window.close();
+    executor.stop();
+  }(executor, window, failures));
+  executor.run();
+  return failures;
+}
+
 // A program brings one of its windows forward only once it is allowed to, once, as the Open service
 // allows it when it gives a running single instance an opening: the window's workspace is shown and
 // it becomes the tab its stack shows, with focus. A child of the suite owns the window, under a tab
@@ -34685,6 +34761,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useActivation", useActivation)) {
+    return result;
+  }
+
+  if (auto result = runTest("useClipboardChanges", useClipboardChanges)) {
     return result;
   }
 

@@ -1573,8 +1573,11 @@ private:
     }
     unnamed_ = text;
     // The clipboard follows the unnamed register. What it cannot hold, and a named register's text,
-    // stay here, newer than it, until the next copy reaches it.
-    ahead_ = shared ? !s.copy(text.text) : true;
+    // stay here, newer than it, until the next copy reaches it. A yank joins the clipboard's
+    // history; a deletion does not, so `x` and `dd` leave it as it was.
+    ahead_ = shared ? !s.copy(text.text, yank ? window::ClipboardKeep::kHistory
+                                              : window::ClipboardKeep::kCurrent)
+                    : true;
   }
   std::optional<Register> fetch(char32_t reg) {
     if (!reg || reg == '"') {

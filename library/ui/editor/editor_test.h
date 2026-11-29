@@ -25,6 +25,7 @@ struct Fixture {
   // What a window's clipboard would hold: copies a key asks for are written to it, and pastes read
   // from it, as ui::Input services them.
   std::string clipboard;
+  window::ClipboardKeep clipboardKeep = window::ClipboardKeep::kHistory;
   void service();
 
   const Node &node() const;

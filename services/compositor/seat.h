@@ -82,6 +82,13 @@ enum class Input {
 
   // Sent to the panel only: Super+J asked for keyboard hints over the focused window.
   kHints,
+
+  // What the clipboard holds changed; sent by the screen to the focused window, never by the
+  // seat. See services/windows.md, Clipboard.
+  kClipboardChanged,
+
+  // Sent to the panel only: Super+Shift+V asked for the launcher's Clipboard menu.
+  kClipboard,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.

@@ -132,7 +132,7 @@ Cutting or copying writes the clipboard in [two formats](../../services/windows.
 `application/x-desktop-files` (`kClipboardFiles`), holding `cut` or `copy` and then each path,
 separated by NULs (`clipboardItems`, `parseClipboard`), and plain text with a path on each line, so
 copied files paste into text as their paths. The plain text is left out when the two would not fit
-in the clipboard's 32 KiB, and the status line says when the files alone do not. The compositor
+in the clipboard's 64 MiB, and the status line says when the files alone do not. The compositor
 takes them only from a program that sees them, and for a cut may change them
 ([files cut and copied](../../services/windows.md#files-cut-and-copied)), which the Files application
 and the Open service always do; otherwise the status line says the clipboard did not take them. A

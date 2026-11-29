@@ -181,6 +181,16 @@ enum InputKind {
   # Sent to the panel only. Super+J was pressed: label the focused window's controls for activation
   # by typing, or take the labels away. See apps/shell/README.md#keyboard-hints.
   hints @31;
+
+  # What the clipboard holds changed: sent to the focused window as it changes, and to a window
+  # that takes the focus after a change its program has not been told of. Window.clipboardFormats
+  # says what it holds now. A program without focus hears nothing. See services/windows.md,
+  # Clipboard.
+  clipboardChanged @32;
+
+  # Sent to the panel only. Super+Shift+V was pressed: open the launcher at the clipboard's history.
+  # See apps/shell/launcher.md#the-clipboard-menu.
+  clipboard @33;
 }
 
 # Where a scroll is in the gesture that made it, for `scroll` events.
@@ -413,7 +423,29 @@ struct CompositionPass {
 # bytes. See Window.writeClipboard.
 struct ClipboardItem {
   format @0 :Text;
+
+  # Its bytes, in the message; or, where the call carries a pageset, `size` bytes from `offset`
+  # in it, and `data` is empty.
   data @1 :Data;
+  offset @2 :UInt64;
+  size @3 :UInt64;
+}
+
+# What becomes of a copy beside being what the clipboard holds. See Window.writeClipboard and
+# window::ClipboardKeep.
+enum ClipboardKeep {
+  # It joins the clipboard's history.
+  history @0;
+
+  # It replaces the newest entry of the history, where the same program wrote that and the
+  # clipboard still holds it, rather than adding another: a kill appended to the last.
+  amend @1;
+
+  # It joins no history, and is gone once replaced.
+  current @2;
+
+  # A secret, such as a password: as `current`, shown nowhere, and cleared when the session locks.
+  secret @3;
 }
 
 # A file or folder a drag hands to the program whose window it is dropped on (Window.drag).
@@ -1131,18 +1163,33 @@ interface Window {
 
   # Shared, session-scoped data, held in each of the formats a write offers, as a list of files
   # may be offered both as paths for a file manager and as their text. A write replaces every
-  # format; an empty list clears the clipboard. A format it does not hold reads as empty, and
-  # clipboardFormats lists those it holds, in the order the write gave them. Bytes are preserved
-  # without normalization; there are no ownership callbacks, history or persistence.
-  # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (32 KiB), for
-  # more than window::kMaximumClipboardFormats formats, or for a format named twice or with an
-  # empty name or one longer than window::kMaximumClipboardFormat; kIllegalSequence for
-  # "text/plain" that is not UTF-8; kNoCall without a clipboard host; kAccessDenied, for writes
-  # and reads alike, unless the window with keyboard focus is the same program's. See
-  # services/windows.md, Clipboard.
-  writeClipboard @11 (items :List(ClipboardItem)) -> ();
-  readClipboard @12 (format :Text) -> (data :Data);
-  clipboardFormats @21 () -> (formats :List(Text));
+  # format; an empty list clears the clipboard. Bytes are preserved without normalization; there
+  # are no ownership callbacks.
+  #
+  # A write's items carry their bytes in the message while they come to at most
+  # window::kInlineClipboardBytes (32 KiB) together, and otherwise in `pages`, one anonymous
+  # pageset holding every item's bytes, each at its `offset` for its `size`, with kRead and kAlloc,
+  # which the compositor copies before it checks them. `keep` says whether it joins the history,
+  # and `expires`, when not zero, clears the clipboard that many microseconds later if it still
+  # holds this write.
+  #
+  # A read answers a format's bytes in `data` up to window::kInlineClipboardBytes, and otherwise
+  # in `pages`, a pageset of the reader's own holding `size` bytes; a format it does not hold reads
+  # as empty. clipboardFormats lists the formats it holds, in the order the write gave them, with
+  # their sizes, and its generation, which changes whenever what it holds does.
+  #
+  # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (64 MiB), for
+  # more than window::kMaximumClipboardFormats formats, for a format named twice or not a MIME type
+  # window::validClipboardFormat takes, for bytes in the message past the inline bound or beside a
+  # pageset, and for a pageset that is not anonymous, is revocable, lacks kRead or kAlloc, or is
+  # too small; kIllegalSequence for "text/plain" that is not UTF-8; kNoMemory when the copy cannot
+  # be held; kNoCall without a clipboard host; kAccessDenied, for writes and reads alike, unless
+  # the window with keyboard focus is the same program's. See services/windows.md, Clipboard.
+  writeClipboard @11 (items :List(ClipboardItem), pages :UInt32 $Rpc.handle(pageset),
+                      keep :ClipboardKeep, expires :UInt64) -> ();
+  readClipboard @12 (format :Text)
+      -> (data :Data, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+  clipboardFormats @21 () -> (formats :List(Text), sizes :List(UInt64), generation :UInt64);
 
   # Changes the caption and, in a stack, this window's tab. Empty text clears the title.
   # kInvalid above window::kMaximumTitleBytes (4096 bytes), kIllegalSequence for a title that is
@@ -1324,15 +1371,17 @@ interface Window {
   # Released there, it ends with no action and with a `placement` (InputEvent.placement) for the
   # window to open or move there. See services/windows.md, Carrying a window.
   #
-  # The items are held to the clipboard's bounds and checked as writeClipboard checks them, with
-  # the same errors, and the files' paths count toward its bytes. kInvalid also for no action, an
+  # The items, their bytes in the message or in `pages` as writeClipboard's are, are held to the
+  # clipboard's bounds and checked as writeClipboard checks them, with the same errors, and the
+  # files' paths count toward its bytes. kInvalid also for no action, an
   # icon over window::kMaximumDragIcon a side, more than window::kMaximumDragFiles files or a path
   # that is not absolute or holds `.` or `..`; kNotReady for a window not holding a press in its
   # content, or while a drag or relative pointer capture is under way; kNoCall where the compositor
   # has no drag and drop; and kNoMemory if the icon cannot be made. See services/windows.md, Drag
   # and drop.
   drag @25 (items :List(ClipboardItem), actions :UInt8, iconWidth :UInt32, iconHeight :UInt32,
-            hotspotX :UInt32, hotspotY :UInt32, files :List(DraggedFile), carries :Bool = false)
+            hotspotX :UInt32, hotspotY :UInt32, files :List(DraggedFile), carries :Bool = false,
+            pages :UInt32 $Rpc.handle(pageset))
       -> (icon :UInt32 $Rpc.handle(channel));
 
   # The answer to a dragEnter or dragMotion: the action a drop where the drag is now would take, one
@@ -1342,8 +1391,10 @@ interface Window {
 
   # What the drag last dropped on this window holds, in every format it was dragged in, until
   # another drag starts, answered once the files it carried have been given to this window's
-  # program, or failed to be. kNotFound for a window no drag was dropped on.
-  dropped @27 () -> (items :List(ClipboardItem));
+  # program, or failed to be: their bytes in the message while they come to at most
+  # window::kInlineClipboardBytes together, and otherwise in `pages`, a pageset of the reader's own
+  # holding each item's bytes at its `offset`. kNotFound for a window no drag was dropped on.
+  dropped @27 () -> (items :List(ClipboardItem), pages :UInt32 $Rpc.handle(pageset));
 
   # Ends a drag this window started without a drop, as Escape does. Nothing while it has none.
   cancelDrag @28 () -> ();

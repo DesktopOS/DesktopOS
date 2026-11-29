@@ -885,7 +885,7 @@ struct WindowOpener {
 // One per program, since there is one display. Beyond the two pure classes, it holds the
 // framebuffer, the device, the GPU backend where there is one, and the windows as objects. It is
 // also what window buffers are made by, since which kind a window gets follows the backend.
-class Screen : public desktop::compositor::Buffers {
+class Screen : public desktop::compositor::Buffers, public desktop::compositor::ClipboardHost {
   // One output composed onto, declared here so that the name means it, rather than the geometry in
   // frame.h, throughout the class. See its definition below.
   struct Output;
@@ -990,17 +990,17 @@ public:
   // set for a drag that cannot start. acceptDrag and cancelDrag handle Window.acceptDrag and
   // Window.cancelDrag; dropped is what the last drop on `window` holds, or null.
   bool startDrag(uint32_t window, std::string application, uint64_t session, Payer payer,
-                 std::vector<desktop::window::ClipboardItem> items,
+                 std::shared_ptr<const desktop::compositor::Clip> items,
                  std::vector<desktop::window::DragFile> files, uint8_t actions, uint32_t iconWidth,
                  uint32_t iconHeight, uint32_t hotspotX, uint32_t hotspotY, bool carries,
                  desktop::ChannelHandle &icon, desktop::SystemCallError &error);
   bool acceptDrag(uint32_t window, uint8_t action, desktop::SystemCallError &error);
-  const std::vector<desktop::window::ClipboardItem> *dropped(uint32_t window) const {
-    return window && window == dropTarget_ ? &dropItems_ : nullptr;
+  std::shared_ptr<const desktop::compositor::Clip> dropped(uint32_t window) const {
+    return window && window == dropTarget_ ? dropItems_ : nullptr;
   }
   // dropped, once the files the drop carried have been given to the program that drew `window`,
   // or failed to be.
-  desktop::base::Async<const std::vector<desktop::window::ClipboardItem> *>
+  desktop::base::Async<std::shared_ptr<const desktop::compositor::Clip>>
   droppedOnceGiven(uint32_t window);
   // Ends the drag under way without a drop: any drag for zero, or only one `source` started.
   void cancelDrag(uint32_t source = 0);
@@ -1933,6 +1933,21 @@ private:
   // when `window` may use the clipboard. See services/windows.md, Clipboard.
   bool focusedProgram(uint32_t window);
 
+  // The clipboard (ClipboardHost). writeClipboard makes a copy of `window`'s what the clipboard
+  // holds, or clears it for null, and tells the focused program; a copy that `expires` is cleared
+  // that many microseconds later if the clipboard still holds it.
+  std::shared_ptr<const desktop::compositor::Clip> clipboard() const override { return clipboard_; }
+  uint64_t clipboardGeneration() const override { return clipboardGeneration_; }
+  void writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
+                      desktop::window::ClipboardKeep keep, uint64_t expires) override;
+
+  // Tells the focused window's program the clipboard changed, unless it was told of this
+  // generation already (Window's clipboardChanged).
+  void tellClipboard();
+
+  // Clears the clipboard once its expiry comes, if it still holds the write that set it.
+  desktop::base::Task expireClipboard();
+
   // The program drawing the window with keyboard focus, by its session, or zero for none.
   uint64_t focusedSession();
 
@@ -2151,19 +2166,34 @@ private:
   // An overlay's record, or null for a window that is not one.
   const Overlay *overlayFor(uint32_t identifier) const;
 
-  std::vector<desktop::window::ClipboardItem> clipboard_;
+  // What the clipboard holds, or null, what becomes of it (window::ClipboardKeep), and its
+  // generation, which changes whenever what it holds does. See services/windows.md, Clipboard.
+  std::shared_ptr<const desktop::compositor::Clip> clipboard_;
+  desktop::window::ClipboardKeep clipboardKeep_ = desktop::window::ClipboardKeep::kHistory;
+  uint64_t clipboardGeneration_ = 0;
+
+  // When the clipboard is cleared, on the monotonic clock in microseconds, if it still holds the
+  // write that asked for it then; zero for never. A task waits while one is set.
+  uint64_t clipboardExpiry_ = 0;
+  bool clipboardExpiring_ = false;
+  desktop::base::Timer clipboardTimer_;
+
+  // The generation each program, by name, was last told of with clipboardChanged, at most
+  // kMaximumTold of them, the most recently told last.
+  static constexpr size_t kMaximumTold = 64;
+  std::vector<std::pair<std::string, uint64_t>> clipboardTold_;
 
   // The drag under way: what it holds, and the window drawing its icon, if it has one, with the
   // icon's size and the point of it on the pointer's tip, in logical units. Then what the last drag
   // dropped, and the window it was dropped on, which may read it until another drag starts. See
   // services/windows.md, Drag and drop.
-  std::vector<desktop::window::ClipboardItem> dragItems_;
+  std::shared_ptr<const desktop::compositor::Clip> dragItems_;
   uint32_t dragIcon_ = 0;
   uint32_t dragIconWidth_ = 0;
   uint32_t dragIconHeight_ = 0;
   uint32_t dragHotspotX_ = 0;
   uint32_t dragHotspotY_ = 0;
-  std::vector<desktop::window::ClipboardItem> dropItems_;
+  std::shared_ptr<const desktop::compositor::Clip> dropItems_;
   uint32_t dropTarget_ = 0;
 
   // The files the drag under way hands over and the session of the program dragging them, and the
@@ -3010,7 +3040,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       executor_, out().scene, *this, [this] { wake(); }, identifier, std::move(title),
       std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
-      std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_,
+      std::move(dialog), std::move(resize), std::move(capture), std::move(popper), this,
       [this] { redecorate(); }, std::move(keyboard),
       [this, identifier](std::shared_ptr<const Scene::Picture> picture) {
         return pictureCursor(identifier, std::move(picture));
@@ -3089,7 +3119,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (!dragIcon) {
     service->allowDrag(
         [this, identifier, application, session,
-         payer](std::vector<desktop::window::ClipboardItem> items,
+         payer](std::shared_ptr<const desktop::compositor::Clip> items,
                 std::vector<desktop::window::DragFile> files, uint8_t actions, uint32_t width,
                 uint32_t height, uint32_t hotspotX, uint32_t hotspotY, bool carries,
                 desktop::ChannelHandle &icon, desktop::SystemCallError &error) {
@@ -3720,7 +3750,7 @@ void Screen::reap() {
     }
     if (dropTarget_ == identifier) {
       dropTarget_ = 0;
-      dropItems_.clear();
+      dropItems_ = nullptr;
     }
     // A drag whose window went ends with it.
     if (seat_.dragSource() == identifier) {
@@ -3928,7 +3958,7 @@ bool Screen::pictureCursor(uint32_t identifier, std::shared_ptr<const Scene::Pic
 }
 
 bool Screen::startDrag(uint32_t window, std::string application, uint64_t session, Payer payer,
-                       std::vector<desktop::window::ClipboardItem> items,
+                       std::shared_ptr<const desktop::compositor::Clip> items,
                        std::vector<desktop::window::DragFile> files, uint8_t actions,
                        uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX,
                        uint32_t hotspotY, bool carries, desktop::ChannelHandle &icon,
@@ -3955,8 +3985,8 @@ bool Screen::startDrag(uint32_t window, std::string application, uint64_t sessio
   }
 
   std::vector<std::string> formats;
-  for (const auto &item : items) {
-    formats.push_back(item.format);
+  for (const auto &format : items->formats()) {
+    formats.push_back(format.name);
   }
   std::vector<Delivery> deliveries;
   seat_.startDrag(window, actions, std::move(formats), deliveries);
@@ -3967,7 +3997,7 @@ bool Screen::startDrag(uint32_t window, std::string application, uint64_t sessio
   const auto *dragging = entryFor(window);
   dragSession_ = dragging ? drawerSessionOf(*dragging) : session;
   dragCarries_ = carries;
-  dropItems_.clear();
+  dropItems_ = nullptr;
   dropTarget_ = 0;
   deliver(deliveries);
   drawn_ = seat_.pointing();
@@ -4001,7 +4031,7 @@ void Screen::cancelDrag(uint32_t source) {
   endDrag(0);
 }
 
-desktop::base::Async<const std::vector<desktop::window::ClipboardItem> *>
+desktop::base::Async<std::shared_ptr<const desktop::compositor::Clip>>
 Screen::droppedOnceGiven(uint32_t window) {
   while (giving_) {
     co_await given_;
@@ -4090,7 +4120,7 @@ void Screen::endDrag(uint32_t target) {
       executor_.spawn(giveDropped(session, dragSession_, std::move(dragFiles_)));
     }
   }
-  dragItems_.clear();
+  dragItems_ = nullptr;
   dragFiles_.clear();
   dragSession_ = 0;
   if (dragCarries_) {
@@ -6310,7 +6340,70 @@ void Screen::noteFocus() {
   if (session != focusedSession_) {
     activations_.left(focusedSession_, monotonicNow());
     focusedSession_ = session;
+    tellClipboard();
   }
+}
+
+void Screen::writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
+                            desktop::window::ClipboardKeep keep, uint64_t expires) {
+  (void)window;
+  clipboard_ = std::move(clip);
+  clipboardKeep_ = keep;
+  ++clipboardGeneration_;
+  clipboardExpiry_ = (clipboard_ && expires) ? monotonicNow() + expires : 0;
+  if (clipboardExpiry_ && !clipboardExpiring_) {
+    clipboardExpiring_ = true;
+    executor_.spawn(expireClipboard());
+  } else if (clipboardExpiry_) {
+    // The task waiting sets the timer again for the new expiry once it wakes.
+    clipboardTimer_.set(desktop::base::Deadline(std::chrono::microseconds(clipboardExpiry_)));
+  }
+  tellClipboard();
+}
+
+desktop::base::Task Screen::expireClipboard() {
+  if (!clipboardTimer_.valid()) {
+    try {
+      clipboardTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("The clipboard cannot expire what it holds: %s.", thrown.what());
+      clipboardExpiring_ = false;
+      co_return;
+    }
+  }
+  while (clipboardExpiry_) {
+    clipboardTimer_.set(desktop::base::Deadline(std::chrono::microseconds(clipboardExpiry_)));
+    if (co_await desktop::base::Awaitable(executor_, clipboardTimer_.handle()) !=
+        desktop::SystemCallError::kSuccess) {
+      break;
+    }
+    if (clipboardExpiry_ && (monotonicNow() >= clipboardExpiry_)) {
+      writeClipboard(0, nullptr, desktop::window::ClipboardKeep::kCurrent, 0);
+    }
+  }
+  clipboardExpiring_ = false;
+}
+
+void Screen::tellClipboard() {
+  auto *entry = entryFor(seat_.focus());
+  if (!entry || locked_) {
+    return;
+  }
+  const auto &program = drawerOf(*entry);
+  auto found =
+      std::ranges::find_if(clipboardTold_, [&](const auto &told) { return told.first == program; });
+  if (found != clipboardTold_.end()) {
+    if (found->second == clipboardGeneration_) {
+      return;
+    }
+    clipboardTold_.erase(found);
+  } else if (clipboardTold_.size() >= kMaximumTold) {
+    clipboardTold_.erase(clipboardTold_.begin());
+  }
+  clipboardTold_.emplace_back(program, clipboardGeneration_);
+  desktop::compositor::Event event;
+  event.kind = desktop::compositor::Input::kClipboardChanged;
+  entry->service->post(event);
 }
 
 bool Screen::takesFocus(uint32_t window) {
@@ -9012,6 +9105,11 @@ void Screen::lockSession() {
   locked_ = true;
   ++lockedGeneration_;
   lockedFocus_ = seat_.focus();
+
+  // A secret copied, such as a password, does not outlast the person leaving.
+  if (clipboard_ && (clipboardKeep_ == desktop::window::ClipboardKeep::kSecret)) {
+    writeClipboard(0, nullptr, desktop::window::ClipboardKeep::kCurrent, 0);
+  }
 
   // Nothing is dragged or captured across the lock: every window but the lock screen goes.
   cancelDrag();

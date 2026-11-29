@@ -984,7 +984,7 @@ void WindowHost::armRepeat() {
 // window's own editing request would.
 void WindowHost::edited() {
   if (auto copy = tree_.takeCopy()) {
-    input_.copy(std::move(*copy));
+    input_.copy(std::move(copy->text), copy->keep);
   }
   auto edit = tree_.takeEdit();
   if (!edit) {

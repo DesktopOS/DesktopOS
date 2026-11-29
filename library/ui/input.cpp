@@ -494,16 +494,16 @@ base::Async<bool> Input::drag(Tree &tree, window::Window &window) {
   co_return tree.drop(dropping->x, dropping->y, dropping->action, std::move(items));
 }
 
-void Input::copy(std::string text) {
+void Input::copy(std::string text, window::ClipboardKeep keep) {
   // An edit already waiting goes first; this one is written after it.
-  copies_.push_back(std::move(text));
+  copies_.emplace_back(std::move(text), keep);
 }
 
 base::Async<bool> Input::clipboard(Tree &tree, window::Window &window) {
   auto generation = clipboardGeneration_;
   // Text a control asked to have copied is written as it asked, whatever has focus since.
-  for (auto copies = std::exchange(copies_, {}); auto &text : copies) {
-    (void)co_await window.writeClipboard(text);
+  for (auto copies = std::exchange(copies_, {}); auto &[text, keep] : copies) {
+    (void)co_await window.writeClipboard(text, {.keep = keep});
   }
   auto pending = std::exchange(clipboard_, {});
   if (!pending) {

@@ -46,11 +46,13 @@ void moving() {
 void killing() {
   Fixture f("one two three\nfour five\nsix", emacs());
   f.keys("<C-k>");
-  check(f.text() == "\nfour five\nsix" && f.clipboard == "one two three",
-        "C-k kills the rest of the line, onto the clipboard");
+  check(f.text() == "\nfour five\nsix" && f.clipboard == "one two three" &&
+            f.clipboardKeep == window::ClipboardKeep::kHistory,
+        "C-k kills the rest of the line, onto the clipboard and its history");
   f.keys("<C-k>");
-  check(f.text() == "four five\nsix" && f.clipboard == "one two three\n",
-        "and again the newline, joining the kill");
+  check(f.text() == "four five\nsix" && f.clipboard == "one two three\n" &&
+            f.clipboardKeep == window::ClipboardKeep::kAmend,
+        "and again the newline, joining the kill and amending the history");
   f.keys("<C-y>");
   check(f.text() == "one two three\nfour five\nsix", "C-y yanks it back");
   f.keys("<M-d>");

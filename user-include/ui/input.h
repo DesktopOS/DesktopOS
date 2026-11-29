@@ -51,8 +51,9 @@ public:
   bool clipboardPending() const { return clipboard_.has_value() || !copies_.empty(); }
   base::Async<bool> clipboard(Tree &tree, window::Window &window);
 
-  // Writes text a control asked to have copied (Tree::takeCopy) at the next clipboard().
-  void copy(std::string text);
+  // Writes text a control asked to have copied (Tree::takeCopy) at the next clipboard(), joining
+  // the clipboard's history as `keep` says.
+  void copy(std::string text, window::ClipboardKeep keep = window::ClipboardKeep::kHistory);
 
   // What Super+O asked to be opened: the focused text field's selection, or all of it when nothing
   // is selected, which the owner sends to Open.plumb. Taken once. See services/open.md#plumbing.
@@ -75,7 +76,7 @@ private:
     TextTarget target;
   };
   std::optional<ClipboardRequest> clipboard_;
-  std::vector<std::string> copies_;
+  std::vector<std::pair<std::string, window::ClipboardKeep>> copies_;
   uint64_t clipboardGeneration_ = 0;
   std::optional<std::string> plumb_;
   // The drag over the window: what it offers, where it last was, the answer to send and the one

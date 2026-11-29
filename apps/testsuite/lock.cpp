@@ -171,6 +171,10 @@ int useLockedSession() {
     transport.start();
 
     check(co_await waitFor(tiled, {Input::kFocused}), "the neighbour starts focused");
+    // A secret copied does not outlast the lock.
+    check(
+        co_await tiled.writeClipboard("hunter2", {.keep = desktop::window::ClipboardKeep::kSecret}),
+        "a secret could not be copied");
     auto state = co_await compositor.lockedRequest().send();
     check(state.ok() && !state.results().getLocked(), "the session starts unlocked");
     auto generation = state.ok() ? state.results().getGeneration() : 0;
@@ -195,6 +199,9 @@ int useLockedSession() {
     check((co_await compositor.unlockRequest().send()).ok(), "unlocking was refused");
     check(co_await waitFor(tiled, {Input::kShown, Input::kFocused}),
           "unlocking shows the neighbour again and gives it focus back");
+    std::string secret = "unread";
+    check(co_await tiled.readClipboard(secret) && secret.empty(),
+          "a secret copied before the lock is still on the clipboard after it");
 
     screen.close();
     tiled.close();

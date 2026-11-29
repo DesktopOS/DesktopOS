@@ -3,9 +3,10 @@
 Accepted on 2026-11-29 with every recommendation under [Decisions](#decisions). It adds a history
 of what was copied, kept by the compositor and shown in the launcher; removes the size limits that
 send larger copies around the clipboard; and fixes what lets a program read or replace the
-clipboard behind the person's back. Phase 1, the focus rule, is built and described in
-[windows.md](windows.md#input); the rest is not built yet, and [windows.md](windows.md#clipboard)
-stays the clipboard's contract until it is.
+clipboard behind the person's back. Phases 1 and 2, the focus rule and larger copies with their
+notices, secrets and expiry, are built and described in [windows.md](windows.md#input) and
+[windows.md](windows.md#clipboard), which is the clipboard's contract; the sections below on them
+record why. The history, the menu and pinned entries are not built yet.
 
 ## The clipboard as it is
 
@@ -288,11 +289,8 @@ change through `ext-data-control-v1`.
 Each is tested and committed on its own.
 
 1. **Focus for new windows.** Built.
-2. **Bounds, transport and notices.** Format names, the pageset path, sizes, the generation,
-   `clipboardChanged`, `keep` and `expires`, the helpers, the Terminal and the Editor. Tests: a
-   write and read of a few MiB through a pageset, the bounds and the `objectInfo` refusals, a secret
-   expiring, the event reaching only the focused program. Then the SDK, and Chromium and the VNC
-   viewer in the Ports.
+2. **Bounds, transport and notices.** Built in this repository; Chromium and the VNC viewer in the
+   Ports follow on the SDK.
 3. **History and the menu.** `ClipboardHistory` (a build-machine test of order, duplicates,
    eviction by count and bytes, `amend`), the Compositor calls and `windows:clipboard`,
    Super+Shift+V, the launcher's row keys and in-menu search, the Shell's menu. Tests: the suite

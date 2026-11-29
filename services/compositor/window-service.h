@@ -1,5 +1,6 @@
 #pragma once
 #include "buffers.h"
+#include "clip.h"
 #include "description.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
@@ -38,6 +39,20 @@
 #include <window/window.h>
 
 namespace desktop::compositor {
+
+// The clipboard the windows of a session share, which the screen holds: what it holds, its
+// generation, which changes whenever that does, and writing it for a window. See
+// services/windows.md, Clipboard.
+class ClipboardHost {
+public:
+  virtual std::shared_ptr<const Clip> clipboard() const = 0;
+  virtual uint64_t clipboardGeneration() const = 0;
+  virtual void writeClipboard(uint32_t window, std::shared_ptr<const Clip> clip,
+                              window::ClipboardKeep keep, uint64_t expires) = 0;
+
+protected:
+  ~ClipboardHost() = default;
+};
 
 // Window protocol and buffer ownership, independent of the display transport.
 // wake schedules composition; carry/presented bracket one presentation pass.
@@ -129,6 +144,10 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::GUIDE_END;
     case desktop::compositor::Input::kHints:
       return ::InputKind::HINTS;
+    case desktop::compositor::Input::kClipboardChanged:
+      return ::InputKind::CLIPBOARD_CHANGED;
+    case desktop::compositor::Input::kClipboard:
+      return ::InputKind::CLIPBOARD;
     }
 
     return ::InputKind::MOTION;
@@ -219,7 +238,7 @@ public:
   // actions, its icon's size and hotspot in logical units, and whether it carries a window,
   // setting the icon's channel, which is invalid without one; or returns false with the error to
   // report.
-  using Drag = std::function<bool(std::vector<window::ClipboardItem>, std::vector<window::DragFile>,
+  using Drag = std::function<bool(std::shared_ptr<const Clip>, std::vector<window::DragFile>,
                                   uint8_t, uint32_t, uint32_t, uint32_t, uint32_t, bool,
                                   desktop::ChannelHandle &, desktop::SystemCallError &)>;
 
@@ -228,52 +247,139 @@ public:
 
   // What the drag last dropped on this window holds, or null for none (Window.dropped), once the
   // files it carried have been given to this window's program.
-  using Dropped = std::function<desktop::base::Async<const std::vector<window::ClipboardItem> *>()>;
+  using Dropped = std::function<desktop::base::Async<std::shared_ptr<const Clip>>()>;
 
-  // Checks items offered to the clipboard or a drag against window/clipboard.h's bounds, and
-  // converts them, or returns false with the error: kInvalid past the bounds or for a format named
-  // twice or unnamed, and kIllegalSequence for plain text that is not UTF-8.
-  static bool checkItems(capnp::List<::ClipboardItem>::Reader items,
-                         std::vector<window::ClipboardItem> &checked,
-                         desktop::SystemCallError &error) {
+  // Takes the items offered to the clipboard or a drag, their bytes in the message or in `pages`,
+  // into a clip charged to `payer`, checked against window/clipboard.h's bounds with `extra`
+  // bytes counting toward them, or returns null with the error: kInvalid past the bounds, for a
+  // format named twice or not a MIME type, for bytes in the message past the inline bound or
+  // beside a pageset, or a pageset that is not anonymous, is revocable, lacks kRead or kAlloc, or
+  // is too small; kIllegalSequence for plain text that is not UTF-8; kNoMemory when the copy cannot
+  // be made. The bytes are copied before they are checked, so what the writer changes in its
+  // pageset after the call changes nothing.
+  static std::shared_ptr<const Clip> takeItems(capnp::List<::ClipboardItem>::Reader items,
+                                               desktop::base::Pageset pages, uint64_t extra,
+                                               const desktop::base::Process *payer,
+                                               desktop::SystemCallError &error) {
+    error = desktop::SystemCallError::kInvalid;
     if (items.size() > window::kMaximumClipboardFormats) {
-      error = desktop::SystemCallError::kInvalid;
-      return false;
+      return nullptr;
     }
-    size_t bytes = 0;
+    std::vector<Clip::Format> formats;
+    uint64_t total = extra;
+    uint64_t end = 0;
     for (auto item : items) {
       std::string_view format(item.getFormat().cStr(), item.getFormat().size());
-      auto data = item.getData();
-      bytes += data.size();
-      bool repeated = std::any_of(checked.begin(), checked.end(),
-                                  [&](const auto &other) { return other.format == format; });
-      if (format.empty() || format.size() > window::kMaximumClipboardFormat || repeated ||
-          bytes > window::kMaximumClipboardBytes) {
-        error = desktop::SystemCallError::kInvalid;
-        return false;
+      if (!window::validClipboardFormat(format) ||
+          std::ranges::any_of(formats, [&](const auto &other) { return other.name == format; })) {
+        return nullptr;
       }
-      std::string_view value(reinterpret_cast<const char *>(data.begin()), data.size());
-      if (format == window::kClipboardText && !desktop::text::valid(value)) {
-        error = desktop::SystemCallError::kIllegalSequence;
-        return false;
+      uint64_t size = 0;
+      if (pages.valid()) {
+        auto offset = item.getOffset();
+        size = item.getSize();
+        if ((item.getData().size() != 0) || (offset > window::kMaximumClipboardBytes) ||
+            (size > window::kMaximumClipboardBytes)) {
+          return nullptr;
+        }
+        end = std::max(end, offset + size);
+      } else {
+        size = item.getData().size();
       }
-      checked.push_back({std::string(format), std::string(value)});
+      total += size;
+      if (total > window::kMaximumClipboardBytes) {
+        return nullptr;
+      }
+      formats.push_back({std::string(format), 0, size});
     }
-    return true;
+    if (!pages.valid() && (total - extra > window::kInlineClipboardBytes)) {
+      return nullptr;
+    }
+
+    std::shared_ptr<const Clip> clip;
+    if (pages.valid()) {
+      // Mapped only once it cannot fault under the copy: anonymous rather than served by a pager
+      // the writer controls, never revoked, and every page of the range claimed, which kAlloc lets
+      // this do. A holder can discard pages, which then read as zeroes, but not unclaim them.
+      auto info = pages.info();
+      auto rights = info.rights.as<desktop::PagesetRights>();
+      constexpr auto kNeeded = desktop::PagesetRights::kRead | desktop::PagesetRights::kAlloc;
+      if ((info.pageset.source != desktop::PagesetSource::kAnonymous) ||
+          (info.pageset.flags & desktop::kPagesetRevocable) || ((rights & kNeeded) != kNeeded) ||
+          (info.pageset.size < end)) {
+        return nullptr;
+      }
+      Clip::Mapped from;
+      if (end) {
+        try {
+          pages.alloc(0, end);
+        } catch (const std::exception &) {
+          error = desktop::SystemCallError::kNoMemory;
+          return nullptr;
+        }
+        from = Clip::map(pages, end, desktop::MemoryPermissions::kRead);
+        if (!from.at) {
+          error = desktop::SystemCallError::kNoMemory;
+          return nullptr;
+        }
+      }
+      clip = Clip::make(
+          formats,
+          [&](uint8_t *into) {
+            for (auto item : items) {
+              std::memcpy(into, from.at + item.getOffset(), item.getSize());
+              into += item.getSize();
+            }
+            return true;
+          },
+          payer);
+    } else {
+      clip = Clip::make(
+          formats,
+          [&](uint8_t *into) {
+            for (auto item : items) {
+              auto data = item.getData();
+              std::memcpy(into, data.begin(), data.size());
+              into += data.size();
+            }
+            return true;
+          },
+          payer);
+    }
+    if (!clip) {
+      error = desktop::SystemCallError::kNoMemory;
+      return nullptr;
+    }
+    if (const auto *text = clip->find(window::kClipboardText)) {
+      auto valid = false;
+      if (!clip->view([&](std::string_view bytes) {
+            valid = desktop::text::valid(bytes.substr(text->offset, text->size));
+          })) {
+        error = desktop::SystemCallError::kNoMemory;
+        return nullptr;
+      }
+      if (!valid) {
+        error = desktop::SystemCallError::kIllegalSequence;
+        return nullptr;
+      }
+    }
+    error = desktop::SystemCallError::kSuccess;
+    return clip;
   }
 
-  // Whether the program drawing this window may offer the files `items` hold in
+  // Whether the program drawing this window may offer the files `clip` holds in
   // window::kClipboardFiles, if any: kInvalid for data that names none or a path that is not
   // absolute or holds `.` or `..`, and otherwise what the file check answers, asking about each
   // path once and to change them where `moving`, or without it where the data marks them cut. A
   // drag gives `moving` from its actions, since they rather than the mark say whether it moves.
-  desktop::base::Async<desktop::SystemCallError>
-  offered(const std::vector<window::ClipboardItem> &items, std::optional<bool> moving) {
-    for (const auto &item : items) {
-      if (item.format != window::kClipboardFiles) {
-        continue;
+  desktop::base::Async<desktop::SystemCallError> offered(const Clip &clip,
+                                                         std::optional<bool> moving) {
+    if (const auto *item = clip.find(window::kClipboardFiles)) {
+      std::string data;
+      if (!clip.read(*item, data)) {
+        co_return desktop::SystemCallError::kNoMemory;
       }
-      auto files = window::parseClipboardFiles(item.data);
+      auto files = window::parseClipboardFiles(data);
       if (!files || !std::ranges::all_of(files->paths, [](const std::string &path) {
             return desktop::filesystem::view::checkPath(path);
           })) {
@@ -323,14 +429,13 @@ public:
 
   // `executor` waits for commits' ready fences. `buffers` makes this window's buffers and chooses
   // which image of each the Scene draws. Both must outlive the service. `clipboard`, when supplied,
-  // is shared session storage and must also outlive every service that references it.
+  // holds the session's clipboard and must also outlive every service that references it.
   WindowService(desktop::base::Executor &executor, Scene &scene, Buffers &buffers,
                 std::function<void()> wake, uint32_t identifier, std::string title,
                 Reposition reposition = {}, Recursor recursor = {}, Dialog dialog = {},
                 Resize resize = {}, Capture capture = {}, Popup popup = {},
-                std::vector<window::ClipboardItem> *clipboard = nullptr,
-                std::function<void()> redecorate = {}, Capture keyboard = {},
-                Repicture repicture = {}, Connect connect = {})
+                ClipboardHost *clipboard = nullptr, std::function<void()> redecorate = {},
+                Capture keyboard = {}, Repicture repicture = {}, Connect connect = {})
       : executor_(executor), scene_(&scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
@@ -831,13 +936,15 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    std::vector<window::ClipboardItem> written;
+    auto params = context.params();
     auto error = desktop::SystemCallError::kSuccess;
-    if (!checkItems(context.params().getItems(), written, error)) {
+    auto clip =
+        takeItems(params.getItems(), context.paramHandles.pages.take(), 0, payer_.get(), error);
+    if (!clip) {
       context.fail(error);
       co_return;
     }
-    error = co_await offered(written, std::nullopt);
+    error = co_await offered(*clip, std::nullopt);
     if (error != desktop::SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
@@ -847,7 +954,26 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    *clipboard_ = std::move(written);
+    auto keep = window::ClipboardKeep::kHistory;
+    switch (params.getKeep()) {
+    case ::ClipboardKeep::HISTORY:
+      break;
+    case ::ClipboardKeep::AMEND:
+      keep = window::ClipboardKeep::kAmend;
+      break;
+    case ::ClipboardKeep::CURRENT:
+      keep = window::ClipboardKeep::kCurrent;
+      break;
+    case ::ClipboardKeep::SECRET:
+      keep = window::ClipboardKeep::kSecret;
+      break;
+    default:
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    // A write of nothing clears the clipboard.
+    clipboard_->writeClipboard(identifier_, clip->formats().empty() ? nullptr : std::move(clip),
+                               keep, params.getExpires());
     context.reply();
     co_return;
   }
@@ -862,10 +988,26 @@ public:
     }
     auto format = context.params().getFormat();
     std::string_view wanted(format.cStr(), format.size());
-    for (const auto &item : *clipboard_) {
-      if (item.format == wanted) {
-        context.results().setData(capnp::Data::Reader(
-            reinterpret_cast<const capnp::byte *>(item.data.data()), item.data.size()));
+    auto clip = clipboard_->clipboard();
+    const auto *found = clip ? clip->find(wanted) : nullptr;
+    if (found && found->size) {
+      auto results = context.results();
+      results.setSize(found->size);
+      if (found->size <= window::kInlineClipboardBytes) {
+        std::string bytes;
+        if (!clip->read(*found, bytes)) {
+          context.fail(desktop::SystemCallError::kNoMemory);
+          co_return;
+        }
+        results.setData(
+            capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(bytes.data()), bytes.size()));
+      } else {
+        auto pages = clip->copy(found->offset, found->size, payer_.get());
+        if (!pages.valid()) {
+          context.fail(desktop::SystemCallError::kNoMemory);
+          co_return;
+        }
+        context.handles.pages = std::move(pages);
       }
     }
     context.reply();
@@ -880,11 +1022,17 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    auto formats = context.results().initFormats(static_cast<unsigned>(clipboard_->size()));
-    for (unsigned i = 0; i < formats.size(); ++i) {
-      const auto &format = (*clipboard_)[i].format;
-      formats.set(i, capnp::Text::Reader(format.data(), format.size()));
+    auto clip = clipboard_->clipboard();
+    auto count = clip ? static_cast<unsigned>(clip->formats().size()) : 0u;
+    auto results = context.results();
+    auto formats = results.initFormats(count);
+    auto sizes = results.initSizes(count);
+    for (unsigned i = 0; i < count; ++i) {
+      const auto &format = clip->formats()[i];
+      formats.set(i, capnp::Text::Reader(format.name.data(), format.name.size()));
+      sizes.set(i, format.size);
     }
+    results.setGeneration(clipboard_->clipboardGeneration());
     context.reply();
     co_return;
   }
@@ -897,7 +1045,6 @@ public:
     auto params = context.params();
     auto actions = params.getActions();
     auto width = params.getIconWidth(), height = params.getIconHeight();
-    std::vector<window::ClipboardItem> items;
     auto error = desktop::SystemCallError::kSuccess;
     if (!(actions & window::kDragActions) || (actions & ~window::kDragActions) ||
         width > window::kMaximumDragIcon || height > window::kMaximumDragIcon ||
@@ -905,24 +1052,29 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    if (!checkItems(params.getItems(), items, error)) {
+    // The files' paths count toward the clipboard's bytes, so the items are held to what they
+    // leave.
+    uint64_t paths = 0;
+    for (auto file : params.getFiles()) {
+      paths += file.getPath().size();
+    }
+    auto items = takeItems(params.getItems(), context.paramHandles.pages.take(),
+                           std::min<uint64_t>(paths, window::kMaximumClipboardBytes + 1),
+                           payer_.get(), error);
+    if (!items) {
       context.fail(error);
       co_return;
     }
-    size_t bytes = 0;
-    for (const auto &item : items) {
-      bytes += item.data.size();
-    }
     std::vector<window::DragFile> files;
-    if (!checkFiles(params.getFiles(), files, bytes)) {
+    if (!checkFiles(params.getFiles(), files, items->bytes())) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
     // Files the program sees but may not change are dragged to be copied, not moved.
-    error = co_await offered(items, (actions & window::kDragMove) != 0);
+    error = co_await offered(*items, (actions & window::kDragMove) != 0);
     if ((error == desktop::SystemCallError::kAccessDenied) && (actions & window::kDragMove) &&
         (actions != window::kDragMove) &&
-        (co_await offered(items, false) == desktop::SystemCallError::kSuccess)) {
+        (co_await offered(*items, false) == desktop::SystemCallError::kSuccess)) {
       actions &= static_cast<uint8_t>(~window::kDragMove);
       error = desktop::SystemCallError::kSuccess;
     }
@@ -958,17 +1110,39 @@ public:
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
-    const auto *items = co_await dropped_();
+    auto items = co_await dropped_();
     if (!items) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
-    auto built = context.results().initItems(static_cast<unsigned>(items->size()));
-    for (unsigned index = 0; index < built.size(); ++index) {
-      const auto &item = (*items)[index];
-      built[index].setFormat(capnp::Text::Reader(item.format.data(), item.format.size()));
-      built[index].setData(capnp::Data::Reader(
-          reinterpret_cast<const capnp::byte *>(item.data.data()), item.data.size()));
+    // In the message while they fit, and otherwise in a pageset of the reader's own.
+    const auto &formats = items->formats();
+    auto inlined = items->bytes() <= window::kInlineClipboardBytes;
+    if (!inlined && items->bytes()) {
+      auto pages = items->copy(0, items->bytes(), payer_.get());
+      if (!pages.valid()) {
+        context.fail(desktop::SystemCallError::kNoMemory);
+        co_return;
+      }
+      context.handles.pages = std::move(pages);
+    }
+    auto built = context.results().initItems(static_cast<unsigned>(formats.size()));
+    auto filled = items->view([&](std::string_view bytes) {
+      for (unsigned index = 0; index < built.size(); ++index) {
+        const auto &format = formats[index];
+        built[index].setFormat(capnp::Text::Reader(format.name.data(), format.name.size()));
+        if (inlined) {
+          built[index].setData(capnp::Data::Reader(
+              reinterpret_cast<const capnp::byte *>(bytes.data() + format.offset), format.size));
+        } else {
+          built[index].setOffset(format.offset);
+          built[index].setSize(format.size);
+        }
+      }
+    });
+    if (!filled) {
+      context.fail(desktop::SystemCallError::kNoMemory);
+      co_return;
     }
     context.reply();
     co_return;
@@ -2166,7 +2340,7 @@ private:
   Fullscreen fullscreenRequest_;
   Activate activateRequest_;
   Place placeRequest_;
-  std::vector<window::ClipboardItem> *clipboard_;
+  ClipboardHost *clipboard_;
   std::function<bool()> clipboardGate_;
   FileCheck fileCheck_;
   Drag drag_;

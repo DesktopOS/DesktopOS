@@ -1146,10 +1146,17 @@ public:
   // editing request.
   void requestEdit(Edit edit) { edit_ = edit; }
   std::optional<Edit> takeEdit() { return std::exchange(edit_, std::nullopt); }
-  // Text a control asks to have put on the clipboard, as an editor's yank does, which the reader
-  // takes after each event too and writes. A later request replaces one not yet taken.
-  void requestCopy(std::string text) { copy_ = std::move(text); }
-  std::optional<std::string> takeCopy() { return std::exchange(copy_, std::nullopt); }
+  // Text a control asks to have put on the clipboard, as an editor's yank does, and whether it
+  // joins the clipboard's history, which the reader takes after each event too and writes. A later
+  // request replaces one not yet taken.
+  struct Copy {
+    std::string text;
+    window::ClipboardKeep keep = window::ClipboardKeep::kHistory;
+  };
+  void requestCopy(std::string text, window::ClipboardKeep keep = window::ClipboardKeep::kHistory) {
+    copy_ = Copy{std::move(text), keep};
+  }
+  std::optional<Copy> takeCopy() { return std::exchange(copy_, std::nullopt); }
 
   // Drag and drop (library/ui/README.md#drag-and-drop). A control that captured the pointer asks
   // to drag what its press holds once the pointer has gone kDragThreshold units from it, and
@@ -1391,7 +1398,7 @@ private:
   Rect overlayArea_;
   bool overlayHosted_ = false;
   std::optional<Edit> edit_;
-  std::optional<std::string> copy_;
+  std::optional<Copy> copy_;
   std::optional<DragOut> drag_;                                // a drag a control asked for
   std::optional<std::vector<window::ClipboardItem>> dragging_; // what a drag started here carries
   Id dropTarget_; // the control a drag over the window last asked, while it answers an action

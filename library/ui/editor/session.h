@@ -190,10 +190,11 @@ public:
   View view;
   Layout layout;
 
-  // What to do once the input is handled: requests for the application, text to copy and whether
-  // to paste.
+  // What to do once the input is handled: requests for the application, text to copy, with what
+  // becomes of it on the clipboard, and whether to paste.
   std::vector<Request> requests;
   std::optional<std::string> copied;
+  window::ClipboardKeep copiedKeep = window::ClipboardKeep::kHistory;
   bool pasting = false;
 
   // The document, and its text.
@@ -280,13 +281,15 @@ public:
   size_t substitute(const Pattern &pattern, std::string_view replacement, size_t firstLine,
                     size_t lastLine, bool global);
 
-  // The clipboard: text to write, which is refused when it is more than the clipboard holds, and a
-  // paste whose text reaches Keymap::pasted.
-  bool copy(std::string text) {
+  // The clipboard: text to write, which is refused when it is more than the clipboard holds, `keep`
+  // saying whether it joins the clipboard's history, and a paste whose text reaches
+  // Keymap::pasted.
+  bool copy(std::string text, window::ClipboardKeep keep = window::ClipboardKeep::kHistory) {
     if (text.size() > window::kMaximumClipboardBytes) {
       return false;
     }
     copied = std::move(text);
+    copiedKeep = keep;
     return true;
   }
   void paste() { pasting = true; }

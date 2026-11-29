@@ -312,21 +312,24 @@ private:
       std::swap(first, last);
     }
     auto text = s.text(first, last);
-    if (killed_ && !ring_.empty()) {
+    auto appended = killed_ && !ring_.empty();
+    if (appended) {
       ring_.front() = backward ? text + ring_.front() : ring_.front() + text;
     } else {
       push(text);
     }
-    keep(s, ring_.front());
+    keep(s, ring_.front(), appended);
     if (s.editable()) {
       s.replace(first, last, {});
       s.moveTo(first);
     }
     killedNow_ = true;
   }
-  // What the kill ring takes reaches the clipboard too, unless it is more than it holds.
-  void keep(Session &s, const std::string &text) {
-    ahead_ = !s.copy(text);
+  // What the kill ring takes reaches the clipboard too, unless it is more than it holds: a kill
+  // appended to the last amends the clipboard's history rather than adding to it.
+  void keep(Session &s, const std::string &text, bool appended = false) {
+    ahead_ =
+        !s.copy(text, appended ? window::ClipboardKeep::kAmend : window::ClipboardKeep::kHistory);
     if (!ahead_) {
       copied_ = text;
     }

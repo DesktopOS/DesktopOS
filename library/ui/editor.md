@@ -115,11 +115,14 @@ around the caret that are not white space, as a path and a line a compiler print
 
 vi's unnamed register and Emacs's kill ring follow the clipboard: what they take is copied to it
 (`Tree::requestCopy`), and vi's `p` and Emacs's `C-y` read it first (`Tree::requestEdit`), so text
-copied in another program is put. The window holds at most 32 KiB
+copied in another program is put. The clipboard holds at most 64 MiB
 ([`kMaximumClipboardBytes`](../../user-include/window/clipboard.h)); a larger yank or kill stays in
 the editor, which puts it without reading the clipboard until the next copy reaches it. vi keeps
 whether a register held lines when the clipboard still holds what it copied, and takes text from
 elsewhere as lines when it ends with a newline. Named vi registers do not reach the clipboard.
+Only a yank joins the clipboard's history; vi's deletions and changes reach the clipboard without
+joining it, so `x` and `dd` leave the history as it was. An Emacs kill joins it, and a kill appended
+to the last amends that entry rather than adding another (`window::ClipboardKeep`).
 
 ## Requests
 

@@ -147,6 +147,15 @@ enum class Input {
   // Sent to the panel only. Super+J was pressed: label the focused window's controls for activation
   // by typing, or take the labels away. See apps/shell/README.md#keyboard-hints.
   kHints,
+
+  // What the clipboard holds changed, since this program last heard or as it took the focus:
+  // clipboardFormats says what it holds now. Only a window with focus hears it. See
+  // services/windows.md, Clipboard.
+  kClipboardChanged,
+
+  // Sent to the panel only. Super+Shift+V asked for the launcher's Clipboard menu. See
+  // apps/shell/launcher.md#the-clipboard-menu.
+  kClipboard,
 };
 
 // Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says
@@ -604,17 +613,23 @@ public:
   base::Async<bool> setKeyboardCapture(bool enabled);
   // The clipboard shared by this compositor session's windows, held in each format the last write
   // offered (window/clipboard.h). Writing replaces every format; text alone is plain text, and
-  // empty text or no items clears the clipboard. Writes of more than kMaximumClipboardBytes of
-  // data or kMaximumClipboardFormats formats are refused. A read gives the data in one format, or
-  // plain text, empty when the clipboard does not hold it, and leaves `into` unchanged on failure.
-  // clipboardFormats lists the formats it holds, in the order the write gave them, and also leaves
-  // `into` unchanged on failure. Stop cancels pending calls; keep this Window alive until the
-  // executor has drained. See services/windows.md, Clipboard.
-  base::Async<bool> writeClipboard(std::string_view text);
-  base::Async<bool> writeClipboard(std::vector<ClipboardItem> items);
+  // empty text or no items clears the clipboard. `options` say whether the copy joins the history
+  // and when it expires. Writes of more than kMaximumClipboardBytes of data or
+  // kMaximumClipboardFormats formats are refused; past kInlineClipboardBytes they travel in a
+  // pageset, which these make and read. A read gives the data in one format, or plain text, empty
+  // when the clipboard does not hold it, and leaves `into` unchanged on failure. clipboardFormats
+  // lists the formats it holds, in the order the write gave them, with their sizes and the
+  // clipboard's generation, which changes whenever what it holds does, and also leaves `into`
+  // unchanged on failure. kClipboardChanged arrives as it changes while this window has focus.
+  // Stop cancels pending calls; keep this Window alive until the executor has drained. See
+  // services/windows.md, Clipboard.
+  base::Async<bool> writeClipboard(std::string_view text, ClipboardOptions options = {});
+  base::Async<bool> writeClipboard(std::vector<ClipboardItem> items, ClipboardOptions options = {});
   base::Async<bool> readClipboard(std::string &into);
   base::Async<bool> readClipboard(std::string_view format, std::string &into);
   base::Async<bool> clipboardFormats(std::vector<std::string> &into);
+  base::Async<bool> clipboardFormats(std::vector<ClipboardFormat> &into,
+                                     uint64_t *generation = nullptr);
   // Drag and drop (services/windows.md, Drag and drop). drag starts dragging `items`, held to the
   // clipboard's bounds, out of this window, offering `actions` (window/drag.h's bits) for their
   // drop; the window must hold the left button it pressed in its content, as one that saw the

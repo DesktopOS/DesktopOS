@@ -504,7 +504,7 @@ private:
   void after(Tree &tree, Node &, EditorState &state) const {
     auto &session = state.session;
     if (session.copied) {
-      tree.requestCopy(std::move(*session.copied));
+      tree.requestCopy(std::move(*session.copied), session.copiedKeep);
       session.copied.reset();
     }
     if (std::exchange(session.pasting, false)) {

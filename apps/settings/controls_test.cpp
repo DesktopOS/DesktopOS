@@ -4092,11 +4092,12 @@ void browsing() {
             out->items[0].data == std::string("copy\0/Home/Alpha\0/Home/beta.txt", 31),
         "a selected row dragged out carries every selected entry");
   manyTree.dragEnded();
-  check(files::dragItems({"/Home/beta.txt"}, window::kMaximumClipboardBytes).size() == 1 &&
-            files::clipboardItems(
-                {false, std::vector<std::string>(2000, "/Home/a rather long name.txt")})
-                    .size() == 1,
+  check(files::dragItems({"/Home/beta.txt"}, window::kMaximumClipboardBytes).size() == 1,
         "what does not fit beside the files is left out");
+  check(
+      files::clipboardItems({false, std::vector<std::string>(2000, "/Home/a rather long name.txt")})
+              .size() == 2,
+      "the paths' text is kept beside thousands of files, which fit a pageset");
 
   // The dialogs.
   std::vector<std::string> chosen;
