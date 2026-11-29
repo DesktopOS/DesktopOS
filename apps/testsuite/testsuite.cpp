@@ -14833,11 +14833,13 @@ static int writesFatFiles() {
 }
 
 int useBootPartitionViews(const std::string &mount, const std::string &file);
+int useBootFileGrants(const std::string &file);
 
 // One boot partition, mounted at `mount`: the mount table says it is one, which the suite, holding
 // vfs:boot as sysinstall does, may write, and the suite writes it; a terminal's shell, an opened
 // zsh with full access, reads it and changes nothing on it, and nor does AccessProbe
-// (useBootPartitionViews).
+// (useBootPartitionViews), unless the file is given it as one a person chose
+// (useBootFileGrants).
 static int checkBootPartition(desktop::rpc::Vfs::Client &vfs, const std::string &mount) {
   debugf("  %s:\n", mount.c_str());
   int failures = 0;
@@ -14879,6 +14881,7 @@ static int checkBootPartition(desktop::rpc::Vfs::Client &vfs, const std::string 
     ++failures;
   }
   failures += useBootPartitionViews(mount, file);
+  failures += useBootFileGrants(file);
 
   for (const auto *name : {"/BootGuardShell.txt", "/BootGuardMoved.txt"}) {
     if (unlink((mount + name).c_str()) == 0) {

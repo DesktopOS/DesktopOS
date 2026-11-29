@@ -135,6 +135,15 @@ interface Policy {
   # Open.forgetEntry or a person does on the Privacy page. kAccessDenied without `policy:open` or
   # `policy:manage`; kNotFound if it keeps no such entry.
   forgetEntry @16 (application :Text, id :Text) -> ();
+
+  # Shows the boot file sheet on the trusted path, asking whether `application`, named as the Loader
+  # names it, may change `path`, a file a person just chose for it to save on a boot partition,
+  # whose volume is labeled `volume`. Answers true for Allow; false for Don't Allow, Escape or the
+  # sheet closing. Nothing is kept, so each choosing asks. See services/policy.md#boot-files.
+  #
+  # kAccessDenied without `policy:open`; kInvalid for an empty path; kNoCall when no sheet could be
+  # shown.
+  bootFile @17 (application :Text, path :Text, volume :Text) -> (allowed :Bool);
 }
 
 

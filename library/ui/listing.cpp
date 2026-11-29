@@ -340,6 +340,10 @@ base::Async<bool> SystemFileDialog::ask(std::shared_ptr<Asking> asking) {
     }
     co_return true;
   }
+  if ((status == SystemCallError::kAccessDenied) && asking->request.refused) {
+    asking->request.refused();
+    co_return true;
+  }
   if (status != SystemCallError::kCanceled) {
     base::logWarning("A file dialog could not be shown: %ld.", static_cast<long>(status));
   }

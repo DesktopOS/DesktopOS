@@ -296,9 +296,10 @@ What is built:
 - **Approval.** An installed application reaches the internet, the local network, Wi-Fi, input
   devices and folders of the person's files only as a person approved on its review sheet, shown
   on a trusted path no other program can draw over, and the Privacy page takes it back.
-- **Boot partitions.** Only the system's installer writes the EFI system partitions, which hold
-  the loader, the kernel and the command line, so no program a person runs changes what the
-  machine starts.
+- **Boot partitions.** The EFI system partitions, which hold the loader, the kernel and the
+  command line, are written only by the system's installer, and by an application only in a file a
+  person chose for it in a file dialog and then allowed on the trusted path, so nothing a person
+  runs changes what the machine starts without asking them.
 - **Keys.** A key agent holds the person's SSH keys and signs with them for programs, which never
   read them; a sandbox can be given one key, and asks the person before its first use. It keeps
   Git's and curl's passwords the same way, the Wi-Fi networks' keys for the wireless service

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../loader/manifest.h"
 #include "approvals.h"
+#include "bootsheet.h"
 #include "entries.h"
 #include "folders.h"
 #include "keyanswers.h"
@@ -512,6 +513,28 @@ public:
     co_return status;
   }
 
+  // Asks the person whether an application may change a file on a boot partition, once no other
+  // sheet is shown; kSuccess with `allowed` set, or kNoCall if no sheet could be shown. Nothing is
+  // kept, so every choosing asks. See services/policy.md#boot-files.
+  base::Async<SystemCallError> bootFile(BootFile file, bool &allowed) {
+    while (busy_) {
+      co_await turn_;
+    }
+    busy_ = true;
+    BootSheet sheet(executor_, look_, file);
+    auto shown = false;
+    auto answer = co_await sheet.run(shown);
+    busy_ = false;
+    turn_.notify();
+    if (!shown) {
+      co_return SystemCallError::kNoCall;
+    }
+    allowed = answer.value_or(false);
+    base::logInfo("%s asked to change %s: %s.", file.application.c_str(), file.path.c_str(),
+                  allowed ? "allowed" : "not allowed");
+    co_return SystemCallError::kSuccess;
+  }
+
   // Shows a Bluetooth pairing's sheet once no other sheet is shown, unless it ended meanwhile, and
   // waits for its answer; `shown` says whether it was shown.
   base::Async<bool> pairDevice(PairingSheet &sheet, bool &shown) {
@@ -982,6 +1005,28 @@ public:
     }
     auto allowed = false;
     auto status = co_await keeper_.useKey(std::move(use), allowed);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setAllowed(allowed);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled bootFile(BootFileContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    BootFile file{params.getApplication().cStr(), params.getPath().cStr(),
+                  params.getVolume().cStr()};
+    if (file.path.empty()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto allowed = false;
+    auto status = co_await keeper_.bootFile(std::move(file), allowed);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;

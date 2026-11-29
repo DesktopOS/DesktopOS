@@ -209,7 +209,10 @@ everything above, the key agent and the policy service included, at the next boo
 system partition is read only to every program but those given `vfs:boot`, the person's own
 full-access programs included, which no bundle may declare and full access does not cover.
 `sysinstall` declares it, and runs with it only when the desktop opens it, from the launcher's Run
-row. **Built**: [boot partitions](services/files.md#boot-partitions) describes it and what it does
+row. Any other file there, such as another loader's configuration, a person edits in an
+application, which may write it once the person has chosen it in a save dialog and allowed it on
+the [trusted path](#policy-and-the-trusted-path), which asks every time and keeps nothing.
+**Built**: [boot partitions](services/files.md#boot-partitions) describes it and what it does
 not cover.
 
 The other systems keep the partition from the person's ordinary programs too, behind an

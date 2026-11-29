@@ -1139,6 +1139,18 @@ int run() {
                      !view::visible(confined, "/Volumes/BOOT/startup.nsh"),
                  "of a confined view guarding a boot partition let a grant there be written or "
                  "showed more than it granted");
+      // A file a person chose, and allowed on the trusted path, is written, and nothing beside it.
+      filesystem::FileView chosen{
+          false,
+          {{"/Desktop", false},
+           {"/Volumes/BOOT/EFI", true},
+           {"/Volumes/BOOT/EFI/DesktopOS/CommandLine.txt", true, false, true}}};
+      auto allowed = view::guardMounts(chosen, boot);
+      expectView(view::writable(allowed, "/Volumes/BOOT/EFI/DesktopOS/CommandLine.txt") &&
+                     !view::writable(allowed, "/Volumes/BOOT/EFI/DesktopOS/Kernel") &&
+                     !view::writable(allowed, "/Volumes/BOOT/EFI/DesktopOS/CommandLine.txt.new"),
+                 "of a confined view guarding a boot partition refused the file a person chose "
+                 "or let more be written");
       expectView(view::guardMounts(granted, {}) == view::canonical(granted) &&
                      !view::guardMounts(filesystem::FileView(), boot).full,
                  "guarding no boot partition changed a view, or a whole one stayed whole");

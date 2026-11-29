@@ -378,10 +378,17 @@ namespace, the whole of it included, as the Policy service's answers are without
   mounted or withdrawn, before anything can open it, and `Vfs.mounts` lists the mount as read only
   to such a caller.
 - **Who holds the scope.** [`sysinstall`](../kernel/boot.md#installing-to-a-disk), which writes a
-  build and its boot counter, and the test suite. A bundle cannot declare it and full access does
+  build, its boot counter and its command line, and the test suite. A bundle cannot declare it and full access does
   not cover it, so no command line starts `sysinstall` with it: it is run from the launcher's Run
   row, or by the Shell, either of which opens it as itself
   ([bounded launches](../library/loader.md#bounded-launches)).
+- **A file a person allows.** A grant at or below a boot partition's mount point that is
+  *chosen* keeps its write, so a confined application can change the one file a person chose for
+  it to save there in a file dialog and then allowed on the trusted path, until it ends. Only the
+  Open service gives such a grant, through `Loader.widen`, and only once the
+  [Policy service's boot file sheet](policy.md#boot-files) was answered Allow
+  ([the powerbox](open.md#the-powerbox)). This is how a person edits another loader's configuration
+  or the command line in [Editor](../apps/editor/README.md).
 - **What it does not cover.** A program given the partition layer (`volumes`) can write a boot
   partition's blocks, as it can any partition's; only the system's programs declare it, and only
   opened as themselves do they have it. A FAT volume of another type is not guarded, though some

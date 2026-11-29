@@ -362,6 +362,7 @@ program_sources += {
     'policy/recents.cpp',
     'policy/folders.cpp',
     'policy/keyanswers.cpp',
+    'policy/bootsheet.cpp',
     'policy/keysheet.cpp',
     'policy/pairingsheet.cpp',
     'policy/sheet.cpp',

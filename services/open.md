@@ -393,6 +393,16 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   whether or not it exists. It refuses a Save
   into the system's own policy, the settings, `/User/Apps` and `/User/State/Policy`, which no
   grant reaches, and says so in its status line.
+- **Boot files.** A file on a [boot partition](files.md#boot-partitions) is given to save only
+  once the person allows it on the trusted path: after a Save chooses one, the
+  [Policy service's boot file sheet](policy.md#boot-files) asks whether the application may change
+  it. Allow gives it as chosen, which a boot partition lets that program write, for this run only
+  and on no recent documents; Don't Allow, Escape or no sheet fail the call with `kAccessDenied`.
+  Since a file given widens nothing for a program that sees the whole namespace, its dialog
+  refuses a Save there, and every Choose Folder dialog refuses a folder on one to change, each
+  saying so in its status line. The service reads which mounts are boot partitions from the mount
+  table before it shows a Save or a Choose Folder to change, and again once a Save chooses, since
+  one may have been mounted meanwhile, and gives nothing when it cannot.
 - **Previews.** Space in the dialog's table opens a
   [preview](../library/ui/files.md#previews) of the selection in a modeless dialog of the file
   dialog, which the service draws too. The service decodes no picture and reads no text itself:

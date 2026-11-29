@@ -7,8 +7,9 @@ its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a 
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
 the [Open service](open.md) declares, lets it ask what an application may have, keep, read and
 forget its [recent documents](#recent-documents), keep and read the folders chosen for one
-([chosen folders](#chosen-folders)), and keep, read and forget the entries it keeps for itself
-([kept entries](#kept-entries)); `policy:keys`, which only the
+([chosen folders](#chosen-folders)), keep, read and forget the entries it keeps for itself
+([kept entries](#kept-entries)), and ask whether an application may change a file on a boot
+partition ([boot files](#boot-files)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:manage`, which only Settings
@@ -182,6 +183,22 @@ the sheet by writing them, as `useKeyAgent` does ([testsuite.cpp](../apps/testsu
 checks. The sheet itself needs a person; it was checked by hand on aarch64 on 2026-10-30, with
 `tools/drive.py` on a production build: a sandbox's first use showed it, Allow let the signature go
 ahead, a second use asked nothing, and the Privacy page listed the answer.
+
+## Boot files
+
+The Open service asks `Policy.bootFile` once a person chooses, in an application's save dialog, a
+file on a [boot partition](files.md#boot-partitions), which decides what the machine starts. The
+boot file sheet ([bootsheet.cpp](policy/bootsheet.cpp)) names the application, the file and the
+volume, says that what is there runs before any of the system's protections, so a change can stop
+the computer starting or take it over, and that the application can change the file until it quits,
+with Don't Allow and Allow and no default button. Escape and the sheet closing are Don't Allow.
+Nothing is kept: the next choosing asks again, and the file goes on no
+[recent documents](#recent-documents). When no sheet can be shown, `bootFile` fails with `kNoCall`
+and the Open service gives nothing. It waits its turn behind any other sheet.
+
+This is the trusted path standing where an elevation prompt stands on other systems; see
+[boot partitions](../security.md#boot-partitions). The suite cannot answer it, since nothing
+synthesizes input, so `useBootFileGrants` checks what the service gives once it is answered.
 
 ## Bluetooth pairing
 

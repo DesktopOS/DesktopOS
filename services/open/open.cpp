@@ -47,6 +47,7 @@
 #include <ui/files/browser.h>
 #include <unistd.h>
 #include <vector>
+#include <vfs.rpc.h>
 #include <window.rpc.h>
 #include <window/drag.h>
 
@@ -154,6 +155,23 @@ ui::files::FileDialog::Check checkChoosingFolder(const std::string &path) {
     check.refused = "No program may be given " + path + ": it holds applications' data.";
   }
   return check;
+}
+
+// A boot partition's mount: where it is and its volume's label. See services/open.md#the-powerbox.
+struct BootMount {
+  std::string target;
+  std::string label;
+};
+
+// The boot partition among `mounts` that `path` is on; null if none.
+const BootMount *bootMountOf(const std::vector<BootMount> &mounts, const std::string &path) {
+  auto resolved = followingRootLinks(path);
+  for (const auto &mount : mounts) {
+    if (filesystem::view::holds(mount.target, resolved)) {
+      return &mount;
+    }
+  }
+  return nullptr;
 }
 
 // An application's name as a person knows it: a system program's own, or the last part of an
@@ -325,6 +343,57 @@ public:
     auto answer = co_await request.send();
     transport.stop();
     co_return answer.status();
+  }
+
+  // Whether the running program `session` sees the whole namespace, which a file given widens
+  // nothing of (Loader.widen).
+  base::Async<bool> seesWhole(uint64_t session) {
+    co_return co_await sees(session, {{"/", true}}) == SystemCallError::kSuccess;
+  }
+
+  // The boot partitions mounted now, from the namespace's mount table; nothing if it could not be
+  // read. See services/open.md#the-powerbox.
+  base::Async<std::optional<std::vector<BootMount>>> bootMounts() {
+    auto opened = co_await base::openService(executor_, "vfs");
+    if (!opened.ok()) {
+      co_return std::nullopt;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Vfs::kInterfaceId);
+    rpc::Vfs::Client vfs(transport);
+    transport.start();
+    auto listed = co_await vfs.mountsRequest().send();
+    transport.stop();
+    if (!listed.ok()) {
+      co_return std::nullopt;
+    }
+    std::vector<BootMount> mounts;
+    for (auto mount : listed.results().getMounts()) {
+      if (mount.getBoot()) {
+        mounts.push_back({mount.getTarget().cStr(), mount.getLabel().cStr()});
+      }
+    }
+    co_return mounts;
+  }
+
+  // Whether the person allows `application` to change `path`, on the boot partition labeled
+  // `volume`, which the Policy service asks on the trusted path; false if it could not ask.
+  base::Async<bool> allowBootFile(const std::string &application, const std::string &path,
+                                  const std::string &volume) {
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await policy(status);
+    if (!connection) {
+      co_return false;
+    }
+    auto request = connection->policy.bootFileRequest();
+    request.setApplication(application.c_str());
+    request.setPath(path.c_str());
+    request.setVolume(volume.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      base::logWarning("Whether %s may change %s could not be asked: %ld.", application.c_str(),
+                       path.c_str(), static_cast<long>(answer.status()));
+    }
+    co_return answer.ok() && answer.results().getAllowed();
   }
 
   // Puts files given to `application`, each a path and whether it may be written, on its recent
@@ -1613,6 +1682,24 @@ public:
     const auto &owner = other.empty() ? application_ : other;
     const auto ownerKept = other.empty() ? kept_ : true;
 
+    // A file on a boot partition is given to save only once the person allows it on the trusted
+    // path, and only to a program a file given widens: one that sees the whole namespace is refused
+    // it in the dialog, as a folder there is to change. Without the mount table nothing is given,
+    // since a file there given as chosen could be written. See services/open.md#the-powerbox.
+    std::vector<BootMount> boots;
+    auto whole = false;
+    if (save || write) {
+      auto listed = co_await broker_.bootMounts();
+      if (!listed) {
+        base::logWarning("%s was shown no file dialog: the mount table could not be read.",
+                         application_.c_str());
+        context.fail(SystemCallError::kUnexpected);
+        co_return;
+      }
+      boots = std::move(*listed);
+      whole = save && !boots.empty() && co_await broker_.seesWhole(session_);
+    }
+
     request.mode = save     ? ui::files::FileDialog::Mode::Save
                    : folder ? ui::files::FileDialog::Mode::Folder
                             : ui::files::FileDialog::Mode::Open;
@@ -1620,10 +1707,31 @@ public:
     request.path = context.params().getPath().cStr();
     request.name = context.params().getName().cStr();
     if (save) {
-      request.check = checkSaving;
+      request.check = [boots, whole](const std::string &path) {
+        const auto *boot = bootMountOf(boots, path);
+        if (!boot) {
+          return checkSaving(path);
+        }
+        ui::files::FileDialog::Check check;
+        if (whole) {
+          check.refused = ui::files::leaf(path) + " is on " + boot->label +
+                          ", a partition the computer starts from, which this program cannot be "
+                          "given to change.";
+        }
+        return check;
+      };
     }
     if (folder) {
-      request.check = checkChoosingFolder;
+      request.check = [boots, write](const std::string &path) {
+        if (const auto *boot = write ? bootMountOf(boots, path) : nullptr) {
+          ui::files::FileDialog::Check check;
+          check.refused = path + " is on " + boot->label +
+                          ", a partition the computer starts from, which no program is given to "
+                          "change.";
+          return check;
+        }
+        return checkChoosingFolder(path);
+      };
       request.note = folderNote(owner, ownerKept, write);
     }
     for (auto filter : context.params().getFilters()) {
@@ -1654,6 +1762,27 @@ public:
       co_return;
     }
 
+    // Read again, since a boot partition may have been mounted while the dialog was shown.
+    std::optional<BootMount> boot;
+    if (save) {
+      auto now = co_await broker_.bootMounts();
+      if (!now) {
+        base::logWarning("%s was not given %s: the mount table could not be read.",
+                         application_.c_str(), chosen->c_str());
+        context.fail(SystemCallError::kUnexpected);
+        co_return;
+      }
+      if (const auto *found = bootMountOf(*now, *chosen)) {
+        boot = *found;
+      }
+    }
+    if (boot && !co_await broker_.allowBootFile(application_, *chosen, boot->label)) {
+      base::logInfo("%s was not given %s to save: the person did not allow it.",
+                    application_.c_str(), chosen->c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
     if (auto status = co_await broker_.widen(session_, *chosen, save, save);
         status != SystemCallError::kSuccess) {
       base::logWarning("%s could not be given %s: %ld.", application_.c_str(), chosen->c_str(),
@@ -1662,10 +1791,10 @@ public:
       co_return;
     }
 
-    // The home directory's configuration is given to save only while the person who chose it is
-    // there to, so it is kept for no later run.
+    // The home directory's configuration and a boot file are given to save only while the person
+    // who chose them is there to, so they are kept for no later run.
     std::string_view reader;
-    if (!(save && homeDotFile(*chosen, reader))) {
+    if (!(save && (boot || homeDotFile(*chosen, reader)))) {
       (void)co_await broker_.remember(application_, {{*chosen, save}});
     }
     (void)co_await broker_.giveRelated(session_, application_, {*chosen}, 0);

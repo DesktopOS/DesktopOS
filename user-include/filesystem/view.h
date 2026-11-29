@@ -608,9 +608,11 @@ inline FileView guarded(std::string_view user, const std::vector<std::string> &s
 }
 
 // `view` with nothing at or below any of `mounts`, the mount points of boot partitions, writable,
-// as the namespace serves a connection not given kBootScope: a grant there is made read only, and
-// one above a mount point that would let it be written is cut off by a read-only one at it. A full
-// view becomes the whole namespace with those cut off.
+// as the namespace serves a connection not given kBootScope, but a file a person chose: a grant
+// there is made read only unless it is chosen, which only the Open service gives, once the person
+// allowed it on the trusted path (services/open.md#the-powerbox), and one above a mount point that
+// would let it be written is cut off by a read-only one at it. A full view becomes the whole
+// namespace with those cut off.
 inline FileView guardMounts(FileView view, const std::vector<std::string> &mounts) {
   if (mounts.empty()) {
     return view;
@@ -622,7 +624,7 @@ inline FileView guardMounts(FileView view, const std::vector<std::string> &mount
   std::vector<FileGrant> cut;
   for (const auto &mount : mounts) {
     for (auto &grant : view.grants) {
-      if (holds(mount, grant.path)) {
+      if (holds(mount, grant.path) && !grant.chosen) {
         grant.write = false;
       }
     }

@@ -100,9 +100,9 @@ uses the image's arguments, `update --image` copies the image's arguments, and
 
 ### On an installed system
 
-The running system cannot write the file any other way, since every
-[boot partition](../services/files.md#boot-partitions) is read only to programs
-without `vfs:boot`. From the launcher's Run row:
+Every [boot partition](../services/files.md#boot-partitions) is read only to
+programs without `vfs:boot`, so a shell cannot write the file. From the launcher's
+Run row:
 
 ```sh
 sysinstall --set-command-line "log=info keeplog=/Home/Kept.log"
@@ -111,11 +111,12 @@ sysinstall --set-command-line "log=info keeplog=/Home/Kept.log"
 writes it beside the loader that started this boot, as the loader says
 (`systemBootSource`), so the next boot of the same build reads it: `\EFI\DesktopOS\`
 on a disk `sysinstall` installed to, or a stick's `\EFI\BOOT\`. `sysinstall --list`
-shows that directory and its command line. A line of more than 511 bytes, or of
-more than one line, is refused. The new line is written to `CommandLine.txt.new`,
-flushed and read back, and then replaces the old file; FAT cannot rename over a
-file, so the old one goes first, and a stop between the two leaves no file, which
-the next boot reads as an empty line. A network boot's line is its server's
+shows that directory and its command line. [Editor](../apps/editor/README.md) can
+change it too, opened on that `CommandLine.txt`: saving it asks on the trusted path.
+`sysinstall` refuses a line of more than 511 bytes, or of more than one line. It
+writes the new line to `CommandLine.txt.new`, flushed and read back, and then
+replaces the old file; FAT cannot rename over a file, so the old one goes first, and
+a stop between the two leaves no file, which the next boot reads as an empty line. A network boot's line is its server's
 (`tools/netboot.py serve --command-line`). An install sets the installed build's
 with `--command-line` ([installing to a disk](../kernel/boot.md#installing-to-a-disk)).
 

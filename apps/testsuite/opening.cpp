@@ -1626,6 +1626,17 @@ void widened(Checks &checks, const std::string &outside) {
       "a file given as the files of a program that does not see it");
 }
 
+// A file on a boot partition, which no grant lets a program without vfs:boot write, may be written
+// once given as a file a person chose, as the Open service gives one only once the person allowed
+// it on the trusted path, and not when given otherwise. See services/open.md#the-powerbox.
+void bootFile(Checks &checks, const std::string &file) {
+  const View reads = {{"/Desktop", false}, {file.substr(0, file.rfind('/')), false}};
+  checks.expect(widening(checks, file, reads, true, widen(file, true, false)), kRefused,
+                "a boot file given to write, not chosen");
+  checks.expect(widening(checks, file, reads, true, widen(file, true, true)), kAllowed,
+                "a boot file a person chose, given to write");
+}
+
 // Loader.share: a program gives one it launched what it sees, and what that one launched sees it
 // too; a program it did not launch it gives nothing. The suite sees the whole namespace. See
 // library/loader.md#sharing-files.
@@ -1769,6 +1780,14 @@ void powerbox(Checks &checks) {
 } // namespace desktop::opening_test
 
 // `root` is a writable directory on a volume.
+// `file` is a file on a boot partition.
+int useBootFileGrants(const std::string &file) {
+  using namespace desktop::opening_test;
+  Checks checks;
+  bootFile(checks, file);
+  return checks.failures;
+}
+
 int useOpening(const std::string &root) {
   using namespace desktop::opening_test;
   Checks checks;

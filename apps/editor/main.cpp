@@ -741,6 +741,11 @@ private:
       host.invalidate();
     };
     request.canceled = [this] { after_ = nullptr; };
+    request.refused = [this] {
+      after_ = nullptr;
+      say("Not saved: changing the file was not allowed");
+      host.invalidate();
+    };
     dialog_.show(std::move(request));
   }
 
