@@ -146,7 +146,7 @@ Snapshot sample() {
                    .reservedPages = 4,
                    // Two single pages and one block of four, which is six.
                    .freeBlocks = {2, 0, 1, 0}}},
-      .pool = {.base = 0x200000, .pages = 500, .freePages = 3, .freeBlocks = {3, 0}},
+      .pool = {.pages = 500, .freePages = 3, .freeBlocks = {3, 0}},
       .magazinePages = 12,
   };
   from.processes = {
