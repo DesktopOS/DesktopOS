@@ -1402,6 +1402,15 @@ decoded from code page 437, so every name reaches callers as UTF-8. Written, a s
 ASCII only: a name with any other character goes in long-name records, with an ASCII short name
 generated beside it.
 
+A name's records are one run: the first run of free records long enough, or else the free space
+at the directory's end, its end-of-directory marker and any free records just before it, with as
+many cleared clusters added after it as the rest of the run needs. A directory has no length but
+its chain. The run starts at that marker rather than in the first added cluster, since a marker
+left before it would end the directory there and hide the name, and a long name may take more
+than one cluster of 512-byte clusters' sixteen records. `growsFatDirectories` in
+[testsuite.cpp](../apps/testsuite/testsuite.cpp) fills a directory across clusters on the boot
+disk's FAT volume.
+
 Growing a file, whether by `setSize` or by `File.allocate`, takes every cluster it
 needs in one pass:
 

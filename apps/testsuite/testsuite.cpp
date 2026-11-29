@@ -14636,6 +14636,75 @@ namespace desktop::removed_test {
 int keepsRemovedFiles(const std::string &root);
 }
 
+// A FAT directory filling its clusters and growing into more, on the boot disk's FAT volume, whose
+// clusters hold sixteen records: names of three records each, so one comes to need more than the
+// two records an end-of-directory marker leaves in a cluster, and then a long name of seventeen,
+// more than a cluster holds. Each is found once made, written and read back, and listed. See
+// services/storage.md#fat.
+static int growsFatDirectories() {
+  debugf("Growing a FAT directory:\n");
+  auto mount = bootVolumeMount();
+  if (mount.empty()) {
+    debugf("  no BOOT volume is mounted, so nothing is written.\n");
+    return 0;
+  }
+
+  const auto directory = mount + "/Grows";
+  std::error_code error;
+  std::filesystem::remove_all(directory, error);
+  if (mkdir(directory.c_str(), 0755) != 0) {
+    desktop::base::logError("Growing a FAT directory: making %s said errno %d.", directory.c_str(),
+                            errno);
+    return 1;
+  }
+
+  std::vector<std::string> names;
+  for (int index = 0; index < 12; ++index) {
+    names.push_back("Longer name " + std::to_string(10 + index) + ".txt");
+  }
+  names.emplace_back(200, 'n');
+
+  int failures = 0;
+  for (const auto &name : names) {
+    auto path = directory + "/" + name;
+    auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    auto written = (descriptor >= 0) && (write(descriptor, name.data(), name.size()) ==
+                                         static_cast<ssize_t>(name.size()));
+    auto closed = (descriptor >= 0) && (close(descriptor) == 0);
+    std::string back;
+    if (std::ifstream file(path); file) {
+      std::getline(file, back);
+    }
+    if (!written || !closed || (back != name)) {
+      desktop::base::logError(
+          "Growing a FAT directory: %s was not written and read back (errno %d).",
+          name.size() > 40 ? "the long name" : name.c_str(), errno);
+      ++failures;
+    }
+  }
+
+  size_t listed = 0;
+  if (auto *opened = opendir(directory.c_str())) {
+    while (auto *entry = readdir(opened)) {
+      listed += std::find(names.begin(), names.end(), entry->d_name) != names.end();
+    }
+    closedir(opened);
+  }
+  if (listed != names.size()) {
+    desktop::base::logError("Growing a FAT directory: %zu of %zu names were listed.", listed,
+                            names.size());
+    ++failures;
+  }
+
+  std::filesystem::remove_all(directory, error);
+  if (error) {
+    desktop::base::logError("Growing a FAT directory: removing it failed: %s.",
+                            error.message().c_str());
+    ++failures;
+  }
+  return failures;
+}
+
 // Removing open files, on the build's data volume and on the boot disk's FAT volume when there is
 // one. See removed.cpp.
 static int keepsRemovedFiles() {
@@ -34565,6 +34634,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("writesFatFiles", writesFatFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("growsFatDirectories", growsFatDirectories)) {
     return result;
   }
 

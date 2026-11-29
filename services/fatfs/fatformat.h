@@ -204,9 +204,9 @@ private:
   base::Async<bool> nameFor(Reader &reader, Inode directory, const std::string &name,
                             fat::Name &into);
 
-  // Where a name's records will go: a run of `count` free records in `directory`, growing it by a
-  // cluster if needed. `first` receives the run's record index; false if there is no room and the
-  // directory could not grow.
+  // Where a name's records will go: a run of `count` free records in `directory`, growing it by as
+  // many clusters as the run needs past its end. `first` receives the run's record index; false if
+  // there is no room and the directory could not grow.
   base::Async<bool> makeRoom(Reader &reader, Inode directory, unsigned count, uint32_t &first);
 
   // The chain a file or directory occupies, walked once and cached. Kept up to date as it grows

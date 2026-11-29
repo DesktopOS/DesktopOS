@@ -913,15 +913,13 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
 
     const auto *record = held.data() + (within % perBlock) * fat::kRecordSize;
 
-    // Everything from the end-of-directory marker on is free, so a directory with room after its
-    // last name needs no allocation.
+    // Everything from the end-of-directory marker on is free, with any free records just before
+    // it, so a directory with room after its last name needs no allocation.
     if (fat::recordEndsDirectory(record)) {
-      if (total - index >= count) {
-        first = index;
-        co_return true;
+      if (!run) {
+        at = index;
       }
-
-      run = 0;
+      run = total - at;
       break;
     }
 
@@ -938,23 +936,33 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
       run = 0;
     }
   }
+  if (run >= count) {
+    first = at;
+    co_return true;
+  }
 
-  // No room, so the directory grows by a cluster and the run goes at its start. A directory's
-  // length is its chain, so nothing else needs updating.
+  // No room, so the run that reaches the directory's end, from its end-of-directory marker or the
+  // free records last in it, or none, goes on into clusters added to it. Not at the first added
+  // cluster: an end-of-directory marker left before the run would end the directory there, and
+  // nothing would find the name. A long name can need more than one cluster. A directory's length
+  // is its chain, so nothing else needs updating.
+  if (!run) {
+    at = total;
+  }
   auto growing = static_cast<uint32_t>(directory);
-  auto wanted = chain->size() + 1;
+  auto wanted = chain->size() + (count - run + perCluster - 1) / perCluster;
   if (!co_await extendChain(reader, growing, wanted)) {
     co_return false;
   }
 
-  // The added cluster is already cleared, as every allocated cluster is, and a directory's space
+  // The added clusters are already cleared, as every allocated cluster is, and a directory's space
   // after its last name must be end-of-directory markers, which are zeros.
   auto grown = co_await chainOf(reader, directory);
   if (!grown || (grown->size() < wanted)) {
     co_return false;
   }
 
-  first = static_cast<uint32_t>(grown->size() - 1) * perCluster;
+  first = at;
   co_return true;
 }
 
