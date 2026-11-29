@@ -80,8 +80,9 @@ The person's, on 2026-11-29:
 
 ## Limitations
 
-- Chromium and the VNC viewer, in the Ports checkout, still hold the clipboard to their own
-  32 KiB rules and read it on focus rather than on `clipboardChanged`; their ports follow the SDK.
+- Chromium, in the Ports checkout, compares the clipboard as its windows take the focus rather than
+  following `clipboardChanged`, and writes a copied password and an Incognito window's copies as
+  ordinary copies, so they join the history.
 - Copying, pinning and reading back up to 64 MiB takes the compositor's thread for the time of the
   copy or the file access, and no frame is drawn meanwhile.
 - A file list loses its files when used again after the program that copied it ended, the Files
