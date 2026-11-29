@@ -177,6 +177,61 @@ int clipboardBehind(const std::string &program) {
   return (!waited && WIFEXITED(status)) ? WEXITSTATUS(status) : kNotStarted;
 }
 
+// A new window takes the focus only for a program a person is using (services/windows.md, Input).
+// `program` holds the focus with a window of its own while `other`, a copy elsewhere and so another
+// program, which it did not launch, opens one, given only `windows`, and reads the clipboard. The
+// exit code is `other`'s answer.
+int clipboardBeside(const std::string &program, const std::string &other) {
+  auto pair = base::Channel::create();
+  const char *arguments[] = {program.c_str(), "windows", "clipboard"};
+  const char *environment[] = {nullptr};
+  base::SpawnHandle handle{1, Handle(static_cast<uint64_t>(pair.second.release()))};
+  base::SpawnRequest request;
+  request.name = program.c_str();
+  request.arguments = arguments;
+  request.argumentCount = 3;
+  request.environment = environment;
+  request.handles = &handle;
+  request.handleCount = 1;
+  uint64_t child = 0;
+  if (base::spawn(request, &child)) {
+    return kNotStarted;
+  }
+
+  // Its first read done, it holds the focus until it is told to read again.
+  char byte = 0;
+  bool told = false;
+  for (int waited = 0; !told && (waited < 1000); ++waited) {
+    size_t size = 1;
+    size_t handles = 0;
+    try {
+      told = pair.first.tryRead(&byte, &size, nullptr, &handles);
+    } catch (const std::exception &) {
+      break;
+    }
+    if (!told) {
+      usleep(10'000);
+    }
+  }
+  // Restricted to `windows`, since a copy at a plain path has the suite's windows:desktop, whose
+  // windows always take the focus.
+  auto beside =
+      told ? run(other, {"launch", "--uses", "windows", "windows", "clipboard"}) : kNotStarted;
+  if (told) {
+    pair.first.write(&byte, 1);
+  }
+
+  uint64_t ended = 0;
+  int status = 0;
+  auto waited = base::waitFor(child, true, &ended, &status);
+  if (waited || !WIFEXITED(status) || (WEXITSTATUS(status) != kAllowed)) {
+    desktop::base::logError("Declared use: the program holding the focus could not read the "
+                            "clipboard again.");
+    return kNotStarted;
+  }
+  return beside;
+}
+
 // Copies of the same image elsewhere, which do not borrow the system's declaration.
 void elsewhere(Checks &checks, const std::string &root, const std::string &image) {
   // A plain path: no manifest, so its launcher's authority, whatever the program is called.
@@ -216,10 +271,32 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                 kRefused, "letting a program bring a window forward with windows:desktop alone");
   checks.expect(run(loose, {"launch", "--uses", "windows:activate", "windows", "activate"}),
                 kAllowed, "letting a program bring a window forward with windows:activate");
-  checks.expect(run(loose, {"windows", "clipboard"}), kAllowed,
-                "reading the clipboard while a window of its own has focus");
-  checks.expect(clipboardBehind(loose), kRefused,
-                "reading the clipboard once another program's window has focus");
+  // The suite holds the focus, so a window of a program it launches takes it as it opens.
+  {
+    base::Executor executor;
+    window::Window holding(executor);
+    executor.spawn([](base::Executor &executor, window::Window &holding) -> base::Task {
+      co_await holding.open("Declared use");
+      executor.stop();
+    }(executor, holding));
+    executor.run();
+    checks.expect(run(loose, {"windows", "clipboard"}), kAllowed,
+                  "reading the clipboard while a window of its own has focus");
+    checks.expect(clipboardBehind(loose), kRefused,
+                  "reading the clipboard once another program's window has focus");
+    const auto other = root + "/AccessProbeBeside";
+    if (!write(other, image) || chmod(other.c_str(), 0755)) {
+      desktop::base::logError("Declared use: %s could not be written (errno %d).", other.c_str(),
+                              errno);
+      ++checks.failures;
+    }
+    checks.expect(clipboardBeside(loose, other), kRefused,
+                  "reading the clipboard from a window that opened while a program that did not "
+                  "launch it had the focus");
+    holding.stop();
+    executor.drain();
+    holding.close();
+  }
   checks.expect(runFromProbe(loose, {"service", "stats"}), kAllowed,
                 "a program at a plain path, with what AccessProbe has");
   checks.expect(runFromProbe(loose, {"service", "windows"}), kRefused,

@@ -122,6 +122,10 @@ struct Chrome {
   std::shared_ptr<const drawing::Icon> icon;
   std::vector<std::shared_ptr<const drawing::Icon>> tabIcons;
 
+  // In a stack, whether each tab not shown asks for attention, as a window that opened without the
+  // focus does until it is shown (services/windows.md, Input).
+  std::vector<bool> attention;
+
   bool operator==(const Chrome &) const = default;
 };
 

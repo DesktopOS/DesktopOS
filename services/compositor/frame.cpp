@@ -443,9 +443,10 @@ void Frame::paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome
   }
 
   // The tab shown is a caption: a horizontal gradient, showing at a glance which window is focused.
-  // The unfocused pair is the same gradient in grey rather than a flat fill, so the two read as one
+  // The unfocused pair is the same gradient in gray rather than a flat fill, so the two read as one
   // object in two states. A tab waiting behind it is drawn as a control at rest, so the strip reads
-  // as one caption with the others beside it.
+  // as one caption with the others beside it, tinted with the selection's row color while it asks
+  // for attention.
   auto front = alone || index == chrome.selected;
   uint32_t color = colors_.text;
   if (front) {
@@ -479,7 +480,8 @@ void Frame::paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome
       canvas.drawRect(drawing::rectangle(strip.meet(clip)), paint);
     }
   } else {
-    fill(canvas, strip, clip, colors_.face);
+    auto attention = index < chrome.attention.size() && chrome.attention[index];
+    fill(canvas, strip, clip, attention ? colors_.selectionRow : colors_.face);
     bevel(canvas, strip, clip, colors_.shadow, colors_.shadow);
   }
 

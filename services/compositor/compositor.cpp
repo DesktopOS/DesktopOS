@@ -873,6 +873,13 @@ int32_t logicalPoint(int32_t pixels, uint32_t scale) {
   return pixels < 0 ? -magnitude : magnitude;
 }
 
+// Who a new window's program is to the focus (Screen::createWindow): the programs that launched it,
+// nearest first, and whether it holds `windows:desktop`.
+struct WindowOpener {
+  std::vector<uint64_t> launchers;
+  bool desktop = false;
+};
+
 // The screen and everything on it.
 //
 // One per program, since there is one display. Beyond the two pure classes, it holds the
@@ -963,12 +970,17 @@ public:
   //
   // `placement` puts a tiled window where a drag of `session`'s that carried a window left a
   // place (Compositor.createWindow's `placement`); see placeAt.
+  //
+  // `opener` says who launched the program and whether it is the desktop's, which decide whether
+  // the window takes the focus as it opens (Activations::takesFocus); a dialog or popup has its
+  // opener's.
   desktop::ChannelHandle
   createWindow(std::string title, ::WindowRole role, std::string application, uint64_t session,
                Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0, Rectangle popup = {},
                bool tooltip = false, ::Presentation presentation = ::Presentation::NORMAL,
                const Hud *hud = nullptr, bool menu = false, bool dragIcon = false,
-               bool modeless = false, uint32_t panelOutput = 0, uint32_t placement = 0);
+               bool modeless = false, uint32_t panelOutput = 0, uint32_t placement = 0,
+               const WindowOpener &opener = {});
 
   // Drag and drop (services/windows.md, Drag and drop). startDrag handles Window.drag from
   // `window`, of `application`'s, whose buffers `payer` pays for: the seat carries the drag, the
@@ -1154,8 +1166,15 @@ public:
                          desktop::SystemCallError &error);
 
   // Lets the program `session` bring one of its windows forward, as Compositor.allowActivation
-  // asks.
-  void allowActivation(uint64_t session) { activations_.allow(session, monotonicNow()); }
+  // asks for the program `asker`, which must be one a person is using: it has the focus, or had it
+  // within Activations::kLifetime. A window of `session`'s that opened without the focus just
+  // before comes forward at once. kNotReady for an asker not in use.
+  desktop::SystemCallError allowActivation(uint64_t session, uint64_t asker);
+
+  // Records the programs that launched `session`, nearest first, as its connections give them, so
+  // a program the focused one launched counts as in use when it asks for another to come forward,
+  // as a second instance passing its opening to the first does.
+  void noteLaunchers(uint64_t session, const std::vector<uint64_t> &launchers);
 
   // Handles Compositor.adopt for the program `application`, whose session is `session`: the dialog
   // whose own channel's far end is `peer` is drawn by it from then on, through the channel this
@@ -1796,6 +1815,16 @@ private:
     std::string drawer;
     uint64_t drawerSession = 0;
 
+    // The programs that launched the one that made it, nearest first, and whether that program
+    // holds `windows:desktop`, which decide whether its windows take the focus as they open
+    // (Activations::takesFocus). Dialogs and popups have their opener's.
+    std::vector<uint64_t> launchers;
+    bool desktop = false;
+
+    // It opened without the focus, as a tab its stack does not show, and its tab says so until it
+    // is shown or focused. See services/windows.md, Input.
+    bool attention = false;
+
     // The window this is a dialog of, or zero, and whether the dialog is modeless: neither modal
     // to it nor ever focused, and placed beside it by each size its client asks for until a person
     // moves or resizes it.
@@ -1903,6 +1932,24 @@ private:
   // Whether the window with keyboard focus is drawn by the program drawing `window`, which is
   // when `window` may use the clipboard. See services/windows.md, Clipboard.
   bool focusedProgram(uint32_t window);
+
+  // The program drawing the window with keyboard focus, by its session, or zero for none.
+  uint64_t focusedSession();
+
+  // Follows the focus from program to program, so Activations knows when it left each.
+  void noteFocus();
+
+  // Whether `window`, just made, takes the focus as it opens (Activations::takesFocus).
+  bool takesFocus(uint32_t window);
+
+  // Leaves `window`, just placed without the focus, where it does not cover what a person is
+  // using: in a stack, a tab behind the one `shownBefore` says the stack showed, asking for
+  // attention; floating, beneath the focused window when that floats too; and not fullscreen.
+  void placeBehind(uint32_t window, const std::vector<uint32_t> &shownBefore);
+
+  // Brings a window forward as a person choosing it would: its workspace is shown, it is the tab
+  // its stack shows, another window's fullscreen there ends, and it takes the focus.
+  void bringForward(uint32_t window);
 
   // Whether the program drawing `window` may offer files cut, copied or dragged: whether it sees
   // each of `paths` whole, and may change them where `write`, which the Open service answers
@@ -2177,6 +2224,13 @@ private:
 
   // The programs allowed to bring one of their windows forward. See activate.
   desktop::compositor::Activations activations_;
+
+  // The program with the focus when noteFocus last looked.
+  uint64_t focusedSession_ = 0;
+
+  // What noteLaunchers recorded, oldest first, at most kMaximumLineages.
+  static constexpr size_t kMaximumLineages = 256;
+  std::vector<std::pair<uint64_t, std::vector<uint64_t>>> lineages_;
   std::vector<Overlay> overlays_;
   uint32_t trusted_ = 0;
   uint32_t nextWindow_ = 1;
@@ -2859,7 +2913,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                             uint32_t parent, uint32_t popupOwner, Rectangle popup,
                                             bool tooltip, ::Presentation presentation,
                                             const Hud *hud, bool menu, bool dragIcon, bool modeless,
-                                            uint32_t panelOutput, uint32_t placement) {
+                                            uint32_t panelOutput, uint32_t placement,
+                                            const WindowOpener &opener) {
   auto panel = role == ::WindowRole::PANEL;
   auto lock = role == ::WindowRole::LOCK;
   auto trusted = role == ::WindowRole::TRUSTED || lock;
@@ -2922,6 +2977,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                                              desktop::SystemCallError &error) {
       reap();
       error = desktop::SystemCallError::kNoMemory;
+      // Its opener is its parent's, which createWindow takes from the parent.
       return createWindow(std::move(title), ::WindowRole::TILED, application, session, payer,
                           identifier, 0, {}, false, ::Presentation::NORMAL, nullptr, false, false,
                           modeless);
@@ -3068,15 +3124,39 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   windows_.back().application = application;
   windows_.back().session = session;
   windows_.back().channel = channelId;
-  // A window opened through a dialog taken over is drawn by the program that took it.
+  windows_.back().launchers = opener.launchers;
+  windows_.back().desktop = opener.desktop;
+  // A window opened through a dialog taken over is drawn by the program that took it, and one
+  // opened through any window has that window's opener.
   if (auto from = parent ? parent : popupOwner) {
-    if (const auto *opener = entryFor(from); opener && opener->drawerSession) {
-      auto taken = opener->drawer;
-      auto takenSession = opener->drawerSession;
-      windows_.back().drawer = std::move(taken);
-      windows_.back().drawerSession = takenSession;
+    if (const auto *through = entryFor(from)) {
+      auto launchers = through->launchers;
+      auto fromDesktop = through->desktop;
+      if (through->drawerSession) {
+        auto taken = through->drawer;
+        auto takenSession = through->drawerSession;
+        windows_.back().drawer = std::move(taken);
+        windows_.back().drawerSession = takenSession;
+      }
+      windows_.back().launchers = std::move(launchers);
+      windows_.back().desktop = fromDesktop;
     }
   }
+
+  // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
+  // typing without being clicked, except a notification, which appears unasked and so takes focus
+  // only when pressed, a modeless dialog, which never takes it, and a panel, which takes it only
+  // when nothing has it, as the desktop starts: one opened for a display plugged in later leaves
+  // typing where it was. While the session is locked the lock window alone takes it, and only
+  // then. Of the rest, only a window of a program a person is using takes it
+  // (Activations::takesFocus), so a program cannot open one to take the keyboard and the clipboard
+  // from whatever the person is using: the trusted window, the desktop's HUD surfaces and a popup,
+  // whose owner has the focus, always do. Decided before it is placed, since a stack shows a tab
+  // added to it, and passes the focus it had to it.
+  auto focusable = !tooltip && !modeless &&
+                   !(hud && hud->place == desktop::compositor::HudPlace::kNotification) &&
+                   !(panel && previousFocus) && (locked_ == lock);
+  auto behind = focusable && !(trusted || hud || popupOwner) && !takesFocus(identifier);
   windows_.back().icon = iconFor(application);
   windows_.back().output = workspaces_.current();
   if (hud) {
@@ -3150,8 +3230,14 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     auto request = presentation == ::Presentation::FULLSCREEN ? Request::kFullscreen
                    : presentation == ::Presentation::FLOATING ? Request::kFloating
                                                               : Request::kNormal;
+    // What each stack shows before it opens, so one that opens without the focus can leave its
+    // stack showing what it did.
+    auto shownBefore = workspaces_.shown().layout.order();
     auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, request);
     windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
+    if (behind) {
+      placeBehind(identifier, shownBefore);
+    }
 
     // Where a window this program carried was dropped outweighs everything else: a person put it
     // there. It goes there from wherever it opened, as a window dragged there by its caption would.
@@ -3174,15 +3260,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
   arrange(identifier, Motion::kEase);
 
-  // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
-  // typing without being clicked, except a notification, which appears unasked and so takes focus
-  // only when pressed, a modeless dialog, which never takes it, and a panel, which takes it only
-  // when nothing has it, as the desktop starts: one opened for a display plugged in later leaves
-  // typing where it was. While the session is locked the lock window alone takes it, and only
-  // then.
-  if (!tooltip && !modeless &&
-      !(hud && hud->place == desktop::compositor::HudPlace::kNotification) &&
-      !(panel && previousFocus) && (locked_ == lock)) {
+  if (behind) {
+    // Its program being allowed to come forward soon after brings it forward.
+    activations_.waiting(session, identifier, monotonicNow());
+    redecorate();
+  } else if (focusable) {
     focus(identifier);
   }
 
@@ -3660,6 +3742,7 @@ void Screen::reap() {
   }
 
   arrange(successor, motion);
+  noteFocus();
 }
 
 uint32_t Screen::closeAllWindows() {
@@ -4353,9 +4436,16 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
         dismiss(delivery.window);
       }
     }
+    if (delivery.event.kind == desktop::compositor::Input::kFocused) {
+      activations_.settled(delivery.window);
+      if (auto *entry = entryFor(delivery.window)) {
+        entry->attention = false;
+      }
+    }
   }
 
   deliveries.clear();
+  noteFocus();
 
   // Focus moves by delivering it, which need not draw anything, as when a window that has drawn
   // nothing yet is made. The output it moved to is the one a person is working on; showing a
@@ -6146,6 +6236,15 @@ desktop::SystemCallError Screen::activate(uint32_t window, uint64_t session) {
                             entry->application.c_str());
     return desktop::SystemCallError::kAccessDenied;
   }
+  bringForward(window);
+  return desktop::SystemCallError::kSuccess;
+}
+
+void Screen::bringForward(uint32_t window) {
+  activations_.settled(window);
+  if (auto *entry = entryFor(window)) {
+    entry->attention = false;
+  }
   if (auto *workspace = workspaces_.holding(window)) {
     // Another window's fullscreen there ends, as focusing it would end it, and the window is the
     // tab its stack shows and the one its workspace focuses when shown.
@@ -6165,7 +6264,93 @@ desktop::SystemCallError Screen::activate(uint32_t window, uint64_t session) {
   arrange(window);
   focus(window);
   wake();
+}
+
+desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t asker) {
+  noteFocus();
+  auto now = monotonicNow();
+  auto launchedByFocused = [&] {
+    auto found = std::ranges::find_if(lineages_,
+                                      [&](const auto &lineage) { return lineage.first == asker; });
+    return focusedSession_ && (found != lineages_.end()) &&
+           (std::ranges::find(found->second, focusedSession_) != found->second.end());
+  };
+  if (!activations_.inUse(asker, focusedSession_, now) && !launchedByFocused()) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  if (auto waiting = activations_.waitingFor(session, now)) {
+    if (const auto *entry = entryFor(waiting); entry && !entry->withdrawn) {
+      bringForward(waiting);
+      return desktop::SystemCallError::kSuccess;
+    }
+  }
+  activations_.allow(session, now);
   return desktop::SystemCallError::kSuccess;
+}
+
+void Screen::noteLaunchers(uint64_t session, const std::vector<uint64_t> &launchers) {
+  if (!session || launchers.empty() || std::ranges::any_of(lineages_, [&](const auto &lineage) {
+        return lineage.first == session;
+      })) {
+    return;
+  }
+  if (lineages_.size() >= kMaximumLineages) {
+    lineages_.erase(lineages_.begin());
+  }
+  lineages_.emplace_back(session, launchers);
+}
+
+uint64_t Screen::focusedSession() {
+  const auto *entry = entryFor(seat_.focus());
+  return entry ? drawerSessionOf(*entry) : 0;
+}
+
+void Screen::noteFocus() {
+  auto session = focusedSession();
+  if (session != focusedSession_) {
+    activations_.left(focusedSession_, monotonicNow());
+    focusedSession_ = session;
+  }
+}
+
+bool Screen::takesFocus(uint32_t window) {
+  const auto *entry = entryFor(window);
+  if (!entry) {
+    return false;
+  }
+  noteFocus();
+  desktop::compositor::Activations::Opener opener{drawerSessionOf(*entry), entry->launchers,
+                                                  entry->desktop};
+  return activations_.takesFocus(opener, focusedSession_, monotonicNow());
+}
+
+void Screen::placeBehind(uint32_t window, const std::vector<uint32_t> &shownBefore) {
+  auto *entry = entryFor(window);
+  auto *workspace = workspaces_.holding(window);
+  if (!entry || !workspace) {
+    return;
+  }
+  if (workspace->layout.holds(window)) {
+    // Its stack goes back to showing what it showed, and its tab asks for attention. Alone in a
+    // stack of its own it is shown, without the focus.
+    for (auto before : shownBefore) {
+      auto tabs = workspace->layout.tabs(window);
+      if ((before != window) && (std::ranges::find(tabs, before) != tabs.end())) {
+        workspace->layout.select(before);
+        entry->attention = true;
+        break;
+      }
+    }
+  } else if (workspace->floating.holds(window)) {
+    if (auto focused = seat_.focus(); focused && workspace->floating.holds(focused)) {
+      workspace->floating.raise(focused);
+    }
+  }
+  // Fullscreen that it asked for, or that its application had there, would cover what has the
+  // focus.
+  if (workspace->fullScreen() == window) {
+    workspace->fullScreen(0);
+  }
 }
 
 bool Screen::visible(uint32_t window) {
@@ -6820,16 +7005,22 @@ void Screen::redecorate() {
     chrome.pressed = identifier == drawn_.window ? drawn_.pressed : Part::kNone;
     chrome.tab = identifier == drawn_.window ? drawn_.tab : 0;
 
-    // A stack's caption names every window in it.
+    // A stack's caption names every window in it, and marks a tab that opened behind until it is
+    // shown.
     const auto *workspace = workspaces_.holding(identifier);
     chrome.floating = workspace && workspace->floating.holds(identifier);
     chrome.dialog = isDialog(identifier);
+    if (entry.attention && workspace && workspace->layout.shown(identifier)) {
+      entry.attention = false;
+    }
     if (auto tabs = workspace ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
         tabs.size() > 1) {
       for (uint32_t index = 0; index < tabs.size(); ++index) {
         const auto *other = entryFor(tabs[index]);
         chrome.tabs.push_back(other ? other->service->title() : std::string());
         chrome.tabIcons.push_back(other ? other->icon : nullptr);
+        chrome.attention.push_back(other && other->attention &&
+                                   !workspace->layout.shown(tabs[index]));
         if (tabs[index] == identifier) {
           chrome.selected = index;
         }
@@ -9011,13 +9202,16 @@ class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
-                    bool automate, bool displays, bool activate, bool lock)
+                    bool automate, bool displays, bool activate, bool lock,
+                    std::vector<uint64_t> launchers)
       : screen_(screen), settings_(settings), application_(std::move(application)),
-        session_(session),
+        session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
-        activate_(activate), lock_(lock) {}
+        activate_(activate), lock_(lock) {
+    screen_.noteLaunchers(session_, launchers_);
+  }
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -9076,9 +9270,9 @@ public:
         role == ::WindowRole::TILED
             ? screen_.applicationFor(application_, context.params().getEntry().cStr())
             : application_;
-    auto window = screen_.createWindow(title.cStr(), role, application, session_, payer_, 0, 0, {},
-                                       false, presentation, nullptr, false, false, false,
-                                       context.params().getOutput(), placement);
+    auto window = screen_.createWindow(
+        title.cStr(), role, application, session_, payer_, 0, 0, {}, false, presentation, nullptr,
+        false, false, false, context.params().getOutput(), placement, {launchers_, desktop_});
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
@@ -9450,7 +9644,18 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    screen_.allowActivation(context.params().getSession());
+    auto params = context.params();
+    auto asker = params.getAsker() ? params.getAsker() : session_;
+    if (auto status = screen_.allowActivation(params.getSession(), asker);
+        status != desktop::SystemCallError::kSuccess) {
+      // Routine: the Open service asks for every program it opens, whoever asked it to.
+      desktop::base::logDebug("Program %llu may not come forward: the program that asked for it, "
+                              "%llu, is not in use.",
+                              static_cast<unsigned long long>(params.getSession()),
+                              static_cast<unsigned long long>(asker));
+      context.fail(status);
+      co_return;
+    }
     context.reply();
     co_return;
   }
@@ -9495,8 +9700,10 @@ private:
   // `windows:desktop`, `windows:trusted`, `windows:automate`, `windows:displays` and
   // `windows:activate`. See Provider.connect.
   std::string application_;
-  // The program's session, as the Loader names it to its services.
+  // The program's session, as the Loader names it to its services, and those of the programs that
+  // launched it, nearest first.
   uint64_t session_ = 0;
+  std::vector<uint64_t> launchers_;
 
   // The process the buffers of this connection's windows are charged to, which their dialogs and
   // popups share: the caller's, from Provider.connect. Null for the Loader's own connections, whose
@@ -9587,11 +9794,16 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "activate"; });
     auto lock =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "lock"; });
+    std::vector<uint64_t> launchers;
+    for (auto launcher : parameters.getLaunchers()) {
+      launchers.push_back(launcher);
+    }
 
     Caller caller;
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
-        context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock);
+        context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
+        std::move(launchers));
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

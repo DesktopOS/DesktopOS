@@ -63,6 +63,12 @@ interface ServiceRegistry {
 # the Loader's own opens, whose memory stays the service's. See
 # kernel/memory/memory.md#charging-a-services-clients.
 #
+# `launchers` are the sessions of the programs that launched the caller, the one that launched it
+# first, then the one that launched that, and so on, at most 16 of them, whether or
+# not each still runs; empty for a program the Loader started itself and for the Loader's own
+# opens. The compositor gives a new window the focus when the program with the focus launched its
+# program (services/windows.md#input).
+#
 # The Loader supplies all of these on this private channel; a caller cannot choose another
 # session's identity, another program's name, scopes it did not declare, another sandbox, an
 # identity it has not got or another process to pay. `facet` is what the caller asked
@@ -70,5 +76,5 @@ interface ServiceRegistry {
 interface Provider {
   connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
               service :Text, scopes :List(Text), sandbox :Text, facet :Text, kept :Bool,
-              payer :UInt32 $Rpc.handle(process)) -> ();
+              payer :UInt32 $Rpc.handle(process), launchers :List(UInt64)) -> ();
 }

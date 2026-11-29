@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
+#include <window/window.h>
 
 // Opening: the Open service starts a program as itself, bounded by its own declaration and seeing
 // what an opened program sees (its data directory, the system volume, a private /tmp, what its
@@ -852,8 +853,9 @@ void settingsOnce(Checks &checks) {
 
 // A program on the window library that declares a single instance and does nothing more: opening
 // its first window joins the instance, so a copy started again hands over and ends before showing
-// one, and an opening brings its window forward from behind another program's. SingleDemo, a
-// bundle of ui-demo, is such a program. See services/open.md#single-instances.
+// one, and an opening brings its window forward from behind another program's, the suite's, whose
+// windows take the focus as the desktop's do. SingleDemo, a bundle of ui-demo, is such a program.
+// See services/open.md#single-instances.
 void windowedSingle(Checks &checks) {
   const std::string bundle = "/User/Apps/SingleDemo";
   const auto program = bundle + "/SingleDemo";
@@ -883,7 +885,8 @@ void windowedSingle(Checks &checks) {
   }
 
   auto first = launched(program);
-  base::Process cover;
+  base::Executor executor;
+  window::Window cover(executor);
   if (!first.valid() || !awaitWindows(program, 1)) {
     desktop::base::logError("Opening: SingleDemo did not open its window.");
     ++checks.failures;
@@ -891,15 +894,22 @@ void windowedSingle(Checks &checks) {
     checks.expect(command({program}), kAllowed,
                   "a second copy of a window library program handing over before its window");
     checks.expect(windowsOf(program).count, 1, "the windows a single window program has open");
-    cover = launched("/Desktop/Tools/ui-demo");
-    checks.expect(cover.valid() && awaitWindows("ui-demo", 1, true) && !windowsOf(program).focused,
-                  true, "another program's window taking focus");
+    auto opened = false;
+    executor.spawn([](base::Executor &executor, window::Window &cover, bool &opened) -> base::Task {
+      opened = co_await cover.open("Opening cover");
+      executor.stop();
+    }(executor, cover, opened));
+    executor.run();
+    checks.expect(opened && !windowsOf(program).focused, true,
+                  "another program's window taking focus");
     checks.expect(delivered(openSingle(program, "SingleDemo", "")), true,
                   "opening a running window library program");
     checks.expect(awaitWindows(program, 1, true), true,
                   "an opening bringing a window library program's window forward");
   }
-  endProcess(cover);
+  cover.stop();
+  executor.drain();
+  cover.close();
   endProcess(first);
 
   remove();

@@ -1350,10 +1350,32 @@ Limitations:
 
 Keyboard focus is click-to-focus: a press of any button anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed,
-it goes away, or its workspace is hidden. A new window is given focus when it is created, except
-a panel, which takes it only when nothing has it, so a bar opened for a display plugged in later
-leaves typing where it was; and a tab when it is shown, and a program a person has just opened again may bring one of its windows
-forward ([Activation](#activation)). When the focused window closes, focus goes to the tab its stack shows next,
+it goes away, or its workspace is hidden. A tab takes focus when it is shown, and a program a
+person has just opened may bring one of its windows forward ([Activation](#activation)).
+
+A new window takes focus as it is created only when its program is one a person is using, so a
+program cannot open one to take the keyboard, and with it the [clipboard](#clipboard), from
+whatever the person is using:
+
+- a window of the desktop's, whose program holds `windows:desktop`, as the Shell's and the suite's
+  are, the trusted window, and a popup or HUD surface, whose owner has the focus;
+- a window of the program drawing the focused window, as its dialogs and further windows are;
+- a window of a program that the program drawing the focused window launched, directly or through
+  others, as a command run in the Terminal is: the Loader names each program's launchers to the
+  compositor (`Provider.connect`'s `launchers`);
+- the first window of a program allowed to come forward ([Activation](#activation)), as one the
+  launcher, Files or `open` started is.
+
+A panel takes focus only when nothing has it, so a bar opened for a display plugged in later leaves
+typing where it was. Any other window opens without focus, where it covers nothing being used: in a
+stack, as a tab behind the one the stack showed, tinted to ask for attention until it is shown;
+floating, beneath the focused window when that floats too; never fullscreen. Its program being
+allowed to come forward within ten seconds brings it forward then. `Activations` in
+[activation.h](compositor/activation.h) decides, tested on the build machine as `window
+activation`; the suite's `useDeclaredUse` checks that a window opened while a program that did not
+launch it has the focus cannot read the clipboard.
+
+When the focused window closes, focus goes to the tab its stack shows next,
 or to the newest remaining window on the current output if the stack went with it, or to none
 when that output shows none (`Seat::place`, tested on the build machine). Rearranging the layout
 does not change it. Pointer focus follows hit testing and grabs.
@@ -1417,16 +1439,21 @@ tablet. Key repeats are forwarded from the device.
 
 `Window.activate` brings a window forward as a person choosing it would: the workspace it is on is
 shown, it becomes the tab its stack shows, it is raised if it floats, another window's fullscreen
-there ends, and it takes focus. A program may do it only just after a person has opened it again:
-the Open service, which alone declares `windows:activate`, calls `Compositor.allowActivation` with
-the program's session as it gives a running [single instance](open.md#single-instances) an opening,
-and the program may then activate one window, once, within ten seconds
-([activation.h](compositor/activation.h), tested on the build machine as `window activation`).
-Otherwise the call fails with `kAccessDenied`, so a program cannot pull the screen to itself
-unasked; the panel, overlays and dialogs get `kNoCall`. The application decides which window an
-opening brings forward, or opens a new one instead, which takes focus as any new window does:
-[Settings](../apps/settings/README.md) shows the domain an opening names and brings its window
-forward.
+there ends, and it takes focus. A program may do it only just after a person has opened it: the
+Open service, which alone declares `windows:activate`, calls `Compositor.allowActivation` with the
+program's session as it starts a program or gives a running [single
+instance](open.md#single-instances) an opening, naming the program that asked it, and the program
+may then activate one window, or open one that takes the focus, once, within ten seconds
+([activation.h](compositor/activation.h), tested on the build machine as `window activation`). A
+window of the program that opened without focus in the ten seconds before comes forward at once
+instead, as when a program opens its window before the Open service has asked. The program that
+asked must be one a person is using, one that has focus or had it in the last ten seconds, as the
+launcher has as it closes, so a program cannot pull the screen to itself by asking the Open service
+to open itself; otherwise `allowActivation` allows nothing and fails with `kNotReady`. Without an
+allowance `Window.activate` fails with `kAccessDenied`; the panel, overlays and dialogs get
+`kNoCall`. The application decides which window an opening brings forward, or opens a new one
+instead, which takes focus as any new window does: [Settings](../apps/settings/README.md) shows the
+domain an opening names and brings its window forward.
 
 The suite's `useActivation` starts a child of itself whose window is a tab hidden behind the suite's
 own and shows a new workspace: the child's activation is refused until the suite allows its session,
@@ -1454,10 +1481,9 @@ windows in one compositor session. A window may use them while the window with k
 is drawn by the same program, as the Loader names it
 ([Provider.connect](loader/service_registry.capnp)), so a program copies and pastes from its own
 dialogs, popups and menus, and one in the background can neither read what another copied nor
-replace it; any of them is `kAccessDenied` otherwise. A new window takes focus as it opens
-([Input](#input)), so a program in the background can still reach the clipboard by opening one;
-[clipboard-proposal.md](clipboard-proposal.md#1-opening-a-window-gives-a-program-the-clipboard)
-proposes closing that, and adds a history and larger copies. A dialog is drawn by the program that made
+replace it; any of them is `kAccessDenied` otherwise. Opening a window does not get around this,
+since a new window takes focus only for a program a person is using ([Input](#input)).
+[clipboard-proposal.md](clipboard-proposal.md) proposes a history and larger copies. A dialog is drawn by the program that made
 it until another takes it over ([dialogs drawn by another
 program](#dialogs-drawn-by-another-program)), so while a file dialog has the focus only the Open
 service reads the clipboard, not the program it is a dialog of. The compositor owns the stored

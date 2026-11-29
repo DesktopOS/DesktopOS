@@ -22,6 +22,12 @@ the arguments its own manifest gives it. A program that opens no windows runs in
 own, unless it is given an intent, which a Terminal could not pass on. An application declaring a
 [single instance](#single-instances) that is already running is given the opening there instead.
 
+Every program the service starts, by any of its calls, may come forward: the service asks the
+compositor to let its first window take the focus (`Compositor.allowActivation`), naming the caller,
+which the compositor allows only while a person is using it, so the launcher, Files or a Terminal's
+`open` brings what they open to the front, while a program in the background opening itself or
+another gets a window that waits behind ([activation](windows.md#activation)).
+
 An installed bundle, opened this way or by a command line that names it, first goes through the
 [Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it
 declares anything a person is asked about, and answers with what the person approved; the opening
@@ -106,7 +112,8 @@ bundle that does not as running as many times as it is opened, noting why
   launcher chose it, or its own claimant's, never anything a caller passes. An empty one is the
   application opened again with nothing to act on, Haiku's silent relaunch, which most answer by
   bringing their window forward. Before it writes each opening, the service lets the instance do
-  that once ([activation](windows.md#activation)), which a program cannot do unasked.
+  that once ([activation](windows.md#activation)), which a program cannot do unasked, when the
+  program that asked for the opening is one a person is using.
 - **The roster forgets an instance that has gone.** It is dropped when its openings channel is
   found closed, as when it ends, or closes the channel as it starts to stop, and the next opening
   starts another. An instance that leaves its openings unread until the channel fills makes later

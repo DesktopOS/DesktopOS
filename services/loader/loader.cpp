@@ -108,6 +108,11 @@ constexpr const char *kDeviceService = "devices";
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
 
+// How many of the programs that launched a program Provider.connect names
+// (service_registry.capnp): a deeper chain is a shell's shell's shell, whose oldest launchers
+// say nothing a nearer one does not.
+constexpr size_t kMaximumLaunchers = 16;
+
 // The crash reporter, given each unhandled exception of a process its launcher gave no crash
 // handler for, once it is running. See services/crashreporter.md.
 constexpr const char *kCrashReporterService = "crashreporter";
@@ -694,6 +699,11 @@ struct Session {
   // zero for the Loader's own starts.
   std::string launcher;
   uint64_t launcherSession = 0;
+
+  // The sessions that launched it, its launcher's first, then that one's launcher and so on, at
+  // most kMaximumLaunchers, as Provider.connect gives them; recorded as it starts, so a launcher
+  // that has ended since still counts.
+  std::vector<uint64_t> launchers;
 
   // The authority it was started under, its launcher's, which bounds a profile launch of its; none
   // for full access. See library/loader.md#profile-launches.
@@ -1682,6 +1692,17 @@ public:
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
       session->launcherSession = options.launcherSession;
+      if (options.launcherSession) {
+        session->launchers.push_back(options.launcherSession);
+        if (const auto *starter = sessionById(options.launcherSession)) {
+          for (auto above : starter->launchers) {
+            if (session->launchers.size() >= kMaximumLaunchers) {
+              break;
+            }
+            session->launchers.push_back(above);
+          }
+        }
+      }
       session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
       session->ownView = options.ownView;
       session->essential = grants.essential;
@@ -1928,6 +1949,10 @@ public:
         request.setApplication(asking->application);
         request.setSandbox(asking->permissions.files.temporary);
         request.setKept(asking->kept);
+        auto launchers = request.initLaunchers(static_cast<unsigned>(asking->launchers.size()));
+        for (unsigned at = 0; at < launchers.size(); ++at) {
+          launchers.set(at, asking->launchers[at]);
+        }
 
         // The handle lets the service charge the caller and nothing else; kDuplicate lets it pass
         // the charge on with work it hands another service.

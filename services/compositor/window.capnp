@@ -889,11 +889,15 @@ interface Compositor {
   placeOutput @23 (output :UInt32, x :Int32, y :Int32) -> ();
 
   # Lets the program `session`, as the Loader names it (Provider.connect), bring one of its windows
-  # forward with Window.activate, once, within the next ten seconds, as the Open service does when
-  # it gives a running single instance an opening (services/open.md#single-instances). Allowing it
-  # again replaces what it was allowed. kAccessDenied without `windows:activate`. See
-  # services/windows.md, Activation.
-  allowActivation @24 (session :UInt64) -> ();
+  # forward, once, within the next ten seconds: with Window.activate, or by opening a window, which
+  # then takes the focus. The Open service asks as it opens a program, or gives a running single
+  # instance an opening (services/open.md#single-instances), for `asker`, the program that asked it
+  # to, or zero for the caller itself. A window of `session`'s that opened without the focus within
+  # the ten seconds before comes forward at once instead. Allowing it again replaces what it was
+  # allowed. kAccessDenied without `windows:activate`, and kNotReady for an `asker` a person is not
+  # using: one that neither has the focus nor had it within the ten seconds, which allows nothing.
+  # See services/windows.md, Activation.
+  allowActivation @24 (session :UInt64, asker :UInt64) -> ();
 
   # Locks the session, as Super+L does: every window but the lock screen's (WindowRole.lock) is
   # hidden from every output, which shows its wallpaper, and the pointer and keyboard reach nothing

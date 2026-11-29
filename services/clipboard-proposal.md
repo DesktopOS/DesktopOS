@@ -1,10 +1,11 @@
 # Clipboard history (proposal)
 
-A proposal, not built. It adds a history of what was copied, kept by the compositor and shown in
-the launcher; removes the size limits that send larger copies around the clipboard; and fixes
-what lets a program read or replace the clipboard behind the person's back. What the clipboard does
-now is in [windows.md](windows.md#clipboard), which stays the contract until a phase below is
-built. [Decisions](#decisions) lists what needs choosing first.
+Accepted on 2026-11-29 with every recommendation under [Decisions](#decisions). It adds a history
+of what was copied, kept by the compositor and shown in the launcher; removes the size limits that
+send larger copies around the clipboard; and fixes what lets a program read or replace the
+clipboard behind the person's back. Phase 1, the focus rule, is built and described in
+[windows.md](windows.md#input); the rest is not built yet, and [windows.md](windows.md#clipboard)
+stays the clipboard's contract until it is.
 
 ## The clipboard as it is
 
@@ -90,23 +91,11 @@ then moves files the writer may no longer touch. Not a problem today; history mu
 
 ### Focus for new windows
 
-A new window takes focus as it opens only when its program is one the person is using:
-
-- its program draws the focused window, as a dialog, a second window or a torn-off tab does;
-- the Open service has just let it come forward (`Compositor.allowActivation`, for ten seconds),
-  which covers a program started from the launcher, Files or `open`, and a single instance given an
-  opening ([activation](windows.md#activation)); or
-- the program the focused window belongs to launched it, directly or through others, as the
-  Terminal's shell launches `Editor notes.txt`, which the Loader knows since it checks launch
-  lineage already (`Loader.widen`'s `asker`).
-
-The existing exceptions stay: a panel takes focus only when nothing has it, a modeless dialog and a
-notification never take it unpressed, and while the session is locked only the lock window does.
-Any other window opens without focus: in a stack, as a tab that is not shown, marked as asking for
-attention until it is shown; floating, beneath the focused window. A press on it focuses it as any
-press does. Lineage alone is not enough for a program that runs on long after it was started, such
-as a daemon a shell left behind, so lineage counts only while the launching program has the focus
-and for ten seconds after its last input, the same span activation has.
+Built: a new window takes focus only for a program a person is using, and the Open service asks
+for what it starts to come forward, naming the program that asked it
+([windows.md](windows.md#input), [activation](windows.md#activation)). Lineage counts whenever the
+launching program has the focus, without asking for recent input from it, since the suite's and a
+script's windows have none.
 
 ### Moving more data
 
@@ -298,10 +287,7 @@ change through `ext-data-control-v1`.
 
 Each is tested and committed on its own.
 
-1. **Focus for new windows.** The rule above in `Screen`, with the Loader answering whether one
-   session launched another. Tests: the seat test for who takes focus; in the suite, a program the
-   suite did not launch opens a window without focus and its clipboard read is refused, while
-   `clipboardBehind`'s probe, which the suite launches, still reads.
+1. **Focus for new windows.** Built.
 2. **Bounds, transport and notices.** Format names, the pageset path, sizes, the generation,
    `clipboardChanged`, `keep` and `expires`, the helpers, the Terminal and the Editor. Tests: a
    write and read of a few MiB through a pageset, the bounds and the `objectInfo` refusals, a secret

@@ -250,6 +250,10 @@ struct Asked {
   uint64_t grantor = 0;
   uint64_t asker = 0;
 
+  // The program that asked the Open service, which must be one a person is using for what opens to
+  // come forward (Compositor.allowActivation); zero for none.
+  uint64_t requester = 0;
+
   // Whether a program that opens no windows runs in a Terminal of its own.
   bool terminal = true;
 
@@ -844,7 +848,8 @@ public:
         if (!opening.arguments.empty()) {
           given.arguments.assign(opening.arguments.begin() + 1, opening.arguments.end());
         }
-        status = co_await deliver(*running, given, opening.grantor, opening.asker);
+        status =
+            co_await deliver(*running, given, opening.grantor, opening.asker, opening.requester);
         if (status != SystemCallError::kPeerClosed) {
           if ((status != SystemCallError::kSuccess) &&
               (!opening.retried || (status != SystemCallError::kAccessDenied))) {
@@ -974,11 +979,17 @@ public:
       }
       co_return base::Process();
     }
+    auto session = launched.results().getSession();
     if (single) {
-      instances_.push_back({application, launched.results().getSession(), std::move(openings)});
+      instances_.push_back({application, session, std::move(openings)});
     }
+    // A program a person asked for comes forward as its window opens, or at once if it opened one
+    // already.
+    auto process = launched.handles.process.take();
+    (void)co_await allowActivation(application.empty() ? opening.name : application, session,
+                                   opening.requester);
     status = SystemCallError::kSuccess;
-    co_return launched.handles.process.take();
+    co_return process;
   }
 
   // Whether the application declares a single instance (services/open.md#single-instances), by the
@@ -1021,7 +1032,7 @@ public:
       } else if (rejoin && (running->openings.peerId() != 0)) {
         co_return SystemCallError::kBusy;
       } else if (!rejoin) {
-        auto status = co_await deliver(*running, opening, session, 0);
+        auto status = co_await deliver(*running, opening, session, 0, session);
         if (status != SystemCallError::kPeerClosed) {
           delivered = (status == SystemCallError::kSuccess);
           co_return status;
@@ -1123,11 +1134,11 @@ private:
 
   // Gives the running instance an opening: first the intent's files, as `grantor` sees them when it
   // is not zero, for `asker`, with the files beside them it declares it reads with them; then it
-  // lets the instance bring a window forward, and writes the opening itself. kPeerClosed when it
-  // has ended or stopped taking openings, so another is to be started; kBusy when it has left too
-  // many unread.
+  // lets the instance bring a window forward, where `requester` is a program a person is using, and
+  // writes the opening itself. kPeerClosed when it has ended or stopped taking openings, so another
+  // is to be started; kBusy when it has left too many unread.
   base::Async<SystemCallError> deliver(Running &running, const Opening &opening, uint64_t grantor,
-                                       uint64_t asker) {
+                                       uint64_t asker, uint64_t requester) {
     if (running.openings.peerId() == 0) {
       co_return SystemCallError::kPeerClosed;
     }
@@ -1152,7 +1163,7 @@ private:
 
     // Allowed first, so an instance quick to bring its window forward as it reads the opening is
     // not refused.
-    (void)co_await allowActivation(running.application, running.session);
+    (void)co_await allowActivation(running.application, running.session, requester);
     auto status = writeOpening(running.openings, opening);
     if (status == SystemCallError::kNotReady) {
       base::logWarning("%s's running instance has left its openings unread.",
@@ -1168,9 +1179,13 @@ private:
     co_return SystemCallError::kSuccess;
   }
 
-  // Lets the running instance bring one of its windows forward, as a person opening it again
-  // expects (services/windows.md, Activation). An instance that cannot still has its opening.
-  base::Async<bool> allowActivation(std::string application, uint64_t session) {
+  // Lets a program it opened, or the running instance given an opening, bring one of its windows
+  // forward, as a person opening it expects, when `requester` is a program a person is using
+  // (services/windows.md, Activation). One that cannot still runs, or has its opening.
+  base::Async<bool> allowActivation(std::string application, uint64_t session, uint64_t requester) {
+    if (!requester) {
+      co_return false;
+    }
     auto opened = co_await base::openService(executor_, "windows");
     if (!opened.ok()) {
       base::logWarning(
@@ -1184,9 +1199,13 @@ private:
     transport.start();
     auto request = compositor.allowActivationRequest();
     request.setSession(session);
+    request.setAsker(requester);
     auto answer = co_await request.send();
     transport.stop();
-    if (!answer.ok()) {
+    if (!answer.ok() && (answer.status() == SystemCallError::kNotReady)) {
+      // Routine: the program that asked is not one a person is using, so what opens stays behind.
+      base::logDebug("%s opens without coming forward.", application.c_str());
+    } else if (!answer.ok()) {
       base::logWarning("%s may not bring its window forward: %ld.", application.c_str(),
                        static_cast<long>(answer.status()));
     }
@@ -1280,6 +1299,7 @@ public:
     std::string kept = context.params().getKept().cStr();
 
     Asked opening;
+    opening.requester = session_;
     opening.grantor = session_;
     auto given = context.params().getIntent();
     opening.intent.url = given.getUrl().cStr();
@@ -1360,6 +1380,7 @@ public:
 
   base::rpc::Handled files(FilesContext context) override {
     Asked opening;
+    opening.requester = session_;
     opening.grantor = session_;
     std::vector<std::string> paths;
     for (auto file : context.params().getFiles()) {
@@ -1469,6 +1490,7 @@ public:
     const auto &rule = rules[static_cast<size_t>(matched)];
 
     Asked opening;
+    opening.requester = session_;
     std::string chosen;
     auto results = context.results();
     if (!rule.url.empty()) {
@@ -1574,6 +1596,7 @@ public:
     }
 
     Asked opening;
+    opening.requester = session_;
     opening.grantor = session_;
     std::string chosen = ranked.front().handler->application();
     openWith(opening, *ranked.front().handler);
@@ -1622,6 +1645,7 @@ public:
     }
 
     Asked opening;
+    opening.requester = session_;
     for (auto argument : context.params().getArguments()) {
       opening.arguments.emplace_back(argument.cStr());
     }

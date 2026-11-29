@@ -898,11 +898,14 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
     auto answered = co_await request.send();
     status = answered.ok() ? SystemCallError::kSuccess : answered.status();
   } else if (call == "activate") {
-    // No program has session zero, so allowing it reaches nothing.
+    // No program has session zero, so allowing it reaches nothing. The probe asks for itself,
+    // which no person is using, so a caller given the scope hears kNotReady.
     auto request = compositor.allowActivationRequest();
     request.setSession(0);
     auto answered = co_await request.send();
-    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
+    status = (answered.ok() || (answered.status() == SystemCallError::kNotReady))
+                 ? SystemCallError::kSuccess
+                 : answered.status();
   } else if ((call == "panel") || (call == "overlay") || (call == "trusted") ||
              (call == "clipboard")) {
     auto request = compositor.createWindowRequest();
