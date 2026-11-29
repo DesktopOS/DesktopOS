@@ -172,9 +172,10 @@ struct Mount {
   # The device identity a path walk carries: the st_dev half of stat()'s identity.
   device @4 :UInt64;
 
-  # Whether it is read-only. The namespace decides this, not the volume: /Desktop is the running
-  # install, and a system that can overwrite the binaries it is executing is one bad program away
-  # from not booting.
+  # Whether it is read-only to the caller. The namespace decides this, not the volume: /Desktop is
+  # the running install, and a system that can overwrite the binaries it is executing is one bad
+  # program away from not booting; and a boot partition (`boot`) is read only to a caller not given
+  # vfs:boot.
   readOnly @5 :Bool;
 
   # The volume's label, which the mount point was named after. The two can differ, since a second
@@ -202,4 +203,9 @@ struct Mount {
   # it is a snapshot of; empty for any other mount.
   snapshot @11 :Text;
   snapshotOf @12 :Text;
+
+  # Whether it is on an EFI system partition, which holds what the machine starts: such a mount is
+  # read only to a caller not given vfs:boot, and `readOnly` says so. See
+  # services/files.md#boot-partitions.
+  boot @13 :Bool;
 }

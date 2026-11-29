@@ -296,6 +296,9 @@ What is built:
 - **Approval.** An installed application reaches the internet, the local network, Wi-Fi, input
   devices and folders of the person's files only as a person approved on its review sheet, shown
   on a trusted path no other program can draw over, and the Privacy page takes it back.
+- **Boot partitions.** Only the system's installer writes the EFI system partitions, which hold
+  the loader, the kernel and the command line, so no program a person runs changes what the
+  machine starts.
 - **Keys.** A key agent holds the person's SSH keys and signs with them for programs, which never
   read them; a sandbox can be given one key, and asks the person before its first use. It keeps
   Git's and curl's passwords the same way, the Wi-Fi networks' keys for the wireless service
@@ -305,8 +308,9 @@ Not yet built are application identity by signing key and quarantine of what san
 write. Outside a sandbox or an opened application, nothing is a boundary a hostile program could
 not get around:
 
-- Any program started from a full-access terminal can read and write any file. There are no owners
-  or permission bits.
+- Any program started from a full-access terminal can read and write any file, but for the key
+  agent's store, which it cannot read, and the boot partitions and the policy service's answers,
+  which it cannot write. There are no owners or permission bits.
 - The launcher's Run row and terminals start programs with full access, or a terminal's profile, so
   whatever can drive them can too.
 - Anything that can write to the user volume can change what system applications run.

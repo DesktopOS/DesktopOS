@@ -330,10 +330,11 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   `view::guarded` in [view.h](../user-include/filesystem/view.h)). Only the key agent declares the
   one and the Policy service the other, with the test suite writing answers as a person would give
   them, and full access covers neither ([bounded launches](../library/loader.md#bounded-launches)),
-  so the person's own programs neither read their keys nor answer for them. Nothing else changes
-  for such a program, which writes the settings, the bundles and startup files as before; the root,
-  the user volume's own directory and `/User/State` are then served by Vfs, as above. The Loader's
-  own connections and the services that attach sources see all of it.
+  so the person's own programs neither read their keys nor answer for them. The
+  [boot partitions](#boot-partitions) are read only to it too, without `vfs:boot`. Nothing else
+  changes for such a program, which writes the settings, the bundles and startup files as before;
+  the root, the user volume's own directory and `/User/State` are then served by Vfs, as above. The
+  Loader's own connections and the services that attach sources see all of it.
 - A view can grow while its program runs: the Loader adds files a person chose or dropped for it
   (`Loader.widen`, chosen where the person chose them in a file dialog just now) or that the
   program that launched it shares (`Loader.share`), and tells Vfs with `Vfs.extend`, which only the
@@ -349,6 +350,51 @@ wallpaper named in the settings.
 `useFileViews` in [views.cpp](../apps/testsuite/views.cpp) checks these through AccessProbe's file
 actions, `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) checks a startup file given
 chosen and not, and the host test ([manifest_test.cpp](loader/manifest_test.cpp)) checks the rules.
+
+### Boot partitions
+
+An EFI system partition holds what the machine runs before any of the system's protections: the
+loader, the kernel, the boot archive that names the sealed system volume, any
+[RAM disks](../kernel/boot.md#ram-disks) beside the loader, and the
+[command line](../library/commandline.md), which can name another user volume (`user=`), have the
+Bluetooth driver log pairing keys (`bthci=1`) or leave devices untranslated (`iommu=0`). Whatever
+can write one decides what every later boot runs, the key agent and the Policy service included.
+So a boot partition is read only to every connection without `vfs:boot`, whatever it sees of the
+namespace, the whole of it included, as the Policy service's answers are without `vfs:policy`.
+
+- **What is one.** A partition whose type in its disk's partition table marks an EFI system
+  partition: GPT type `c12a7328-f81f-11d2-ba4b-00a0c93ec93b`, or MBR type `0xEF`, as on
+  `Boot.disk`, `Desktop.usb`, a [network boot's](../kernel/boot.md#network-boot) boot partition and
+  a disk `sysinstall` installed to. The namespace asks the partition layer as it mounts a volume
+  (`isBootPartition` in [vfs.cpp](vfs/vfs.cpp)), and `Vfs.mounts` lists it with `boot`. Every one
+  is guarded, a removable disk's included, since firmware starts whichever its boot order reaches.
+- **How.** The volume is mounted writable, since the holders of the scope write through the same
+  mount, and the namespace applies the rule to everyone else's view: a grant at or below a boot
+  partition's mount point is made read only, and one above it that would let it be written is cut
+  off by a read-only one at it (`view::guardMounts` in
+  [view.h](../user-include/filesystem/view.h)). The mount's root is then handed out
+  [restricted](#restricted-directories), so nothing on it can be made, removed, renamed or written,
+  or mapped to be written. It is applied again to every connection whenever a boot partition is
+  mounted or withdrawn, before anything can open it, and `Vfs.mounts` lists the mount as read only
+  to such a caller.
+- **Who holds the scope.** [`sysinstall`](../kernel/boot.md#installing-to-a-disk), which writes a
+  build and its boot counter, and the test suite. A bundle cannot declare it and full access does
+  not cover it, so no command line starts `sysinstall` with it: it is run from the launcher's Run
+  row, or by the Shell, either of which opens it as itself
+  ([bounded launches](../library/loader.md#bounded-launches)).
+- **What it does not cover.** A program given the partition layer (`volumes`) can write a boot
+  partition's blocks, as it can any partition's; only the system's programs declare it, and only
+  opened as themselves do they have it. A FAT volume of another type is not guarded, though some
+  firmware would start a loader from its removable-media path. Nor is the Raspberry Pi's boot
+  partition, the first FAT partition on its card, whose type is an ordinary FAT one. The firmware's
+  own settings, its boot entries and Secure Boot among them, are beyond the system's reach.
+
+`useBootPartitions` in [testsuite.cpp](../apps/testsuite/testsuite.cpp) checks the EFI system
+partition `tools/run.py` puts on its `Format.disk`, labeled `BOOTTEST`, on both architectures, and
+the boot disk's on the PC: the mount table, the suite writing it, and a terminal's shell and
+AccessProbe, seeing the whole namespace and confined to a writable grant of it, reading it and
+changing nothing. The Raspberry Pi layout's `BOOT` volume that aarch64 runs attach is an ordinary
+FAT partition, and is not guarded.
 
 ### Private /tmp
 

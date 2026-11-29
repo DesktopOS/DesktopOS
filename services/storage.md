@@ -1477,7 +1477,8 @@ extended attributes and atime are unsupported.
 | `Data.img` | desktopfs | Writable data and home directory |
 
 The PC's `Boot.disk` carries a GUID partition table with one EFI system partition,
-which is what its firmware boots; every other image has a master boot record, which
+which is what its firmware boots, and which only the system writes, as every
+[boot partition](files.md#boot-partitions); every other image has a master boot record, which
 is all the Raspberry Pi's firmware reads. `services/volumes` reads both. QEMU virt
 receives its kernel and archive directly rather than off a disk. Raspberry Pi boot
 support is incomplete. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI

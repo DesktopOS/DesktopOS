@@ -47,6 +47,7 @@ from contextlib import nullcontext, suppress
 
 import buildlock
 import gpt
+import mkfatimage
 import netboot
 from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory, sdk_directory, target
 from utm_runtime import Runtime, Unavailable
@@ -1451,30 +1452,39 @@ def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[
     return kept[:at] + install_drive(disk, True) + kept[at:]
 
 
-# The disk the suite formats with mkdesktopfs, made again for every test run, and the unique GUIDs of its two
-# partitions, which tools/gpt.py derives from "partition:formattest" and "partition:replicatest", so no other disk has
-# them. The suite is given the GUIDs and formats nothing else. The first starts with an ext2 superblock's magic number,
-# as one of another system's might, which mkdesktopfs formats only with --force
-# (services/storage.md#formatting-a-partition); the second is blank, and becomes a replica of the first
-# (services/storage.md#sending-and-receiving).
+# The disk the suite formats with mkdesktopfs, made again for every test run, and the unique GUIDs of its
+# partitions, which tools/gpt.py derives from "partition:formattest", "partition:replicatest" and
+# "partition:boottest", so no other disk has them. The suite is given the first two GUIDs and formats nothing else.
+# The first starts with an ext2 superblock's magic number, as one of another system's might, which mkdesktopfs formats
+# only with --force (services/storage.md#formatting-a-partition); the second is blank, and becomes a replica of the
+# first (services/storage.md#sending-and-receiving). The third is an EFI system partition holding an empty FAT volume
+# labeled BOOTTEST, which only programs given vfs:boot may write (services/files.md#boot-partitions), so both
+# architectures have one: an aarch64 machine boots from none. The suite knows its GUID, since naming it in the
+# command line would leave too little room for --tests.
 FORMAT_DISK = "Format.disk"
-FORMAT_DISK_SIZE = 128 * 1024 * 1024
+FORMAT_DISK_SIZE = 192 * 1024 * 1024
 FORMAT_PARTITION_SIZE = 62 * 1024 * 1024
 FORMAT_PARTITION = str(gpt.stable_guid("partition", "formattest"))
 REPLICA_PARTITION = str(gpt.stable_guid("partition", "replicatest"))
+# FAT32 needs 65525 clusters, which mkfatimage makes a sector each.
+BOOT_TEST_SIZE = 40 * 1024 * 1024
+BOOT_TEST_LABEL = "BOOTTEST"
 EXT2_MAGIC_OFFSET = 1080
 
 
 def make_format_disk(directory: str) -> str:
-    """A fresh Format.disk: a GUID partition table and two partitions, one empty but for another file system's
-    signature and the other blank."""
+    """A fresh Format.disk: a GUID partition table and three partitions, one empty but for another file system's
+    signature, one blank, and an EFI system partition holding an empty FAT volume."""
     disk = os.path.join(directory, FORMAT_DISK)
     sectors = FORMAT_DISK_SIZE // gpt.SECTOR_SIZE
     first = 1024 * 1024 // gpt.SECTOR_SIZE
     length = FORMAT_PARTITION_SIZE // gpt.SECTOR_SIZE
+    boot = first + 2 * length
+    boot_length = BOOT_TEST_SIZE // gpt.SECTOR_SIZE
     partitions = [
         gpt.Partition(first, length, gpt.GPT_TYPE_DATA, "Format Test", "formattest"),
         gpt.Partition(first + length, length, gpt.GPT_TYPE_DATA, "Replica Test", "replicatest"),
+        gpt.Partition(boot, boot_length, gpt.GPT_TYPE_ESP, "Boot Test", "boottest"),
     ]
     with open(disk, "wb") as handle:
         handle.truncate(FORMAT_DISK_SIZE)
@@ -1483,6 +1493,8 @@ def make_format_disk(directory: str) -> str:
             handle.write(data)
         handle.seek(first * gpt.SECTOR_SIZE + EXT2_MAGIC_OFFSET)
         handle.write(b"\x53\xef")
+    # "Boot", which mtools renders as the volume serial 426F-6F74.
+    mkfatimage.Volume(disk, boot * gpt.SECTOR_SIZE, BOOT_TEST_LABEL, "426f6f74").format(boot_length)
     return disk
 
 

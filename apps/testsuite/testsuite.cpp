@@ -14517,6 +14517,10 @@ static int measureManyFiles() {
   return failures;
 }
 
+// The unique GUID of the EFI system partition tools/run.py puts on Format.disk, which tools/gpt.py
+// derives from "partition:boottest"; see useBootPartitions.
+static constexpr const char *kBootTestPartition = "f903b437-a55a-5fa7-9263-da69686635b8";
+
 // Where the boot disk's FAT volume, labeled BOOT, is mounted, or empty when this machine booted
 // without one: a network boot, or the second boot of tools/run.py --install.
 static std::string bootVolumeMount() {
@@ -14755,6 +14759,106 @@ static int writesFatFiles() {
            static_cast<unsigned long long>(freeBytes(mount)),
            static_cast<unsigned long long>(before));
     ++failures;
+  }
+  return failures;
+}
+
+int useBootPartitionViews(const std::string &mount, const std::string &file);
+
+// One boot partition, mounted at `mount`: the mount table says it is one, which the suite, holding
+// vfs:boot as sysinstall does, may write, and the suite writes it; a terminal's shell, an opened
+// zsh with full access, reads it and changes nothing on it, and nor does AccessProbe
+// (useBootPartitionViews).
+static int checkBootPartition(desktop::rpc::Vfs::Client &vfs, const std::string &mount) {
+  debugf("  %s:\n", mount.c_str());
+  int failures = 0;
+  auto listed = vfs.mountsRequest().send().wait();
+  auto described = false;
+  if (listed.ok()) {
+    for (auto entry : listed.results().getMounts()) {
+      if (std::string_view(entry.getTarget().cStr()) == mount) {
+        described = entry.getBoot() && !entry.getReadOnly();
+      } else if ((std::string_view(entry.getTarget().cStr()) == "/Desktop") && entry.getBoot()) {
+        desktop::base::logError("The mount table says the system volume is a boot partition.");
+        ++failures;
+      }
+    }
+  }
+  if (!described) {
+    desktop::base::logError("The mount table does not say %s is a boot partition the suite may "
+                            "write.",
+                            mount.c_str());
+    ++failures;
+  }
+
+  const auto file = mount + "/BootGuard.txt";
+  auto descriptor = open(file.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if ((descriptor < 0) || (write(descriptor, "suite", 5) != 5) || (close(descriptor) != 0)) {
+    desktop::base::logError("The suite, holding vfs:boot, could not write %s: errno %d.",
+                            file.c_str(), errno);
+    return failures + 1;
+  }
+
+  auto script = "[[ -r " + file + " ]] && ! { print x > " + file +
+                " } 2>/dev/null && ! { print x > " + mount +
+                "/BootGuardShell.txt } 2>/dev/null && ! mkdir " + mount +
+                "/BootGuardShell 2>/dev/null && ! mv " + file + " " + mount +
+                "/BootGuardMoved.txt 2>/dev/null && [[ $(<" + file + ") == suite ]]";
+  if (openCommandAlone({"zsh", "-c", script.c_str()}) != 0) {
+    desktop::base::logError("A terminal's shell did not read %s, or changed something there.",
+                            mount.c_str());
+    ++failures;
+  }
+  failures += useBootPartitionViews(mount, file);
+
+  for (const auto *name : {"/BootGuardShell.txt", "/BootGuardMoved.txt"}) {
+    if (unlink((mount + name).c_str()) == 0) {
+      desktop::base::logError("A program without vfs:boot made %s%s.", mount.c_str(), name);
+      ++failures;
+    }
+  }
+  (void)rmdir((mount + "/BootGuardShell").c_str());
+  if (unlink(file.c_str()) != 0) {
+    desktop::base::logError("The suite could not remove %s: errno %d.", file.c_str(), errno);
+    ++failures;
+  }
+  return failures;
+}
+
+// The EFI system partitions are read only to every program not given vfs:boot, whatever it sees of
+// the namespace (checkBootPartition): the one tools/run.py puts on Format.disk beside the
+// partitions formattest= and replicatest= name, labeled BOOTTEST, and the boot disk's own, on the
+// PC. See services/files.md#boot-partitions.
+static int useBootPartitions() {
+  debugf("Boot partitions:\n");
+  auto opened = desktop::base::openService("vfs");
+  if (!opened.ok()) {
+    desktop::base::logError("Opening \"vfs\" failed with %ld.", static_cast<long>(opened.status()));
+    return 1;
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(transport);
+
+  std::vector<std::string> mounts;
+  if (desktop::base::commandLineOption("formattest")) {
+    mounts.emplace_back("/Volumes/BOOTTEST");
+  }
+  auto listed = vfs.mountsRequest().send().wait();
+  if (auto boot = bootVolumeMount(); listed.ok() && !boot.empty()) {
+    for (auto entry : listed.results().getMounts()) {
+      if ((std::string_view(entry.getTarget().cStr()) == boot) && entry.getBoot()) {
+        mounts.push_back(boot);
+      }
+    }
+  }
+  if (mounts.empty()) {
+    debugf("  no boot partition is mounted, so nothing is checked.\n");
+  }
+
+  int failures = 0;
+  for (const auto &mount : mounts) {
+    failures += checkBootPartition(vfs, mount);
   }
   return failures;
 }
@@ -21672,7 +21776,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   // The build gives both machines three disks with one partition each, so finding none means a
   // table was not read or was misread. The one examined is the first of those: not the partitions
-  // tools/run.py attaches for useFormatting, which hold nothing the build made and may come first.
+  // tools/run.py attaches for useFormatting and useBootPartitions, which hold nothing the build
+  // made and may come first.
   auto scratch = desktop::base::commandLineOption("formattest");
   auto replica = desktop::base::commandLineOption("replicatest");
   std::string first;
@@ -21682,7 +21787,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     auto place = co_await describeRequest.send();
     auto unique = place.ok() ? std::string(place.results().getDescription().getUniqueGuid().cStr())
                              : std::string();
-    if (first.empty() && (!scratch || (unique != *scratch)) && (!replica || (unique != *replica))) {
+    if (first.empty() && (!scratch || (unique != *scratch)) && (!replica || (unique != *replica)) &&
+        (!scratch || (unique != kBootTestPartition))) {
       first = name.cStr();
     }
   }
@@ -34459,6 +34565,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("writesFatFiles", writesFatFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("useBootPartitions", useBootPartitions)) {
     return result;
   }
 

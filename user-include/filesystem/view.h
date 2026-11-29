@@ -566,7 +566,8 @@ inline FileView protect(FileView view, std::string_view user) {
 // `vfs:keys`, and what the Policy service keeps of what a person approved, read only without
 // `vfs:policy`. Only the system's manifests give either, and full access covers neither, so
 // neither a confined program nor one a person runs reads the person's keys or answers for them.
-// A confined view keeps them as protect() does too. See services/files.md#file-views.
+// A confined view keeps them as protect() does too. The boot partitions are guarded alike, by
+// mount rather than by path (kBootScope). See services/files.md#file-views.
 struct GuardedPath {
   std::string_view path;
   std::string_view scope;
@@ -575,23 +576,62 @@ struct GuardedPath {
 inline constexpr GuardedPath kGuarded[] = {{"/State/KeyAgent", "keys", true},
                                            {"/State/Policy", "policy", false}};
 
+// The scope of `vfs` that lets a connection change the boot partitions: the EFI system partitions
+// firmware starts the machine from, which hold the loader, the kernel, the boot archive naming the
+// system volume and the command line. Without it, each one's mount is read only, whatever the
+// connection's view, the whole namespace's included (guardMounts). Only the system's manifests give
+// it, and full access does not, so neither a confined program nor one a person runs changes what
+// the machine starts. See services/files.md#boot-partitions.
+inline constexpr std::string_view kBootScope = "boot";
+
 // The whole namespace as the namespace serves it to a program holding `scopes` of `vfs`, given
-// `user`, where /User leads: every path from the root, as writable as each mount allows, with each
-// guarded path the scopes do not reach missing or read only. The whole view itself when they reach
-// every one.
+// `user`, where /User leads, or empty before the user volume is mounted: every path from the root,
+// as writable as each mount allows, with each guarded path the scopes do not reach missing or read
+// only. The whole view itself when they reach every one and kBootScope; without that scope it is
+// not, since the namespace keeps boot partitions read only in it as they come and go.
 inline FileView guarded(std::string_view user, const std::vector<std::string> &scopes) {
+  auto holding = [&](std::string_view scope) {
+    return std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
+  };
   FileView view;
   for (const auto &guarded : kGuarded) {
-    if (std::find(scopes.begin(), scopes.end(), guarded.scope) == scopes.end()) {
+    if (!user.empty() && !holding(guarded.scope)) {
       view.grants.push_back({std::string(user) + std::string(guarded.path), false, guarded.hidden});
     }
   }
-  if (view.grants.empty()) {
+  if (view.grants.empty() && holding(kBootScope)) {
     return view;
   }
   view.full = false;
   view.grants.push_back({"/", true});
   return canonical(std::move(view));
+}
+
+// `view` with nothing at or below any of `mounts`, the mount points of boot partitions, writable,
+// as the namespace serves a connection not given kBootScope: a grant there is made read only, and
+// one above a mount point that would let it be written is cut off by a read-only one at it. A full
+// view becomes the whole namespace with those cut off.
+inline FileView guardMounts(FileView view, const std::vector<std::string> &mounts) {
+  if (mounts.empty()) {
+    return view;
+  }
+  if (view.full) {
+    view.full = false;
+    view.grants = {{"/", true}};
+  }
+  std::vector<FileGrant> cut;
+  for (const auto &mount : mounts) {
+    for (auto &grant : view.grants) {
+      if (holds(mount, grant.path)) {
+        grant.write = false;
+      }
+    }
+    const auto *deciding = governing(view, mount);
+    if (deciding && !deciding->hidden && deciding->write) {
+      cut.push_back({mount, false});
+    }
+  }
+  return widen(std::move(view), cut);
 }
 } // namespace view
 } // namespace desktop::filesystem

@@ -33,6 +33,7 @@
     "open:entries",
     "policy:manage",
     "vfs:policy",
+    "vfs:boot",
     "vfs:unlock",
     "vfs:snapshot",
     "lock",

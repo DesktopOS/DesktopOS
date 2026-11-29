@@ -294,11 +294,13 @@ partition supplies the files for, or one `--from` fetches, which is how a system
 already booting from the disk updates itself; see
 [Installing over the network](#installing-over-the-network).
 [`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is the program,
-and `sysinstall --help` lists its options. It writes disks through the partition
-layer (`volumes`), which only the system grants, so it is run from the launcher's
-Run row, which opens it as itself with its output in a Terminal, as the Shell
-starts `sysinstall --confirm`; started from a shell, it is refused the partition
-layer, as any program a command line starts is
+and `sysinstall --help` lists its options. It writes the slot through the partition
+layer (`volumes`), and the EFI system partition through the namespace with
+`vfs:boot`, since every [boot partition](../services/files.md#boot-partitions) is read
+only to any program without it. Only the system grants either, so it is run from the
+launcher's Run row, which opens it as itself with its output in a Terminal, as the
+Shell starts `sysinstall --confirm`; started from a shell, it is refused both, as any
+program a command line starts is
 ([bounded launches](../library/loader.md#bounded-launches)).
 
 The disk is prepared once, from Linux when it is shared with Linux as the

@@ -1093,6 +1093,8 @@ int run() {
       auto plain = view::guarded(user, {});
       auto keys = view::guarded(user, {"keys"});
       auto both = view::guarded(user, {"keys", "policy", "attach"});
+      auto every = view::guarded(user, {"keys", "policy", "boot"});
+      auto early = view::guarded("", {});
       expectView(!plain.full && view::writable(plain, "/Volumes/Data/Home/notes") &&
                      view::writable(plain, "/Volumes/Data/State/Doom/Settings.json") &&
                      view::writable(plain, "/Volumes/Data/Apps/Doom/Doom") &&
@@ -1108,7 +1110,38 @@ int run() {
               view::writable(keys, "/Volumes/Data/State/KeyAgent/Keys.json") &&
               !view::writable(keys, "/Volumes/Data/State/Policy/Approvals.json"),
           "of the whole namespace with vfs:keys kept the store out or let answers be written");
-      expectView(both.full, "of the whole namespace reaching every guarded path was not whole");
+      // The boot partitions' mounts come and go, so the namespace guards them as they do: without
+      // vfs:boot the view is never whole, before the user volume is mounted included.
+      expectView(!both.full && view::writable(both, "/Volumes/BOOT/EFI/BOOT/Kernel") &&
+                     view::writable(both, "/Volumes/Data/State/Policy/Approvals.json"),
+                 "of the whole namespace reaching every guarded path but vfs:boot was not the "
+                 "whole namespace in a view");
+      expectView(every.full, "of the whole namespace reaching every guarded path was not whole");
+      expectView(!early.full && view::writable(early, "/Volumes/Data/State/Policy/Approvals.json"),
+                 "of the whole namespace before the user volume guarded a path or was whole");
+
+      // Without vfs:boot, nothing on a boot partition's mount is written, however a grant names it,
+      // while what is beside it is as before.
+      const std::vector<std::string> boot = {"/Volumes/BOOT"};
+      auto guarded = view::guardMounts(plain, boot);
+      expectView(!view::writable(guarded, "/Volumes/BOOT/EFI/BOOT/Kernel") &&
+                     view::visible(guarded, "/Volumes/BOOT/EFI/BOOT/Kernel") &&
+                     !view::writable(guarded, "/volumes/boot") &&
+                     view::writable(guarded, "/Volumes/BOOTS/file") &&
+                     view::writable(guarded, "/Volumes/Data/Home/notes") &&
+                     !view::visible(guarded, "/Volumes/Data/State/KeyAgent/Keys.json"),
+                 "of the whole namespace guarding a boot partition let it be written or changed "
+                 "what is beside it");
+      filesystem::FileView granted{false, {{"/Desktop", false}, {"/Volumes/BOOT/EFI", true}}};
+      auto confined = view::guardMounts(granted, boot);
+      expectView(!view::writable(confined, "/Volumes/BOOT/EFI/DesktopOS/CommandLine.txt") &&
+                     view::visible(confined, "/Volumes/BOOT/EFI/DesktopOS/CommandLine.txt") &&
+                     !view::visible(confined, "/Volumes/BOOT/startup.nsh"),
+                 "of a confined view guarding a boot partition let a grant there be written or "
+                 "showed more than it granted");
+      expectView(view::guardMounts(granted, {}) == view::canonical(granted) &&
+                     !view::guardMounts(filesystem::FileView(), boot).full,
+                 "guarding no boot partition changed a view, or a whole one stayed whole");
     }
 
     // Widening adds grants, each replacing whatever was at its path, and leaves a whole view be.

@@ -1,7 +1,8 @@
 # Security model (proposal)
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
-[Identity](#identity), [file views](#file-views), [network reach](#network), [keys](#keys),
+[Identity](#identity), [file views](#file-views), [boot partitions](#boot-partitions),
+[network reach](#network), [keys](#keys),
 [the review sheet](#the-review-sheet), [the powerbox](#the-powerbox),
 [terminal profiles](#terminal-profiles), [the trusted path](#policy-and-the-trusted-path) and
 [services acting for clients](#services-acting-for-clients) where marked, and where it says
@@ -199,6 +200,26 @@ needs a whole library, such as a music player, a photo manager, an IDE or a back
 folder (`Music`, or all of `Home`), which appears on its review sheet, or has a person choose one in
 a Choose Folder dialog, which it then sees every time it starts. **Built**: an opened program
 also sees the system volume and settings to read, and a manifest declares folders in `files`.
+
+### Boot partitions
+
+What the machine starts is on its EFI system partitions: the loader, the kernel, the boot archive
+that names the sealed system volume, and the command line. A program that can write one replaces
+everything above, the key agent and the policy service included, at the next boot. So every EFI
+system partition is read only to every program but those given `vfs:boot`, the person's own
+full-access programs included, which no bundle may declare and full access does not cover.
+`sysinstall` declares it, and runs with it only when the desktop opens it, from the launcher's Run
+row. **Built**: [boot partitions](services/files.md#boot-partitions) describes it and what it does
+not cover.
+
+The other systems keep the partition from the person's ordinary programs too, behind an
+administrator: Linux distributions mount it at `/boot/efi` owned by root, often with `umask=0077`
+so that only root reads it either; Windows gives it no drive letter, and mounting it with
+`mountvol /S` needs an elevated prompt; macOS does not mount it, and an Apple silicon Mac does not
+start from it at all, but from a boot policy changed only in its recovery system. Secure Boot,
+where it is on, then refuses a loader that is not signed. There is no administrator here, so the
+scope is the system's, used by a program a person opens, and the
+[trusted path](#policy-and-the-trusted-path) stands where an elevation prompt would.
 
 ### Network
 
@@ -493,7 +514,8 @@ socket's layout and its own ring indices to itself and bounds the client's
 ## Phases
 
 [Spawning](#spawning), [opening](#opening) through a broker with typed intents,
-[file views](#file-views) with a private `/tmp`, [network reach](#network) with `network:internet`
+[file views](#file-views) with a private `/tmp`, [boot partitions](#boot-partitions) only the
+system writes, [network reach](#network) with `network:internet`
 and `network:local`, the [review sheet](#the-review-sheet) on the
 [trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with drops, chosen
 folders and recent documents,

@@ -187,7 +187,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   the session and setting the password, which that asks for on the trusted path, and
   `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
   a program it starts has what of its declaration that list names, so a command line cannot start
-  a system program with the partition layer, file systems, drivers, the trusted path, policy,
+  a system program with the partition layer, the boot partitions
+  ([`vfs:boot`](../services/files.md#boot-partitions)), file systems, drivers, the trusted path, policy,
   opening programs as themselves, presenting on the display or driving other windows. A service or
   scope added later is the system's until it is added there. A program that needs one, such as
   [`sysinstall`](../kernel/boot.md#installing-to-a-disk), is run from the launcher's Run row, which

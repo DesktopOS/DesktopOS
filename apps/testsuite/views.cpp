@@ -510,8 +510,44 @@ void profiles(Checks &checks, const std::string &root) {
   (void)unlink((inside + "/file").c_str());
   (void)rmdir(inside.c_str());
 }
+// A boot partition mounted at `mount`, holding `file`, is read only to AccessProbe, which does not
+// declare vfs:boot: started as the suite starts it, seeing the whole namespace, and restricted to a
+// view granting the mount to write. Each reads it and changes nothing on it. See
+// services/files.md#boot-partitions.
+void bootPartition(Checks &checks, const std::string &mount, const std::string &file) {
+  const auto made = mount + "/BootGuardProbe.txt";
+  auto expect = [&](int got, int wanted, const char *what) {
+    if (got != wanted) {
+      desktop::base::logError("Boot partitions: %s gave %d, wanted %d.", what, got, wanted);
+      ++checks.failures;
+    }
+  };
+  expect(run(kProbe, {"read", file}), kAllowed, "reading one with the whole namespace");
+  expect(run(kProbe, {"write", file}), kRefused, "writing one with the whole namespace");
+  expect(run(kProbe, {"write", made}), kRefused, "making a file on one with the whole namespace");
+  expect(run(kProbe, {"remove", file}), kRefused, "removing from one with the whole namespace");
+
+  const std::vector<Grant> granted = {{"/Desktop"}, {mount, true}};
+  expect(probe(granted, {"read", file}), kAllowed, "reading one granted to write");
+  expect(probe(granted, {"write", file}), kRefused, "writing one granted to write");
+  expect(probe(granted, {"write", made}), kRefused, "making a file on one granted to write");
+  expect(probe(granted, {"remove", file}), kRefused, "removing from one granted to write");
+  if (access(made.c_str(), F_OK) == 0) {
+    desktop::base::logError("Boot partitions: a probe made %s.", made.c_str());
+    ++checks.failures;
+    (void)unlink(made.c_str());
+  }
+}
 } // namespace
 } // namespace desktop::views_test
+
+// `mount` is where a boot partition is mounted, and `file` a file on it.
+int useBootPartitionViews(const std::string &mount, const std::string &file) {
+  using namespace desktop::views_test;
+  Checks checks;
+  bootPartition(checks, mount, file);
+  return checks.failures;
+}
 
 // `root` is a writable directory on a volume.
 int useRestrictedDirectories(const std::string &root) {
