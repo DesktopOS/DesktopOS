@@ -11,6 +11,7 @@
 #include "brightness.h"
 #include "buffers.h"
 #include "clipboard-history.h"
+#include "clipboard-pins.h"
 #include "cursor-plane.h"
 #include "description.h"
 #include "display-scale.h"
@@ -394,6 +395,46 @@ public:
         executor, *store_, desktop::settings::Roots{}, "system.time",
         [](const desktop::settings::Diagnostic &error) {
           desktop::base::logError("The time settings were not applied: %s.",
+                                  error.format().c_str());
+        });
+  }
+
+private:
+  std::unique_ptr<desktop::settings::Store> store_;
+
+  // Declared after the store so it is destroyed first.
+  std::unique_ptr<desktop::settings::Watcher> watcher_;
+};
+
+// Whether the clipboard keeps a history: system.clipboard's `history`, read at startup and followed
+// while the compositor runs. See services/windows.md, Clipboard history.
+class ClipboardSettings {
+public:
+  ClipboardSettings() {
+    desktop::settings::Diagnostic error;
+    store_ = desktop::settings::domain::open({}, "system.clipboard", error);
+    if (!store_) {
+      desktop::base::logWarning("Could not read the clipboard settings (%s); it keeps a history.",
+                                error.format().c_str());
+    }
+  }
+
+  bool history() const {
+    const auto *history = store_ ? store_->get("history") : nullptr;
+    return !history || !history->isBoolean() || history->asBoolean();
+  }
+
+  // Calls `changed` whenever the setting does, until this is destroyed.
+  void follow(desktop::base::Executor &executor, std::function<void()> changed) {
+    if (!store_) {
+      return;
+    }
+    store_->subscribe("history", [changed](std::string_view, const desktop::settings::Value *,
+                                           const desktop::settings::Value *) { changed(); });
+    watcher_ = std::make_unique<desktop::settings::Watcher>(
+        executor, *store_, desktop::settings::Roots{}, "system.clipboard",
+        [](const desktop::settings::Diagnostic &error) {
+          desktop::base::logError("The clipboard settings were not applied: %s.",
                                   error.format().c_str());
         });
   }
@@ -1317,9 +1358,16 @@ public:
   void removePointer(uint64_t key);
   void pointers(desktop::rpc::Compositor::PointersContext context);
 
+  // Whether copies join the history: off, every one but the one the clipboard holds and the pinned
+  // are forgotten, and no more are kept. See services/windows.md, Clipboard history.
+  void keepClipboardHistory(bool kept) {
+    history_.setEnabled(kept);
+    answerClipboardHistory();
+  }
+
   // The clipboard's history (Compositor.clipboardHistory and the calls after it).
   void clipboardHistory(desktop::rpc::Compositor::ClipboardHistoryContext context);
-  desktop::SystemCallError useClipboardEntry(uint64_t entry, bool paste);
+  desktop::base::Async<desktop::SystemCallError> useClipboardEntry(uint64_t entry, bool paste);
   desktop::SystemCallError pinClipboardEntry(uint64_t entry, bool pinned);
   desktop::SystemCallError removeClipboardEntry(uint64_t entry);
   void clearClipboardHistory();
@@ -1605,6 +1653,10 @@ public:
   // Reads the workspaces kept under /User once it is there, and keeps them there from then on.
   // Called once, when windows can be served.
   void keepWorkspaces();
+
+  // Keeps the pinned copies of the clipboard's history under /User, restoring those kept before
+  // once it is there. See services/windows.md, Clipboard history.
+  void keepPinnedCopies();
 
   // Reads the installed programs' launcher entries, and follows bundles arriving and leaving, so a
   // window's frame shows its program's own icon. Called once, when windows can be served.
@@ -2202,6 +2254,27 @@ private:
     uint64_t since;
   };
   std::vector<ClipboardHistoryWait> clipboardHistoryWaits_;
+
+  // The pinned copies kept under /User, once keepPinnedCopies() starts it, and what it keeps of
+  // each pinned entry, by the entry's identifier.
+  std::unique_ptr<desktop::compositor::ClipboardPins> pins_;
+  std::map<uint64_t, desktop::compositor::PinnedCopy> pinned_;
+
+  // Rewrites the pinned copies' index to hold the pinned entries, in the history's order.
+  void savePinned();
+
+  // Keeps an entry pinned just now under /User, or forgets one unpinned or removed.
+  void keepPinned(uint64_t id);
+  void forgetPinned(uint64_t id);
+
+  // Whether the program that copied `entry`'s file list may still offer it, as it may when it is
+  // written: true without one, false once that program has ended.
+  desktop::base::Async<bool> mayOfferAgain(uint64_t entry);
+
+  // The Open service's answer to whether the program `session` may offer `paths`, to change them
+  // where `write`; see offers.
+  desktop::base::Async<desktop::SystemCallError>
+  sessionOffers(uint64_t session, std::vector<std::string> paths, bool write);
 
   // A paste a history entry's use asked for: the window it goes to, once that has the focus again,
   // until when on the monotonic clock. Zero for none.
@@ -2872,6 +2945,91 @@ int32_t Screen::workspaceX(uint32_t key, int32_t x) const {
 int32_t Screen::workspaceY(uint32_t key, int32_t y) const {
   return logicalPoint(y - static_cast<int32_t>(outputAt(key).y), scale_) -
          static_cast<int32_t>(reservedOn(key));
+}
+
+void Screen::keepPinnedCopies() {
+  pins_ = std::make_unique<desktop::compositor::ClipboardPins>(
+      executor_, [this](std::vector<desktop::compositor::PinnedCopy> copies) {
+        for (auto &copy : copies) {
+          desktop::compositor::ClipboardHistory<desktop::compositor::Clip>::Entry entry;
+          entry.bytes = copy.bytes();
+          entry.program = copy.program;
+          entry.copied = copy.copied;
+          entry.summary = copy.summary;
+          if (auto id = history_.restorePinned(std::move(entry))) {
+            pinned_[id] = std::move(copy);
+          }
+        }
+        // Pinned before /User was there: kept now.
+        for (const auto &entry : history_.entries()) {
+          if (entry.pinned && !pinned_.contains(entry.id)) {
+            keepPinned(entry.id);
+          }
+        }
+        savePinned();
+        answerClipboardHistory();
+      });
+}
+
+void Screen::savePinned() {
+  if (!pins_) {
+    return;
+  }
+  std::vector<desktop::compositor::PinnedCopy> copies;
+  for (const auto &entry : history_.entries()) {
+    if (auto found = pinned_.find(entry.id); entry.pinned && found != pinned_.end()) {
+      copies.push_back(found->second);
+    }
+  }
+  pins_->save(copies);
+}
+
+void Screen::keepPinned(uint64_t id) {
+  const auto *entry = history_.find(id);
+  if (!pins_ || !pins_->loaded() || !entry || !entry->data) {
+    return;
+  }
+  auto file = pins_->write(*entry->data);
+  if (file.empty()) {
+    return;
+  }
+  desktop::compositor::PinnedCopy copy;
+  copy.file = std::move(file);
+  for (const auto &format : entry->data->formats()) {
+    copy.formats.emplace_back(format.name, format.size);
+  }
+  copy.summary = entry->summary;
+  copy.program = entry->program;
+  copy.copied = entry->copied;
+  pinned_[id] = std::move(copy);
+}
+
+void Screen::forgetPinned(uint64_t id) {
+  if (auto found = pinned_.find(id); found != pinned_.end()) {
+    if (pins_) {
+      pins_->remove(found->second.file);
+    }
+    pinned_.erase(found);
+  }
+}
+
+desktop::base::Async<bool> Screen::mayOfferAgain(uint64_t id) {
+  const auto *entry = history_.find(id);
+  const auto *files =
+      entry && entry->data ? entry->data->find(desktop::window::kClipboardFiles) : nullptr;
+  if (!files) {
+    co_return true;
+  }
+  std::string data;
+  std::optional<desktop::window::ClipboardFiles> listed;
+  if (entry->data->read(*files, data)) {
+    listed = desktop::window::parseClipboardFiles(data);
+  }
+  if (!listed || !entry->session) {
+    co_return false;
+  }
+  co_return co_await sessionOffers(entry->session, std::move(listed->paths), listed->cut) ==
+      desktop::SystemCallError::kSuccess;
 }
 
 void Screen::keepWorkspaces() {
@@ -3880,7 +4038,11 @@ bool Screen::focusedProgram(uint32_t window) {
 desktop::base::Async<desktop::SystemCallError>
 Screen::offers(uint32_t window, std::vector<std::string> paths, bool write) {
   const auto *entry = entryFor(window);
-  auto session = entry ? drawerSessionOf(*entry) : 0;
+  co_return co_await sessionOffers(entry ? drawerSessionOf(*entry) : 0, std::move(paths), write);
+}
+
+desktop::base::Async<desktop::SystemCallError>
+Screen::sessionOffers(uint64_t session, std::vector<std::string> paths, bool write) {
   if (!session) {
     co_return desktop::SystemCallError::kAccessDenied;
   }
@@ -6477,27 +6639,91 @@ void Screen::answerClipboardHistory() {
   });
 }
 
-desktop::SystemCallError Screen::useClipboardEntry(uint64_t id, bool paste) {
-  if (!history_.find(id)) {
-    return desktop::SystemCallError::kNotFound;
+desktop::base::Async<desktop::SystemCallError> Screen::useClipboardEntry(uint64_t id, bool paste) {
+  // Asked for now, as the launcher closes over the window it goes to.
+  auto into = current_;
+  const auto *entry = history_.find(id);
+  if (!entry) {
+    co_return desktop::SystemCallError::kNotFound;
+  }
+  // A copy pinned in an earlier session has its bytes read back as it is first used.
+  if (!entry->data) {
+    auto found = pinned_.find(id);
+    auto clip = (pins_ && found != pinned_.end()) ? pins_->read(found->second) : nullptr;
+    history_.restored(id, clip);
+    if (!clip) {
+      forgetPinned(id);
+      savePinned();
+      answerClipboardHistory();
+      co_return desktop::SystemCallError::kNotReady;
+    }
+  }
+  // A file list is offered again only as the program that copied it may offer it now; otherwise
+  // what it holds besides goes, the paths' text among them.
+  if (!co_await mayOfferAgain(id)) {
+    entry = history_.find(id);
+    if (entry && entry->data) {
+      std::vector<desktop::compositor::Clip::Format> formats;
+      std::vector<std::string> kept;
+      (void)entry->data->view([&](std::string_view bytes) {
+        for (const auto &format : entry->data->formats()) {
+          if (format.name != desktop::window::kClipboardFiles) {
+            formats.push_back({format.name, 0, format.size});
+            kept.emplace_back(bytes.substr(format.offset, format.size));
+          }
+        }
+      });
+      std::shared_ptr<const desktop::compositor::Clip> without;
+      if (!formats.empty()) {
+        without = desktop::compositor::Clip::make(
+            formats,
+            [&](uint8_t *to) {
+              for (const auto &bytes : kept) {
+                std::memcpy(to, bytes.data(), bytes.size());
+                to += bytes.size();
+              }
+              return true;
+            },
+            nullptr);
+      }
+      if (!without) {
+        history_.remove(id);
+        answerClipboardHistory();
+        co_return desktop::SystemCallError::kNotReady;
+      }
+      std::vector<std::pair<std::string_view, std::string_view>> summarized;
+      for (size_t at = 0; at < formats.size(); ++at) {
+        summarized.emplace_back(formats[at].name, kept[at]);
+      }
+      history_.replace(id, without, desktop::compositor::summarize(summarized, false));
+      desktop::base::logInfo("A copy's files were left out as it was used again: the program "
+                             "that copied them may no longer offer them.");
+    }
   }
   if (!history_.use(id)) {
-    return desktop::SystemCallError::kNotReady;
+    co_return history_.find(id) ? desktop::SystemCallError::kNotReady
+                                : desktop::SystemCallError::kNotFound;
   }
   clipboardExpiry_ = 0;
   clipboardChanged();
-  if (paste && current_) {
-    pasteInto_ = current_;
+  if (paste && into) {
+    pasteInto_ = into;
     pasteUntil_ = monotonicNow() + 1'000'000;
     deliverPaste();
   }
-  return desktop::SystemCallError::kSuccess;
+  co_return desktop::SystemCallError::kSuccess;
 }
 
 desktop::SystemCallError Screen::pinClipboardEntry(uint64_t id, bool pinned) {
   using Pinning = desktop::compositor::ClipboardHistory<desktop::compositor::Clip>::Pinning;
   switch (history_.pin(id, pinned)) {
   case Pinning::kDone:
+    if (pinned && !pinned_.contains(id)) {
+      keepPinned(id);
+    } else if (!pinned) {
+      forgetPinned(id);
+    }
+    savePinned();
     answerClipboardHistory();
     return desktop::SystemCallError::kSuccess;
   case Pinning::kNotFound:
@@ -6515,6 +6741,10 @@ desktop::SystemCallError Screen::removeClipboardEntry(uint64_t id) {
   auto wasCurrent = current && current->id == id;
   if (!history_.remove(id)) {
     return desktop::SystemCallError::kNotFound;
+  }
+  if (pinned_.contains(id)) {
+    forgetPinned(id);
+    savePinned();
   }
   if (wasCurrent) {
     clipboardExpiry_ = 0;
@@ -9669,7 +9899,7 @@ public:
       co_return;
     }
     auto params = context.params();
-    if (auto status = screen_.useClipboardEntry(params.getEntry(), params.getPaste());
+    if (auto status = co_await screen_.useClipboardEntry(params.getEntry(), params.getPaste());
         status != desktop::SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -11180,6 +11410,7 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   screen.keepWorkspaces();
+  screen.keepPinnedCopies();
   screen.followApplications();
 
   executor.spawn(watchDisplay(displayTransport, display, screen, screen.generation()));
@@ -11243,6 +11474,13 @@ int main(int, char *argv[], char *[]) {
   // later are followed as they do.
   InputSettings inputSettings;
   inputSettings.follow(executor);
+
+  // Whether copies are kept beyond the one the clipboard holds, as the person chose.
+  ClipboardSettings clipboardSettings;
+  screen.keepClipboardHistory(clipboardSettings.history());
+  clipboardSettings.follow(executor, [&screen, &clipboardSettings] {
+    screen.keepClipboardHistory(clipboardSettings.history());
+  });
   InputDevices input(executor, std::move(devices), screen, inputSettings);
   input.follow();
 

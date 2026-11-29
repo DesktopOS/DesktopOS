@@ -102,6 +102,7 @@ test(
     '../../apps/viewer/settings.json',
     '../../services/audio/volume.json',
     '../../services/bluetooth/settings.json',
+    '../../services/compositor/clipboard.json',
     '../../services/compositor/display.json',
     '../../services/compositor/mouse.json',
     '../../services/compositor/touchpad.json',

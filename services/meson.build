@@ -55,6 +55,7 @@ program_sources += {
     'compositor/floating.cpp',
     'compositor/workspaces.cpp',
     'compositor/workspace-file.cpp',
+    'compositor/clipboard-pins.cpp',
     'compositor/seat.cpp',
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
@@ -1157,6 +1158,24 @@ clipboard_history_test = executable(
   ] + first_party_warning_flags,
 )
 test('clipboard history', clipboard_history_test)
+
+# The index pinned copies are kept by, read back as it was written and refused where it is not.
+clipboard_index_test = executable(
+  'clipboard-index-test',
+  files(
+    'compositor/clipboard-index_test.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('clipboard pinned index', clipboard_index_test)
 
 # Where carried windows were dropped, for their programs to use once, with the clock passed in.
 placements_test = executable(

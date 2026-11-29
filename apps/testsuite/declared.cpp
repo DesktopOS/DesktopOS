@@ -7,6 +7,8 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <cerrno>
 #include <cstdio>
@@ -18,6 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+#include <window.rpc.h>
 #include <window/window.h>
 
 // Declared use: a program opens only the baseline and what its manifest declares, and a device only
@@ -297,6 +300,45 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     checks.expect(clipboardBeside(loose, other), kRefused,
                   "reading the clipboard from a window that opened while a program that did not "
                   "launch it had the focus");
+
+    // A file list is used again from the history only as the program that copied it may offer it
+    // now: once that has ended, without the files, the paths' text kept. See services/windows.md,
+    // Clipboard history.
+    checks.expect(run(loose, {"windows", "copyfiles"}), kAllowed,
+                  "copying files from a window of its own");
+    bool dropped = false;
+    executor.spawn(
+        [](base::Executor &executor, window::Window &holding, bool &dropped) -> base::Task {
+          auto opened = co_await base::openService(executor, "windows");
+          if (opened.ok()) {
+            base::rpc::Client transport(executor, opened.handles.service.take(),
+                                        rpc::Compositor::kInterfaceId);
+            rpc::Compositor::Client compositor(transport);
+            transport.start();
+            auto listing = compositor.clipboardHistoryRequest();
+            listing.setSince(~uint64_t{0});
+            auto listed = co_await listing.send();
+            uint64_t copied = 0;
+            if (listed.ok() && listed.results().getEntries().size() > 0) {
+              auto newest = listed.results().getEntries()[0];
+              copied = newest.getKind() == ::ClipboardEntryKind::FILES ? newest.getId() : 0;
+            }
+            auto use = compositor.useClipboardEntryRequest();
+            use.setEntry(copied);
+            std::vector<std::string> formats;
+            std::string text;
+            dropped = copied && (co_await use.send()).ok() &&
+                      co_await holding.clipboardFormats(formats) &&
+                      formats == std::vector<std::string>{"text/plain"} &&
+                      co_await holding.readClipboard(text) && text == "/Desktop/Apps";
+            transport.stop();
+          }
+          executor.stop();
+        }(executor, holding, dropped));
+    executor.run();
+    checks.expect(dropped ? kRefused : kAllowed, kRefused,
+                  "using again a file list copied by a program that has ended");
+
     holding.stop();
     executor.drain();
     holding.close();

@@ -69,7 +69,9 @@
 //                                (`overlay`) or a trusted window (`trusted`), to list the windows
 //                                (`automate`), to let a program that has ended bring a window
 //                                forward (`activate`), to read the clipboard's history
-//                                (`history`), or to read the clipboard (`clipboard`) from
+//                                (`history`), to copy /Desktop/Apps as a file manager's files
+//                                (`copyfiles`) from a window of its own and end, or to read the
+//                                clipboard (`clipboard`) from
 //                                a window of its own, which takes focus; renaming nothing counts as
 //                                allowed. Given a channel as startup handle 1, `clipboard` then
 //                                writes a byte to it, waits for one back and reads again, exiting
@@ -914,7 +916,7 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
                  ? SystemCallError::kSuccess
                  : answered.status();
   } else if ((call == "panel") || (call == "overlay") || (call == "trusted") ||
-             (call == "clipboard")) {
+             (call == "clipboard") || (call == "copyfiles")) {
     auto request = compositor.createWindowRequest();
     request.setTitle("AccessProbe");
     request.setRole((call == "panel")     ? ::WindowRole::PANEL
@@ -923,6 +925,24 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
                                           : ::WindowRole::TILED);
     auto made = co_await request.send();
     status = made.ok() ? SystemCallError::kSuccess : made.status();
+    if (made.ok() && (call == "copyfiles")) {
+      desktop::base::rpc::Client windowTransport(executor, made.handles.window.take(),
+                                                 desktop::rpc::Window::kInterfaceId);
+      desktop::rpc::Window::Client window(windowTransport);
+      windowTransport.start();
+      const std::string files = std::string("copy") + '\0' + "/Desktop/Apps";
+      auto request = window.writeClipboardRequest();
+      auto items = request.initItems(2);
+      items[0].setFormat("application/x-desktop-files");
+      items[0].setData(
+          capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(files.data()), files.size()));
+      items[1].setFormat("text/plain");
+      items[1].setData(
+          capnp::Data::Reader(reinterpret_cast<const capnp::byte *>("/Desktop/Apps"), 13));
+      auto written = co_await request.send();
+      status = written.ok() ? SystemCallError::kSuccess : written.status();
+      windowTransport.stop();
+    }
     if (made.ok() && (call == "clipboard")) {
       desktop::base::rpc::Client windowTransport(executor, made.handles.window.take(),
                                                  desktop::rpc::Window::kInterfaceId);

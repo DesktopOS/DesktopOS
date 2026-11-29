@@ -20947,6 +20947,19 @@ static int useClipboardHistory() {
     pin.setEntry(alpha);
     pin.setPinned(true);
     check((co_await pin.send()).ok() && (co_await history())[0].pinned, "an entry was not pinned");
+
+    // Kept on the user volume while pinned: the index names the copy's file, which holds its
+    // bytes, and both go as it is forgotten.
+    auto slurp = [](const std::string &path) {
+      std::ifstream in(path, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string state = "/User/State/Compositor/";
+    auto index = slurp(state + "Clipboard.json");
+    auto named = index.find("\"file\": \"");
+    auto file = named == std::string::npos ? std::string() : index.substr(named + 9, 16);
+    check(!file.empty() && slurp(state + "Clipboard/" + file) == "history alpha",
+          "a pinned entry was not kept on the user volume");
     (void)co_await window.writeClipboard("history delta");
     (void)co_await compositor.clearClipboardHistoryRequest().send();
     seen = co_await history();
@@ -20961,6 +20974,10 @@ static int useClipboardHistory() {
               std::ranges::none_of(co_await history(),
                                    [&](const Seen &each) { return each.id == alpha; }),
           "a pinned entry was not forgotten");
+    struct stat kept = {};
+    check(!file.empty() && ::stat((state + "Clipboard/" + file).c_str(), &kept) != 0 &&
+              slurp(state + "Clipboard.json").find(file) == std::string::npos,
+          "a pinned entry forgotten was still kept on the user volume");
     auto missing = compositor.useClipboardEntryRequest();
     missing.setEntry(alpha);
     check((co_await missing.send()).status() == desktop::SystemCallError::kNotFound,

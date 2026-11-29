@@ -1488,7 +1488,8 @@ drawn by the program that made it until another takes it over ([dialogs drawn by
 program](#dialogs-drawn-by-another-program)), so while a file dialog has the focus only the Open
 service reads the clipboard, not the program it is a dialog of. The compositor owns the stored
 value; closing the writer leaves it available, while restarting the compositor clears it.
-[clipboard-proposal.md](clipboard-proposal.md) plans a history of copies.
+[clipboard.md](clipboard.md) says what threats this and the [history](#clipboard-history) answer,
+and how other systems answer them.
 
 What the clipboard holds is a list of formats, each a MIME type naming bytes, so one copy can be
 offered in more than one form, as copied files can be offered both in a file manager's format and
@@ -1568,9 +1569,30 @@ makes that entry the newest again rather than adding another. `keep` decides the
 
 Past 25 entries, or past 64 MiB in entries other than the one the clipboard holds, the oldest go, and
 one over 16 MiB is kept only while the clipboard holds it (`ClipboardHistory::kEntries`, `kBytes`,
-`kEntryBytes`). Pinned entries are kept apart from those bounds, at most 25 of them and 64 MiB
-together, and a secret or `current` copy cannot be pinned. The history is the session's: restarting
-the compositor empties it.
+`kEntryBytes`). The history is the session's: restarting the compositor empties it, but for the
+pinned entries. With `system.clipboard`'s `history` off ([clipboard.json](compositor/clipboard.json)),
+every entry but the pinned ones and the one the clipboard holds is forgotten, and no more are kept.
+
+Pinned entries are kept apart from those bounds, at most 25 of them and 64 MiB together, and a secret
+or `current` copy cannot be pinned. They are kept on the user volume until they are unpinned
+([clipboard-pins.h](compositor/clipboard-pins.h)): an index,
+`/User/State/Compositor/Clipboard.json`, rewritten whole as the [workspaces'](#keeping-workspaces)
+file is, and each entry's bytes in a file of its own under `/User/State/Compositor/Clipboard/`,
+written as it is pinned and removed as it is unpinned or forgotten. The index is read once the user
+volume is there, and nothing is written before; an entry's bytes are read back only when it is
+used, and one whose file is missing or of another size is forgotten. An index entry that is
+malformed, names a format the clipboard would refuse or passes the bounds is left out and logged
+([clipboard-index.h](compositor/clipboard-index.h), tested on the build machine as `clipboard
+pinned index`). Writing and reading them take the compositor's thread for as long as they take.
+Like any program's state, the files are readable by programs that see the whole namespace, and
+encrypted with the volume where that is.
+
+An entry holding a file list ([files cut and copied](#files-cut-and-copied)) is checked again as it
+is used: the Open service is asked whether the program that copied it may still offer it, and once
+that program has ended, or no longer sees the files, the entry loses the file list and keeps what it
+held besides, the paths' text among them. So a file list copied before a folder's grant was revoked
+moves nothing it no longer may, and one pinned in an earlier session, or copied by a Files window
+since closed, pastes as text.
 
 `Compositor.clipboardHistory` lists the entries with a generation, long-polled as
 `Compositor.pointers` is; `useClipboardEntry` makes one what the clipboard holds and, with `paste`,
@@ -1579,8 +1601,9 @@ within a second; `pinClipboardEntry`, `removeClipboardEntry` and `clearClipboard
 leaves the pinned entries and the one the clipboard holds, change it. Each needs `windows:clipboard`,
 which only the Shell declares and no bundle may, since the history holds what every program copied;
 the Shell shows it as the launcher's [Clipboard menu](../apps/shell/launcher.md#the-clipboard-menu).
-The suite's `useClipboardHistory` reads and changes the history through the compositor, and
-`useDeclaredUse` checks the scope.
+The suite's `useClipboardHistory` reads and changes the history through the compositor and checks a
+pinned entry's files, and `useDeclaredUse` checks the scope and a file list used again once the
+program that copied it has ended.
 
 #### Files cut and copied
 

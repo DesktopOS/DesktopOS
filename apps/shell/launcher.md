@@ -95,7 +95,8 @@ Choosing an entry makes it what the clipboard holds and pastes it into the windo
 opened over, as Super+V there would (`Compositor.useClipboardEntry`), so Super+Shift+V, Down, Enter
 pastes the copy before last. Ctrl+P pins the selected entry, or unpins it, and Shift+Delete forgets
 it, the launcher staying open; a secret and a copy that joins no history cannot be pinned, and pinning
-past the pinned entries' bounds says so on the bar.
+past the pinned entries' bounds says so on the bar. Pinned entries are kept on the user volume until
+they are unpinned, so they are there after a restart. Clipboard settings turn the history off.
 
 The menu is kept out of search from the other levels (`Item::searched`), so searching for an
 application never shows what was copied to someone watching the screen; typing inside it filters

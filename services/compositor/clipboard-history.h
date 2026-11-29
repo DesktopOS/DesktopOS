@@ -342,6 +342,20 @@ public:
     entry->data = std::move(data);
   }
 
+  // Gives an entry other bytes and summary where it stands, as a file list no longer offered leaves
+  // what it held besides. Nothing for an entry not held or null `data`.
+  void replace(uint64_t id, std::shared_ptr<const Data> data, ClipboardSummary summary) {
+    auto *entry = mutableFind(id);
+    if (!entry || !data) {
+      return;
+    }
+    entry->bytes = data->bytes();
+    entry->data = std::move(data);
+    entry->summary = std::move(summary);
+    evict();
+    ++generation_;
+  }
+
   enum class Pinning : uint8_t { kDone, kNotFound, kRefused, kFull };
 
   // Pins an entry, or unpins it. kRefused for a transient one or one past kEntryBytes, and kFull

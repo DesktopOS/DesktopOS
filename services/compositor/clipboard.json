@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Clipboard",
+  "description": "What the clipboard keeps of what was copied.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "history": {
+      "type": "boolean",
+      "title": "History",
+      "description": "Keeps the last 25 copies, which Super+Shift+V shows in the launcher. Off, only pinned copies and the one on the clipboard are kept, and turning it off forgets the rest.",
+      "default": true
+    }
+  }
+}
