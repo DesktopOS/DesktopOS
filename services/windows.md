@@ -1454,7 +1454,10 @@ windows in one compositor session. A window may use them while the window with k
 is drawn by the same program, as the Loader names it
 ([Provider.connect](loader/service_registry.capnp)), so a program copies and pastes from its own
 dialogs, popups and menus, and one in the background can neither read what another copied nor
-replace it; any of them is `kAccessDenied` otherwise. A dialog is drawn by the program that made
+replace it; any of them is `kAccessDenied` otherwise. A new window takes focus as it opens
+([Input](#input)), so a program in the background can still reach the clipboard by opening one;
+[clipboard-proposal.md](clipboard-proposal.md#1-opening-a-window-gives-a-program-the-clipboard)
+proposes closing that, and adds a history and larger copies. A dialog is drawn by the program that made
 it until another takes it over ([dialogs drawn by another
 program](#dialogs-drawn-by-another-program)), so while a file dialog has the focus only the Open
 service reads the clipboard, not the program it is a dialog of. The compositor owns the stored
