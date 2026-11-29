@@ -57,6 +57,10 @@ enum class Command {
   // Tell the panel to open or close the launcher. See apps/shell/launcher.md.
   kLauncher,
 
+  // Tell the panel to open the launcher at the clipboard's history. See
+  // apps/shell/launcher.md#the-clipboard-menu.
+  kClipboard,
+
   // Ask the focused window for its menu, or its application's settings, as standard requests. See
   // services/windows.md, Window menus.
   kMenu,
@@ -220,8 +224,8 @@ private:
   // Commands a held key would flip back and forth, or repeat, if its repeats gave them too.
   static bool isToggle(Command command) {
     return (command == Command::kFullScreen) || (command == Command::kLauncher) ||
-           (command == Command::kMenu) || (command == Command::kSettings) ||
-           (command == Command::kSelectAll);
+           (command == Command::kClipboard) || (command == Command::kMenu) ||
+           (command == Command::kSettings) || (command == Command::kSelectAll);
   }
 
   // Keeps `held` to the keys of `kind` that are down.

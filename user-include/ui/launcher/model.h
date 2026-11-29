@@ -53,8 +53,19 @@ struct Item {
   bool radio = false;
 
   // A menu whose children take part in search from elsewhere. A menu whose contents are expensive
-  // to find leaves them out, and is found itself.
+  // to find, or not to be shown to someone searching for something else, as the clipboard's
+  // history, leaves them out, and is found itself. Typing while it is open searches it alone, its
+  // matches in its own order within each tier.
   bool searched = true;
+
+  // Whether choosing it, or a row in it for a menu, counts toward usage history. A menu whose rows
+  // come and go, as copies do, keeps none.
+  bool recorded = true;
+
+  // What Ctrl+P and Shift+Delete do while its row is selected, as the clipboard's history pins and
+  // forgets an entry; empty for nothing. The launcher stays open.
+  std::function<void()> pin;
+  std::function<void()> forget;
 
   std::vector<Item> children;
 
@@ -283,7 +294,10 @@ enum class Key : uint8_t {
   kRight,
   kBackspace,
   kEscape,
-  kBack
+  kBack,
+  // Ctrl+P and Shift+Delete, for the selected row's Item::pin and Item::forget.
+  kPin,
+  kForget
 };
 
 // What an answer asks of the launcher's owner: to show the rows again, to put new text in the
@@ -293,6 +307,8 @@ struct Outcome {
   bool close = false;
   std::optional<std::string> query;
   const Item *action = nullptr;
+  // A row's Item::pin or Item::forget to run, the launcher staying open.
+  std::function<void()> then;
   std::vector<std::string> command;
 };
 
@@ -379,6 +395,20 @@ public:
     selected_ = 0;
   }
 
+  // Opens the menu among the top level's that `identity` names, from the top, as a key that opens
+  // the launcher at it does. False, at the top, when there is none.
+  bool openMenu(std::string_view identity, int64_t now) {
+    reset(now);
+    auto found = std::ranges::find_if(root_.children, [&](const Item &child) {
+      return child.kind == Item::Kind::kMenu && child.identity == identity;
+    });
+    if (found == root_.children.end()) {
+      return false;
+    }
+    open(*found);
+    return true;
+  }
+
   Outcome key(Key key, int64_t now) {
     now_ = now;
     switch (key) {
@@ -421,6 +451,17 @@ public:
         return {.changed = true, .query = std::string()};
       }
       return {.close = true};
+    case Key::kPin:
+    case Key::kForget: {
+      const auto *item = selected_ < rows_.size() ? rows_[selected_].item : nullptr;
+      const auto &then = !item              ? std::function<void()>()
+                         : key == Key::kPin ? item->pin
+                                            : item->forget;
+      if (!then) {
+        return {};
+      }
+      return {.changed = true, .then = then};
+    }
     }
     return {};
   }
@@ -436,7 +477,9 @@ public:
     case Row::Kind::kSeparator:
       return {};
     case Row::Kind::kMenu:
-      history_.record(row.identity, now);
+      if (recorded(*row.item)) {
+        history_.record(row.identity, now);
+      }
       return open(*row.item);
     case Row::Kind::kAction:
       if (!row.enabled) {
@@ -448,7 +491,9 @@ public:
         selected_ = index;
         return {.changed = true};
       }
-      history_.record(row.identity, now);
+      if (recorded(*row.item)) {
+        history_.record(row.identity, now);
+      }
       return {.close = true, .action = row.item};
     case Row::Kind::kCommand:
       if (row.command.empty()) {
@@ -589,7 +634,16 @@ private:
         }
       }
     };
-    visit(visit, root_, {});
+    // Within an open menu kept out of search from elsewhere, it alone, in its own order.
+    const Item *within = nullptr;
+    for (const auto *menu : path_) {
+      within = menu->searched ? within : menu;
+    }
+    if (within) {
+      visit(visit, *within, within->name);
+    } else {
+      visit(visit, root_, {});
+    }
 
     // Commands run before, found by their text.
     bool remembered = false;
@@ -613,9 +667,12 @@ private:
                        false});
     }
 
-    std::ranges::stable_sort(found, [](const Found &left, const Found &right) {
+    std::ranges::stable_sort(found, [&](const Found &left, const Found &right) {
       if (left.tier != right.tier) {
         return left.tier < right.tier;
+      }
+      if (within) {
+        return false;
       }
       if (left.row.enabled != right.row.enabled) {
         return left.row.enabled;
@@ -655,6 +712,13 @@ private:
     if (run && !promoted) {
       rows_.push_back(std::move(*run));
     }
+  }
+
+  // Whether choosing `item` counts toward history: it does not when it, or a menu open around it,
+  // says not.
+  bool recorded(const Item &item) const {
+    return item.recorded &&
+           std::ranges::all_of(path_, [](const Item *menu) { return menu->recorded; });
   }
 
   Item root_;

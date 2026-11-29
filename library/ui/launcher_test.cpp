@@ -321,6 +321,49 @@ int run() {
   launcher.setRoot(std::move(replaced));
   check(launcher.path() == std::vector<std::string>{"Power"}, "a new tree keeps the open menu");
 
+  // A menu kept out of search from elsewhere, as the clipboard's history: found by its own name,
+  // searched alone while open, in its own order, choosing in it remembering nothing, and its rows'
+  // Ctrl+P and Shift+Delete.
+  {
+    auto root = tree();
+    int pinned = 0, forgotten = 0;
+    auto copies = menu("Clipboard", "clipboard",
+                       {action("zebra notes", "clipboard/1"), action("apple notes", "clipboard/2"),
+                        action("apple pie", "clipboard/3")});
+    copies.searched = false;
+    for (auto &copy : copies.children) {
+      copy.recorded = false;
+    }
+    copies.children[0].pin = [&] { ++pinned; };
+    copies.children[0].forget = [&] { ++forgotten; };
+    root.children.push_back(std::move(copies));
+    Launcher history(std::move(root));
+    history.type("notes", 0);
+    check(names(history).empty(), "a menu kept out of search is not searched from elsewhere");
+    history.type("clip", 0);
+    check(names(history) == std::vector<std::string>{"Clipboard"}, "and is found by its name");
+    check(history.openMenu("clipboard", 0) &&
+              history.path() == std::vector<std::string>{"Clipboard"},
+          "the launcher opens at a menu by its identity");
+    history.type("notes", 0);
+    check(names(history) == std::vector<std::string>{"zebra notes", "apple notes"},
+          "a search within it finds its rows alone, in its own order");
+    history.type("", 0);
+    auto outcome = history.key(Key::kPin, 0);
+    check(outcome.then && !outcome.close, "Ctrl+P on a row that pins asks to pin it");
+    outcome.then();
+    outcome = history.key(Key::kForget, 0);
+    outcome.then();
+    check(pinned == 1 && forgotten == 1, "and Shift+Delete to forget it");
+    history.key(Key::kDown, 0);
+    check(!history.key(Key::kPin, 0).then, "a row that does not pin takes no Ctrl+P");
+    history.key(Key::kEnter, 0);
+    check(history.history().weight("clipboard/2", 0) == 0,
+          "choosing a row of a menu that keeps no history records nothing");
+    check(!history.openMenu("missing", 0) && history.path().empty(),
+          "opening a menu that is not there stays at the top");
+  }
+
   if (failures) {
     std::fprintf(stderr, "%d launcher checks failed.\n", failures);
   }

@@ -10,6 +10,7 @@
 #include "arrangement.h"
 #include "brightness.h"
 #include "buffers.h"
+#include "clipboard-history.h"
 #include "cursor-plane.h"
 #include "description.h"
 #include "display-scale.h"
@@ -707,6 +708,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
   shortcuts.bind(code(::Key::ENTER), Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kLauncher);
+  shortcuts.bind(code(::Key::V), Modifier::kShift, Command::kClipboard);
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
   shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFloat);
@@ -818,6 +820,7 @@ struct DesktopKeyTitle {
 };
 constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kLauncher, "Launcher"},
+    {desktop::compositor::Command::kClipboard, "Clipboard history"},
     {desktop::compositor::Command::kMenu, "Window menu"},
     {desktop::compositor::Command::kHints, "Label the controls"},
     {desktop::compositor::Command::kSettings, "Application settings"},
@@ -1313,6 +1316,13 @@ public:
   uint64_t addPointer(PointerUse use);
   void removePointer(uint64_t key);
   void pointers(desktop::rpc::Compositor::PointersContext context);
+
+  // The clipboard's history (Compositor.clipboardHistory and the calls after it).
+  void clipboardHistory(desktop::rpc::Compositor::ClipboardHistoryContext context);
+  desktop::SystemCallError useClipboardEntry(uint64_t entry, bool paste);
+  desktop::SystemCallError pinClipboardEntry(uint64_t entry, bool pinned);
+  desktop::SystemCallError removeClipboardEntry(uint64_t entry);
+  void clearClipboardHistory();
 
   // Answers `context` with the current window once its generation differs from the one asked about.
   // See Compositor.current.
@@ -1936,7 +1946,10 @@ private:
   // The clipboard (ClipboardHost). writeClipboard makes a copy of `window`'s what the clipboard
   // holds, or clears it for null, and tells the focused program; a copy that `expires` is cleared
   // that many microseconds later if the clipboard still holds it.
-  std::shared_ptr<const desktop::compositor::Clip> clipboard() const override { return clipboard_; }
+  std::shared_ptr<const desktop::compositor::Clip> clipboard() const override {
+    const auto *entry = history_.current();
+    return entry ? entry->data : nullptr;
+  }
   uint64_t clipboardGeneration() const override { return clipboardGeneration_; }
   void writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
                       desktop::window::ClipboardKeep keep, uint64_t expires) override;
@@ -1944,6 +1957,17 @@ private:
   // Tells the focused window's program the clipboard changed, unless it was told of this
   // generation already (Window's clipboardChanged).
   void tellClipboard();
+
+  // What the clipboard holds changed: a new generation, the focused program told, and the
+  // history's watchers answered.
+  void clipboardChanged();
+
+  // Answers the history's watchers whose generation is not its own.
+  void answerClipboardHistory();
+
+  // Sends the paste a history entry's use asked for, once its window has the focus again; drops it
+  // once it is too late or focus went to another window.
+  void deliverPaste();
 
   // Clears the clipboard once its expiry comes, if it still holds the write that set it.
   desktop::base::Task expireClipboard();
@@ -2166,15 +2190,28 @@ private:
   // An overlay's record, or null for a window that is not one.
   const Overlay *overlayFor(uint32_t identifier) const;
 
-  // What the clipboard holds, or null, what becomes of it (window::ClipboardKeep), and its
-  // generation, which changes whenever what it holds does. See services/windows.md, Clipboard.
-  std::shared_ptr<const desktop::compositor::Clip> clipboard_;
-  desktop::window::ClipboardKeep clipboardKeep_ = desktop::window::ClipboardKeep::kHistory;
+  // The clipboard's history, whose current entry is what the clipboard holds, and the clipboard's
+  // generation, which changes whenever what it holds does. See services/windows.md, Clipboard and
+  // Clipboard history.
+  desktop::compositor::ClipboardHistory<desktop::compositor::Clip> history_;
   uint64_t clipboardGeneration_ = 0;
 
+  // Compositor.clipboardHistory calls waiting for the history to change.
+  struct ClipboardHistoryWait {
+    desktop::rpc::Compositor::ClipboardHistoryContext context;
+    uint64_t since;
+  };
+  std::vector<ClipboardHistoryWait> clipboardHistoryWaits_;
+
+  // A paste a history entry's use asked for: the window it goes to, once that has the focus again,
+  // until when on the monotonic clock. Zero for none.
+  uint32_t pasteInto_ = 0;
+  uint64_t pasteUntil_ = 0;
+
   // When the clipboard is cleared, on the monotonic clock in microseconds, if it still holds the
-  // write that asked for it then; zero for never. A task waits while one is set.
+  // entry that asked for it then; zero for never. A task waits while one is set.
   uint64_t clipboardExpiry_ = 0;
+  uint64_t expiringEntry_ = 0;
   bool clipboardExpiring_ = false;
   desktop::base::Timer clipboardTimer_;
 
@@ -4476,6 +4513,7 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
 
   deliveries.clear();
   noteFocus();
+  deliverPaste();
 
   // Focus moves by delivering it, which need not draw anything, as when a window that has drawn
   // nothing yet is made. The output it moved to is the one a person is working on; showing a
@@ -4940,6 +4978,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kLauncher:
     tellPanel(desktop::compositor::Input::kLauncher);
+    return;
+
+  case Command::kClipboard:
+    tellPanel(desktop::compositor::Input::kClipboard);
     return;
 
   case Command::kHints:
@@ -6346,11 +6388,32 @@ void Screen::noteFocus() {
 
 void Screen::writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
                             desktop::window::ClipboardKeep keep, uint64_t expires) {
-  (void)window;
-  clipboard_ = std::move(clip);
-  clipboardKeep_ = keep;
-  ++clipboardGeneration_;
-  clipboardExpiry_ = (clipboard_ && expires) ? monotonicNow() + expires : 0;
+  // Who copied it, as the program drawing the window, and what a person is shown of it: no more
+  // than a format's first bytes are read, but a file list's whole, to count it.
+  const auto *entry = entryFor(window);
+  auto program = entry ? drawerOf(*entry) : std::string();
+  auto session = entry ? drawerSessionOf(*entry) : 0;
+  desktop::compositor::ClipboardSummary summary;
+  if (clip) {
+    (void)clip->view([&](std::string_view bytes) {
+      std::vector<std::pair<std::string_view, std::string_view>> formats;
+      for (const auto &format : clip->formats()) {
+        auto read = format.name == desktop::window::kClipboardFiles ? format.size
+                    : format.name.starts_with("image/")             ? uint64_t{64 * 1024}
+                                                                    : uint64_t{4096};
+        formats.emplace_back(format.name, bytes.substr(format.offset, std::min(format.size, read)));
+      }
+      summary =
+          desktop::compositor::summarize(formats, keep == desktop::window::ClipboardKeep::kSecret);
+    });
+  }
+  auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                 .count();
+  auto current =
+      history_.write(std::move(clip), keep, std::move(program), session, now, std::move(summary));
+  clipboardExpiry_ = (current && expires) ? monotonicNow() + expires : 0;
+  expiringEntry_ = clipboardExpiry_ ? current : 0;
   if (clipboardExpiry_ && !clipboardExpiring_) {
     clipboardExpiring_ = true;
     executor_.spawn(expireClipboard());
@@ -6358,7 +6421,137 @@ void Screen::writeClipboard(uint32_t window, std::shared_ptr<const desktop::comp
     // The task waiting sets the timer again for the new expiry once it wakes.
     clipboardTimer_.set(desktop::base::Deadline(std::chrono::microseconds(clipboardExpiry_)));
   }
+  clipboardChanged();
+}
+
+void Screen::clipboardChanged() {
+  ++clipboardGeneration_;
   tellClipboard();
+  answerClipboardHistory();
+}
+
+void Screen::clipboardHistory(desktop::rpc::Compositor::ClipboardHistoryContext context) {
+  auto since = context.params().getSince();
+  clipboardHistoryWaits_.push_back({std::move(context), since});
+  answerClipboardHistory();
+}
+
+void Screen::answerClipboardHistory() {
+  auto generation = history_.generation();
+  const auto *current = history_.current();
+  auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+                 .count();
+  std::erase_if(clipboardHistoryWaits_, [&](ClipboardHistoryWait &wait) {
+    if (wait.since == generation) {
+      return false;
+    }
+    auto results = wait.context.results();
+    const auto &entries = history_.entries();
+    auto list = results.initEntries(static_cast<unsigned>(entries.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &entry = entries[index];
+      auto item = list[index];
+      using Kind = desktop::compositor::ClipboardSummary::Kind;
+      item.setId(entry.id);
+      item.setKind(entry.summary.kind == Kind::kText     ? ::ClipboardEntryKind::TEXT
+                   : entry.summary.kind == Kind::kImage  ? ::ClipboardEntryKind::IMAGE
+                   : entry.summary.kind == Kind::kFiles  ? ::ClipboardEntryKind::FILES
+                   : entry.summary.kind == Kind::kSecret ? ::ClipboardEntryKind::SECRET
+                                                         : ::ClipboardEntryKind::OTHER);
+      item.setSummary(capnp::Text::Reader(entry.summary.text.data(), entry.summary.text.size()));
+      item.setWidth(entry.summary.width);
+      item.setHeight(entry.summary.height);
+      item.setCount(entry.summary.count);
+      item.setBytes(entry.bytes);
+      item.setApplication(capnp::Text::Reader(entry.program.data(), entry.program.size()));
+      item.setCopied(entry.copied);
+      item.setPinned(entry.pinned);
+      item.setCurrent(current && current->id == entry.id);
+      item.setTransient(entry.transient());
+    }
+    results.setGeneration(generation);
+    results.setNow(now);
+    wait.context.reply();
+    return true;
+  });
+}
+
+desktop::SystemCallError Screen::useClipboardEntry(uint64_t id, bool paste) {
+  if (!history_.find(id)) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (!history_.use(id)) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  clipboardExpiry_ = 0;
+  clipboardChanged();
+  if (paste && current_) {
+    pasteInto_ = current_;
+    pasteUntil_ = monotonicNow() + 1'000'000;
+    deliverPaste();
+  }
+  return desktop::SystemCallError::kSuccess;
+}
+
+desktop::SystemCallError Screen::pinClipboardEntry(uint64_t id, bool pinned) {
+  using Pinning = desktop::compositor::ClipboardHistory<desktop::compositor::Clip>::Pinning;
+  switch (history_.pin(id, pinned)) {
+  case Pinning::kDone:
+    answerClipboardHistory();
+    return desktop::SystemCallError::kSuccess;
+  case Pinning::kNotFound:
+    return desktop::SystemCallError::kNotFound;
+  case Pinning::kRefused:
+    return desktop::SystemCallError::kInvalid;
+  case Pinning::kFull:
+    return desktop::SystemCallError::kOutOfBounds;
+  }
+  return desktop::SystemCallError::kInvalid;
+}
+
+desktop::SystemCallError Screen::removeClipboardEntry(uint64_t id) {
+  const auto *current = history_.current();
+  auto wasCurrent = current && current->id == id;
+  if (!history_.remove(id)) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (wasCurrent) {
+    clipboardExpiry_ = 0;
+    clipboardChanged();
+  } else {
+    answerClipboardHistory();
+  }
+  return desktop::SystemCallError::kSuccess;
+}
+
+void Screen::clearClipboardHistory() {
+  history_.clearUnpinned();
+  answerClipboardHistory();
+}
+
+void Screen::deliverPaste() {
+  if (!pasteInto_) {
+    return;
+  }
+  if (monotonicNow() >= pasteUntil_) {
+    pasteInto_ = 0;
+    return;
+  }
+  // Still on the launcher, or nothing yet: it waits.
+  auto focused = seat_.focus();
+  if (!focused || isHud(focused)) {
+    return;
+  }
+  auto into = std::exchange(pasteInto_, 0);
+  if (rootOf(focused) != into) {
+    return;
+  }
+  if (auto *service = windowFor(focused)) {
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kPaste;
+    service->post(event);
+  }
 }
 
 desktop::base::Task Screen::expireClipboard() {
@@ -6378,7 +6571,11 @@ desktop::base::Task Screen::expireClipboard() {
       break;
     }
     if (clipboardExpiry_ && (monotonicNow() >= clipboardExpiry_)) {
-      writeClipboard(0, nullptr, desktop::window::ClipboardKeep::kCurrent, 0);
+      clipboardExpiry_ = 0;
+      if (const auto *current = history_.current(); current && current->id == expiringEntry_) {
+        history_.clear();
+        clipboardChanged();
+      }
     }
   }
   clipboardExpiring_ = false;
@@ -8233,6 +8430,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(windowsWaits_, [&caller](const WindowsWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  std::erase_if(clipboardHistoryWaits_, [&caller](const ClipboardHistoryWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
   if (highlight_ && highlight_->caller == &caller) {
     highlight_.reset();
     placeHighlight();
@@ -9107,8 +9307,10 @@ void Screen::lockSession() {
   lockedFocus_ = seat_.focus();
 
   // A secret copied, such as a password, does not outlast the person leaving.
-  if (clipboard_ && (clipboardKeep_ == desktop::window::ClipboardKeep::kSecret)) {
-    writeClipboard(0, nullptr, desktop::window::ClipboardKeep::kCurrent, 0);
+  if (const auto *current = history_.current();
+      current && (current->keep == desktop::window::ClipboardKeep::kSecret)) {
+    history_.clear();
+    clipboardChanged();
   }
 
   // Nothing is dragged or captured across the lock: every window but the lock screen goes.
@@ -9301,13 +9503,13 @@ public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
-                    std::vector<uint64_t> launchers)
+                    std::vector<uint64_t> launchers, bool clipboard)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
-        activate_(activate), lock_(lock) {
+        activate_(activate), lock_(lock), clipboard_(clipboard) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -9453,6 +9655,59 @@ public:
 
   desktop::base::rpc::Handled pointers(PointersContext context) override {
     screen_.pointers(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled clipboardHistory(ClipboardHistoryContext context) override {
+    if (historian(context, "read the clipboard's history")) {
+      screen_.clipboardHistory(std::move(context));
+    }
+    co_return;
+  }
+  desktop::base::rpc::Handled useClipboardEntry(UseClipboardEntryContext context) override {
+    if (!historian(context, "use the clipboard's history")) {
+      co_return;
+    }
+    auto params = context.params();
+    if (auto status = screen_.useClipboardEntry(params.getEntry(), params.getPaste());
+        status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+  desktop::base::rpc::Handled pinClipboardEntry(PinClipboardEntryContext context) override {
+    if (!historian(context, "pin the clipboard's history")) {
+      co_return;
+    }
+    auto params = context.params();
+    if (auto status = screen_.pinClipboardEntry(params.getEntry(), params.getPinned());
+        status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+  desktop::base::rpc::Handled removeClipboardEntry(RemoveClipboardEntryContext context) override {
+    if (!historian(context, "change the clipboard's history")) {
+      co_return;
+    }
+    if (auto status = screen_.removeClipboardEntry(context.params().getEntry());
+        status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+  desktop::base::rpc::Handled clearClipboardHistory(ClearClipboardHistoryContext context) override {
+    if (!historian(context, "clear the clipboard's history")) {
+      co_return;
+    }
+    screen_.clearClipboardHistory();
+    context.reply();
     co_return;
   }
 
@@ -9781,6 +10036,18 @@ private:
 
   // Whether this connection may list the windows and reach their controls, failing the call with
   // kAccessDenied and saying what it lacks if not.
+  // Whether this connection may read and change the clipboard's history, failing the call with
+  // kAccessDenied if not.
+  template <typename Context> bool historian(Context &context, const char *what) {
+    if (clipboard_) {
+      return true;
+    }
+    desktop::base::logWarning("%s may not %s: it was not given windows:clipboard.",
+                              application_.c_str(), what);
+    context.fail(desktop::SystemCallError::kAccessDenied);
+    return false;
+  }
+
   template <typename Context> bool automating(Context &context, const char *what) {
     if (automate_) {
       return true;
@@ -9815,6 +10082,9 @@ private:
 
   // `windows:lock`: the lock screen, and locking and unlocking the session.
   bool lock_;
+
+  // `windows:clipboard`: the clipboard's history.
+  bool clipboard_ = false;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -9892,6 +10162,8 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "activate"; });
     auto lock =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "lock"; });
+    auto clipboard =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "clipboard"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -9901,7 +10173,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers));
+        std::move(launchers), clipboard);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

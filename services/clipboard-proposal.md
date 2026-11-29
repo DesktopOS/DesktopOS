@@ -3,10 +3,12 @@
 Accepted on 2026-11-29 with every recommendation under [Decisions](#decisions). It adds a history
 of what was copied, kept by the compositor and shown in the launcher; removes the size limits that
 send larger copies around the clipboard; and fixes what lets a program read or replace the
-clipboard behind the person's back. Phases 1 and 2, the focus rule and larger copies with their
-notices, secrets and expiry, are built and described in [windows.md](windows.md#input) and
-[windows.md](windows.md#clipboard), which is the clipboard's contract; the sections below on them
-record why. The history, the menu and pinned entries are not built yet.
+clipboard behind the person's back. Phases 1 to 3, the focus rule, larger copies with their
+notices, secrets and expiry, and the history with its menu, are built and described in
+[windows.md](windows.md#input), [windows.md](windows.md#clipboard) and
+[launcher.md](../apps/shell/launcher.md#the-clipboard-menu), which are the contract; the sections
+below on them record why. Pinned entries kept on the user volume, the history's switch and the
+check of file lists used again are not built yet.
 
 ## The clipboard as it is
 
@@ -291,11 +293,8 @@ Each is tested and committed on its own.
 1. **Focus for new windows.** Built.
 2. **Bounds, transport and notices.** Built in this repository; Chromium and the VNC viewer in the
    Ports follow on the SDK.
-3. **History and the menu.** `ClipboardHistory` (a build-machine test of order, duplicates,
-   eviction by count and bytes, `amend`), the Compositor calls and `windows:clipboard`,
-   Super+Shift+V, the launcher's row keys and in-menu search, the Shell's menu. Tests: the suite
-   writes several copies and a secret and reads the history through the scope, a program without
-   the scope is refused, and using an entry with `paste` sends the request.
+3. **History and the menu.** Built; pinned entries live only as long as the compositor until
+   phase 4.
 4. **Pinned entries, the setting and the file-list check.** Tests: the index's parsing and bounds
    on the build machine; in the suite, a pinned entry surviving a compositor restart, and a file
    list from a program whose grant is gone pasting as text alone.

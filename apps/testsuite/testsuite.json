@@ -9,6 +9,7 @@
     "windows:lock",
     "windows:automate",
     "windows:activate",
+    "windows:clipboard",
     "audio",
     "media",
     "power",

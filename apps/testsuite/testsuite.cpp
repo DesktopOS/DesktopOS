@@ -20835,6 +20835,147 @@ static int useClipboardChanges() {
   return failures;
 }
 
+// The clipboard's history through the compositor: copies newest first, a transient one gone once
+// another is current, a secret shown as nothing, an entry used again and pasted into the window
+// that was current, pinning refused for a secret, and forgetting and clearing. The history's order
+// and bounds are the build machine's `clipboard history` test. See services/windows.md, Clipboard
+// history.
+static int useClipboardHistory() {
+  debugf("The clipboard's history:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::window::Window window(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                    int &failures) -> desktop::base::Task {
+    using desktop::window::ClipboardKeep;
+    using desktop::window::Input;
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("Clipboard history: %s", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    auto heard = [&](Input kind) -> desktop::base::Async<bool> {
+      for (int reads = 0; reads < 16 && co_await window.input(events); ++reads) {
+        if (std::ranges::any_of(events, [&](const auto &event) { return event.kind == kind; })) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+    auto opened = co_await desktop::base::openService(executor, "windows");
+    if (!opened.ok() || !co_await window.open("Clipboard history test") ||
+        !co_await heard(Input::kFocused)) {
+      check(false, "the compositor or the test's window could not be reached");
+      executor.stop();
+      co_return;
+    }
+    desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                         desktop::rpc::Compositor::kInterfaceId);
+    desktop::rpc::Compositor::Client compositor(transport);
+    transport.start();
+
+    struct Seen {
+      uint64_t id;
+      ::ClipboardEntryKind kind;
+      std::string summary;
+      bool current, pinned, transient;
+    };
+    // The history as it is now, the entries this test's copies made first.
+    auto history = [&]() -> desktop::base::Async<std::vector<Seen>> {
+      auto request = compositor.clipboardHistoryRequest();
+      request.setSince(~uint64_t{0});
+      auto answered = co_await request.send();
+      std::vector<Seen> seen;
+      if (answered.ok()) {
+        for (auto entry : answered.results().getEntries()) {
+          seen.push_back({entry.getId(), entry.getKind(), entry.getSummary().cStr(),
+                          entry.getCurrent(), entry.getPinned(), entry.getTransient()});
+        }
+      }
+      co_return seen;
+    };
+    auto summaries = [](const std::vector<Seen> &seen, size_t count) {
+      std::vector<std::string> names;
+      for (size_t index = 0; index < std::min(count, seen.size()); ++index) {
+        names.push_back(seen[index].summary);
+      }
+      return names;
+    };
+
+    (void)co_await window.writeClipboard("history alpha");
+    (void)co_await window.writeClipboard("history  beta\n");
+    (void)co_await window.writeClipboard("history gamma", {.keep = ClipboardKeep::kCurrent});
+    auto seen = co_await history();
+    check(summaries(seen, 3) ==
+                  std::vector<std::string>{"history gamma", "history beta", "history alpha"} &&
+              seen[0].current && seen[0].transient && !seen[1].current,
+          "copies were not listed newest first, on one line, the newest current");
+    (void)co_await window.writeClipboard("hunter2", {.keep = ClipboardKeep::kSecret});
+    seen = co_await history();
+    check(seen.size() >= 3 && seen[0].kind == ::ClipboardEntryKind::SECRET &&
+              seen[0].summary.empty() && seen[1].summary == "history beta",
+          "a secret showed what it was, or the transient copy before it stayed");
+    auto secret = seen.empty() ? 0 : seen[0].id;
+    auto refused = compositor.pinClipboardEntryRequest();
+    refused.setEntry(secret);
+    refused.setPinned(true);
+    auto pinnedSecret = co_await refused.send();
+    check(!pinnedSecret.ok() && pinnedSecret.status() == desktop::SystemCallError::kInvalid,
+          "a secret was pinned");
+
+    // Used again, alpha is what the clipboard holds and is pasted into this window, which is the
+    // current one.
+    auto alpha = seen.size() >= 3 ? seen[2].id : 0;
+    auto use = compositor.useClipboardEntryRequest();
+    use.setEntry(alpha);
+    use.setPaste(true);
+    std::string read;
+    check((co_await use.send()).ok() && co_await heard(Input::kPaste) &&
+              co_await window.readClipboard(read) && read == "history alpha",
+          "an entry used again was not pasted into the current window, or not what it holds");
+    seen = co_await history();
+    check(summaries(seen, 2) == std::vector<std::string>{"history alpha", "history beta"} &&
+              seen[0].current,
+          "an entry used again did not become the newest, or the secret stayed");
+
+    auto pin = compositor.pinClipboardEntryRequest();
+    pin.setEntry(alpha);
+    pin.setPinned(true);
+    check((co_await pin.send()).ok() && (co_await history())[0].pinned, "an entry was not pinned");
+    (void)co_await window.writeClipboard("history delta");
+    (void)co_await compositor.clearClipboardHistoryRequest().send();
+    seen = co_await history();
+    check(std::ranges::any_of(seen, [&](const Seen &each) { return each.id == alpha; }) &&
+              std::ranges::none_of(
+                  seen, [](const Seen &each) { return each.summary == "history beta"; }) &&
+              seen[0].summary == "history delta",
+          "clearing the history did not keep the pinned and current entries alone");
+    auto remove = compositor.removeClipboardEntryRequest();
+    remove.setEntry(alpha);
+    check((co_await remove.send()).ok() &&
+              std::ranges::none_of(co_await history(),
+                                   [&](const Seen &each) { return each.id == alpha; }),
+          "a pinned entry was not forgotten");
+    auto missing = compositor.useClipboardEntryRequest();
+    missing.setEntry(alpha);
+    check((co_await missing.send()).status() == desktop::SystemCallError::kNotFound,
+          "an entry forgotten could still be used");
+
+    (void)co_await window.writeClipboard("");
+    (void)co_await compositor.clearClipboardHistoryRequest().send();
+    window.close();
+    transport.close();
+    executor.stop();
+  }(executor, window, failures));
+  executor.run();
+  return failures;
+}
+
 // A program brings one of its windows forward only once it is allowed to, once, as the Open service
 // allows it when it gives a running single instance an opening: the window's workspace is shown and
 // it becomes the tab its stack shows, with focus. A child of the suite owns the window, under a tab
@@ -34765,6 +34906,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useClipboardChanges", useClipboardChanges)) {
+    return result;
+  }
+
+  if (auto result = runTest("useClipboardHistory", useClipboardHistory)) {
     return result;
   }
 

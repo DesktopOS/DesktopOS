@@ -1145,6 +1145,19 @@ activation_test = executable(
 )
 test('window activation', activation_test)
 
+# The clipboard's history and what a copy is shown as.
+clipboard_history_test = executable(
+  'clipboard-history-test',
+  files('compositor/clipboard-history_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('clipboard history', clipboard_history_test)
+
 # Where carried windows were dropped, for their programs to use once, with the clock passed in.
 placements_test = executable(
   'placements-test',

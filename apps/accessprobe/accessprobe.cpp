@@ -68,7 +68,8 @@
 //                                (`workspace`), to make a panel (`panel`), an overlay
 //                                (`overlay`) or a trusted window (`trusted`), to list the windows
 //                                (`automate`), to let a program that has ended bring a window
-//                                forward (`activate`), or to read the clipboard (`clipboard`) from
+//                                forward (`activate`), to read the clipboard's history
+//                                (`history`), or to read the clipboard (`clipboard`) from
 //                                a window of its own, which takes focus; renaming nothing counts as
 //                                allowed. Given a channel as startup handle 1, `clipboard` then
 //                                writes a byte to it, waits for one back and reads again, exiting
@@ -892,6 +893,12 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
     auto answered = co_await request.send();
     status = (answered.status() == SystemCallError::kNotFound) ? SystemCallError::kSuccess
                                                                : answered.status();
+  } else if (call == "history") {
+    // A generation the history never has, so it answers at once.
+    auto request = compositor.clipboardHistoryRequest();
+    request.setSince(~uint64_t{0});
+    auto answered = co_await request.send();
+    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
   } else if (call == "automate") {
     auto request = compositor.windowsRequest();
     request.setSince(0);

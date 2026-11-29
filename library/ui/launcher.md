@@ -20,7 +20,9 @@ forward button and a swipe forward do nothing. The back button takes no focus fr
 Typing filters at any time and from any level: the search field always has the keyboard, and the
 list shows every match in the whole tree, each with the menu it lives in ("Power"). Menus match as
 well, so "pow" offers **Power ›**. Enter chooses the selected row, which is the top match until the
-arrow keys move the selection.
+arrow keys move the selection. A menu kept out of search from elsewhere (`Item::searched`) is found
+by its own name only; while it is open, typing searches it alone, its matches in its own order
+within each tier.
 
 | Key | Effect |
 |---|---|
@@ -30,6 +32,7 @@ arrow keys move the selection.
 | Left or Backspace with an empty field | Go up a level |
 | Escape with something typed | Clear the field, staying in the open menu |
 | Escape with an empty field | Close, from any level |
+| Ctrl+P, Shift+Delete | What the selected row's `Item::pin` and `Item::forget` do, staying open; the field's for a row without them |
 
 Choosing an action closes the launcher, as does a click anywhere else, which takes its focus. Rows
 never take keyboard focus from the field. While browsing, a row shows the keys that choose it
@@ -64,7 +67,8 @@ history, then applications before other rows, then alphabetically. Browsing a me
 a menu.
 
 History is kept per row identity, a key stable across runs and unique in the tree, as a count and a
-last-used time that counts half as much for each 30 days since. It records choices made in that
+last-used time that counts half as much for each 30 days since. A row, or a menu around it, can keep
+none (`Item::recorded`), as the Shell's Clipboard menu, whose rows are copies, does. It records choices made in that
 launcher only, at most 256 rows, in a file of its owner's [program state](../settings.md#program-state); nothing
 is written there until the file has been read, since the user volume may attach after the owner
 starts. A launcher may keep none.

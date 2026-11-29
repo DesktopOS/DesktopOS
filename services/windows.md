@@ -866,6 +866,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+Enter | Toggle the focused window in or out of fullscreen |
 | Super+F | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
+| Super+Shift+V | Open the launcher at the clipboard's history; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
 | Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
 | Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
@@ -1534,8 +1535,8 @@ without focus hears nothing. A write says what becomes of the copy (`keep`,
 `window::ClipboardKeep`): it joins the clipboard's history, amends the newest entry, joins none, or
 is a secret, such as a password, which is cleared too when the session locks. A write may also
 expire: the compositor clears the clipboard that many microseconds later if it still holds that
-write, so a password manager's copy goes without the program having the focus to clear it. The
-history itself is not built yet ([clipboard-proposal.md](clipboard-proposal.md#the-history)).
+write, so a password manager's copy goes without the program having the focus to clear it. What
+`keep` decides is the [history](#clipboard-history)'s.
 
 The client helpers [`Window::writeClipboard`, `Window::readClipboard` and
 `Window::clipboardFormats`](../user-include/window/window.h) write a list of formats or plain text
@@ -1548,6 +1549,38 @@ stop/drain/close lifetime. Toolkit integration and single-line paste policy are 
 and the pagesets the compositor refuses with a service of its own; `useClipboardChanges` checks a
 copy of several MiB, the change notice and expiry through the compositor, and `useLockedSession`
 a secret cleared by the lock.
+
+#### Clipboard history
+
+The compositor keeps what was copied in this session, newest first, the entry the clipboard holds
+among them ([clipboard-history.h](compositor/clipboard-history.h), tested on the build machine as
+`clipboard history`). Each entry records its formats and bytes, the program that copied it, when,
+and what a person is shown of it: a text's start on one line, a file list's first file and how many,
+an image's format and its size in pixels read from its header, decoding nothing, or else its first
+format, and for a secret only that it is one. A copy the same as an entry, in formats and bytes,
+makes that entry the newest again rather than adding another. `keep` decides the rest:
+
+- `history`, the default, joins it;
+- `amend` replaces the newest entry while it is still what the clipboard holds and the same program
+  copied it, as Emacs's kills that join the last do, and otherwise joins as `history` does;
+- `current` and `secret` join nothing: the entry is what the clipboard holds until another is, or the
+  clipboard is cleared, and then goes.
+
+Past 25 entries, or past 64 MiB in entries other than the one the clipboard holds, the oldest go, and
+one over 16 MiB is kept only while the clipboard holds it (`ClipboardHistory::kEntries`, `kBytes`,
+`kEntryBytes`). Pinned entries are kept apart from those bounds, at most 25 of them and 64 MiB
+together, and a secret or `current` copy cannot be pinned. The history is the session's: restarting
+the compositor empties it.
+
+`Compositor.clipboardHistory` lists the entries with a generation, long-polled as
+`Compositor.pointers` is; `useClipboardEntry` makes one what the clipboard holds and, with `paste`,
+sends the window that was current a `paste` request once it has the focus again, as Super+V does,
+within a second; `pinClipboardEntry`, `removeClipboardEntry` and `clearClipboardHistory`, which
+leaves the pinned entries and the one the clipboard holds, change it. Each needs `windows:clipboard`,
+which only the Shell declares and no bundle may, since the history holds what every program copied;
+the Shell shows it as the launcher's [Clipboard menu](../apps/shell/launcher.md#the-clipboard-menu).
+The suite's `useClipboardHistory` reads and changes the history through the compositor, and
+`useDeclaredUse` checks the scope.
 
 #### Files cut and copied
 
@@ -2008,6 +2041,7 @@ rather than as a key: `launcher`, which opens or closes the
 panel it goes nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
 captured window, as other shortcuts do.
 
+Super+Shift+V is the panel's as well: `clipboard`, which opens the launcher at its Clipboard menu.
 A Super key held alone is the panel's too: `guide` asks it to show
 [the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it. So is Super+J, `hints`,
 which asks it to label the focused window's controls for activation by typing, or take the labels

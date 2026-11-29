@@ -20,7 +20,7 @@
 namespace desktop::ui::launcher {
 
 // The picture at the start of a row.
-enum class Picture : uint8_t { kNone, kApplication, kLauncher, kPower, kWorkspaces };
+enum class Picture : uint8_t { kNone, kApplication, kLauncher, kPower, kWorkspaces, kClipboard };
 
 struct Look {
   std::string name;
@@ -146,6 +146,8 @@ private:
       return icons::controls::kPower;
     case Picture::kWorkspaces:
       return icons::controls::kWorkspaces;
+    case Picture::kClipboard:
+      return icons::controls::kClipboard;
     case Picture::kNone:
       break;
     }

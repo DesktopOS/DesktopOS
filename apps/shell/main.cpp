@@ -288,6 +288,10 @@ private:
         toggleLauncher();
         return true;
       }
+      if (event.kind == window::Input::kClipboard) {
+        openLauncher("clipboard");
+        return true;
+      }
       if (event.kind == window::Input::kHints) {
         toggleHints();
         return true;
@@ -1389,18 +1393,232 @@ private:
     }
   }
 
-  void openLauncher() {
+  // Opens the launcher at the top, or at the top level's menu `at` names, as Super+Shift+V opens it
+  // at the clipboard's history; already open, it goes there.
+  void openLauncher(std::string_view at = {}) {
+    if (launcherOpen_) {
+      launcher_.reset(at);
+      invalidate();
+      return;
+    }
     closeSurface();
     // The current window's commands are asked for each time, since they change as it is used.
     if (windowMenu_) {
       windowMenu_.reset();
-      rebuildLauncher();
     }
-    launcher_.reset();
+    rebuildLauncher();
+    if (at.empty()) {
+      launcher_.reset();
+    } else {
+      launcher_.reset(at);
+    }
     launcherOpen_ = true;
     launcherOutput_ = barFor(activeOutput_);
     invalidate();
     executor_.spawn(findWindowCommands());
+    executor_.spawn(followClipboard(++clipboardEpoch_));
+  }
+
+  // The clipboard's history, as the Clipboard menu, followed while the launcher is open and
+  // forgotten once it closes. See apps/shell/launcher.md#the-clipboard-menu.
+  base::Task followClipboard(uint64_t epoch) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    uint64_t since = 0;
+    while (running_ && launcherOpen_ && (epoch == clipboardEpoch_)) {
+      auto request = compositorClient_->clipboardHistoryRequest();
+      request.setSince(since);
+      auto answered = co_await request.send();
+      if (!running_ || !launcherOpen_ || (epoch != clipboardEpoch_)) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logWarning("Reading the clipboard's history failed with %ld.",
+                         static_cast<long>(answered.status()));
+        co_return;
+      }
+      auto results = answered.results();
+      since = results.getGeneration();
+      clipboardEntries_.clear();
+      for (auto entry : results.getEntries()) {
+        clipboardEntries_.push_back({entry.getId(), entry.getKind(), entry.getSummary().cStr(),
+                                     entry.getWidth(), entry.getHeight(), entry.getCount(),
+                                     entry.getApplication().cStr(), entry.getCopied(),
+                                     entry.getPinned(), entry.getCurrent(), entry.getTransient()});
+      }
+      clipboardNow_ = results.getNow();
+      rebuildLauncher();
+    }
+  }
+
+  // What the Clipboard menu shows of an entry: its name, and beside it who copied it and when, or
+  // that it is pinned.
+  struct ClipboardRow {
+    uint64_t id = 0;
+    ::ClipboardEntryKind kind = ::ClipboardEntryKind::TEXT;
+    std::string summary;
+    uint32_t width = 0, height = 0, count = 0;
+    std::string application;
+    int64_t copied = 0;
+    bool pinned = false, current = false, transient = false;
+  };
+
+  static std::string clipboardName(const ClipboardRow &entry) {
+    switch (entry.kind) {
+    case ::ClipboardEntryKind::TEXT:
+      return entry.summary.empty() ? "Empty text" : entry.summary;
+    case ::ClipboardEntryKind::IMAGE: {
+      std::string format = entry.summary;
+      for (auto &c : format) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      }
+      auto name = format + " image";
+      if (entry.width && entry.height) {
+        name += ", " + std::to_string(entry.width) + " × " + std::to_string(entry.height);
+      }
+      return name;
+    }
+    case ::ClipboardEntryKind::FILES:
+      return entry.count > 1 ? entry.summary + " and " + std::to_string(entry.count - 1) +
+                                   (entry.count == 2 ? " other" : " others")
+                             : entry.summary;
+    case ::ClipboardEntryKind::SECRET:
+      return "Secret";
+    case ::ClipboardEntryKind::OTHER:
+      break;
+    }
+    return entry.summary;
+  }
+
+  std::string clipboardDetail(const ClipboardRow &entry) const {
+    if (entry.pinned) {
+      return "Pinned";
+    }
+    const auto *program =
+        entry.application.empty() ? nullptr : catalog_.forProgram(entry.application);
+    auto who = program ? program->name : entry.application.substr(entry.application.rfind('/') + 1);
+    auto age = std::max<int64_t>(0, clipboardNow_ - entry.copied);
+    auto when = age < 60      ? std::string("now")
+                : age < 3600  ? std::to_string(age / 60) + " min"
+                : age < 86400 ? std::to_string(age / 3600) + " h"
+                              : std::to_string(age / 86400) + (age < 2 * 86400 ? " day" : " days");
+    return who.empty() ? when : who + ", " + when;
+  }
+
+  // The Clipboard menu: the pinned entries, then the rest newest first, and Clear History.
+  // Choosing an entry pastes it into the window the launcher opened over; Ctrl+P pins or unpins it
+  // and Shift+Delete forgets it. Kept out of search from elsewhere, so what was copied is shown
+  // only to someone who opens it, and of usage history, since its rows are copies.
+  launcher::Item clipboardMenu() {
+    launcher::Item menu;
+    menu.kind = launcher::Item::Kind::kMenu;
+    menu.name = "Clipboard";
+    menu.identity = "clipboard";
+    menu.keywords = {"copied", "paste", "history"};
+    menu.searched = false;
+    menu.recorded = false;
+    clipboardIcons_.clear();
+    auto add = [&](const ClipboardRow &entry) {
+      auto identity = "clipboard/" + std::to_string(entry.id);
+      auto item = action(clipboardName(entry), identity, {}, false,
+                         [this, id = entry.id] { executor_.spawn(useClipboardEntry(id)); });
+      item.recorded = false;
+      item.shortcut = clipboardDetail(entry);
+      if (entry.current) {
+        item.checked = true;
+        item.radio = true;
+      }
+      if (!entry.transient && (entry.kind != ::ClipboardEntryKind::SECRET)) {
+        item.pin = [this, id = entry.id, pinned = entry.pinned] {
+          executor_.spawn(pinClipboardEntry(id, !pinned));
+        };
+      }
+      item.forget = [this, id = entry.id] { executor_.spawn(removeClipboardEntry(id)); };
+      if (const auto *program =
+              entry.application.empty() ? nullptr : catalog_.forProgram(entry.application)) {
+        clipboardIcons_[identity] = iconOf(*program);
+      }
+      menu.children.push_back(std::move(item));
+    };
+    for (const auto &entry : clipboardEntries_) {
+      if (entry.pinned) {
+        add(entry);
+      }
+    }
+    auto pinned = !menu.children.empty();
+    auto before = menu.children.size();
+    for (const auto &entry : clipboardEntries_) {
+      if (!entry.pinned) {
+        if (pinned && menu.children.size() == before) {
+          menu.children.push_back(launcher::Item::separator());
+        }
+        add(entry);
+      }
+    }
+    if (clipboardEntries_.empty()) {
+      auto none = action("Nothing copied", "clipboard/none", {}, false, {});
+      none.enabled = false;
+      none.recorded = false;
+      menu.children.push_back(std::move(none));
+    }
+    menu.children.push_back(launcher::Item::separator());
+    auto clear = action("Clear History", "clipboard/clear", {"forget"}, true,
+                        [this] { executor_.spawn(clearClipboardHistory()); });
+    clear.recorded = false;
+    clear.enabled = std::ranges::any_of(clipboardEntries_, [](const ClipboardRow &entry) {
+      return !entry.pinned && !entry.current;
+    });
+    menu.children.push_back(std::move(clear));
+    return menu;
+  }
+
+  base::Task useClipboardEntry(uint64_t id) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto request = compositorClient_->useClipboardEntryRequest();
+    request.setEntry(id);
+    request.setPaste(true);
+    auto answered = co_await request.send();
+    if (running_ && !answered.ok()) {
+      status_ = "Could not paste what was copied";
+      invalidate();
+    }
+  }
+
+  base::Task pinClipboardEntry(uint64_t id, bool pinned) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto request = compositorClient_->pinClipboardEntryRequest();
+    request.setEntry(id);
+    request.setPinned(pinned);
+    auto answered = co_await request.send();
+    if (running_ && !answered.ok()) {
+      status_ = answered.status() == SystemCallError::kOutOfBounds ? "Unpin a copy to pin another"
+                                                                   : "This copy cannot be pinned";
+      invalidate();
+    }
+  }
+
+  base::Task removeClipboardEntry(uint64_t id) {
+    Work held(*this);
+    if (compositorClient_) {
+      auto request = compositorClient_->removeClipboardEntryRequest();
+      request.setEntry(id);
+      (void)co_await request.send();
+    }
+  }
+
+  base::Task clearClipboardHistory() {
+    Work held(*this);
+    if (compositorClient_) {
+      (void)co_await compositorClient_->clearClipboardHistoryRequest().send();
+    }
   }
 
   // The current window's commands, as a menu named for its application, which the launcher lists
@@ -1782,6 +2000,9 @@ private:
       return;
     }
     launcherOpen_ = false;
+    // What was copied is not kept once the launcher no longer shows it.
+    clipboardEntries_.clear();
+    rebuildLauncher();
     invalidate();
   }
 
@@ -2087,8 +2308,8 @@ private:
     return menu;
   }
 
-  // The tree the launcher shows: the current window's commands, Apps, Workspaces, Settings and
-  // Power.
+  // The tree the launcher shows: the current window's commands, Apps, Clipboard, Workspaces,
+  // Settings and Power.
   void rebuildLauncher() {
     launcher::Item root;
     root.kind = launcher::Item::Kind::kMenu;
@@ -2096,6 +2317,7 @@ private:
       root.children.push_back(*windowMenu_);
     }
     root.children.push_back(apps_);
+    root.children.push_back(clipboardMenu());
     if (auto workspaces = workspacesMenu()) {
       root.children.push_back(std::move(*workspaces));
     }
@@ -2129,9 +2351,11 @@ private:
   }
 
   // Closing it, and the commands and pictures it shows. Applications get their own icons, as does
-  // the current window's menu, its application's, the Apps menu the launcher's, the Workspaces menu
-  // the workspaces picture, the Settings menu and its rows the Settings application's icon, and
-  // Power's rows the power picture. The shown workspace's check is its row's own.
+  // the current window's menu, its application's, the Apps menu the launcher's, the Clipboard menu
+  // the clipboard picture and each copy the icon of the program that copied it, the Workspaces
+  // menu the workspaces picture, the Settings menu and its rows the Settings application's icon,
+  // and Power's rows the power picture. The shown workspace's check and the current copy's are
+  // their rows' own.
   launcher::Panel::Hooks launcherHooks() {
     return {.invalidate = [this] { invalidate(); },
             .close = [this] { closeLauncher(); },
@@ -2150,6 +2374,13 @@ private:
                   } else if (row.identity == "window") {
                     look.picture = launcher::Picture::kApplication;
                     look.icon = windowIcon_;
+                  } else if (row.identity == "clipboard") {
+                    look.picture = launcher::Picture::kClipboard;
+                  } else if (auto found = clipboardIcons_.find(row.identity);
+                             found != clipboardIcons_.end()) {
+                    // A copy, with the icon of the program that copied it.
+                    look.picture = launcher::Picture::kApplication;
+                    look.icon = found->second;
                   } else if (row.identity == "apps") {
                     look.picture = launcher::Picture::kLauncher;
                   } else if (row.identity == "workspaces") {
@@ -2480,6 +2711,14 @@ private:
   // its application.
   std::optional<launcher::Item> windowMenu_;
   std::shared_ptr<const drawing::Icon> windowIcon_;
+
+  // The clipboard's history while the launcher shows it, as the compositor last answered, the time
+  // it answered at, the icons of the programs that copied each, and which opening of the launcher
+  // the task following it is for.
+  std::vector<ClipboardRow> clipboardEntries_;
+  int64_t clipboardNow_ = 0;
+  std::map<std::string, std::shared_ptr<const drawing::Icon>> clipboardIcons_;
+  uint64_t clipboardEpoch_ = 0;
 
   // The guide to the keys: whether Super is held alone for it, what it shows, and the desktop's
   // keys, read the first time.

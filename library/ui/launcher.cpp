@@ -35,6 +35,11 @@ void Panel::reset() {
   first_ = 0;
 }
 
+void Panel::reset(std::string_view identity) {
+  reset();
+  (void)model_.openMenu(identity, seconds());
+}
+
 void Panel::type(std::string text) { query_.set(std::move(text)); }
 
 Element Panel::content(float granted) {
@@ -246,7 +251,7 @@ bool Panel::wheel(float distance) {
 // Carries out what the model asked for after a key or a click. The hooks may close the surface, so
 // what the outcome names is copied out first.
 void Panel::apply(const Outcome &outcome, bool chose) {
-  auto run = outcome.action ? outcome.action->run : std::function<void()>();
+  auto run = outcome.action ? outcome.action->run : outcome.then;
   auto command = outcome.command;
   if (outcome.query) {
     query_.set(*outcome.query);
@@ -285,36 +290,47 @@ bool Panel::accept(const window::Event &event) {
   if (BackForward::side(event)) {
     return true;
   }
+  // Followed through every event, releases and focus too, for the modifiers held.
+  auto chord = chords_.accept(event);
   if (event.kind != window::Input::kKey ||
       event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
     return false;
   }
   Key key;
-  switch (static_cast<::Key>(event.key)) {
-  case ::Key::UP:
-    key = Key::kUp;
-    break;
-  case ::Key::DOWN:
-    key = Key::kDown;
-    break;
-  case ::Key::ENTER:
-  case ::Key::KP_ENTER:
-    key = Key::kEnter;
-    break;
-  case ::Key::LEFT:
-    key = Key::kLeft;
-    break;
-  case ::Key::RIGHT:
-    key = Key::kRight;
-    break;
-  case ::Key::BACKSPACE:
-    key = Key::kBackspace;
-    break;
-  case ::Key::ESCAPE:
-    key = Key::kEscape;
-    break;
-  default:
-    return false;
+  // Ctrl+P and Shift+Delete act on the selected row where it takes them, and are the field's
+  // otherwise.
+  if (chord &&
+      (chord->chord == Chord{.key = ui::Key::Character, .character = "p", .control = true})) {
+    key = Key::kPin;
+  } else if (chord && (chord->chord == Chord{.key = ui::Key::Delete, .shift = true})) {
+    key = Key::kForget;
+  } else {
+    switch (static_cast<::Key>(event.key)) {
+    case ::Key::UP:
+      key = Key::kUp;
+      break;
+    case ::Key::DOWN:
+      key = Key::kDown;
+      break;
+    case ::Key::ENTER:
+    case ::Key::KP_ENTER:
+      key = Key::kEnter;
+      break;
+    case ::Key::LEFT:
+      key = Key::kLeft;
+      break;
+    case ::Key::RIGHT:
+      key = Key::kRight;
+      break;
+    case ::Key::BACKSPACE:
+      key = Key::kBackspace;
+      break;
+    case ::Key::ESCAPE:
+      key = Key::kEscape;
+      break;
+    default:
+      return false;
+    }
   }
   auto now = seconds();
   model_.type(query_.get(), now);

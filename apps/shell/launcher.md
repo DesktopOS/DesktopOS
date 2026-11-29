@@ -7,8 +7,8 @@ The same surface and colors show the [bar items' notifications](README.md#notifi
 
 ## Behavior
 
-The launcher shows a list of menus, the current window's, **Apps**, **Workspaces**, **Settings**
-and **Power**:
+The launcher shows a list of menus, the current window's, **Apps**, **Clipboard**, **Workspaces**,
+**Settings** and **Power**:
 
 - **The current window's commands**, a menu named for its application, as its launcher entry names
   it, holding the commands the window gives, with their keys and state; see
@@ -16,6 +16,8 @@ and **Power**:
   none.
 - **Apps** lists the applications installed on the system volume and the user volume, in
   alphabetical order.
+- **Clipboard** lists what was copied; see [below](#the-clipboard-menu). Super+Shift+V opens the
+  launcher at it.
 - **Workspaces** lists the compositor's workspaces in order, the shown one chosen and the first
   nine with their Super+number keys, and choosing one shows it. After them are what the bar's
   [workspace menu](README.md#workspaces) does to the shown workspace: New Workspace, Rename Workspace…, which
@@ -80,12 +82,34 @@ Choosing one asks the window to run it (`Compositor.runCommand`), as its keys wo
 has closed or stopped being current since is not asked. History remembers a window's commands by
 its application and the command's id, wherever its windows are.
 
+### The Clipboard menu
+
+The Clipboard menu is the compositor's [clipboard history](../../services/windows.md#clipboard-history):
+the pinned entries, then the rest, newest first, then **Clear History**, which forgets every entry
+but the pinned ones and the one the clipboard holds, and which is destructive. A row names a text by
+its start, a file list by its first file and how many others, an image by its format and size, and a
+secret only as one, with the icon of the program that copied it, and beside it that program and how
+long ago, or that it is pinned. The entry the clipboard holds is checked.
+
+Choosing an entry makes it what the clipboard holds and pastes it into the window the launcher
+opened over, as Super+V there would (`Compositor.useClipboardEntry`), so Super+Shift+V, Down, Enter
+pastes the copy before last. Ctrl+P pins the selected entry, or unpins it, and Shift+Delete forgets
+it, the launcher staying open; a secret and a copy that joins no history cannot be pinned, and pinning
+past the pinned entries' bounds says so on the bar.
+
+The menu is kept out of search from the other levels (`Item::searched`), so searching for an
+application never shows what was copied to someone watching the screen; typing inside it filters
+its entries alone, in its own order. Its rows count toward no usage history. The Shell asks for the
+history each time the launcher opens and follows it while it is open, holding none of it once it
+closes; it needs `windows:clipboard`, which the Shell's manifest alone declares.
+
 ## Menu model
 
 The Shell builds the launcher's tree of menus and actions in C++: the current window's menu from
 its commands, **Apps** from the
-[application catalog](#application-catalog), **Workspaces** from the compositor's list, which the
-Shell follows for the bar, **Settings** from the system's domains, and **Power**. The tree is
+[application catalog](#application-catalog), **Clipboard** from the compositor's history while the launcher is open, **Workspaces** from the
+compositor's list, which the Shell follows for the bar, **Settings** from the system's domains, and
+**Power**. The tree is
 rebuilt when the catalog, the workspaces or the current window's commands change, with the menus
 open kept open. A row's identity, which history uses, is its menu and a key within it: for an
 application, the program's identity as
@@ -94,15 +118,17 @@ application, the program's identity as
 of its application and the command's id; for a workspace, its stable identifier; for a settings
 domain, its name.
 
-A menu can keep its children out of search from other levels (`Item::searched`), so a later menu
-whose contents are expensive to find, such as Wi-Fi networks, is found by its own name without
-being searched into. Every menu so far is searched.
+A menu can keep its children out of search from other levels (`Item::searched`), so a menu whose
+contents are expensive to find, such as Wi-Fi networks would be, or not for others to see, as the
+Clipboard menu's are, is found by its own name without being searched into. The Clipboard menu is
+the one so far.
 
 The Shell shows the tree in a [launcher panel](../../library/ui/launcher.md#code), which it
 declares with `ui::hud` ([declared popups](../../library/ui/README.md#declared-popups)) and grows
 and shrinks with the list, and gives application rows their icons, the current window's menu its
 application's, the Apps menu the launcher's picture, the Workspaces menu the workspaces picture, the Settings menu and its rows the Settings
-application's icon, and Power's rows the power picture. The shown workspace's row is checked.
+application's icon, the Clipboard menu the clipboard picture and each copy the icon of the program
+that copied it, and Power's rows the power picture. The shown workspace's row is checked.
 
 ## Application entries
 

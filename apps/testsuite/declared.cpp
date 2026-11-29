@@ -271,6 +271,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                 kRefused, "letting a program bring a window forward with windows:desktop alone");
   checks.expect(run(loose, {"launch", "--uses", "windows:activate", "windows", "activate"}),
                 kAllowed, "letting a program bring a window forward with windows:activate");
+  checks.expect(run(loose, {"launch", "--uses", "windows", "windows", "history"}), kRefused,
+                "reading the clipboard's history without windows:clipboard");
+  checks.expect(run(loose, {"launch", "--uses", "windows:clipboard", "windows", "history"}),
+                kAllowed, "reading the clipboard's history with windows:clipboard");
   // The suite holds the focus, so a window of a program it launches takes it as it opens.
   {
     base::Executor executor;

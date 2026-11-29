@@ -979,6 +979,71 @@ interface Compositor {
   # workspace a display in use shows, not behind a fullscreen window, and not while the session is
   # locked. kAccessDenied without `windows:desktop`.
   displayHolders @31 (seen :UInt64) -> (count :UInt64, showing :List(UInt64));
+
+  # The clipboard's history (services/windows.md, Clipboard history): what was copied, newest
+  # first, pinned entries among the rest, each with its summary, how it was copied and whether it
+  # is the one the clipboard holds; with a generation, answered at once when `since` differs from
+  # it and otherwise once it changes, as pointers is; and the time now, as entries give it, in
+  # seconds since the epoch. A secret shows nothing but that it is one and who copied it.
+  # kAccessDenied, as for every call below, without `windows:clipboard`.
+  clipboardHistory @32 (since :UInt64)
+      -> (entries :List(ClipboardEntry), generation :UInt64, now :Int64);
+
+  # Makes an entry what the clipboard holds, the newest, and with `paste` sends a `paste` request
+  # to the window that was current when it was asked, once that has the focus again, as Super+V
+  # would, within a second, and to no other. kNotFound for an entry not held, and kNotReady for a
+  # pinned one whose bytes could not be read back.
+  useClipboardEntry @33 (entry :UInt64, paste :Bool) -> ();
+
+  # Pins an entry or unpins it. kInvalid for a secret, one copied to join no history, or one past
+  # the history's largest entry; kOutOfBounds past the pinned entries' bounds; kNotFound for an entry
+  # not held.
+  pinClipboardEntry @34 (entry :UInt64, pinned :Bool) -> ();
+
+  # Forgets an entry, pinned or not; forgetting the one the clipboard holds clears the clipboard.
+  # kNotFound for one not held.
+  removeClipboardEntry @35 (entry :UInt64) -> ();
+
+  # Forgets every entry but the pinned ones and the one the clipboard holds.
+  clearClipboardHistory @36 () -> ();
+}
+
+# One entry of the clipboard's history (Compositor.clipboardHistory).
+struct ClipboardEntry {
+  # Names it to the other calls, while the compositor runs.
+  id @0 :UInt64;
+
+  kind @1 :ClipboardEntryKind;
+
+  # A text's start on one line; a file list's first file's name; an image's format, as "png";
+  # otherwise its first format's name. Empty for a secret. At most 256 bytes of UTF-8.
+  summary @2 :Text;
+
+  # An image's size in pixels, from its header, or zeroes; and how many files a file list names.
+  width @3 :UInt32;
+  height @4 :UInt32;
+  count @5 :UInt32;
+
+  # Its formats' bytes together.
+  bytes @6 :UInt64;
+
+  # The program that copied it, as the Loader names it, and when, in seconds since the epoch.
+  application @7 :Text;
+  copied @8 :Int64;
+
+  pinned @9 :Bool;
+  current @10 :Bool;
+
+  # Copied to join no history (ClipboardKeep `current`), so it is gone once another is current.
+  transient @11 :Bool;
+}
+
+enum ClipboardEntryKind {
+  text @0;
+  image @1;
+  files @2;
+  other @3;
+  secret @4;
 }
 
 interface Window {

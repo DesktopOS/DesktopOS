@@ -57,8 +57,10 @@ public:
   Launcher &model() { return model_; }
   const Launcher &model() const { return model_; }
 
-  // Back to the top with the field empty, as the surface opens.
+  // Back to the top with the field empty, as the surface opens; or at the top level's menu that
+  // `identity` names, if there is one.
   void reset();
+  void reset(std::string_view identity);
 
   // Puts text in the field, as typing it does.
   void type(std::string text);
@@ -109,6 +111,7 @@ private:
   float granted_ = 0;
   bool historyRead_ = false;
   BackForward going_;
+  ChordReader chords_;
   Lifetime lifetime_;
 };
 

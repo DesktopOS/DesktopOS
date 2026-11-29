@@ -487,7 +487,9 @@ message, and checks against it. Known cases:
 - **Compositor.** Capture, synthesized input and the clipboard decide whether one application can
   read another's windows or drive it. The [trusted path](#policy-and-the-trusted-path) depends on
   them. **Built** for what exists: the clipboard is the program's with focus, which a new window
-  takes only for a program a person is using ([input](services/windows.md#input)); and the panel,
+  takes only for a program a person is using ([input](services/windows.md#input)), and its history
+  needs `windows:clipboard`, which only the Shell declares
+  ([clipboard history](services/windows.md#clipboard-history)); and the panel,
   overlays, closing every window, brightness and workspaces need `windows:desktop`
   ([windows.md](services/windows.md#clipboard)); arranging the displays needs that or
   `windows:displays`, which Settings declares and no bundle may. There is no capture or synthesized input; each
