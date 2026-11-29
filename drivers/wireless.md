@@ -632,15 +632,19 @@ than a reboot. It would not exercise our interrupt routing or PCI setup on bare 
 ## Data from Linux
 
 [tools/capture-wifi-linux.sh](../tools/capture-wifi-linux.sh) collects, into one
-directory, the hardware and connection data from the laptop's Linux:
+directory, the hardware and connection data from a laptop's Linux, for its first
+wireless interface or the one `--interface` names:
 
-- The device: `lspci -vvv -nn` for `02:00.0`, the members of its IOMMU group, the
-  `iwlwifi` and `iwlmvm` module parameters, and every `iwlwifi` line from `dmesg`.
-- The firmware Linux loaded, with its SHA-256, to check against the copy we vendor
-  and against OpenBSD's `iwm-9260-46`.
-- The radio: `iw list`, `iw reg get`, `rfkill list`, and the NVM sections iwlmvm
+- The device: `lspci -vvv -nn` for the card (`02:00.0` on the HP), the members of its
+  IOMMU group, the module parameters of `iwlwifi` and of the op mode that loaded
+  (`iwlmvm` for the 9260, `iwlmld` for Wi-Fi 7 cards), and every `iwlwifi` line from
+  `dmesg`.
+- The firmware Linux loaded, and every installed version of it with its PNVM, with
+  their SHA-256s, to check against the copy we vendor and against OpenBSD's
+  `iwm-9260-46`.
+- The radio: `iw list`, `iw reg get`, `rfkill list`, and the NVM sections the op mode
   exposes under debugfs, if the kernel has them.
-- The network: `iw dev wlp2s0 link`, `station dump`, and a scan, from which the
+- The network: `iw dev <interface> link`, `station dump`, and a scan, from which the
   security each nearby network offers (WPA2, WPA3 or transition) can be read.
 - With `--trace`, a disconnect and reconnect under `trace-cmd` with the `iwlwifi`,
   `mac80211` and `cfg80211` events: every host command and firmware notification in

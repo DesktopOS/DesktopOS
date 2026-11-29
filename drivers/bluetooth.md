@@ -729,23 +729,25 @@ Still to try, each compared against the Linux trace of the same step:
 ## Data from Linux
 
 [tools/capture-bluetooth-linux.sh](../tools/capture-bluetooth-linux.sh) collects what the
-phases need from the laptop's Linux:
+phases need from a laptop's Linux:
 
-- **The device.** The USB description of every Bluetooth interface, where it sits in the USB tree,
-  btusb's and btintel's lines from `dmesg` (firmware names and versions), the firmware files'
-  SHA-256, and `rfkill`.
+- **The device.** Each controller's bus and driver: the USB description of every Bluetooth
+  interface and where it sits in the USB tree, or `lspci` for a controller on PCIe (`btintel_pcie`,
+  Intel's integrated controllers from Lunar Lake on). Also btusb's, btintel's and btintel_pcie's
+  lines from `dmesg` (firmware names and versions), the SHA-256 of each firmware file named there,
+  and `rfkill`.
 - **The controller.** Its address, version and supported features.
 - **Paired devices.** For each device, whether it is LE or Classic, its name, appearance and
   services, and the report descriptor Linux read from it.
-- **With `--trace`,** a btmon capture across reloading btusb and the mouse reconnecting, followed
-  by the paired devices and report descriptors again.
+- **With `--trace`,** a btmon capture across reloading the controller's driver and the mouse
+  reconnecting, followed by the paired devices and report descriptors again.
 
 Two captures on 2026-11-13, kept outside the repository, gave [The hardware](#the-hardware) and
 [The mouse](#the-mouse). Two things they lack can be captured when a step needs them:
 
 - **A download from the bootloader.** Linux loads btusb at boot, before a trace can start, and a
   reload finds the firmware running. Booting Linux once with `modprobe.blacklist=btusb` leaves the
-  controller in its bootloader for `--trace` to load.
+  controller in its bootloader for `--trace` to load (`btintel_pcie` for a controller on PCIe).
 - **Pairing.** The mouse was paired before the trace. Removing it with `bluetoothctl remove` and
   pairing it again inside the window records the pairing exchange.
 
