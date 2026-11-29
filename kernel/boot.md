@@ -328,7 +328,10 @@ sudo efibootmgr --create --disk /dev/nvme0n1 --part 1 --label DesktopOS \
 ```
 
 `sysinstall --list` shows every partition, what it holds and which is the running
-system volume, the user volume, an EFI system partition or a slot, and writes nothing.
+system volume, the user volume, an EFI system partition or a slot, and the directory
+of the loader that started this boot with the command line beside it, and writes
+nothing. `sysinstall --set-command-line` changes that command line alone
+([on an installed system](../library/commandline.md#on-an-installed-system)).
 An install:
 
 1. Takes the system volume from the mount at `/Desktop`, and the boot files from
@@ -360,7 +363,9 @@ An install:
 6. Writes `\EFI\DesktopOS.new\` with the three files, `CommandLine.txt`,
    holding `--command-line`, or else the running command line, so a network boot
    naming a persistent user volume with `user=` installs a system using the same
-   one; with `--from`, the installed command line instead, if there is one; and
+   one; with `--from`, the installed command line instead, if there is one;
+   `Source.txt`, where a fetched build came from, or else the installed build's,
+   which `--update` fetches from ([below](#installing-over-the-network)); and
    `Tries`, the [boot counter](#falling-back). Each file is flushed and read
    back. Then it moves `\EFI\DesktopOS\` aside to `\EFI\DesktopOS.previous\`,
    replacing the build kept there, and renames the new directory into place;
@@ -384,11 +389,14 @@ boots that disk alone with the build's data volume, checks that `/Desktop` is th
 slot and that the other system's file is still there, that the loader in
 `\EFI\BOOT\` counted the boot and that `sysinstall --confirm`, opened through
 the Open service with no Terminal as the Shell opens it, clears its counter alone,
-and runs the whole suite.
+that `sysinstall --set-command-line` changes `\EFI\BOOT\CommandLine.txt`, which
+`--list` then shows, refuses a line of two or of more than 511 bytes and puts it
+back, and runs the whole suite.
 Near its end, it installs the same build again with `--from`, from run.py's HTTP
 fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is
-refused, the build is found already installed, and `--update --reinstall
---removable` writes the other slot, keeping the confirmed build in `\EFI\BOOT.previous\` and
+refused, the build is found already installed, which records the source in
+`\EFI\DesktopOS\Source.txt`, and `--update --reinstall --removable`, fetching
+from there, writes the other slot and `Source.txt` beside both builds, keeping the confirmed build in `\EFI\BOOT.previous\` and
 dropping the one in `\EFI\DesktopOS\`, which never booted. Before the third
 boot, run.py spends `\EFI\BOOT\`'s count with mtools, and that boot checks that
 the loader started the kept build, which says it fell back. The first two boots'
@@ -437,9 +445,13 @@ installing over an unconfirmed build keeps the previous one, whatever it was.
 `sysinstall --from SOURCE` installs a build it fetches, so a PC already running
 DesktopOS from its disk installs a newer one without a network boot. `SOURCE` is
 an `http` or `https` URL, read with libcurl, or a directory, holding
-`Install.txt`; `sysinstall --update` uses the source the last `--from` install
-that finished recorded in the `system.install.source` setting. Then restart, or
-add `--reboot`.
+`Install.txt`; `sysinstall --update` uses the source the installed build came from,
+which `Source.txt` beside it records. Every `--from` install that finishes, or finds
+the build already installed, writes it, and an install of the running build keeps the
+installed one's. Like the rest of the
+[EFI system partition](../services/files.md#boot-partitions), it is read only to
+every program but `sysinstall`, so nothing a person runs can point the next update
+at a build of its own. Then restart, or add `--reboot`.
 
 `Install.txt` is a manifest, which `tools/netboot.py stage` writes into
 `Netboot/` after the files it names, so a reader that finds it finds the files:

@@ -563,16 +563,15 @@ tool_programs += ['bt']
 package_manifests += files('bluetooth/bt.json')
 
 # Copies the running build, or one it fetches, onto a disk it can boot from. Named sysinstall because
-# toybox provides install. It reads the seal from a boot archive, hence the archive reader; fetches
-# with libcurl and checks what it fetched with libcrypto's SHA-256; and remembers where it fetched
-# from in the system.install settings.
+# toybox provides install. It reads the seal from a boot archive, hence the archive reader; and
+# fetches with libcurl and checks what it fetched with libcrypto's SHA-256.
 program_sources += {
   'sysinstall': files('install/sysinstall.cpp', 'disks/partitions.cpp') + boot_archive_source,
 }
 program_schemas += {
   'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
 }
-program_libraries += {'sysinstall': ['libcurl', 'libcrypto', 'settings']}
+program_libraries += {'sysinstall': ['libcurl', 'libcrypto']}
 program_extra_flags += {'sysinstall': curl_include + openssl_include}
 tool_programs += ['sysinstall']
 package_manifests += files('install/sysinstall.json')

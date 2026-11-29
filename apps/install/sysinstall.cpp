@@ -33,7 +33,6 @@
 #include <memory>
 #include <openssl/evp.h>
 #include <optional>
-#include <settings/registry.h>
 #include <string>
 #include <string_view>
 #include <unistd.h>
@@ -57,6 +56,11 @@
 //
 // --reboot restarts the machine through the Power service once an install has written everything
 // and flushed the volumes; see services/power.md.
+//
+// The EFI system partition is read only to every program without vfs:boot, which this declares, so
+// it is also how the command line beside the loader changes (--set-command-line), and where the
+// source --update fetches from is kept: beside the build, in Source.txt, which nothing a person's
+// programs can write. See services/files.md#boot-partitions.
 namespace {
 
 namespace fs = std::filesystem;
@@ -87,11 +91,17 @@ constexpr const char *kRemovableDirectory = "EFI/BOOT";
 constexpr const char *kInstallDirectory = "EFI/DesktopOS";
 
 // The files copied from the boot partition, and the role a manifest names each by. The command line
-// is written, not copied.
+// is written, not copied, and so is the source a fetched build came from, which --update fetches
+// from again.
 constexpr const char *kBootFiles[] = {"BOOTX64.EFI", "Kernel", "Boot.img"};
 constexpr const char *kBootRoles[] = {"loader", "kernel", "archive"};
 constexpr size_t kArchive = 2;
 constexpr const char *kCommandLineFile = "CommandLine.txt";
+constexpr const char *kSourceFile = "Source.txt";
+
+// The longest command line the loader passes on whole: it reads the file into 512 bytes, the last
+// a NUL. See library/commandline.md#kernel-interface.
+constexpr size_t kCommandLineLimit = 511;
 
 // The boot counter an install leaves beside the build, which the loader lowers on every boot and
 // --confirm removes once the desktop is up; and the directory beside it that keeps the build it
@@ -119,10 +129,6 @@ constexpr size_t kSuperBlockCount = 16;
 constexpr size_t kSuperDigest = 144;
 constexpr size_t kDigestSize = 32;
 
-// Where an install remembers its source, for --update.
-constexpr const char *kSettingsDomain = "system.install";
-constexpr const char *kSourceKey = "source";
-
 // How much of the system volume is moved at once. A multiple of every block size a disk reports.
 constexpr size_t kChunk = 1024 * 1024;
 
@@ -142,6 +148,7 @@ struct Options {
   std::string slot;
   std::string from;
   std::optional<std::string> commandLine;
+  std::optional<std::string> setCommandLine;
 };
 
 // Everything an install decides before it writes anything, so --dry-run and --list can print it.
@@ -178,6 +185,20 @@ bool readWhole(const std::string &path, std::vector<uint8_t> &into) {
   }
   into.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
   return !file.bad();
+}
+
+// A one-line file, such as CommandLine.txt, without the white space it ends with. False if it
+// cannot be read.
+bool readText(const std::string &path, std::string &into) {
+  std::vector<uint8_t> contents;
+  if (!readWhole(path, contents)) {
+    return false;
+  }
+  into.assign(contents.begin(), contents.end());
+  while (!into.empty() && isspace(static_cast<unsigned char>(into.back()))) {
+    into.pop_back();
+  }
+  return true;
 }
 
 // The seal a boot archive names for its system volume, or empty if it is not one.
@@ -478,24 +499,6 @@ bool fetchBuild(const std::string &source, Fetched &build) {
     return false;
   }
   return fetchListed(source, build.system, build.image) && readImage(build);
-}
-
-// The source --update fetches from, which the last install from --from recorded.
-std::string rememberedSource() {
-  desktop::settings::Diagnostic error;
-  auto store = desktop::settings::domain::open({}, kSettingsDomain, error);
-  const auto *value = store ? store->get(kSourceKey) : nullptr;
-  return (value && value->isString()) ? value->asString() : std::string();
-}
-
-void rememberSource(const std::string &source) {
-  desktop::settings::Diagnostic error;
-  auto store = desktop::settings::domain::open({}, kSettingsDomain, error);
-  if (!store || !store->set(kSourceKey, desktop::settings::Value(source), error) ||
-      !store->save(error)) {
-    fprintf(stderr, "sysinstall: the install finished, but %s.%s could not be saved: %s\n",
-            kSettingsDomain, kSourceKey, error.format().c_str());
-  }
 }
 
 // What the machine has, and which of it is the running build.
@@ -917,16 +920,50 @@ bool readBootFiles(const Plan &plan, std::vector<std::vector<uint8_t>> &contents
 // so it keeps the installed one; the running build carries the running one, so a network boot
 // naming a persistent user volume installs a system using the same one.
 std::string defaultCommandLine(const Plan &plan) {
-  std::vector<uint8_t> installed;
+  std::string line;
   auto path = plan.esp->mount->target + "/" + kInstallDirectory + "/" + kCommandLineFile;
-  if (!plan.fetched || !readWhole(path, installed)) {
+  if (!plan.fetched || !readText(path, line)) {
     return desktop::base::commandLine();
   }
-  std::string line(installed.begin(), installed.end());
-  while (!line.empty() && isspace(static_cast<unsigned char>(line.back()))) {
-    line.pop_back();
-  }
   return line;
+}
+
+// Where the installed build was fetched from, which --update fetches from again: Source.txt beside
+// it, which only a program given vfs:boot writes, so no program a person runs can point the next
+// update somewhere else. Empty if it was not fetched, or nothing is installed.
+std::string installedSource(const Plan &plan) {
+  std::string source;
+  (void)readText(plan.esp->mount->target + "/" + kInstallDirectory + "/" + kSourceFile, source);
+  return source;
+}
+
+// Records `source` beside the installed build, which the disk already boots, as an install from it
+// would have. FAT cannot replace a file in one step, so the file is written in place; a stop part
+// way leaves --update nothing to fetch from until the next --from.
+bool recordSource(const Plan &plan, const std::string &source) {
+  std::vector<uint8_t> contents(source.begin(), source.end());
+  contents.push_back('\n');
+  auto path = plan.esp->mount->target + "/" + kInstallDirectory + "/" + kSourceFile;
+  if (!writeFile(path, contents)) {
+    return false;
+  }
+  printf("  %s records it as where updates come from.\n", path.c_str());
+  return true;
+}
+
+// Whether `line` is one the loader passes on whole, saying why not.
+bool checkCommandLine(const std::string &line) {
+  if (line.find_first_of("\r\n") != std::string::npos) {
+    fprintf(stderr, "sysinstall: a command line is one line.\n");
+    return false;
+  }
+  if (line.size() > kCommandLineLimit) {
+    fprintf(stderr,
+            "sysinstall: the command line is %zu bytes, and the loader passes on only %zu.\n",
+            line.size(), kCommandLineLimit);
+    return false;
+  }
+  return true;
 }
 
 // Puts the build written in `fresh` in place of the one in `installed`, keeping that one beside it
@@ -965,13 +1002,17 @@ bool replaceBuild(const std::string &installed, const std::string &fresh) {
   return true;
 }
 
-// Writes the boot files, the command line and a boot counter into a new directory beside each
-// directory the build is installed in, then puts it in place.
+// Writes the boot files, the command line, the source a fetched build came from, if any, and a boot
+// counter into a new directory beside each directory the build is installed in, then puts it in
+// place.
 bool writeEsp(const Plan &plan, const Options &options,
-              const std::vector<std::vector<uint8_t>> &contents, const std::string &commandLine) {
+              const std::vector<std::vector<uint8_t>> &contents, const std::string &commandLine,
+              const std::string &source) {
   std::vector<uint8_t> line(commandLine.begin(), commandLine.end());
   line.push_back('\n');
   std::vector<uint8_t> tries(kTries, kTries + strlen(kTries));
+  std::vector<uint8_t> from(source.begin(), source.end());
+  from.push_back('\n');
 
   auto root = plan.esp->mount->target;
   auto install = [&](const std::string &installed) {
@@ -989,6 +1030,7 @@ bool writeEsp(const Plan &plan, const Options &options,
       }
     }
     return writeFile(fresh + "/" + kCommandLineFile, line) &&
+           (source.empty() || writeFile(fresh + "/" + kSourceFile, from)) &&
            writeFile(fresh + "/" + kTriesFile, tries) && replaceBuild(installed, fresh);
   };
 
@@ -1022,6 +1064,54 @@ std::string guidText(const uint8_t *guid) {
   return text;
 }
 
+// The directory, under its partition's mount, of the loader `source` says started this boot, which
+// holds its build's files. False, saying why, unless that partition is mounted as a FAT volume this
+// program may write.
+bool loaderDirectory(const Plan &plan, const desktop::SystemBootSource &source,
+                     std::string &directory) {
+  auto guid = guidText(source.partition);
+  const Partition *esp = nullptr;
+  for (const auto &partition : plan.partitions) {
+    if (partition.gpt && sameText(partition.uniqueGuid, guid)) {
+      esp = &partition;
+    }
+  }
+  if (!esp || !esp->mount || !isFat(*esp->mount) || esp->mount->readOnly) {
+    fprintf(stderr,
+            "sysinstall: the partition this boot's loader came from, %s, is not mounted as a "
+            "writable FAT volume.\n",
+            guid.c_str());
+    return false;
+  }
+  directory = esp->mount->target + source.directory;
+  return true;
+}
+
+// For --list: the directory of the loader that started this boot, if it came from a partition, and
+// the command line beside it, which that build's next boot reads.
+void printLoader(const Plan &plan) {
+  desktop::SystemBootSource source{};
+  if ((desktop::base::systemBootSource(&source) != desktop::SystemCallError::kSuccess) ||
+      std::all_of(std::begin(source.partition), std::end(source.partition),
+                  [](uint8_t byte) { return byte == 0; })) {
+    return;
+  }
+  auto guid = guidText(source.partition);
+  for (const auto &partition : plan.partitions) {
+    if (partition.gpt && sameText(partition.uniqueGuid, guid) && partition.mount) {
+      auto directory = partition.mount->target + source.directory;
+      std::string line;
+      if (readText(directory + "/" + kCommandLineFile, line)) {
+        printf("Started from: %s, whose next boot's command line is \"%s\"\n", directory.c_str(),
+               line.c_str());
+      } else {
+        printf("Started from: %s, which holds no command line\n", directory.c_str());
+      }
+      return;
+    }
+  }
+}
+
 // The running build reached the desktop, so its loader need not count its boots any more: removes
 // the counter beside the loader that started this boot, which the loader says where to find. That
 // is the build that ran, whatever the slots hold, even when only its kernel differs from the one
@@ -1041,24 +1131,14 @@ bool confirmBoot(const Plan &plan) {
     return false;
   }
 
-  auto guid = guidText(source.partition);
-  const Partition *esp = nullptr;
-  for (const auto &partition : plan.partitions) {
-    if (partition.gpt && sameText(partition.uniqueGuid, guid)) {
-      esp = &partition;
-    }
-  }
-  if (!esp || !esp->mount || !isFat(*esp->mount) || esp->mount->readOnly) {
-    fprintf(stderr,
-            "sysinstall: the partition this boot's loader came from, %s, is not mounted as a "
-            "writable FAT volume.\n",
-            guid.c_str());
+  std::string directory;
+  if (!loaderDirectory(plan, source, directory)) {
     return false;
   }
 
   // Gone already when an earlier --confirm in this boot removed it, but say so, since a path that
   // names the wrong file would otherwise look confirmed.
-  auto path = esp->mount->target + source.directory + "/" + kTriesFile;
+  auto path = directory + "/" + kTriesFile;
   if (unlink(path.c_str()) != 0) {
     if (errno == ENOENT) {
       printf("There is no boot counter at %s, so this boot was confirmed already.\n", path.c_str());
@@ -1067,8 +1147,73 @@ bool confirmBoot(const Plan &plan) {
     fprintf(stderr, "sysinstall: removing %s failed: %s.\n", path.c_str(), strerror(errno));
     return false;
   }
-  printf("Confirmed: the build in %s%s reached the desktop, so its boots are no longer counted.\n",
-         esp->mount->target.c_str(), source.directory);
+  printf("Confirmed: the build in %s reached the desktop, so its boots are no longer counted.\n",
+         directory.c_str());
+  return true;
+}
+
+// Writes the command line beside the loader that started this boot, which it and every later boot
+// of that build reads: a new file, flushed and read back, then put in the old one's place. FAT's
+// rename does not replace, so the old one goes first; a stop between the two leaves no file, which
+// the loader reads as an empty line, until the command line is set again. See
+// library/commandline.md#on-an-installed-system.
+bool setCommandLine(const Plan &plan, const std::string &line) {
+  if (!checkCommandLine(line)) {
+    return false;
+  }
+  desktop::SystemBootSource source{};
+  auto error = desktop::base::systemBootSource(&source);
+  if (error == desktop::SystemCallError::kNotFound) {
+    fprintf(stderr, "sysinstall: this machine's loader does not say where it started from, so "
+                    "there is no command line file to change.\n");
+    return false;
+  }
+  if (error != desktop::SystemCallError::kSuccess) {
+    fprintf(stderr, "sysinstall: asking where this boot came from failed with %ld.\n",
+            static_cast<long>(error));
+    return false;
+  }
+  if (std::all_of(std::begin(source.partition), std::end(source.partition),
+                  [](uint8_t byte) { return byte == 0; })) {
+    fprintf(stderr, "sysinstall: this boot came over the network, whose server gives the command "
+                    "line: tools/netboot.py serve --command-line sets it.\n");
+    return false;
+  }
+
+  std::string directory;
+  if (!loaderDirectory(plan, source, directory)) {
+    return false;
+  }
+  auto path = directory + "/" + kCommandLineFile;
+  auto fresh = path + ".new";
+  std::string before;
+  auto had = readText(path, before);
+  std::vector<uint8_t> contents(line.begin(), line.end());
+  contents.push_back('\n');
+  if (!writeFile(fresh, contents)) {
+    (void)unlink(fresh.c_str());
+    return false;
+  }
+  if (had && (unlink(path.c_str()) != 0) && (errno != ENOENT)) {
+    fprintf(stderr, "sysinstall: removing %s failed: %s. The command line is unchanged.\n",
+            path.c_str(), strerror(errno));
+    (void)unlink(fresh.c_str());
+    return false;
+  }
+  std::error_code renamed;
+  fs::rename(fresh, path, renamed);
+  if (renamed) {
+    fprintf(stderr,
+            "sysinstall: renaming %s to %s failed: %s. Until it is set again, the loader reads "
+            "an empty command line.\n",
+            fresh.c_str(), path.c_str(), renamed.message().c_str());
+    return false;
+  }
+  if (had) {
+    printf("The command line in %s was \"%s\".\n", path.c_str(), before.c_str());
+  }
+  printf("It is now \"%s\", from the next boot of the build in %s.\n", line.c_str(),
+         directory.c_str());
   return true;
 }
 
@@ -1085,6 +1230,7 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
 
   if (options.list) {
     printList(plan);
+    printLoader(plan);
     result = 0;
     executor.stop();
     co_return;
@@ -1096,14 +1242,40 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     co_return;
   }
 
+  if (options.setCommandLine) {
+    result = setCommandLine(plan, *options.setCommandLine) ? 0 : 1;
+    executor.stop();
+    co_return;
+  }
+
+  auto fetching = !options.from.empty() || options.update;
+  if (!fetching && plan.bootFiles.empty()) {
+    fprintf(stderr,
+            "sysinstall: no FAT volume holds %s/Boot.img naming the running system "
+            "volume, so there are no boot files to install. A network boot of this build "
+            "provides them at /Volumes/BOOT, and --from installs a build from elsewhere.\n",
+            kRemovableDirectory);
+    executor.stop();
+    co_return;
+  }
+
+  if (!choose(plan, options)) {
+    executor.stop();
+    co_return;
+  }
+
+  // Where the installed build came from, which --update fetches from again and an install of the
+  // running build keeps.
+  auto installedFrom = installedSource(plan);
   auto source = options.from;
   if (options.update) {
-    source = rememberedSource();
+    source = installedFrom;
     if (source.empty()) {
       fprintf(stderr,
-              "sysinstall: %s.%s is not set, so there is nothing to update from. Install once "
-              "with --from SOURCE, which sets it.\n",
-              kSettingsDomain, kSourceKey);
+              "sysinstall: %s/%s/%s does not say where the installed build was fetched from, so "
+              "there is nothing to update from. Install once with --from SOURCE, which records "
+              "it there.\n",
+              plan.esp->mount->target.c_str(), kInstallDirectory, kSourceFile);
       executor.stop();
       co_return;
     }
@@ -1119,19 +1291,6 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     }
     plan.seal = build->seal;
     plan.fetched = true;
-  } else if (plan.bootFiles.empty()) {
-    fprintf(stderr,
-            "sysinstall: no FAT volume holds %s/Boot.img naming the running system "
-            "volume, so there are no boot files to install. A network boot of this build "
-            "provides them at /Volumes/BOOT, and --from installs a build from elsewhere.\n",
-            kRemovableDirectory);
-    executor.stop();
-    co_return;
-  }
-
-  if (!choose(plan, options)) {
-    executor.stop();
-    co_return;
   }
 
   std::vector<std::vector<uint8_t>> bootFiles;
@@ -1139,10 +1298,7 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     if (!options.reinstall && upToDate(plan, *build)) {
       printf("The build at %s, sealed %s, is already installed; --reinstall installs it again.\n",
              source.c_str(), shortSeal(build->seal).c_str());
-      if (!options.dryRun && !options.update) {
-        rememberSource(source);
-      }
-      result = 0;
+      result = (options.dryRun || (source == installedFrom) || recordSource(plan, source)) ? 0 : 1;
       executor.stop();
       co_return;
     }
@@ -1169,6 +1325,12 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
   }
 
   auto commandLine = options.commandLine ? *options.commandLine : defaultCommandLine(plan);
+  if (!checkCommandLine(commandLine)) {
+    executor.stop();
+    co_return;
+  }
+  // A fetched build records where it came from; the running one keeps the installed build's.
+  auto recorded = build ? source : installedFrom;
 
   printf("Installing the build sealed %s from %s:\n", shortSeal(plan.seal).c_str(),
          build ? source.c_str() : plan.bootFiles.c_str());
@@ -1180,6 +1342,9 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
          options.removable ? (" and " + plan.esp->mount->target + "/" + kRemovableDirectory).c_str()
                            : "");
   printf("  command line: \"%s\"\n", commandLine.c_str());
+  if (!recorded.empty()) {
+    printf("  updates from: %s\n", recorded.c_str());
+  }
   if (!plan.installedSeal.empty() && plan.installedCounting) {
     printf("  replacing the installed build sealed %s, which has not reached the desktop%s\n",
            shortSeal(plan.installedSeal).c_str(),
@@ -1204,7 +1369,8 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
   }
 
   if (!co_await writeSlot(executor, services, plan, build.get()) ||
-      !co_await verifySlot(services, plan) || !writeEsp(plan, options, bootFiles, commandLine)) {
+      !co_await verifySlot(services, plan) ||
+      !writeEsp(plan, options, bootFiles, commandLine, recorded)) {
     fprintf(stderr, "sysinstall: the install did not finish.\n");
     executor.stop();
     co_return;
@@ -1215,10 +1381,6 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     fprintf(stderr, "sysinstall: flushing the volumes afterwards failed.\n");
     executor.stop();
     co_return;
-  }
-
-  if (build && !options.update) {
-    rememberSource(source);
   }
 
   printf("Installed. If the firmware has no boot entry for \\EFI\\DesktopOS\\BOOTX64.EFI yet, "
@@ -1236,6 +1398,7 @@ int usage(int status) {
       out,
       "usage: sysinstall --list\n"
       "       sysinstall --confirm\n"
+      "       sysinstall --set-command-line TEXT\n"
       "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--command-line TEXT]\n"
       "                  [--removable] [--force] [--reinstall] [--reboot] [--dry-run]\n"
       "Copies a build onto a disk it can boot from: the system volume into a GPT partition\n"
@@ -1244,9 +1407,12 @@ int usage(int status) {
       "  --list          show every partition and what it holds, and write nothing\n"
       "  --confirm       say the running build reached the desktop, so the loader stops\n"
       "                  counting its boots and will not fall back to the previous build\n"
+      "  --set-command-line TEXT\n"
+      "                  change the command line beside the loader that started this boot,\n"
+      "                  which its next boot reads, and install nothing\n"
       "  --from SOURCE   fetch the build from an http or https URL, or a directory, holding\n"
-      "                  %s, as tools/publish.py serves it, and remember SOURCE for --update\n"
-      "  --update        fetch the build from the source the last --from install remembered\n"
+      "                  %s, as tools/publish.py serves it, and record SOURCE beside it\n"
+      "  --update        fetch the build from the source recorded beside the installed one\n"
       "  --slot GUID     write this partition, by its unique GUID, instead of a named slot\n"
       "  --command-line  the installed kernel command line; by default the running one, or\n"
       "                  with --from or --update the installed one\n"
@@ -1288,6 +1454,8 @@ int main(int argc, char *argv[], char *[]) {
       options.slot = argv[++index];
     } else if ((argument == "--command-line") && (index + 1 < argc)) {
       options.commandLine = argv[++index];
+    } else if ((argument == "--set-command-line") && (index + 1 < argc)) {
+      options.setCommandLine = argv[++index];
     } else if ((argument == "-h") || (argument == "--help")) {
       return usage(0);
     } else {
@@ -1296,6 +1464,13 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
 
+  if (options.setCommandLine && (options.list || options.confirm || options.update ||
+                                 !options.from.empty() || options.commandLine || options.reboot ||
+                                 options.dryRun || options.removable || !options.slot.empty())) {
+    fprintf(stderr, "sysinstall: --set-command-line changes the command line alone; to install "
+                    "with one, --command-line gives it.\n");
+    return usage(1);
+  }
   if (options.update && !options.from.empty()) {
     fprintf(stderr, "sysinstall: --update fetches from the remembered source; --from names one.\n");
     return usage(1);

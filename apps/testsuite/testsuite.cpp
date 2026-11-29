@@ -32625,6 +32625,54 @@ static int confirmInstalledBoot() {
   return failures;
 }
 
+// sysinstall --set-command-line writes the command line beside the loader that started this boot,
+// \EFI\BOOT here, which --list then shows, and refuses one of two lines or of more than the loader
+// passes on. The line is put back as it was. See library/commandline.md#on-an-installed-system.
+static int setInstalledCommandLine() {
+  constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
+  int failures = 0;
+  long code = 0;
+  const auto path = installedEsp + "/EFI/BOOT/CommandLine.txt";
+  auto lineIn = [&] {
+    std::ifstream file(path);
+    std::string line;
+    return std::getline(file, line) ? line : std::string("(none)");
+  };
+  auto original = lineIn();
+  const std::string changed = "log=info setcommandline=1";
+
+  auto set = runToybox({kProgram, "--set-command-line", changed}, code, failures);
+  logOutput("sysinstall --set-command-line", set);
+  if ((code != 0) || (lineIn() != changed)) {
+    desktop::base::logError("sysinstall --set-command-line did not write %s.", path.c_str());
+    ++failures;
+  }
+  auto listed = runToybox({kProgram, "--list"}, code, failures);
+  logOutput("sysinstall --list", listed);
+  if (listed.find("command line is \"" + changed + "\"") == std::string::npos) {
+    desktop::base::logError("sysinstall --list did not show the command line it set.");
+    ++failures;
+  }
+  for (const auto &refused : {std::string("two\nlines"), std::string(512, 'x')}) {
+    runToybox({kProgram, "--set-command-line", refused}, code, failures);
+    if ((code == 0) || (lineIn() != changed)) {
+      desktop::base::logError("sysinstall --set-command-line took a line of %zu bytes it should "
+                              "have refused.",
+                              refused.size());
+      ++failures;
+    }
+  }
+
+  runToybox({kProgram, "--set-command-line", original}, code, failures);
+  std::error_code error;
+  if ((code != 0) || (lineIn() != original) || std::filesystem::exists(path + ".new", error)) {
+    desktop::base::logError("sysinstall --set-command-line did not put %s back as it was.",
+                            path.c_str());
+    ++failures;
+  }
+  return failures;
+}
+
 // The third boot of tools/run.py --install: the harness spent \EFI\BOOT's count, so its loader
 // started the build kept in \EFI\BOOT.previous, which says so, and whose boots nothing counts.
 static int useFallenBackSystem() {
@@ -32673,11 +32721,26 @@ static int installFetchedSystem() {
          "is not the file the manifest names");
   expect("sysinstall --from", runToybox({kProgram, "--from", source}, code, failures), true,
          "is already installed");
+
+  // Where updates come from is kept beside the build, where no program without vfs:boot writes it,
+  // and goes with each build installed.
+  auto recorded = [&](const char *directory) {
+    std::ifstream file(installedEsp + directory + "/Source.txt");
+    std::string line;
+    if (!std::getline(file, line) || (line != source)) {
+      desktop::base::logError("%s%s/Source.txt does not say the build came from %s.",
+                              installedEsp.c_str(), directory, source.c_str());
+      ++failures;
+    }
+  };
+  recorded("/EFI/DesktopOS");
   expect("sysinstall --update --reinstall",
          runToybox({kProgram, "--update", "--reinstall", "--removable"}, code, failures), true,
          "matches its seal");
   expect("sysinstall --update", runToybox({kProgram, "--update"}, code, failures), true,
          "is already installed");
+  recorded("/EFI/DesktopOS");
+  recorded("/EFI/BOOT");
 
   // In \EFI\BOOT, the build this boot confirmed is kept to fall back to, and the new one counts
   // its boots. \EFI\DesktopOS's build never booted, so it was dropped rather than kept.
@@ -32694,14 +32757,6 @@ static int installFetchedSystem() {
       desktop::base::logError("After the reinstall, the EFI system partition has %s.", path);
       ++failures;
     }
-  }
-
-  // The data volume persists between runs, and so would the source.
-  desktop::settings::Diagnostic error;
-  auto store = desktop::settings::domain::open({}, "system.install", error);
-  if (!store || !store->reset("source", error) || !store->save(error)) {
-    desktop::base::logError("system.install.source could not be reset: %s", error.format().c_str());
-    ++failures;
   }
   return failures;
 }
@@ -33786,6 +33841,9 @@ int main(int argc, char *argv[], char *[]) {
       return result;
     }
     if (auto result = runTest("confirmInstalledBoot", confirmInstalledBoot)) {
+      return result;
+    }
+    if (auto result = runTest("setInstalledCommandLine", setInstalledCommandLine)) {
       return result;
     }
   }
