@@ -13,9 +13,10 @@
 #
 # Run it from a terminal in the desktop session, on battery, with nothing else running: it ends by
 # measuring the idle machine for 30 seconds. Each option adds an interactive step:
-#   --suspend   suspends for 30 seconds in each sleep state Linux offers, the real-time clock
-#               waking it, with Linux's power-management debugging on, to record how deep the
-#               package went and the low-power constraints firmware listed.
+#   --suspend   suspends to idle (s2idle) for 30 seconds, the real-time clock waking it, with
+#               Linux's power-management debugging on, to record how deep the package went and
+#               the low-power constraints firmware listed. Suspend to RAM (deep, S3) is left out:
+#               the XPS 13 DX13260 never woke from it.
 #   --keys      records which device reports the brightness, volume and other special keys while
 #               you press them, with the keyboard controller's raw bytes and the ACPI events.
 #   --touchpad  reads the touchpad's feature reports and records its raw input reports while you
@@ -578,22 +579,21 @@ idle() {
 }
 
 suspend_test() {
-  local previous default state
+  local previous
+  if ! grep -qw s2idle /sys/power/mem_sleep; then
+    echo "--suspend: this kernel offers no s2idle ($(cat /sys/power/mem_sleep))." | tee suspend-missing.txt
+    return
+  fi
   previous=$(cat /sys/power/pm_debug_messages 2>/dev/null)
-  default=$(sed -n 's/.*\[\(.*\)\].*/\1/p' /sys/power/mem_sleep)
   echo 1 > /sys/power/pm_debug_messages
-  for state in $(tr -d '[]' < /sys/power/mem_sleep); do
-    echo "Suspending ($state) for 30 seconds; the real-time clock wakes the laptop."
-    echo "$state" > /sys/power/mem_sleep
-    counters "suspend-$state/before"
-    marker "suspend $state"
-    sync
-    capture "suspend-$state/rtcwake.txt" rtcwake -m mem -s 30
-    sleep 5
-    counters "suspend-$state/after"
-    dmesg_since "suspend $state" > "suspend-$state/dmesg.txt"
-  done
-  echo "$default" > /sys/power/mem_sleep
+  echo "Suspending to idle for 30 seconds; the real-time clock wakes the laptop."
+  counters suspend-s2idle/before
+  marker "suspend s2idle"
+  sync
+  capture suspend-s2idle/rtcwake.txt rtcwake -m freeze -s 30
+  sleep 5
+  counters suspend-s2idle/after
+  dmesg_since "suspend s2idle" > suspend-s2idle/dmesg.txt
   echo "${previous:-0}" > /sys/power/pm_debug_messages
 }
 
