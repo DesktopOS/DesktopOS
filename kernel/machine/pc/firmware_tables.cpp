@@ -646,11 +646,13 @@ void MadtIterator::decode() {
         break;
       }
 
-      // An x2APIC entry duplicates a Local APIC entry whenever the ID fits in eight bits, and
-      // firmware that publishes both expects one to be ignored. Only IDs that could not have been
-      // described the other way are reported, so no processor is started twice.
+      // ACPI asks for a processor whose ID fits in eight bits to be a Local APIC entry, and
+      // firmware that publishes both kinds repeats such processors as x2APIC entries, expecting one
+      // to be ignored. Other firmware publishes only x2APIC entries whatever the IDs, as the Dell
+      // XPS 13 DX13260's does. So, as Linux does, an x2APIC entry with an eight-bit ID is taken for
+      // a duplicate only in a table that has Local APIC entries, and no processor is started twice.
       auto x2apic = reinterpret_cast<const MadtLocalX2Apic *>(subheader);
-      if (x2apic->apicId < 0xff) {
+      if ((x2apic->apicId < 0xff) && localApicEntries_) {
         break;
       }
 
@@ -702,8 +704,24 @@ void MadtIterator::decode() {
 
 MadtIterator MadtRange::begin() const {
   MadtIterator iterator(table_, length_, table_ ? sizeof(MadtHeader) : 0);
-  iterator.decode();
 
+  // Whether any subtable is a Local APIC entry, which decides how x2APIC entries are read. Walked
+  // with decode's bounds, so a table it would stop in is scanned no further.
+  for (uint32_t offset = iterator.offset_; offset + sizeof(SubtableHeader) <= length_;) {
+    auto subheader = reinterpret_cast<const SubtableHeader *>(table_ + offset);
+    if ((subheader->length < sizeof(SubtableHeader)) || (offset + subheader->length > length_)) {
+      break;
+    }
+
+    if ((subheader->type == kLocalApic) && (subheader->length >= sizeof(MadtLocalApic))) {
+      iterator.localApicEntries_ = true;
+      break;
+    }
+
+    offset += subheader->length;
+  }
+
+  iterator.decode();
   return iterator;
 }
 

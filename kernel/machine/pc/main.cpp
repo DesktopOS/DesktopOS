@@ -308,6 +308,7 @@ int initializationThread(void *context) {
   buildDeviceTable();
 
 #ifdef DBG
+  firmware::madtSelfTest();
   interruptSelfTest();
   randomSelfTest();
   wakeupPreemptionSelfTest();

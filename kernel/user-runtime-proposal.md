@@ -122,11 +122,11 @@ cross-CPU agreement before enabling fast mode. Invariant TSC alone does not
 constitute a cross-CPU synchronization test. Select an ordered read supported by
 the machine; RDTSCP is not an unconditional requirement. See the
 [Intel architecture manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
-The current kernel uses RDTSC with PIT calibration without these eligibility
-checks. Fallback preserves that implementation but does not repair an unstable
-kernel clock. Clocksource correctness is a prerequisite to broader hardware
-guarantees. Do not advertise safety across suspend, CPU hotplug or VM migration
-until those transitions are supported and tested.
+The current kernel uses RDTSC, its rate from CPUID leaf 0x15 or PIT calibration,
+without these eligibility checks. Fallback preserves that implementation but does
+not repair an unstable kernel clock. Clocksource correctness is a prerequisite to
+broader hardware guarantees. Do not advertise safety across suspend, CPU hotplug
+or VM migration until those transitions are supported and tested.
 
 Reserve a sequence number and support coherent snapshots from the outset.
 Today divisor and realtime offset are set during boot; no per-timer-interrupt

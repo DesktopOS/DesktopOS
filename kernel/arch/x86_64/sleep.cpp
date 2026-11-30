@@ -308,7 +308,7 @@ void prepareTrampoline(unsigned number) {
 bool startProcessor(unsigned number) {
   prepareTrampoline(number);
 
-  auto apicId = static_cast<uint8_t>(pcb(static_cast<int>(number))->apicId);
+  auto apicId = static_cast<uint32_t>(pcb(static_cast<int>(number))->apicId);
   sendIpi(0, apicId, ApicDeliveryMode::kInit);
   sendIpi(static_cast<uint8_t>(reinterpret_cast<uintptr_t>(boot::StartApCode) / kPageSize), apicId,
           ApicDeliveryMode::kStartUp);
@@ -357,7 +357,7 @@ void sleepOnBootProcessor(void *) {
   Thawed = false;
   SleepPhase = Phase::kGathering;
   for (unsigned number = 1; number < NumProcessors; ++number) {
-    sendIpi(kSleepVector, static_cast<uint8_t>(pcb(static_cast<int>(number))->apicId));
+    sendIpi(kSleepVector, static_cast<uint32_t>(pcb(static_cast<int>(number))->apicId));
   }
 
   // At dispatch level with interrupts on, so this processor keeps answering ipiCalls from the ones

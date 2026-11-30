@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <arch/cpuid.h>
 #include <arch/port.h>
 #include <arch/time.h>
 #include <bit>
@@ -41,18 +42,6 @@ constexpr int kShortPeriodLimit = 4;
 // interrupt every few microseconds.
 constexpr uint64_t kPromotionFactor = 2;
 constexpr uint64_t kMinimumPromotion = 1000;
-
-struct CpuidRegisters {
-  uint32_t eax, ebx, ecx, edx;
-};
-
-CpuidRegisters cpuid(uint32_t leaf) {
-  CpuidRegisters registers;
-  asm volatile("cpuid"
-               : "=a"(registers.eax), "=b"(registers.ebx), "=c"(registers.ecx), "=d"(registers.edx)
-               : "a"(leaf), "c"(0));
-  return registers;
-}
 
 // MONITOR and MWAIT, with MWAIT able to treat an interrupt as a break event while interrupts are
 // disabled (leaf 5 ECX bits 0 and 1). The idle loop needs the latter: it waits with interrupts off

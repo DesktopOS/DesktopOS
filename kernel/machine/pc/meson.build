@@ -11,6 +11,7 @@ kernel_cpp_sources += files(
   'chipset.cpp',
   'debugcon.cpp',
   'firmware_tables.cpp',
+  'firmware_tables_test.cpp',
   'init.cpp',
   'main.cpp',
   'panic_record.cpp',

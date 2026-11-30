@@ -2971,6 +2971,11 @@ if machine == 'pc'
   # silently running without requested instructions. SMAP, which Haswell lacks, is added so that the
   # kernel runs with it as on the PCs it targets (kernel/memory/memory.md#user-memory).
   #
+  # The two device sets differ in the local APIC's mode, so both of the kernel's paths are run: the
+  # virtio set offers x2APIC, which the kernel then uses, as on the Intel laptop, whose firmware
+  # starts it in x2APIC mode; the hardware set leaves x2APIC out, as the HP laptop's processor does,
+  # and the kernel uses the xAPIC register window.
+  #
   # q35 rather than QEMU's default i440FX: i440FX publishes no MCFG, so PCI configuration space is
   # reachable only through the CF8/CFC I/O ports, which a user-space bus driver cannot use. q35
   # memory-maps it, as modern machines do.
@@ -2979,8 +2984,16 @@ if machine == 'pc'
   # way to keep PS/2 devices out of the virtio set is to build the machine without the controller.
   # The entropy device goes with it; a PC has none, and the hardware set omitting it checks that
   # getentropy does not need one (see kernel/random.md).
-  qemu_virtio_machine_args = ['-M', 'q35,i8042=off', '-device', 'virtio-rng-pci']
-  qemu_hardware_machine_args = ['-M', 'q35']
+  qemu_cpu = 'Haswell-v2,pcid=off,tsc-deadline=off,invpcid=off,smap=on'
+  qemu_virtio_machine_args = [
+    '-M',
+    'q35,i8042=off',
+    '-device',
+    'virtio-rng-pci',
+    '-cpu',
+    qemu_cpu + ',x2apic=on,enforce',
+  ]
+  qemu_hardware_machine_args = ['-M', 'q35', '-cpu', qemu_cpu + ',x2apic=off,enforce']
 
   qemu_machine_args = [
     # The firmware. The variable store is a copy rather than the installed file, since the firmware
@@ -2995,8 +3008,6 @@ if machine == 'pc'
     # having.
     '-debugcon',
     'stdio',
-    '-cpu',
-    'Haswell-v2,pcid=off,x2apic=off,tsc-deadline=off,invpcid=off,smap=on,enforce',
     '-smp',
     '4',
     # Eight root ports rather than qemu-xhci's default four. The hotplug test uses port 1, the

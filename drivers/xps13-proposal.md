@@ -49,29 +49,28 @@ None of the HP's device drivers for the processor's own devices apply: the AMD G
 MP2, AMD GPIO, HDA analog codec, iwm and the USB Bluetooth transport all have Intel
 counterparts to write.
 
-## Blockers to booting
+## Booting
 
-The kernel would most likely hang early on this machine (*inferred*: the kernel has not
-been tried there), for three reasons:
+Three things kept the kernel from booting on this machine, and are handled now, though
+untried on the laptop ([kernel/boot.md](../kernel/boot.md)):
 
-- **x2APIC.** The kernel reaches the local APIC only through its xAPIC registers at
-  0xFEE00000 ([apic.cpp](../kernel/arch/x86_64/apic.cpp)), which do not respond once
-  firmware has switched the APIC to x2APIC mode. Timer interrupts and IPIs would not work.
-- **The MADT.** [firmware_tables.cpp](../kernel/machine/pc/firmware_tables.cpp) ignores an
-  x2APIC entry whose ID fits in eight bits, expecting a Local APIC entry for the same
-  processor. This MADT has none, so no application processor would start and no idle or
-  performance table could be matched to a processor.
-- **Timer calibration.** [init.cpp](../kernel/arch/x86_64/init.cpp) times the TSC and the
-  APIC timer against PIT channel 2 and waits for it to expire. Linux did not use the PIT
-  here: it took the TSC frequency from CPUID 0x15. Whether the 8254 counts on this
-  machine is not captured; recent Intel platforms often clock-gate it, and then the wait
-  never ends. Linux also disables the HPET here because it stops in package C10.
+- **x2APIC.** Firmware leaves the local APIC in x2APIC mode, where the xAPIC registers at
+  0xFEE00000 do not respond. The kernel now uses x2APIC wherever the processor offers it
+  ([apic.cpp](../kernel/arch/x86_64/apic.cpp)): MSR access, the 64-bit command register
+  with 32-bit destinations, and end-of-interrupt by MSR in the interrupt stubs. QEMU's
+  virtio device set runs x2APIC and the hardware set xAPIC, as the HP does, so both are
+  tested.
+- **The MADT** describes the processors only as x2APIC entries with eight-bit IDs, which
+  the kernel used to skip as duplicates of Local APIC entries. It now skips them only in
+  a table that has Local APIC entries, as Linux does; a debug self-test checks this
+  machine's layout.
+- **Timer calibration** waited for PIT channel 2, which recent Intel platforms can gate.
+  The kernel now takes the TSC's and APIC timer's rates from CPUID leaf 0x15 where the
+  processor reports them (2496 MHz and a 38.4 MHz crystal here, checked at compile time),
+  and a PIT that never expires ends in a panic that says so. Linux also disables the HPET
+  here, which stops in package C10; the kernel does not use it.
 
-**Proposed:** use x2APIC wherever CPUID offers it, as Linux does, so QEMU exercises the
-same path as the laptop (MSR access, the 64-bit ICR, 32-bit destinations); accept type 9
-and 0x0A MADT entries that no type 0 or 4 entry duplicates; take the TSC and APIC timer
-frequencies from CPUID 0x15 and 0x16 and use the TSC-deadline timer where present,
-keeping the PIT for machines without them, such as the HP. Size M.
+The TSC-deadline timer, which QEMU's emulation lacks, is not used yet.
 
 ## Processor power
 

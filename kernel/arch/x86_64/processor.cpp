@@ -191,7 +191,7 @@ void capturePanicIpiState(TrapFrame *frame) {
   }
 
   // An NMI can interrupt the entry window before SWAPGS. Use the APIC identity, not GS.
-  auto apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
+  auto apicId = localApicId();
   for (unsigned i = 0; i < NumProcessors && i < 64; ++i) {
     if (!(targets & (uint64_t{1} << i)) || pcb(i)->apicId != apicId) {
       continue;

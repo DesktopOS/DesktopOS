@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <arch/cpuid.h>
 #include <arch/msr.h>
 #include <arch/time.h>
 #include <base/system/system.h>
@@ -38,18 +39,6 @@ constexpr uint64_t kBusyPeriod = 60000000;
 // "AuthenticAMD" and "HygonGenuine", by the first four bytes in EBX.
 constexpr uint32_t kAmd = 0x68747541;
 constexpr uint32_t kHygon = 0x6f677948;
-
-struct CpuidRegisters {
-  uint32_t eax, ebx, ecx, edx;
-};
-
-CpuidRegisters cpuid(uint32_t leaf) {
-  CpuidRegisters registers;
-  asm volatile("cpuid"
-               : "=a"(registers.eax), "=b"(registers.ebx), "=c"(registers.ecx), "=d"(registers.edx)
-               : "a"(leaf), "c"(0));
-  return registers;
-}
 
 unsigned family() {
   auto eax = cpuid(1).eax;

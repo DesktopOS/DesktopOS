@@ -10,6 +10,7 @@ the log and trace settings to child environments.
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
 | `aslr=0` | none | Place everything the same way at every launch and on every boot: the kernel runs where it is linked and keeps its regions at their fixed places ([kernel layout](../kernel/layout.md)), the kernel's automatic placement starts at the bottom of each process's arena rather than at a random page, and the Loader gives programs and libraries bases in order from the bottom of the image half; see [address randomization](address-randomization.md). `tools/run.py --debug` adds it unless the command line names `aslr` |
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
+| `x2apic=0` | none | Keep the local APICs in xAPIC mode on an x86 processor that offers x2APIC, unless firmware already switched them; see [arch/apic.h](../kernel/arch/x86_64/include/arch/apic.h) |
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |
 | `watchdog=0` | none | Seconds the hardware watchdog waits for the kernel's next sign of life before resetting the machine, at least 45; `0` leaves it off. Absent is 60. See [kernel/watchdog.md](../kernel/watchdog.md#the-hardware-watchdog) |

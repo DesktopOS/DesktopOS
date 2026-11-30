@@ -211,11 +211,22 @@ start_function handler ## Entry; \
 #undef TRAP
 
 
-# Tells the local controller the interrupt being serviced is finished.
+# Tells the local controller the interrupt being serviced is finished: a zero written to its EOI
+# register, at 0xb0 in the xAPIC window or MSR 0x80b in x2APIC mode (arch/apic.h). Uses rax, rcx and
+# rdx, which every stub has saved by then.
 .macro end_of_interrupt
+    cmp byte ptr [rip + _ZN7desktop6kernel10X2ApicModeE], 0
+    jne 6f
     lea rax, [rip + _ZN7desktop6kernel8ApicBaseE]
     mov rdx, qword ptr [rax]
     mov dword ptr [rdx+0xb0], 0
+    jmp 7f
+6:
+    mov ecx, 0x80b
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+7:
 .endm
 
 

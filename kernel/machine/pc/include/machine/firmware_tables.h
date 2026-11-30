@@ -85,6 +85,10 @@ private:
   uint32_t length_ = 0;
   uint32_t offset_ = 0;
   MadtEntry entry_ = {};
+
+  // Whether the table has Local APIC entries, in which case an x2APIC entry with an eight-bit ID
+  // repeats one of them and is skipped.
+  bool localApicEntries_ = false;
 };
 
 class MadtRange {
@@ -305,6 +309,11 @@ MadtRange madtEntries();
 
 // IVRS's IVHD and IVMD blocks, empty if there is no IVRS. Stays mapped as the MADT does.
 IvrsRange ivrsBlocks();
+
+#ifdef DBG
+// Checks the MADT decoding against tables built in memory, panicking on a mismatch.
+void madtSelfTest();
+#endif
 
 // The physical address of a PCI function's configuration space, from MCFG. False if MCFG maps no
 // such bus.

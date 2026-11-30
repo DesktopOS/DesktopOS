@@ -6,6 +6,7 @@
  *   Machine check banks
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/cpuid.h>
 #include <arch/machine_check.h>
 #include <arch/msr.h>
 #include <cstdint>
@@ -16,18 +17,6 @@
 // See kernel/watchdog.md#machine-checks.
 namespace desktop::kernel {
 namespace {
-
-struct CpuidRegisters {
-  uint32_t eax, ebx, ecx, edx;
-};
-
-CpuidRegisters cpuid(uint32_t leaf) {
-  CpuidRegisters registers;
-  asm volatile("cpuid"
-               : "=a"(registers.eax), "=b"(registers.ebx), "=c"(registers.ecx), "=d"(registers.edx)
-               : "a"(leaf), "c"(0));
-  return registers;
-}
 
 // CPUID 1 EDX: the machine check exception and the architecture's banks.
 constexpr uint32_t kLeaf1Mce = 1u << 7;

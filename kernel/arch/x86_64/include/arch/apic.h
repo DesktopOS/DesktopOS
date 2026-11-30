@@ -22,7 +22,12 @@ enum class ApicDeliveryMode {
   kStartUp = 6
 };
 
+// The local APIC's registers, by their offset in the xAPIC register window. In x2APIC mode the same
+// register is MSR 0x800 plus the offset divided by 16, and the command register's two halves are
+// one 64-bit MSR (see sendIpi); kIcrHigh exists only in the window.
 enum class ApicRegister {
+  // The ID in bits 31:24 in xAPIC mode, and the whole register in x2APIC mode; localApicId reads
+  // it either way.
   kLocalApicId = 0x20,
   kLocalApicVersion = 0x30,
 
@@ -103,8 +108,26 @@ constexpr uint64_t kLocalInterruptBase = 0xfee00000;
 // vector's upper nibble while it is handled, so vector 0x40 is serviced at level four.
 constexpr Irql irqlForVector(unsigned vector) { return static_cast<Irql>(vector >> 4); }
 
+// Whether the local APICs are in x2APIC mode, reached through MSRs rather than the register window
+// at 0xfee00000. Decided once on the boot processor by selectApicMode, and the same on every
+// processor. Read by the interrupt stubs in kernel.S, which end each interrupt.
+extern bool X2ApicMode;
+
+// Chooses the boot processor's local APIC mode before anything reads its registers: x2APIC if
+// firmware already enabled it, which leaves no way back short of disabling the controller, or if
+// the processor supports it and the command line does not say `x2apic=0`. Otherwise xAPIC.
+void selectApicMode();
+
+// Puts this processor's local APIC in the mode selectApicMode chose. Every processor calls it
+// before touching its APIC, at boot and on waking, since a processor that lost power comes back in
+// xAPIC mode.
+void enterApicMode();
+
+// This processor's local APIC ID: eight bits in xAPIC mode, 32 in x2APIC mode.
+uint32_t localApicId();
+
 uint32_t readApicRegister(ApicRegister reg);
-void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->apicId,
+void sendIpi(uint8_t vector, uint32_t apicId = static_cast<uint32_t>(currentPcb()->apicId),
              ApicDeliveryMode mode = ApicDeliveryMode::kFixed);
 
 void sendIpiToAll(uint8_t vector);
@@ -120,8 +143,14 @@ void ipiCallProcessors(uint64_t targets, IpiFunction function, void *context = n
 void sendNmi();
 // Arms this processor's local timer to fire the given number of microseconds from now.
 void setApicTimer(uint64_t microseconds);
+
+// The highest local APIC ID a device interrupt can be sent to: an I/O APIC redirection entry and an
+// MSI address carry eight bits of destination, in either mode, unless an IOMMU remaps them.
+constexpr uint32_t kHighestInterruptDestination = 0xff;
 // Stops this processor's local timer, leaving it armed for nothing.
 void stopApicTimer();
+
+// Writes a register other than kIcrLow and kIcrHigh, which only sendIpi and its relatives write.
 void writeApicRegister(ApicRegister reg, uint32_t value);
 void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::kEdge);
 

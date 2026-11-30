@@ -8,6 +8,7 @@
  **********************************************************/
 #include <arch/apic.h>
 #include <arch/boot.h>
+#include <arch/cpuid.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
 #include <arch/machine_check.h>
@@ -41,13 +42,6 @@ void initializeBootPat() {
   BootPatInitialized = true;
 }
 
-struct CpuidRegisters {
-  uint32_t eax;
-  uint32_t ebx;
-  uint32_t ecx;
-  uint32_t edx;
-};
-
 GdtRegister GdtRegister = {.limit = sizeof(GdtBsp) - 1};
 
 struct IdtRegister {
@@ -61,11 +55,73 @@ alignas(kPageSize) uintptr_t InitialStack[0x600];
 
 static void initializeRealtimeClock();
 
+// The divide configuration initializeLocalApic gives the APIC timer, by which its count runs slower
+// than its input clock.
+constexpr uint32_t kApicTimerDivisor = 16;
+
+struct TimerFrequencies {
+  bool known;
+  uint64_t tscCyclesInOneMicrosecond;
+  uint32_t apicCyclesInOneMillisecond;
+};
+
+// The TSC's and the APIC timer's rates from what CPUID leaves 0x15 and 0x16 report, as Intel
+// processors do from Skylake on. Leaf 0x15 gives the ratio of the TSC to the core crystal clock
+// (EBX / EAX) and the crystal's frequency in hertz (ECX), which some leave zero; the crystal then
+// follows from leaf 0x16's nominal frequency in megahertz. The APIC timer's input is that crystal
+// whenever leaf 0x15 gives the ratio (Intel SDM volume 3A, 11.5.4). Unknown if anything needed is
+// zero.
+constexpr TimerFrequencies timerFrequencies(uint32_t denominator, uint32_t numerator,
+                                            uint32_t crystalHertz, uint32_t nominalMegahertz) {
+  if (!denominator || !numerator) {
+    return {};
+  }
+
+  uint64_t crystal = crystalHertz;
+  if (!crystal) {
+    crystal = uint64_t{nominalMegahertz} * 1000000 * denominator / numerator;
+  }
+
+  TimerFrequencies frequencies = {
+      .known = true,
+      .tscCyclesInOneMicrosecond = crystal * numerator / denominator / 1000000,
+      .apicCyclesInOneMillisecond = static_cast<uint32_t>(crystal / kApicTimerDivisor / 1000),
+  };
+  if (!frequencies.tscCyclesInOneMicrosecond || !frequencies.apicCyclesInOneMillisecond) {
+    return {};
+  }
+
+  return frequencies;
+}
+
+// The Core 5 320 in the Dell XPS 13 DX13260: a 38.4 MHz crystal and a TSC at 130/2 of it.
+static_assert(timerFrequencies(2, 0x82, 38400000, 0).tscCyclesInOneMicrosecond == 2496);
+static_assert(timerFrequencies(2, 0x82, 38400000, 0).apicCyclesInOneMillisecond == 2400);
+// A processor leaving the crystal out: 2.5 GHz nominal at the same ratio gives the same crystal.
+static_assert(timerFrequencies(2, 0x82, 0, 2496).apicCyclesInOneMillisecond == 2400);
+static_assert(!timerFrequencies(0, 0, 0, 0).known);
+
 static void calibrateTimer() {
   assert(!ApicCyclesInOneMillisecond);
   assert(!TscCyclesInOneMicrosecond);
 
-  // Disable speaker and enable timer 2.
+  auto highest = cpuid(0).eax;
+  if (highest >= 0x15) {
+    auto ratio = cpuid(0x15);
+    auto nominal = (highest >= 0x16) ? (cpuid(0x16).eax & 0xffff) : 0;
+    auto frequencies = timerFrequencies(ratio.eax, ratio.ebx, ratio.ecx, nominal);
+    if (frequencies.known) {
+      TscCyclesInOneMicrosecond = frequencies.tscCyclesInOneMicrosecond;
+      ApicCyclesInOneMillisecond = frequencies.apicCyclesInOneMillisecond;
+      DbgPrintf("1 ms: %u APIC cycles (divided by %u), from CPUID", ApicCyclesInOneMillisecond,
+                kApicTimerDivisor);
+      DbgPrintf("1 us: %lu TSC cycles, from CPUID", TscCyclesInOneMicrosecond);
+      return;
+    }
+  }
+
+  // Otherwise both are measured against the PIT's channel 2, whose output port 0x61 shows. Disable
+  // the speaker and enable the channel's gate.
   constexpr uint16_t kControlPortB = 0x61;
   writePort8(kControlPortB, (readPort8(kControlPortB) & ~2) | 1);
 
@@ -86,9 +142,17 @@ static void calibrateTimer() {
   // Start the APIC timer.
   writeApicRegister(ApicRegister::kInitialCount, 0xffffffff);
 
-  // Loop until PIT triggers.
+  // Loop until the PIT expires. A port read takes around a microsecond, so the 32 ms take some tens
+  // of thousands of reads. Firmware can gate the PIT's clock, as recent Intel platforms allow, and
+  // then it never expires; ten million reads end the wait with a panic that says so rather than a
+  // hang that says nothing.
+  constexpr unsigned kMostReads = 10000000;
+  unsigned reads = 0;
   while ((readPort8(kControlPortB) & 0x20) == 0) {
-    ;
+    if (++reads == kMostReads) {
+      panic("The PIT's channel 2 never expired, so the timers cannot be calibrated: CPUID does not "
+            "give their frequencies on this processor, and firmware may have gated the PIT");
+    }
   }
 
   TscCyclesInOneMicrosecond = __rdtsc() - start;
@@ -97,7 +161,7 @@ static void calibrateTimer() {
   // Capture the current count and turn off the timer.
   ApicCyclesInOneMillisecond = (0xffffffff - readApicRegister(ApicRegister::kCurrentCount)) / 32;
   writeApicRegister(ApicRegister::kInitialCount, 0);
-  DbgPrintf("1 ms: %u APIC cycles (divided by 16)", ApicCyclesInOneMillisecond);
+  DbgPrintf("1 ms: %u APIC cycles (divided by %u)", ApicCyclesInOneMillisecond, kApicTimerDivisor);
   DbgPrintf("1 us: %lu TSC cycles", TscCyclesInOneMicrosecond);
 }
 
@@ -108,12 +172,6 @@ void stopLegacyTimer() {
   writePort8(kPicControl, 0x30);
   writePort8(kCounter0, 0);
   writePort8(kCounter0, 0);
-}
-
-static void cpuid(unsigned code, CpuidRegisters *cpuid) {
-  asm volatile("cpuid"
-               : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx)
-               : "a"(code), "c"(0));
 }
 
 // Supervisor mode execution and access prevention: ring zero faults on fetching from, reading or
@@ -132,11 +190,9 @@ static void enableSupervisorProtection() {
   constexpr uint32_t kLeaf7Smep = 1u << 7;
   constexpr uint32_t kLeaf7Smap = 1u << 20;
 
-  CpuidRegisters highest;
-  cpuid(0, &highest);
   CpuidRegisters features{};
-  if (highest.eax >= 7) {
-    cpuid(7, &features);
+  if (cpuid(0).eax >= 7) {
+    features = cpuid(7);
   }
 
   uint64_t cr4;
@@ -227,9 +283,7 @@ void initializeSystemCallRegisters() {
   // forced to three.
   //
   // Long mode guarantees the instruction exists, so the feature bit is only checked, not acted on.
-  CpuidRegisters extended;
-  cpuid(0x80000001, &extended);
-  assert(extended.edx & (1 << 11));
+  assert(cpuid(0x80000001).edx & (1 << 11));
 
   writeMsr(kIA32Star,
            (uint64_t{kUserCode32Selector} << 48) | (uint64_t{kKernelCodeSelector} << 32));
@@ -238,6 +292,8 @@ void initializeSystemCallRegisters() {
 }
 
 void initializeLocalApic() {
+  enterApicMode();
+
   // Enable the APIC with an explicit spurious vector. Nothing has reset that field, so on a warm
   // start it holds whatever the firmware or previous OS set, and spurious interrupts would arrive
   // on a vector with no handler.
@@ -269,7 +325,8 @@ void initializeLocalApic() {
   // Unmask the timer, set to one-shot mode, and specify vector d0.
   writeApicRegister(ApicRegister::kLvtTimer, kTimerVector);
 
-  // Set the timer divide register to divide by 16.
+  // Set the timer divide register to divide by kApicTimerDivisor, 16.
+  static_assert(kApicTimerDivisor == 16);
   writeApicRegister(ApicRegister::kDivideConfiguration, 3);
 }
 
@@ -351,7 +408,7 @@ uint64_t readCmosClock() {
   return static_cast<uint64_t>(mktime(&now));
 }
 
-static void startProcessor(uint8_t apicId) {
+static void startProcessor(uint32_t apicId) {
   sendIpi(0, apicId, ApicDeliveryMode::kInit);
 
   StartApData->initFinished = false;
@@ -422,9 +479,6 @@ void initializeExceptionHandling() {
 }
 
 void initializeKernel() {
-  CpuidRegisters registers;
-  cpuid(0, &registers);
-
   Processors = new std::vector<ProcessorControlBlock *>;
 
   // Map the APIC base address (same for each processor).
@@ -447,7 +501,8 @@ void initializeKernel() {
   StartApData->pcb = new ProcessorControlBlock(NumProcessors);
   Processors->push_back(StartApData->pcb);
   ++NumProcessors;
-  StartApData->pcb->apicId = readApicRegister(ApicRegister::kLocalApicId) >> 24;
+  selectApicMode();
+  StartApData->pcb->apicId = localApicId();
   StartApData->pcb->tss = &TssBsp;
   asm volatile("mov %%cr3, %0" : "=r"(StartApData->pcb->pageDirectory));
 
@@ -493,14 +548,14 @@ void initializeProcessors() {
   // describes starts.
   auto processorLimit = commandLineNumber("smp", 0);
 
-  bool bspProcessed = false;
   for (const auto &entry : firmware::madtEntries()) {
     switch (entry.kind) {
     case firmware::MadtEntry::Kind::kProcessor: {
       const auto &processor = entry.processor;
 
-      if (!bspProcessed) {
-        bspProcessed = true;
+      // The boot processor is running already. Firmware usually lists it first, but nothing says
+      // it must, so it is recognized by its ID.
+      if (processor.apicId == pcb(0)->apicId) {
         break;
       }
 
@@ -514,6 +569,15 @@ void initializeProcessors() {
         DbgPrintf("Processor %llu is not started: smp=%llu",
                   static_cast<unsigned long long>(processor.processorId),
                   static_cast<unsigned long long>(processorLimit));
+        break;
+      }
+
+      // A device interrupt cannot name a processor above kHighestInterruptDestination without
+      // remapping, which this kernel does not use for that, so such a processor would get only
+      // interprocessor interrupts.
+      if (processor.apicId > kHighestInterruptDestination) {
+        DbgPrintf("Processor %llu is not started: its APIC ID %u is beyond interrupt destinations",
+                  static_cast<unsigned long long>(processor.processorId), processor.apicId);
         break;
       }
 

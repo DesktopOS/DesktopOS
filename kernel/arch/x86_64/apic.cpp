@@ -7,7 +7,10 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/apic.h>
+#include <arch/cpuid.h>
+#include <arch/msr.h>
 #include <emmintrin.h>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -19,57 +22,106 @@ enum class IpiShorthand { kNone, kSelf, kAll, kAllExcludingSelf };
 
 volatile uint32_t *ApicBase;
 uint32_t ApicCyclesInOneMillisecond;
+bool X2ApicMode;
 static Spinlock IoApicLock("io apic", Irql::kHigh);
 std::vector<IoApic> IoApics;
 
+namespace {
+// IA32_APIC_BASE: the controller's enable bit, and x2APIC mode, which needs it.
+constexpr uint32_t kIA32ApicBase = 0x1b;
+constexpr uint64_t kApicBaseEnabled = 1 << 11;
+constexpr uint64_t kApicBaseExtended = 1 << 10;
+
+// CPUID leaf 1, ECX bit 21: the processor implements x2APIC mode.
+constexpr uint32_t kCpuidX2Apic = 1u << 21;
+
+// The first x2APIC register; register n of the xAPIC window is MSR kX2ApicMsrs + n / 16.
+constexpr uint32_t kX2ApicMsrs = 0x800;
+
+// ICR bit 12, in xAPIC mode only: the previous command has not been delivered yet.
+constexpr uint32_t kDeliveryPending = 0x1000;
+
+// ICR bit 14, the level, which every delivery mode but INIT deassert takes as asserted.
+constexpr uint32_t kLevelAssert = 0x4000;
+
+uint32_t x2ApicMsr(ApicRegister reg) { return kX2ApicMsrs + (static_cast<uint32_t>(reg) >> 4); }
+
+// Sends one interprocessor interrupt: `command` is the ICR's low half (vector, delivery mode, level
+// and shorthand), and `destination` the target's APIC ID, ignored with a shorthand. The caller
+// keeps interrupts off throughout.
+//
+// In xAPIC mode the destination is written first, since writing the low half sends, and the
+// previous command must have left. In x2APIC mode the whole register is one write. That write is
+// not serializing, unlike the xAPIC window's uncached store, so a fence first makes what this
+// processor stored before it visible to the target before the interrupt can arrive, as a TLB
+// shootdown requires.
+void writeInterruptCommand(uint32_t destination, uint32_t command) {
+  if (X2ApicMode) {
+    asm volatile("mfence; lfence" ::: "memory");
+    writeMsr(x2ApicMsr(ApicRegister::kIcrLow), (uint64_t{destination} << 32) | command);
+    return;
+  }
+
+  while (readApicRegister(ApicRegister::kIcrLow) & kDeliveryPending) {
+    _mm_pause();
+  }
+
+  *addPtr(ApicBase, static_cast<unsigned>(ApicRegister::kIcrHigh)) = destination << 24;
+  *addPtr(ApicBase, static_cast<unsigned>(ApicRegister::kIcrLow)) = command;
+}
+} // namespace
+
+void selectApicMode() {
+  auto supported = (cpuid(1).ecx & kCpuidX2Apic) != 0;
+  auto enabledByFirmware = (readMsr(kIA32ApicBase) & kApicBaseExtended) != 0;
+
+  X2ApicMode = enabledByFirmware || (supported && commandLineNumber("x2apic", 1));
+  enterApicMode();
+  DbgPrintf("Local APICs in %s mode%s", X2ApicMode ? "x2APIC" : "xAPIC",
+            enabledByFirmware ? ", as firmware left them" : "");
+}
+
+void enterApicMode() {
+  auto base = readMsr(kIA32ApicBase);
+  if (X2ApicMode && !(base & kApicBaseExtended)) {
+    // From xAPIC mode the controller may go straight to x2APIC mode; it must be enabled to.
+    writeMsr(kIA32ApicBase, base | kApicBaseEnabled | kApicBaseExtended);
+  }
+}
+
+uint32_t localApicId() {
+  auto id = readApicRegister(ApicRegister::kLocalApicId);
+  return X2ApicMode ? id : (id >> 24);
+}
+
 uint32_t readApicRegister(ApicRegister reg) {
+  if (X2ApicMode) {
+    return static_cast<uint32_t>(readMsr(x2ApicMsr(reg)));
+  }
+
   return *addPtr(ApicBase, static_cast<unsigned>(reg));
 }
 
-void sendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
+void sendIpi(uint8_t vector, uint32_t apicId, ApicDeliveryMode mode) {
   InterruptProtection::Region ipr(Irql::kHigh);
-
-  // Wait until the ICR status is clear.
-  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
-    _mm_pause();
-  }
-
-  writeApicRegister(ApicRegister::kIcrHigh, static_cast<uint32_t>(apicId) << 24);
-  writeApicRegister(ApicRegister::kIcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
+  writeInterruptCommand(apicId, (static_cast<uint32_t>(mode) << 8) | kLevelAssert | vector);
 }
 
 void sendSelfIpi(uint8_t vector) {
-  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
-    _mm_pause();
-  }
-
-  writeApicRegister(ApicRegister::kIcrLow,
-                    (static_cast<uint32_t>(IpiShorthand::kSelf) << 18) | 0x4000 | vector);
+  writeInterruptCommand(0,
+                        (static_cast<uint32_t>(IpiShorthand::kSelf) << 18) | kLevelAssert | vector);
 }
 
 void sendIpiToAll(uint8_t vector) {
   InterruptProtection::Region ipr(Irql::kHigh);
-
-  // Wait until the ICR status is clear.
-  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
-    _mm_pause();
-  }
-
-  writeApicRegister(ApicRegister::kIcrLow,
-                    (static_cast<uint32_t>(IpiShorthand::kAll) << 18) | 0x4000 | vector);
+  writeInterruptCommand(0,
+                        (static_cast<uint32_t>(IpiShorthand::kAll) << 18) | kLevelAssert | vector);
 }
 
 void sendNmi() {
   InterruptProtection::Region ipr(Irql::kHigh);
-
-  // Wait until the ICR status is clear.
-  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
-    _mm_pause();
-  }
-
-  writeApicRegister(ApicRegister::kIcrLow,
-                    (static_cast<uint32_t>(IpiShorthand::kAllExcludingSelf) << 18) |
-                        (static_cast<uint32_t>(ApicDeliveryMode::kNmi) << 8) | 0x4000);
+  writeInterruptCommand(0, (static_cast<uint32_t>(IpiShorthand::kAllExcludingSelf) << 18) |
+                               (static_cast<uint32_t>(ApicDeliveryMode::kNmi) << 8) | kLevelAssert);
 }
 
 // The count is in APIC cycles, so microseconds are scaled by the calibrated cycles per millisecond
@@ -92,6 +144,11 @@ void setApicTimer(uint64_t microseconds) {
 void stopApicTimer() { writeApicRegister(ApicRegister::kInitialCount, 0); }
 
 void writeApicRegister(ApicRegister reg, uint32_t value) {
+  if (X2ApicMode) {
+    writeMsr(x2ApicMsr(reg), value);
+    return;
+  }
+
   *addPtr(ApicBase, static_cast<unsigned>(reg)) = value;
 }
 

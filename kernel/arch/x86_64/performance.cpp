@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <arch/cpuid.h>
 #include <arch/msr.h>
 #include <arch/time.h>
 #include <kernel/kernel.h>
@@ -31,18 +32,6 @@ constexpr uint32_t kAmdPerformanceControl = 0xc0010062;
 constexpr uint32_t kAmdPerformanceLimit = 0xc0010061;
 constexpr uint32_t kAmdPerformanceDefinition = 0xc0010064;
 constexpr uint32_t kIntelPerformanceControl = 0x199;
-
-struct CpuidRegisters {
-  uint32_t eax, ebx, ecx, edx;
-};
-
-CpuidRegisters cpuid(uint32_t leaf) {
-  CpuidRegisters registers;
-  asm volatile("cpuid"
-               : "=a"(registers.eax), "=b"(registers.ebx), "=c"(registers.ecx), "=d"(registers.edx)
-               : "a"(leaf), "c"(0));
-  return registers;
-}
 
 // "AuthenticAMD" and "GenuineIntel", by the first four bytes in EBX.
 constexpr uint32_t kAmd = 0x68747541;
