@@ -94,9 +94,10 @@ private:
   base::Async<Io> transfer(uint8_t endpoint, size_t offset, size_t length);
   base::Async<bool> clearHalt();
 
-  // The length of this interface's report descriptor, from the configuration descriptor. Zero if
-  // the interface has no HID descriptor naming one.
-  base::Async<size_t> reportDescriptorLength();
+  // The length of this interface's report descriptor, from its HID descriptor among `bytes`, the
+  // class descriptors UsbInterface.descriptors gives. Zero if there is no HID descriptor naming
+  // one.
+  static size_t reportDescriptorLength(const uint8_t *bytes, size_t size);
   base::Async<bool> readReportDescriptor(size_t length);
 
   // Sets the name from the device's manufacturer and product strings joined, empty where it gives

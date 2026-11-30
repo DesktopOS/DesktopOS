@@ -6,6 +6,7 @@
  *   xHCI USB host controller
  *   Desktop Drivers
  **********************************************************/
+#include "configuration.h"
 #include "ring.h"
 #include <pci/pci.h>
 
@@ -27,6 +28,7 @@
 #include <base/waiters.h>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <limits>
@@ -44,6 +46,9 @@ namespace {
 constexpr size_t kDmaPoolSize = 4 * 1024 * 1024;
 constexpr size_t kBounceSize = kBoundary;
 constexpr unsigned kMaximumSlots = 32;
+
+// The most configurations read from a device, Linux's USB_MAXCONFIG.
+constexpr unsigned kMaximumConfigurations = 8;
 
 // HCCPARAMS1, and the two bits this driver reads: 64-bit addressing, and 64-byte rather than
 // 32-byte contexts.
@@ -110,22 +115,43 @@ struct Endpoint {
   bool stopping = false;
   unsigned stopError = 0;
 
+  // Whether the controller has the endpoint: it belongs to the alternate setting its interface has
+  // selected. Every setting's endpoints exist from enumeration on, so that a transfer holding one
+  // outlives a change of setting; one that finds its endpoint gone fails.
+  bool configured = false;
+
   unsigned transferType() const { return attributes & 3; }
   bool pollsIndefinitely() const { return transferType() == kTransferInterrupt; }
 };
 
+// One alternate setting of an interface: as the configuration describes it, and its endpoints, in
+// Device::endpoints. Isochronous endpoints are left out, since nothing transfers on them.
+struct Alternate {
+  AlternateDescription description;
+  std::vector<Endpoint *> endpoints;
+};
+
 struct Interface {
   uint8_t number = 0;
+
+  // Every setting the configuration offers, and which is selected: setting 0 until a class driver
+  // selects another (usb.capnp's selectAlternate). `alternate` and `endpoints` follow the
+  // selection, the setting's number and its endpoints' addresses.
+  std::vector<Alternate> alternates;
+  size_t current = 0;
   uint8_t alternate = 0;
+  std::vector<uint8_t> endpoints;
+
+  // Setting 0's class, which the interface is published by.
   uint8_t classCode = 0;
   uint8_t subclass = 0;
   uint8_t protocol = 0;
-  std::vector<uint8_t> endpoints;
   uint64_t publication = 0;
 
-  // The interface's server in usbServers_, closed when the device is removed so that the driver
-  // bound to the interface sees it go.
-  size_t server = std::numeric_limits<size_t>::max();
+  // The interface's servers in usbServers_, closed when the device is removed so that the drivers
+  // holding the interface see it go: the one published for the interface, and any a driver opened
+  // through another interface's openInterface.
+  std::vector<size_t> servers;
 
   // Whether a driver has called the interface for more than `info`, and is still connected, and
   // whether it allows the device to suspend (usb.capnp's allowSuspend). An interface no driver
@@ -135,7 +161,7 @@ struct Interface {
 };
 
 struct Device {
-  explicit Device(base::Executor &executor) : transferLock(executor) {}
+  explicit Device(base::Executor &executor) : transferLock(executor), configurationLock(executor) {}
 
   unsigned slot = 0;
   unsigned rootPort = 0;
@@ -187,9 +213,15 @@ struct Device {
   DmaPool::Allocation inputContext;
   DmaPool::Allocation bounce;
   Endpoint control;
-  std::vector<Endpoint> endpoints;
+
+  // The endpoints of every alternate setting of every interface, the controller having those of
+  // the selected ones. A deque, so that adding one never moves another a transfer holds.
+  std::deque<Endpoint> endpoints;
   std::vector<Interface> interfaces;
   base::AsyncMutex transferLock;
+
+  // Held while a change of alternate setting builds the input context and runs its commands.
+  base::AsyncMutex configurationLock;
 };
 
 struct CommandResult {
@@ -231,6 +263,7 @@ static_assert(sizeof(SetupPacket) == 8);
 
 constexpr uint8_t kRequestGetDescriptor = 6;
 constexpr uint8_t kRequestSetConfiguration = 9;
+constexpr uint8_t kRequestSetInterface = 11;
 constexpr uint8_t kRequestClearFeature = 1;
 constexpr uint8_t kRequestSetFeature = 3;
 constexpr uint8_t kRequestSetHubDepth = 12;
@@ -239,9 +272,6 @@ constexpr uint16_t kFeatureDeviceRemoteWakeup = 1;
 constexpr uint8_t kConfigurationRemoteWakeup = 1 << 5;
 constexpr uint8_t kDescriptorDevice = 1;
 constexpr uint8_t kDescriptorConfiguration = 2;
-constexpr uint8_t kDescriptorInterface = 4;
-constexpr uint8_t kDescriptorEndpoint = 5;
-constexpr uint8_t kDescriptorSsCompanion = 48;
 constexpr uint8_t kDescriptorHub = 0x29;
 constexpr uint8_t kDescriptorSuperSpeedHub = 0x2a;
 constexpr uint16_t kFeaturePortSuspend = 2;
@@ -270,11 +300,15 @@ public:
   base::rpc::Handled transfer(TransferContext context) override;
   base::rpc::Handled clearHalt(ClearHaltContext context) override;
   base::rpc::Handled allowSuspend(AllowSuspendContext context) override;
+  base::rpc::Handled selectAlternate(SelectAlternateContext context) override;
+  base::rpc::Handled openInterface(OpenInterfaceContext context) override;
 
   // The driver holding the interface closed its end.
   void ended();
 
 private:
+  void describe(::UsbInterface::Builder result);
+
   Controller &controller_;
   Device &device_;
   Interface &interface_;
@@ -714,8 +748,10 @@ public:
       }
     }
 
+    // The first patient transfer sizes the endpoint's buffer, a page or the transfer's length.
     if (patient && !endpoint.bounce.memory) {
-      endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
+      endpoint.bounce =
+          pool_.allocate(alignUp(std::max(length, kPageSize), kPageSize), 64, kBoundary);
       if (!endpoint.bounce.memory) {
         co_return TransferResult{};
       }
@@ -723,9 +759,11 @@ public:
     }
     auto &bounce = transferBuffer(device, endpoint);
     auto held = co_await (endpoint.lock ? *endpoint.lock : device.transferLock).lock();
-    if (!device.connected || (length > bounce.size)) {
+
+    // Gone with its alternate setting while this waited, or the device with it.
+    if (!device.connected || !endpoint.configured || (length > bounce.size)) {
       TransferResult result;
-      result.canceled = !device.connected;
+      result.canceled = !device.connected || !endpoint.configured;
       co_return result;
     }
 
@@ -834,11 +872,13 @@ public:
     return (endpoint.transferType() == kTransferBulk) && (endpoint.address & 0x80);
   }
 
-  // The most a transfer on the endpoint may move: a patient one copies through a page of the
-  // endpoint's own.
+  // The most a transfer on the endpoint may move: a patient one copies through a buffer of the
+  // endpoint's own, which the first sizes, at most kBoundary.
   static size_t transferCapacity(Device &device, Endpoint &endpoint, bool patient) {
-    return (patient && patientCapable(endpoint)) ? kPageSize
-                                                 : transferBuffer(device, endpoint).size;
+    if (patient && patientCapable(endpoint) && !endpoint.bounce.memory) {
+      return kBoundary;
+    }
+    return transferBuffer(device, endpoint).size;
   }
 
   base::Async<bool> clearEndpointHalt(Device &device, Endpoint &endpoint) {
@@ -860,13 +900,160 @@ public:
     co_return dequeue.ok;
   }
 
+  // The endpoint at `address` among those the controller has: of the alternate settings selected.
   Endpoint *findEndpoint(Device &device, uint8_t address) {
     for (auto &endpoint : device.endpoints) {
-      if (endpoint.address == address) {
+      if (endpoint.configured && (endpoint.address == address)) {
         return &endpoint;
       }
     }
     return nullptr;
+  }
+
+  // Readies an endpoint for the controller to have: its ring, empty, and for an interrupt endpoint
+  // the page and lock its own transfers use (see Endpoint::bounce). Both stay until the device
+  // goes, since a transfer finishing as the endpoint leaves may still be copying out of the page.
+  bool prepareEndpoint(Endpoint &endpoint) {
+    if (endpoint.ring.created()) {
+      endpoint.ring.reset();
+    } else if (!endpoint.ring.create(pool_)) {
+      return false;
+    }
+
+    // A page covers any interval a SuperSpeed companion describes, and any report a class driver
+    // requests at once.
+    if (endpoint.pollsIndefinitely() && !endpoint.bounce.memory) {
+      endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
+      if (!endpoint.bounce.memory) {
+        return false;
+      }
+      endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
+    }
+    return true;
+  }
+
+  // Has the controller drop the endpoints in `drop` and add those in `add`, with one Configure
+  // Endpoint command (xHCI 1.2, 4.6.6): the device's first configuration, or a change of alternate
+  // setting, whose old and new endpoints may share a DCI, as when a setting is selected again. The
+  // caller holds the device's configurationLock, or is enumerating or restoring it. False leaves
+  // the endpoints as they were.
+  base::Async<bool> reconfigure(Device &device, const std::vector<Endpoint *> &drop,
+                                const std::vector<Endpoint *> &add, bool restoring) {
+    memset(device.inputContext.memory, 0, kPageSize);
+    auto *flags = inputContext(device, 0);
+    flags[1] = 1;
+    for (auto *endpoint : drop) {
+      flags[0] |= 1u << endpoint->dci;
+    }
+    for (auto *endpoint : add) {
+      if (!prepareEndpoint(*endpoint)) {
+        co_return false;
+      }
+      flags[1] |= 1u << endpoint->dci;
+      buildEndpointContext(device, *endpoint, inputContext(device, endpoint->dci + 1));
+    }
+
+    // The slot's last valid context once the command is done.
+    unsigned entries = 1;
+    for (const auto &endpoint : device.endpoints) {
+      auto dropped = std::find(drop.begin(), drop.end(), &endpoint) != drop.end();
+      auto added = std::find(add.begin(), add.end(), &endpoint) != add.end();
+      if (added || (endpoint.configured && !dropped)) {
+        entries = std::max(entries, endpoint.dci);
+      }
+    }
+    buildSlotContext(device, inputContext(device, 1), entries);
+
+    auto configured = co_await command(
+        {device.inputContext.physical, 0, trbType(kTrbConfigureEndpoint) | (device.slot << 24)},
+        restoring);
+    if (!configured.ok) {
+      base::logWarning("%s: configuring endpoints of USB %04x:%04x failed with completion code %u.",
+                       name_.c_str(), device.vendor, device.product, configured.code);
+      co_return false;
+    }
+    for (auto *endpoint : drop) {
+      endpoint->configured = false;
+    }
+    for (auto *endpoint : add) {
+      endpoint->configured = true;
+    }
+    co_return true;
+  }
+
+  // Selects alternate setting `setting` of an interface, as usb.capnp's selectAlternate: the
+  // controller drops the old setting's endpoints and adds the new one's, and the device is told
+  // with Set_Interface (USB 2.0, 9.4.10), in Linux's order (usb_set_interface). A transfer pending
+  // on an endpoint the old setting had is stopped and ends with kCanceled, as Linux kills a URB
+  // left on one. A device that stalls the request is taken to have accepted it when the interface
+  // has only the one setting, as Linux takes it.
+  base::Async<SystemCallError> selectAlternate(Device &device, Interface &interface,
+                                               uint8_t setting) {
+    size_t wanted = interface.alternates.size();
+    for (size_t index = 0; index < interface.alternates.size(); ++index) {
+      if (interface.alternates[index].description.setting == setting) {
+        wanted = index;
+      }
+    }
+    if (wanted == interface.alternates.size()) {
+      co_return SystemCallError::kInvalid;
+    }
+
+    Busy busy(*this, device);
+    auto held = co_await device.configurationLock.lock();
+    if (!(co_await ensureAwake(device))) {
+      co_return SystemCallError::kCanceled;
+    }
+
+    auto &old = interface.alternates[interface.current].endpoints;
+    auto &next = interface.alternates[wanted].endpoints;
+
+    // Another interface's selected endpoint at the same address would share the context.
+    for (auto *endpoint : next) {
+      for (const auto &other : device.endpoints) {
+        if (other.configured && (other.dci == endpoint->dci) &&
+            (std::find(old.begin(), old.end(), &other) == old.end())) {
+          co_return SystemCallError::kInvalid;
+        }
+      }
+    }
+
+    for (auto *endpoint : old) {
+      auto &completion = endpoint->completion;
+      if (!completion.active || completion.done) {
+        continue;
+      }
+      (void)co_await command(
+          {0, 0, trbType(kTrbStopEndpoint) | (endpoint->dci << 16) | (device.slot << 24)});
+      cancelCompletion(completion);
+      activeTransfers_[device.slot][endpoint->dci] = nullptr;
+    }
+
+    if (!(co_await reconfigure(device, old, next, false))) {
+      co_return device.connected ? SystemCallError::kUnexpected : SystemCallError::kCanceled;
+    }
+
+    SetupPacket select{0x01, kRequestSetInterface, setting, interface.number, 0};
+    auto selected = co_await controlTransfer(device, select, nullptr);
+    if (!selected.ok && !(selected.stalled && (interface.alternates.size() == 1))) {
+      base::logWarning("%s: USB %04x:%04x refused alternate setting %u of interface %u: %s.",
+                       name_.c_str(), device.vendor, device.product, setting, interface.number,
+                       selected.why().c_str());
+      if (device.connected) {
+        (void)co_await reconfigure(device, next, old, false);
+      }
+      co_return !device.connected ? SystemCallError::kCanceled
+      : selected.stalled          ? SystemCallError::kNotReady
+                                  : SystemCallError::kUnexpected;
+    }
+
+    interface.current = wanted;
+    interface.alternate = setting;
+    interface.endpoints.clear();
+    for (auto *endpoint : next) {
+      interface.endpoints.push_back(endpoint->address);
+    }
+    co_return SystemCallError::kSuccess;
   }
 
 private:
@@ -1479,8 +1666,8 @@ private:
         (void)co_await request.send();
         interface.publication = 0;
       }
-      if (interface.server < usbServers_.size()) {
-        usbServers_[interface.server]->close();
+      for (auto server : interface.servers) {
+        usbServers_[server]->close();
       }
     }
 
@@ -1935,9 +2122,6 @@ private:
     reinterpret_cast<uint64_t *>(dcbaa_.memory)[device.slot] = device.deviceContext.physical;
     memset(device.deviceContext.memory, 0, kPageSize);
     device.control.ring.reset();
-    for (auto &endpoint : device.endpoints) {
-      endpoint.ring.reset();
-    }
 
     // The control endpoint's packet size is known now, so the address command carries it and no
     // evaluate command follows.
@@ -1962,21 +2146,29 @@ private:
       co_return false;
     }
 
-    unsigned entries = 1;
-    memset(device.inputContext.memory, 0, kPageSize);
-    inputContext(device, 0)[1] = 1;
+    // The selected settings' endpoints, each ring emptied, then the configuration, which puts every
+    // interface in setting 0, and then the settings class drivers had selected.
+    std::vector<Endpoint *> selected;
     for (auto &endpoint : device.endpoints) {
-      inputContext(device, 0)[1] |= 1u << endpoint.dci;
-      entries = std::max(entries, endpoint.dci);
-      buildEndpointContext(device, endpoint, inputContext(device, endpoint.dci + 1));
+      if (endpoint.configured) {
+        endpoint.configured = false;
+        selected.push_back(&endpoint);
+      }
     }
-    buildSlotContext(device, inputContext(device, 1), entries);
-    auto configured = co_await command(
-        {device.inputContext.physical, 0, trbType(kTrbConfigureEndpoint) | (device.slot << 24)},
-        true);
     SetupPacket select{0x00, kRequestSetConfiguration, device.configuration, 0, 0};
-    if (!configured.ok || !(co_await controlTransfer(device, select, nullptr, true)).ok) {
+    if (!(co_await reconfigure(device, {}, selected, true)) ||
+        !(co_await controlTransfer(device, select, nullptr, true)).ok) {
       co_return false;
+    }
+    for (auto &interface : device.interfaces) {
+      if (interface.alternate == 0) {
+        continue;
+      }
+      SetupPacket setInterface{0x01, kRequestSetInterface, interface.alternate, interface.number,
+                               0};
+      if (!(co_await controlTransfer(device, setInterface, nullptr, true)).ok) {
+        co_return false;
+      }
     }
 
     // A hub's slot context already says it is one, from the configure command above. What it lost
@@ -1998,7 +2190,7 @@ private:
 
     for (auto &endpoint : device.endpoints) {
       auto &completion = endpoint.completion;
-      if (!completion.waits || !completion.active || completion.done) {
+      if (!endpoint.configured || !completion.waits || !completion.active || completion.done) {
         continue;
       }
 
@@ -2137,109 +2329,100 @@ private:
       co_return nullptr;
     }
 
-    uint8_t header[9] = {};
-    SetupPacket getHeader{0x80, kRequestGetDescriptor,
-                          static_cast<uint16_t>(kDescriptorConfiguration << 8), 0, sizeof(header)};
-    auto gotHeader = co_await controlTransfer(*device, getHeader, header);
-    auto total = static_cast<size_t>(header[2] | (uint16_t{header[3]} << 8));
-    if (!gotHeader.ok || (gotHeader.transferred < sizeof(header)) || (total < sizeof(header)) ||
-        (total > 4096)) {
-      failure = "it did not give its configuration descriptor: " + gotHeader.why();
-      (void)co_await releaseSlot(*device);
-      co_return nullptr;
-    }
-
-    std::vector<uint8_t> configuration(total);
-    SetupPacket getConfiguration{0x80, kRequestGetDescriptor,
-                                 static_cast<uint16_t>(kDescriptorConfiguration << 8), 0,
-                                 static_cast<uint16_t>(total)};
-    auto gotConfiguration =
-        co_await controlTransfer(*device, getConfiguration, configuration.data());
-    if (!gotConfiguration.ok || (gotConfiguration.transferred < total)) {
-      failure = "it did not give its whole configuration: " + gotConfiguration.why();
-      (void)co_await releaseSlot(*device);
-      co_return nullptr;
-    }
-    device->configuration = configuration[5];
-    device->remoteWakeup = (configuration[7] & kConfigurationRemoteWakeup) != 0;
-
-    Interface *current = nullptr;
-    Endpoint *previousEndpoint = nullptr;
-    for (size_t at = 0; at + 2 <= total;) {
-      auto length = configuration[at];
-      auto type = configuration[at + 1];
-      if ((length < 2) || (at + length > total)) {
-        break;
+    // Every configuration the device offers, read in turn. One that cannot be read ends the list,
+    // unless it is the first.
+    std::vector<ConfigurationDescription> configurations;
+    auto offered = std::clamp<unsigned>(descriptor[17], 1, kMaximumConfigurations);
+    for (unsigned index = 0; index < offered; ++index) {
+      uint8_t header[9] = {};
+      auto value = static_cast<uint16_t>((kDescriptorConfiguration << 8) | index);
+      SetupPacket getHeader{0x80, kRequestGetDescriptor, value, 0, sizeof(header)};
+      auto gotHeader = co_await controlTransfer(*device, getHeader, header);
+      auto total = static_cast<size_t>(header[2] | (uint16_t{header[3]} << 8));
+      std::vector<uint8_t> bytes;
+      auto gotWhole = gotHeader;
+      if (gotHeader.ok && (gotHeader.transferred >= sizeof(header)) && (total >= sizeof(header)) &&
+          (total <= 4096)) {
+        bytes.resize(total);
+        SetupPacket getConfiguration{0x80, kRequestGetDescriptor, value, 0,
+                                     static_cast<uint16_t>(total)};
+        gotWhole = co_await controlTransfer(*device, getConfiguration, bytes.data());
       }
-      if ((type == kDescriptorInterface) && (length >= 9)) {
-        current = nullptr;
-        previousEndpoint = nullptr;
-        if (configuration[at + 3] == 0) {
-          device->interfaces.emplace_back();
-          current = &device->interfaces.back();
-          current->number = configuration[at + 2];
-          current->alternate = configuration[at + 3];
-          current->classCode = configuration[at + 5];
-          current->subclass = configuration[at + 6];
-          current->protocol = configuration[at + 7];
-        }
-      } else if ((type == kDescriptorEndpoint) && (length >= 7) && current) {
-        auto attributes = configuration[at + 3];
-        if ((attributes & 3) == kTransferIsochronous) {
-          previousEndpoint = nullptr;
-        } else {
-          device->endpoints.emplace_back();
-          auto &endpoint = device->endpoints.back();
-          endpoint.address = configuration[at + 2];
-          endpoint.attributes = attributes;
-          auto maximum = configuration[at + 4] | (uint16_t{configuration[at + 5]} << 8);
-          endpoint.maxPacket = maximum & 0x7ff;
-          endpoint.mult = static_cast<uint8_t>((maximum >> 11) & 3);
-          endpoint.interval = configuration[at + 6];
-          endpoint.dci = (endpoint.address & 0xf) * 2 + ((endpoint.address & 0x80) ? 1 : 0);
-          if (!endpoint.dci || (endpoint.dci >= 32) || !endpoint.ring.create(pool_)) {
-            failure = "an endpoint is invalid, or the DMA pool is full";
-            (void)co_await releaseSlot(*device);
-            co_return nullptr;
-          }
-          current->endpoints.push_back(endpoint.address);
-          previousEndpoint = &endpoint;
-        }
-      } else if ((type == kDescriptorSsCompanion) && (length >= 6) && previousEndpoint) {
-        previousEndpoint->maxBurst = configuration[at + 2];
-        previousEndpoint->mult = configuration[at + 3] & 3;
-        previousEndpoint->bytesPerInterval =
-            configuration[at + 4] | (uint16_t{configuration[at + 5]} << 8);
-      }
-      at += length;
-    }
-
-    unsigned entries = 1;
-    memset(device->inputContext.memory, 0, kPageSize);
-    inputContext(*device, 0)[1] = 1;
-    for (auto &endpoint : device->endpoints) {
-      // Here rather than where the endpoint descriptor was read, since a SuperSpeed companion
-      // descriptor follows its endpoint and gives how much one interval carries. A page covers any
-      // of that, and any report a class driver requests at once.
-      if (endpoint.pollsIndefinitely()) {
-        endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
-        endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
-        if (!endpoint.bounce.memory) {
-          failure = "the DMA pool is full";
+      ConfigurationDescription parsed;
+      if (bytes.empty() || !gotWhole.ok || (gotWhole.transferred < total) ||
+          !parseConfiguration(bytes.data(), total, parsed)) {
+        if (index == 0) {
+          failure = "it did not give its configuration descriptor: " + gotWhole.why();
           (void)co_await releaseSlot(*device);
           co_return nullptr;
         }
+        break;
       }
-      inputContext(*device, 0)[1] |= 1u << endpoint.dci;
-      entries = std::max(entries, endpoint.dci);
-      buildEndpointContext(*device, endpoint, inputContext(*device, endpoint.dci + 1));
+      configurations.push_back(std::move(parsed));
     }
-    buildSlotContext(*device, inputContext(*device, 1), entries);
-    auto configured = co_await command(
-        {device->inputContext.physical, 0, trbType(kTrbConfigureEndpoint) | (device->slot << 24)});
-    if (!configured.ok) {
-      failure = "configuring its endpoints failed with completion code " +
-                std::to_string(configured.code);
+
+    auto chosen = chooseConfiguration(device->deviceClass, configurations);
+    auto &configuration = configurations[chosen];
+    if (configurations.size() > 1) {
+      base::logInfo("%s: USB %04x:%04x offers %zu configurations; selecting value %u, whose first "
+                    "interface is %02x:%02x:%02x.",
+                    name_.c_str(), device->vendor, device->product, configurations.size(),
+                    configuration.value, configuration.firstClass, configuration.firstSubclass,
+                    configuration.firstProtocol);
+    }
+    device->configuration = configuration.value;
+    device->remoteWakeup = (configuration.attributes & kConfigurationRemoteWakeup) != 0;
+
+    for (auto &described : configuration.interfaces) {
+      auto &interface = device->interfaces.emplace_back();
+      interface.number = described.number;
+      for (auto &setting : described.alternates) {
+        auto &alternate = interface.alternates.emplace_back();
+        for (const auto &found : setting.endpoints) {
+          if (found.transferType() == kTransferIsochronous) {
+            continue;
+          }
+          auto &endpoint = device->endpoints.emplace_back();
+          endpoint.address = found.address;
+          endpoint.attributes = found.attributes;
+          endpoint.maxPacket = found.maxPacket;
+          endpoint.mult = found.mult;
+          endpoint.interval = found.interval;
+          endpoint.maxBurst = found.maxBurst;
+          endpoint.bytesPerInterval = found.bytesPerInterval;
+          endpoint.dci = (endpoint.address & 0xf) * 2 + ((endpoint.address & 0x80) ? 1 : 0);
+          if (!endpoint.dci || (endpoint.dci >= 32)) {
+            failure = "an endpoint is invalid";
+            (void)co_await releaseSlot(*device);
+            co_return nullptr;
+          }
+          alternate.endpoints.push_back(&endpoint);
+        }
+        alternate.description = std::move(setting);
+        if (alternate.description.setting == 0) {
+          interface.current = interface.alternates.size() - 1;
+        }
+      }
+
+      // Published by setting 0, which is what the device runs until told otherwise.
+      auto &selected = interface.alternates[interface.current];
+      interface.alternate = selected.description.setting;
+      interface.classCode = selected.description.classCode;
+      interface.subclass = selected.description.subclass;
+      interface.protocol = selected.description.protocol;
+      for (auto *endpoint : selected.endpoints) {
+        interface.endpoints.push_back(endpoint->address);
+      }
+    }
+
+    std::vector<Endpoint *> initial;
+    for (auto &interface : device->interfaces) {
+      for (auto *endpoint : interface.alternates[interface.current].endpoints) {
+        initial.push_back(endpoint);
+      }
+    }
+    if (!(co_await reconfigure(*device, {}, initial, false))) {
+      failure = "configuring its endpoints failed, or the DMA pool is full";
       (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
@@ -2986,14 +3169,7 @@ private:
         continue;
       }
 
-      auto pair = base::Channel::create();
-      auto service = std::make_unique<UsbService>(*this, device, interface);
-      auto server =
-          std::make_unique<rpc::UsbDevice::Server>(executor_, std::move(pair.first), *service);
-      server->onEnded([](void *state) { static_cast<UsbService *>(state)->ended(); },
-                      service.get());
-      server->start();
-
+      auto transport = serve(device, interface);
       auto request = manager_->publishRequest();
       request.setParent(node_);
       auto childName = name_ + "/port" + std::to_string(device.rootPort) + "/interface" +
@@ -3014,18 +3190,49 @@ private:
       request.setInterruptNumber(0);
       request.setInterruptFlags(0);
       request.setMessageRequester(0xffffffffu);
-      request.handles.transport = std::move(pair.second);
+      request.handles.transport = std::move(transport);
       auto response = co_await request.send();
       if (!response.ok()) {
         continue;
       }
       interface.publication = response.results().getDeviceId();
-      interface.server = usbServers_.size();
-      usbServices_.push_back(std::move(service));
-      usbServers_.push_back(std::move(server));
       ++published;
     }
     co_return published;
+  }
+
+  // Serves UsbDevice for one interface, and returns the client's end: the channel published for
+  // the interface, or one a driver opened through a sibling's openInterface.
+  base::Channel serve(Device &device, Interface &interface) {
+    auto pair = base::Channel::create();
+    auto service = std::make_unique<UsbService>(*this, device, interface);
+    auto server =
+        std::make_unique<rpc::UsbDevice::Server>(executor_, std::move(pair.first), *service);
+    server->onEnded([](void *state) { static_cast<UsbService *>(state)->ended(); }, service.get());
+    server->start();
+    interface.servers.push_back(usbServers_.size());
+    usbServices_.push_back(std::move(service));
+    usbServers_.push_back(std::move(server));
+    return std::move(pair.second);
+  }
+
+  // usb.capnp's openInterface: another interface of the same device, for a driver whose function
+  // spans interfaces. Refused while a driver holds it, as Linux's usb_driver_claim_interface is.
+  SystemCallError openInterface(Device &device, uint8_t number, base::Channel &opened) {
+    if (!device.connected) {
+      return SystemCallError::kCanceled;
+    }
+    for (auto &interface : device.interfaces) {
+      if (interface.number != number) {
+        continue;
+      }
+      if (interface.claimed) {
+        return SystemCallError::kNotReady;
+      }
+      opened = serve(device, interface);
+      return SystemCallError::kSuccess;
+    }
+    return SystemCallError::kNotFound;
   }
 
   // Counts a transfer or command under way, for suspend to wait out.
@@ -3188,8 +3395,7 @@ private:
   uint8_t *memory_ = nullptr;
 };
 
-base::rpc::Handled UsbService::info(InfoContext context) {
-  auto result = context.results().initInterface();
+void UsbService::describe(::UsbInterface::Builder result) {
   result.setDeviceVendor(device_.vendor);
   result.setDeviceProduct(device_.product);
   result.setDeviceRelease(device_.release);
@@ -3200,9 +3406,13 @@ base::rpc::Handled UsbService::info(InfoContext context) {
   result.setConfiguration(device_.configuration);
   result.setInterfaceNumber(interface_.number);
   result.setAlternateSetting(interface_.alternate);
-  result.setInterfaceClass(interface_.classCode);
-  result.setInterfaceSubclass(interface_.subclass);
-  result.setInterfaceProtocol(interface_.protocol);
+
+  // The current setting's class: a setting may differ from setting 0, which the interface was
+  // published by.
+  const auto &selected = interface_.alternates[interface_.current].description;
+  result.setInterfaceClass(selected.classCode);
+  result.setInterfaceSubclass(selected.subclass);
+  result.setInterfaceProtocol(selected.protocol);
   switch (device_.speed) {
   case 1:
     result.setSpeed(::UsbSpeed::FULL);
@@ -3235,6 +3445,17 @@ base::rpc::Handled UsbService::info(InfoContext context) {
     endpoints[i].setMult(endpoint->mult);
     endpoints[i].setBytesPerInterval(endpoint->bytesPerInterval);
   }
+
+  result.setDescriptors(
+      capnp::Data::Reader(selected.descriptors.data(), selected.descriptors.size()));
+  auto settings = result.initAlternateSettings(static_cast<unsigned>(interface_.alternates.size()));
+  for (unsigned i = 0; i < interface_.alternates.size(); ++i) {
+    settings.set(i, interface_.alternates[i].description.setting);
+  }
+}
+
+base::rpc::Handled UsbService::info(InfoContext context) {
+  describe(context.results().initInterface());
   context.reply();
   co_return;
 }
@@ -3335,6 +3556,31 @@ base::rpc::Handled UsbService::allowSuspend(AllowSuspendContext context) {
     context.fail(SystemCallError::kCanceled);
     co_return;
   }
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled UsbService::selectAlternate(SelectAlternateContext context) {
+  controller_.claim(interface_);
+  auto status =
+      co_await controller_.selectAlternate(device_, interface_, context.params().getSetting());
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  describe(context.results().initInterface());
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled UsbService::openInterface(OpenInterfaceContext context) {
+  base::Channel opened;
+  auto status = controller_.openInterface(device_, context.params().getNumber(), opened);
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  context.handles.device = std::move(opened);
   context.reply();
   co_return;
 }

@@ -812,21 +812,42 @@ their own, and never time out: an interrupt IN stays pending until the device re
 so a deadline would abandon a queued TRB the controller still owns, and a device-wide
 lock would let one waiting endpoint block every other transfer to the same device. A
 bulk IN transfer the class driver marks `patient` waits the same way, for a device that
-sends when it has something, as a Bluetooth controller sends ACL data: its endpoint is
-given a page and a lock of its own at its first patient transfer, and from then on moves
-at most a page a transfer ([usb.capnp](usb.capnp)). Suspend leaves such a transfer
-pending, and resume queues it again, as it does an interrupt poll. Only the Bluetooth
-driver's USB transport asks for one, which QEMU cannot run, so the patient path runs
-only on real hardware.
+sends when it has something, as a Bluetooth controller sends ACL data and a network
+adapter frames: its endpoint is given a buffer and a lock of its own at its first patient
+transfer, a page or that transfer's length if longer, up to 64 KiB, and from then on moves
+at most that much a transfer ([usb.capnp](usb.capnp)). Suspend leaves such a transfer
+pending, and resume queues it again, as it does an interrupt poll. The Bluetooth driver's
+USB transport and [UsbEthernet](ethernet.md#usb-adapters) ask for them; QEMU runs only
+UsbEthernet's.
 
 The driver performs standardized xHCI firmware ownership handoff and rejects a
 controller that does not release ownership. A low- or full-speed device's control
 packets are 8 to 64 bytes, and one larger than the controller expects is an error, so
 the driver reads the first 8 bytes of its device descriptor, which fit any size, and
 sets the size they give before reading the rest; QEMU's devices do not hold a host to
-the size, so only real ones show it. It selects a usable configuration with
-alternate setting zero. Hub support covers USB 2 and SuperSpeed hubs, nested routing
-and recursive disconnect within the xHCI depth limit.
+the size, so only real ones show it. Hub support covers USB 2 and SuperSpeed hubs,
+nested routing and recursive disconnect within the xHCI depth limit.
+
+Of a device's configurations, the driver reads up to eight and selects one as Linux does
+when no driver of the device's own chooses (`usb_choose_configuration`): the first whose
+first interface is not vendor-specific, passing over a first configuration that is only
+Microsoft's RNDIS or ActiveSync when there are others, and otherwise the first. Linux's
+check of the configuration's power against the port's budget is left out. A Realtek
+RTL8153 adapter's vendor configuration comes first and its CDC Ethernet second, so it
+runs CDC Ethernet, as it would on Linux without `r8152`; the parsing and the choice are
+tested on the build machine ([configuration_test.cpp](xhci/configuration_test.cpp)). Every
+interface starts in alternate setting 0 and is published by that setting's class. A class
+driver selects another with `UsbDevice.selectAlternate`: the controller drops the old
+setting's endpoints and adds the new one's in one Configure Endpoint command, then the
+device is sent Set_Interface, as Linux's `usb_set_interface` orders them, and a transfer
+pending on an old endpoint is stopped and ends with kCanceled, as Linux kills a URB left on
+one. After a controller reset, resume selects the configuration again and then each
+setting class drivers had chosen. A function spanning interfaces, as CDC's communication
+and data interfaces do, is driven by binding one and reaching the other through
+`UsbDevice.openInterface`, which refuses an interface another driver holds, as Linux's
+`usb_driver_claim_interface` does. `UsbInterface.descriptors` carries the class- and
+vendor-specific descriptors after the interface descriptor, such as CDC's functional
+descriptors and the HID descriptor UsbHid reads its report descriptor's length from.
 
 UsbStorage handles `usb-class:08:06:50` (SCSI transparent, Bulk-Only Transport),
 publishes LUN 0 as Block, and validates command/status wrappers. It supports capacity,

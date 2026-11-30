@@ -39,9 +39,7 @@ constexpr uint16_t kReportOutput = 2;
 constexpr uint16_t kReportFeature = 3;
 
 constexpr uint8_t kDescriptorDevice = 1;
-constexpr uint8_t kDescriptorConfiguration = 2;
 constexpr uint8_t kDescriptorString = 3;
-constexpr uint8_t kDescriptorInterface = 4;
 constexpr uint8_t kDescriptorHid = 0x21;
 constexpr uint8_t kDescriptorReport = 0x22;
 
@@ -125,44 +123,21 @@ base::Async<bool> Interface::clearHalt() {
   co_return response.ok();
 }
 
-base::Async<size_t> Interface::reportDescriptorLength() {
-  // The interface does not give its report descriptor's length; the HID descriptor does, as a class
-  // descriptor inside the configuration, which the xHCI driver does not publish. So the
-  // configuration is read again here and walked to this interface.
-  auto header = co_await control(0x80, kRequestGetDescriptor, kDescriptorConfiguration << 8, 0,
-                                 kControlOffset, 4);
-  if (!header.ok() || (header.transferred < 4)) {
-    co_return 0;
-  }
-
-  auto *bytes = memory_ + kControlOffset;
-  auto total = static_cast<size_t>(bytes[2] | (uint16_t{bytes[3]} << 8));
-  if ((total < 4) || (total > kControlSize)) {
-    co_return 0;
-  }
-
-  auto whole = co_await control(0x80, kRequestGetDescriptor, kDescriptorConfiguration << 8, 0,
-                                kControlOffset, total);
-  if (!whole.ok() || (whole.transferred < total)) {
-    co_return 0;
-  }
-
-  bool inside = false;
-  for (size_t at = 0; at + 2 <= total;) {
+// The interface does not give its report descriptor's length; its HID descriptor does, a class
+// descriptor among those that follow the interface's in the configuration, which Xhci passes on.
+size_t Interface::reportDescriptorLength(const uint8_t *bytes, size_t size) {
+  for (size_t at = 0; at + 2 <= size;) {
     auto length = static_cast<size_t>(bytes[at]);
-    auto type = bytes[at + 1];
-    if ((length < 2) || (at + length > total)) {
+    if ((length < 2) || (at + length > size)) {
       break;
     }
 
-    if ((type == kDescriptorInterface) && (length >= 9)) {
-      inside = (bytes[at + 2] == number_) && (bytes[at + 3] == 0);
-    } else if (inside && (type == kDescriptorHid) && (length >= 9)) {
+    if ((bytes[at + 1] == kDescriptorHid) && (length >= 9)) {
       auto described = static_cast<size_t>(bytes[at + 5]);
       for (size_t i = 0; (i < described) && (6 + i * 3 + 2 < length); ++i) {
         if (bytes[at + 6 + i * 3] == kDescriptorReport) {
-          co_return static_cast<size_t>(bytes[at + 7 + i * 3] |
-                                        (uint16_t{bytes[at + 8 + i * 3]} << 8));
+          return static_cast<size_t>(bytes[at + 7 + i * 3] |
+                                     (uint16_t{bytes[at + 8 + i * 3]} << 8));
         }
       }
     }
@@ -170,7 +145,7 @@ base::Async<size_t> Interface::reportDescriptorLength() {
     at += length;
   }
 
-  co_return 0;
+  return 0;
 }
 
 base::Async<bool> Interface::readReportDescriptor(size_t length) {
@@ -257,6 +232,8 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   release_ = interface.getDeviceRelease();
   number_ = interface.getInterfaceNumber();
   subclass_ = interface.getInterfaceSubclass();
+  auto classDescriptors = interface.getDescriptors();
+  auto described = reportDescriptorLength(classDescriptors.begin(), classDescriptors.size());
 
   for (auto endpoint : interface.getEndpoints()) {
     if (((endpoint.getAttributes() & 3) == kTransferInterrupt) && (endpoint.getAddress() & 0x80)) {
@@ -284,7 +261,6 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
     co_return false;
   }
 
-  auto described = co_await reportDescriptorLength();
   if (!described || !(co_await readReportDescriptor(described))) {
     base::logWarning("%s gave no report descriptor this driver can read.", name_.c_str());
     co_return false;
@@ -295,8 +271,8 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
 }
 
 // The name is as Linux names a HID device: the product string, after the manufacturer's unless the
-// product already starts with it. Each descriptor is read at its exact length, its header first, as
-// the configuration is, rather than by asking for more than it holds.
+// product already starts with it. Each descriptor is read at its exact length, its header first,
+// rather than by asking for more than it holds.
 base::Async<bool> Interface::readStrings() {
   auto *bytes = memory_ + kControlOffset;
   auto device = co_await control(0x80, kRequestGetDescriptor, kDescriptorDevice << 8, 0,

@@ -21,8 +21,11 @@ struct UsbEndpoint {
   bytesPerInterval @6 :UInt16;
 }
 
-# One configured USB interface. Device-wide identity is repeated because an interface is the unit
-# published to a class driver and may be reached without any sibling interface being bound.
+# One interface of the configuration Xhci selected, in its current alternate setting. Device-wide
+# identity is repeated because an interface is the unit published to a class driver and may be
+# reached without any sibling interface being bound. Of a device's configurations, Xhci selects the
+# first whose first interface is not vendor-specific, passing over a first that is only RNDIS, as
+# Linux does without a driver of the device's own: so a Realtek adapter runs CDC Ethernet.
 struct UsbInterface {
   deviceVendor       @0 :UInt16;
   deviceProduct      @1 :UInt16;
@@ -38,7 +41,19 @@ struct UsbInterface {
   interfaceClass     @11 :UInt8;
   interfaceSubclass  @12 :UInt8;
   interfaceProtocol  @13 :UInt8;
+
+  # The current setting's endpoints, isochronous ones left out.
   endpoints          @14 :List(UsbEndpoint);
+
+  # Every descriptor that follows the current setting's interface descriptor in the configuration,
+  # up to the next interface descriptor, in order, but for its endpoint descriptors and their
+  # SuperSpeed companions, which `endpoints` gives, and interface association descriptors: the
+  # class- and vendor-specific ones, such as CDC's functional descriptors and HID's class
+  # descriptor.
+  descriptors        @15 :Data;
+
+  # The interface's alternate settings, by number, in the order the configuration lists them.
+  alternateSettings  @16 :List(UInt8);
 }
 
 # The transport xHCI gives to one interface driver. Buffers are copied through controller-owned
@@ -63,10 +78,11 @@ interface UsbDevice {
   #
   # A control or bulk transfer fails with kTimedOut after five seconds. An interrupt transfer has no
   # deadline, and neither does a bulk IN transfer that is `patient`, for a device that sends when it
-  # has something, as a Bluetooth controller sends ACL data: it waits until the device sends, and
-  # removing the device ends it with kCanceled. A patient transfer copies through a page of the
-  # endpoint's own, so it moves at most a page, and from then on so does every transfer on that
-  # endpoint; it holds up no other endpoint. `patient` means nothing for other endpoints.
+  # has something, as a Bluetooth controller sends ACL data or a network adapter frames: it waits
+  # until the device sends, and removing the device ends it with kCanceled. A patient transfer
+  # copies through a buffer of the endpoint's own, which the first patient transfer sizes, a page or
+  # its length if longer, up to 64 KiB; from then on every transfer on that endpoint moves at most
+  # that much. It holds up no other endpoint. `patient` means nothing for other endpoints.
   #
   # A stall fails with kNotReady and leaves the endpoint halted until `clearHalt`. Another error,
   # such as a transaction error, fails with kUnexpected, and the next transfer on the endpoint runs.
@@ -91,4 +107,20 @@ interface UsbDevice {
   # devices are suspended. `allowed` false resumes a device suspended meanwhile, and replies once it
   # runs; kCanceled if it is gone.
   allowSuspend @4 (allowed :Bool) -> ();
+
+  # Selects one of the interface's alternate settings (USB 2.0, 9.4.10), and answers with the
+  # interface as it now is, whose endpoints are the new setting's. Every interface starts in setting
+  # 0, and a CDC data interface, for one, has its endpoints only in setting 1. A transfer pending on
+  # an endpoint of the setting being replaced ends with kCanceled, as one waiting to start on it
+  # does, and the device's data toggles start again. Selecting the current setting again does the
+  # same. kInvalid for a setting the interface does not have, kNotReady if the device stalled the
+  # request, and the interface then stays in its old setting.
+  selectAlternate @5 (setting :UInt8) -> (interface :UsbInterface);
+
+  # Opens another interface of the same device, for a driver whose function spans interfaces: a CDC
+  # network function's data interface, which its communication interface's Union descriptor names.
+  # The channel speaks UsbDevice for that interface, which is published on its own as well. kNotReady
+  # while a driver holds the interface, having called it for more than `info`; kNotFound if the
+  # configuration has no such interface.
+  openInterface @6 (number :UInt8) -> (device :UInt32 $Rpc.handle(channel));
 }

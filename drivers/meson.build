@@ -18,7 +18,7 @@ program_sources += {
   'AtaDisk': files('ahci/atadisk.cpp'),
   'Nvme': files('nvme/nvme.cpp', 'block/buffers.cpp'),
   'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
-  'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
+  'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp', 'xhci/configuration.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp', 'block/buffers.cpp'),
   # The HID transport for USB, which publishes each HID interface as a HID device for the class
   # drivers below and for programs; see drivers/i2c.md#hid-devices. hid/functions.cpp serves each
@@ -332,6 +332,15 @@ hid_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('HID reports', hid_test)
+
+# Configuration descriptors and which configuration Xhci selects, against descriptors devices sent.
+xhci_configuration_test = executable(
+  'xhci-configuration-test',
+  files('xhci/configuration_test.cpp', 'xhci/configuration.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('USB configurations', xhci_configuration_test)
 
 # The AtomBIOS interpreter, on images built by the test. See drivers/amdgpu/README.md.
 atom_test = executable(

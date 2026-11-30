@@ -94,6 +94,7 @@ public:
 
   uint64_t physical() const { return allocation_.physical; }
   bool cycle() const { return cycle_; }
+  bool created() const { return trbs_ != nullptr; }
 
   // A TR dequeue pointer as Set TR Dequeue Pointer takes it, the cycle state in bit 0: for the TRB
   // enqueue returned `trb` for, or for where the next will go.
