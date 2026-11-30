@@ -90,6 +90,38 @@ hyprland() {
   pgrep -x Hyprland > /dev/null && as_user hyprctl -i 0 "$@"
 }
 
+# Hyprland reads its configuration in its own language or in Lua, and hyprctl's dispatch and keyword
+# speak the same one: with Lua, dispatch evaluates hl.dispatch(<argument>) and keyword is refused for
+# eval. Each of these tries the original form, and the Lua one when Hyprland rejects that.
+hyprland_dpms() {
+  local answer
+  answer=$(hyprland dispatch dpms "$1" 2>&1)
+  echo "$answer"
+  case "$answer" in
+    *"expected near"*|*"hl.dispatch"*)
+      hyprland dispatch "hl.dsp.dpms({ action = \"$1\" })" 2>&1 ;;
+  esac
+}
+
+hyprland_vrr() {
+  local answer
+  answer=$(hyprland keyword misc:vrr "$1" 2>&1)
+  echo "$answer"
+  case "$answer" in
+    *"non-legacy"*|*"eval"*) hyprland eval "hl.config({ misc = { vrr = $1 } })" 2>&1 ;;
+  esac
+}
+
+# The VRR setting as getoption reports it, under either name.
+hyprland_vrr_option() {
+  local answer
+  answer=$(hyprland getoption misc:vrr "$@" 2>&1)
+  case "$answer" in
+    *int*) echo "$answer" ;;
+    *) hyprland getoption misc.vrr "$@" 2>&1 ;;
+  esac
+}
+
 # Leaves tracing, PCI binding, DRM's logging and the panel as they were, however the script ends.
 drm_debug=/sys/module/drm/parameters/debug
 original_debug=$(cat "$drm_debug" 2>/dev/null || echo 0)
@@ -109,8 +141,8 @@ restore() {
   [ -w "$drm_debug" ] && echo "$original_debug" > "$drm_debug"
   [ -n "$follower" ] && kill "$follower" 2>/dev/null
   [ -n "$original_brightness" ] && echo "$original_brightness" > "$backlight/brightness"
-  [ -n "$original_vrr" ] && hyprland keyword misc:vrr "$original_vrr" > /dev/null
-  hyprland dispatch dpms on > /dev/null 2>&1
+  [ -n "$original_vrr" ] && hyprland_vrr "$original_vrr" > /dev/null
+  hyprland_dpms on > /dev/null 2>&1
 }
 trap restore EXIT
 
@@ -262,7 +294,7 @@ snapshot() {
   have drm_info && capture "$stage/drm-info.json" drm_info -j
   if pgrep -x Hyprland > /dev/null; then
     capture "$stage/hyprland-monitors.txt" hyprland monitors all
-    capture "$stage/hyprland-vrr.txt" hyprland getoption misc:vrr
+    capture "$stage/hyprland-vrr.txt" hyprland_vrr_option
   fi
   capture "$stage/dmesg.txt" sh -c "dmesg | grep -iE 'xe |xe:|i915|drm|psr|edp|backlight|dmc|guc|huc|gsc|panel'"
 }
@@ -380,19 +412,16 @@ if [ -e "/sys/bus/pci/devices/$gpu/driver" ]; then
     start_log blank-dmesg.txt
     start_trace
     marker "dpms off"
-    hyprland dispatch dpms off >> blank-hyprctl.txt 2>&1
+    hyprland_dpms off >> blank-hyprctl.txt 2>&1
     sleep 2
     panel_state blank-check.txt "after dpms off"
     if grep -q 'dpmsStatus: 1' blank-check.txt; then
-      echo "Hyprland still shows the panel on; asking for eDP-1 by name." | tee -a blank-check.txt
-      hyprland dispatch dpms off eDP-1 >> blank-hyprctl.txt 2>&1
-      sleep 2
-      panel_state blank-check.txt "after dpms off eDP-1"
+      echo "Hyprland still shows the panel on; see blank-hyprctl.txt." | tee -a blank-check.txt
     fi
     sleep 3
     snapshot blanked
     marker "dpms on"
-    hyprland dispatch dpms on >> blank-hyprctl.txt 2>&1
+    hyprland_dpms on >> blank-hyprctl.txt 2>&1
     sleep 3
     panel_state blank-check.txt "after dpms on"
     marker "lit again"
@@ -400,18 +429,18 @@ if [ -e "/sys/bus/pci/devices/$gpu/driver" ]; then
     stop_log
 
     echo "Turning variable refresh on for 10 seconds, with tracing on; don't touch anything."
-    original_vrr=$(hyprland getoption misc:vrr -j | sed -n 's/.*"int": *\([0-9-]*\).*/\1/p')
+    original_vrr=$(hyprland_vrr_option -j | sed -n 's/.*"int": *\([0-9-]*\).*/\1/p')
     start_log vrr-dmesg.txt
     start_trace
     marker "vrr on"
-    hyprland keyword misc:vrr 1 >> vrr-hyprctl.txt 2>&1
+    hyprland_vrr 1 >> vrr-hyprctl.txt 2>&1
     sleep 2
-    capture vrr-check.txt hyprland getoption misc:vrr
+    capture vrr-check.txt hyprland_vrr_option
     grep -q 'int: 1' vrr-check.txt || echo "Hyprland did not take misc:vrr 1; see vrr-hyprctl.txt." | tee -a vrr-check.txt
     sleep 8
     snapshot vrr-on
     marker "vrr restored to ${original_vrr:-0}"
-    hyprland keyword misc:vrr "${original_vrr:-0}" >> vrr-hyprctl.txt 2>&1
+    hyprland_vrr "${original_vrr:-0}" >> vrr-hyprctl.txt 2>&1
     sleep 3
     stop_trace vrr
     stop_log
