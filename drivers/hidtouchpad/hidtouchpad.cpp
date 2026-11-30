@@ -194,23 +194,32 @@ private:
   BoundDevice &device_;
 };
 
-// Without this a Precision Touchpad reports through its mouse collection, as relative motion. It
-// forgets with its power, so it is asked again after waking from suspend.
-base::Async<bool> selectInputMode(BoundDevice &device) {
-  auto mode = device.layout.inputModeReport();
-  if (!mode) {
-    co_return true;
-  }
-
-  auto body = device.layout.inputModeBody();
+base::Async<bool> setFeature(BoundDevice &device, uint8_t report, std::vector<uint8_t> body,
+                             const char *what) {
   auto request = device.hid.setFeatureRequest();
-  request.setReportId(*mode);
+  request.setReportId(report);
   request.setReport(capnp::Data::Reader(body.data(), body.size()));
   auto answer = co_await request.send();
   if (!answer.ok()) {
-    base::logError("%s did not accept the touchpad input mode.", device.name.c_str());
+    base::logError("%s did not accept the touchpad %s.", device.name.c_str(), what);
   }
   co_return answer.ok();
+}
+
+// Without Input Mode a Precision Touchpad reports through its mouse collection, as relative motion,
+// and Selective Reporting has it report the surface's contacts and the button, which it may
+// otherwise leave off. It forgets both with its power, so they are set again after waking.
+base::Async<bool> selectModes(BoundDevice &device) {
+  auto sent = true;
+  if (auto mode = device.layout.inputModeReport()) {
+    sent = co_await setFeature(device, *mode, device.layout.inputModeBody(), "input mode");
+  }
+  if (auto selective = device.layout.selectiveReportingReport()) {
+    sent = co_await setFeature(device, *selective, device.layout.selectiveReportingBody(),
+                               "selective reporting") &&
+           sent;
+  }
+  co_return sent;
 }
 
 class TouchpadDeviceServer : public rpc::DeviceProvider::Service {
@@ -239,8 +248,8 @@ public:
     co_return;
   }
 
-  // The device holds nothing this driver needs back but its input mode; its HID transport was
-  // resumed first.
+  // The device holds nothing this driver needs back but its modes; its HID transport was resumed
+  // first.
   // As a mouse, a touchpad must not wake the machine; see HidPointer.
   base::rpc::Handled suspend(SuspendContext context) override {
     context.results().setWake(::Wake::NEVER);
@@ -250,7 +259,7 @@ public:
 
   base::rpc::Handled resume(ResumeContext context) override {
     if (device_.online) {
-      (void)co_await selectInputMode(device_);
+      (void)co_await selectModes(device_);
     }
     context.reply();
     co_return;
@@ -303,7 +312,7 @@ public:
       }
     }
 
-    (void)co_await selectInputMode(*device);
+    (void)co_await selectModes(*device);
 
     device->online = true;
     executor_.spawn(pump(*device));

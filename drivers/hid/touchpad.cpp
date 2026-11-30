@@ -199,12 +199,21 @@ bool TouchpadLayout::describe(const ReportMap &reports) {
       continue;
     }
 
-    // Input Mode belongs to the Device Configuration collection rather than the touch pad's, so it
-    // is accepted anywhere.
+    // Input Mode and Selective Reporting belong to the Device Configuration collection rather than
+    // the touch pad's, so they are accepted anywhere. A report count above one with the one usage
+    // repeats it, which is how some pads come to declare two Input Mode fields; the first is kept.
     if (field.usage == kUsageInputMode) {
-      inputMode_ = field;
-      hasInputMode_ = true;
-      inputModeLength_ = reports.featureLength(field.reportId);
+      if (!hasInputMode_) {
+        inputMode_ = field;
+        hasInputMode_ = true;
+        inputModeLength_ = reports.featureLength(field.reportId);
+      }
+    } else if ((field.usage == kUsageSurfaceSwitch) && !hasSurfaceSwitch_) {
+      surfaceSwitch_ = field;
+      hasSurfaceSwitch_ = true;
+    } else if ((field.usage == kUsageButtonSwitch) && !hasButtonSwitch_) {
+      buttonSwitch_ = field;
+      hasButtonSwitch_ = true;
     } else if ((field.usage == kUsageContactCountMaximum) &&
                within(reports, field.collection, application)) {
       countMaximum_ = field;
@@ -215,7 +224,37 @@ bool TouchpadLayout::describe(const ReportMap &reports) {
     }
   }
 
+  // The switches share a report; a button switch elsewhere than the surface switch is left alone.
+  if (hasSurfaceSwitch_ && hasButtonSwitch_ &&
+      (buttonSwitch_.reportId != surfaceSwitch_.reportId)) {
+    hasButtonSwitch_ = false;
+  }
+  if (auto report = selectiveReportingReport()) {
+    selectiveReportingLength_ = reports.featureLength(*report);
+  }
+
   return true;
+}
+
+std::optional<uint8_t> TouchpadLayout::selectiveReportingReport() const {
+  if (hasSurfaceSwitch_) {
+    return surfaceSwitch_.reportId;
+  }
+  if (hasButtonSwitch_) {
+    return buttonSwitch_.reportId;
+  }
+  return std::nullopt;
+}
+
+std::vector<uint8_t> TouchpadLayout::selectiveReportingBody() const {
+  std::vector<uint8_t> body(selectiveReportingLength_, 0);
+  if (hasSurfaceSwitch_) {
+    setField(surfaceSwitch_, 1, body);
+  }
+  if (hasButtonSwitch_) {
+    setField(buttonSwitch_, 1, body);
+  }
+  return body;
 }
 
 std::optional<uint8_t> TouchpadLayout::inputModeReport() const {

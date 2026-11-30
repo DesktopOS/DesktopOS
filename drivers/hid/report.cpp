@@ -330,26 +330,33 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
 
       if (field.variable) {
         // One control per slot. Where the descriptor lists fewer usages than slots, the last one
-        // covers the rest, as the specification requires.
+        // covers the rest, as the specification requires, and those slots are one field of that
+        // many values: a vendor's blob of hundreds of bytes under one usage, as touchpads' feature
+        // reports carry, would otherwise be hundreds of fields.
         for (unsigned i = 0; i < global.reportCount; ++i) {
           if (fields.size() >= kMaximumFields) {
             return false;
           }
           uint32_t usage = 0;
+          auto repeated = false;
           if (i < local.usages.size()) {
             usage = local.usages[i];
           } else if (local.hasRange) {
             usage = std::min(local.usageMinimum + i, local.usageMaximum);
-          } else if (!local.usages.empty()) {
-            usage = local.usages.back();
+          } else {
+            usage = local.usages.empty() ? 0 : local.usages.back();
+            repeated = true;
           }
 
           auto one = field;
           one.usagePage = static_cast<uint16_t>(usage >> 16);
           one.usage = usage & 0xffff;
           one.offset = bits + i * global.reportSize;
-          one.count = 1;
+          one.count = repeated ? global.reportCount - i : 1;
           fields.push_back(one);
+          if (repeated) {
+            break;
+          }
         }
       } else if (fields.size() < kMaximumFields) {
         // An array: each slot holds the usage of something active.

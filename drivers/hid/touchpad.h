@@ -30,6 +30,8 @@ constexpr uint16_t kUsageInputMode = 0x52;
 constexpr uint16_t kUsageContactCount = 0x54;
 constexpr uint16_t kUsageContactCountMaximum = 0x55;
 constexpr uint16_t kUsageScanTime = 0x56;
+constexpr uint16_t kUsageSurfaceSwitch = 0x57;
+constexpr uint16_t kUsageButtonSwitch = 0x58;
 constexpr uint16_t kUsagePadType = 0x59;
 
 // The Input Mode that makes a Precision Touchpad report contacts rather than act as a mouse.
@@ -78,8 +80,16 @@ public:
   uint8_t reportId() const { return reportId_; }
 
   // The Input Mode feature, if the device has one: its report ID and a body that selects contacts.
+  // A device declaring several Input Mode fields has the first set, as Linux's hid-multitouch does,
+  // since some ignore a value written to a later one.
   std::optional<uint8_t> inputModeReport() const;
   std::vector<uint8_t> inputModeBody() const;
+
+  // The Selective Reporting feature, if the device has one: its report ID and a body that turns on
+  // both the surface's contacts and the button, as Windows and Linux leave a Precision Touchpad.
+  // Only the switches in the surface switch's report are set.
+  std::optional<uint8_t> selectiveReportingReport() const;
+  std::vector<uint8_t> selectiveReportingBody() const;
 
   // The feature report holding the contact count maximum and pad type, if any.
   std::optional<uint8_t> capabilitiesReport() const;
@@ -122,6 +132,11 @@ private:
   Field inputMode_;
   bool hasInputMode_ = false;
   size_t inputModeLength_ = 0;
+  Field surfaceSwitch_;
+  Field buttonSwitch_;
+  bool hasSurfaceSwitch_ = false;
+  bool hasButtonSwitch_ = false;
+  size_t selectiveReportingLength_ = 0;
   Field countMaximum_;
   Field padType_;
   bool hasCountMaximum_ = false;

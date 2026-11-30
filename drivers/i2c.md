@@ -197,8 +197,14 @@ in it, so both pointer drivers of a device with two mouse collections would read
 The transports and class drivers share [report.cpp](hid/report.cpp), which parses input, output
 and feature fields, every collection with its parent, and each field's collection, physical extent
 and unit, and the decoders beside it for touchpads, pointers and keyboards. They are tested on
-the build machine (`meson test "HID reports"`) against the EliteBook touchpad's descriptor and
-reports, a Logitech MX Master 3S's, and descriptors written out by hand. The transports also share
+the build machine (`meson test "HID reports"`) against the EliteBook's and the XPS 13's touchpads'
+descriptors and reports, a Logitech MX Master 3S's, and descriptors written out by hand.
+
+A variable item whose report count runs past its usages repeats the last usage, as the
+specification says, and those slots become one field holding that many values rather than a
+field each: the XPS 13's touchpad declares vendor feature reports of 256 and 736 bytes under one
+usage apiece, which as single-value fields would pass the parser's bound of 512 fields and fail
+the whole descriptor. The transports also share
 [functions.cpp](hid/functions.cpp), which serves each function to its class driver and to programs.
 
 ## Programs
@@ -243,12 +249,15 @@ Precision Touchpad, and publishes the class `touchpad` ([touchpad.capnp](touchpa
 [touchpad.cpp](hid/touchpad.cpp) finds the layout: the input report carrying the touch pad
 collection's finger slots, each a logical collection with a tip switch, confidence,
 contact identifier and position, then the contact count, scan time and button. It also finds
-the Input Mode feature, which may be anywhere in the descriptor, and the contact count
-maximum and pad type.
+the Input Mode and Selective Reporting features, which may be anywhere in the descriptor, and
+the contact count maximum and pad type.
 
-At bind the driver reads the capabilities feature, then sets Input Mode to 3 so the device
-reports contacts rather than mouse motion. A device that has no Input Mode feature is left
-as it is.
+At bind, and again after waking, the driver reads the capabilities feature, then sets Input
+Mode to 3 so the device reports contacts rather than mouse motion, and sets Selective
+Reporting's surface and button switches so it reports both, as Windows and Linux do. A
+device without one of those features is left as it is. A device declaring two Input Mode
+fields, as the XPS 13's does with one usage and a report count of two, has the first set,
+as Linux's hid-multitouch sets it.
 
 It reports frames, not motion: every contact in view with its identifier, position in device
 units, whether it is touching, and whether the device judged it a finger rather than a palm.
@@ -260,7 +269,8 @@ count is dropped. Frame times come from the device's 16-bit scan time, which wra
 
 `describe` gives the surface in device units and micrometers. The EliteBook's is 1274 × 673
 units over 106 × 56 mm, five contacts, and a clickpad: pad type 0, so the whole surface is
-the button.
+the button. The XPS 13's Goodix pad (`27c6:0d4c`) is 3638 × 2064 units over 117.9 × 67.1 mm,
+five contacts, and a clickpad.
 
 The compositor interprets contacts as pointer input and workspace swipes; see
 [Input devices](../services/windows.md#input-devices) for gesture behavior and settings.

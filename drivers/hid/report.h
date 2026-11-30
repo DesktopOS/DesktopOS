@@ -42,9 +42,10 @@ constexpr uint32_t kUsageAcPan = 0x0238;
 
 // One bit range in a report.
 //
-// A variable field is one control, identified by `usage`. An array field has `count` slots, each
-// holding the usage of something active, which is how keyboards report pressed keys; `usageMinimum`
-// to `usageMaximum` bounds the values.
+// A variable field is one control, identified by `usage`, or `count` of them where the descriptor's
+// last usage covered the slots after it, as a vendor's blob of bytes does. An array field has
+// `count` slots, each holding the usage of something active, which is how keyboards report pressed
+// keys; `usageMinimum` to `usageMaximum` bounds the values.
 struct Field {
   uint8_t reportId = 0;
   uint16_t usagePage = 0;
