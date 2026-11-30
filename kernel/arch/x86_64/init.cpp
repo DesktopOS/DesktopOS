@@ -272,7 +272,9 @@ static void initializeProcessor() {
         Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
 
     currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
-    invokeScheduler(-1);
+
+    // Never back here: the startup trampoline that called this has nothing after the call.
+    scheduleFromBoot("An application processor was never scheduled");
   }
 }
 

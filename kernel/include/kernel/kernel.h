@@ -251,6 +251,13 @@ Thread *currentThread();
 int idleThread(void *context);
 void ipiCall(IpiFunction function, void *context = nullptr);
 void invokeScheduler(int number);
+
+// Starts the scheduler on this processor at the end of its boot, which never returns here, and
+// panics with `failure` if it does not start within a second. The request is an interrupt the
+// processor sends itself, which need not have arrived when the instruction sending it has retired:
+// an x2APIC's command register is a model-specific register, whose write does not wait for
+// delivery. Interrupts must be enabled.
+[[noreturn]] void scheduleFromBoot(const char *failure);
 void kernelThreadStart();
 ProcessorControlBlock *pcb(int number);
 

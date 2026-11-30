@@ -190,8 +190,7 @@ void applicationProcessorStartup() {
 
   currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
 
-  invokeScheduler(-1);
-  panic("An application processor was never scheduled");
+  scheduleFromBoot("An application processor was never scheduled");
 }
 
 void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCall,

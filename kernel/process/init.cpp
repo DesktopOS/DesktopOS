@@ -8,6 +8,21 @@
  **********************************************************/
 #include "process_int.h"
 #include <arch/boot.h>
+#include <kernel/processor.h>
+
+namespace desktop::kernel {
+void scheduleFromBoot(const char *failure) {
+  invokeScheduler(-1);
+
+  constexpr uint64_t kMostMicroseconds = 1000000;
+  auto start = getMonotonicTicks();
+  while (getMonotonicTicks() - start < kMostMicroseconds) {
+    cpuRelax();
+  }
+
+  panic(failure);
+}
+} // namespace desktop::kernel
 
 namespace desktop::kernel::boot {
 
@@ -35,8 +50,7 @@ void initializeProcessManager() {
   Thread::create(initializationThread)->start();
 
   // Both threads are queued and nothing is running on this processor, so the scheduler starts here.
-  // The same call starts an application processor once it has an idle thread. Does not return.
-  invokeScheduler(-1);
-  panic("Scheduler error");
+  // The same call starts an application processor once it has an idle thread.
+  scheduleFromBoot("The boot processor was never scheduled");
 }
 } // namespace desktop::kernel::boot
