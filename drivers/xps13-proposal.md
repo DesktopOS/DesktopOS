@@ -4,7 +4,8 @@ This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the
 EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
-laptop, and so do the touchpad (T0-T3) and G1's brightness; the rest is a plan.
+laptop, and so do the touchpad (T0-T3) and G1's brightness and blanking; the rest is a
+plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -197,9 +198,10 @@ host-owned with its interrupt enabled. Linux's controller sat in D3 while idle, 
 handles at bind; keeping it in D3 between transfers is S2's.
 
 The touchpad, the brightness keys and brightness worked on the laptop on 2026-11-30. The
-screen did not go dark when idle; the likely cause is the pad answering I2cHid's once-a-second
-safety read, made without an interrupt, with its last report again, which counted as input
-every second ([i2c.md](i2c.md#hid-over-i2c)). Such repeats are dropped since, untried.
+screen did not go dark when idle at first: the pad answers I2cHid's once-a-second safety read,
+made without an interrupt, with its last report again, which counted as input
+([i2c.md](i2c.md#hid-over-i2c)). With such repeats dropped, the log said the pad repeats and the
+screen went dark, the same day.
 
 On the laptop the log should show PciBus routing 00:19.1's INTB to line 21, IntelGpio taking
 five communities on line 14, LpssI2c taking 00:19.1 and publishing `\_SB_.PC00.I2C5.TPD0`,
@@ -223,7 +225,7 @@ amdgpu-shaped.
 
 | Phase | Work | Size |
 |---|---|---|
-| G1 | Built 2026-11-30; brightness and the keys work on the laptop, blanking is untried: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
+| G1 | Built 2026-11-30, and working on the laptop the same day: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
 | G2 | Its own eDP modeset: the VBT (panel power sequencing, the backlight's range, which G1 takes as this panel's), power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel's EDID and refresh rate, which G1 does not report, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
@@ -318,8 +320,7 @@ USB-C adapter on both laptops in the meantime.
 1. **Boot** (x2APIC, MADT, timing, the scheduler's start), then P1 (idle states), S0 (no
    S3), the power button and the 8042. The desktop runs with the keyboard and NVMe; P1's
    effect on idle power is unmeasured.
-2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), working on the laptop but
-   for blanking when idle, which waits on the repeat fix above.
+2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), working on the laptop.
 3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
    CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C
    adapter wired networking for netboot, logs and updates, and serves the HP as well.

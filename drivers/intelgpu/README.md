@@ -5,7 +5,7 @@
 it keeps the built-in eDP panel as firmware lit it and adds what
 [FirmwareFb](../firmwarefb/README.md) cannot, the panel's backlight and blanking by it. It
 programs no mode, link or panel power, and runs nothing on the GPU. Built 2026-11-30;
-brightness and the keys work on the laptop, and blanking is untried there.
+brightness, the keys and blanking work on the laptop.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop.
