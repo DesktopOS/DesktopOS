@@ -220,7 +220,7 @@ snapshot() {
            done ;;
       esac
     done
-    for gt in $(find "$dri" -maxdepth 2 -type d -name 'gt[0-9]*'); do
+    for gt in $(find "$dri/" -maxdepth 2 -type d -name 'gt[0-9]*'); do
       name=$(basename "$gt")
       for file in $gt_files; do
         [ -r "$gt/$file" ] && capture "$stage/debugfs-$name-${file//\//-}.txt" cat "$gt/$file"
@@ -265,6 +265,17 @@ snapshot() {
     capture "$stage/hyprland-vrr.txt" hyprland getoption misc:vrr
   fi
   capture "$stage/dmesg.txt" sh -c "dmesg | grep -iE 'xe |xe:|i915|drm|psr|edp|backlight|dmc|guc|huc|gsc|panel'"
+}
+
+# What the compositor and DRM say of each display's power, appended to a file under a heading.
+panel_state() {
+  {
+    echo "== $2"
+    hyprland monitors all | grep -E '^Monitor|dpmsStatus|vrr'
+    for connector in /sys/class/drm/card*-*; do
+      [ -e "$connector/dpms" ] && echo "$(basename "$connector"): $(cat "$connector/dpms")"
+    done
+  } >> "$1" 2>&1
 }
 
 driver_module() {
@@ -369,12 +380,21 @@ if [ -e "/sys/bus/pci/devices/$gpu/driver" ]; then
     start_log blank-dmesg.txt
     start_trace
     marker "dpms off"
-    hyprland dispatch dpms off > /dev/null
-    sleep 5
+    hyprland dispatch dpms off >> blank-hyprctl.txt 2>&1
+    sleep 2
+    panel_state blank-check.txt "after dpms off"
+    if grep -q 'dpmsStatus: 1' blank-check.txt; then
+      echo "Hyprland still shows the panel on; asking for eDP-1 by name." | tee -a blank-check.txt
+      hyprland dispatch dpms off eDP-1 >> blank-hyprctl.txt 2>&1
+      sleep 2
+      panel_state blank-check.txt "after dpms off eDP-1"
+    fi
+    sleep 3
     snapshot blanked
     marker "dpms on"
-    hyprland dispatch dpms on > /dev/null
+    hyprland dispatch dpms on >> blank-hyprctl.txt 2>&1
     sleep 3
+    panel_state blank-check.txt "after dpms on"
     marker "lit again"
     stop_trace blank
     stop_log
@@ -384,11 +404,14 @@ if [ -e "/sys/bus/pci/devices/$gpu/driver" ]; then
     start_log vrr-dmesg.txt
     start_trace
     marker "vrr on"
-    hyprland keyword misc:vrr 1 > /dev/null
-    sleep 10
+    hyprland keyword misc:vrr 1 >> vrr-hyprctl.txt 2>&1
+    sleep 2
+    capture vrr-check.txt hyprland getoption misc:vrr
+    grep -q 'int: 1' vrr-check.txt || echo "Hyprland did not take misc:vrr 1; see vrr-hyprctl.txt." | tee -a vrr-check.txt
+    sleep 8
     snapshot vrr-on
     marker "vrr restored to ${original_vrr:-0}"
-    hyprland keyword misc:vrr "${original_vrr:-0}" > /dev/null
+    hyprland keyword misc:vrr "${original_vrr:-0}" >> vrr-hyprctl.txt 2>&1
     sleep 3
     stop_trace vrr
     stop_log
@@ -446,6 +469,7 @@ else
 fi
 
 if [ "$hotplug" -eq 1 ]; then
+  [ -w "$drm_debug" ] && echo 0x116 > "$drm_debug"
   start_log hotplug-dmesg.txt
   start_trace
   marker "unplug asked for"
