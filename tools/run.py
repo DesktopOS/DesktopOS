@@ -102,6 +102,10 @@ MARKERS = (
     "ACPI-EVENT power-button",
 )
 
+# The lines asking for QEMU's USB network adapter to be plugged in and taken away again, which useUsbEthernet waits on.
+# Matched in order, apart from MARKERS, since a run reaches them only if it reaches that test.
+USB_NETWORK_MARKERS = ("USB-NET plug", "USB-NET unplug")
+
 # The line saying the guest is about to stop itself. Unlike the markers above, which are matched in order because each
 # depends on the previous, this needs no action and its predecessors do not occur on every machine (the ACPI button is
 # x86-64 only), so it is matched separately.
@@ -305,6 +309,20 @@ def provoke(qmp: Qmp, marker: str) -> None:
         )
     elif marker == MARKERS[2]:
         qmp.unplug("usb-hot")
+    elif marker == USB_NETWORK_MARKERS[0]:
+        qmp.execute(
+            "device_add",
+            {
+                "driver": "usb-net",
+                "id": "usb-net",
+                "netdev": "usbnet0",
+                "mac": USB_NETWORK_ADDRESS,
+                "bus": "xhci2.0",
+                "port": "1",
+            },
+        )
+    elif marker == USB_NETWORK_MARKERS[1]:
+        qmp.unplug("usb-net")
     elif marker == MARKERS[3]:
         qmp.execute(
             "device_add",
@@ -1575,6 +1593,7 @@ def watch(
     outcome = 1
     qmp = None
     next_marker = 0
+    next_usb_network = 0
     failed_at = None
 
     # Set when the guest says it is about to stop, which it prints before the success line, so this is always decided
@@ -1738,6 +1757,16 @@ def watch(
                     qmp = Qmp(qmp_path, deadline)
                 provoke(qmp, marker)
                 next_marker += 1
+
+            while (
+                qmp_path
+                and next_usb_network < len(USB_NETWORK_MARKERS)
+                and USB_NETWORK_MARKERS[next_usb_network] in transcript
+            ):
+                if qmp is None:
+                    qmp = Qmp(qmp_path, deadline)
+                provoke(qmp, USB_NETWORK_MARKERS[next_usb_network])
+                next_usb_network += 1
 
             current = transcript[boot_start:]
             expect_stop = expect_stop or (STOP_MARKER in current)
@@ -2148,6 +2177,10 @@ def main() -> int:
             ).strip()
             command = add_wireless_uplink(command)
             line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
+            # The USB adapter is plugged in over QMP, which only a headless run has.
+            if arguments.headless:
+                command += ["-netdev", f"user,id=usbnet0,net={USB_NETWORK},ipv6-net={USB_NETWORK_IPV6}"]
+                line = (line + f" usbnettest={USB_NETWORK_ADDRESS}").strip()
             # With Bluetooth, the suite steers the simulated mouse at btmouse and the keyboard at btkeyboard;
             # without, it skips those checks.
             if bluetooth := start_bluetooth(directory):
@@ -2335,6 +2368,12 @@ def add_iommu(command: list[str], architecture: str) -> list[str]:
 WIRELESS_UPLINK_ADDRESS = "52:54:00:12:34:57"
 WIRELESS_UPLINK_NETWORK = "10.0.3.0/24"
 WIRELESS_UPLINK_IPV6_NETWORK = "fec1::/64"
+
+# QEMU's usb-net for useUsbEthernet: a user-mode network of its own, which the suite's ARP check knows as
+# 10.0.4.0/24, plugged in over QMP only for that test.
+USB_NETWORK_ADDRESS = "52:54:00:12:34:59"
+USB_NETWORK = "10.0.4.0/24"
+USB_NETWORK_IPV6 = "fec2::/64"
 
 
 def forward_ports(command: list[str], ports: list[int]) -> list[str]:

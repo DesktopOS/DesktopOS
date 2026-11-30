@@ -33885,6 +33885,7 @@ static int useUsbHotplug() {
 
 int useAudio();
 int useEthernet();
+int useUsbEthernet();
 int useWireless();
 int useWirelessService();
 int useBluetooth();
@@ -35171,6 +35172,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUsbHotplug", useUsbHotplug)) {
+    return result;
+  }
+
+  if (auto result = runTest("useUsbEthernet", useUsbEthernet)) {
     return result;
   }
 

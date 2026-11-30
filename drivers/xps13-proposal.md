@@ -321,10 +321,12 @@ USB-C adapter on both laptops in the meantime.
    S3), the power button and the 8042. The desktop runs with the keyboard and NVMe; P1's
    effect on idle power is unmeasured.
 2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), working on the laptop.
-3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
-   CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C
-   adapter wired networking for netboot, logs and updates, and serves the HP as well.
-   Until then updates and logs go by USB stick.
+3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port.
+   [UsbEthernet](ethernet.md#usb-adapters), built 2026-11-30 and passing under QEMU's
+   usb-net, drives CDC ECM and NCM adapters, which covers Realtek's RTL8153 and
+   RTL8156 and most USB-C adapters, on either laptop; untried on a real adapter. An
+   adapter with no CDC configuration, such as ASIX's AX88179, needs a driver of its
+   own.
 4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
 5. **GPU acceleration** (G5-G7), the longest piece; G5 can start beside G2.
 6. **Video** (G8) and **Bluetooth** (B1-B3).

@@ -34,6 +34,8 @@ program_sources += {
   # and the pool. See drivers/ethernet.md.
   'VirtioNet': files('virtionet/virtionet.cpp', 'ethernet/device.cpp'),
   'Rtl8168': files('rtl8168/rtl8168.cpp', 'ethernet/device.cpp'),
+  # CDC Ethernet adapters on USB, ECM and NCM; ntb.cpp is NCM's transfer blocks.
+  'UsbEthernet': files('usbethernet/usbethernet.cpp', 'usbethernet/ntb.cpp', 'ethernet/device.cpp'),
   # The command layout is a separate file, so what the device reads and the order of operations are
   # separate concerns, the split services/fatfs keeps between fat.cpp and the code that awaits.
   'FirmwareFb': files('firmwarefb/firmwarefb.cpp'),
@@ -257,6 +259,7 @@ program_schemas += {
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioNet': ['device', 'ethernet', 'service_registry', 'logger'],
   'Rtl8168': ['device', 'ethernet', 'pci', 'service_registry', 'logger'],
+  'UsbEthernet': ['device', 'ethernet', 'usb', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
@@ -282,6 +285,7 @@ service_programs += [
   'VirtioBlock',
   'VirtioNet',
   'Rtl8168',
+  'UsbEthernet',
   'FirmwareFb',
   'VirtioGpu',
   'VirtioKeyboard',
@@ -307,6 +311,7 @@ package_manifests += files(
   'virtioblock/virtioblock.json',
   'virtionet/virtionet.json',
   'rtl8168/rtl8168.json',
+  'usbethernet/usbethernet.json',
   'firmwarefb/firmwarefb.json',
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
@@ -341,6 +346,15 @@ xhci_configuration_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('USB configurations', xhci_configuration_test)
+
+# NCM's transfer blocks, both ways.
+ncm_test = executable(
+  'ncm-test',
+  files('usbethernet/ntb_test.cpp', 'usbethernet/ntb.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('NCM transfer blocks', ncm_test)
 
 # The AtomBIOS interpreter, on images built by the test. See drivers/amdgpu/README.md.
 atom_test = executable(

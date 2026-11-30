@@ -4,8 +4,9 @@ A driver of the `ethernet` class moves Ethernet II frames and reports link state
 It knows nothing about IP; the [network service](../services/network.md#the-network-service)
 is its client. The interface is [Ethernet](ethernet.capnp). The drivers are
 [VirtioNet](virtionet/virtionet.cpp), for QEMU's virtio network device over MMIO
-and PCI, and [Rtl8168](rtl8168/rtl8168.cpp), for the laptop's Realtek
-RTL8168ep.
+and PCI, [Rtl8168](rtl8168/rtl8168.cpp), for the HP laptop's Realtek
+RTL8168ep, and [UsbEthernet](usbethernet/usbethernet.cpp), for USB adapters that
+speak CDC Ethernet.
 
 Everything below up to the drivers' own sections is implemented once, in
 [ethernet/device.cpp](ethernet/device.cpp): the connections, single ownership of
@@ -29,17 +30,18 @@ behind the link may have changed, so a client restarts address configuration on 
 change of identity rather than only on a drop. Every driver changes it on each
 transition to up, and a radio also when it roams to another access point while up
 (see [Wi-Fi](wireless.md#a-radio-on-both-classes)). `connecting` is for drivers that
-associate before frames can flow, and neither wired driver reports it. `bitsPerSecond` is zero when unknown, as
-it always is from VirtioNet; Rtl8168 reports the negotiated speed.
+associate before frames can flow, and no wired driver reports it. `bitsPerSecond` is zero when unknown, as
+it always is from VirtioNet; Rtl8168 reports the negotiated speed, and UsbEthernet the one its adapter
+reports.
 
 Any connection can call `info` and `linkState`.
 
 A wireless driver also answers `wireless` with a channel to its radio's control half,
-the [`Wireless` interface](wireless.md#the-wireless-class). Neither wired driver
+the [`Wireless` interface](wireless.md#the-wireless-class). No wired driver
 implements it, so it answers `kNotFound`.
 
 The Device Manager's `prepareToStop` reaches a driver through `ethernet::Device`'s
-hook of the same name. Neither wired driver has anything to do, so it answers
+hook of the same name. No wired driver has anything to do, so it answers
 `kNotFound`; a radio leaves its network and stops (see
 [Turning the radio off](wireless.md#turning-the-radio-off)).
 
@@ -85,7 +87,7 @@ and writing a queued buffer can only corrupt the client's own traffic.
 ## Closing and errors
 
 `close`, or the owning connection closing, takes the frame path back. The driver
-stops the device so it holds no buffer, which for both drivers means a reset, and
+stops the device so it holds no buffer, which for the PCI drivers means a reset, and
 revokes the pool, so a later owner gets new memory and cannot see an earlier
 owner's frames. Waiting `receive` and `acquire` calls return `kCanceled`. Link
 state is still reported while no one owns the frame path.
@@ -202,6 +204,78 @@ watchdog and recovery from a hung chip. Whether the chip resumes on its own afte
 the client has held every receive buffer, so its ring ran empty, is assumed from
 how the ring works and has not been observed.
 
+## USB adapters
+
+UsbEthernet binds a USB function's communication interface of CDC's Ethernet
+Control Model (`usb-class:02:06:00`, CDC ECM 1.2) or Network Control Model
+(`usb-class:02:0d:00`, CDC NCM 1.0), which is how most USB-C adapters can present
+themselves: Realtek's RTL8153 offers ECM in its second configuration and Realtek's
+RTL8156 NCM, behind a first configuration of their own that Linux's `r8152` drives,
+and Xhci selects the CDC one as Linux does without `r8152`
+([README.md](README.md#device-removal-and-usb)). An adapter with no CDC configuration,
+as ASIX's AX88179 has none, is published with no driver; the log's line for its port
+gives its IDs and interfaces.
+
+The function is described by functional descriptors after the communication
+interface's own: the Union names the data interface, which the driver opens beside
+it with `UsbDevice.openInterface`, and the Ethernet Networking descriptor names the
+string holding the MAC address, as twelve hex digits, and the longest frame, which
+gives the MTU, up to what a 2 KiB pool buffer holds. An adapter missing either, or whose address string cannot be
+read, is declined, as Linux's `usbnet_cdc_bind` declines it. The data interface has
+no endpoints in setting 0 and its bulk pair in setting 1, which the driver selects.
+Like Linux's `cdc_ether` and `cdc_ncm`, it then sets the adapter's packet filter to
+its own address, broadcast and every multicast group, the last of which IPv6 needs
+without a list of groups; an adapter that refuses keeps its own filter.
+
+An NCM adapter is set up as Linux's `cdc_ncm_bind_common` sets it up: setting 1
+then 0, to reset the function, then in setting 0 its transfer block parameters are
+read (`GET_NTB_PARAMETERS`), 16-bit blocks are chosen where 32-bit ones are offered,
+blocks it sends are limited to 16 KiB with `SET_NTB_INPUT_SIZE` where it would send
+more, and CRCs turned off where it can append them; then, after 20 ms, setting 1. An
+adapter that will not keep its blocks to 16 KiB is declined, since every block would
+overrun the receive buffer. Blocks are parsed and built by
+[ntb.cpp](usbethernet/ntb.cpp), which the build machine tests: a received block's
+datagram tables are followed, up to eight of them, and a datagram outside the block
+or shorter than a header is skipped; a sent block carries up to 32 frames, each
+placed so that the payload after its Ethernet header is aligned as the adapter's
+divisor and remainder ask, as Linux places them.
+
+Frames are copied, so the pool is ordinary memory with no device addresses. One
+patient bulk IN transfer is always waiting ([usb.capnp](usb.capnp)): with ECM it
+receives one frame, with NCM one block, whose frames are copied into receive
+buffers the client has given back, and dropped when it has given back none.
+Received frames start two bytes into their buffer, so the network header after the
+Ethernet header is four-byte aligned. Frames to send are copied into the transmit
+transfer, one frame each with ECM and, with NCM, every queued frame that fits in one
+block, so a batch from the client goes as one transfer. A transfer that would end on
+a whole packet gets one more zero byte, so it ends with a short packet rather than
+needing a zero-length one, as Linux's `usbnet` pads for `cdc_ether` and `cdc_ncm`
+pads its blocks. A transmit buffer is free again once its transfer finishes, whether
+or not it succeeded. A stall is cleared with `clearHalt`, and a loop that fails eight
+transfers in a row waits 50 ms before the next.
+
+The link comes from the communication interface's interrupt endpoint:
+`NETWORK_CONNECTION` sets it up or down, and `CONNECTION_SPEED_CHANGE` gives the
+downstream speed, which `linkState` reports; a notification longer than the
+endpoint's packets is put back together. An ECM adapter need not send them, so its
+link starts up, as Linux's `cdc_ether` takes it; an NCM adapter must, so its link
+starts down until it says otherwise, as in Linux's `cdc_ncm`. QEMU's `usb-net`
+sends none.
+
+On a machine suspend the driver forgets what it was offered and sending, as every
+ethernet driver's buffers are taken back. On resume Xhci has configured the adapter
+again, with the data interface's setting, and the driver sets it up again as at
+bind, since the filter and NCM's parameters went with the power; selecting setting 0
+or 1 again ends the receive transfer waiting on the old one, and a new one starts.
+Untried: no adapter has been suspended with the machine. The adapter is never
+selectively suspended, since the driver does not allow it.
+
+One transfer at a time each way, each copied through Xhci's buffer and into the
+pool, limits what an adapter can carry; how much is unmeasured. Not implemented:
+other control models (MBIM, EEM, RNDIS), the adapters' own vendor interfaces,
+multicast filter lists, NCM's 32-bit blocks and maximum datagram size, statistics,
+wake-on-LAN and selective suspend.
+
 ## Testing
 
 The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
@@ -220,3 +294,13 @@ exercise the shared half of every driver.
 QEMU emulates no RTL8168, so Rtl8168's own half runs only on the laptop, through
 the network service, with [network boot](../kernel/boot.md#network-boot) and
 [kept logs](../services/output.md#kept-logs).
+
+A headless test run also has QEMU's `usb-net`, a full-speed CDC adapter with an
+ECM and an RNDIS configuration, ready on a user-mode network of its own,
+10.0.4.0/24, and passes its address as `usbnettest`. The suite's `useUsbEthernet`
+asks [run.py](../tools/run.py) to plug it into the second xHCI controller over QMP,
+waits for UsbEthernet to publish it, runs the same checks against its gateway at
+10.0.4.2, and asks for it to be taken away again, checking its device goes. That
+covers the configuration choice, the data interface's setting, ECM and the
+adapter's removal. NCM runs only on real adapters and in `ntb_test.cpp`, and the
+link notifications only on real adapters.

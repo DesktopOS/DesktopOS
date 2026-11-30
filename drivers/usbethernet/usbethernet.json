@@ -1,0 +1,7 @@
+{
+  "program": "UsbEthernet",
+  "services": ["driver.usb-ethernet"],
+  "devices": ["usb-class:02:06:00", "usb-class:02:0d:00"],
+  "class": "ethernet",
+  "dma": 0
+}

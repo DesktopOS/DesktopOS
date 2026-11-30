@@ -24,6 +24,7 @@
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <network/socket.h>
+#include <optional>
 #include <settings/registry.h>
 #include <string>
 #include <unistd.h>
@@ -36,6 +37,16 @@ namespace {
 // subnet.
 constexpr uint8_t kGateway[4] = {10, 0, 2, 2};
 constexpr uint8_t kGuest[4] = {10, 0, 2, 15};
+
+// A subnet's gateway, which answers ARP, and an address on it to ask from: QEMU's user-mode
+// network, and the one run.py gives the USB adapter it plugs in for useUsbEthernet, the uplink
+// taking 10.0.3.0/24.
+struct Subnet {
+  uint8_t gateway[4];
+  uint8_t guest[4];
+};
+constexpr Subnet kUserNetwork{{10, 0, 2, 2}, {10, 0, 2, 15}};
+constexpr Subnet kUsbNetwork{{10, 0, 4, 2}, {10, 0, 4, 15}};
 
 // Its IPv6 side: the prefix its router advertises, the router's address in it, and the prefix every
 // link-local address has.
@@ -63,7 +74,7 @@ void put16(uint8_t *at, uint16_t value) {
 uint16_t get16(const uint8_t *at) { return static_cast<uint16_t>((at[0] << 8) | at[1]); }
 
 // A broadcast ARP request asking who has the gateway's address.
-void writeRequest(uint8_t *frame, const uint8_t *address) {
+void writeRequest(uint8_t *frame, const uint8_t *address, const Subnet &subnet) {
   memset(frame, 0, kMinimumFrame);
   memset(frame, 0xff, 6);
   memcpy(frame + 6, address, 6);
@@ -76,18 +87,18 @@ void writeRequest(uint8_t *frame, const uint8_t *address) {
   arp[5] = 4;
   put16(arp + 6, kArpRequest);
   memcpy(arp + 8, address, 6);
-  memcpy(arp + 14, kGuest, 4);
-  memcpy(arp + 24, kGateway, 4);
+  memcpy(arp + 14, subnet.guest, 4);
+  memcpy(arp + 24, subnet.gateway, 4);
 }
 
 // Whether a frame is the gateway's answer to that request.
-bool isReply(const uint8_t *frame, uint32_t length, const uint8_t *address) {
+bool isReply(const uint8_t *frame, uint32_t length, const uint8_t *address, const Subnet &subnet) {
   if (length < 42 || get16(frame + 12) != kTypeArp || memcmp(frame, address, 6)) {
     return false;
   }
 
   auto arp = frame + 14;
-  return get16(arp + 6) == kArpReply && !memcmp(arp + 14, kGateway, 4) &&
+  return get16(arp + 6) == kArpReply && !memcmp(arp + 14, subnet.gateway, 4) &&
          !memcmp(arp + 18, address, 6);
 }
 
@@ -97,6 +108,12 @@ struct Test {
   base::Timer timer = base::Timer::create();
   bool done = false;
   bool expired = false;
+
+  // The network the device under test is on, and that device's address, when the test wants one
+  // in particular rather than the first wired device.
+  Subnet subnet = kUserNetwork;
+  std::optional<std::string> wanted;
+  uint64_t deadline = kDeadline;
 
   // Stops whichever connection is waiting, so an abandoned wait fails rather than hangs.
   std::function<void()> abandon;
@@ -112,7 +129,7 @@ struct Test {
 
 // Ends the executor once the test is done, or abandons the test's waits at the deadline first.
 base::Task watchdog(Test &test) {
-  test.timer.setAfter(std::chrono::microseconds(kDeadline));
+  test.timer.setAfter(std::chrono::microseconds(test.deadline));
   for (;;) {
     (void)co_await base::Awaitable(test.executor, test.timer.handle());
     if (test.done) {
@@ -176,7 +193,7 @@ base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint
     co_return false;
   }
 
-  writeRequest(pool + size_t{buffer} * stride + headroom, address);
+  writeRequest(pool + size_t{buffer} * stride + headroom, address, test.subnet);
   auto transmit = device.transmitRequest();
   auto frame = transmit.initFrames(1)[0];
   frame.setBuffer(buffer);
@@ -212,7 +229,7 @@ base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint
       }
 
       auto bytes = pool + size_t{frame.getBuffer()} * stride + frame.getOffset();
-      answered |= isReply(bytes, frame.getLength(), address);
+      answered |= isReply(bytes, frame.getLength(), address, test.subnet);
       returned.push_back(frame.getBuffer());
     }
   }
@@ -357,53 +374,85 @@ base::Task exercise(Test &test) {
   rpc::DeviceRegistry::Client devices(registryTransport);
   registryTransport.start();
 
-  auto list = devices.listRequest();
-  list.setClass("ethernet");
-  auto listed = co_await list.send();
-  if (!listed.ok() || !listed.results().getDevices().size()) {
-    test.check(listed.ok() && base::commandLineOption("nettest") != "required",
-               "a network device was attached but no driver bound");
-    registryTransport.stop();
-    finish();
-    co_return;
-  }
+  test.abandon = [&] { registryTransport.stop(); };
 
-  // The first wired device that is not the simulated radio's uplink, which the network service
-  // leaves alone for WirelessSim to claim; see drivers/wireless.md.
-  std::string name;
+  // The device wanted, or else the first wired device that is neither the simulated radio's uplink,
+  // which the network service leaves alone for WirelessSim to claim (see drivers/wireless.md), nor
+  // the USB adapter useUsbEthernet plugs in. Empty if there is none in `listed`.
   auto uplink = base::commandLineOption("wirelesstest");
-  for (auto device : listed.results().getDevices()) {
-    auto open = devices.openRequest();
-    open.setName(device);
-    auto opened = co_await open.send();
-    if (!opened.ok()) {
-      continue;
+  auto adapter = base::commandLineOption("usbnettest");
+  auto choose = [&](capnp::List<capnp::Text>::Reader listed) -> base::Async<std::string> {
+    for (auto device : listed) {
+      auto open = devices.openRequest();
+      open.setName(device);
+      auto opened = co_await open.send();
+      if (!opened.ok()) {
+        continue;
+      }
+      base::Channel channel = opened.handles.device.take();
+      base::rpc::Client transport(test.executor, std::move(channel), rpc::Ethernet::kInterfaceId);
+      rpc::Ethernet::Client ethernet(transport);
+      transport.start();
+      auto described = co_await ethernet.infoRequest().send();
+      transport.stop();
+      if (!described.ok() || described.results().getMedium() != ::Ethernet::Medium::WIRED ||
+          described.results().getAddress().size() != 6) {
+        continue;
+      }
+      auto address = described.results().getAddress();
+      char text[18];
+      snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1],
+               address[2], address[3], address[4], address[5]);
+      auto chosen = test.wanted ? (*test.wanted == text)
+                                : !(uplink && *uplink == text) && !(adapter && *adapter == text);
+      if (chosen) {
+        co_return std::string(device.cStr());
+      }
     }
-    base::Channel channel = opened.handles.device.take();
-    base::rpc::Client transport(test.executor, std::move(channel), rpc::Ethernet::kInterfaceId);
-    rpc::Ethernet::Client ethernet(transport);
-    transport.start();
-    auto described = co_await ethernet.infoRequest().send();
-    transport.stop();
-    if (!described.ok() || described.results().getMedium() != ::Ethernet::Medium::WIRED ||
-        described.results().getAddress().size() != 6) {
-      continue;
+    co_return std::string();
+  };
+
+  // The USB adapter is plugged in now, and waited for until a driver has published it.
+  std::string name;
+  if (test.wanted) {
+    base::logInfo("USB-NET plug");
+    uint64_t generation = 0;
+    while (name.empty()) {
+      auto watch = devices.watchRequest();
+      watch.setClass("ethernet");
+      watch.setGeneration(generation);
+      auto watched = co_await watch.send();
+      if (!watched.ok()) {
+        break;
+      }
+      generation = watched.results().getGeneration();
+      name = co_await choose(watched.results().getDevices());
     }
-    auto address = described.results().getAddress();
-    char text[18];
-    snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1],
-             address[2], address[3], address[4], address[5]);
-    if (uplink && *uplink == text) {
-      continue;
+    if (name.empty()) {
+      test.check(false, "the USB network adapter was plugged in but no driver published it");
+      base::logInfo("USB-NET unplug");
+      registryTransport.stop();
+      finish();
+      co_return;
     }
-    name = device.cStr();
-    break;
-  }
-  if (name.empty()) {
-    test.check(false, "no wired network device other than the uplink");
-    registryTransport.stop();
-    finish();
-    co_return;
+  } else {
+    auto list = devices.listRequest();
+    list.setClass("ethernet");
+    auto listed = co_await list.send();
+    if (!listed.ok() || !listed.results().getDevices().size()) {
+      test.check(listed.ok() && base::commandLineOption("nettest") != "required",
+                 "a network device was attached but no driver bound");
+      registryTransport.stop();
+      finish();
+      co_return;
+    }
+    name = co_await choose(listed.results().getDevices());
+    if (name.empty()) {
+      test.check(false, "no wired network device other than the uplink");
+      registryTransport.stop();
+      finish();
+      co_return;
+    }
   }
 
   auto connect = [&]() -> base::Async<base::Channel> {
@@ -420,6 +469,9 @@ base::Task exercise(Test &test) {
   auto second = co_await connect();
   if (!first.valid() || !second.valid()) {
     test.check(false, "device did not open");
+    if (test.wanted) {
+      base::logInfo("USB-NET unplug");
+    }
     registryTransport.stop();
     finish();
     co_return;
@@ -505,11 +557,35 @@ base::Task exercise(Test &test) {
     }
   }
 
-  test.abandon = {};
   if (secondTransport) {
     secondTransport->stop();
   }
   firstTransport.stop();
+
+  // Taking the adapter away removes its device.
+  if (test.wanted) {
+    test.abandon = [&] { registryTransport.stop(); };
+    base::logInfo("USB-NET unplug");
+    auto present = true;
+    uint64_t generation = 0;
+    while (present) {
+      auto watch = devices.watchRequest();
+      watch.setClass("ethernet");
+      watch.setGeneration(generation);
+      auto watched = co_await watch.send();
+      if (!watched.ok()) {
+        break;
+      }
+      generation = watched.results().getGeneration();
+      present = false;
+      for (auto device : watched.results().getDevices()) {
+        present |= name == device.cStr();
+      }
+    }
+    test.check(!present, "the USB network adapter's device stayed after it was taken away");
+  }
+
+  test.abandon = {};
   registryTransport.stop();
   finish();
 }
@@ -784,6 +860,34 @@ int useEthernet() {
 
   int failures = 0;
   desktop::network_test::Test test{executor, failures};
+  executor.spawn(desktop::network_test::watchdog(test));
+  executor.spawn(desktop::network_test::exercise(test));
+  executor.run();
+  executor.drain();
+  return failures;
+}
+
+// QEMU's usb-net, which run.py plugs in when the suite asks and takes away at the end: a CDC
+// Ethernet adapter on the second xHCI controller, on a user-mode network of its own. UsbEthernet's
+// frame path is checked as useEthernet checks the virtio device's, and its removal after. Runs
+// where run.py passes the adapter's address, which needs QMP; elsewhere there is nothing to plug
+// in.
+int useUsbEthernet() {
+  auto adapter = desktop::base::commandLineOption("usbnettest");
+  if (!adapter) {
+    return 0;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::network_test::Test test{executor, failures};
+  test.subnet = desktop::network_test::kUsbNetwork;
+  test.wanted = *adapter;
+  test.deadline = 60'000'000;
   executor.spawn(desktop::network_test::watchdog(test));
   executor.spawn(desktop::network_test::exercise(test));
   executor.run();
