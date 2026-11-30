@@ -237,11 +237,36 @@ void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *st
 void startEventDelivery(base::Interrupt &line);
 
 // A PCI function by host bridge segment and requester ID (bus, device, function), as acpi.capnp's
-// PciFunction.
+// PciAddress.
 struct PciFunction {
   uint16_t segment;
   uint16_t requester;
 };
+
+// A PCI function as the namespace describes it; see pci.cpp.
+struct PciDescription {
+  // The absolute path of the function's own node, empty where the namespace does not describe it.
+  std::string path;
+
+  // Whether the pin asked about reaches an interrupt, and which: a global system interrupt, with
+  // kInterruptLevel and kInterruptActiveLow.
+  bool routed = false;
+  uint32_t interrupt = 0;
+  uint32_t flags = 0;
+
+  // The PCI interrupt link device the route went through, if it went through one.
+  std::string link;
+};
+
+// Finds the function's node by _ADR under the bridges above it, and routes `pin` (1 for INTA to 4
+// for INTD, zero for none) through the _PRT of the nearest bridge that describes it, swizzling it
+// through those that do not. Runs on the command thread.
+PciDescription describePciFunction(const PciFunction &function, uint8_t pin);
+
+// The namespace nodes on the way to a PCI function: its host bridge, each bridge below that the
+// namespace describes, and the function's own node if the namespace describes it and every bridge
+// on the way. Empty if no host bridge reaches the function. Each is an ACPI_HANDLE.
+std::vector<void *> pciNodes(const PciFunction &function);
 
 // Suspends the machine to RAM (S3) and returns once it is awake again, with what the kernel
 // answered: kSuccess, or why it did not sleep. kNoCall if the firmware has no \_S3_. `wakers` are

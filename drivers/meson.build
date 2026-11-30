@@ -228,7 +228,7 @@ program_schemas += {
   'Ahci': ['device', 'ata', 'service_registry', 'logger'],
   'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
   'Nvme': ['device', 'block', 'service_registry', 'logger'],
-  'PciBus': ['device', 'pci', 'service_registry', 'logger'],
+  'PciBus': ['device', 'pci', 'acpi', 'gpio', 'power', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
   'UsbHid': ['device', 'usb', 'hid', 'service_registry', 'logger'],

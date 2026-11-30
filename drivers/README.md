@@ -81,7 +81,8 @@ previous driver declines, which also keeps two clients from consuming replies on
 the same child transport. A declining driver replies before its handler returns
 and closes the handles it was sent, so the manager claims a device's wired
 interrupt line once, on the first offer, and sends each driver a duplicate; it
-closes its own handle once a driver takes the device or its bus removes it. A
+closes its own handle once a driver takes the device or its bus removes it. A line
+the driver already holds comes with no handle ([Wired lines](#wired-lines)). A
 driver may therefore find arrivals counted during an earlier driver's probe, which
 acknowledging before reading the device's work discards. Bus publication and
 enumeration-complete handlers remain runnable while the active binding pass waits.
@@ -461,6 +462,27 @@ Preserve these rules when changing interrupt handling:
 Per-line arrival counts and deferred calls outlive individual objects. Deferred
 work looks up the live object under a registry lock shared with destruction.
 Interrupt counts preserve arrivals while a driver handles earlier work.
+
+### Wired lines
+
+A device's wired line comes from its description. An ACPI device's `_CRS` names one. A PCI
+function without MSI or MSI-X raises an interrupt pin instead, which
+[PciBus](pcibus/pcibus.cpp) has the [ACPI service](../services/acpi/acpi.md#pci-functions)
+route through the namespace's `_PRT`, and publishes as the function's interrupt, logging the
+route. A function with message interrupts is published without its pin's line, since its
+driver allocates messages and a line claimed for it would only keep a function sharing the
+line from having it, and so are functions on a bus a devicetree describes. On the Dell XPS
+13 DX13260 the LPSS I2C controllers are such functions: 00:19.1 raises INTB on line 21,
+level-triggered and active low.
+
+The kernel gives a line to one object, so to one process. The Device Manager claims it at a
+device's first offer. When the driver offered a device already holds the line through
+another device it took and still has bound, the device is offered with the line's number in
+`Device.interruptNumber` and no handle, and the driver serves both from the handle it has:
+every GPIO community of the XPS 13's processor raises line 14, and
+[IntelGpio](intelgpio/intelgpio.cpp) serves every community on a line from one pump. A line
+another driver holds is not shared: the device is offered with neither, a warning names the
+line, and its driver polls or declines.
 
 ### Acknowledging
 

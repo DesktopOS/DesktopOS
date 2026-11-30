@@ -33568,6 +33568,33 @@ static int evaluateAcpiObject() {
         ++failures;
       }
     }
+    // A PCI function's place in the namespace and its pin's route: q35 describes its LPC bridge,
+    // 00:1f.0, and its _PRT routes every pin through one of the GSI link devices, onto lines 16 to
+    // 23. Asked for INTA whatever the function's own pin register says.
+    auto query = firmware.pciFunctionRequest();
+    auto function = query.initFunction();
+    function.setSegment(0);
+    function.setRequester((0x1f << 3) | 0);
+    query.setPin(1);
+    auto described = co_await query.send();
+    if (!described.ok()) {
+      desktop::base::logError("ACPI: describing PCI function 00:1f.0 failed with %ld.",
+                              static_cast<long>(described.status()));
+      ++failures;
+    } else {
+      auto results = described.results();
+      desktop::base::logInfo("ACPI: 00:1f.0 is %s; its INTA is %s interrupt %u%s%s.",
+                             results.getPath().cStr(), results.getRouted() ? "on" : "not routed to",
+                             results.getInterrupt(), results.getLink().size() ? " through " : "",
+                             results.getLink().cStr());
+      if (!results.getPath().size() || !results.getRouted() || (results.getInterrupt() < 16) ||
+          (results.getInterrupt() > 23) || !results.getLevel() || !results.getLink().size()) {
+        desktop::base::logError("ACPI: 00:1f.0 should be described and its INTA routed through a "
+                                "link to a level-triggered line from 16 to 23.");
+        ++failures;
+      }
+    }
+
     auto absent = firmware.tableRequest();
     absent.setSignature("NOPE");
     absent.setInstance(1);

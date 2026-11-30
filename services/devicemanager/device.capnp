@@ -28,7 +28,9 @@ struct Device {
   registerSize @5 :UInt64;
 
   # The line number of the accompanying interrupt handle. Zero, with no handle, for a device without
-  # an interrupt.
+  # an interrupt, or whose line another driver holds. The number with no handle means this driver
+  # already holds the line through another device it took, and serves both from that handle. See
+  # drivers/README.md#wired-lines.
   interruptNumber @6 :UInt32;
 
   # The device address and size of the accompanying memory, which bind's `device` allocated: what

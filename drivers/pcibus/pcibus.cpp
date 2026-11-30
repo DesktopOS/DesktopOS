@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #include "groups.h"
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -86,6 +88,14 @@ constexpr size_t kHeaderSize = 0x40;
 // the function can signal (PME_Support, 3.2.3); bits 14 and 15 are D3hot and D3cold.
 constexpr uint16_t kStatusCapabilities = 1 << 4;
 constexpr uint8_t kCapabilityPowerManagement = 0x01;
+
+// The interrupt pin a function raises without message interrupts, 1 for INTA to 4 for INTD and zero
+// for none, and the capabilities that give it message interrupts instead.
+constexpr size_t kInterruptPin = 0x3d;
+constexpr uint8_t kPins = 4;
+constexpr uint8_t kCapabilityMsi = 0x05;
+constexpr uint8_t kCapabilityMsiX = 0x11;
+constexpr uint8_t kClassBridge = 0x06;
 
 // The PCI Express capability, and its control registers a suspend keeps: device control (payload
 // sizes, error reporting), link control (ASPM, clock power management), and the second versions of
@@ -629,6 +639,13 @@ public:
                            static_cast<unsigned long long>(extent),
                            static_cast<unsigned long long>(description.getRegisterAddress()));
 
+    if (transport.valid()) {
+      bridgeTransport_ = std::make_unique<desktop::base::rpc::Client>(
+          executor_, std::move(transport), desktop::rpc::PciHostBridge::kInterfaceId);
+      bridge_ = std::make_unique<desktop::rpc::PciHostBridge::Client>(*bridgeTransport_);
+      bridgeTransport_->start();
+    }
+
     transport_ = std::make_unique<desktop::base::rpc::Client>(
         executor_, std::move(told), desktop::rpc::DeviceManager::kInterfaceId);
     manager_ = std::make_unique<desktop::rpc::DeviceManager::Client>(*transport_);
@@ -682,6 +699,7 @@ private:
     for (size_t i = 0; i < located.size(); ++i) {
       auto request = manager_->publishRequest();
       auto name = describe(request, located[i].function, resources[i]);
+      co_await routeInterrupt(request, located[i], name);
 
       // Numbered from one, since zero is no group.
       request.setIsolationGroup(static_cast<uint32_t>(groups[located[i].node]) + 1);
@@ -731,6 +749,55 @@ private:
     }
 
     co_return;
+  }
+
+  // Publishes the line a function without MSI or MSI-X raises its interrupt pin on, as the ACPI
+  // namespace routes it, asked through the channel the ACPI service published the host bridge with
+  // (PciHostBridge). A function with either is left without one: its driver allocates message
+  // interrupts, and a wired line claimed for it would be held for nothing and keep a function
+  // sharing the line from having it. A bridge a devicetree describes comes with no channel, and its
+  // functions use message interrupts. See drivers/README.md#wired-lines.
+  desktop::base::Async<bool> routeInterrupt(desktop::rpc::DeviceManager::PublishRequest &request,
+                                            const Located &found, const std::string &name) {
+    auto pin = Configuration::read8(found.space, kInterruptPin);
+    if (!bridge_ || !pin || (pin > kPins) || (found.function.classCode == kClassBridge) ||
+        capability(found.space, kCapabilityMsi) || capability(found.space, kCapabilityMsiX)) {
+      co_return false;
+    }
+
+    auto query = bridge_->functionRequest();
+    query.setRequester(static_cast<uint16_t>((uint32_t{found.function.bus} << 8) |
+                                             (uint32_t{found.function.device} << 3) |
+                                             found.function.function));
+    query.setPin(pin);
+    auto answer = co_await query.send();
+    auto letter = static_cast<char>('A' + pin - 1);
+    if (!answer.ok() || !answer.results().getRouted()) {
+      desktop::base::logInfo("%s raises INT%c, which the namespace routes to no interrupt%s%s.",
+                             name.c_str(), letter,
+                             answer.ok() && answer.results().getLink().size() ? " through " : "",
+                             answer.ok() ? answer.results().getLink().cStr() : "");
+      co_return false;
+    }
+
+    auto results = answer.results();
+    uint32_t flags = 0;
+    if (results.getLevel()) {
+      flags |= desktop::kInterruptLevel;
+    }
+    if (results.getActiveLow()) {
+      flags |= desktop::kInterruptActiveLow;
+    }
+    request.setInterruptNumber(results.getInterrupt());
+    request.setInterruptFlags(flags);
+    auto described =
+        results.getPath().size() ? name + " (" + std::string(results.getPath().cStr()) + ")" : name;
+    desktop::base::logInfo("%s raises INT%c on interrupt %u, %s, active %s%s%s.", described.c_str(),
+                           letter, results.getInterrupt(),
+                           results.getLevel() ? "level-triggered" : "edge-triggered",
+                           results.getActiveLow() ? "low" : "high",
+                           results.getLink().size() ? ", through " : "", results.getLink().cStr());
+    co_return true;
   }
 
   // The function in `located` that function `at` depends on beyond the bus, if any: function 0 of
@@ -1316,9 +1383,8 @@ private:
       regions[i].setBusAddress(resources.busAddresses[i]);
     }
 
-    // No interrupt yet. A function's interrupt is either a message, which needs a vector this
-    // driver cannot allocate, or a pin routed through tables the device table does not include, and
-    // publishing a number the device does not raise would be worse than none.
+    // No wired interrupt unless routeInterrupt finds one: a function with message interrupts has
+    // its driver allocate them, and a pin nothing routes is worse published than not.
     request.setInterruptNumber(0);
     request.setInterruptFlags(0);
     request.setMessageRequester((uint32_t{segment_} << 16) | (uint32_t{found.bus} << 8) |
@@ -1582,6 +1648,10 @@ private:
   uint64_t base_ = 0;
   uint16_t segment_ = 0;
   uint8_t firstBus_ = 0;
+
+  // What the ACPI namespace says about the bridge's functions, where it published the bridge.
+  std::unique_ptr<desktop::base::rpc::Client> bridgeTransport_;
+  std::unique_ptr<desktop::rpc::PciHostBridge::Client> bridge_;
   std::vector<ResourceWindow> windows_;
   // Every bridge discover found, whose memory windows assignment must respect.
   std::vector<volatile uint8_t *> bridges_;

@@ -110,125 +110,30 @@ ACPI_STATUS takeWakeDevice(ACPI_HANDLE device, UINT32, void *context, void **) {
   return AE_OK;
 }
 
-ACPI_STATUS takeHandle(ACPI_HANDLE device, UINT32, void *context, void **) {
-  auto &found = *static_cast<std::vector<ACPI_HANDLE> *>(context);
-  if (std::find(found.begin(), found.end(), device) == found.end()) {
-    found.push_back(device);
-  }
-  return AE_OK;
-}
-
-uint64_t readConfiguration(uint16_t segment, unsigned bus, unsigned device, unsigned function,
-                           UINT32 offset, UINT32 width) {
-  ACPI_PCI_ID id = {.Segment = segment,
-                    .Bus = static_cast<UINT16>(bus),
-                    .Device = static_cast<UINT16>(device),
-                    .Function = static_cast<UINT16>(function)};
-  UINT64 value = 0;
-  return ACPI_SUCCESS(AcpiOsReadPciConfiguration(&id, offset, &value, width)) ? value : ~UINT64{0};
-}
-
-// Follows the PCI function `requester` names down from the namespace node `parent`, which is the
-// device or bridge whose secondary bus is `bus`, appending each node on the way: a bridge whose
-// buses include the function's, and finally the function's own, whose _ADR names its device and
-// function (0xffff for every function of the device). Bridges' bus numbers come from their
-// configuration space, as firmware programmed them. True if the function's own node was found;
-// otherwise `path` ends at the deepest bridge the namespace describes.
-bool findPciNode(ACPI_HANDLE parent, uint16_t segment, unsigned bus, uint16_t requester,
-                 std::vector<ACPI_HANDLE> &path) {
-  unsigned targetBus = requester >> 8;
-  unsigned targetDevice = (requester >> 3) & 0x1f;
-  unsigned targetFunction = requester & 7;
-
-  ACPI_HANDLE child = nullptr;
-  while (ACPI_SUCCESS(AcpiGetNextObject(ACPI_TYPE_DEVICE, parent, child, &child))) {
-    ACPI_OBJECT value = {};
-    ACPI_BUFFER buffer = {sizeof(value), &value};
-    char method[] = METHOD_NAME__ADR;
-    if (ACPI_FAILURE(AcpiEvaluateObjectTyped(child, method, nullptr, &buffer, ACPI_TYPE_INTEGER))) {
-      continue;
-    }
-
-    auto device = static_cast<unsigned>((value.Integer.Value >> 16) & 0xffff);
-    auto function = static_cast<unsigned>(value.Integer.Value & 0xffff);
-    auto everyFunction = function == 0xffff;
-    if ((device > 31) || ((function > 7) && !everyFunction)) {
-      continue;
-    }
-
-    if ((bus == targetBus) && (device == targetDevice) &&
-        ((function == targetFunction) || everyFunction)) {
-      path.push_back(child);
-      return true;
-    }
-
-    // A type 1 header is a bridge: its secondary and subordinate bus numbers bound what is behind.
-    if (everyFunction || (readConfiguration(segment, bus, device, function, 0, 16) == 0xffff) ||
-        ((readConfiguration(segment, bus, device, function, 0x0e, 8) & 0x7f) != 1)) {
-      continue;
-    }
-
-    auto secondary =
-        static_cast<unsigned>(readConfiguration(segment, bus, device, function, 0x19, 8));
-    auto subordinate =
-        static_cast<unsigned>(readConfiguration(segment, bus, device, function, 0x1a, 8));
-    if ((secondary > bus) && (secondary <= targetBus) && (targetBus <= subordinate)) {
-      path.push_back(child);
-      return findPciNode(child, segment, secondary, requester, path);
-    }
-  }
-
-  return false;
-}
-
 // The device that wakes the machine for a PCI function signaling a PME: the function's own node if
 // its _PRW can wake from S3, otherwise the nearest bridge above it, ending at the host bridge,
 // whose can, as Linux looks for one. A PCI Express function's PME reaches the platform through its
 // root port, so firmware often describes the event on the port.
 bool pciWakeDevice(const PciFunction &function, WakeDevice &wake) {
-  std::vector<ACPI_HANDLE> roots;
-  char hostBridge[] = "PNP0A08";
-  char pciBridge[] = "PNP0A03";
-  AcpiGetDevices(hostBridge, takeHandle, &roots, nullptr);
-  AcpiGetDevices(pciBridge, takeHandle, &roots, nullptr);
+  auto nodes = pciNodes(function);
 
-  std::vector<ACPI_HANDLE> best;
-  for (auto *root : roots) {
-    if (evaluateInteger(root, METHOD_NAME__SEG) != function.segment) {
-      continue;
-    }
-
-    auto first = evaluateInteger(root, METHOD_NAME__BBN);
-    if (first > (function.requester >> 8)) {
-      continue;
-    }
-
-    std::vector<ACPI_HANDLE> path = {root};
-    auto found =
-        findPciNode(root, function.segment, static_cast<unsigned>(first), function.requester, path);
-    if (found || (path.size() > best.size())) {
-      best = std::move(path);
-    }
-    if (found) {
-      break;
-    }
-  }
-
-  auto name = [](ACPI_HANDLE node) -> std::string {
+  auto name = [](void *node) -> std::string {
     char path[256] = {};
     ACPI_BUFFER buffer = {sizeof(path), path};
-    return ACPI_SUCCESS(AcpiGetName(node, ACPI_FULL_PATHNAME, &buffer)) ? path : "a PCI device";
+    return ACPI_SUCCESS(AcpiGetName(static_cast<ACPI_HANDLE>(node), ACPI_FULL_PATHNAME, &buffer))
+               ? path
+               : "a PCI device";
   };
 
-  for (auto at = best.rbegin(); at != best.rend(); ++at) {
-    if (readWake(*at, wake)) {
+  for (auto at = nodes.rbegin(); at != nodes.rend(); ++at) {
+    if (readWake(static_cast<ACPI_HANDLE>(*at), wake)) {
       wake.what = name(*at);
       return true;
     }
   }
 
   // For the warning: how far the namespace went.
-  wake.what = best.empty() ? std::string("no host bridge") : name(best.back());
+  wake.what = nodes.empty() ? std::string("no host bridge") : name(nodes.back());
   return false;
 }
 

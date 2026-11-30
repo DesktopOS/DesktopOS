@@ -102,18 +102,40 @@ interface Acpi {
   # it sleeps by suspending to idle), or the kernel has no way to enter it. Otherwise the
   # kernel's error if the machine did not sleep. A waker the namespace gives no wake event is
   # logged and does not stop the suspend.
-  suspend @10 (wakers :List(PciFunction)) -> ();
+  suspend @10 (wakers :List(PciAddress)) -> ();
 
   # The firmware's `instance`th table (from 1) with the four-character `signature`, such as "VFCT",
   # whole and with its header, in a pageset `size` bytes long, since a table can be larger than a
   # message. A GPU driver finds its video BIOS this way. kNotFound if there is no such table.
   table @11 (signature :Text, instance :UInt32)
       -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+
+  # A PCI function as the namespace describes it: `path`, its own device, found by _ADR under the
+  # bridges above it, or empty where firmware does not describe it; and where its interrupt pin is
+  # routed. `pin` is the function's Interrupt Pin register, 1 for INTA to 4 for INTD, or zero to
+  # route nothing. The nearest bridge whose _PRT has an entry for the pin decides, the pin swizzled
+  # through each bridge without one as a PCI-to-PCI bridge routes it; an entry names a global system
+  # interrupt, level-triggered and active low, or a PCI interrupt link device, whose current setting
+  # is taken as it stands. `routed` is false where nothing routes the pin, or the link has no
+  # interrupt set. `link` names the link device the route went through, if any. See
+  # services/acpi/acpi.md#pci-functions.
+  pciFunction @12 (function :PciAddress, pin :UInt8)
+      -> (path :Text, routed :Bool, interrupt :UInt32, level :Bool, activeLow :Bool, link :Text);
+}
+
+# The channel the ACPI service publishes a PCI host bridge with, for the bus driver that binds it:
+# what the namespace says about the functions behind that bridge, as Acpi.pciFunction answers it,
+# within the bridge's own segment. PciBus asks here rather than through firmware/0, which a driver
+# in the boot archive cannot open before the system volume it is enumerating the disks of is
+# mounted. See services/acpi/acpi.md#pci-functions.
+interface PciHostBridge {
+  function @0 (requester :UInt16, pin :UInt8)
+      -> (path :Text, routed :Bool, interrupt :UInt32, level :Bool, activeLow :Bool, link :Text);
 }
 
 # A PCI function, by its host bridge's segment and its requester ID: bus in bits 8-15, device in
 # 3-7 and function in 0-2.
-struct PciFunction {
+struct PciAddress {
   segment @0 :UInt16;
   requester @1 :UInt16;
 }

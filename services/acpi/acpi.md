@@ -72,6 +72,43 @@ transport from that controller's driver, which asks `i2cDevices` and publishes i
 The connection and any `GpioInt` interrupt are reported with the controller's path
 resolved to an absolute one. See [drivers/i2c.md](../../drivers/i2c.md).
 
+## PCI functions
+
+PCI functions are PciBus's to publish, but some of what their drivers need is in the
+namespace: the device firmware describes a function with, by its `_ADR`, which holds its
+methods and names the devices on its bus, as an I2C controller's does; and where its
+interrupt pin is routed. `pciFunction` answers both for a function by segment and
+requester ID ([pci.cpp](pci.cpp)).
+
+It finds the host bridge with the function's `_SEG` whose `_BBN` is at or below its bus,
+then walks down the bridges firmware numbered, reading each one's secondary and
+subordinate bus numbers from configuration space, and at each level looks for the child
+whose `_ADR` names the bridge (or, last, the function), as Linux matches a function to its
+companion. A function's `_ADR` may name every function of its device (0xffff). The namespace
+need not describe the whole way: nodes stop where firmware stopped describing bridges, and
+the path is empty when the function itself is not described.
+
+A pin (1 for INTA to 4 for INTD) is routed by the nearest bridge whose `_PRT` has an entry
+for it: the function's own bus first, then each bus above, the pin swizzled through each
+bridge as a PCI-to-PCI bridge routes it (rotated by the device number below the bridge,
+then looked up as the bridge's own pin). An entry names a global system interrupt, which is
+level-triggered and active low, or a PCI interrupt link device, whose current setting from
+its `_CRS` is taken with its own trigger and polarity (an ISA interrupt through the MADT's
+overrides). A link with no interrupt set is reported unrouted: the service does not choose
+one from `_PRS` and `_SRS` it, which no machine here has needed.
+
+PciBus asks for every function that has a pin and neither MSI nor MSI-X, and publishes the
+route as the function's interrupt; see
+[drivers/README.md](../../drivers/README.md#wired-lines). It asks through a channel the
+service publishes each host bridge with as its transport, speaking `PciHostBridge`, which
+answers `pciFunction`'s question within the bridge's segment and nothing else. It cannot open
+`firmware/0`: it is in the boot archive, and opening a device by name needs the catalog of
+declared use, which is on the system volume behind the bridge. A call that arrives before the
+command thread starts, at the end of enumeration, waits for it. The suite's `evaluateAcpiObject`
+checks q35's LPC bridge is described and its INTA routed through a link. On the Dell XPS 13
+DX13260 the LPSS I2C functions 00:19.0 and 00:19.1 raise INTA and INTB, which the host
+bridge's `_PRT` routes directly to lines 20 and 21, as Linux found them.
+
 ## The operating system layer
 
 [acpi_os.cpp](acpi_os.cpp) differs from a kernel implementation in four
@@ -163,6 +200,9 @@ element does not fail its package.
 `deviceSpecific` evaluates a device's `_DSM` with a UUID, revision and function
 and no package argument, which is how HID over I2C finds its descriptor. It
 takes the UUID as text and converts it to the byte order `ToUUID` produces.
+
+`pciFunction` describes a PCI function the namespace may describe; see
+[PCI functions](#pci-functions).
 
 `table` returns a firmware table by signature and instance, header included, as
 `AcpiGetTable` finds it, copied into a pageset, since a table can be larger than a
@@ -466,5 +506,5 @@ supported; whether its lid's `_PRW` wakes it has not been tried.
   window, so until something evaluates it the window stays where `_REG` left it.
 - Sleep states other than S3 and S5: S1 and S2, which no machine here needs, and S4,
   which needs the kernel to write memory to disk.
-- `_PRT`. PciBus uses message-signaled interrupts, and a routed line often could
-  not be represented anyway.
+- Choosing an interrupt for a PCI interrupt link device with none set (`_PRS`, `_SRS`).
+  See [PCI functions](#pci-functions).

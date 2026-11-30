@@ -196,6 +196,48 @@ void stopping() {
 }
 
 // Firmware operations callers can request. One instance per caller.
+// A PCI function's description, for Acpi.pciFunction and PciHostBridge.function.
+struct PciQuery {
+  desktop::acpi::PciFunction function;
+  uint8_t pin = 0;
+  desktop::acpi::PciDescription description;
+};
+
+void runPciQuery(void *state) {
+  auto &work = *static_cast<PciQuery *>(state);
+  work.description = desktop::acpi::describePciFunction(work.function, work.pin);
+}
+
+template <typename Results> void answerPciQuery(const PciQuery &work, Results results) {
+  results.setPath(work.description.path.c_str());
+  results.setRouted(work.description.routed);
+  results.setInterrupt(work.description.interrupt);
+  results.setLevel((work.description.flags & desktop::acpi::kInterruptLevel) != 0);
+  results.setActiveLow((work.description.flags & desktop::acpi::kInterruptActiveLow) != 0);
+  results.setLink(work.description.link.c_str());
+}
+
+// A host bridge's channel, answering for the functions in its segment only.
+class HostBridge : public desktop::rpc::PciHostBridge::Service {
+public:
+  HostBridge(desktop::base::Executor &executor, uint16_t segment)
+      : executor_(executor), segment_(segment) {}
+
+  desktop::base::rpc::Handled function(FunctionContext context) override {
+    PciQuery work = {
+        .function = {.segment = segment_, .requester = context.params().getRequester()},
+        .pin = context.params().getPin()};
+    co_await OnAcpiThread(executor_, runPciQuery, &work);
+    answerPciQuery(work, context.results());
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  uint16_t segment_;
+};
+
 class Firmware : public desktop::rpc::Acpi::Service {
 public:
   explicit Firmware(desktop::base::Executor &executor) : executor_(executor) {}
@@ -376,6 +418,17 @@ public:
       }
     }
 
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled pciFunction(PciFunctionContext context) override {
+    auto function = context.params().getFunction();
+    PciQuery work = {
+        .function = {.segment = function.getSegment(), .requester = function.getRequester()},
+        .pin = context.params().getPin()};
+    co_await OnAcpiThread(executor_, runPciQuery, &work);
+    answerPciQuery(work, context.results());
     context.reply();
     co_return;
   }
@@ -820,6 +873,17 @@ private:
       // behind it and reports their requesters.
       request.setMessageRequester(0xffffffff);
 
+      // A host bridge comes with the namespace's answers about its functions.
+      if ((device.identifiers.front() == "acpi:PNP0A08") ||
+          (device.identifiers.front() == "acpi:PNP0A03")) {
+        auto pair = desktop::base::Channel::create();
+        bridges_.push_back(std::make_unique<HostBridge>(executor_, device.pciSegment));
+        bridgeServers_.push_back(std::make_unique<desktop::rpc::PciHostBridge::Server>(
+            executor_, std::move(pair.first), *bridges_.back()));
+        bridgeServers_.back()->start();
+        request.handles.transport = std::move(pair.second);
+      }
+
       auto response = co_await request.send();
       if (!response.ok()) {
         desktop::base::logError("Publishing %s failed with %ld.", device.name.c_str(),
@@ -986,6 +1050,8 @@ private:
   desktop::base::Interrupt sci_;
   std::unique_ptr<desktop::base::rpc::Client> manager_;
   std::unique_ptr<desktop::rpc::DeviceManager::Client> devices_;
+  std::vector<std::unique_ptr<HostBridge>> bridges_;
+  std::vector<std::unique_ptr<desktop::rpc::PciHostBridge::Server>> bridgeServers_;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
   Callers callers_;
   uint32_t node_ = 0;

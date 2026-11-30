@@ -807,6 +807,23 @@ public:
     co_return;
   }
 
+  // Whether the driver `service` took a device, still bound, whose wired line is `number`: the
+  // line is then its process's already.
+  bool holdsLine(const std::string &service, uint32_t number) const {
+    for (const auto &bound : bound_) {
+      if (!bound->active || (bound->driver != service)) {
+        continue;
+      }
+      for (const auto &pending : queue_) {
+        if ((pending.id == bound->deviceId) && !pending.removed && pending.hasInterrupt &&
+            (pending.interruptNumber == number)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   // Offers the device at `at` to driver `which`, with that driver's binding lock held.
   desktop::base::Async<Offer> offer(size_t at, size_t which) {
     // Copied, since publishing during the awaits below can reallocate the list. Drivers are added
@@ -860,6 +877,7 @@ public:
     desktop::base::Channel childTransport;
     uint64_t offset = 0;
     uint64_t dmaAddress = 0;
+    bool lineless = false;
 
     try {
       // A pageset starts on a page boundary but a device need not. The virt board packs
@@ -875,14 +893,28 @@ public:
             static_cast<size_t>(offset + device.registers[0].size));
       }
 
-      if (device.hasInterrupt) {
-        if (!device.line) {
-          device.line =
-              std::make_shared<desktop::base::Interrupt>(desktop::base::InterruptRef::create(
-                  system_, device.interruptNumber, device.interruptFlags));
-          queue_[at].line = device.line;
+      // A wired line is one process's. A driver that took another device on the line already holds
+      // it, so this one is offered with the line's number and no handle, and the driver serves
+      // both from the line it has, as the XPS 13's five GPIO communities share one. A line another
+      // driver holds is not given at all: the device is offered without it, and its driver polls or
+      // declines. See drivers/README.md#wired-lines.
+      if (device.hasInterrupt && !device.line) {
+        if (!holdsLine(driver.service, device.interruptNumber)) {
+          try {
+            device.line =
+                std::make_shared<desktop::base::Interrupt>(desktop::base::InterruptRef::create(
+                    system_, device.interruptNumber, device.interruptFlags));
+            queue_[at].line = device.line;
+          } catch (const desktop::AlreadyExistsException &) {
+            lineless = true;
+            desktop::base::logWarning("%s is offered to %s without its interrupt %u, which "
+                                      "another driver holds.",
+                                      device.name.c_str(), driver.service.c_str(),
+                                      device.interruptNumber);
+          }
         }
-
+      }
+      if (device.line) {
         line = device.line->duplicate(desktop::InterruptRights::kAll);
       }
 
@@ -960,7 +992,7 @@ public:
     }
 
     description.setRegisterOffset(offset);
-    description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
+    description.setInterruptNumber((device.hasInterrupt && !lineless) ? device.interruptNumber : 0);
     description.setDmaAddress(dmaAddress);
     description.setDmaSize(driver.dmaSize);
     description.setPciSegment(device.pciSegment);
