@@ -36,7 +36,9 @@ The RSDP comes from the EFI configuration table through `BootInfo`; see
 The kernel's device table holds a `firmware:acpi` node whose register is the page
 holding the root pointer and whose interrupt is the SCI. The Device Manager
 creates both and passes them through `bind`, as for any device, so the service
-declares no `interrupts` right: its line arrives with the binding.
+declares no `interrupts` right: its line arrives with the binding. On a PC whose
+loader found [firmware variables](#firmware-variables) to pass on, the node has a
+second register window holding them.
 
 Binding the line programs the IO APIC with the entry's polarity and trigger, which
 the kernel takes from the MADT's override for the SCI's number: the global line it
@@ -234,6 +236,9 @@ takes the UUID as text and converts it to the byte order `ToUUID` produces.
 `AcpiGetTable` finds it, copied into a pageset, since a table can be larger than a
 message. AmdGpu reads its video BIOS from `VFCT` this way.
 
+`variable` returns a UEFI variable by name and vendor GUID, from those the loader
+passed on; see [Firmware variables](#firmware-variables).
+
 `powerOff` and `reset` never reply, since the caller is gone before a reply could
 be written. Before acting, each waits for the Logger to write the line saying so,
 which a [kept log](../../kernel/boot.md#the-kept-log) then ends with, and tells the
@@ -243,8 +248,8 @@ turn back on a machine that stopped on purpose. `watch` replies when an event ha
 seen, with a count so a slow caller learns it missed some. The service acts on
 none of these events itself; it only reports them.
 
-No call runs on the executor. Each is passed to a command thread that owns the
-interpreter, which hands the caller back through a
+No call but `variable`, which reads a copy made while binding, runs on the
+executor. Each is passed to a command thread that owns the interpreter, which hands the caller back through a
 [`Delivery`](../../library/executor.md#other-threads) when it finishes, so the
 caller resumes on the executor. `watch` waits the same way for the interrupt
 thread. Control methods may sleep or wait on an Embedded Controller, which an RPC
@@ -256,6 +261,31 @@ loop must not do.
 shutdown order. Both are tested: a headless test run ends by stopping the
 machine, and the harness checks for the QMP event QEMU raises when the register
 write lands. See [services/power.md](../power.md).
+
+## Firmware variables
+
+Some drivers read settings the machine's maker keeps in UEFI variables, as Intel's
+Wi-Fi reads its transmit power limits. The kernel calls no runtime service but to
+record [a panic's text](../../kernel/watchdog.md#the-panics-text), so the PC's
+[loader](../../kernel/machine/pc/efi/loader.cpp) reads the variables before it
+leaves boot services: every variable of the vendors `kPassedVendors` names, which
+are Intel's connectivity vendors for Wi-Fi, for both radios, and for Bluetooth.
+It copies each into pages of their own, in the layout
+[firmware_variables.h](../../common-include/desktop/firmware_variables.h) gives,
+and names them in `BootInfo`. The kernel keeps those pages for the life of the
+system and publishes them as the `firmware:acpi` node's second register window;
+the service copies them while binding and answers `variable` from that copy.
+
+What a driver reads is therefore the variable as the machine started, and only of
+those vendors: a variable of any other vendor, or one on a machine that did not
+start through the loader, returns `kNotFound`. A value larger than 4 KiB, or a
+name that is not printable ASCII, is skipped. A variable written at runtime by
+another system cannot appear until the next boot.
+
+The test media's variable store holds one variable of Intel's Wi-Fi vendor, which
+[meson.build](../../meson.build) adds with
+[uefivars.py](../../tools/uefivars.py), and the suite's `evaluateAcpiObject`
+reads it back.
 
 ## The Embedded Controller
 

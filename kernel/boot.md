@@ -64,8 +64,10 @@ address in `rdi`.
 
 `BootInfo` carries the memory map, the ACPI RSDP, the framebuffer, the command
 line, an optional firmware random seed, where the boot archive was placed, any
-[RAM disks](#ram-disks), and the runtime services' memory, which the kernel keeps
-from programs since [a panic calls them](watchdog.md#the-panics-text).
+[RAM disks](#ram-disks), the runtime services' memory, which the kernel keeps
+from programs since [a panic calls them](watchdog.md#the-panics-text), and a copy
+of the [firmware variables](../services/acpi/acpi.md#firmware-variables) drivers
+read.
 Four things about it are easy to break:
 
 - **The block must be below one gigabyte physical.** The kernel reads it as

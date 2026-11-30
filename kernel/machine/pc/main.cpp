@@ -103,6 +103,15 @@ static bool hasPanicText() {
 
 static bool PanicTextTaken;
 
+// The firmware variables the loader copied for drivers, which the Acpi service reads through its
+// second register window. Kept for the life of the system, like a RAM disk. Absent from a BootInfo
+// written by a loader that predates them.
+static bool hasFirmwareVariables() {
+  return (Boot.size >=
+          offsetof(BootInfo, firmwareVariablesSize) + sizeof(Boot.firmwareVariablesSize)) &&
+         Boot.firmwareVariablesSize;
+}
+
 static void markKeptLogPages() {
   if (hasKeptLog()) {
     markPageRangeInUse(Boot.keptLogBase, Boot.keptLogSize);
@@ -271,10 +280,10 @@ void buildDeviceTable() {
   DeviceTableBuilder builder;
 
   // The Acpi service's device entry. It is matched, bound and given its authority like any device,
-  // and carries the two things the service cannot discover itself: the page holding the root
-  // pointer (so the Device Manager creates the mapping), and the interrupt line the firmware raises
-  // its events on (so the Device Manager grants that too, and the service needs no right to claim
-  // one).
+  // and carries what the service cannot discover itself: the page holding the root pointer (so the
+  // Device Manager creates the mapping), the interrupt line the firmware raises its events on (so
+  // the Device Manager grants that too, and the service needs no right to claim one), and as a
+  // second window the firmware variables the loader copied, which the service passes to drivers.
   //
   // Absent when there is no root pointer, in which case there are no devices at all, since
   // everything else comes from the namespace.
@@ -284,6 +293,9 @@ void buildDeviceTable() {
     acpi.name = "firmware-acpi";
     acpi.identifier("firmware:acpi");
     acpi.reg(Boot.acpiRsdp, firmware::kRootPointerSize);
+    if (hasFirmwareVariables()) {
+      acpi.reg(Boot.firmwareVariablesBase, Boot.firmwareVariablesSize);
+    }
     if (tables.hasSciInterrupt) {
       uint32_t flags = 0;
       auto line = sciLine(tables.sciInterrupt, flags);
@@ -447,6 +459,9 @@ void startup(const BootInfo *bootInfo) {
   markKernelPages();
   markBootArchivePages();
   markRamDiskPages();
+  if (hasFirmwareVariables()) {
+    markDevicePages(Boot.firmwareVariablesBase, Boot.firmwareVariablesSize);
+  }
   markKeptLogPages();
   markLoaderPages();
   initializeMemory();

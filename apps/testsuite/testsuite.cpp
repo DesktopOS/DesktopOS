@@ -33631,6 +33631,51 @@ static int evaluateAcpiObject() {
       ++failures;
     }
 
+    // The variable the build put in the test media's variable store, of a vendor the loader passes
+    // on (meson.build's uefi_test_variables), comes back as it was written; the same name of
+    // another vendor, which the loader does not pass on, does not; and a vendor that is not a GUID
+    // is refused.
+    constexpr const char *kPassedVendor = "92DAAF2F-C02B-455B-B2EC-F5A3594F4AEA";
+    const uint8_t kWritten[] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                                0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01};
+    auto passed = firmware.variableRequest();
+    passed.setName("DesktopTestVariable");
+    passed.setVendor(kPassedVendor);
+    auto variable = co_await passed.send();
+    if (!variable.ok()) {
+      desktop::base::logError("ACPI: reading the test media's firmware variable failed with %ld.",
+                              static_cast<long>(variable.status()));
+      ++failures;
+    } else {
+      auto value = variable.results().getValue();
+      if ((value.size() != sizeof(kWritten)) || memcmp(value.begin(), kWritten, sizeof(kWritten)) ||
+          (variable.results().getAttributes() != 7)) {
+        desktop::base::logError("ACPI: the test media's firmware variable came back as %zu "
+                                "byte(s) with attributes %u.",
+                                value.size(), variable.results().getAttributes());
+        ++failures;
+      }
+    }
+    auto global = firmware.variableRequest();
+    global.setName("DesktopTestVariable");
+    global.setVendor("8be4df61-93ca-11d2-aa0d-00e098032b8c");
+    auto other = co_await global.send();
+    if (other.ok() || (other.status() != desktop::SystemCallError::kNotFound)) {
+      desktop::base::logError("ACPI: a firmware variable of a vendor not passed on answered %ld.",
+                              static_cast<long>(other.status()));
+      ++failures;
+    }
+    auto truncated = firmware.variableRequest();
+    truncated.setName("DesktopTestVariable");
+    truncated.setVendor("92daaf2f-c02b-455b-b2ec");
+    auto malformed = co_await truncated.send();
+    if (malformed.ok() || (malformed.status() != desktop::SystemCallError::kInvalid)) {
+      desktop::base::logError("ACPI: a firmware variable asked for by a malformed vendor "
+                              "answered %ld.",
+                              static_cast<long>(malformed.status()));
+      ++failures;
+    }
+
     executor.stop();
   }(executor, firmware, failures));
 

@@ -247,7 +247,9 @@ package_manifests += files('iwm/iwm.json')
 #   The firmware is installed from firmware/iwlwifi.
 #############################################################
 
-program_sources += {'Iwlmld': files('iwlmld/iwlmld.cpp', 'dma.cpp') + wireless_radio_sources}
+program_sources += {
+  'Iwlmld': files('iwlmld/iwlmld.cpp', 'iwlmld/sar.cpp', 'dma.cpp', '../firmware/firmware.cpp') + wireless_radio_sources,
+}
 program_archives += {
   'Iwlmld': [
     static_library(
@@ -264,7 +266,16 @@ program_archives += {
   ],
 }
 program_libraries += {'Iwlmld': ['pci']}
-program_schemas += {'Iwlmld': ['device', 'ethernet', 'wireless', 'service_registry', 'logger']}
+program_schemas += {'Iwlmld': ['device', 'ethernet', 'wireless', 'acpi', 'service_registry', 'logger']}
 program_extra_flags += {'Iwlmld': openbsd_include_flags}
 service_programs += ['Iwlmld']
 package_manifests += files('iwlmld/iwlmld.json')
+
+# The platform's SAR tables, against the variables captured on the XPS 13.
+iwlmld_sar_test = executable(
+  'iwlmld-sar-test',
+  files('iwlmld/sar_test.cpp', 'iwlmld/sar.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Intel SAR tables', iwlmld_sar_test)

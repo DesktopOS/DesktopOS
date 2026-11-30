@@ -1,6 +1,7 @@
 {
   "program": "Iwlmld",
   "services": ["driver.iwlmld"],
+  "uses": ["devices:firmware"],
   "devices": ["pci:8086:4d40"],
   "class": "ethernet",
   "dma": 0

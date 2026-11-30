@@ -121,6 +121,14 @@ interface Acpi {
   # services/acpi/acpi.md#pci-functions.
   pciFunction @12 (function :PciAddress, pin :UInt8)
       -> (path :Text, routed :Bool, interrupt :UInt32, level :Bool, activeLow :Bool, link :Text);
+
+  # A UEFI variable as the machine started: its value, and its attributes as GetVariable gives them.
+  # `vendor` is the vendor GUID in its textual form, such as
+  # "92daaf2f-c02b-455b-b2ec-f5a3594f4aea". Only the variables of the vendors the loader passes on
+  # can be read, as the loader read them; see services/acpi/acpi.md#firmware-variables. kNotFound
+  # for any other, and on a machine that did not start through the loader. kInvalid if `vendor` is
+  # not a GUID.
+  variable @13 (name :Text, vendor :Text) -> (value :Data, attributes :UInt32);
 }
 
 # The channel the ACPI service publishes a PCI host bridge with, for the bus driver that binds it:

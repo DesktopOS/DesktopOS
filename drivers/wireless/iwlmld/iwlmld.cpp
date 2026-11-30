@@ -6,11 +6,13 @@
  *   Intel Wi-Fi 7 on MLD firmware
  *   Desktop Drivers
  **********************************************************/
+#include "../../firmware/firmware.h"
 #include "../bsd/bsd.h"
 #include "../bsd/host.h"
 #include "../dma.h"
 #include "../radio.h"
 #include "desktop.h"
+#include "sar.h"
 
 #include <algorithm>
 #include <array>
@@ -66,6 +68,52 @@ constexpr uint64_t kDmaLimit = uint64_t{1} << 36;
 
 // The driver hands net80211 signal levels up from IWX_MIN_DBM, -100.
 constexpr int16_t kSignalFloor = -100;
+
+// The platform's transmit power limits, set before the driver attaches and read by it after.
+iwlmld_sar PlatformSar;
+
+// Reads the limits from the firmware variables the Acpi service passes on, and whether there are
+// any. A machine without them has none, and the firmware keeps to its own tables, as under Linux.
+base::Async<bool> readPlatformSar(base::Executor &executor) {
+  auto channel = co_await drivers::openFirmware(executor);
+  if (!channel.valid()) {
+    base::logInfo("No firmware to read transmit power limits from.");
+    co_return false;
+  }
+
+  base::rpc::Client transport(executor, std::move(channel), rpc::Acpi::kInterfaceId);
+  rpc::Acpi::Client firmware(transport);
+  transport.start();
+
+  auto read = [&](const char *name, auto decode) -> base::Async<bool> {
+    auto request = firmware.variableRequest();
+    request.setName(name);
+    request.setVendor(kWlanVariables);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    auto value = answer.results().getValue();
+    if (const char *refused = decode(value.begin(), value.size(), PlatformSar)) {
+      base::logWarning("Not using %s: %s.", name, refused);
+      co_return false;
+    }
+    co_return true;
+  };
+  auto limited = co_await read(kSarVariable, readSarTable) && PlatformSar.limited;
+  auto offset = limited && co_await read(kGeoVariable, readGeoTable);
+  transport.stop();
+
+  if (!limited) {
+    base::logInfo("The platform sets no transmit power limits.");
+  } else if (!offset) {
+    base::logInfo("The platform limits transmit power (%s).", kSarVariable);
+  } else {
+    base::logInfo("The platform limits transmit power (%s), in %u geographic profiles (%s).",
+                  kSarVariable, PlatformSar.geo_profiles, kGeoVariable);
+  }
+  co_return limited;
+}
 
 int readFirmware(const char *name, void **data, size_t *size) {
   if (std::strchr(name, '/') != nullptr) {
@@ -280,6 +328,9 @@ public:
     kept->interrupts = std::make_unique<Interrupts>(std::move(interrupt), kept->layer);
     kept->interrupts->start(name);
 
+    // Before attaching, which starts the firmware and sends it the limits.
+    (void)co_await readPlatformSar(executor_);
+
     // Attaching loads the firmware and reads the address from the card, sleeping on the way.
     ifnet *interface = nullptr;
     co_await wireless::LayerCall(executor_, [kept, &interface] {
@@ -361,6 +412,8 @@ private:
 };
 } // namespace
 } // namespace desktop::iwlmld
+
+const iwlmld_sar *iwlmld_platform_sar() { return &desktop::iwlmld::PlatformSar; }
 
 int main(int, char *[], char *[]) {
   using namespace desktop;

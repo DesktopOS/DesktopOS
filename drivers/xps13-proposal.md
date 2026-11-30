@@ -270,17 +270,16 @@ stack, not the driver.
 
 | Phase | Work | Size |
 |---|---|---|
-| W0 | Built 2026-11-30: firmware c106 vendored, whose PNVM is embedded; the driver logs any command whose version differs from those it implements. Still to do: the loader handing Intel's CNVi UEFI variables to drivers | S |
+| W0 | Built 2026-11-30: firmware c106 vendored, whose PNVM is embedded; the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service | S |
 | W1 | Built 2026-11-30, untried on the laptop: the fork binding 8086:4d40, iwx's transport with Linux's Bz differences, firmware start, ALIVE v8, the NVM and MAC address, and iwlmld's init sequence, one RX queue and one vector | M |
 | W2 | Built 2026-11-30, untried on the laptop: station mode in iwlmld's order (PHY v6, MAC v4, link v8, station v3, session protection, keys, rate control v6, power v3), firmware-numbered TX queues, scan v18, rate format v3. Target: WPA2-PSK at 802.11ac 80 MHz | L |
 | W3 | 802.11ax and 160 MHz, which need HE in net80211; then the newest firmware | M |
 | W4 | WPA3-SAE and 6 GHz, when a network needs them | L |
 
 **SAR.** The UEFI variables carry Dell's per-chain transmit limits (WRDS: about 12.5 dBm
-at 2.4 GHz, 9-11 dBm at 5 GHz). Until they reach the driver, it sends the limits decoded
-from this laptop's variables in the 2026-11-30 capture, which can only lower another
-machine's power; the regulatory settings that could raise it (LARI, PPAG, TAS) are not
-sent.
+at 2.4 GHz, 9-11 dBm at 5 GHz), which the driver reads from the machine and sends; the
+regulatory settings that could raise power (LARI, PPAG, TAS) are not sent. See
+[wireless.md](wireless.md#the-iwlmld-driver).
 
 ## Bluetooth
 

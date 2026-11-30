@@ -10,6 +10,7 @@
 #include "random.h"
 #include "splash.h"
 #include "tftp.h"
+#include <desktop/firmware_variables.h>
 #include <machine/boot_info.h>
 #include <stddef.h>
 
@@ -1247,6 +1248,107 @@ void readPanicText(BootInfo *info) {
   info->reserved[info->reservedCount++] = BootRange{at, pagesFor(total) * kPageSize};
 }
 
+// The vendors whose variables drivers read: Intel's connectivity variables for Wi-Fi (the SAR,
+// geographic and regulatory tables), those common to Wi-Fi and Bluetooth, and Bluetooth's.
+constexpr Guid kPassedVendors[] = {
+    {0x92daaf2f, 0xc02b, 0x455b, {0xb2, 0xec, 0xf5, 0xa3, 0x59, 0x4f, 0x4a, 0xea}},
+    {0xe65d8884, 0xd4af, 0x4b20, {0x8d, 0x03, 0x77, 0x2e, 0xcc, 0x3d, 0xa5, 0x31}},
+    {0x42780dd5, 0x9a7d, 0x404c, {0x80, 0xe4, 0x7f, 0x70, 0x94, 0x36, 0x03, 0x94}},
+};
+
+// The most the loader passes on, and of one value. Intel's are tens to hundreds of bytes each.
+constexpr uint64_t kPassedBytes = 32 * 1024;
+constexpr uint64_t kPassedValueBytes = 4096;
+
+// Copies the variables of kPassedVendors into pages of their own for the kernel to publish, in the
+// layout firmware_variables.h gives (services/acpi/acpi.md#firmware-variables). The kernel calls no
+// runtime service but to record a panic, so drivers can read only what is copied here. A name that
+// is not printable ASCII, or a value larger than kPassedValueBytes, is skipped; a name longer than
+// the buffer ends the walk, since the next name is found from the last.
+void readFirmwareVariables(BootInfo *info) {
+  auto *runtime = System->runtimeServices;
+  if (!runtime) {
+    return;
+  }
+
+  static uint8_t staged[kPassedBytes];
+  static char16_t name[256];
+  static uint8_t value[kPassedValueBytes];
+  auto &header = *reinterpret_cast<FirmwareVariablesHeader *>(staged);
+  header = {kFirmwareVariablesMagic, 0, sizeof(FirmwareVariablesHeader)};
+
+  name[0] = 0;
+  Guid vendor{};
+  for (;;) {
+    uint64_t nameSize = sizeof(name);
+    auto status = runtime->getNextVariableName(&nameSize, name, &vendor);
+    if (status == kNotFound) {
+      break;
+    }
+    if (status != kSuccess) {
+      recordHex("variables.walk", status);
+      break;
+    }
+
+    auto passed = false;
+    for (const auto &wanted : kPassedVendors) {
+      passed |= vendor == wanted;
+    }
+    uint16_t length = 0;
+    while (length < sizeof(name) / sizeof(name[0]) && name[length] != 0) {
+      passed &= name[length] >= 0x20 && name[length] < 0x7f;
+      ++length;
+    }
+    if (!passed) {
+      continue;
+    }
+
+    uint64_t size = sizeof(value);
+    uint32_t attributes = 0;
+    status = runtime->getVariable(name, &vendor, &attributes, &size, value);
+    if (status != kSuccess) {
+      recordHex("variables.read", status);
+      continue;
+    }
+
+    FirmwareVariableEntry entry{};
+    __builtin_memcpy(entry.vendor, &vendor, sizeof(entry.vendor));
+    entry.attributes = attributes;
+    entry.valueSize = static_cast<uint32_t>(size);
+    entry.nameSize = length;
+    auto stride = firmwareVariableStride(entry);
+    if (header.size + stride > sizeof(staged)) {
+      record("variables: too many\r\n");
+      break;
+    }
+
+    auto *at = staged + header.size;
+    __builtin_memset(at, 0, stride);
+    __builtin_memcpy(at, &entry, sizeof(entry));
+    for (uint16_t index = 0; index < length; ++index) {
+      at[sizeof(entry) + index] = static_cast<uint8_t>(name[index]);
+    }
+    __builtin_memcpy(at + sizeof(entry) + length, value, size);
+    header.size += stride;
+    ++header.count;
+  }
+
+  if (!header.count) {
+    return;
+  }
+  recordHex("variables.count", header.count);
+
+  PhysicalAddress at = 0;
+  if (Boot->allocatePages(AllocateType::kAnyPages, MemoryType::kLoaderData, pagesFor(header.size),
+                          &at) != kSuccess) {
+    record("variables: no memory\r\n");
+    return;
+  }
+  __builtin_memcpy(reinterpret_cast<void *>(at), staged, header.size);
+  info->firmwareVariablesBase = at;
+  info->firmwareVariablesSize = header.size;
+}
+
 // Memory the kernel may use. Excludes everything the firmware still owns after ExitBootServices:
 // runtime services, the ACPI tables ACPICA will read, and anything that is not RAM. Memory the
 // loader allocated is included, and BootInfo::reserved names the part that must not be handed out.
@@ -1546,6 +1648,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   // ask for.
   reserveKeptLog(info);
   readPanicText(info);
+  readFirmwareVariables(info);
 
   // Before reading anything, since a network boot can spend seconds fetching files. Selecting the
   // mode clears the screen, so the splash follows it.

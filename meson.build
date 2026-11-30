@@ -2968,6 +2968,23 @@ if machine == 'pc'
     )
   endif
 
+  # The test media's store starts with one variable of a vendor the loader passes on, Intel's for
+  # Wi-Fi, which the suite's evaluateAcpiObject reads back through the Acpi service.
+  uefi_test_variables = custom_target(
+    'Uefi-vars-test.fd',
+    input: uefi_variables_template,
+    output: 'Uefi-vars-test.fd',
+    command: [
+      find_program('tools/uefivars.py'),
+      '@INPUT@',
+      '@OUTPUT@',
+      '--variable',
+      'DesktopTestVariable',
+      '92daaf2f-c02b-455b-b2ec-f5a3594f4aea',
+      '00112233445566778899aabbccddeeff01',
+    ],
+  )
+
   # Haswell-v2 supplies x86-64-v3. Disable optional features unavailable under TCG; enforce prevents
   # silently running without requested instructions. SMAP, which Haswell lacks, is added so that the
   # kernel runs with it as on the PCs it targets (kernel/memory/memory.md#user-memory).
@@ -3582,8 +3599,9 @@ foreach mode : build_modes
 
   # What every run of the mode uses, staged on every build so that a copy a run changed, or one
   # removed by hand, is put back. The virt board is given its kernel and boot archive directly. The
-  # PC's firmware variable store starts as the firmware's empty one. The machines' QEMU arguments go
-  # with the media, so that tools/run.py --no-build can boot a copy of the mode's directory alone.
+  # PC's firmware variable store starts as the firmware's empty one, plus the test media's fixture
+  # variable. The machines' QEMU arguments go with the media, so that tools/run.py --no-build can
+  # boot a copy of the mode's directory alone.
   system_products = {'Boot.disk': boot_disk, 'Desktop.img': desktop_image}
   if machine != 'pc'
     system_products += {'kernel8.img': arm64_image, 'Boot.img': boot_archive}
@@ -3610,7 +3628,10 @@ foreach mode : build_modes
     system_command += ['--volume', name + '=' + file.full_path()]
     system_inputs += file
   endforeach
-  if machine == 'pc'
+  if machine == 'pc' and mode == 'test'
+    system_command += ['--volume', 'Uefi-vars.fd=' + uefi_test_variables.full_path()]
+    system_inputs += uefi_test_variables
+  elif machine == 'pc'
     system_command += ['--volume', 'Uefi-vars.fd=' + uefi_variables_template]
   endif
   alias_target(

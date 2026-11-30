@@ -180,5 +180,11 @@ struct BootInfo {
   uint32_t runtimeRangeCount;
   uint32_t runtimeContained;
   BootRange runtimeRanges[kBootInfoMaxRuntimeRanges];
+
+  // Optional tail. The firmware variables drivers read, in the layout
+  // common-include/desktop/firmware_variables.h gives, in loader pages the kernel publishes as a
+  // device window and never frees; zero if none were found.
+  uint64_t firmwareVariablesBase;
+  uint64_t firmwareVariablesSize;
 };
 } // namespace desktop::kernel::boot

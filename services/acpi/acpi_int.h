@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace desktop::acpi {
@@ -293,4 +294,23 @@ SystemCallError suspend(const std::vector<PciFunction> &wakers);
 
 // AcpiOsEnterSleep's half for S3: gives the kernel the PM1 control values.
 uint32_t enterSuspend(uint32_t pm1aControl, uint32_t pm1bControl);
+
+// One firmware variable the loader passed on. See variables.cpp and acpi.md#firmware-variables.
+struct FirmwareVariable {
+  std::string name;
+
+  // The vendor GUID as the firmware stores it, the first three fields little-endian: the byte order
+  // a textual UUID parses into for _DSM.
+  uint8_t vendor[16];
+  uint32_t attributes;
+  std::vector<uint8_t> value;
+};
+
+// Copies the variables from the physical pages the kernel gave as the device's second register
+// window. Called once, while binding, before any caller connects. False if they could not be read.
+bool readFirmwareVariables(uint64_t address, uint64_t size);
+
+// The variable with this name and vendor, or null.
+const FirmwareVariable *findFirmwareVariable(std::string_view name, const uint8_t (&vendor)[16]);
+size_t firmwareVariableCount();
 } // namespace desktop::acpi

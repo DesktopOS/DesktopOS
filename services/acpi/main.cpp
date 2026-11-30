@@ -494,6 +494,25 @@ public:
     context.reply();
   }
 
+  desktop::base::rpc::Handled variable(VariableContext context) override {
+    uint8_t vendor[16];
+    if (!parseUuid(context.params().getVendor().cStr(), vendor)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    const auto *found =
+        desktop::acpi::findFirmwareVariable(context.params().getName().cStr(), vendor);
+    if (!found) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    context.results().setValue(capnp::Data::Reader(found->value.data(), found->value.size()));
+    context.results().setAttributes(found->attributes);
+    context.reply();
+  }
+
   desktop::base::rpc::Handled watch(WatchContext context) override {
     co_await UntilEvent(executor_, context.params().getSeen());
 
@@ -762,6 +781,12 @@ public:
 
     sci_ = context.paramHandles.interrupt.take();
     desktop::acpi::setRootPointer(rootPointer);
+
+    // The firmware variables the PC's loader passed on, when it found any, are the second window.
+    auto windows = description.getRegisters();
+    if (windows.size() > 1) {
+      desktop::acpi::readFirmwareVariables(windows[1].getAddress(), windows[1].getSize());
+    }
 
     if (!start()) {
       context.fail(desktop::SystemCallError::kNotFound);

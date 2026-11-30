@@ -568,13 +568,16 @@ Where the fork behaves differently from iwx:
   the thermal budget, the scan configuration, device power, the transmit power limits
   and the regulatory domain, whose later changes the firmware's notifications pass on.
   LTR_CONFIG, which iwlmld no longer sends, is not sent.
-- **Transmit power limits.** The laptop's firmware keeps Dell's per-chain SAR limits in
-  UEFI variables, which no driver can read yet. Until one can, the driver sends the
-  limits decoded from the laptop's variables in the 2026-11-30 capture
-  (REDUCE_TX_POWER and PER_CHAIN_LIMIT_OFFSET), which on any other machine can only
-  lower its power. The settings that could raise power or enable bands (LARI, PPAG,
-  TAS and the SAR and AP-type tables) are not sent. A refused limit is logged and
-  initialization goes on, where Linux would fail it.
+- **Transmit power limits.** The machine's maker keeps per-chain SAR limits in UEFI
+  variables, which the driver reads through the
+  [Acpi service](../services/acpi/acpi.md#firmware-variables) before it attaches:
+  `UefiCnvWlanWRDS`, sent as SAR profile 1 for both chains in REDUCE_TX_POWER, and
+  `UefiCnvWlanWGDS`, the geographic offsets, in PER_CHAIN_LIMIT_OFFSET, decoded as
+  Linux decodes them ([sar.cpp](wireless/iwlmld/sar.cpp)). A machine without an
+  enabled WRDS gets neither, and the firmware keeps to its own limits, as under
+  Linux. The driver logs once which it found. The settings that could raise power or
+  enable bands (LARI, PPAG, TAS and the SAR and AP-type tables) are not sent. A
+  refused limit is logged and initialization goes on, where Linux would fail it.
 - **Joining** is in iwlmld's order: the PHY context, the MAC, a link added and
   activated, power, the access point's station and rate control at legacy rates and
   20 MHz, the management queue and session protection; on association the station,
@@ -606,8 +609,8 @@ more also what moves, 0 none.
 
 Not implemented: 6 GHz, 802.11ax and EHT rates (net80211 has neither, so the driver
 joins at 802.11ac rates), multi-link operation, WPA3, more than one receive queue, and
-reading the platform's UEFI variables, which hold the transmit power limits and
-regulatory settings the laptop's maker set.
+the regulatory settings in the maker's UEFI variables (LARI, PPAG, TAS and the
+others above), which are read only for the transmit power limits.
 
 ## Testing under QEMU
 

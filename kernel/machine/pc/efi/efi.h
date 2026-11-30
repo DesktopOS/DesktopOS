@@ -212,7 +212,7 @@ struct RuntimeServices {
 
   Status (*getVariable)(const char16_t *name, const Guid *vendor, uint32_t *attributes,
                         uint64_t *size, void *data);
-  void *unusedGetNextVariableName;
+  Status (*getNextVariableName)(uint64_t *nameSize, char16_t *name, Guid *vendor);
   Status (*setVariable)(const char16_t *name, const Guid *vendor, uint32_t attributes,
                         uint64_t size, const void *data);
 };

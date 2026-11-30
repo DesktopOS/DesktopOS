@@ -11444,56 +11444,26 @@ iwx_send_ctdp_start(struct iwx_softc *sc)
 }
 
 /*
- * The Dell XPS 13 DX13260's UEFI SAR tables as captured on 2026-11-30, used
- * until the platform's UEFI variables reach the driver. These only cap
- * transmit power, so on any other machine with this card they err in the safe
- * direction.
- *
- * wrds is UefiCnvWlanWRDS, revision 2 and enabled: the limits for chains A
- * and B in 1/8 dBm, per subband (12.5 dBm at 2.4 GHz, 9 to 11 dBm at 5 GHz).
- * Revision 2 has 11 subbands; the twelfth the command carries stays 0, as in
- * Linux. Linux sends this, SAR profile 1, for both chains when no other
- * profile is chosen (iwl_mld_init_sar); UefiCnvWlanEWRD adds no profiles.
- *
- * wgds is UefiCnvWlanWGDS, revision 3 with three geographic profiles of three
- * bands, each a maximum in 1/8 dBm and offsets for chains A and B. Its 255 and
- * zero offsets change nothing; the command's fourth band and other profiles
- * stay 0, as in Linux (iwl_mld_geo_sar_init).
- */
-static const struct {
-	uint8_t wrds[IWX_NUM_CHAIN_LIMITS][IWX_NUM_SUB_BANDS_V3];
-	uint8_t wgds_revision;
-	struct {
-		uint8_t max_tx_power;
-		uint8_t chain_a;
-		uint8_t chain_b;
-	} wgds[3][3];
-} iwlmld_dx13260_sar = {
-	.wrds = {
-		{ 100, 72, 72, 72, 76, 76, 76, 76, 76, 76, 76, 0 },
-		{ 100, 88, 80, 80, 72, 72, 72, 72, 72, 72, 72, 0 },
-	},
-	.wgds_revision = 3,
-	.wgds = {
-		{ { 255, 0, 0 }, { 255, 0, 0 }, { 255, 0, 0 } },
-		{ { 255, 0, 0 }, { 255, 0, 0 }, { 255, 0, 0 } },
-		{ { 255, 0, 0 }, { 255, 0, 0 }, { 255, 0, 0 } },
-	},
-};
-
-/*
  * Cap the transmit power to the platform's SAR limits and their geographic
- * offsets: REDUCE_TX_POWER_CMD with the per-chain limits, then
- * PER_CHAIN_LIMIT_OFFSET_CMD, as Linux's iwl_mld_init_sar sends them. Unlike
- * Linux, which fails starting the firmware when either is refused, a failure
- * is logged and the firmware runs with its own limits.
+ * offsets, which iwlmld.cpp read from the machine's UEFI variables
+ * (iwlmld_platform_sar): REDUCE_TX_POWER_CMD with SAR profile 1 for both
+ * chains, then PER_CHAIN_LIMIT_OFFSET_CMD, as Linux's iwl_mld_init_sar sends
+ * them. Without limits neither is sent, and the firmware keeps to its own
+ * tables. Each table's subbands and bands beyond those UEFI gives, and the
+ * geographic profiles beyond its count, stay 0, as in Linux. Unlike Linux,
+ * which fails starting the firmware when either is refused, a failure is
+ * logged and the firmware runs with its own limits.
  */
 void
 iwx_send_sar(struct iwx_softc *sc)
 {
+	const struct iwlmld_sar *sar = iwlmld_platform_sar();
 	struct iwx_dev_tx_power_cmd_v11 cmd;
 	struct iwx_geo_tx_power_profiles_cmd_v6 geo;
 	int err, chain, subband, prof, band;
+
+	if (!sar->limited)
+		return;
 
 	if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
 	    IWX_REDUCE_TX_POWER_CMD) != 11) {
@@ -11504,10 +11474,10 @@ iwx_send_sar(struct iwx_softc *sc)
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.set_mode = htole32(IWX_TX_POWER_MODE_SET_CHAINS);
-	for (chain = 0; chain < IWX_NUM_CHAIN_LIMITS; chain++) {
-		for (subband = 0; subband < IWX_NUM_SUB_BANDS_V3; subband++)
+	for (chain = 0; chain < IWLMLD_SAR_CHAINS; chain++) {
+		for (subband = 0; subband < IWLMLD_SAR_SUBBANDS; subband++)
 			cmd.per_chain[0][chain][subband] = htole16(
-			    iwlmld_dx13260_sar.wrds[chain][subband]);
+			    sar->limits[chain][subband]);
 	}
 	err = iwx_send_cmd_pdu(sc, IWX_REDUCE_TX_POWER_CMD, 0, sizeof(cmd),
 	    &cmd);
@@ -11517,6 +11487,8 @@ iwx_send_sar(struct iwx_softc *sc)
 		return;
 	}
 
+	if (sar->geo_profiles == 0)
+		return;
 	if (iwx_lookup_cmd_ver(sc, IWX_PHY_OPS_GROUP,
 	    IWX_PER_CHAIN_LIMIT_OFFSET_CMD) != 6) {
 		printf("%s: not applying geographic SAR offsets: no "
@@ -11526,19 +11498,19 @@ iwx_send_sar(struct iwx_softc *sc)
 
 	memset(&geo, 0, sizeof(geo));
 	geo.ops = htole32(IWX_PER_CHAIN_OFFSET_SET_TABLES);
-	for (prof = 0; prof < nitems(iwlmld_dx13260_sar.wgds); prof++) {
-		for (band = 0; band < nitems(iwlmld_dx13260_sar.wgds[0]);
-		    band++) {
+	for (prof = 0; prof < sar->geo_profiles &&
+	    prof < IWX_NUM_GEO_PROFILES_V3; prof++) {
+		for (band = 0; band < IWLMLD_GEO_BANDS; band++) {
 			geo.table[prof][band].max_tx_power = htole16(
-			    iwlmld_dx13260_sar.wgds[prof][band].max_tx_power);
+			    sar->geo[prof][band].max_tx_power);
 			geo.table[prof][band].chain_a =
-			    iwlmld_dx13260_sar.wgds[prof][band].chain_a;
+			    sar->geo[prof][band].chain_a;
 			geo.table[prof][band].chain_b =
-			    iwlmld_dx13260_sar.wgds[prof][band].chain_b;
+			    sar->geo[prof][band].chain_b;
 		}
 	}
 	geo.bios_hdr.table_source = IWX_BIOS_SOURCE_UEFI;
-	geo.bios_hdr.table_revision = iwlmld_dx13260_sar.wgds_revision;
+	geo.bios_hdr.table_revision = sar->geo_revision;
 	err = iwx_send_cmd_pdu(sc,
 	    IWX_WIDE_ID(IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD), 0,
 	    sizeof(geo), &geo);

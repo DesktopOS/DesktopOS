@@ -551,6 +551,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/pci.cpp',
       'acpi/hidevents.cpp',
       'acpi/wirelessbutton.cpp',
+      'acpi/variables.cpp',
     ),
   }
   program_upstream_sources += {'Acpi': acpica_sources}
