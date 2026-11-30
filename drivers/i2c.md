@@ -5,9 +5,10 @@ on PS/2 or USB. A touchpad reached this way reports each finger, which PS/2's em
 cannot, and that is what scrolling and other gestures need.
 
 ```text
-ACPI namespace ─i2cDevices─> AmdMp2 (I2C bus) ─I2cDevice─> I2cHid (HID transport) <─Gpio─ AmdGpio
-                                  │                            │ HidDevice
-PCI 1022:15e6 (MP2 mailbox) ──────┘                            v
+ACPI namespace ─i2cDevices─> AmdMp2 or LpssI2c ─I2cDevice─> I2cHid <─Gpio─ AmdGpio or IntelGpio
+                               (I2C bus)                  (HID transport)
+PCI 1022:15e6 (MP2 mailbox) ──┘     │                         │ HidDevice
+PCI 8086:4d51 (LPSS I2C) ───────────┘                         v
                                               HidTouchpad (touch pad collection)
                                                                │ Touchpad
                                                                v
@@ -35,7 +36,8 @@ devices' declared maximum speeds.
 
 `I2cDevice.transfer` is a write followed by a read. A controller need not hold the bus
 between them: the MP2 sends a stop and starts a second transaction rather than a repeated
-start. HID over I2C tolerates this, and Linux runs it the same way on this hardware.
+start. HID over I2C tolerates this, and Linux runs it the same way on that hardware. An
+Intel LPSS controller joins them with a repeated start, as Linux does there.
 
 A device's `GpioInt` connection (its interrupt, as a pin of a GPIO controller) is parsed
 and returned by `i2cDevices`. The controller driver passes it on through
@@ -77,6 +79,44 @@ interrupt is pin 18 of `\_SB_.GPIO` (`AMDI0030`), level-triggered and active low
 stick is a separate PS/2 device: Linux finds an active-multiplexing 8042 with the stick on one
 auxiliary port and the touchpad's PS/2 interface on another. [I8042](i8042/i8042.cpp) multiplexes
 the same way ([Multiplexing](README.md#multiplexing)).
+
+## Intel LPSS
+
+On Intel processors the I2C buses firmware gives to touchpads and touchscreens are the Low
+Power Subsystem's: each is a PCI function whose BAR 0 holds a Synopsys DesignWare I2C master in
+its first half kilobyte and Intel's private registers (resets, latency tolerance, and what the
+function is) at 0x200. [LpssI2c](lpssi2c/lpssi2c.cpp) drives them, following Linux's
+`intel-lpss` and `i2c-designware` and OpenBSD's `dwiic(4)` (ISC); the registers are the
+DesignWare databook's. Its manifest lists the device IDs whose input clock it knows: Wildcat
+Lake's four, which Linux's table runs at 100 MHz. Other processors' controllers take another
+clock, so each must be added with its own.
+
+At bind it brings a function firmware left in D3hot to D0, turns memory decoding on, checks the
+private capabilities say I2C, resets the function and writes BAR 0's address to the remap
+register, as `intel-lpss` does, and checks the controller is a DesignWare master. The bus
+timing is computed as Linux computes it, from the clock and Intel's fall and hold times for
+these platforms; on the XPS 13 it gives the counts Linux programmed (fast mode 0x4a high and
+0x96 low, standard 0x19e and 0x1ea, SDA hold 0x10004). It then finds its own namespace device
+with `Acpi.pciFunction`, runs its `_PS0` as Linux does entering D0, and publishes the devices
+`i2cDevices` names, at 400 kHz unless a device takes only 100 kHz. Fast mode plus is not set
+up.
+
+A transfer disables the controller, sets the target address, enables it, and keeps the
+transmit FIFO fed with the bytes to write and then the reads, the first read with a repeated
+start and the last command with a stop, never queuing more reads than the receive FIFO holds.
+It ends at the stop with every byte read, or at an abort, which the abort source explains (an
+address or data byte not acknowledged fails with `kUnexpected`); a second without either fails
+with `kTimedOut`. The function has no MSI, so its interrupt is a pin the namespace routes
+([Wired lines](README.md#wired-lines)); each interrupt masks the controller's sources before
+the line is acknowledged, and the transfer arms them again for what it waits on next. A
+controller offered without its line, or whose registers moved for 50 ms without an interrupt, is
+polled every 250 µs instead, and the log says which.
+
+On the Dell XPS 13 DX13260 the touchpad is on `\_SB_.PC00.I2C5`, PCI 00:19.1 (`8086:4d51`),
+whose INTB the `_PRT` routes to line 21: `\_SB_.PC00.I2C5.TPD0` (`GXTP7863`, compatible
+`PNP0C50`), a Goodix pad at 0x2c, 400 kHz, its interrupt pin 18 of `\_SB.GPI1`,
+level-triggered and active low. The touchscreen is on `\_SB_.PC00.I2C4`, 00:19.0. Linux's
+reads of the pad's descriptor and reports use the repeated start.
 
 ## HID over I2C
 
@@ -147,6 +187,31 @@ drive pins as outputs or change their functions.
 On the HP EliteBook 745 G6 the controller is `\_SB_.GPIO` at 0xfed81500, on interrupt 7,
 level-triggered and active low, and the touchpad is its only consumer: pin 18, level-triggered
 and active low.
+
+[IntelGpio](intelgpio/intelgpio.cpp) drives the controller in Intel's processors since Meteor
+Lake (`_CID INTC105F`), which describes itself with `_DSD` properties rather than a table per
+processor, as Linux's `pinctrl-intel-platform.c` reads them; the register layout and order of
+operations follow that file and `pinctrl-intel.c` (GPL-2.0), as with AmdGpio. Each community
+of pads is an ACPI device with its own registers, so one bind each: its `_DSD` gives the
+offsets of the ownership, configuration lock, host ownership, interrupt status and interrupt
+enable registers, and its Hierarchical Data Extension names a package per pad group with the
+group's name and pad count ([firmware.h](firmware/firmware.h) reads both). The community's
+revision register says whether each pad has four configuration registers or two and how
+ownership is packed, and its PADBAR register where the pads' configuration starts. Pins are
+numbered across the community's groups in order, as `GpioInt` numbers them.
+
+At startup every pin's interrupt is disabled and its status cleared, as Linux does. Claiming a
+pin checks the host owns it and that it is not in ACPI mode (whose status never changes), sets
+its trigger and polarity unless firmware locked the pad, in which case it checks them, clears
+its status and enables it. When the line fires the driver reads each group's status masked by
+its enables, and for each pin pending disables it, clears its status and tells its consumer;
+acknowledging clears its status and enables it again, so a level still asserted fires again.
+Every community on the XPS 13 raises line 14, so one pump serves them all
+([Wired lines](README.md#wired-lines)).
+
+On the XPS 13 the touchpad's pin is `GPP_F_18`, pin 18 of `\_SB.GPI1`: host-owned, its
+configuration locked as a level-triggered, inverted input routed to the GPIO interrupt, which is
+what I2cHid asks for.
 
 ## HID devices
 

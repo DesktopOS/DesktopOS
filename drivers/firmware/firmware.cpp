@@ -8,6 +8,10 @@
  **********************************************************/
 #include "firmware.h"
 
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
+#include <algorithm>
+#include <array>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -48,7 +52,68 @@ base::Async<base::Channel> open(rpc::DeviceRegistry::Client &registry, const std
   }
   co_return opened.handles.device.take();
 }
+
+// The UUIDs as AML's ToUUID writes them into a buffer: the first three groups little-endian.
+constexpr std::array<uint8_t, 16> kDevicePropertiesUuid = {
+    0x14, 0xd8, 0xff, 0xda, 0xba, 0x6e, 0x8c, 0x4d, 0x8a, 0x91, 0xbc, 0x9b, 0xbf, 0x4a, 0xa3, 0x01};
+constexpr std::array<uint8_t, 16> kHierarchicalDataUuid = {
+    0xe6, 0xe3, 0xb8, 0xdb, 0x86, 0x58, 0xa6, 0x4b, 0x87, 0x95, 0x13, 0x19, 0xf5, 0x2a, 0x96, 0x6b};
+
+bool isUuid(::Value::Reader value, const std::array<uint8_t, 16> &uuid) {
+  if (!value.isBuffer() || (value.getBuffer().size() != uuid.size())) {
+    return false;
+  }
+  auto bytes = value.getBuffer();
+  return std::equal(bytes.begin(), bytes.end(), uuid.begin());
+}
+// A _DSD's pairs of a UUID and a package whose meaning it gives, read into `properties`. `path`
+// is the device's, which names its children's packages relative to it.
+void readPackage(capnp::List<::Value>::Reader top, const std::string &path,
+                 DeviceProperties &properties) {
+  for (unsigned i = 0; i + 1 < top.size(); i += 2) {
+    auto device = isUuid(top[i], kDevicePropertiesUuid);
+    auto hierarchical = isUuid(top[i], kHierarchicalDataUuid);
+    if ((!device && !hierarchical) || !top[i + 1].isPackage()) {
+      continue;
+    }
+
+    for (auto entry : top[i + 1].getPackage()) {
+      if (!entry.isPackage() || (entry.getPackage().size() != 2) ||
+          !entry.getPackage()[0].isString()) {
+        continue;
+      }
+      std::string name = entry.getPackage()[0].getString().cStr();
+      auto value = entry.getPackage()[1];
+      if (hierarchical) {
+        // Firmware puts the child's package beside the _DSD, under the device.
+        if (value.isString()) {
+          properties.children.emplace_back(name, path + "." + value.getString().cStr());
+        }
+      } else if (value.isInteger()) {
+        properties.integers[name] = value.getInteger();
+      } else if (value.isString()) {
+        properties.strings[name] = value.getString().cStr();
+      }
+    }
+  }
+}
 } // namespace
+
+base::Async<DeviceProperties> readProperties(rpc::Acpi::Client &acpi, std::string path) {
+  DeviceProperties properties;
+
+  // A device's properties are its _DSD; a child's are the package its parent named.
+  for (const auto &object : {path + "._DSD", path}) {
+    auto request = acpi.evaluateRequest();
+    request.setPath(object.c_str());
+    auto answer = co_await request.send();
+    if (answer.ok() && answer.results().getResult().isPackage()) {
+      readPackage(answer.results().getResult().getPackage(), path, properties);
+      break;
+    }
+  }
+  co_return properties;
+}
 
 base::Async<base::Channel> openFirmware(base::Executor &executor) {
   auto devices = co_await openRegistry(executor);

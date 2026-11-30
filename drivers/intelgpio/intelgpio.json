@@ -1,0 +1,9 @@
+{
+  "program": "IntelGpio",
+  "services": ["driver.intel-gpio"],
+  "uses": ["devices:firmware"],
+  "devices": ["acpi:INTC105F"],
+  "class": "gpio",
+  "dma": 0,
+  "priority": "high"
+}

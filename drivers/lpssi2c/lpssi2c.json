@@ -1,0 +1,10 @@
+{
+  "program": "LpssI2c",
+  "services": ["driver.lpss-i2c"],
+  "uses": ["devices:firmware"],
+  "devices": ["pci:8086:4d50", "pci:8086:4d51", "pci:8086:4d78", "pci:8086:4d79"],
+  "class": "bus",
+  "bus": true,
+  "dma": 0,
+  "priority": "high"
+}
