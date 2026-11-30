@@ -235,6 +235,35 @@ static void describeMemory() {
   initializePageDatabase(reinterpret_cast<const MemoryRange *>(Boot.ranges), Boot.rangeCount);
 }
 
+namespace {
+// The global line the FADT's SCI arrives on, and how it signals (kInterruptLevel and
+// kInterruptActiveLow). The SCI is level-triggered and active low unless the MADT overrides its
+// number: an override names the global line and may state either, and one it leaves to conform to
+// the bus keeps the SCI's own, as Linux reads it. Binding the line programs the IO APIC with these
+// flags, so a wrong polarity makes the idle line read as asserted, an interrupt storm nothing
+// claims; QEMU's IO APIC ignores polarity and cannot show one.
+uint32_t sciLine(uint32_t sci, uint32_t &flags) {
+  flags = kInterruptLevel | kInterruptActiveLow;
+  auto line = sci;
+  for (const auto &entry : firmware::madtEntries()) {
+    if ((entry.kind != firmware::MadtEntry::Kind::kInterruptOverride) ||
+        (entry.interruptOverride.source != sci)) {
+      continue;
+    }
+
+    const auto &redirect = entry.interruptOverride;
+    line = redirect.globalIrq;
+    if (redirect.polarityStated && !redirect.activeLow) {
+      flags &= ~kInterruptActiveLow;
+    }
+    if (redirect.triggerStated && !redirect.level) {
+      flags &= ~kInterruptLevel;
+    }
+  }
+  return line;
+}
+} // namespace
+
 // Builds the device table for user space from what the firmware provided: the scanout the loader
 // left running, and the ACPI service, which owns the namespace and publishes everything in it. The
 // builder uses the kernel heap, which is why this is here rather than in startup().
@@ -256,7 +285,9 @@ void buildDeviceTable() {
     acpi.identifier("firmware:acpi");
     acpi.reg(Boot.acpiRsdp, firmware::kRootPointerSize);
     if (tables.hasSciInterrupt) {
-      acpi.interrupt(tables.sciInterrupt, kInterruptLevel | kInterruptActiveLow);
+      uint32_t flags = 0;
+      auto line = sciLine(tables.sciInterrupt, flags);
+      acpi.interrupt(line, flags);
     }
 
     builder.add(acpi);

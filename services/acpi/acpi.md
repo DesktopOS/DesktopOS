@@ -38,6 +38,16 @@ holding the root pointer and whose interrupt is the SCI. The Device Manager
 creates both and passes them through `bind`, as for any device, so the service
 declares no `interrupts` right: its line arrives with the binding.
 
+Binding the line programs the IO APIC with the entry's polarity and trigger, which
+the kernel takes from the MADT's override for the SCI's number: the global line it
+names, and the polarity and trigger it states, level and active low where it states
+none or there is no override, as Linux reads them
+([sciLine](../../kernel/machine/pc/main.cpp)). A wrong polarity makes the idle line
+read as asserted, and the interrupt thread's storm warning then counts every
+interrupt as claimed by no event. QEMU's IO APIC ignores polarity, so only real
+hardware shows it. The HP EliteBook 745 G6 states level and active low; the Dell
+XPS 13 DX13260 states level and active high.
+
 The service declares `physical-memory`, for the tables and the SystemMemory
 regions AML names, `io-ports`, `processor-power`, for giving the kernel each
 processor's idle states, and `power`, for suspending.

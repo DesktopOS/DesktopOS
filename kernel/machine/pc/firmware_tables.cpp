@@ -687,7 +687,9 @@ void MadtIterator::decode() {
                                   .globalIrq = redirect->globalIrq,
                                   .activeLow =
                                       (redirect->intiFlags & kIntiPolarityMask) == kIntiActiveLow,
-                                  .level = (redirect->intiFlags & kIntiTriggerMask) == kIntiLevel};
+                                  .level = (redirect->intiFlags & kIntiTriggerMask) == kIntiLevel,
+                                  .polarityStated = (redirect->intiFlags & kIntiPolarityMask) != 0,
+                                  .triggerStated = (redirect->intiFlags & kIntiTriggerMask) != 0};
 
       return;
     }

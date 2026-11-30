@@ -42,12 +42,16 @@ struct MadtIoApic {
 
 // A legacy line the firmware wired somewhere other than its number suggests, and its idle polarity
 // and trigger. Stored as the table states them rather than as the controller is programmed, since
-// the two disagree about polarity.
+// the two disagree about polarity. A polarity or trigger the table leaves to conform to the bus
+// reads as active high or edge, an ISA line's, with `polarityStated` or `triggerStated` false; the
+// SCI conforms differently (see sciLine).
 struct MadtInterruptOverride {
   uint32_t source;
   uint32_t globalIrq;
   bool activeLow;
   bool level;
+  bool polarityStated;
+  bool triggerStated;
 };
 
 // One MADT subtable the kernel uses. Other kinds (NMI sources, platform interrupts) are skipped
