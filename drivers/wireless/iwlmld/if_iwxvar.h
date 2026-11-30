@@ -668,6 +668,15 @@ struct iwx_softc {
 	int sc_newstate_pending;
 	int attached;
 
+	/*
+	 * The firmware iwx_preinit started is still running, for iwx_init
+	 * to configure rather than load again, until sc_fw_kept_to ends it
+	 * (iwx_release_fw). Changed under ioctl_rwl.
+	 */
+	int sc_fw_kept;
+	struct timeout sc_fw_kept_to;
+	struct task sc_fw_release_task;
+
 	struct task		init_task; /* NB: not reference-counted */
 	struct refcnt		task_refs;
 	struct task		newstate_task;

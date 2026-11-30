@@ -557,6 +557,8 @@ void	iwx_attach(struct device *, struct device *, void *);
 void	iwx_init_task(void *);
 int	iwx_activate(struct device *, int);
 void	iwx_resume(struct iwx_softc *);
+void	iwx_release_fw(void *);
+void	iwx_release_fw_later(void *);
 int	iwx_wakeup(struct iwx_softc *);
 
 #if NBPFILTER > 0
@@ -1335,6 +1337,9 @@ iwx_firmware_store_section(struct iwx_softc *sc, enum iwx_ucode_type type,
 
 #define IWX_DEFAULT_SCAN_CHANNELS	40
 /* Newer firmware might support more channels. Raise this value if needed. */
+/* How long the firmware attaching started is kept for iwx_init; see iwx_preinit. */
+#define IWLMLD_FW_KEEP_SEC	60
+
 #define IWX_MAX_SCAN_CHANNELS		68 /* iwlwifi-bz-b0-wh-b0-c109 declares 68 */
 
 struct iwx_tlv_calib_data {
@@ -2977,6 +2982,9 @@ iwx_stop_device(struct iwx_softc *sc)
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_node *ni = ic->ic_bss;
 	int i;
+
+	/* Nothing is left running for iwx_init; see iwx_preinit. */
+	sc->sc_fw_kept = 0;
 
 	if (sc->sc_device_family >= IWX_DEVICE_FAMILY_BZ &&
 	    (sc->sc_flags & IWX_FLAG_FW_ALIVE))
@@ -11541,9 +11549,19 @@ iwx_init_hw(struct iwx_softc *sc)
 	struct ieee80211com *ic = &sc->sc_ic;
 	int err, i;
 
-	err = iwx_run_init_mvm_ucode(sc, 0);
-	if (err)
-		return err;
+	/* Firmware iwx_preinit left running has done what this would. */
+	if (sc->sc_fw_kept) {
+		sc->sc_fw_kept = 0;
+		if (sc->sc_flags & IWX_FLAG_RFKILL) {
+			printf("%s: radio is disabled by hardware switch\n",
+			    DEVNAME(sc));
+			return EPERM;
+		}
+	} else {
+		err = iwx_run_init_mvm_ucode(sc, 0);
+		if (err)
+			return err;
+	}
 
 	if (!iwx_nic_lock(sc))
 		return EBUSY;
@@ -11675,14 +11693,22 @@ iwx_init(struct ifnet *ifp)
 
 	generation = ++sc->sc_generation;
 
-	err = iwx_preinit(sc);
-	if (err)
-		return err;
+	if (sc->sc_fw_kept) {
+		/* What iwx_preinit does once attached, of what it left running. */
+		timeout_del(&sc->sc_fw_kept_to);
+		IEEE80211_ADDR_COPY(sc->sc_ic.ic_myaddr,
+		    ((struct arpcom *)ifp)->ac_enaddr);
+	} else {
+		err = iwx_preinit(sc);
+		if (err)
+			return err;
 
-	err = iwx_start_hw(sc);
-	if (err) {
-		printf("%s: could not initialize hardware\n", DEVNAME(sc));
-		return err;
+		err = iwx_start_hw(sc);
+		if (err) {
+			printf("%s: could not initialize hardware\n",
+			    DEVNAME(sc));
+			return err;
+		}
 	}
 
 	err = iwx_init_hw(sc);
@@ -13651,10 +13677,22 @@ iwx_preinit(struct iwx_softc *sc)
 		return err;
 	}
 
+	/*
+	 * Bringing the interface up starts this same firmware again, so it is
+	 * kept running for a while in case that comes soon: the Wireless
+	 * service scans once the user's known networks can be read. Nothing
+	 * scans or transmits meanwhile, and the timeout stops it. A radio its
+	 * kill switch holds off is stopped at once, since it cannot come up.
+	 */
 	err = iwx_run_init_mvm_ucode(sc, 1);
-	iwx_stop_device(sc);
-	if (err)
-		return err;
+	if (err || (sc->sc_flags & IWX_FLAG_RFKILL)) {
+		iwx_stop_device(sc);
+		if (err)
+			return err;
+	} else {
+		sc->sc_fw_kept = 1;
+		timeout_add_sec(&sc->sc_fw_kept_to, IWLMLD_FW_KEEP_SEC);
+	}
 
 	/* Print version info and MAC address on first successful fw load. */
 	sc->attached = 1;
@@ -14122,6 +14160,8 @@ iwx_attach(struct device *parent, struct device *self, void *aux)
 			ml_init(&rxba->entries[j].frames);
 	}
 	task_set(&sc->init_task, iwx_init_task, sc);
+	timeout_set(&sc->sc_fw_kept_to, iwx_release_fw_later, sc);
+	task_set(&sc->sc_fw_release_task, iwx_release_fw, sc);
 	task_set(&sc->newstate_task, iwx_newstate_task, sc);
 	task_set(&sc->ba_task, iwx_ba_task, sc);
 	task_set(&sc->setkey_task, iwx_setkey_task, sc);
@@ -14273,6 +14313,32 @@ iwx_wakeup(struct iwx_softc *sc)
 	return 0;
 }
 
+/*
+ * Stops the firmware iwx_preinit left running if nothing has brought the
+ * interface up since: when sc_fw_kept_to ends, and before a suspend.
+ */
+void
+iwx_release_fw(void *arg)
+{
+	struct iwx_softc *sc = arg;
+
+	rw_enter_write(&sc->ioctl_rwl);
+	if (sc->sc_fw_kept) {
+		timeout_del(&sc->sc_fw_kept_to);
+		iwx_stop_device(sc);
+	}
+	rw_exit(&sc->ioctl_rwl);
+}
+
+/* The timeout's half, which cannot sleep. */
+void
+iwx_release_fw_later(void *arg)
+{
+	struct iwx_softc *sc = arg;
+
+	task_add(systq, &sc->sc_fw_release_task);
+}
+
 int
 iwx_activate(struct device *self, int act)
 {
@@ -14287,6 +14353,7 @@ iwx_activate(struct device *self, int act)
 			iwx_stop(ifp);
 			rw_exit(&sc->ioctl_rwl);
 		}
+		iwx_release_fw(sc);
 		break;
 	case DVACT_RESUME:
 		iwx_resume(sc);

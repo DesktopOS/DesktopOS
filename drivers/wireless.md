@@ -591,6 +591,13 @@ Where the fork behaves differently from iwx:
   its reset, the STEP mailbox value of the laptop's firmware tables, and the
   firmware's reset handshake before each stop. ALIVE is read in its version 8 layout,
   and the radio is checked to be Wh before attaching.
+- **The firmware attaching starts** to read the card's address is kept running for
+  60 s, where iwx stops it at once, and bringing the radio up in that time configures
+  it rather than loading it again; nothing scans or transmits meanwhile. The automatic
+  join can start only once the user's known networks can be read, after logging in,
+  so the time is long enough for a quick login and short enough that a machine that
+  joins nothing stops it soon. It is stopped at once if the kill switch holds the radio
+  off, and before a suspend.
 - **Initialization** is iwlmld's sequence: INIT_EXTENDED_CFG for the PHY and
   PHY_CONFIGURATION, the NVM in its version 5 reply, then debug asserts off, antennas,
   Bluetooth coexistence in Linux's mode, the SoC's latency, temperature thresholds and
