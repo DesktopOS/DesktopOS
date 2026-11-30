@@ -175,7 +175,10 @@ drains outstanding window work.
 
 A map is a collection a person adds to, such as the Terminal's color schemes: an
 object whose members its schema does not name, only their shape. The form lists
-its entries in a drop-down and shows the chosen entry's settings below. Add makes
+its entries in a drop-down and shows the chosen entry's settings below. Where a setting names one
+of its entries (`x-ui-keys-of`), as `system.appearance.scheme` names the color scheme drawn in, the
+drop-down starts on that entry and moves to the one the setting names next, whether it is chosen
+here or elsewhere; an entry picked from the drop-down to look at stays shown until then. Add makes
 an entry of the name typed beside it, as Enter there does, with its settings at the entry schema's
 defaults, or a single value to give before it is saved; a name already in the map, or none, is
 refused with the reason in the status bar. Remove takes the chosen entry out, whether a person

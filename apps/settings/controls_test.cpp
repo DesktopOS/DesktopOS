@@ -896,6 +896,32 @@ void mapForm() {
   check(tree.act(tree.find("apps.maps.schemes-name")->id, ui::Act::Focus) &&
             tree.key(ui::Key::Enter) && Form::entryNames(*map).back() == "Typed",
         "Enter in a new entry's name adds it");
+
+  // The map shows the entry the key names: in a form opened on it, and once the key names another,
+  // here or elsewhere. An entry picked to look at stays shown until then.
+  check(registry->set("apps.maps.chosen", Value("Paper"), error), "the key names another entry");
+  Form opened;
+  opened.build(*registry);
+  check(opened.mapAt("apps.maps.schemes")->selected.get() == "Paper",
+        "a form opens on the entry the key names, not the first");
+  check(form.refresh(*registry, "apps.maps") && map->selected.get() == "Paper",
+        "a map moves to the entry the key names elsewhere");
+  map->selected.set("Classic");
+  form.refresh(*registry, "apps.maps");
+  check(map->selected.get() == "Classic", "an entry picked to look at stays while the key holds");
+  // Down in the closed drop-down chooses the entry after Paper.
+  const auto names = Form::entryNames(*map);
+  const auto next = std::find(names.begin(), names.end(), "Paper") + 1;
+  check(next < names.end(), "an entry follows Paper");
+  tree.update(form.view());
+  check(next < names.end() && tree.act(tree.find("apps.maps.chosen")->id, ui::Act::Focus) &&
+            tree.key(ui::Key::Down) && form.field("apps.maps.chosen")->content.get() == *next &&
+            map->selected.get() == *next,
+        "choosing another entry with the key's drop-down shows it");
+  tree.update(form.view());
+  check(next < names.end() && tree.find(path::join("apps.maps.schemes", *next) + ".rows") &&
+            !tree.find("apps.maps.schemes.Classic.rows"),
+        "and its settings");
   removeTree(root);
 }
 

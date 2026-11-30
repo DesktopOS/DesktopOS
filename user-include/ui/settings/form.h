@@ -108,6 +108,9 @@ public:
     std::vector<std::unique_ptr<Entry>> entries;
     ui::State<std::string> selected{std::string()}; // the entry shown
     ui::State<std::string> name{std::string()};     // the name of one to add
+    // The entry the setting naming one of them (x-ui-keys-of) named when it was last shown; see
+    // follow().
+    std::string followed;
   };
 
   // A page of the window's own in place of a domain's settings, such as the Settings window's
@@ -228,6 +231,7 @@ public:
     }
     for (auto &map : maps_) {
       loadMap(*map, registry);
+      follow(*map);
     }
   }
 
@@ -253,13 +257,14 @@ public:
       }
       if (!pending(*map)) {
         changed = loadMap(*map, registry) || changed;
-        continue;
-      }
-      for (auto &entry : map->entries) {
-        for (auto &field : entry->fields) {
-          refreshField(*field, registry, changed, kept);
+      } else {
+        for (auto &entry : map->entries) {
+          for (auto &field : entry->fields) {
+            refreshField(*field, registry, changed, kept);
+          }
         }
       }
+      follow(*map);
     }
     if (kept) {
       status = "Changed elsewhere while being edited here; finishing the edit saves it over that.";
@@ -288,6 +293,9 @@ public:
       } else if (unsettable(field)) {
         clear(field);
       }
+    }
+    for (auto &map : maps_) {
+      follow(*map);
     }
     status = "Restored the defaults of " + group->heading + ".";
     request(Saving::Now);
@@ -750,7 +758,36 @@ private:
   // An edit its control says is complete, saved at once or once it settles.
   void changed(Field &field, Saving when) {
     field.entered = field.content.get();
+    for (auto &map : maps_) {
+      follow(*map);
+    }
     request(when);
+  }
+
+  // The setting that names one of a map's entries (x-ui-keys-of), such as the color scheme drawn
+  // in, or none.
+  Field *chooserOf(const Map &map) {
+    for (auto &field : fields_) {
+      const auto *keys = field->node ? field->node->find("x-ui-keys-of") : nullptr;
+      if (!field->array && field->type == "string" && keys && keys->isString() &&
+          path::join(field->domain, keys->asString()) == map.key) {
+        return field.get();
+      }
+    }
+    return nullptr;
+  }
+
+  // Shows the entry a map's chooser names once that names another, so the form opens on the color
+  // scheme drawn in and moves to one chosen later, here or elsewhere. An entry a person picked to
+  // look at stays shown until then.
+  void follow(Map &map) {
+    const auto *chooser = chooserOf(map);
+    if (!chooser || chooser->content.get() == map.followed ||
+        !visible(map, chooser->content.get())) {
+      return;
+    }
+    map.followed = chooser->content.get();
+    map.selected.set(map.followed);
   }
 
   // Fields are constructed in place, since ui::State can be neither copied nor moved. They go to
