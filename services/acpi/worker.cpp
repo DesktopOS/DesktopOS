@@ -11,7 +11,11 @@
 #include <base/log.h>
 #include <base/port.h>
 #include <base/system/port.h>
+#include <base/system/time.h>
+#include <cinttypes>
+#include <cstdio>
 #include <deque>
+#include <iterator>
 #include <pthread.h>
 
 // The service's only threads, and why it has them.
@@ -57,6 +61,81 @@ uint32_t InterruptNumber;
 // Two. ACPICA's work is one global event handler plus any installed notify handlers, and the second
 // thread keeps one blocked in an Embedded Controller transaction from stopping the other.
 constexpr size_t kWorkerCount = 2;
+
+// Interrupt storms. An event whose source nothing clears fires again as soon as it is handled, and
+// the interrupt thread then spends a processor on it while logging nothing above debug. Counted on
+// the interrupt thread, the only one that runs ACPICA's interrupt handler and so the global event
+// handler that calls countEvent. A second with at least kStormInterrupts interrupts is reported,
+// naming the events that took them, at most once every kStormReportInterval.
+constexpr uint32_t kStormInterrupts = 1000;
+constexpr uint64_t kStormWindow = 1'000'000'000;
+constexpr uint64_t kStormReportInterval = 60'000'000'000;
+
+// What one window counted.
+struct StormCounts {
+  uint32_t interrupts = 0;
+  uint32_t unclaimed = 0;
+  // Events in the FADT's blocks, and the fixed events by ACPI_EVENT_*.
+  uint32_t gpes[256] = {};
+  uint32_t fixed[8] = {};
+};
+StormCounts Storm;
+uint64_t StormWindowStart = 0;
+uint64_t StormReported = 0;
+bool StormEverReported = false;
+
+void reportStorm(uint64_t elapsed) {
+  std::string events;
+  auto add = [&](const char *kind, uint32_t number, uint32_t count) {
+    char entry[64];
+    snprintf(entry, sizeof(entry), "%s%s %#x %u times", events.empty() ? "" : ", ", kind, number,
+             count);
+    events += entry;
+  };
+  for (uint32_t gpe = 0; gpe < std::size(Storm.gpes); ++gpe) {
+    if (Storm.gpes[gpe]) {
+      add("general purpose event", gpe, Storm.gpes[gpe]);
+    }
+  }
+  for (uint32_t event = 0; event < std::size(Storm.fixed); ++event) {
+    if (Storm.fixed[event]) {
+      add("fixed event", event, Storm.fixed[event]);
+    }
+  }
+
+  base::logWarning("ACPI interrupt storm: %u interrupts in %" PRIu64 " ms, %u claimed by no "
+                   "event; %s.",
+                   Storm.interrupts, elapsed / 1'000'000, Storm.unclaimed,
+                   events.empty() ? "no event was dispatched" : events.c_str());
+}
+
+// Called after each interrupt, with whether ACPICA's handler found an event to dispatch.
+void countInterrupt(bool claimed) {
+  ++Storm.interrupts;
+  if (!claimed) {
+    ++Storm.unclaimed;
+  }
+
+  uint64_t now = 0;
+  if (base::clockGet(Clock::kMonotonic, &now) != SystemCallError::kSuccess) {
+    return;
+  }
+
+  auto elapsed = now - StormWindowStart;
+  if (elapsed < kStormWindow) {
+    return;
+  }
+
+  if ((Storm.interrupts >= kStormInterrupts) &&
+      (!StormEverReported || (now - StormReported >= kStormReportInterval))) {
+    reportStorm(elapsed);
+    StormReported = now;
+    StormEverReported = true;
+  }
+
+  Storm = {};
+  StormWindowStart = now;
+}
 
 // Takes one call from the queue, or waits. False once the service is shutting down.
 bool takeWork(DeferredCall &call) {
@@ -147,8 +226,10 @@ void *serviceInterrupts(void *context) {
         return nullptr;
       }
 
-      InterruptHandler(InterruptContext);
+      // ACPI_INTERRUPT_HANDLED, which is 1, when the handler found an event.
+      auto claimed = InterruptHandler(InterruptContext) != 0;
       line.acknowledge();
+      countInterrupt(claimed);
     }
   } catch (const std::exception &thrown) {
     base::logError("The ACPI interrupt thread stopped: %s.", thrown.what());
@@ -157,6 +238,14 @@ void *serviceInterrupts(void *context) {
   return nullptr;
 }
 } // namespace
+
+void countEvent(bool general, uint32_t number) {
+  if (general && (number < std::size(Storm.gpes))) {
+    ++Storm.gpes[number];
+  } else if (!general && (number < std::size(Storm.fixed))) {
+    ++Storm.fixed[number];
+  }
+}
 
 void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *state) {
   pthread_mutex_lock(&CallLock);

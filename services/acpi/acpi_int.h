@@ -232,6 +232,11 @@ bool forgetInterruptHandler(uint32_t (*handler)(void *));
 // on a thread that may block and the reply is written on the executor like every other reply.
 void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *state);
 
+// Counts an event ACPICA dispatched, a general purpose one by number or a fixed one by
+// ACPI_EVENT_*, for the interrupt thread's storm report. Called from the global event handler,
+// which runs on the interrupt thread.
+void countEvent(bool general, uint32_t number);
+
 // Starts the command thread, the worker threads and, if ACPICA requested an interrupt, the thread
 // that waits on it. Called once the service is idle, ending single-threaded bring-up.
 void startEventDelivery(base::Interrupt &line);
@@ -267,6 +272,18 @@ PciDescription describePciFunction(const PciFunction &function, uint8_t pin);
 // namespace describes, and the function's own node if the namespace describes it and every bridge
 // on the way. Empty if no host bridge reaches the function. Each is an ACPI_HANDLE.
 std::vector<void *> pciNodes(const PciFunction &function);
+
+// Sets up every present device's _PRW event as a wake event, so enableRuntimeEvents leaves it off
+// while the machine runs: it signals that a device asks to wake, such as a PCI function's PME,
+// which no driver here clears, so a level-triggered one left enabled would fire again as soon as
+// it was handled. The buttons' and lid's events are the exception and stay enabled. Runs AML, so
+// call before startEventDelivery. See sleep.cpp and acpi.md.
+void setUpWakeEvents();
+
+// Enables the general purpose events that report while the machine runs: those with an _Lxx or
+// _Exx method that setUpWakeEvents did not set up for waking, and the buttons' and lid's. Runs no
+// AML.
+uint32_t enableRuntimeEvents();
 
 // Suspends the machine to RAM (S3) and returns once it is awake again, with what the kernel
 // answered: kSuccess, or why it did not sleep. kNoCall if the firmware has no \_S3_. `wakers` are

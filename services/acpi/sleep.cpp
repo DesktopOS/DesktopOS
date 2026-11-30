@@ -31,8 +31,9 @@ struct WakeDevice {
   std::string what;
 };
 
-// Reads a device's _PRW. False if it has none, or cannot wake the machine from S3.
-bool readWake(ACPI_HANDLE device, WakeDevice &wake) {
+// Reads a device's _PRW: its event, and in `deepest` the deepest sleep state it can wake the
+// machine from. False if it has none or it is malformed.
+bool readWakeEvent(ACPI_HANDLE device, WakeDevice &wake, UINT64 &deepest) {
   ACPI_BUFFER buffer = {ACPI_ALLOCATE_BUFFER, nullptr};
   char method[] = "_PRW";
   auto status = AcpiEvaluateObjectTyped(device, method, nullptr, &buffer, ACPI_TYPE_PACKAGE);
@@ -44,7 +45,7 @@ bool readWake(ACPI_HANDLE device, WakeDevice &wake) {
   auto valid = package.Package.Count >= 2;
   if (valid) {
     const auto &event = package.Package.Elements[0];
-    const auto &deepest = package.Package.Elements[1];
+    const auto &state = package.Package.Elements[1];
 
     // The event is a number in the FADT's blocks, or a package naming a GPE block device and a
     // number in it.
@@ -60,13 +61,58 @@ bool readWake(ACPI_HANDLE device, WakeDevice &wake) {
       valid = false;
     }
 
-    valid =
-        valid && (deepest.Type == ACPI_TYPE_INTEGER) && (deepest.Integer.Value >= ACPI_STATE_S3);
+    valid = valid && (state.Type == ACPI_TYPE_INTEGER);
+    if (valid) {
+      deepest = state.Integer.Value;
+    }
   }
 
   ACPI_FREE(buffer.Pointer);
   wake.device = device;
   return valid;
+}
+
+// Reads a device's _PRW. False if it has none, or cannot wake the machine from S3.
+bool readWake(ACPI_HANDLE device, WakeDevice &wake) {
+  UINT64 deepest = 0;
+  return readWakeEvent(device, wake, deepest) && (deepest >= ACPI_STATE_S3);
+}
+
+// The events of the buttons and the lid, which wake the machine and also report while it runs, so
+// they stay enabled at runtime, as Linux keeps them.
+struct RuntimeWakeEvent {
+  ACPI_HANDLE gpeBlock;
+  UINT32 gpe;
+};
+std::vector<RuntimeWakeEvent> RuntimeWakeEvents;
+
+ACPI_STATUS collectDevice(ACPI_HANDLE device, UINT32, void *context, void **) {
+  static_cast<std::vector<ACPI_HANDLE> *>(context)->push_back(device);
+  return AE_OK;
+}
+
+ACPI_STATUS setUpWakeDevice(ACPI_HANDLE device, UINT32, void *context, void **) {
+  WakeDevice wake = {};
+  UINT64 deepest = 0;
+  if (!readWakeEvent(device, wake, deepest)) {
+    return AE_OK;
+  }
+
+  auto status = AcpiSetupGpeForWake(device, wake.gpeBlock, wake.gpe);
+  if (ACPI_FAILURE(status) && (status != AE_ALREADY_EXISTS)) {
+    char path[256] = {};
+    ACPI_BUFFER buffer = {sizeof(path), path};
+    AcpiGetName(device, ACPI_FULL_PATHNAME, &buffer);
+    base::logWarning("Setting up %s's wake event %#x failed: %s", path, wake.gpe,
+                     AcpiFormatException(status));
+    return AE_OK;
+  }
+
+  const auto &buttons = *static_cast<const std::vector<ACPI_HANDLE> *>(context);
+  if (std::find(buttons.begin(), buttons.end(), device) != buttons.end()) {
+    RuntimeWakeEvents.push_back({.gpeBlock = wake.gpeBlock, .gpe = wake.gpe});
+  }
+  return AE_OK;
 }
 
 // Tells the device it may wake the machine, or no longer may: _DSW, or the older _PSW where there
@@ -173,13 +219,14 @@ std::vector<WakeDevice> wakeDevices(const std::vector<PciFunction> &wakers) {
 }
 
 // Arms or disarms each wake device's event. ACPICA disables every event when it sleeps and enables
-// only those with their wake mask set; its runtime enable, which AcpiUpdateAllGpes gave the event
-// at startup, is kept and returns on waking.
+// only those with their wake mask set, and on waking enables again those with a runtime reference.
+// setUpWakeEvents set up every present device's event at startup; this repeats it for one that was
+// absent then, and ACPICA answers AE_ALREADY_EXISTS for one it already notifies.
 void armWake(const std::vector<WakeDevice> &devices, bool arm) {
   for (const auto &device : devices) {
     if (arm) {
       auto status = AcpiSetupGpeForWake(device.device, device.gpeBlock, device.gpe);
-      if (ACPI_FAILURE(status)) {
+      if (ACPI_FAILURE(status) && (status != AE_ALREADY_EXISTS)) {
         base::logWarning("Cannot arm %s to wake the machine: %s", device.what.c_str(),
                          AcpiFormatException(status));
         continue;
@@ -247,6 +294,37 @@ void reportWake(const std::vector<WakeDevice> &armed) {
                 events.empty() ? "no event" : "events ", events.c_str());
 }
 } // namespace
+
+void setUpWakeEvents() {
+  std::vector<ACPI_HANDLE> buttons;
+  char identifiers[][8] = {"PNP0C0C", "PNP0C0D", "PNP0C0E"};
+  for (auto *identifier : identifiers) {
+    AcpiGetDevices(identifier, collectDevice, &buttons, nullptr);
+  }
+
+  // Every present device, by passing no identifier.
+  auto status = AcpiGetDevices(nullptr, setUpWakeDevice, &buttons, nullptr);
+  if (ACPI_FAILURE(status)) {
+    base::logWarning("Finding the devices that wake the machine failed: %s",
+                     AcpiFormatException(status));
+  }
+}
+
+ACPI_STATUS enableRuntimeEvents() {
+  auto status = AcpiUpdateAllGpes();
+  if (ACPI_FAILURE(status)) {
+    return status;
+  }
+
+  for (const auto &event : RuntimeWakeEvents) {
+    status = AcpiEnableGpe(event.gpeBlock, event.gpe);
+    if (ACPI_FAILURE(status)) {
+      base::logWarning("Enabling the button or lid event %#x failed: %s", event.gpe,
+                       AcpiFormatException(status));
+    }
+  }
+  return AE_OK;
+}
 
 ACPI_STATUS enterSuspend(UINT32 pm1aControl, UINT32 pm1bControl) {
   KernelAnswer = base::systemSuspend(base::systemHandle(), pm1aControl, pm1bControl);

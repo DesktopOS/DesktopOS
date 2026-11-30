@@ -156,9 +156,25 @@ other threads once the service is otherwise idle.
 
 ACPICA's own locks and semaphores make it safe across these threads.
 
-General purpose events are enabled with `AcpiUpdateAllGpes` after the walk, since
-`_PRW` methods map events to devices and evaluating one against a partial
-namespace gives wrong results. The power and sleep buttons are requested by name
+General purpose events are enabled after the walk, since `_PRW` methods map
+events to devices and evaluating one against a partial namespace gives wrong
+results. First the event each present device's `_PRW` names is set up with
+`AcpiSetupGpeForWake` ([sleep.cpp](sleep.cpp)), which marks it as a wake event;
+then `AcpiUpdateAllGpes` enables every event with an `_Lxx` or `_Exx` method that
+is not one, as the ACPI specification asks and Linux does. A wake event says a
+device asks to wake, often a PCI function's PME, which stays signaled until a
+driver clears the function's PME status. None here does, so a level-triggered one
+left enabled fires again as soon as its method returns, keeping the interrupt
+thread and the workers busy while logging nothing. The buttons' and lid's events are the exception, enabled at runtime as well with
+`AcpiEnableGpe`, as Linux does, since the same event reports a press or the lid
+while the machine runs.
+
+The interrupt thread counts interrupts, and the events each one dispatched, over
+one-second windows. A window with at least a thousand logs a warning naming the
+events and how many interrupts no event claimed, at most once a minute; see
+[worker.cpp](worker.cpp).
+
+The power and sleep buttons are requested by name
 when the FADT declares them fixed events, since fixed events are not GPEs and
 ACPICA disables one that arrives with no handler. A button the FADT marks as a
 control-method device arrives through the namespace and GPE path instead, where
@@ -463,11 +479,11 @@ around it is in [services/power.md](../power.md#suspending).
    configuration space, holds the function's bus, and then of the function. The
    deepest of those whose `_PRW` can wake from S3 is armed, since firmware often
    gives a PCI Express function's event to its root port, as Linux looks for one; a
-   function with none is logged. Each event is set up with `AcpiSetupGpeForWake` and
-   given its wake mask, and the device is told with `_DSW(1, 3, 3)`, or `_PSW(1)`
-   where there is no `_DSW`, as Linux does. The power resources a `_PRW` lists are
-   not turned on. The event's runtime enable, which `AcpiUpdateAllGpes` gave it at
-   startup, is kept, so the lid's notifications still arrive while awake.
+   function with none is logged. Each event, set up for waking at startup (again
+   here for a device that was absent then), is given its wake mask, and the device
+   is told with `_DSW(1, 3, 3)`, or `_PSW(1)` where there is no `_DSW`, as Linux
+   does. The power resources a `_PRW` lists are not turned on. Only the buttons' and
+   lid's events have a runtime enable, which waking restores.
 3. `AcpiEnterSleepStatePrep` runs `_PTS`.
 4. `AcpiEnterSleepState` disables every event but the wake ones, writes the sleep
    type to PM1 control without the enable bit, and calls `AcpiOsEnterSleep` with

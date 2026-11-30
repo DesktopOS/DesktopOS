@@ -916,6 +916,10 @@ private:
   // arrivals. Enabled after the namespace walk, since a _PRW method maps events to devices, and
   // evaluating one before its device exists would use an incomplete namespace.
   void deliverEvents() {
+    // Before the threads start, since _PRW runs AML, and before the events are enabled, since it
+    // decides which are.
+    desktop::acpi::setUpWakeEvents();
+
     // Before the threads start, since telling the firmware who sets the brightness runs AML.
     desktop::acpi::watchBrightnessKeys(reportBrightnessKey);
     desktop::acpi::watchLid(reportLidChange);
@@ -932,7 +936,7 @@ private:
     // command thread at the first call that needs it. See services/acpi/acpi.md.
     desktop::acpi::setPowerChangeHandler(reportPowerChange);
 
-    auto status = AcpiUpdateAllGpes();
+    auto status = desktop::acpi::enableRuntimeEvents();
     if (ACPI_FAILURE(status)) {
       desktop::base::logError("Enabling ACPI events failed: %s", AcpiFormatException(status));
 
@@ -1042,6 +1046,7 @@ private:
   // Logs every fixed and general purpose event. ACPICA calls this after classifying an interrupt;
   // it is the only global event consumer.
   static void reportEvent(UINT32 type, ACPI_HANDLE, UINT32 number, void *) {
+    desktop::acpi::countEvent(type == ACPI_EVENT_TYPE_GPE, number);
     desktop::base::logDebug("ACPI event: %s %u.",
                             type == ACPI_EVENT_TYPE_GPE ? "general purpose" : "fixed", number);
   }
