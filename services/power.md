@@ -174,8 +174,12 @@ suite's own suspend forces past, and zero otherwise. Under Venus they expect the
 refusal, and the suite's own suspend checks only that, since forcing past VirtioGpu
 would leave it awake on a device QEMU resets.
 
-A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
-`kNoCall` without suspending anything.
+A machine with no firmware device (every aarch64 board) answers `kNoCall` without
+suspending anything. One whose firmware offers no S3 answers it after the devices
+have suspended and resumed again: no `\_S3_`, or a FADT with the Low Power S0 Idle
+flag, which says the machine sleeps by suspending to idle, a state not implemented
+here. The Dell XPS 13 DX13260 keeps a `\_S3_` its firmware does not support; Linux's
+S3 there never woke.
 
 ### Waking
 
@@ -228,9 +232,10 @@ resumed: `AcpiLeaveSleepState` clears a fixed button's status on waking, so it
 normally is not reported at all. Holding the power button to force the machine
 off is the hardware's and never reaches the system.
 
-Only a button the FADT declares a fixed event reaches Power. A button the
-firmware describes as a `PNP0C0C` or `PNP0C0E` device is armed to wake the
-machine, but its notification is only logged; see
+Only a button the FADT declares a fixed event, or a power button an Intel HID event
+device reports ([acpi/acpi.md](acpi/acpi.md#the-intel-hid-event-device)), reaches
+Power. A button the firmware describes as a `PNP0C0C` or `PNP0C0E` device is armed
+to wake the machine, but its notification is only logged; see
 [acpi/acpi.md](acpi/acpi.md#threads).
 
 ### Sleeping when idle

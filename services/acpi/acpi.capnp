@@ -98,7 +98,8 @@ interface Acpi {
   # the Device Manager suspends them around this call, and their buses have armed `wakers` to
   # signal a wake (PME) by then. See services/power.md and services/acpi/acpi.md#suspending.
   #
-  # kNoCall if the firmware does not offer S3, or the kernel has no way to enter it. Otherwise the
+  # kNoCall if the firmware does not offer S3 (no \_S3_, or a FADT whose Low Power S0 Idle flag says
+  # it sleeps by suspending to idle), or the kernel has no way to enter it. Otherwise the
   # kernel's error if the machine did not sleep. A waker the namespace gives no wake event is
   # logged and does not stop the suspend.
   suspend @10 (wakers :List(PciFunction)) -> ();

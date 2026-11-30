@@ -100,14 +100,12 @@ that address space (see `invalidateUserTlb` in
 
 ## Limitations
 
-- C3 states are not used. ACPI C3 requires bus-master arbitration or a cache
-  flush around the state, which the kernel does not do. The Acpi service skips
-  them.
+- ACPI C3 states requiring bus-master arbitration or a cache flush around the
+  state are not used, since the kernel does neither. The Acpi service skips them,
+  keeping only an Intel C3 by `MWAIT` that asks for no bus master avoidance
+  ([acpi.md](../services/acpi/acpi.md#processor-idle-states)).
 - `_CST` is read once, at startup. Firmware that changes the table later (with
   notification `0x81`) is not followed.
-- `_PDC` and `_OSC` are not evaluated on processors. Firmware that loads its
-  `_CST` only after the OS declares its capabilities, as many Intel machines'
-  SSDTs do, gives no states.
 - aarch64 has no deeper states. PSCI `CPU_SUSPEND` would need the devicetree's
   `idle-states`, which neither board here provides.
 - The governor has not been tuned against measurements. Whether a factor of two

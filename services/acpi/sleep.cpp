@@ -352,6 +352,13 @@ ACPI_STATUS enterSuspend(UINT32 pm1aControl, UINT32 pm1bControl) {
 }
 
 SystemCallError suspend(const std::vector<PciFunction> &wakers) {
+  // Firmware that sets the FADT's Low Power S0 Idle flag sleeps by suspending to idle, and may keep
+  // a \_S3_ it does not support: the Dell XPS 13 DX13260's DSDT hard-codes \_S3_ on, and Linux's
+  // S3 there never woke, from the clock or a key. So such a machine offers no S3.
+  if (AcpiGbl_FADT.Flags & ACPI_FADT_LOW_POWER_S0) {
+    return SystemCallError::kNoCall;
+  }
+
   UINT8 typeA = 0;
   UINT8 typeB = 0;
   if (ACPI_FAILURE(AcpiGetSleepTypeData(ACPI_STATE_S3, &typeA, &typeB))) {

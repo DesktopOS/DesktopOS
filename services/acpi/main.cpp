@@ -856,6 +856,8 @@ private:
     desktop::acpi::watchBrightnessKeys(reportBrightnessKey);
     desktop::acpi::watchLid(reportLidChange);
     desktop::acpi::watchWirelessButton(reportWirelessButton);
+    desktop::acpi::watchHidEvents(reportHidPowerButton);
+    desktop::acpi::declareProcessorCapabilities();
     desktop::acpi::setProcessorIdleStates();
     desktop::acpi::setProcessorPerformanceStates();
 
@@ -952,6 +954,15 @@ private:
   static void reportWirelessButton() {
     desktop::base::logInfo("ACPI event: the wireless button was pressed.");
     LastEvent.store(::Event::WIRELESS_BUTTON, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
+  }
+
+  // Runs on a worker thread, like reportPowerChange: the power button, as an Intel HID event device
+  // reports it.
+  static void reportHidPowerButton() {
+    desktop::base::logInfo("ACPI event: the power button was pressed.");
+    LastEvent.store(::Event::POWER_BUTTON, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
   }

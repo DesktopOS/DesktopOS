@@ -107,7 +107,7 @@ Proposed phases:
 
 | Phase | Work | Size |
 |---|---|---|
-| P1 | The Acpi service evaluates `\_SB._OSC` and the processor `_OSC` with Linux's capability bits before reading `_CST`, and keeps type 3 FFH MWAIT states on Intel | S |
+| P1 | Built, untried on the laptop: the Acpi service declares Linux's capability bits through each processor's `_OSC` before reading `_CST`, and keeps Intel's C3-type `MWAIT` states that need no bus master avoidance ([acpi.md](../services/acpi/acpi.md#processor-idle-states)). The platform `\_SB._OSC` waits for P3 | S |
 | P2 | RAPL counters for package, cores, graphics and platform through the existing energy fold and Stats | S-M |
 | P3 | HWP: enable per processor (`hwp=0` opts out), read capabilities per processor, request autonomous selection with EPP from a power profile; interactive threads raise the minimum to the nominal 2.5 GHz with EPP 0 while they run; report frequency from APERF/MPERF | M |
 | P4 | Topology from CPUID 0x1F, 0x4 and 0x1A with HWP capacities; idle wakes ordered by class (interactive threads to P-cores, background threads to E-cores) | M-L |
@@ -136,7 +136,7 @@ RTC fixed event armed.
 
 | Phase | Work | Size |
 |---|---|---|
-| S0 | Refuse S3 when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine | S |
+| S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
 | S1 | The kernel's freeze: processors parked in MWAIT with timers stopped, back to the Acpi service on each wake to run EC queries and decide between waking and freezing again; the LPS0 calls; a suspend kind passed to drivers; PciBus puts each function in its constraint state; the LPIT counters (PC10 MSR 0x632, SLP_S0 at 0xFE00193C) logged at each wake | L |
 | S2 | S0ix on hardware: every device on the constraint list in its state, which needs the LPSS, display and CNVi drivers below; the NPU and LPSS functions powered down while driverless | L-XL |
 
@@ -147,7 +147,8 @@ standing in for the LPS0 device; only the laptop shows residency.
 
 - **Power button.** It arrives as EC queries `_Q10`/`_Q11` notifying the intel-hid device
   `HIDD` (`INTC10F1`) with 0xCE and 0xCF; the fixed power button never fires. The Acpi
-  service handles only fixed and PNP0C0C buttons. Size S.
+  service now watches the Intel HID event devices and reports 0xCE as the power button
+  ([acpi.md](../services/acpi/acpi.md#the-intel-hid-event-device)), untried on the laptop.
 - **Special keys.** Brightness comes as EC queries `_Q0E`/`_Q0F` notifying `GFX0.DD1F`
   with 0x86 and 0x87, as on the HP; the Acpi service reports them, and acting on them needs
   the display driver's backlight (G1). Volume, mute and Print Screen are PS/2 codes the
@@ -296,9 +297,9 @@ USB-C adapter on both laptops in the meantime.
 
 ## Order
 
-1. **Boot** (x2APIC, MADT, timing), then P1 (idle states), S0 (no S3), the power
-   button and the 8042 fix. The desktop then runs on the firmware framebuffer with the
-   keyboard and NVMe.
+1. **Boot** (x2APIC, MADT, timing), then P1 (idle states), S0 (no S3) and the power
+   button, all built; the 8042 fix waits on the first boot's log. The desktop should then
+   run on the firmware framebuffer with the keyboard and NVMe.
 2. **Touchpad** (T0-T3) and **G1** (brightness and blanking).
 3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
    CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C

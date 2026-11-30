@@ -138,9 +138,20 @@ void watchWirelessButton(void (*pressed)());
 // On the command thread: whether there is a wireless button, and how many presses it has reported.
 bool readWirelessButton(uint64_t &presses);
 
+// Finds every Intel HID event device (INTC10F1 and the IDs before it) and calls `powerPressed` when
+// one reports the power button pressed (notification 0xce), as such firmware does instead of a
+// fixed event. `powerPressed` runs on a worker thread. Finding them runs AML, so call before
+// startEventDelivery.
+void watchHidEvents(void (*powerPressed)());
+
 // Reads _LID on the command thread. False with no lid or an unreadable state; open then means
 // nothing, and callers retain their previous state.
 bool readLid(bool &open);
+
+// Declares to each processor's firmware, by _OSC or _PDC, the capabilities Linux declares, which
+// decide what its _CST and _PSS return. Runs the interpreter, so the thread rule below applies; it
+// runs before both.
+void declareProcessorCapabilities();
 
 // Reads every processor's _CST and gives the kernel the states it can use, through
 // systemIdleStates. Runs the interpreter, so it must run while the executor thread still holds it,

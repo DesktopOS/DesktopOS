@@ -286,10 +286,16 @@ query does. Its brightness keys arrive as keyboard codes instead; see
 ## Processor idle states
 
 [processor.cpp](processor.cpp) finds the processors, both `Processor` objects
-(named by their processor ID) and `ACPI0007` devices (named by `_UID`). It reads
-each one's `_CST` and passes the states to the kernel with `systemIdleStates`.
-It runs once, before event delivery starts, while this thread still holds the
-interpreter. How the kernel uses the states is in
+(named by their processor ID) and `ACPI0007` devices (named by `_UID`). It first
+declares to each processor the capabilities Linux declares on x86, through its
+`_OSC` (Intel's processor UUID) or, lacking one, `_PDC`: idle states by `MWAIT`
+and `HLT`, performance states through the model-specific register, throttling,
+and collaborative performance where the processor has HWP, leaving out the
+`MWAIT` states on a processor without `MONITOR` and `MWAIT`. Firmware decides
+from them what `_CST` and `_PSS` return; one info line reports the value. It
+then reads each processor's `_CST` and passes the states to the kernel with
+`systemIdleStates`. It runs once, before event delivery starts, while this thread
+still holds the interpreter. How the kernel uses the states is in
 [kernel/idle.md](../../kernel/idle.md).
 
 Each `_CST` entry's register says how to enter the state:
@@ -299,7 +305,11 @@ Each `_CST` entry's register says how to enter the state:
 - SystemIO, for C2, is a byte read from that port.
 - Any other C1 is `HLT`.
 
-C3 entries, and C2 in any other address space, are skipped and logged at debug.
+C3 entries need the bus master arbitration the FADT describes, which the kernel
+does not do, so they are skipped and logged at debug, except one kind: on an
+Intel processor, a C3 by `MWAIT` whose register's access size does not ask for
+bus master avoidance (bit 1), which needs nothing done about bus masters, as
+Linux's `intel_idle` takes it. C2 in any other address space is skipped too.
 States are ordered by exit latency. A table that would start with a port read
 gets `HLT` in front. A processor whose `_CST` gives only one state is left
 halting. If the kernel refuses a table because the processor cannot use `MWAIT`
@@ -310,7 +320,11 @@ port read 0x414, 400 us.`
 Neither QEMU machine has `_CST`, so there nothing is given. On the HP EliteBook
 745 G6, `_CST` is in the SSDT `AMD CPU`, static and the same for all eight
 processors: C1 by `MWAIT` hint 0 with 1 µs latency, and C2 by reading port
-`0x414` with 400 µs latency.
+`0x414` with 400 µs latency. On the Dell XPS 13 DX13260 (Core 5 320), `_CST`
+fills in its `MWAIT` hints only once `_OSC` has declared C2 and C3 by functional
+fixed hardware; it then gives C1 by hint 0 at 1 µs, C2 by hint 0x21 at 127 µs and
+a C3-type state by hint 0x60 at 1048 µs, as Linux read it. Before the
+declaration every state asked for hint 0.
 
 ## Processor performance states
 
@@ -374,14 +388,32 @@ while Wi-Fi was off and 0 while it was on changed nothing on the laptop (2026-10
 and the light stays lit throughout, so it is not called. `_STA` also marks every radio
 on in `\WDDA`, the radio table HP's WMI reports, which may be what the light follows.
 
+## The Intel HID event device
+
+[hidevents.cpp](hidevents.cpp) finds, before event delivery starts, every device
+Linux's `intel-hid` driver binds (`INT33D5`, `INTC1051` through `INTC10CC`, and
+`INTC10F1`), installs a device-notify handler on each, and calls the device's
+`HDSM` with 1 where it has one, telling the firmware a driver listens, as Linux
+does. Notification `0xce`, the power button pressed, is logged at info and reported
+through `watch` as `powerButton`, as a fixed power button is; `0xcf`, its release,
+is dropped. A HID event (`0xc0`), whose code `HDEM` returns, and anything else are
+logged at debug and handled no further.
+
+On the Dell XPS 13 DX13260 the device is `\_SB.HIDD` (`INTC10F1`), present when
+`_OSI` answers Windows 8.1 or later and firmware enables it. The FADT declares no
+fixed power button; the Embedded Controller's query `_Q10` notifies `HIDD` with
+`0xce` and `_Q11` with `0xcf`. Neither QEMU machine has such a device.
+
 ## Suspending
 
 [sleep.cpp](sleep.cpp) implements `suspend`, on the command thread, which holds the
 interpreter. The Device Manager calls it once every device is suspended; the order
 around it is in [services/power.md](../power.md#suspending).
 
-1. `AcpiGetSleepTypeData` reads `\_S3_`. Firmware without it does not offer the
-   state, and the call fails with `kNoCall`.
+1. Firmware whose FADT sets the Low Power S0 Idle flag sleeps by suspending to
+   idle and is taken not to offer S3, whatever `\_S3_` says, and the call fails with
+   `kNoCall`. Otherwise `AcpiGetSleepTypeData` reads `\_S3_`; firmware without it
+   does not offer the state, and the call fails the same way.
 2. The wake devices are armed: every lid (`PNP0C0D`) and power and sleep button
    device (`PNP0C0C`, `PNP0C0E`) whose `_PRW` names an event that can wake from S3,
    and a device for each PCI function in `wakers`, which its bus has armed to signal
