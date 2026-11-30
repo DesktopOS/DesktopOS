@@ -51,8 +51,10 @@ counterparts to write.
 
 ## Booting
 
-Three things kept the kernel from booting on this machine, and are handled now, though
-untried on the laptop ([kernel/boot.md](../kernel/boot.md)):
+Four things kept the kernel from booting on this machine, and are handled now
+([kernel/boot.md](../kernel/boot.md)). The first boot, on 2026-11-29, showed the first
+three working (x2APIC mode as firmware left it, both timer rates from CPUID) and stopped
+at the fourth, whose fix is untried there:
 
 - **x2APIC.** Firmware leaves the local APIC in x2APIC mode, where the xAPIC registers at
   0xFEE00000 do not respond. The kernel now uses x2APIC wherever the processor offers it
@@ -69,6 +71,11 @@ untried on the laptop ([kernel/boot.md](../kernel/boot.md)):
   processor reports them (2496 MHz and a 38.4 MHz crystal here, checked at compile time),
   and a PIT that never expires ends in a panic that says so. Linux also disables the HPET
   here, which stops in package C10; the kernel does not use it.
+- **The scheduler's start.** Each processor ends its boot by sending itself the
+  scheduler's interrupt, and the code after assumed it had arrived. In x2APIC mode the
+  request is an MSR write that returns before delivery, so the boot processor reached the
+  "Scheduler error" panic after it. Processors now wait for that interrupt
+  (`scheduleFromBoot`).
 
 The TSC-deadline timer, which QEMU's emulation lacks, is not used yet.
 
@@ -156,9 +163,9 @@ standing in for the LPS0 device; only the laptop shows residency.
   `AMW0` with 0xD0, whose `_WED` gives code 0x150. Nothing reads WMI yet; a handler for that
   event is size S, and a capture mute for it to act on belongs with recording, which the
   HP does not have either.
-- **Keyboard.** The 8042 driver probes the AUX port regardless of the namespace, where
-  PS2M's `_STA` is 0 and Linux never probed it. Whether that matters shows in the first
-  boot's log, which says whether the auxiliary port answered. Size S if it does.
+- **Keyboard.** PS2M's `_STA` is 0 and Linux never probed the AUX port. The 8042 driver
+  now leaves the port alone until a pointer device binds, as Linux does
+  ([drivers/README.md](README.md)), so here only the keyboard's port is used.
 - **TPM.** [The TPM driver](tpm.md) declines CRB. CRB support (locality, `cmdReady`,
   `goIdle`, `START`, the buffers the control area names) is size S-M and QEMU's `tpm-crb`
   device tests it. Lock's sealing has no TPM until it lands.
@@ -297,9 +304,9 @@ USB-C adapter on both laptops in the meantime.
 
 ## Order
 
-1. **Boot** (x2APIC, MADT, timing), then P1 (idle states), S0 (no S3) and the power
-   button, all built; the 8042 fix waits on the first boot's log. The desktop should then
-   run on the firmware framebuffer with the keyboard and NVMe.
+1. **Boot** (x2APIC, MADT, timing, the scheduler's start), then P1 (idle states), S0 (no
+   S3), the power button and the 8042, all built and untried on the laptop. The desktop
+   should then run on the firmware framebuffer with the keyboard and NVMe.
 2. **Touchpad** (T0-T3) and **G1** (brightness and blanking).
 3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
    CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C

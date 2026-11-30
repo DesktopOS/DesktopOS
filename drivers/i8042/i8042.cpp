@@ -251,16 +251,31 @@ public:
       return false;
     }
 
-    for (auto &port : ports_) {
-      if (!port.present) {
-        continue;
-      }
-
-      port.ready = std::make_unique<base::Waiters>(executor_);
-    }
-
+    createStreams();
     running_ = true;
     return true;
+  }
+
+  // Firmware describes a device on the auxiliary port, so the port is used: tested and enabled by
+  // the next initialization. Without one the port is left alone, as Linux leaves it when the
+  // namespace has no pointer device (the Dell XPS 13 DX13260's PS2M reports itself absent).
+  void describeAuxiliary() { auxiliaryDescribed_ = true; }
+
+  // The auxiliary port's device arrived after the controller started without it: initializes the
+  // controller again with the port, over the streams it already has, holding the command lock as a
+  // command does. False if the controller did not start again.
+  base::Async<bool> addAuxiliary() {
+    auto held = co_await commandLock_.lock();
+    if (!running_ || auxiliaryIncluded_) {
+      co_return true;
+    }
+
+    auto started = initialize();
+    createStreams();
+    if (!started) {
+      base::logError("The PS/2 controller did not start again with its auxiliary port.");
+    }
+    co_return started;
   }
 
   // Holds every port command until resume, which also waits out the one under way, and quiets the
@@ -367,9 +382,10 @@ public:
     }
 
     // Whether a second port exists: enabling it clears the bit that stops its clock, which a
-    // single-port controller does not have.
+    // single-port controller does not have. Asked only when firmware describes a device on it.
+    auxiliaryIncluded_ = auxiliaryDescribed_;
     auto dual = false;
-    if (writeCommand(kEnableAuxiliary)) {
+    if (auxiliaryDescribed_ && writeCommand(kEnableAuxiliary)) {
       uint8_t probed = 0;
       dual = readConfiguration(probed) && !(probed & kConfigAuxiliaryDisabled);
       writeCommand(kDisableAuxiliary);
@@ -378,7 +394,10 @@ public:
     ports_[0].present = commandResult(kTestKeyboard, result) && !result;
     auto auxiliary = dual && commandResult(kTestAuxiliary, result) && !result;
     base::logDebug("PS/2 interface tests: first port %s, second port %s.",
-                   ports_[0].present ? "present" : "absent", auxiliary ? "present" : "absent");
+                   ports_[0].present ? "present" : "absent",
+                   !auxiliaryDescribed_ ? "not described by firmware"
+                   : auxiliary          ? "present"
+                                        : "absent");
 
     if (!ports_[0].present && !auxiliary) {
       base::logError("Neither PS/2 port passed its interface test.");
@@ -681,6 +700,15 @@ private:
         ~(kConfigKeyboardInterrupt | kConfigAuxiliaryInterrupt));
   }
 
+  // A stream for each present port that has none yet.
+  void createStreams() {
+    for (auto &port : ports_) {
+      if (port.present && !port.ready) {
+        port.ready = std::make_unique<base::Waiters>(executor_);
+      }
+    }
+  }
+
   bool readConfiguration(uint8_t &configuration) {
     return commandResult(kReadConfiguration, configuration);
   }
@@ -695,6 +723,11 @@ private:
   bool running_ = false;
   bool multiplexed_ = false;
   bool versionReported_ = false;
+
+  // Whether firmware describes a device on the auxiliary port (its bind has arrived), and whether
+  // the controller was last initialized with the port.
+  bool auxiliaryDescribed_ = false;
+  bool auxiliaryIncluded_ = false;
 
   // Multiplexing was turned off for a stop that has not happened yet.
   bool handedBack_ = false;
@@ -865,10 +898,15 @@ private:
 // The driver as the Device Manager sees it.
 //
 // Two devices arrive here, since firmware describes the controller and its second port separately:
-// PNP0303 carries the registers and the first port's interrupt, and PNP0F13 only the second port's.
-// The device table's order decides which arrives first, so each bind keeps its device's line, and
-// the pumps start once the device with the registers has been seen. A declined device is not
-// offered again, so neither bind may decline for lack of the other.
+// PNP0303 carries the registers and the first port's interrupt, and the pointer device (PNP0F13 or
+// another of the identifiers Linux binds) only the second port's. The device table's order decides
+// which arrives first, so each bind keeps its device's line, and the pumps start once the device
+// with the registers has been seen. A declined device is not offered again, so neither bind may
+// decline for lack of the other.
+//
+// The second port is used only once its device has arrived. Arriving first, it is part of the
+// controller's start; arriving after, it has the controller initialized again with the port. Each
+// port is published once, by whichever bind finds it present and unpublished.
 class I8042 : public rpc::DriverProvider::Service {
 public:
   explicit I8042(base::Executor &executor)
@@ -888,6 +926,10 @@ public:
       if (std::string_view(identifier.cStr()) == "acpi:PNP0303") {
         controller = true;
       }
+    }
+
+    if (!controller) {
+      controller_.describeAuxiliary();
     }
 
     if (controller) {
@@ -993,10 +1035,14 @@ private:
 
     startPumps();
 
-    if (controller) {
+    if (!controller && started_) {
+      co_await controller_.addAuxiliary();
+    }
+
+    if (started_) {
       for (unsigned index = 0; index < kPortCount; ++index) {
         auto &port = controller_.port(index);
-        if (!port.present) {
+        if (!port.present || port.server) {
           continue;
         }
 

@@ -1,7 +1,20 @@
 {
   "program": "I8042",
   "services": ["driver.i8042"],
-  "devices": ["acpi:PNP0303", "acpi:PNP0F13"],
+  "devices": [
+    "acpi:PNP0303",
+    "acpi:PNP0F13",
+    "acpi:PNP0F03",
+    "acpi:PNP0F0B",
+    "acpi:PNP0F0E",
+    "acpi:PNP0F12",
+    "acpi:PNP0F19",
+    "acpi:PNP0F1C",
+    "acpi:SYN0801",
+    "acpi:AUI0200",
+    "acpi:FJC6000",
+    "acpi:FJC6001"
+  ],
   "class": "bus",
   "bus": true,
   "dma": 0,

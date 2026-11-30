@@ -981,8 +981,14 @@ reply, not the port number, decides.
 
 Two devices are bound, since firmware describes the controller and its second port
 separately: `acpi:PNP0303` carries the I/O ranges and the first port's interrupt,
-and `acpi:PNP0F13` only the second port's. Either may be offered first, so neither
-bind declines for lack of the other.
+and the pointer device only the second port's, by `PNP0F13` or another of the
+identifiers Linux's i8042 binds for one (in [i8042.json](i8042/i8042.json)). Either
+may be offered first, so neither bind declines for lack of the other. The second
+port is tested, enabled and published only once its device has been bound, as Linux
+leaves the port alone when the namespace has no pointer: arriving first, the device
+makes the port part of the controller's start; arriving after, it has the controller
+initialized again with the port. The Dell XPS 13 DX13260's pointer device reports
+itself absent, so its second port is never touched.
 
 [Ps2Port](ps2.capnp) is the transport: send one byte and receive the reply, plus a
 stream of unprompted bytes. A command waits up to a second, or as long as it asks,
