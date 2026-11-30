@@ -47,6 +47,13 @@
 /* How long a radio leaving a network gives its deauthentication to reach the air. */
 #define WLAN_LEAVE_MSEC 20
 
+/*
+ * How long a radio brought up only to scan stays up afterwards, scanning on, before it goes down.
+ * A join within that time starts from the running radio and what it has heard (see bsd_wlan_join),
+ * where bringing it up again would load the firmware and scan every channel first.
+ */
+#define WLAN_LINGER_SEC 30
+
 /* Not in net80211's headers; releases what a pending switch of access points holds. */
 void ieee80211_node_free_unref_cb(struct ieee80211_node *);
 
@@ -85,6 +92,17 @@ struct wlan {
    */
   int (*bgscan_start)(struct ieee80211com *);
   struct timeout bgscan_watch;
+
+  /*
+   * The radio is up only because a scan brought it up, and goes down when `linger` fires unless a
+   * join or another scan comes first. Changed on the control thread only.
+   */
+  int lingering;
+  struct timeout linger;
+  struct task linger_task;
+
+  /* The driver's way to end the scan it is running at once; see bsd_wlan_set_end_scan. */
+  int (*end_scan)(struct ifnet *);
 };
 
 static struct wlan wlans[4];
@@ -174,6 +192,19 @@ static int wlan_ioctl(struct ifnet *ifp, u_long command, void *data) {
   return ifp->if_ioctl(ifp, command, (caddr_t)data);
 }
 
+/*
+ * The same request made of net80211 alone, bypassing the driver, which answers the ENETRESET a
+ * changed network name or key returns by stopping the radio and starting it again: for iwm and
+ * iwlmld, loading the firmware. A radio that is scanning needs none of that, since net80211 matches
+ * what it has heard against the new settings as each scan ends.
+ */
+static int wlan_ioctl_running(struct ifnet *ifp, u_long command, void *data) {
+  int error = ieee80211_ioctl(ifp, command, (caddr_t)data);
+  return error == ENETRESET ? 0 : error;
+}
+
+typedef int (*wlan_ioctl_fn)(struct ifnet *, u_long, void *);
+
 static int wlan_set_up(struct ifnet *ifp, int up) {
   struct ifreq ifr;
   memset(&ifr, 0, sizeof(ifr));
@@ -205,7 +236,8 @@ static int wlan_set_down(struct ifnet *ifp) {
   return wlan_set_up(ifp, 0);
 }
 
-static int wlan_set_nwid(struct ifnet *ifp, const uint8_t *ssid, size_t length) {
+static int wlan_set_nwid_with(wlan_ioctl_fn ioctl, struct ifnet *ifp, const uint8_t *ssid,
+                              size_t length) {
   struct ieee80211_nwid nwid;
   struct ifreq ifr;
   memset(&nwid, 0, sizeof(nwid));
@@ -213,12 +245,16 @@ static int wlan_set_nwid(struct ifnet *ifp, const uint8_t *ssid, size_t length) 
   nwid.i_len = (uint8_t)length;
   memset(&ifr, 0, sizeof(ifr));
   ifr.ifr_data = (caddr_t)&nwid;
-  int error = wlan_ioctl(ifp, SIOCS80211NWID, &ifr);
+  int error = ioctl(ifp, SIOCS80211NWID, &ifr);
   return error == ENETRESET ? 0 : error;
 }
 
+static int wlan_set_nwid(struct ifnet *ifp, const uint8_t *ssid, size_t length) {
+  return wlan_set_nwid_with(wlan_ioctl, ifp, ssid, length);
+}
+
 /* Sets WPA2-PSK with the given PMK, or turns WPA off when `pmk` is null. */
-static int wlan_set_wpa(struct ifnet *ifp, const uint8_t *pmk) {
+static int wlan_set_wpa_with(wlan_ioctl_fn ioctl, struct ifnet *ifp, const uint8_t *pmk) {
   struct ieee80211_wpapsk psk;
   struct ieee80211_wpaparams parameters;
   int error;
@@ -239,23 +275,55 @@ static int wlan_set_wpa(struct ifnet *ifp, const uint8_t *pmk) {
   }
 
   /* The key first, since enabling WPA with PSK checks that one is set. */
-  error = wlan_ioctl(ifp, SIOCS80211WPAPSK, &psk);
+  error = ioctl(ifp, SIOCS80211WPAPSK, &psk);
   if (error == 0 || error == ENETRESET) {
-    error = wlan_ioctl(ifp, SIOCS80211WPAPARMS, &parameters);
+    error = ioctl(ifp, SIOCS80211WPAPARMS, &parameters);
   }
   explicit_bzero(&psk, sizeof(psk));
   return error == ENETRESET ? 0 : error;
 }
 
-static int wlan_set_bssid(struct ifnet *ifp, const uint8_t *bssid) {
+static int wlan_set_wpa(struct ifnet *ifp, const uint8_t *pmk) {
+  return wlan_set_wpa_with(wlan_ioctl, ifp, pmk);
+}
+
+static int wlan_set_bssid_with(wlan_ioctl_fn ioctl, struct ifnet *ifp, const uint8_t *bssid) {
   struct ieee80211_bssid request;
   memset(&request, 0, sizeof(request));
   strlcpy(request.i_name, ifp->if_xname, sizeof(request.i_name));
   if (bssid != NULL) {
     memcpy(request.i_bssid, bssid, IEEE80211_ADDR_LEN);
   }
-  int error = wlan_ioctl(ifp, SIOCS80211BSSID, &request);
+  int error = ioctl(ifp, SIOCS80211BSSID, &request);
   return error == ENETRESET ? 0 : error;
+}
+
+static int wlan_set_bssid(struct ifnet *ifp, const uint8_t *bssid) {
+  return wlan_set_bssid_with(wlan_ioctl, ifp, bssid);
+}
+
+/* Takes down a radio a scan left up, unless something since has kept it. On the control thread. */
+static void wlan_linger_end(void *argument) {
+  struct wlan *w = argument;
+  if (w->lingering && !w->wanted) {
+    w->lingering = 0;
+    wlan_set_down(w->ifp);
+  }
+}
+
+static void wlan_linger_expired(void *argument) {
+  struct wlan *w = argument;
+  task_add(wlan_tq, &w->linger_task);
+}
+
+/* Keeps a radio up for WLAN_LINGER_SEC more, or stops doing so. */
+static void wlan_linger(struct wlan *w, int keep) {
+  w->lingering = keep;
+  if (keep) {
+    timeout_add_sec(&w->linger, WLAN_LINGER_SEC);
+  } else {
+    timeout_del(&w->linger);
+  }
 }
 
 static void wlan_channel(struct ieee80211com *ic, const struct ieee80211_channel *c,
@@ -448,11 +516,20 @@ int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
   ifp->if_link_hook = wlan_changed;
   ifp->if_link_hook_arg = w;
   timeout_set(&w->bgscan_watch, wlan_bgscan_stuck, w);
+  timeout_set(&w->linger, wlan_linger_expired, w);
+  task_set(&w->linger_task, wlan_linger_end, w);
   if (ic->ic_bgscan_start != NULL) {
     w->bgscan_start = ic->ic_bgscan_start;
     ic->ic_bgscan_start = wlan_bgscan_start;
   }
   return 0;
+}
+
+void bsd_wlan_set_end_scan(struct ifnet *ifp, int (*end_scan)(struct ifnet *)) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->end_scan = end_scan;
+  }
 }
 
 void bsd_wlan_address(struct ifnet *ifp, uint8_t address[6]) {
@@ -491,10 +568,15 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
    * brought up for this only scans. Probing for a name sets it, so the scan's probe requests carry
    * it, and sets the radio's own address as the only access point it may join, which none has.
    * Joined, report what the radio has heard; a background scan, where the driver has one, keeps
-   * that current. A radio brought up only to scan goes down again afterwards, so it is off while no
-   * network is wanted.
+   * that current. A radio brought up only to scan stays up for WLAN_LINGER_SEC afterwards, so the
+   * join that usually follows starts from it, and then goes down, so it is off while no network is
+   * wanted. A probe goes down at once, since putting the name back would restart a radio still up.
    */
   int brought_up = 0;
+  if (w->lingering) {
+    brought_up = 1;
+    wlan_linger(w, 0);
+  }
   if (ic->ic_state != IEEE80211_S_RUN) {
     if (ssid_length != 0) {
       if ((error = wlan_set_bssid(ifp, ic->ic_myaddr)) != 0 ||
@@ -546,11 +628,15 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
   *count = written;
 
   /*
-   * A join asked for while this slept replaced the name and keeps the radio up; otherwise take it
-   * down, before putting the name back, which would restart a radio still up.
+   * A join asked for while this slept replaced the name and keeps the radio up; otherwise leave it
+   * scanning for a while, or after a probe take it down before putting the name back.
    */
   if (brought_up && !w->wanted && (ifp->if_flags & IFF_UP)) {
-    wlan_set_up(ifp, 0);
+    if (ssid_length == 0) {
+      wlan_linger(w, 1);
+    } else {
+      wlan_set_up(ifp, 0);
+    }
   }
   if (ssid_length != 0 && !w->wanted) {
     wlan_set_nwid(ifp, NULL, 0);
@@ -574,6 +660,42 @@ int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, co
 
   w->wanted = 0;
   w->giving_up = 0;
+
+  /*
+   * A radio a scan left up is scanning with no name to match, and has heard what the scan
+   * reported. Joining it needs only the new settings, which net80211 takes without the driver's
+   * restart, and the end of the scan under way, where net80211 chooses from what it has heard:
+   * at once where the driver can end it, otherwise as it finishes.
+   */
+  if (w->lingering && !w->killed && ic->ic_state == IEEE80211_S_SCAN &&
+      (ifp->if_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)) {
+    wlan_linger(w, 0);
+    if ((error = wlan_set_nwid_with(wlan_ioctl_running, ifp, ssid, ssid_length)) != 0 ||
+        (error = wlan_set_wpa_with(wlan_ioctl_running, ifp,
+                                   security == BSD_WLAN_WPA2_PERSONAL ? pmk : NULL)) != 0 ||
+        (error = wlan_set_bssid_with(wlan_ioctl_running, ifp, bssid)) != 0) {
+      wlan_set_down(ifp);
+      return error;
+    }
+    wlan_fail(w, BSD_WLAN_FAILURE_NONE, 0);
+    w->wanted = 1;
+    w->handshake_timeouts = 0;
+    /*
+     * The scans count from zero and probe for the name, as when ieee80211_begin_scan starts a radio
+     * brought up: a network that hides its name was heard without it, and is found only by asking.
+     * net80211 stops probing at the end of a scan once the count is past zero.
+     */
+    ic->ic_scan_count = 0;
+    w->join_scans = 0;
+    ic->ic_flags |= IEEE80211_F_ASCAN;
+    if (w->end_scan != NULL) {
+      w->end_scan(ifp);
+    }
+    wlan_changed(w);
+    return 0;
+  }
+
+  wlan_linger(w, 0);
   wlan_set_down(ifp);
   if ((error = wlan_set_nwid(ifp, ssid, ssid_length)) != 0 ||
       (error = wlan_set_wpa(ifp, security == BSD_WLAN_WPA2_PERSONAL ? pmk : NULL)) != 0 ||
@@ -611,6 +733,7 @@ int bsd_wlan_leave(struct ifnet *ifp) {
   struct wlan *w = wlan_of(ifp);
   w->wanted = 0;
   w->giving_up = 0;
+  wlan_linger(w, 0);
   int error = wlan_set_down(ifp);
   wlan_set_wpa(ifp, NULL);
   wlan_set_nwid(ifp, NULL, 0);

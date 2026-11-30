@@ -176,6 +176,7 @@ int sim_test(void) {
   CHECK(station != NULL);
   struct bsd_wlan_hooks hooks = {station_deliver, station_changed, NULL};
   CHECK(bsd_wlan_attach(station, &hooks) == 0);
+  bsd_wlan_set_end_scan(station, sim_end_scan);
 
   struct ifnet *access_point =
       sim_access_point_start(ssid, sizeof(ssid) - 1, 6, pmk, 0, access_point_deliver, NULL);
@@ -202,12 +203,19 @@ int sim_test(void) {
     }
   }
   CHECK(heard);
-  /* Brought up only to scan, the radio is down again. */
-  CHECK(!(station->if_flags & IFF_UP));
+  /*
+   * Brought up only to scan, the radio stays up, joined to nothing, so the join that follows starts
+   * from it: it chooses the access point the scan heard without starting the radio again.
+   */
+  struct bsd_wlan_status lingering;
+  bsd_wlan_read_status(station, &lingering);
+  CHECK((station->if_flags & IFF_RUNNING) && lingering.state == BSD_WLAN_IDLE);
 
+  /* A wrong key is given up on, which leaves the network and takes the radio down. */
   CHECK(bsd_wlan_join(station, ssid, sizeof(ssid) - 1, NULL, BSD_WLAN_WPA2_PERSONAL, wrong) == 0);
   CHECK(wait_for(station, BSD_WLAN_IDLE, BSD_WLAN_FAILURE_WRONG_KEY, 10));
   wait_for_control_thread();
+  CHECK(!(station->if_flags & IFF_UP));
 
   CHECK(bsd_wlan_join(station, ssid, sizeof(ssid) - 1, NULL, BSD_WLAN_WPA2_PERSONAL, pmk) == 0);
   CHECK(wait_for(station, BSD_WLAN_JOINED, BSD_WLAN_FAILURE_NONE, 10));

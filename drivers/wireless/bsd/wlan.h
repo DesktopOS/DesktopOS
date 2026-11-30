@@ -121,13 +121,20 @@ struct bsd_wlan_hooks {
 // after ieee80211_media_init, once the driver has installed its own state handler.
 int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks);
 
+// Gives the layer a driver's way to end the scan it is running at once, so that net80211 chooses
+// from what it has heard as that scan ends, as it does when a scan finishes. A join of a radio a
+// scan left up calls it on the control thread, where it may sleep; without it the join waits for
+// the scan under way to finish.
+void bsd_wlan_set_end_scan(struct ifnet *ifp, int (*end_scan)(struct ifnet *));
+
 // The radio's address and the channels it may use.
 void bsd_wlan_address(struct ifnet *ifp, uint8_t address[6]);
 size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, size_t capacity);
 
 // Lists what the radio has heard. When it is not joined to anything this first runs one full scan,
-// bringing the radio up if it was down and down again afterwards unless a join was asked for
-// meanwhile, so it can sleep for as long as a scan takes. With a name, that scan probes for it,
+// bringing the radio up if it was down, so it can sleep for as long as a scan takes. A radio it
+// brought up keeps scanning for a while afterwards, so a join soon after starts from it, and then
+// goes down unless a join was asked for. With a name, that scan probes for it,
 // which finds an access point that leaves its name out of its beacons, without joining what
 // answers; a radio asked to join a network cannot probe, and answers EBUSY. A radio its switch
 // holds off answers EPERM. Returns an OpenBSD errno value; `count` is how many networks were

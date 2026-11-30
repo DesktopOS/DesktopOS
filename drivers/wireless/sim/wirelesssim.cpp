@@ -287,6 +287,9 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    bsd_host_lock();
+    bsd_wlan_set_end_scan(interface, sim_end_scan);
+    bsd_host_unlock();
 
     auto provider = station_->serve();
     auto &mac = station_->address;

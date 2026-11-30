@@ -16,10 +16,14 @@ extern "C" {
 #endif
 
 struct device;
+struct ifnet;
 
 // Whether the platform's radio kill switch holds the radio off, as the driver last read it. Needs
 // the kernel lock.
 int iwlmld_radio_killed(struct device *self);
+
+// Ends the scan the firmware is running, for bsd_wlan_set_end_scan. Can sleep.
+int iwlmld_end_scan(struct ifnet *interface);
 
 #define IWLMLD_SAR_CHAINS 2
 #define IWLMLD_SAR_SUBBANDS 11

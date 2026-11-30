@@ -446,6 +446,11 @@ private:
   // When the radio, joining, first reported a failure it is still reporting.
   uint64_t troubleSince_ = 0;
 
+  // When the radio began finding a network it has not yet joined: the scan that looked for one, a
+  // join asked for, or the link lost. Zero when joined, or not trying. Timed only to say in the log
+  // how long joining took.
+  uint64_t seeking_ = 0;
+
   base::Timer timer_ = base::Timer::create();
   bool woken_ = false;
 };
@@ -881,7 +886,19 @@ base::Task Station::follow() {
       end();
       break;
     }
+    auto before = status_.state;
     status_ = RadioStatus::of(response.results());
+    if (status_.state == ::Wireless::State::JOINED && before != ::Wireless::State::JOINED) {
+      if (seeking_) {
+        base::logInfo("%s joined %s in %.1f s.", name_.c_str(), printable(status_.ssid).c_str(),
+                      double(now() - seeking_) / kSecond);
+      } else {
+        base::logInfo("%s joined %s.", name_.c_str(), printable(status_.ssid).c_str());
+      }
+      seeking_ = 0;
+    } else if (status_.state != ::Wireless::State::JOINED && before == ::Wireless::State::JOINED) {
+      seeking_ = status_.state == ::Wireless::State::JOINING ? now() : 0;
+    }
     statusChanged_.notify();
     manager_.changed();
     keepOff();
@@ -971,6 +988,9 @@ base::Async<uint64_t> Station::decide(uint64_t &retry) {
     co_return kAsleep;
   }
 
+  if (status_.state != ::Wireless::State::JOINING || !seeking_) {
+    seeking_ = now();
+  }
   auto scanned = co_await listen({});
   if (!acting()) {
     co_return 0;
@@ -1066,6 +1086,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
   commanding_ = true;
   paused_ = false;
   avoided_.erase(network.ssid);
+  seeking_ = now();
   manager_.changed();
 
   if (!co_await join(network)) {
@@ -1128,7 +1149,6 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
   deadline->timer.setAfter(std::chrono::microseconds(0));
 
   if (succeeded) {
-    base::logInfo("%s joined %s.", name_.c_str(), printable(network.ssid).c_str());
     if (!co_await manager_.remember(network)) {
       base::logWarning("%s could not be remembered.", printable(network.ssid).c_str());
     }

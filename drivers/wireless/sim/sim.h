@@ -58,6 +58,10 @@ void sim_rekey(struct ifnet *ifp);
 
 void sim_address(struct ifnet *ifp, uint8_t address[6]);
 
+// Ends the station's scan where it has got to, for bsd_wlan_set_end_scan, as a firmware scan ends
+// when aborted: net80211 chooses from what it has heard.
+int sim_end_scan(struct ifnet *ifp);
+
 #ifdef __cplusplus
 }
 #endif

@@ -543,6 +543,17 @@ void sim_rekey(struct ifnet *ifp) {
   }
 }
 
+int sim_end_scan(struct ifnet *ifp) {
+  struct sim_radio *r = ifp->if_softc;
+  int s = splnet();
+  if (r->ic.ic_state == IEEE80211_S_SCAN && timeout_pending(&r->scan_to)) {
+    timeout_del(&r->scan_to);
+    ieee80211_end_scan(ifp);
+  }
+  splx(s);
+  return 0;
+}
+
 void sim_address(struct ifnet *ifp, uint8_t address[6]) {
   memcpy(address, ((struct ieee80211com *)ifp)->ic_myaddr, IEEE80211_ADDR_LEN);
 }

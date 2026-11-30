@@ -254,6 +254,16 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
 - **Joining** sets the network name, WPA2-PSK with the PMK or no security, and the
   BSSID if one was given, and brings the radio up; net80211 scans, authenticates,
   associates and runs the handshake. Only `open` and `wpa2Personal` can be joined.
+  A radio a scan left up is joined without that: the settings go to net80211
+  alone, past the driver, whose answer to a changed name or key is to stop the radio
+  and start it again (for iwm and iwlmld, loading the firmware); the scan counts and
+  probes from zero, as a radio brought up does; and the scan under way ends at once
+  where the driver gives the layer a way to end it (`bsd_wlan_set_end_scan`: iwlmld
+  aborts its firmware scan, the simulator stops its own), so net80211 chooses from
+  what the radio has already heard. Without one, as with iwm, the join waits for that
+  scan to finish. On the XPS 13 a firmware load takes about 0.6 s and a scan of
+  every channel 3.7 s, by Linux's trace of the same card
+  (`wifi-capture-20261130-085318`), so a join after a scan saves both.
 - **Leaving**, and joining another network in place of one, deauthenticates from the
   access point before taking the radio down, and gives the frame 20 ms to reach the
   air. iwm and the simulator stop without sending one, which would leave the access
@@ -261,7 +271,10 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
 - **Status** is joined once the link is up, which for WPA2 is after the handshake;
   joining while a join is wanted and the link is not up; idle otherwise.
 - **Off unless wanted.** A radio is down, its firmware stopped, unless a join is
-  wanted: one brought up only to scan goes down again once the scan is read. See
+  wanted: one brought up only to scan keeps scanning for 30 s after the scan is read,
+  so that the join that usually follows (the Wireless service's own, or the user's
+  from the network list) starts from it, and then goes down. A probe for a hidden
+  network goes down at once. See
   [Turning the radio off](#turning-the-radio-off) for the kill switch and the
   Power service.
 - **Failures** net80211 does not record are recovered from the frames the driver
@@ -601,7 +614,9 @@ Where the fork behaves differently from iwx:
 - **Scanning** uses the version 18 request.
 
 At the info level the driver logs the card, its firmware and address once, and each
-join's authentication and association; the Wireless service logs the network joined.
+join's authentication and association; the Wireless service logs the network joined
+and how long joining took, from the scan that looked for it, the join asked for, or
+the link lost.
 Its own messages, each step of starting the firmware and every command it sends, are
 at the debug level, made only when the program keeps debug lines
 (`log=info,Iwlmld=debug`, see [the command line](../library/commandline.md)).
@@ -671,8 +686,9 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
 **Testing.** The native `simulated wireless medium` Meson test
 ([sim/sim_test.c](wireless/sim/sim_test.c)) runs a station and access points
 through the medium on the build machine: a scan hearing the access point with its
-channel, signal and security, after which the radio is down again; a wrong key
-reported as one and given up; joining; frames both ways; a group rekey and broadcast
+channel, signal and security, after which the radio stays up joined to nothing; a
+wrong key, joined from that radio, reported as one and given up, which takes the
+radio down; joining; frames both ways; a group rekey and broadcast
 after it; the kill switch turning the radio off without the network counting as lost,
 refusing a scan, and rejoining once released; the access point stopping, reported as
 `lost`; a hidden open network heard without its name, then with it once probed for,

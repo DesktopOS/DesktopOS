@@ -14312,3 +14312,19 @@ iwlmld_radio_killed(struct device *self)
 {
 	return (((struct iwx_softc *)self)->sc_flags & IWX_FLAG_RFKILL) != 0;
 }
+
+/*
+ * Ends the scan the firmware is running (bsd_wlan_set_end_scan): the firmware answers the abort
+ * with the scan's completion, and iwx_endscan has net80211 choose from what it has heard, as at
+ * the end of any scan. A scan that finished meanwhile leaves the abort nothing to do. Can sleep.
+ */
+int
+iwlmld_end_scan(struct ifnet *ifp)
+{
+	struct iwx_softc *sc = ifp->if_softc;
+
+	if ((sc->sc_flags & IWX_FLAG_SCANNING) == 0 ||
+	    (sc->sc_flags & IWX_FLAG_SHUTDOWN))
+		return 0;
+	return iwx_umac_scan_abort(sc);
+}

@@ -364,6 +364,7 @@ public:
     }
     bsd_host_lock();
     bsd_wlan_set_signal_floor(interface, kSignalFloor);
+    bsd_wlan_set_end_scan(interface, iwlmld_end_scan);
     kept->interrupts->attached(kept->softc, interface);
     bsd_host_unlock();
     auto &mac = kept->radio->address;
