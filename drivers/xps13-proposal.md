@@ -5,7 +5,7 @@ EliteBook 745 G6 has: processor power management, GPU acceleration, panel contro
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Nothing in it is built yet.
 
-It rests on captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 with
+It rests on two rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 with
 [capture-laptop-linux.sh](../tools/capture-laptop-linux.sh),
 [capture-intel-gpu-linux.sh](../tools/capture-intel-gpu-linux.sh),
 [capture-wifi-linux.sh](../tools/capture-wifi-linux.sh) and
@@ -91,8 +91,15 @@ What the captures show:
   every core would stay at the ratio firmware left in `PERF_CTL` (1.5 GHz). HWP's highest
   performance values (P-cores 50 and 52, E-cores 34) are comparable across core types and
   serve as capacities; CPU 1 is the favored core.
-- **Energy.** RAPL counts the package, the cores, the GPU and the platform. kernel/energy.md
-  supports only AMD's counters.
+- **Energy.** RAPL counts the package, the cores, the GPU, DRAM and the platform.
+  kernel/energy.md supports only AMD's counters.
+- **Linux's idle**, the baseline to measure against (`turbostat --quiet --interval 30
+  --num_iterations 1`, 2026-11-29, on battery, screen on at 40%, Wi-Fi associated,
+  Bluetooth's driver blacklisted): every core 93-96% in the 0x60 state, the P-cores in
+  core C7 and the E-cores in C6; package C10 58%, C2 5% and C6 6%, and about 31% in no
+  package state though every core idled; package 0.46 W, DRAM 0.07 W, platform 1.75 W;
+  graphics in RC6 99.7%. About 710 interrupts a second, 639 of them the local timer and
+  20 thermal interrupts, most on the E-cores.
 - **Limits and thermals.** Firmware sets PL1 15 W, PL2 35 W and PL4 93 W; the EC runs the
   fan; TjMax is 100 °C. Nothing needs the OS for safe operation (*inferred* from Linux's
   thermal zones never acting).
@@ -142,12 +149,16 @@ standing in for the LPS0 device; only the laptop shows residency.
 - **Power button.** It arrives as EC queries `_Q10`/`_Q11` notifying the intel-hid device
   `HIDD` (`INTC10F1`) with 0xCE and 0xCF; the fixed power button never fires. The Acpi
   service handles only fixed and PNP0C0C buttons. Size S.
-- **Brightness keys** notify `GFX0.DD1F` with 0x86 and 0x87, as on the HP; acting on them
-  needs the display driver's backlight.
+- **Special keys.** Brightness comes as EC queries `_Q0E`/`_Q0F` notifying `GFX0.DD1F`
+  with 0x86 and 0x87, as on the HP; the Acpi service reports them, and acting on them needs
+  the display driver's backlight (G1). Volume, mute and Print Screen are PS/2 codes the
+  keyboard driver maps already. Microphone mute is a Dell WMI event: `_Q84` notifies
+  `AMW0` with 0xD0, whose `_WED` gives code 0x150. Nothing reads WMI yet; a handler for that
+  event is size S, and a capture mute for it to act on belongs with recording, which the
+  HP does not have either.
 - **Keyboard.** The 8042 driver probes the AUX port regardless of the namespace, where
-  PS2M's `_STA` is 0; it should skip a port firmware hides. Size S.
-- **Dell WMI hotkeys** (`Notify(AMW0, 0xD0)`) are unknown until a key capture shows which
-  keys use them.
+  PS2M's `_STA` is 0 and Linux never probed it. Whether that matters shows in the first
+  boot's log, which says whether the auxiliary port answered. Size S if it does.
 - **TPM.** [The TPM driver](tpm.md) declines CRB. CRB support (locality, `cmdReady`,
   `goIdle`, `START`, the buffers the control area names) is size S-M and QEMU's `tpm-crb`
   device tests it. Lock's sealing has no TPM until it lands.
@@ -194,14 +205,23 @@ amdgpu-shaped.
 
 | Phase | Work | Size |
 |---|---|---|
-| G1 | An IntelGpu driver that adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys) and blanks by backlight and plane | S |
+| G1 | An IntelGpu driver that adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
 | G2 | Its own eDP modeset: power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
 | G5 | The GT: forcewake, steering, workarounds for these steppings, PAT and MOCS, the GGTT, interrupts, GuC loading and submission, SLPC frequency control, both GTs | XL |
-| G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression later, since flat CCS needs its metadata cleared by the copy engine | L |
+| G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression after, since flat CCS needs its metadata cleared by the copy engine | L |
 | G7 | The xe native context (about 15 commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV and iris | L |
 | G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
+
+xe's reports for G5 and G6: about 74 registers in the save-and-restore lists of the
+two GTs and 22 workarounds applied in code rather than registers, which are ported from
+xe; default contexts complete for the copy, decode and enhancement engines, while the
+render and compute ones are recorded by running a fresh context once and saving it, as
+xe does; PAT index 2 write-back coherent, 3 uncached and 15 the display's compressed
+write-through; and SLPC running the render GT between 1000 and 2500 MHz and media between
+600 and 1200 MHz. Linux scans out compressed buffers (4-tiled with Lunar Lake's CCS), so
+compression matters for the display's memory traffic as well as rendering.
 
 Under Linux iHD decoded H.264, HEVC 8- and 10-bit, VP9 8- and 10-bit and AV1 8- and
 10-bit exactly as software did; MPEG-2 differed, as on the HP. ANV's Vulkan Video is
@@ -209,7 +229,9 @@ experimental on Xe3 and Chromium has no Vulkan Video decoder, so iHD follows the
 [VA-API decision](video.md).
 
 PSR and Panel Replay stay off: Linux's kernel applied quirks disabling both on this
-panel. DC states depend on the display driver owning the panel (G2).
+panel. It keeps the link off between frames (LOBF, with AUX-less ALPM) and compresses
+the panel's plane (FBC), which G2 should follow. DC5 and DC6 were never entered under
+Linux either; they depend on the display driver owning the panel (G2).
 
 ## Wi-Fi
 
@@ -325,19 +347,17 @@ Recommended, awaiting a decision when the phase starts:
 
 ## More to capture from Linux
 
-- Where the special keys arrive: `--keys` with libinput installed, `evtest` on each Fn
-  key, and the power button.
-- The GPU's GT reports, blanking and VRR again, with the fixed GPU capture.
-- An idle run: `turbostat --interval 30` with the screen on and off, then with the 0x60
-  state disabled, and with both deep states disabled (what DesktopOS would do today).
-- Whether PIT channel 2 counts, and MSRs 0x1B and 0x10A for the x2APIC lock.
-- The touchpad's I2C traffic across an `i2c_hid_acpi` rebind (address, descriptor
-  register, the feature writes), the I2C controller's input clock, and a whitelist of its
-  registers (never 0x10 or 0x40-0x68, which pop the FIFO or clear interrupts).
-- s2idle again with Bluetooth, then Wi-Fi, then the ISH and NPU unbound, recording the
-  PMC blocker and SLP_S0 deltas each time, and wakes from the power button, lid,
-  keyboard and AC adapter.
-- Wi-Fi from driver load through a join with `iwlwifi_dev_hcmd` payloads.
-- Sound during `speaker-test`: the codec and amplifier registers while awake, SoundWire
-  and SOF debug output, and one boot with `snd_intel_dspcfg.dsp_driver=1` and a monitor
+The second round gave the special keys, the GT reports and an idle baseline. The third
+round's scripts collect the rest:
+
+- `sudo bash capture-laptop-linux.sh --round2`, on battery from the desktop session:
+  the APIC's lock and whether PIT channel 2 counts; idle with the screen off and with
+  the deep states disabled (what DesktopOS would do without P1); the touchpad's I2C
+  traffic and, booted with `iomem=relaxed`, the I2C and GPIO controllers' registers;
+  s2idle with Bluetooth, Wi-Fi, the ISH and NPU unbound in turn; a wake by each source;
+  and sound while a tone plays.
+- `sudo bash capture-intel-gpu-linux.sh`, whose blanking and VRR steps now use
+  Hyprland's Lua syntax.
+- `sudo bash capture-wifi-linux.sh --trace-load`: the card from binding through a join.
+- One boot with `snd_intel_dspcfg.dsp_driver=1` and a monitor on USB-C, then `--audio`,
   to see whether legacy HD Audio reaches the HDMI codec.
