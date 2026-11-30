@@ -235,6 +235,38 @@ int clipboardBeside(const std::string &program, const std::string &other) {
   return beside;
 }
 
+// Runs `executor` until `holding` has heard that it has the focus, which goes back to it only once
+// the compositor has reaped the window of a probe that took it, some time after the probe ends.
+// Until then the focus is the ended window's, so a probe's new window would not take it and the
+// suite's own clipboard reads would be refused. False if the window's input could not be read.
+bool refocused(base::Executor &executor, window::Window &holding) {
+  bool focused = false;
+  executor.spawn(
+      [](base::Executor &executor, window::Window &holding, bool &focused) -> base::Task {
+        // The queue keeps every change in order, so the last one heard is the focus as it is now,
+        // once a read has taken all that was waiting. A read waits for an event while none is.
+        constexpr size_t kBatch = 64;
+        std::vector<window::Event> events;
+        bool heard = false;
+        do {
+          if (!co_await holding.input(events)) {
+            break;
+          }
+          for (const auto &event : events) {
+            if (event.kind == window::Input::kFocused) {
+              heard = true;
+            } else if (event.kind == window::Input::kUnfocused) {
+              heard = false;
+            }
+          }
+        } while (!heard || events.size() >= kBatch);
+        focused = heard;
+        executor.stop();
+      }(executor, holding, focused));
+  executor.run();
+  return focused;
+}
+
 // Copies of the same image elsewhere, which do not borrow the system's declaration.
 void elsewhere(Checks &checks, const std::string &root, const std::string &image) {
   // A plain path: no manifest, so its launcher's authority, whatever the program is called.
@@ -287,8 +319,16 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
       executor.stop();
     }(executor, holding));
     executor.run();
+    auto focused = [&] {
+      if (!refocused(executor, holding)) {
+        desktop::base::logError("Declared use: the suite's window did not have the focus again.");
+        ++checks.failures;
+      }
+    };
+    focused();
     checks.expect(run(loose, {"windows", "clipboard"}), kAllowed,
                   "reading the clipboard while a window of its own has focus");
+    focused();
     checks.expect(clipboardBehind(loose), kRefused,
                   "reading the clipboard once another program's window has focus");
     const auto other = root + "/AccessProbeBeside";
@@ -297,6 +337,7 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                               errno);
       ++checks.failures;
     }
+    focused();
     checks.expect(clipboardBeside(loose, other), kRefused,
                   "reading the clipboard from a window that opened while a program that did not "
                   "launch it had the focus");
@@ -304,8 +345,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     // A file list is used again from the history only as the program that copied it may offer it
     // now: once that has ended, without the files, the paths' text kept. See services/windows.md,
     // Clipboard history.
+    focused();
     checks.expect(run(loose, {"windows", "copyfiles"}), kAllowed,
                   "copying files from a window of its own");
+    focused();
     bool dropped = false;
     executor.spawn(
         [](base::Executor &executor, window::Window &holding, bool &dropped) -> base::Task {
