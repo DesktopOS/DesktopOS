@@ -596,9 +596,13 @@ Where the fork behaves differently from iwx:
 - **Rates** are in version 3 of the firmware's format, with the MCS in five bits.
 - **Scanning** uses the version 18 request.
 
-`wifidebug=` on the boot line sets how much of its own the driver logs: 1, the
-default while the card is brought up, logs each step of starting the firmware and
-joining; 2 and more add what moves; 0 leaves only errors.
+At the info level the driver logs the card, its firmware and address once, and each
+join's authentication and association; the Wireless service logs the network joined.
+Its own messages, each step of starting the firmware and every command it sends, are
+at the debug level, made only when the program keeps debug lines
+(`log=info,Iwlmld=debug`, see [the command line](../library/commandline.md)).
+`wifidebug=` on the boot line sets how much of them it makes: 1 those steps, 2 and
+more also what moves, 0 none.
 
 Not implemented: 6 GHz, 802.11ax and EHT rates (net80211 has neither, so the driver
 joins at 802.11ac rates), multi-link operation, WPA3, more than one receive queue, and

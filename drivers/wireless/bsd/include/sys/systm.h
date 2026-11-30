@@ -47,6 +47,8 @@ int bsd_timingsafe_bcmp(const void *, const void *, size_t);
 
 int bsd_printf(const char *, ...) __attribute__((__format__(__printf__, 1, 2)));
 int bsd_vprintf(const char *, __builtin_va_list);
+/* As printf, but logged at the debug level: a driver's own debugging messages, not OpenBSD's. */
+int bsd_debugf(const char *, ...) __attribute__((__format__(__printf__, 1, 2)));
 __dead void bsd_panic(const char *, ...) __attribute__((__format__(__printf__, 1, 2)));
 #define printf bsd_printf
 #define vprintf bsd_vprintf

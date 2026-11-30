@@ -143,9 +143,9 @@
 #define le32_to_cpup(_a_) (le32toh(*(const uint32_t *)(_a_)))
 
 #ifdef IWX_DEBUG
-#define DPRINTF(x)	do { if (iwx_debug > 0) printf x; } while (0)
-#define DPRINTFN(n, x)	do { if (iwx_debug >= (n)) printf x; } while (0)
-int iwx_debug = 1;
+#define DPRINTF(x)	do { if (iwx_debug > 0) bsd_debugf x; } while (0)
+#define DPRINTFN(n, x)	do { if (iwx_debug >= (n)) bsd_debugf x; } while (0)
+int iwx_debug = 0;
 #else
 #define DPRINTF(x)	do { ; } while (0)
 #define DPRINTFN(n, x)	do { ; } while (0)
@@ -13906,8 +13906,6 @@ iwx_attach(struct device *parent, struct device *self, void *aux)
 		printf("\n");
 		return;
 	}
-	printf(", %s\n", intrstr);
-
 	/* Clear pending interrupts. */
 	IWX_WRITE(sc, IWX_CSR_INT_MASK, 0);
 	IWX_WRITE(sc, IWX_CSR_INT, ~0);

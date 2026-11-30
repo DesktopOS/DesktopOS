@@ -120,6 +120,16 @@ int bsd_printf(const char *format, ...) {
   return length;
 }
 
+int bsd_debugf(const char *format, ...) {
+  char text[512];
+  va_list arguments;
+  va_start(arguments, format);
+  int length = vsnprintf(text, sizeof(text), format, arguments);
+  va_end(arguments);
+  console_put(LOG_DEBUG, text);
+  return length;
+}
+
 void bsd_log(int level, const char *format, ...) {
   char text[512];
   va_list arguments;

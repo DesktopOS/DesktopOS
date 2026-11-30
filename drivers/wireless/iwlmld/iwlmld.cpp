@@ -44,9 +44,9 @@
 // The driver, if_iwx.c, our fork of OpenBSD's iwx compiled against the layer.
 extern "C" const struct cfattach iwx_ca;
 
-// How much of its own the driver logs: 1, the default while the card is brought up, logs each step
-// of starting the firmware and joining; 2 and more also what moves; 0 nothing but errors. Set with
-// wifidebug= on the boot line.
+// How much the driver logs of its own at the debug level: 1 each step of starting the firmware and
+// joining, 2 and more also what moves, 0 none. 1 when this program keeps debug lines, so the steps
+// cost nothing unless they are kept; wifidebug= on the boot line sets it outright.
 extern "C" int iwx_debug;
 
 // The fork of OpenBSD's iwx(4) for Intel's cards on MLD firmware, on a PCI function the Device
@@ -377,6 +377,7 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
+  iwx_debug = base::logEnabled(base::LogLevel::kDebug) ? 1 : 0;
   if (auto debug = base::commandLineOption("wifidebug")) {
     iwx_debug = std::atoi(debug->c_str());
   }

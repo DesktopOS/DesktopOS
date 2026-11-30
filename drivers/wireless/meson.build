@@ -253,7 +253,7 @@ program_archives += {
     static_library(
       'iwlmld-driver',
       files('iwlmld/if_iwx.c'),
-      # IWX_DEBUG keeps the driver's own messages, which iwlmld.cpp turns down with wifidebug=0.
+      # IWX_DEBUG keeps the driver's own debugging messages; iwlmld.cpp says when they are made.
       c_args: user_program_flags + user_visibility_flags + openbsd_flags + openbsd_vendored_warning_flags + [
         '-Dieee80211_inputm=bsd_wlan_inputm',
         '-DIWX_DEBUG',
