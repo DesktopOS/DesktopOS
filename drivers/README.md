@@ -33,7 +33,8 @@ for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
 `bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, under
 QEMU and on that card's Bluetooth half, and the bluetooth service that keeps their bonds.
 [The TPM](tpm.md) describes the `tpm` class and the driver for TPMs on the FIFO interface, the
-laptop's and QEMU's.
+laptop's and QEMU's. [The XPS 13 proposal](xps13-proposal.md) plans bringing up a Dell XPS 13
+DX13260, an Intel Wildcat Lake laptop.
 
 ## Enumeration and matching
 

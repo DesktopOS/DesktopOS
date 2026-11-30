@@ -1,0 +1,336 @@
+# Proposal: the Dell XPS 13 DX13260
+
+This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the HP
+EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
+(blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
+touchpad, sound and suspend. Nothing in it is built yet.
+
+It rests on captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 with
+[capture-laptop-linux.sh](../tools/capture-laptop-linux.sh),
+[capture-intel-gpu-linux.sh](../tools/capture-intel-gpu-linux.sh),
+[capture-wifi-linux.sh](../tools/capture-wifi-linux.sh) and
+[capture-bluetooth-linux.sh](../tools/capture-bluetooth-linux.sh), kept outside the
+repository because they hold serial numbers and session keys. Statements marked
+*inferred* are deductions the captures do not show directly.
+
+## The machine
+
+| Part | What it is | Linux driver |
+|---|---|---|
+| Processor | Intel Core 5 320 (Wildcat Lake, family 6 model 0xD5): CPUs 0-1 are P-cores (4.6 and 4.8 GHz, 3 MB L2 each, 6 MB L3), CPUs 2-5 are LP E-cores (3.4 GHz, one shared 4 MB L2, no L3). No SMT. HWP, EPP, HFI and Thread Director. TSC 2496 MHz from CPUID 0x15 | intel_pstate, intel_idle (from `_CST`) |
+| Interrupts | Firmware leaves the local APIC in x2APIC mode; the MADT lists processors only as x2APIC entries, APIC IDs 0, 8, 0x40-0x46 | |
+| GPU | Xe3 (8086:fd80): graphics IP 30.03, media 30.02, display 30.02. 2 Xe cores, 16 EUs; render, copy and compute engines on the main GT, one decode and one enhancement engine on the media GT. No VRAM; 56 MiB stolen memory | xe |
+| Panel | Sharp LQ134Z1, 13.4-inch LCD, 2560x1600 at 120 Hz, 10 bits per component, adaptive sync 30-120 Hz. eDP 1.5 at up to 5.4 Gbps on 4 lanes; PSR2 and Panel Replay capable; brightness by PWM only | xe display |
+| External displays | Two USB-C ports with DisplayPort alternate mode (Type-C ports D and E). No HDMI | xe display, UCSI |
+| Wi-Fi | Intel Wi-Fi 7 BE213 (CNVi, 8086:4d40): Bz MAC with Wh radio, 2x2, up to 160 MHz, 2.4/5/6 GHz. Firmware `iwlwifi-bz-b0-wh-b0-c106.ucode` | iwlwifi, op mode iwlmld |
+| Bluetooth | BlazarIW on PCIe (CNVi, 8086:4d76), Bluetooth 6.0. Firmware `intel/ibt-1190-01a1-{iml,pci}.sfi` and `-pci.ddc` | btintel_pcie |
+| Touchpad | Goodix 27C6:0D4C precision touchpad (`\_SB_.PC00.I2C5.TPD0`, HID GXTP7863) on LPSS I2C at PCI 00:19.1, interrupt on GPIO pad GPP_F_18 | intel-lpss, i2c-designware, pinctrl-intel, i2c-hid, hid-multitouch |
+| Touchscreen | LXT2021 29BD:3102 on LPSS I2C at 00:19.0 | the same |
+| Keyboard | PS/2 through an 8042 (`MSFT0001`, `_CID PNP0303`); the AUX port is disabled | i8042, atkbd |
+| Sound | Intel audio DSP (8086:4d28) with SOF firmware over IPC4; a Cirrus CS42L43 on SoundWire link 2, two CS35L56 amplifiers on its SPI bus; microphones on the CS42L43. HDMI/DP through the display's HDA codec (8086:2823). No headphone jack | SOF, SoundWire, cs42l43, cs35l56 |
+| Storage | Kioxia EG6 NVMe (DRAM-less, asks for a 64 MiB host memory buffer) behind root port 00:1c.0. No VMD | nvme |
+| USB | Two xHCI 1.2 controllers: 00:0d.0 (USB-C SuperSpeed) and 00:14.0 (USB 2 lanes, webcam) | xhci |
+| TPM | Intel PTT over the Command Response Buffer interface (`INTC7002`, `_CID MSFT0101`, 0xFED40000) | tpm_crb |
+| IOMMU | Intel VT-d, three units, no RMRRs | intel-iommu (interrupt remapping only) |
+| Sleep | FADT sets Low Power S0 Idle; `\_SB.PEPD` (`INT33A1`) is the LPS0 device | s2idle |
+| Other | ISH (00:12.0), NPU (00:0b.0), CSME (00:13.0, 00:16.0), processor thermal (00:04.0), PMC telemetry (00:0a.0, 00:14.2). No Ethernet, no Thunderbolt | |
+
+## What carries over
+
+Most of the system above the drivers does: the Device Manager, PciBus, the Acpi
+service (ACPICA, the EC handler, batteries, the lid, ACPI video brightness
+notifications), the NVMe and xHCI drivers, the 8042 and PS/2 keyboard drivers, I2cHid,
+HidTouchpad and the compositor's gestures, the Gpu and Display interfaces and libgpu,
+the Mesa and libva ports' DesktopOS pieces, FFmpeg and Chromium's VA-API path, the
+wireless and Bluetooth services, net80211's station mode, the Bluetooth host stack and
+HOGP, and the S3 suspend machinery.
+
+None of the HP's device drivers for the processor's own devices apply: the AMD GPU,
+MP2, AMD GPIO, HDA analog codec, iwm and the USB Bluetooth transport all have Intel
+counterparts to write.
+
+## Blockers to booting
+
+The kernel would most likely hang early on this machine (*inferred*: the kernel has not
+been tried there), for three reasons:
+
+- **x2APIC.** The kernel reaches the local APIC only through its xAPIC registers at
+  0xFEE00000 ([apic.cpp](../kernel/arch/x86_64/apic.cpp)), which do not respond once
+  firmware has switched the APIC to x2APIC mode. Timer interrupts and IPIs would not work.
+- **The MADT.** [firmware_tables.cpp](../kernel/machine/pc/firmware_tables.cpp) ignores an
+  x2APIC entry whose ID fits in eight bits, expecting a Local APIC entry for the same
+  processor. This MADT has none, so no application processor would start and no idle or
+  performance table could be matched to a processor.
+- **Timer calibration.** [init.cpp](../kernel/arch/x86_64/init.cpp) times the TSC and the
+  APIC timer against PIT channel 2 and waits for it to expire. Linux did not use the PIT
+  here: it took the TSC frequency from CPUID 0x15. Whether the 8254 counts on this
+  machine is not captured; recent Intel platforms often clock-gate it, and then the wait
+  never ends. Linux also disables the HPET here because it stops in package C10.
+
+**Proposed:** use x2APIC wherever CPUID offers it, as Linux does, so QEMU exercises the
+same path as the laptop (MSR access, the 64-bit ICR, 32-bit destinations); accept type 9
+and 0x0A MADT entries that no type 0 or 4 entry duplicates; take the TSC and APIC timer
+frequencies from CPUID 0x15 and 0x16 and use the TSC-deadline timer where present,
+keeping the PIT for machines without them, such as the HP. Size M.
+
+## Processor power
+
+What the captures show:
+
+- **Idle.** `_CST` offers MWAIT 0x00 (C1), 0x21 (C6, 127 µs) and 0x60 (C10, 1048 µs), the
+  last as ACPI type 3. Its MWAIT hints are filled in only after the OS has evaluated the
+  processor `_OSC` (`PF00 & 0x200` in SSDT6); otherwise every entry asks for hint 0. The
+  Acpi service evaluates no `_OSC` and drops type 3 entries
+  ([processor.cpp](../services/acpi/processor.cpp)), so it would hand the kernel C1
+  twice, and with no core below C1 the package stays out of its deep states. Intel's MWAIT C3-type states
+  need no bus-master arbitration. Linux spent 76% of idle in the 0x60 state and reached
+  package C10.
+- **Performance.** Firmware leaves HWP off; Linux enables it and runs it autonomously
+  with EPP 0xC0 on battery. `_PCT` names functional fixed hardware with address 0, which
+  the kernel's [performance.cpp](../kernel/arch/x86_64/performance.cpp) refuses, so today
+  every core would stay at the ratio firmware left in `PERF_CTL` (1.5 GHz). HWP's highest
+  performance values (P-cores 50 and 52, E-cores 34) are comparable across core types and
+  serve as capacities; CPU 1 is the favored core.
+- **Energy.** RAPL counts the package, the cores, the GPU and the platform. kernel/energy.md
+  supports only AMD's counters.
+- **Limits and thermals.** Firmware sets PL1 15 W, PL2 35 W and PL4 93 W; the EC runs the
+  fan; TjMax is 100 °C. Nothing needs the OS for safe operation (*inferred* from Linux's
+  thermal zones never acting).
+
+Proposed phases:
+
+| Phase | Work | Size |
+|---|---|---|
+| P1 | The Acpi service evaluates `\_SB._OSC` and the processor `_OSC` with Linux's capability bits before reading `_CST`, and keeps type 3 FFH MWAIT states on Intel | S |
+| P2 | RAPL counters for package, cores, graphics and platform through the existing energy fold and Stats | S-M |
+| P3 | HWP: enable per processor (`hwp=0` opts out), read capabilities per processor, request autonomous selection with EPP from a power profile; interactive threads raise the minimum to the nominal 2.5 GHz with EPP 0 while they run; report frequency from APERF/MPERF | M |
+| P4 | Topology from CPUID 0x1F, 0x4 and 0x1A with HWP capacities; idle wakes ordered by class (interactive threads to P-cores, background threads to E-cores) | M-L |
+| P5 | The thermal interrupt: capacity changes, temperature and limit reasons into Stats; HFI as a later input | M |
+
+Thread Director classification is left out: Linux does not schedule by it, the window
+library's latency class is a better signal for a desktop, and it costs a register read
+per switch.
+
+## Sleep
+
+S3 is not an option: `_S3_` exists only because the DSDT hard-codes its `SS3` switch on, and
+Linux's S3 attempt never woke, not from the RTC and not from a keypress. The FADT names
+suspend-to-idle as the machine's sleep. Linux's 30 s s2idle kept the package in C10
+throughout (about 0.35 W package, 0.44 W platform at most) but never reached S0ix: the
+PMC's blocker counters show the CNVi link (CLINK) and power gates that move with it
+blocking for the whole sleep, so Wi-Fi and Bluetooth are the first suspects (*inferred*).
+
+What s2idle needs here: the LPS0 `_DSM` calls in Linux's order (Intel GUID functions 3
+display off, 5 entry, 6 exit, 4 display on; Microsoft GUID functions 7 and 8 around
+them), every constrained device in the D-state the constraint list names (most in D3,
+the audio DSP and CSME in D0 with function 1, NVMe through `StorageD3Enable` and the
+root port's D3cold resource), every processor parked in its deepest MWAIT state with
+only armed interrupts able to wake it, and the EC GPE (0x6E, power button, lid, AC) and
+RTC fixed event armed.
+
+| Phase | Work | Size |
+|---|---|---|
+| S0 | Refuse S3 when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine | S |
+| S1 | The kernel's freeze: processors parked in MWAIT with timers stopped, back to the Acpi service on each wake to run EC queries and decide between waking and freezing again; the LPS0 calls; a suspend kind passed to drivers; PciBus puts each function in its constraint state; the LPIT counters (PC10 MSR 0x632, SLP_S0 at 0xFE00193C) logged at each wake | L |
+| S2 | S0ix on hardware: every device on the constraint list in its state, which needs the LPSS, display and CNVi drivers below; the NPU and LPSS functions powered down while driverless | L-XL |
+
+QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`
+standing in for the LPS0 device; only the laptop shows residency.
+
+## Platform events, keyboard and TPM
+
+- **Power button.** It arrives as EC queries `_Q10`/`_Q11` notifying the intel-hid device
+  `HIDD` (`INTC10F1`) with 0xCE and 0xCF; the fixed power button never fires. The Acpi
+  service handles only fixed and PNP0C0C buttons. Size S.
+- **Brightness keys** notify `GFX0.DD1F` with 0x86 and 0x87, as on the HP; acting on them
+  needs the display driver's backlight.
+- **Keyboard.** The 8042 driver probes the AUX port regardless of the namespace, where
+  PS2M's `_STA` is 0; it should skip a port firmware hides. Size S.
+- **Dell WMI hotkeys** (`Notify(AMW0, 0xD0)`) are unknown until a key capture shows which
+  keys use them.
+- **TPM.** [The TPM driver](tpm.md) declines CRB. CRB support (locality, `cmdReady`,
+  `goIdle`, `START`, the buffers the control area names) is size S-M and QEMU's `tpm-crb`
+  device tests it. Lock's sealing has no TPM until it lands.
+- **VT-d** is deferred: the system runs without an IOMMU, there is no external PCIe, and
+  the APIC IDs fit without interrupt remapping. QEMU's `intel-iommu` can test it later.
+  Size L.
+
+## Touchpad
+
+The pad is a Windows Precision Touchpad (report 4: five contacts with confidence, tip,
+ID, X 0-3637 and Y 0-2063 over 118 x 67 mm, scan time, count and a button; a depressible
+clickpad; reports every 7 ms). It has no pressure or haptics usages. I2cHid, HidTouchpad
+and the gestures carry over, with two fixes found in the captures:
+
+- The pad declares two Input Mode fields. [touchpad.cpp](hid/touchpad.cpp) keeps the last
+  one and would leave the pad in mouse mode; Linux writes the first.
+- HidTouchpad never turns on Selective Reporting's surface and button switches, which
+  Linux sets.
+
+New pieces, none testable under QEMU:
+
+| Phase | Work | Size |
+|---|---|---|
+| T0 | The two fixes, with the pad's descriptor and recorded reports in the HID host tests | S |
+| T1 | Wired interrupts: the I2C controllers have no MSI, so PCI functions need their `_PRT` routing (unimplemented), and the five GPIO communities share one line, which the Device Manager would have to hand to one program | M |
+| T2 | IntelGpio: the community layout from `_DSD`, pad ownership and lock checks (the pad is locked, so its trigger is verified rather than programmed), interrupt enable and status | M |
+| T3 | LpssI2c: the DesignWare master with the LPSS reset and clock registers, ported from OpenBSD's ISC-licensed `dwiic`; the controller's input clock is not captured, so 400 kHz timing is the main risk | M |
+
+The touchscreen would need a touch screen class beside the touchpad's; it is beyond the
+HP's parity.
+
+## Display and GPU
+
+xe and its display code are MIT-licensed, so the driver can follow them closely; the
+probe trace (25,370 register accesses, none lost) records the whole eDP bring-up:
+backlight and panel off, a 500 ms power cycle, link training at 5.4 Gbps on 4 lanes,
+the pipe and backlight on. Brightness is one write per step to the PWM duty register
+(period 192000, 200 Hz, from the VBT). The GT half of the trace is thin: GuC loading,
+its message channels and page tables live in memory, which the trace cannot show.
+
+Mesa's Intel native context speaks only i915's interface, which never supported Xe3,
+so ANV and iris need a new xe-shaped protocol, as the AMD driver's `amdgpuNative` is
+amdgpu-shaped.
+
+| Phase | Work | Size |
+|---|---|---|
+| G1 | An IntelGpu driver that adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys) and blanks by backlight and plane | S |
+| G2 | Its own eDP modeset: power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
+| G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
+| G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
+| G5 | The GT: forcewake, steering, workarounds for these steppings, PAT and MOCS, the GGTT, interrupts, GuC loading and submission, SLPC frequency control, both GTs | XL |
+| G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression later, since flat CCS needs its metadata cleared by the copy engine | L |
+| G7 | The xe native context (about 15 commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV and iris | L |
+| G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
+
+Under Linux iHD decoded H.264, HEVC 8- and 10-bit, VP9 8- and 10-bit and AV1 8- and
+10-bit exactly as software did; MPEG-2 differed, as on the HP. ANV's Vulkan Video is
+experimental on Xe3 and Chromium has no Vulkan Video decoder, so iHD follows the
+[VA-API decision](video.md).
+
+PSR and Panel Replay stay off: Linux's kernel applied quirks disabling both on this
+panel. DC states depend on the display driver owning the panel (G2).
+
+## Wi-Fi
+
+OpenBSD's iwx does not support this card ("We do not support wifi 7 BZ devices"), but
+its transport already handles the Bz family: context info, the IML, ROM start, Bz
+descriptors. FreeBSD runs Linux's iwlwifi over LinuxKPI and its own net80211, at
+802.11ac rates only. Linux's iwlwifi op mode, transport and firmware API are
+"GPL-2.0 OR BSD-3-Clause"; mac80211 below it is GPL-only.
+
+The user's network is WPA2-PSK with CCMP on 5 GHz at 80 MHz, 802.11ax, which net80211
+covers. SAE, GCMP, 6 GHz channels, EHT and MLO are gaps in the stack, not the driver.
+
+| Phase | Work | Size |
+|---|---|---|
+| W0 | Vendor c106; host tests parsing its TLVs (sections, IML, embedded PNVM); the loader hands Intel's CNVi UEFI variables to drivers | S |
+| W1 | The transport, from iwx: context info, IML, ALIVE, the command queue, one RX queue and one vector | M |
+| W2 | A station op mode for the MLD firmware API, written from Linux's iwlmld, on net80211: init (regulatory, SAR, coexistence), MAC/link/station configuration, firmware TX queues and rate control, scan, keys, block ack, power, suspend. Target: WPA2-PSK at 802.11ac 80 MHz | L |
+| W3 | 802.11ax and 160 MHz | M |
+| W4 | WPA3-SAE and 6 GHz, when a network needs them | L |
+
+**SAR.** The UEFI variables carry Dell's per-chain transmit limits (WRDS: about 12.5 dBm
+at 2.4 GHz, 9-11 dBm at 5 GHz). Without them the card may transmit up to the regulatory
+22 dBm, above what Dell certified for body exposure; W2 applies them before daily use.
+
+## Bluetooth
+
+A reload returns the controller to its ROM: Linux then loads the IML (233 Secure Send
+fragments, ECDSA-signed), resets, loads `pci.sfi` (3,470 fragments, 0.54 s), resets
+again and writes the DDC. The PCIe transport (context info naming a 32-entry TX ring and
+a 64-entry RX ring, doorbells, one MSI-X vector, sleep control) has only GPL references,
+so it is written from reading them. The host stack, HOGP and the bonds carry over.
+
+| Phase | Work | Size |
+|---|---|---|
+| B1 | The Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC, tested on the build machine against the trace's fragments | S |
+| B2 | The PCIe transport | M-L |
+| B3 | Power and recovery: D3 instead of USB selective suspend, firmware reload after resume, recovery through ACPI `_RST`, which resets Wi-Fi too | M |
+
+Wi-Fi and Bluetooth probe independently, but either one's product reset kills the
+other's firmware, so the Acpi service should own `_RST`.
+
+## Sound
+
+The HP's parity is playback through the speakers and HDMI/DP; the Audio service records
+nothing yet. Here that takes the whole SOF stack: Intel's signed DSP firmware
+(`sof-ipc4/wcl/sof-wcl.ri` and a module library), topologies, SoundWire, the CS42L43
+and the two CS35L56 amplifiers with their firmware, tuning files and the calibration
+UEFI variable. Linux's SOF and SoundWire code is "GPL-2.0-only OR BSD-3-Clause" and can
+be ported; every Cirrus driver is GPL-only and must be reimplemented. HDMI/DP audio
+needs the display driver as well.
+
+| Phase | Work | Size |
+|---|---|---|
+| A1 | SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox | L |
+| A2 | Topology parsing and pipelines, testable on the build machine against the three topologies | L |
+| A3 | SoundWire: link power, the Cadence manager, enumeration, streams | L-XL |
+| A4 | CS42L43: clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller | M-L |
+| A5 | CS35L56 x2: firmware and tuning loader, calibration, wake and hibernate. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept | L |
+| A6 | HDMI/DP through the display's codec, after G2 | M |
+
+A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a
+USB-C adapter on both laptops in the meantime.
+
+## Proposed order
+
+1. **Boot** (x2APIC, MADT, timing), then P1 (idle states), S0 (no S3), the power
+   button and the 8042 fix. The desktop then runs on the firmware framebuffer with the
+   keyboard and NVMe.
+2. **Touchpad** (T0-T3) and **G1** (brightness and blanking).
+3. **Wi-Fi** (W0-W2): the machine has no Ethernet, so until then updates and logs go by
+   USB stick.
+4. **Power**: P2-P4 and S1, in parallel with **G2-G4** (own modeset, USB-C, VRR).
+5. **GPU acceleration** (G5-G7), the longest piece; G5 can start beside G2.
+6. **Video** (G8), **Bluetooth** (B1-B3), **TPM CRB**.
+7. **Sound** (A1-A6), starting with an A1 spike since the DSP boot gates everything
+   after it.
+
+For comparison, the AMD driver took about nine weeks for display, GPU and video. The
+Intel display work should be similar; the GT is larger, because the GuC's protocol lives
+in memory and the trace does not show it.
+
+## Decisions to make
+
+- **Order**, as above, or another.
+- **Development loop.** Without Ethernet the laptop can netboot only through firmware that
+  supports a USB network adapter. A USB CDC-ECM/NCM driver (size M, testable under QEMU)
+  would give wired networking through most USB-C adapters and help both laptops.
+- **HWP.** Enable it here (it cannot be turned off until reset), keep `PERF_CTL` for AMD;
+  autonomous selection with EPP; interactive threads raise the minimum to nominal with
+  EPP 0; a balanced, performance and efficiency setting maps to EPP.
+- **Hybrid placement.** The class-based policy above, measured with RAPL before anything
+  more.
+- **Suspend.** Ship s2idle before S0ix works, logging the residency at each wake.
+- **GPU protocol.** A new xe-shaped native context, with the Mesa changes carried as
+  patches in the port.
+- **Video.** iHD over that protocol.
+- **Wi-Fi.** Our own driver from iwx's transport and Linux's MLD op mode on net80211;
+  WPA3 and 6 GHz deferred.
+- **Bluetooth.** Write the PCIe transport from reading Linux's GPL driver, as the
+  Bluetooth driver already uses BlueZ.
+- **Sound.** Whether the speakers are in scope now, and whether a USB Audio Class driver
+  comes first.
+- **Touchscreen.** In or out of scope.
+- **Firmware pins.** GuC 70.72.1 as Linux ran it or 70.83.0 from linux-firmware;
+  Wi-Fi c106.
+
+## More to capture from Linux
+
+- Where the special keys arrive: `--keys` with libinput installed, `evtest` on each Fn
+  key, and the power button.
+- The GPU's GT reports, blanking and VRR again, with the fixed GPU capture.
+- An idle run: `turbostat --interval 30` with the screen on and off, then with the 0x60
+  state disabled, and with both deep states disabled (what DesktopOS would do today).
+- Whether PIT channel 2 counts, and MSRs 0x1B and 0x10A for the x2APIC lock.
+- The touchpad's I2C traffic across an `i2c_hid_acpi` rebind (address, descriptor
+  register, the feature writes), the I2C controller's input clock, and a whitelist of its
+  registers (never 0x10 or 0x40-0x68, which pop the FIFO or clear interrupts).
+- s2idle again with Bluetooth, then Wi-Fi, then the ISH and NPU unbound, recording the
+  PMC blocker and SLP_S0 deltas each time, and wakes from the power button, lid,
+  keyboard and AC adapter.
+- Wi-Fi from driver load through a join with `iwlwifi_dev_hcmd` payloads.
+- Sound during `speaker-test`: the codec and amplifier registers while awake, SoundWire
+  and SOF debug output, and one boot with `snd_intel_dspcfg.dsp_driver=1` and a monitor
+  to see whether legacy HD Audio reaches the HDMI codec.
