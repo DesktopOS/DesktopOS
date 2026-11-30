@@ -58,14 +58,13 @@ the SHA-256 Arch's `iwlwifi-9260-th-b0-jf-b0-46.ucode.zst` has,
 
     05f4c12514fddfd56fea660b3d2eb6b6e6f4a87a324d5d40464050312ddca911  iwlwifi-9260-th-b0-jf-b0-46.ucode
 
-`iwlwifi-bz-b0-wh-b0-c106.ucode` is from the same repository, tag `20261124` (commit
-`c46910a4cbd8332ac45205424c5383dfbcb99ac5`), version `106.c88d33af.0`, under the same
-license, which is unchanged in that tag. It is the version the laptop's Linux 7.2.15
-ran on 2026-11-30, which logged this SHA-256 for it, so the driver can be compared with
-Linux's trace of the same file; newer versions up to `c109` exist and change a dozen
-commands' versions.
+`iwlwifi-bz-b0-wh-b0-c109.ucode` is from the same repository, tag `20261124` (commit
+`c46910a4cbd8332ac45205424c5383dfbcb99ac5`, blob `ae6e3e74d1034dabec4f041978e3a0420b1cf6d3`),
+version `109.b165461c.0`, under the same license, which is unchanged in that tag. It is
+the newest for this card there and on the main branch as of 2026-11-30, and the newest
+Linux 7.4 loads.
 
-    ecdc58ba83c6ae84f0bd61f87b6aa65844a579696ae091822c35fac0dd80102e  iwlwifi-bz-b0-wh-b0-c106.ucode
+    f6ab2aca557bf8d4d9518413eee45fe09594f63934bda5dfe3801a74517a4dba  iwlwifi-bz-b0-wh-b0-c109.ucode
 
 ## intel-bluetooth
 

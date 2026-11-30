@@ -543,20 +543,21 @@ BSD-3-Clause", and the comments name the Linux function. The program around it i
 iwm's: the same interrupt thread, DMA allocator, firmware reader and
 [`Radio`](#a-radio-on-both-classes).
 
-The firmware is linux-firmware's `iwlwifi-bz-b0-wh-b0-c106.ucode`
+The firmware is linux-firmware's `iwlwifi-bz-b0-wh-b0-c109.ucode`
 ([firmware/README.md](../firmware/README.md#iwlwifi)), which the driver asks for by
-that name and which carries the radio's PNVM inside it; newer versions exist and are
-for once the driver joins on this one. Each command's layout depends on the version
-the firmware declares for it, so the driver keeps a table of the versions it
-implements, and reading a firmware that declares others logs each one (`firmware ...
-has ... at version N`) once. Linux's capture of the laptop's card,
-[Data from Linux](#data-from-linux), recorded the same firmware binding and joining,
-which is what the commands were checked against.
+that name and which carries the radio's PNVM inside it. Each command's layout depends
+on the version the firmware declares for it, so the driver keeps a table of the
+versions it implements, and reading a firmware that declares others logs each one
+(`firmware ... has ... at version N`) once. Linux's capture of the laptop's card,
+[Data from Linux](#data-from-linux), recorded c106 binding and joining, which is what
+the commands were checked against. Of the versions c109 declares differently, those
+the driver uses keep the layouts and fields it reads, as Linux 7.4's iwlmld reads
+them; the table's comment in [if_iwx.c](wireless/iwlmld/if_iwx.c) lists them.
 
 Where the fork behaves differently from iwx:
 
 - **Firmware start.** The TLVs iwx does not know are skipped, as Linux skips them, and
-  the file's 72 sections and 68 scan channels fit. The PNVM embedded in the file is
+  the file's 71 sections and 68 scan channels fit. The PNVM embedded in the file is
   loaded, the section for the radio's SKU chosen. The Bz transport follows Linux where
   iwx differs: the MAC access request bit in power-up, the card prepared again after
   its reset, the STEP mailbox value of the laptop's firmware tables, and the

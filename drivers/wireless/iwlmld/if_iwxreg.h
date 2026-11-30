@@ -3956,12 +3956,13 @@ struct iwx_rx_mpdu_desc_v3 {
 	};
 	uint32_t partial_hash; /* ip/tcp header hash w/o some fields */
 	uint16_t raw_xsum;
-	uint16_t reserved_xsum;
+	uint8_t reserved_xsum;
+	uint8_t mac_context;	/* here from version 10 */
 	uint32_t rate_n_flags;
 	uint8_t energy_a;
 	uint8_t energy_b;
 	uint8_t channel;
-	uint8_t mac_context;
+	uint8_t ru;		/* mac_context until version 9 */
 	uint32_t gp2_on_air_rise;
 	union {
 		/*

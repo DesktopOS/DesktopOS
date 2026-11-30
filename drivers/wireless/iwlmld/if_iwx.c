@@ -1,7 +1,7 @@
 /*
  * DesktopOS's fork of OpenBSD's iwx(4) for Intel's Wi-Fi 7 cards, whose
  * firmware speaks only the MLD API, brought up to the command versions of
- * iwlwifi-bz-b0-wh-b0-c106.ucode from Linux's iwlwifi and iwlmld. OpenBSD's
+ * iwlwifi-bz-b0-wh-b0-c109.ucode from Linux's iwlwifi and iwlmld. OpenBSD's
  * own copy is external/openbsd/sys/dev/pci/if_iwx.c, to diff against; see
  * drivers/wireless.md#the-iwlmld-driver.
  */
@@ -594,8 +594,12 @@ iwx_lookup_notif_ver(struct iwx_softc *sc, uint8_t grp, uint8_t cmd)
 
 /*
  * The commands and notifications this driver implements, at the versions it implements them, so
- * that a firmware declaring others says so once when it is read. iwlwifi-bz-b0-wh-b0-c106.ucode,
- * which the driver was written against, declares these.
+ * that a firmware declaring others says so once when it is read. iwlwifi-bz-b0-wh-b0-c109.ucode,
+ * which the driver loads, declares these. The driver was written against c106, and the versions
+ * c109 changed it reads as Linux's iwlmld does: REDUCE_TX_POWER 12 and LINK_CONFIG 9 have their
+ * predecessors' layouts and add only what the driver does not send (standalone SAR tables, a
+ * multi-BSSID indicator); the MCC response 10, the MCC and scan iteration notifications and
+ * RX_MPDU 10 keep the fields the driver reads where they were.
  */
 struct iwlmld_version {
 	uint8_t group;
@@ -627,12 +631,12 @@ static const struct iwlmld_version iwlmld_versions[] = {
 	{ IWX_PHY_OPS_GROUP, IWX_TEMP_REPORTING_THRESHOLDS_CMD, 1, 0,
 	    "TEMP_REPORTING_THRESHOLDS_CMD" },
 	{ IWX_PHY_OPS_GROUP, IWX_CTDP_CONFIG_CMD, 1, 0, "CTDP_CONFIG_CMD" },
-	{ IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD, 11, 0,
+	{ IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD, 12, 0,
 	    "REDUCE_TX_POWER_CMD" },
 	{ IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD, 6, 1,
 	    "PER_CHAIN_LIMIT_OFFSET_CMD" },
-	{ IWX_LONG_GROUP, IWX_MCC_UPDATE_CMD, 1, 9, "MCC_UPDATE_CMD" },
-	{ IWX_LEGACY_GROUP, IWX_MCC_CHUB_UPDATE_CMD, IWLMLD_NOTIF, 1,
+	{ IWX_LONG_GROUP, IWX_MCC_UPDATE_CMD, 1, 10, "MCC_UPDATE_CMD" },
+	{ IWX_LEGACY_GROUP, IWX_MCC_CHUB_UPDATE_CMD, IWLMLD_NOTIF, 2,
 	    "MCC_CHUB_UPDATE_CMD" },
 
 	/* The data path. */
@@ -640,7 +644,7 @@ static const struct iwlmld_version iwlmld_versions[] = {
 	    "SCD_QUEUE_CONFIG_CMD" },
 	{ IWX_LONG_GROUP, IWX_TX_CMD, 12, 9, "TX_CMD" },
 	{ IWX_LONG_GROUP, IWX_TXPATH_FLUSH, 2, 1, "TXPATH_FLUSH" },
-	{ IWX_LEGACY_GROUP, IWX_REPLY_RX_MPDU_CMD, IWLMLD_NOTIF, 8,
+	{ IWX_LEGACY_GROUP, IWX_REPLY_RX_MPDU_CMD, IWLMLD_NOTIF, 10,
 	    "REPLY_RX_MPDU_CMD" },
 	{ IWX_LEGACY_GROUP, IWX_BA_NOTIF, IWLMLD_NOTIF, 7, "BA_NOTIF" },
 	{ IWX_DATA_PATH_GROUP, IWX_RX_BAID_ALLOCATION_CONFIG_CMD, 2, 1,
@@ -652,7 +656,7 @@ static const struct iwlmld_version iwlmld_versions[] = {
 	{ IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC, 1, 0, "SCAN_ABORT_UMAC" },
 	{ IWX_LEGACY_GROUP, IWX_SCAN_COMPLETE_UMAC, IWLMLD_NOTIF, 1,
 	    "SCAN_COMPLETE_UMAC" },
-	{ IWX_LEGACY_GROUP, IWX_SCAN_ITERATION_COMPLETE_UMAC, IWLMLD_NOTIF, 2,
+	{ IWX_LEGACY_GROUP, IWX_SCAN_ITERATION_COMPLETE_UMAC, IWLMLD_NOTIF, 3,
 	    "SCAN_ITERATION_COMPLETE_UMAC" },
 
 	/* Association: contexts, the station and session protection. */
@@ -660,7 +664,7 @@ static const struct iwlmld_version iwlmld_versions[] = {
 	/* Version 3 has the firmware choose RX chains; none is sent. */
 	{ IWX_DATA_PATH_GROUP, IWX_RLC_CONFIG_CMD, 3, 0, "RLC_CONFIG_CMD" },
 	{ IWX_MAC_CONF_GROUP, IWX_MAC_CONFIG_CMD, 4, 0, "MAC_CONFIG_CMD" },
-	{ IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD, 8, 0, "LINK_CONFIG_CMD" },
+	{ IWX_MAC_CONF_GROUP, IWX_LINK_CONFIG_CMD, 9, 0, "LINK_CONFIG_CMD" },
 	{ IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD, 3, 0, "STA_CONFIG_CMD" },
 	{ IWX_MAC_CONF_GROUP, IWX_SESSION_PROTECTION_CMD, 2, 0,
 	    "SESSION_PROTECTION_CMD" },
@@ -1330,7 +1334,7 @@ iwx_firmware_store_section(struct iwx_softc *sc, enum iwx_ucode_type type,
 
 #define IWX_DEFAULT_SCAN_CHANNELS	40
 /* Newer firmware might support more channels. Raise this value if needed. */
-#define IWX_MAX_SCAN_CHANNELS		68 /* iwlwifi-bz-b0-wh-b0-c106 declares 68 */
+#define IWX_MAX_SCAN_CHANNELS		68 /* iwlwifi-bz-b0-wh-b0-c109 declares 68 */
 
 struct iwx_tlv_calib_data {
 	uint32_t ucode_type;
@@ -11267,7 +11271,7 @@ iwx_send_update_mcc_cmd(struct iwx_softc *sc, const char *alpha2, uint8_t src)
 
 	resp_version = iwx_lookup_notif_ver(sc, IWX_LONG_GROUP,
 	    IWX_MCC_UPDATE_CMD);
-	if (resp_version != IWX_FW_CMD_VER_UNKNOWN && resp_version >= 10) {
+	if (resp_version != IWX_FW_CMD_VER_UNKNOWN && resp_version > 10) {
 		printf("%s: unsupported MCC update command response "
 		    "version %u\n", DEVNAME(sc), resp_version);
 		return ENOTSUP;
@@ -11460,15 +11464,16 @@ iwx_send_sar(struct iwx_softc *sc)
 	const struct iwlmld_sar *sar = iwlmld_platform_sar();
 	struct iwx_dev_tx_power_cmd_v11 cmd;
 	struct iwx_geo_tx_power_profiles_cmd_v6 geo;
-	int err, chain, subband, prof, band;
+	int err, chain, subband, prof, band, ver;
 
 	if (!sar->limited)
 		return;
 
-	if (iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP,
-	    IWX_REDUCE_TX_POWER_CMD) != 11) {
+	/* Version 12 has version 11's layout. */
+	ver = iwx_lookup_cmd_ver(sc, IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD);
+	if (ver != 11 && ver != 12) {
 		printf("%s: not limiting transmit power: no "
-		    "REDUCE_TX_POWER_CMD version 11\n", DEVNAME(sc));
+		    "REDUCE_TX_POWER_CMD version 11 or 12\n", DEVNAME(sc));
 		return;
 	}
 

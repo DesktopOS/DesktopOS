@@ -124,8 +124,8 @@ struct iwx_tx_radiotap_header {
 	 (1 << IEEE80211_RADIOTAP_CHANNEL))
 
 /*
- * Firmware sections, separators included: iwlwifi-bz-b0-wh-b0-c106.ucode has 72
- * (29 LMAC, 20 UMAC and 21 paging sections and two separators).
+ * Firmware sections, separators included: iwlwifi-bz-b0-wh-b0-c109.ucode has 71
+ * (29 LMAC, 19 UMAC and 21 paging sections and two separators).
  */
 #define IWX_UCODE_SECT_MAX 96
 
@@ -495,7 +495,7 @@ struct iwx_device_cfg {
 #define IWX_MA_A_FM_A_PNVM	"iwx-ma-a0-fm-a0.pnvm"
 #define IWX_BZ_B_GF_A_FW	"iwx-bz-b0-gf-a0-100"
 #define IWX_BZ_B_GF_A_PNVM	"iwx-bz-b0-gf-a0.pnvm"
-#define IWX_BZ_B_WH_B_FW	"iwlwifi-bz-b0-wh-b0-c106.ucode"
+#define IWX_BZ_B_WH_B_FW	"iwlwifi-bz-b0-wh-b0-c109.ucode"
 
 const struct iwx_device_cfg iwx_9560_quz_a0_jf_b0_cfg = {
 	.fw_name = IWX_QUZ_A_JF_B_FW,

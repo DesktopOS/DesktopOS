@@ -25,7 +25,7 @@ repository because they hold serial numbers and session keys. Statements marked
 | GPU | Xe3 (8086:fd80): graphics IP 30.03, media 30.02, display 30.02. 2 Xe cores, 16 EUs; render, copy and compute engines on the main GT, one decode and one enhancement engine on the media GT. No VRAM; 56 MiB stolen memory | xe |
 | Panel | Sharp LQ134Z1, 13.4-inch LCD, 2560x1600 at 120 Hz, 10 bits per component, adaptive sync 30-120 Hz. eDP 1.5 at up to 5.4 Gbps on 4 lanes; PSR2 and Panel Replay capable; brightness by PWM only | xe display |
 | External displays | Two USB-C ports with DisplayPort alternate mode (Type-C ports D and E). No HDMI | xe display, UCSI |
-| Wi-Fi | Intel Wi-Fi 7 BE213 (CNVi, 8086:4d40): Bz MAC with Wh radio, 2x2, up to 160 MHz, 2.4/5/6 GHz. Firmware `iwlwifi-bz-b0-wh-b0-c106.ucode` | iwlwifi, op mode iwlmld |
+| Wi-Fi | Intel Wi-Fi 7 BE213 (CNVi, 8086:4d40): Bz MAC with Wh radio, 2x2, up to 160 MHz, 2.4/5/6 GHz. Firmware `iwlwifi-bz-b0-wh-b0-c109.ucode` | iwlwifi, op mode iwlmld |
 | Bluetooth | BlazarIW on PCIe (CNVi, 8086:4d76), Bluetooth 6.0. Firmware `intel/ibt-1190-01a1-{iml,pci}.sfi` and `-pci.ddc` | btintel_pcie |
 | Touchpad | Goodix 27C6:0D4C precision touchpad (`\_SB_.PC00.I2C5.TPD0`, HID GXTP7863) on LPSS I2C at PCI 00:19.1, interrupt on GPIO pad GPP_F_18 | intel-lpss, i2c-designware, pinctrl-intel, i2c-hid, hid-multitouch |
 | Touchscreen | LXT2021 29BD:3102 on LPSS I2C at 00:19.0 | the same |
@@ -260,7 +260,7 @@ already speaks the MLD firmware API for Bz cards with the Wi-Fi 6E radio on vers
 firmware, and its transport handles the Bz family: context info, the IML, ROM start,
 Bz descriptors. The driver is therefore a fork of iwx on net80211
 ([The iwlmld driver](wireless.md#the-iwlmld-driver)), brought up to the command
-versions firmware c106 declares from Linux's iwlwifi and iwlmld ("GPL-2.0 OR
+versions firmware c109 declares from Linux's iwlwifi and iwlmld ("GPL-2.0 OR
 BSD-3-Clause"); mac80211 below them is GPL-only and is not used. FreeBSD runs Linux's
 iwlwifi over LinuxKPI and its own net80211, at 802.11ac rates only.
 
@@ -270,10 +270,10 @@ stack, not the driver.
 
 | Phase | Work | Size |
 |---|---|---|
-| W0 | Built 2026-11-30: firmware c106 vendored, whose PNVM is embedded; the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service | S |
-| W1 | Built 2026-11-30, untried on the laptop: the fork binding 8086:4d40, iwx's transport with Linux's Bz differences, firmware start, ALIVE v8, the NVM and MAC address, and iwlmld's init sequence, one RX queue and one vector | M |
-| W2 | Built 2026-11-30, untried on the laptop: station mode in iwlmld's order (PHY v6, MAC v4, link v8, station v3, session protection, keys, rate control v6, power v3), firmware-numbered TX queues, scan v18, rate format v3. Target: WPA2-PSK at 802.11ac 80 MHz | L |
-| W3 | 802.11ax and 160 MHz, which need HE in net80211; then the newest firmware | M |
+| W0 | Built 2026-11-30: firmware c109 vendored, whose PNVM is embedded, untried on the laptop (c106 worked); the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service, untried on the laptop | S |
+| W1 | Works on the laptop 2026-11-30 (c106): the fork binding 8086:4d40, iwx's transport with Linux's Bz differences, firmware start, ALIVE v8, the NVM and MAC address, and iwlmld's init sequence, one RX queue and one vector | M |
+| W2 | Joins the user's WPA2 network on the laptop 2026-11-30 (c106): station mode in iwlmld's order (PHY v6, MAC v4, link v8 and 9, station v3, session protection, keys, rate control v6, power v3), firmware-numbered TX queues, scan v18, rate format v3. Target: WPA2-PSK at 802.11ac 80 MHz | L |
+| W3 | 802.11ax and 160 MHz, which need HE in net80211 | M |
 | W4 | WPA3-SAE and 6 GHz, when a network needs them | L |
 
 **SAR.** The UEFI variables carry Dell's per-chain transmit limits (WRDS: about 12.5 dBm
@@ -326,12 +326,11 @@ USB-C adapter on both laptops in the meantime.
    S3), the power button and the 8042. The desktop runs with the keyboard and NVMe; P1's
    effect on idle power is unmeasured.
 2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), working on the laptop.
-3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port.
-   [UsbEthernet](ethernet.md#usb-adapters), built 2026-11-30 and passing under QEMU's
-   usb-net, drives CDC ECM and NCM adapters, which covers Realtek's RTL8153 and
-   RTL8156 and most USB-C adapters, on either laptop; untried on a real adapter. An
-   adapter with no CDC configuration, such as ASIX's AX88179, needs a driver of its
-   own.
+3. **USB Ethernet**, then **Wi-Fi** (W0-W2), both working on the laptop. The machine
+   has no Ethernet port. [UsbEthernet](ethernet.md#usb-adapters) drives CDC ECM and
+   NCM adapters, which covers Realtek's RTL8153 (the user's, over ECM) and RTL8156 and
+   most USB-C adapters, on either laptop. An adapter with no CDC configuration, such as
+   ASIX's AX88179, needs a driver of its own.
 4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
 5. **GPU acceleration** (G5-G7), the longest piece; G5 can start beside G2.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
