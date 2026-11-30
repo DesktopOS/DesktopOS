@@ -128,4 +128,10 @@ static inline unsigned int max(unsigned int a, unsigned int b) { return a > b ? 
 static inline long lmin(long a, long b) { return a < b ? a : b; }
 static inline unsigned long ulmin(unsigned long a, unsigned long b) { return a < b ? a : b; }
 
+/* The last set bit, counting from 1, or 0 for none, as libkern's fls and flsl. */
+static inline int fls(int mask) { return mask ? 32 - __builtin_clz((unsigned int)mask) : 0; }
+static inline int flsl(long mask) {
+  return mask ? (int)(8 * sizeof(long)) - __builtin_clzl((unsigned long)mask) : 0;
+}
+
 #endif

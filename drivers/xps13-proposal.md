@@ -255,26 +255,32 @@ Linux either; they depend on the display driver owning the panel (G2).
 
 ## Wi-Fi
 
-OpenBSD's iwx does not support this card ("We do not support wifi 7 BZ devices"), but
-its transport already handles the Bz family: context info, the IML, ROM start, Bz
-descriptors. FreeBSD runs Linux's iwlwifi over LinuxKPI and its own net80211, at
-802.11ac rates only. Linux's iwlwifi op mode, transport and firmware API are
-"GPL-2.0 OR BSD-3-Clause"; mac80211 below it is GPL-only.
+OpenBSD's iwx refuses this card ("We do not support wifi 7 BZ devices"), but it
+already speaks the MLD firmware API for Bz cards with the Wi-Fi 6E radio on version 100
+firmware, and its transport handles the Bz family: context info, the IML, ROM start,
+Bz descriptors. The driver is therefore a fork of iwx on net80211
+([The iwlmld driver](wireless.md#the-iwlmld-driver)), brought up to the command
+versions firmware c106 declares from Linux's iwlwifi and iwlmld ("GPL-2.0 OR
+BSD-3-Clause"); mac80211 below them is GPL-only and is not used. FreeBSD runs Linux's
+iwlwifi over LinuxKPI and its own net80211, at 802.11ac rates only.
 
 The user's network is WPA2-PSK with CCMP on 5 GHz at 80 MHz, 802.11ax, which net80211
-covers. SAE, GCMP, 6 GHz channels, EHT and MLO are gaps in the stack, not the driver.
+covers at 802.11ac rates. SAE, GCMP, 6 GHz channels, HE, EHT and MLO are gaps in the
+stack, not the driver.
 
 | Phase | Work | Size |
 |---|---|---|
-| W0 | Vendor the firmware (see [Decisions](#decisions)); host tests parsing its TLVs (sections, IML, embedded PNVM); the loader hands Intel's CNVi UEFI variables to drivers | S |
-| W1 | The transport, from iwx: context info, IML, ALIVE, the command queue, one RX queue and one vector | M |
-| W2 | A station op mode for the MLD firmware API, written from Linux's iwlmld, on net80211: init (regulatory, SAR, coexistence), MAC/link/station configuration, firmware TX queues and rate control, scan, keys, block ack, power, suspend. Target: WPA2-PSK at 802.11ac 80 MHz | L |
-| W3 | 802.11ax and 160 MHz | M |
+| W0 | Built 2026-11-30: firmware c106 vendored, whose PNVM is embedded; the driver logs any command whose version differs from those it implements. Still to do: the loader handing Intel's CNVi UEFI variables to drivers | S |
+| W1 | Built 2026-11-30, untried on the laptop: the fork binding 8086:4d40, iwx's transport with Linux's Bz differences, firmware start, ALIVE v8, the NVM and MAC address, and iwlmld's init sequence, one RX queue and one vector | M |
+| W2 | Built 2026-11-30, untried on the laptop: station mode in iwlmld's order (PHY v6, MAC v4, link v8, station v3, session protection, keys, rate control v6, power v3), firmware-numbered TX queues, scan v18, rate format v3. Target: WPA2-PSK at 802.11ac 80 MHz | L |
+| W3 | 802.11ax and 160 MHz, which need HE in net80211; then the newest firmware | M |
 | W4 | WPA3-SAE and 6 GHz, when a network needs them | L |
 
 **SAR.** The UEFI variables carry Dell's per-chain transmit limits (WRDS: about 12.5 dBm
-at 2.4 GHz, 9-11 dBm at 5 GHz). Without them the card may transmit up to the regulatory
-22 dBm, above what Dell certified for body exposure; W2 applies them before daily use.
+at 2.4 GHz, 9-11 dBm at 5 GHz). Until they reach the driver, it sends the limits decoded
+from this laptop's variables in the 2026-11-30 capture, which can only lower another
+machine's power; the regulatory settings that could raise it (LARI, PPAG, TAS) are not
+sent.
 
 ## Bluetooth
 
@@ -353,6 +359,13 @@ Made by the user on 2026-11-29:
   than the 70.72.1 Linux ran); for Wi-Fi, the newest `iwlwifi-bz-b0-wh-b0-c*.ucode` whose
   API the op mode implements.
 
+Made by the user on 2026-11-30:
+
+- **Wi-Fi.** A fork of iwx, brought up to the MLD firmware's command versions from
+  Linux's iwlmld, on net80211; WPA3 and 6 GHz later. Porting iwlwifi over a mac80211
+  shim was the alternative.
+- The USB-C Ethernet adapter is Realtek-based, which CDC ECM or NCM covers.
+
 Recommended, awaiting a decision when the phase starts:
 
 - **HWP.** Enable it here (it cannot be turned off until reset), keep `PERF_CTL` for AMD;
@@ -364,16 +377,15 @@ Recommended, awaiting a decision when the phase starts:
 - **GPU protocol.** A new xe-shaped native context, with the Mesa changes carried as
   patches in the port.
 - **Video.** iHD over that protocol.
-- **Wi-Fi.** Our own driver from iwx's transport and Linux's MLD op mode on net80211;
-  WPA3 and 6 GHz deferred.
 
 ## More to capture from Linux
 
 The third round arrived on 2026-11-30 (`laptop-capture-20261130-083842` with
 `--round2`, and `intel-gpu-capture-20261130-085052`, whose blanking took this time). The
 touchpad's traffic and the I2C and GPIO registers went into T0-T3 above; its idle,
-s2idle, wake and sound captures are for the phases that need them. Still to capture:
+s2idle, wake and sound captures are for the phases that need them. So did
+`wifi-capture-20261130-085318` with `--trace-load`, the card from binding through a
+join on firmware c106, which W1 and W2 were checked against. Still to capture:
 
-- `sudo bash capture-wifi-linux.sh --trace-load`: the card from binding through a join.
 - One boot with `snd_intel_dspcfg.dsp_driver=1` and a monitor on USB-C, then `--audio`,
   to see whether legacy HD Audio reaches the HDMI codec.

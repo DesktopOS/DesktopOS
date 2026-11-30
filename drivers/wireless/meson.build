@@ -237,3 +237,34 @@ program_schemas += {'Iwm': ['device', 'ethernet', 'wireless', 'service_registry'
 program_extra_flags += {'Iwm': openbsd_include_flags}
 service_programs += ['Iwm']
 package_manifests += files('iwm/iwm.json')
+
+#############################################################
+#   iwlmld
+#
+#   Our fork of OpenBSD's iwx, for Intel's Wi-Fi 7 cards, whose firmware
+#   speaks only the MLD API: if_iwx.c here, with OpenBSD's own kept in
+#   external/openbsd to diff against. Served through radio.cpp as iwm is.
+#   The firmware is installed from firmware/iwlwifi.
+#############################################################
+
+program_sources += {'Iwlmld': files('iwlmld/iwlmld.cpp', 'dma.cpp') + wireless_radio_sources}
+program_archives += {
+  'Iwlmld': [
+    static_library(
+      'iwlmld-driver',
+      files('iwlmld/if_iwx.c'),
+      # IWX_DEBUG keeps the driver's own messages, which iwlmld.cpp turns down with wifidebug=0.
+      c_args: user_program_flags + user_visibility_flags + openbsd_flags + openbsd_vendored_warning_flags + [
+        '-Dieee80211_inputm=bsd_wlan_inputm',
+        '-DIWX_DEBUG',
+      ],
+      pic: false,
+    ),
+    openbsd_library,
+  ],
+}
+program_libraries += {'Iwlmld': ['pci']}
+program_schemas += {'Iwlmld': ['device', 'ethernet', 'wireless', 'service_registry', 'logger']}
+program_extra_flags += {'Iwlmld': openbsd_include_flags}
+service_programs += ['Iwlmld']
+package_manifests += files('iwlmld/iwlmld.json')

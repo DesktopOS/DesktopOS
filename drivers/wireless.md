@@ -1,8 +1,9 @@
 # Wi-Fi
 
-Wi-Fi on the laptop's Intel Wireless-AC 9260 uses OpenBSD's 802.11 stack over
-[the compatibility layer](#the-compatibility-layer), with an
-[iwm driver](#the-iwm-driver) and a [simulated radio](#testing-under-qemu).
+Wi-Fi on the HP laptop's Intel Wireless-AC 9260 and the Dell XPS 13's Wi-Fi 7 BE213
+uses OpenBSD's 802.11 stack over [the compatibility layer](#the-compatibility-layer),
+with an [iwm driver](#the-iwm-driver), an [iwlmld driver](#the-iwlmld-driver) and a
+[simulated radio](#testing-under-qemu).
 A radio presents its data path through the [`ethernet` class](ethernet.md), so the
 network service never learns about 802.11. The
 [wireless service](#the-wireless-service) owns joining and saved networks, and
@@ -526,6 +527,83 @@ address could not be read is declined.
 
 The platform's kill switch and stopping the machine are described in
 [Turning the radio off](#turning-the-radio-off).
+
+### The iwlmld driver
+
+`Iwlmld` ([iwlmld/iwlmld.cpp](wireless/iwlmld/iwlmld.cpp)) binds `pci:8086:4d40`, the
+BE213 of Intel's Wildcat Lake: a Bz MAC with a Wh radio, integrated in the chipset
+(CNVi), whose firmware speaks only Intel's MLD API, which Linux drives with its
+`iwlmld` op mode. OpenBSD's iwx implements that API for Bz cards with the Wi-Fi 6E
+radio on version 100 firmware but refuses Wi-Fi 7 radios, so the driver is a fork of
+it: [iwlmld/if_iwx.c](wireless/iwlmld/if_iwx.c) and its two headers, which keep iwx's
+names and structure so OpenBSD's changes can still be taken. OpenBSD's own copy is in
+[external/openbsd](../external/openbsd/README.md) to diff against. Where the fork
+departs from iwx, it follows Linux's iwlwifi and iwlmld, whose license is "GPL-2.0 OR
+BSD-3-Clause", and the comments name the Linux function. The program around it is
+iwm's: the same interrupt thread, DMA allocator, firmware reader and
+[`Radio`](#a-radio-on-both-classes).
+
+The firmware is linux-firmware's `iwlwifi-bz-b0-wh-b0-c106.ucode`
+([firmware/README.md](../firmware/README.md#iwlwifi)), which the driver asks for by
+that name and which carries the radio's PNVM inside it; newer versions exist and are
+for once the driver joins on this one. Each command's layout depends on the version
+the firmware declares for it, so the driver keeps a table of the versions it
+implements, and reading a firmware that declares others logs each one (`firmware ...
+has ... at version N`) once. Linux's capture of the laptop's card,
+[Data from Linux](#data-from-linux), recorded the same firmware binding and joining,
+which is what the commands were checked against.
+
+Where the fork behaves differently from iwx:
+
+- **Firmware start.** The TLVs iwx does not know are skipped, as Linux skips them, and
+  the file's 72 sections and 68 scan channels fit. The PNVM embedded in the file is
+  loaded, the section for the radio's SKU chosen. The Bz transport follows Linux where
+  iwx differs: the MAC access request bit in power-up, the card prepared again after
+  its reset, the STEP mailbox value of the laptop's firmware tables, and the
+  firmware's reset handshake before each stop. ALIVE is read in its version 8 layout,
+  and the radio is checked to be Wh before attaching.
+- **Initialization** is iwlmld's sequence: INIT_EXTENDED_CFG for the PHY and
+  PHY_CONFIGURATION, the NVM in its version 5 reply, then debug asserts off, antennas,
+  Bluetooth coexistence in Linux's mode, the SoC's latency, temperature thresholds and
+  the thermal budget, the scan configuration, device power, the transmit power limits
+  and the regulatory domain, whose later changes the firmware's notifications pass on.
+  LTR_CONFIG, which iwlmld no longer sends, is not sent.
+- **Transmit power limits.** The laptop's firmware keeps Dell's per-chain SAR limits in
+  UEFI variables, which no driver can read yet. Until one can, the driver sends the
+  limits decoded from the laptop's variables in the 2026-11-30 capture
+  (REDUCE_TX_POWER and PER_CHAIN_LIMIT_OFFSET), which on any other machine can only
+  lower its power. The settings that could raise power or enable bands (LARI, PPAG,
+  TAS and the SAR and AP-type tables) are not sent. A refused limit is logged and
+  initialization goes on, where Linux would fail it.
+- **Joining** is in iwlmld's order: the PHY context, the MAC, a link added and
+  activated, power, the access point's station and rate control at legacy rates and
+  20 MHz, the management queue and session protection; on association the station,
+  rate control, the MAC and the link are updated, and rate control reaches the full
+  width once the port is authorized. Keys are added with SEC_KEY, group keys never
+  transmitting; a key replacing one under the same ID, as a rekey does, is added once
+  the old one is removed, and keys are removed before the station is. Slot, protection and EDCA changes
+  go to the link, where MLD firmware keeps them.
+- **Transmit queues** are numbered by the firmware, the lowest free first; the driver
+  asks for that number, and gives back a queue the firmware numbered otherwise.
+  Completions name their queue, and A-MPDU completions are reclaimed by queue
+  whatever the state of the block-ack session, since the firmware sets up transmit
+  aggregation itself.
+- **Received frames** lose the MIC or CRC the firmware leaves at their end, which
+  net80211 expects drivers to strip; frames from 6 GHz are dropped, since net80211
+  numbers 6 GHz channels as it does the others; a decrypted frame is accepted on its
+  MIC alone, as Linux accepts it; and the firmware's frame-release notifications
+  free frames a block-ack session holds behind a hole.
+- **Rates** are in version 3 of the firmware's format, with the MCS in five bits.
+- **Scanning** uses the version 18 request.
+
+`wifidebug=` on the boot line sets how much of its own the driver logs: 1, the
+default while the card is brought up, logs each step of starting the firmware and
+joining; 2 and more add what moves; 0 leaves only errors.
+
+Not implemented: 6 GHz, 802.11ax and EHT rates (net80211 has neither, so the driver
+joins at 802.11ac rates), multi-link operation, WPA3, more than one receive queue, and
+reading the platform's UEFI variables, which hold the transmit power limits and
+regulatory settings the laptop's maker set.
 
 ## Testing under QEMU
 
