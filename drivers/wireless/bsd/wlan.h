@@ -134,13 +134,28 @@ size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, s
 // Lists what the radio has heard. When it is not joined to anything this first runs one full scan,
 // bringing the radio up if it was down, so it can sleep for as long as a scan takes. A radio it
 // brought up keeps scanning for a while afterwards, so a join soon after starts from it, and then
-// goes down unless a join was asked for. With a name, that scan probes for it,
-// which finds an access point that leaves its name out of its beacons, without joining what
+// goes down unless a join was asked for. With `frequencies` (MHz), and no name, that scan covers
+// only those of the radio's channels, where the driver can limit a scan
+// (bsd_wlan_set_limited_scans) and one of them is the radio's; otherwise it covers every channel.
+// What the radio heard on other channels before is listed too. With a name, that scan probes for
+// it, which finds an access point that leaves its name out of its beacons, without joining what
 // answers; a radio asked to join a network cannot probe, and answers EBUSY. A radio its switch
 // holds off answers EPERM. Returns an OpenBSD errno value; `count` is how many networks were
 // written.
 int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
+                  const uint16_t *frequencies, size_t frequency_count,
                   struct bsd_wlan_network *networks, size_t capacity, size_t *count);
+
+// Bytes in the bitmap of IEEE channel numbers bsd_wlan_take_scan_limit fills, one bit each.
+#define BSD_WLAN_CHANNEL_BYTES 32
+
+// Says the driver limits a scan to the channels bsd_wlan_take_scan_limit gives.
+void bsd_wlan_set_limited_scans(struct ifnet *ifp);
+
+// For a driver starting a scan of every channel (a pass of net80211's): whether the layer limits
+// this one to some channels, and if so which, as a bitmap of IEEE channel numbers of
+// BSD_WLAN_CHANNEL_BYTES bytes. Taking a limit ends it, so the scan after covers every channel.
+int bsd_wlan_take_scan_limit(struct ifnet *ifp, uint8_t *channels);
 
 // Joins a network, replacing any earlier request: `bssid` may be null, and `pmk` is 32 bytes for
 // BSD_WLAN_WPA2_PERSONAL and ignored for BSD_WLAN_OPEN. Returns once joining has begun, or an

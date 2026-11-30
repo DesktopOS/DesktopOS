@@ -33,6 +33,8 @@ struct KnownNetwork {
   std::array<uint8_t, 32> pmk{};
   bool hidden = false;
   bool autoJoin = true;
+  // The channels (MHz) the network was last joined on, the latest first, which are scanned first.
+  std::vector<uint16_t> frequencies;
 };
 
 // One access point a scan heard. `security` is Wireless.Security's ordinal, which may be one the

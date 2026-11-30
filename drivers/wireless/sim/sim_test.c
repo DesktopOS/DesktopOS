@@ -177,6 +177,7 @@ int sim_test(void) {
   struct bsd_wlan_hooks hooks = {station_deliver, station_changed, NULL};
   CHECK(bsd_wlan_attach(station, &hooks) == 0);
   bsd_wlan_set_end_scan(station, sim_end_scan);
+  bsd_wlan_set_limited_scans(station);
 
   struct ifnet *access_point =
       sim_access_point_start(ssid, sizeof(ssid) - 1, 6, pmk, 0, access_point_deliver, NULL);
@@ -192,7 +193,25 @@ int sim_test(void) {
 
   struct bsd_wlan_network networks[8];
   size_t count = 0;
-  CHECK(bsd_wlan_scan(station, NULL, 0, networks, nitems(networks), &count) == 0);
+
+  /*
+   * A scan limited to some channels takes about one channel's dwell (120 ms) rather than seven: the
+   * first, of the access point's channel, bringing the radio up and hearing it; the second ending
+   * the scan of every channel the radio, left up, began meanwhile. What the radio hears as the next
+   * scan begins may be listed too, so only the time shows the other channels were passed over.
+   */
+  static const uint16_t channel_6[] = {2437}, channel_48[] = {5240};
+  uint64_t began = nsecuptime();
+  CHECK(bsd_wlan_scan(station, NULL, 0, channel_6, nitems(channel_6), networks, nitems(networks),
+                      &count) == 0);
+  CHECK(scanned(networks, count, bssid, ssid, sizeof(ssid) - 1));
+  CHECK(nsecuptime() - began < MSEC_TO_NSEC(600));
+  began = nsecuptime();
+  CHECK(bsd_wlan_scan(station, NULL, 0, channel_48, nitems(channel_48), networks, nitems(networks),
+                      &count) == 0);
+  CHECK(nsecuptime() - began < MSEC_TO_NSEC(600));
+
+  CHECK(bsd_wlan_scan(station, NULL, 0, NULL, 0, networks, nitems(networks), &count) == 0);
   int heard = 0;
   for (size_t i = 0; i < count; ++i) {
     if (memcmp(networks[i].bssid, bssid, 6) == 0) {
@@ -237,7 +256,7 @@ int sim_test(void) {
   bsd_wlan_read_status(station, &killed);
   CHECK(killed.radio_off && !killed.link_up && killed.state == BSD_WLAN_JOINING &&
         killed.failure == BSD_WLAN_FAILURE_NONE);
-  CHECK(bsd_wlan_scan(station, NULL, 0, networks, nitems(networks), &count) == EPERM);
+  CHECK(bsd_wlan_scan(station, NULL, 0, NULL, 0, networks, nitems(networks), &count) == EPERM);
   sim_set_killed(station, 0);
   CHECK(wait_for(station, BSD_WLAN_JOINED, BSD_WLAN_FAILURE_NONE, 10));
   bsd_wlan_read_status(station, &killed);
@@ -257,10 +276,10 @@ int sim_test(void) {
   if (hidden != NULL) {
     uint8_t hidden_bssid[6];
     sim_address(hidden, hidden_bssid);
-    CHECK(bsd_wlan_scan(station, NULL, 0, networks, nitems(networks), &count) == 0);
+    CHECK(bsd_wlan_scan(station, NULL, 0, NULL, 0, networks, nitems(networks), &count) == 0);
     CHECK(scanned(networks, count, hidden_bssid, NULL, 0));
-    CHECK(bsd_wlan_scan(station, hidden_ssid, sizeof(hidden_ssid) - 1, networks, nitems(networks),
-                        &count) == 0);
+    CHECK(bsd_wlan_scan(station, hidden_ssid, sizeof(hidden_ssid) - 1, NULL, 0, networks,
+                        nitems(networks), &count) == 0);
     CHECK(scanned(networks, count, hidden_bssid, hidden_ssid, sizeof(hidden_ssid) - 1));
     struct bsd_wlan_status status;
     bsd_wlan_read_status(station, &status);
@@ -269,8 +288,8 @@ int sim_test(void) {
     CHECK(bsd_wlan_join(station, hidden_ssid, sizeof(hidden_ssid) - 1, NULL, BSD_WLAN_OPEN, NULL) ==
           0);
     CHECK(wait_for_bssid(station, hidden_bssid, 10));
-    CHECK(bsd_wlan_scan(station, hidden_ssid, sizeof(hidden_ssid) - 1, networks, nitems(networks),
-                        &count) == EBUSY);
+    CHECK(bsd_wlan_scan(station, hidden_ssid, sizeof(hidden_ssid) - 1, NULL, 0, networks,
+                        nitems(networks), &count) == EBUSY);
     CHECK(bsd_wlan_leave(station) == 0);
     sim_access_point_stop(hidden);
   }

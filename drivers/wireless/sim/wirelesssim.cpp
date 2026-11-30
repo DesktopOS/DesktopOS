@@ -289,6 +289,7 @@ public:
     }
     bsd_host_lock();
     bsd_wlan_set_end_scan(interface, sim_end_scan);
+    bsd_wlan_set_limited_scans(interface);
     bsd_host_unlock();
 
     auto provider = station_->serve();

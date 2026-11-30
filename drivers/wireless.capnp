@@ -103,10 +103,12 @@ interface Wireless {
   # with what the radio has heard, without leaving the network. With `ssid`, the scan also probes
   # for that name, which finds a network that leaves its name out of its beacons, without joining
   # it; that needs a radio that is not joining or joined, and answers kNotReady otherwise. A network
-  # heard only by its beacons while hiding its name is listed with an empty `ssid`. One scan runs at
-  # a time; a second caller waits for the running scan, and shares its result if it asked for the
-  # same name.
-  scan @1 (ssid :Data) -> (networks :List(Network));
+  # heard only by its beacons while hiding its name is listed with an empty `ssid`. With
+  # `frequencies` (MHz) and no `ssid`, the scan covers only those of the radio's channels, where its
+  # driver can limit a scan and one of them is the radio's; what the radio heard elsewhere before is
+  # listed too. One scan runs at a time; a second caller waits for the running scan, and shares its
+  # result if it asked for the same name and channels.
+  scan @1 (ssid :Data, frequencies :List(UInt16)) -> (networks :List(Network));
 
   # Joins the network named `ssid`, through the access point `bssid` if it is not empty, or the
   # strongest one heard otherwise. `pmk` is the 32-byte pairwise master key for wpa2Personal, which

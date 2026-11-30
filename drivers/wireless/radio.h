@@ -139,9 +139,11 @@ public:
   std::function<bool()> restoreBus;
 
   // One scan at a time: a caller arriving while one runs waits for it, and shares its result when
-  // it probes for the same name. `scanError` is the last scan's OpenBSD errno value.
+  // it probes for the same name on the same channels. `scanError` is the last scan's OpenBSD errno
+  // value.
   bool scanning = false;
   std::vector<uint8_t> scanningFor;
+  std::vector<uint16_t> scanningOn;
   uint64_t scanGeneration = 0;
   std::vector<bsd_wlan_network> scanned;
   int scanError = 0;

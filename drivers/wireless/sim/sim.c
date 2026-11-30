@@ -56,6 +56,14 @@ struct sim_radio {
   struct timeout scan_to;
   struct timeout beacon_to;
 
+  /*
+   * The scan count of the scan of every channel under way, or -1 before the first, and whether
+   * the layer limited it to `scan_limit`'s channels (bsd_wlan_take_scan_limit).
+   */
+  int scan_pass;
+  int scan_limited;
+  uint8_t scan_limit[BSD_WLAN_CHANNEL_BYTES];
+
   /* A joined station's background scan: the next channel to listen on, or -1 when none runs. */
   struct timeout bgscan_to;
   int bgscan_next;
@@ -305,8 +313,22 @@ static int sim_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, in
     timeout_del(&r->beacon_to);
     break;
   case IEEE80211_S_SCAN:
-    r->tuned = ic->ic_bss->ni_chan;
-    timeout_add_msec(&r->scan_to, SIM_DWELL_MSEC);
+    /*
+     * net80211 counts each scan of every channel as it ends, so a count not seen before is the
+     * first channel of the next. One the layer limited passes over the other channels at once,
+     * hearing nothing there, as a firmware scan would not visit them.
+     */
+    if (r->scan_pass != ic->ic_scan_count) {
+      r->scan_pass = ic->ic_scan_count;
+      r->scan_limited = bsd_wlan_take_scan_limit(&ic->ic_if, r->scan_limit);
+    }
+    if (r->scan_limited && isclr(r->scan_limit, ieee80211_chan2ieee(ic, ic->ic_bss->ni_chan))) {
+      r->tuned = NULL;
+      timeout_add_msec(&r->scan_to, 0);
+    } else {
+      r->tuned = ic->ic_bss->ni_chan;
+      timeout_add_msec(&r->scan_to, SIM_DWELL_MSEC);
+    }
     break;
   case IEEE80211_S_AUTH:
   case IEEE80211_S_ASSOC:
@@ -331,6 +353,7 @@ static void sim_stop(struct ifnet *ifp) {
   sim_bgscan_stop(r);
   ieee80211_new_state(&r->ic, IEEE80211_S_INIT, -1);
   r->tuned = NULL;
+  r->scan_pass = -1;
 }
 
 static void sim_init(struct ifnet *ifp) {
@@ -438,6 +461,7 @@ static struct sim_radio *sim_create(int access_point) {
   timeout_set(&r->beacon_to, sim_beacon, r);
   timeout_set(&r->bgscan_to, sim_bgscan_step, r);
   r->bgscan_next = -1;
+  r->scan_pass = -1;
 
   if_attach(ifp);
   ieee80211_ifattach(ifp);

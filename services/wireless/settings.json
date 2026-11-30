@@ -54,6 +54,15 @@
             "title": "Join automatically",
             "description": "Whether the wireless service joins this network without being asked.",
             "default": true
+          },
+          "channels": {
+            "type": "array",
+            "title": "Channels",
+            "description": "The channels the network was last joined on, by frequency in MHz, the latest first. The wireless service keeps these, and scans them before every other channel when it looks for a known network.",
+            "items": { "type": "integer", "minimum": 2400, "maximum": 7200 },
+            "maxItems": 4,
+            "default": [],
+            "x-ui-hidden": true
           }
         }
       },

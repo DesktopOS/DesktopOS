@@ -227,6 +227,7 @@ public:
       if (const auto *autoJoin = entry.find("autoJoin"); autoJoin && autoJoin->isBoolean()) {
         network.autoJoin = autoJoin->asBoolean();
       }
+      network.frequencies = channelsOf(entry);
       known.push_back(std::move(network));
     }
     return known;
@@ -304,8 +305,22 @@ public:
     }
     auto found = std::find_if(list.begin(), list.end(),
                               [&](const auto &held) { return named(held, network.ssid); });
+    // What the caller did not say about the network is kept: whether it joins on its own, and the
+    // channels it was joined on before those the caller gives.
+    auto channels = network.frequencies;
     if (found != list.end()) {
-      // What the caller did not say about the network is kept.
+      for (auto frequency : channelsOf(*found)) {
+        noteChannel(channels, frequency, false);
+      }
+    }
+    if (!channels.empty()) {
+      settings::Value::Array values;
+      for (auto frequency : channels) {
+        values.emplace_back(int64_t(frequency));
+      }
+      entry.emplace_back("channels", settings::Value(std::move(values)));
+    }
+    if (found != list.end()) {
       if (const auto *autoJoin = found->find("autoJoin")) {
         entry.emplace_back("autoJoin", *autoJoin);
       }
@@ -313,6 +328,29 @@ public:
     } else {
       list.emplace_back(std::move(entry));
     }
+    return save(std::move(list));
+  }
+
+  // Records that a known network was joined on the channel at `frequency` (MHz), and saves when
+  // that changes its channels. False if it is not known, or could not be saved.
+  bool joinedOn(const Ssid &ssid, uint16_t frequency) {
+    auto list = entries();
+    auto found =
+        std::find_if(list.begin(), list.end(), [&](const auto &held) { return named(held, ssid); });
+    if (found == list.end()) {
+      return false;
+    }
+    auto channels = channelsOf(*found);
+    auto before = channels;
+    noteChannel(channels, frequency, true);
+    if (channels == before) {
+      return true;
+    }
+    settings::Value::Array values;
+    for (auto channel : channels) {
+      values.emplace_back(int64_t(channel));
+    }
+    found->set("channels", settings::Value(std::move(values)));
     return save(std::move(list));
   }
 
@@ -324,6 +362,37 @@ public:
   }
 
 private:
+  // How many channels a known network keeps: enough for an access point on each band, or a few
+  // access points of one network.
+  static constexpr size_t kChannelsKept = 4;
+
+  static std::vector<uint16_t> channelsOf(const settings::Value &entry) {
+    std::vector<uint16_t> channels;
+    const auto *list = entry.isObject() ? entry.find("channels") : nullptr;
+    if (!list || !list->isArray()) {
+      return channels;
+    }
+    for (const auto &value : list->asArray()) {
+      if (value.isInteger() && value.asInteger() >= 2400 && value.asInteger() <= 7200) {
+        noteChannel(channels, static_cast<uint16_t>(value.asInteger()), false);
+      }
+    }
+    return channels;
+  }
+
+  // Puts `frequency` among `channels`, first or last, once, keeping kChannelsKept.
+  static void noteChannel(std::vector<uint16_t> &channels, uint16_t frequency, bool first) {
+    if (first) {
+      std::erase(channels, frequency);
+      channels.insert(channels.begin(), frequency);
+    } else if (std::find(channels.begin(), channels.end(), frequency) == channels.end()) {
+      channels.push_back(frequency);
+    }
+    if (channels.size() > kChannelsKept) {
+      channels.resize(kChannelsKept);
+    }
+  }
+
   static bool named(const settings::Value &entry, const Ssid &ssid) {
     const auto *name = entry.isObject() ? entry.find("ssid") : nullptr;
     return name && name->isString() &&
@@ -403,8 +472,10 @@ public:
     SystemCallError status = SystemCallError::kSuccess;
     std::vector<Access> accesses;
   };
-  // What the radio hears, probing for `probe` when it is not empty.
-  base::Async<Scanned> listen(const Ssid &probe);
+  // What the radio hears, probing for `probe` when it is not empty, and scanning only the channels
+  // at `frequencies` (MHz) when there are any.
+  base::Async<Scanned> listen(const Ssid &probe, const std::vector<uint16_t> &frequencies = {});
+  base::Async<const KnownNetwork *> chooseFromEveryChannel(const std::vector<KnownNetwork> &known);
 
   // Reads the radio's signal and rate now, which its status updates leave as they were. False if
   // the radio could not be asked.
@@ -896,6 +967,12 @@ base::Task Station::follow() {
         base::logInfo("%s joined %s.", name_.c_str(), printable(status_.ssid).c_str());
       }
       seeking_ = 0;
+      // Where it was found, for the next look (Station::decide). A network not yet known is given
+      // its channel as joinNow remembers it.
+      if (status_.channel.frequency) {
+        (void)manager_.settings().joinedOn(status_.ssid,
+                                           static_cast<uint16_t>(status_.channel.frequency));
+      }
     } else if (status_.state != ::Wireless::State::JOINED && before == ::Wireless::State::JOINED) {
       seeking_ = status_.state == ::Wireless::State::JOINING ? now() : 0;
     }
@@ -991,34 +1068,42 @@ base::Async<uint64_t> Station::decide(uint64_t &retry) {
   if (status_.state != ::Wireless::State::JOINING || !seeking_) {
     seeking_ = now();
   }
-  auto scanned = co_await listen({});
-  if (!acting()) {
-    co_return 0;
-  }
-
-  // Networks that hide their names are found by probing, which only a radio that is not trying to
-  // join anything can do.
-  for (const auto &network : known) {
-    if (!network.hidden || status_.state != ::Wireless::State::IDLE) {
-      continue;
+  auto heardIn = [](const Scanned &scanned) {
+    std::vector<Heard> heard;
+    for (const auto &access : scanned.accesses) {
+      heard.push_back({access.ssid, access.signal, access.security});
     }
-    auto heard = std::any_of(scanned.accesses.begin(), scanned.accesses.end(),
-                             [&](const auto &access) { return access.ssid == network.ssid; });
-    if (!heard) {
-      auto probed = co_await listen(network.ssid);
+    return heard;
+  };
+
+  // The channels the known networks were last joined on are scanned first, which finds one where
+  // it usually is in the time a few channels take rather than all of them (3.7 s on the XPS 13). A
+  // known network heard there is joined; otherwise every channel is scanned. So a stronger known
+  // network on another channel is not looked for while one is heard on its own.
+  const KnownNetwork *best = nullptr;
+  if (status_.state == ::Wireless::State::IDLE) {
+    std::vector<uint16_t> likely;
+    for (const auto &network : known) {
+      for (auto frequency : network.frequencies) {
+        if (std::find(likely.begin(), likely.end(), frequency) == likely.end()) {
+          likely.push_back(frequency);
+        }
+      }
+    }
+    if (!likely.empty()) {
+      auto nearby = co_await listen({}, likely);
       if (!acting()) {
         co_return 0;
       }
-      scanned.accesses.insert(scanned.accesses.end(), probed.accesses.begin(),
-                              probed.accesses.end());
+      best = choose(known, heardIn(nearby), avoided_);
     }
   }
-
-  std::vector<Heard> heard;
-  for (const auto &access : scanned.accesses) {
-    heard.push_back({access.ssid, access.signal, access.security});
+  if (!best) {
+    best = co_await chooseFromEveryChannel(known);
+    if (!acting()) {
+      co_return 0;
+    }
   }
-  const auto *best = choose(known, heard, avoided_);
   if (!best) {
     auto wait = retry;
     retry = std::min(retry * 2, kLongestRetry);
@@ -1039,6 +1124,40 @@ base::Async<uint64_t> Station::decide(uint64_t &retry) {
   co_return kAsleep;
 }
 
+// Scans every channel, probes for hidden known networks not heard, and chooses among the known
+// networks heard. Null when none qualifies, or the station stopped acting meanwhile.
+base::Async<const KnownNetwork *>
+Station::chooseFromEveryChannel(const std::vector<KnownNetwork> &known) {
+  auto scanned = co_await listen({});
+  if (!acting()) {
+    co_return nullptr;
+  }
+
+  // Networks that hide their names are found by probing, which only a radio that is not trying to
+  // join anything can do.
+  for (const auto &network : known) {
+    if (!network.hidden || status_.state != ::Wireless::State::IDLE) {
+      continue;
+    }
+    auto heard = std::any_of(scanned.accesses.begin(), scanned.accesses.end(),
+                             [&](const auto &access) { return access.ssid == network.ssid; });
+    if (!heard) {
+      auto probed = co_await listen(network.ssid);
+      if (!acting()) {
+        co_return nullptr;
+      }
+      scanned.accesses.insert(scanned.accesses.end(), probed.accesses.begin(),
+                              probed.accesses.end());
+    }
+  }
+
+  std::vector<Heard> heard;
+  for (const auto &access : scanned.accesses) {
+    heard.push_back({access.ssid, access.signal, access.security});
+  }
+  co_return choose(known, heard, avoided_);
+}
+
 base::Async<bool> Station::join(const KnownNetwork &network) {
   auto request = wireless_->joinRequest();
   request.setSsid(dataOf(network.ssid));
@@ -1056,10 +1175,15 @@ base::Async<bool> Station::join(const KnownNetwork &network) {
   co_return true;
 }
 
-base::Async<Station::Scanned> Station::listen(const Ssid &probe) {
+base::Async<Station::Scanned> Station::listen(const Ssid &probe,
+                                              const std::vector<uint16_t> &frequencies) {
   Scanned scanned;
   auto request = wireless_->scanRequest();
   request.setSsid(dataOf(probe));
+  auto list = request.initFrequencies(static_cast<unsigned>(frequencies.size()));
+  for (unsigned i = 0; i < frequencies.size(); ++i) {
+    list.set(i, frequencies[i]);
+  }
   auto response = co_await request.send();
   if (!response.ok()) {
     scanned.status = response.status();
@@ -1149,6 +1273,9 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
   deadline->timer.setAfter(std::chrono::microseconds(0));
 
   if (succeeded) {
+    if (current.channel.frequency) {
+      network.frequencies = {static_cast<uint16_t>(current.channel.frequency)};
+    }
     if (!co_await manager_.remember(network)) {
       base::logWarning("%s could not be remembered.", printable(network.ssid).c_str());
     }

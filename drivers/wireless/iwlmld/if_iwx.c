@@ -154,6 +154,7 @@ int iwx_debug = 0;
 #include "if_iwxreg.h"
 #include "if_iwxvar.h"
 #include "desktop.h"
+#include "wlan.h"
 
 const uint8_t iwx_nvm_channels_8000[] = {
 	/* 2.4 GHz */
@@ -7846,6 +7847,9 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_channel *c;
 	uint8_t nchan;
+	uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
+	/* A scan the layer limits to some channels (bsd_wlan_scan). */
+	int limited = bsd_wlan_take_scan_limit(&ic->ic_if, limit);
 
 	for (nchan = 0, c = &ic->ic_channels[1];
 	    c <= &ic->ic_channels[IEEE80211_CHAN_MAX] &&
@@ -7855,6 +7859,8 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
 		uint8_t channel_num;
 
 		if (c->ic_flags == 0)
+			continue;
+		if (limited && isclr(limit, ieee80211_chan2ieee(ic, c)))
 			continue;
 
 		channel_num = ieee80211_mhz2ieee(c->ic_freq, 0);
@@ -7889,6 +7895,9 @@ iwx_umac_scan_fill_channels_v5(struct iwx_softc *sc,
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_channel *c;
 	uint8_t nchan;
+	uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
+	/* A scan the layer limits to some channels (bsd_wlan_scan). */
+	int limited = bsd_wlan_take_scan_limit(&ic->ic_if, limit);
 
 	for (nchan = 0, c = &ic->ic_channels[1];
 	    c <= &ic->ic_channels[IEEE80211_CHAN_MAX] &&
@@ -7898,6 +7907,8 @@ iwx_umac_scan_fill_channels_v5(struct iwx_softc *sc,
 		uint8_t channel_num, band;
 
 		if (c->ic_flags == 0)
+			continue;
+		if (limited && isclr(limit, ieee80211_chan2ieee(ic, c)))
 			continue;
 
 		channel_num = ieee80211_mhz2ieee(c->ic_freq, 0);

@@ -103,6 +103,17 @@ struct wlan {
 
   /* The driver's way to end the scan it is running at once; see bsd_wlan_set_end_scan. */
   int (*end_scan)(struct ifnet *);
+
+  /*
+   * A scan limited to `limit`'s channels: asked for (`limit_wanted`) until the driver starts the
+   * scan it limits and takes it (`limit_taken`), when net80211's scan count was `limit_count`.
+   * Only for a driver that limits scans (`limits_scans`). Changed under the kernel lock.
+   */
+  int limits_scans;
+  int limit_wanted;
+  int limit_taken;
+  uint8_t limit_count;
+  uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
 };
 
 static struct wlan wlans[4];
@@ -525,6 +536,50 @@ int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
   return 0;
 }
 
+void bsd_wlan_set_limited_scans(struct ifnet *ifp) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->limits_scans = 1;
+  }
+}
+
+int bsd_wlan_take_scan_limit(struct ifnet *ifp, uint8_t *channels) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  struct wlan *w = wlan_of(ifp);
+  if (w == NULL || !w->limit_wanted) {
+    return 0;
+  }
+  w->limit_wanted = 0;
+  w->limit_taken = 1;
+  w->limit_count = ic->ic_scan_count;
+  memcpy(channels, w->limit, sizeof(w->limit));
+  return 1;
+}
+
+/*
+ * Asks the driver to limit its next scan to the radio's channels among `frequencies`. False when
+ * it cannot, or none of them is the radio's, when the scan covers every channel.
+ */
+static int wlan_limit_scan(struct wlan *w, const uint16_t *frequencies, size_t count) {
+  struct ieee80211com *ic = (struct ieee80211com *)w->ifp;
+  int any = 0;
+  if (!w->limits_scans) {
+    return 0;
+  }
+  memset(w->limit, 0, sizeof(w->limit));
+  for (size_t i = 0; i < count; ++i) {
+    int channel = ieee80211_mhz2ieee(frequencies[i], 0);
+    if (channel > 0 && channel <= IEEE80211_CHAN_MAX && channel < BSD_WLAN_CHANNEL_BYTES * NBBY &&
+        ic->ic_channels[channel].ic_freq == frequencies[i] && ic->ic_channels[channel].ic_flags) {
+      setbit(w->limit, channel);
+      any = 1;
+    }
+  }
+  w->limit_wanted = any;
+  w->limit_taken = 0;
+  return any;
+}
+
 void bsd_wlan_set_end_scan(struct ifnet *ifp, int (*end_scan)(struct ifnet *)) {
   struct wlan *w = wlan_of(ifp);
   if (w != NULL) {
@@ -548,6 +603,7 @@ size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, s
 }
 
 int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
+                  const uint16_t *frequencies, size_t frequency_count,
                   struct bsd_wlan_network *networks, size_t capacity, size_t *count) {
   struct ieee80211com *ic = (struct ieee80211com *)ifp;
   struct wlan *w = wlan_of(ifp);
@@ -589,20 +645,37 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
         return error;
       }
     }
+
+    /*
+     * A limited scan is the driver's next. Bringing the radio up starts one; a radio already
+     * scanning starts one as the scan under way ends, at once where the driver can end it.
+     */
+    int limited = ssid_length == 0 && frequency_count != 0 &&
+                  wlan_limit_scan(w, frequencies, frequency_count);
     if (!(ifp->if_flags & IFF_UP)) {
       brought_up = 1;
       if ((error = wlan_set_up(ifp, 1)) != 0) {
+        w->limit_wanted = 0;
         wlan_set_up(ifp, 0);
         return error;
       }
+    } else if (limited && ic->ic_state == IEEE80211_S_SCAN && w->end_scan != NULL) {
+      w->end_scan(ifp);
     }
-    /* Changing the name restarted the scan, which counts from zero. */
+
+    /*
+     * Changing the name restarted the scan, which counts from zero. A limited scan is waited for
+     * from when the driver took the limit, since another scan may end before it starts.
+     */
     uint8_t before = ssid_length != 0 ? 0 : ic->ic_scan_count;
     uint64_t start = nsecuptime();
-    while (ic->ic_state == IEEE80211_S_SCAN && ic->ic_scan_count == before &&
-           nsecuptime() - start < WLAN_SCAN_LIMIT) {
+    while (ic->ic_state == IEEE80211_S_SCAN && nsecuptime() - start < WLAN_SCAN_LIMIT &&
+           (limited ? !w->limit_taken || ic->ic_scan_count == w->limit_count
+                    : ic->ic_scan_count == before)) {
       tsleep_nsec(&ic->ic_scan_count, PWAIT, "wlanscan", MSEC_TO_NSEC(50));
     }
+    w->limit_wanted = 0;
+    w->limit_taken = 0;
   }
 
   struct ieee80211_node *ni;

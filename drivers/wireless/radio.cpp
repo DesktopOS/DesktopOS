@@ -114,12 +114,16 @@ public:
       co_return;
     }
     std::vector<uint8_t> ssid(requested.begin(), requested.end());
+    std::vector<uint16_t> frequencies;
+    for (auto frequency : context.params().getFrequencies()) {
+      frequencies.push_back(frequency);
+    }
 
     // A caller arriving while a scan for the same name runs shares its result; one for another
     // name waits for it to end and then runs its own.
     auto shared = false;
     while (radio_.scanning && !shared) {
-      shared = radio_.scanningFor == ssid;
+      shared = radio_.scanningFor == ssid && radio_.scanningOn == frequencies;
       auto generation = radio_.scanGeneration;
       while (radio_.scanGeneration == generation) {
         co_await radio_.scanDone;
@@ -129,12 +133,13 @@ public:
     if (!shared) {
       radio_.scanning = true;
       radio_.scanningFor = ssid;
+      radio_.scanningOn = frequencies;
       std::vector<bsd_wlan_network> networks(kScanCapacity);
       size_t count = 0;
       int error = 0;
       co_await radio_.whileAwake([&] {
-        error = bsd_wlan_scan(radio_.interface_, ssid.data(), ssid.size(), networks.data(),
-                              networks.size(), &count);
+        error = bsd_wlan_scan(radio_.interface_, ssid.data(), ssid.size(), frequencies.data(),
+                              frequencies.size(), networks.data(), networks.size(), &count);
       });
       networks.resize(error == 0 ? count : 0);
       radio_.scanned = std::move(networks);

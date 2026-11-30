@@ -232,7 +232,14 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
   probe requests carry it, and sets the radio's own address as the one access point
   it may join, which none has; net80211 records the name from the probe response and
   joins nothing. A radio that is joining or joined cannot probe without abandoning
-  its network, so `scan` with a name answers `kNotReady` then.
+  its network, so `scan` with a name answers `kNotReady` then. A scan given
+  frequencies covers only those channels, in a driver that says it can
+  (`bsd_wlan_set_limited_scans`): the layer offers it a one-pass limit, which the
+  driver takes with `bsd_wlan_take_scan_limit` as it starts its next pass (iwlmld
+  leaves the other channels out of its firmware scan; the simulator passes over them
+  at once), and the scan waits for that pass to end. A radio already scanning has its
+  scan ended first, where the driver can (`bsd_wlan_set_end_scan`). What the radio
+  heard before, or hears as the next pass begins, is listed too.
 - **Roaming** between access points of one network is net80211's: when the joined
   access point's signal falls below its threshold (-60 dBm at 2.4 GHz, -70 dBm at
   5 GHz), it asks the driver for a background scan, and moves to a stronger access
@@ -353,7 +360,9 @@ ethernet device's name, or an empty name for the first radio the service manages
 
 - **Settings.** `system.wireless` ([settings.json](../services/wireless/settings.json))
   holds `networks`, the known networks in order, each a name, `open` or
-  `wpa2Personal` security, whether it is `hidden`, and whether to `autoJoin` it, while
+  `wpa2Personal` security, whether it is `hidden`, whether to `autoJoin` it, and the
+  `channels` it was last joined on (up to four frequencies, the latest first, which the
+  service keeps and the Settings app does not show), while
   their keys are the key agent's (see [Secrets](#secrets)); `radios`, keyed by hardware address,
   where `enabled = false` leaves a radio to other programs, as a disabled network
   interface is; and `off`, which turns Wi-Fi off (see
@@ -361,9 +370,15 @@ ethernet device's name, or an empty name for the first radio the service manages
   joins and forgets to the user file and follows the file for anyone else's changes.
   Names are UTF-8 text, so a network whose name is not cannot be stored.
 - **Joining on its own.** Whenever the radio is not joined, and neither a caller, Wi-Fi
-  being off, nor the radio's kill switch has stopped it, the service scans, probes by
-  name for the known hidden networks the scan did not hear (only an idle radio can),
-  and joins the known network heard strongest, the earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp).
+  being off, nor the radio's kill switch has stopped it, the service first scans only
+  the known networks' `channels`, which takes a few channels' dwell rather than every
+  channel's (3.7 s on the XPS 13), and joins a known network heard there. Otherwise
+  it scans every channel, probes by name for the known hidden networks that scan did
+  not hear (only an idle radio can), and joins the known network heard strongest, the
+  earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp). So
+  a known network heard on its usual channel is joined without looking for a stronger
+  one elsewhere. A driver that cannot limit a scan, such as iwm, scans every channel
+  each time.
   A network heard with other security than it is known by is never chosen, so an
   open network cannot stand in for a protected one of the same name. Finding nothing,
   it scans again after 5 seconds, doubling to a minute; a change of settings, of the
