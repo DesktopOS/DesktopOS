@@ -3,9 +3,11 @@
 This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the HP
 EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
-touchpad, sound and suspend. Nothing in it is built yet.
+touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
+laptop; the touchpad (T0-T3) and G1 are built and untried there; the rest is a plan.
 
-It rests on two rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 with
+It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
+2026-11-30 with
 [capture-laptop-linux.sh](../tools/capture-laptop-linux.sh),
 [capture-intel-gpu-linux.sh](../tools/capture-intel-gpu-linux.sh),
 [capture-wifi-linux.sh](../tools/capture-wifi-linux.sh) and
@@ -52,9 +54,8 @@ counterparts to write.
 ## Booting
 
 Four things kept the kernel from booting on this machine, and are handled now
-([kernel/boot.md](../kernel/boot.md)). The first boot, on 2026-11-29, showed the first
-three working (x2APIC mode as firmware left it, both timer rates from CPUID) and stopped
-at the fourth, whose fix is untried there:
+([kernel/boot.md](../kernel/boot.md)). The test build boots to the end of its suite since
+2026-11-30, failing only `usePointer`, since nothing drives a pointer yet:
 
 - **x2APIC.** Firmware leaves the local APIC in x2APIC mode, where the xAPIC registers at
   0xFEE00000 do not respond. The kernel now uses x2APIC wherever the processor offers it
@@ -155,7 +156,8 @@ standing in for the LPS0 device; only the laptop shows residency.
 - **Power button.** It arrives as EC queries `_Q10`/`_Q11` notifying the intel-hid device
   `HIDD` (`INTC10F1`) with 0xCE and 0xCF; the fixed power button never fires. The Acpi
   service now watches the Intel HID event devices and reports 0xCE as the power button
-  ([acpi.md](../services/acpi/acpi.md#the-intel-hid-event-device)), untried on the laptop.
+  ([acpi.md](../services/acpi/acpi.md#the-intel-hid-event-device)), which a press on the
+  laptop showed on 2026-11-30. A suspend there is refused (S0), as it should be.
 - **Special keys.** Brightness comes as EC queries `_Q0E`/`_Q0F` notifying `GFX0.DD1F`
   with 0x86 and 0x87, as on the HP; the Acpi service reports them, and acting on them needs
   the display driver's backlight (G1). Volume, mute and Print Screen are PS/2 codes the
@@ -178,21 +180,25 @@ standing in for the LPS0 device; only the laptop shows residency.
 The pad is a Windows Precision Touchpad (report 4: five contacts with confidence, tip,
 ID, X 0-3637 and Y 0-2063 over 118 x 67 mm, scan time, count and a button; a depressible
 clickpad; reports every 7 ms). It has no pressure or haptics usages. I2cHid, HidTouchpad
-and the gestures carry over, with two fixes found in the captures:
-
-- The pad declares two Input Mode fields. [touchpad.cpp](hid/touchpad.cpp) keeps the last
-  one and would leave the pad in mouse mode; Linux writes the first.
-- HidTouchpad never turns on Selective Reporting's surface and button switches, which
-  Linux sets.
-
-New pieces, none testable under QEMU:
+and the gestures carry over. Built 2026-11-30, untried on the laptop:
 
 | Phase | Work | Size |
 |---|---|---|
-| T0 | The two fixes, with the pad's descriptor and recorded reports in the HID host tests | S |
-| T1 | Wired interrupts: the I2C controllers have no MSI, so PCI functions need their `_PRT` routing (unimplemented), and the five GPIO communities share one line, which the Device Manager would have to hand to one program | M |
-| T2 | IntelGpio: the community layout from `_DSD`, pad ownership and lock checks (the pad is locked, so its trigger is verified rather than programmed), interrupt enable and status | M |
-| T3 | LpssI2c: the DesignWare master with the LPSS reset and clock registers, ported from OpenBSD's ISC-licensed `dwiic`; the controller's input clock is not captured, so 400 kHz timing is the main risk | M |
+| T0 | Built, with the pad's descriptor and reports in the HID host tests: the first of its two Input Mode fields is set, as Linux sets it, and Selective Reporting's switches are turned on. Its 256- and 736-byte vendor features made the descriptor fail to parse, which would have refused the pad; repeated usages are now one field ([i2c.md](i2c.md#hid-devices)) | S |
+| T1 | Built: PciBus routes the pin of a function without MSI through the `_PRT`, asked of the ACPI service on the host bridge's channel ([acpi.md](../services/acpi/acpi.md#pci-functions)), and the Device Manager offers a line a driver already holds to it again without a handle ([README.md](README.md#wired-lines)). QEMU checks the routing of q35's LPC bridge; it has no function that uses the route | M |
+| T2 | Built: [IntelGpio](i2c.md#gpio-interrupts), the communities' layout from `_DSD`, ownership and ACPI-mode checks, a locked pad's trigger checked rather than set, one pump for every community on line 14 | M |
+| T3 | Built: [LpssI2c](i2c.md#intel-lpss), with the clock (100 MHz) and timing Linux uses, repeated starts, and polling if the routed interrupt never arrives | M |
+
+The third round confirmed the details these rest on: Linux programs the controller with
+fast-mode counts 0x4a and 0x96 and SDA hold 0x10004, which the computation reproduces; its
+FIFOs are 64 deep and it has no iDMA; reads of the pad use a repeated start; at bind Linux
+sets Latency Mode normal, Input Mode `{3, 0}` and Selective Reporting `{3, 0}`; and pin 18 is
+host-owned with its interrupt enabled. Linux's controller sat in D3 while idle, which the driver
+handles at bind; runtime power management of it is not built.
+
+On the laptop the log should show PciBus routing 00:19.1's INTB to line 21, IntelGpio taking
+five communities on line 14, LpssI2c taking 00:19.1 and publishing `\_SB_.PC00.I2C5.TPD0`,
+I2cHid claiming pin 18, and HidTouchpad taking the pad.
 
 The touchscreen would need a touch screen class beside the touchpad's; it is beyond the
 HP's parity.
@@ -212,7 +218,7 @@ amdgpu-shaped.
 
 | Phase | Work | Size |
 |---|---|---|
-| G1 | An IntelGpu driver that adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
+| G1 | Built 2026-11-30, untried on the laptop: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
 | G2 | Its own eDP modeset: power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
@@ -307,7 +313,8 @@ USB-C adapter on both laptops in the meantime.
 1. **Boot** (x2APIC, MADT, timing, the scheduler's start), then P1 (idle states), S0 (no
    S3), the power button and the 8042, all built and untried on the laptop. The desktop
    should then run on the firmware framebuffer with the keyboard and NVMe.
-2. **Touchpad** (T0-T3) and **G1** (brightness and blanking).
+2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), built and untried on the
+   laptop.
 3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
    CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C
    adapter wired networking for netboot, logs and updates, and serves the HP as well.
@@ -354,17 +361,11 @@ Recommended, awaiting a decision when the phase starts:
 
 ## More to capture from Linux
 
-The second round gave the special keys, the GT reports and an idle baseline. The third
-round's scripts collect the rest:
+The third round arrived on 2026-11-30 (`laptop-capture-20261130-083842` with
+`--round2`, and `intel-gpu-capture-20261130-085052`, whose blanking took this time). The
+touchpad's traffic and the I2C and GPIO registers went into T0-T3 above; its idle,
+s2idle, wake and sound captures are for the phases that need them. Still to capture:
 
-- `sudo bash capture-laptop-linux.sh --round2`, on battery from the desktop session:
-  the APIC's lock and whether PIT channel 2 counts; idle with the screen off and with
-  the deep states disabled (what DesktopOS would do without P1); the touchpad's I2C
-  traffic and, booted with `iomem=relaxed`, the I2C and GPIO controllers' registers;
-  s2idle with Bluetooth, Wi-Fi, the ISH and NPU unbound in turn; a wake by each source;
-  and sound while a tone plays.
-- `sudo bash capture-intel-gpu-linux.sh`, whose blanking and VRR steps now use
-  Hyprland's Lua syntax.
 - `sudo bash capture-wifi-linux.sh --trace-load`: the card from binding through a join.
 - One boot with `snd_intel_dspcfg.dsp_driver=1` and a monitor on USB-C, then `--audio`,
   to see whether legacy HD Audio reaches the HDMI codec.

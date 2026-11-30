@@ -125,6 +125,13 @@ if arch == 'x86_64'
     'lpssi2c/lpssi2c.json',
     'i2chid/i2chid.json',
   )
+
+  # The first step of the Intel GPU driver: the eDP panel firmware lit, its backlight and blanking.
+  # See drivers/intelgpu/README.md.
+  program_sources += {'IntelGpu': files('intelgpu/intelgpu.cpp')}
+  program_schemas += {'IntelGpu': ['device', 'display', 'service_registry', 'logger']}
+  service_programs += ['IntelGpu']
+  package_manifests += files('intelgpu/intelgpu.json')
 endif
 
 # Where Mesa's amdgpu native-context protocol is defined: its headers, and libdrm's amdgpu.h for the
