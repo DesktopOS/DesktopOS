@@ -40,7 +40,7 @@ threats it answers, how other systems answer them, what was chosen and what was 
 | Where | Win+V | Spotlight's clipboard view | The launcher's Clipboard menu, Super+Shift+V |
 | How much | 25 entries, 4 MB each; text, HTML and bitmaps ([Microsoft](https://support.microsoft.com/help/4028529/windows-10-clipboard)) | Kept 30 minutes, 8 hours or 7 days since 26.1, or off, with a Clear button ([MacRumors](https://www.macrumors.com/2025/11/04/more-spotlight-clipboard-settings-macos-26-1/)) | 25 entries, 16 MiB each, 64 MiB together, any formats |
 | Kept across restarts | Pinned entries | — | Pinned entries |
-| Keeping secrets out | The writer adds `ExcludeClipboardContentFromMonitorProcessing` or `CanIncludeInClipboardHistory` formats ([clipboard formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)); Chromium's Incognito does | The nspasteboard.org Concealed and Transient types, by convention | `keep`, `expires` |
+| Keeping secrets out | The writer adds `ExcludeClipboardContentFromMonitorProcessing` or `CanIncludeInClipboardHistory` formats ([clipboard formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)); Chromium's Incognito does | The nspasteboard.org Concealed and Transient types, by convention | `keep`, `expires`; Chromium marks passwords and Incognito copies |
 | Who reads it | The system | The system | The Shell, with `windows:clipboard` |
 
 On Linux, history is a clipboard manager's: Klipper on KDE, extensions on GNOME, reading every
@@ -80,9 +80,10 @@ The person's, on 2026-11-29:
 
 ## Limitations
 
-- Chromium, in the Ports checkout, compares the clipboard as its windows take the focus rather than
-  following `clipboardChanged`, and writes a copied password and an Incognito window's copies as
-  ordinary copies, so they join the history.
+- What stays out of the history is what each writer marks. Chromium, in the Ports checkout, writes
+  its password manager's copies as secrets and an Incognito window's copies from its pages, omnibox
+  and bookmarks as current, but those from its other fields, such as the find bar, as ordinary
+  copies.
 - Copying, pinning and reading back up to 64 MiB takes the compositor's thread for the time of the
   copy or the file access, and no frame is drawn meanwhile.
 - A file list loses its files when used again after the program that copied it ended, the Files
