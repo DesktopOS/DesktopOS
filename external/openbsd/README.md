@@ -6,7 +6,9 @@ pieces they are built with: the cryptography in `sys/crypto`, mbufs
 (`net/if_media.c`) and the headers that only define structures and constants. They
 are compiled unmodified against the compatibility layer in
 [drivers/wireless/bsd](../../drivers/wireless/bsd); see
-[Wi-Fi](../../drivers/wireless.md).
+[Wi-Fi](../../drivers/wireless.md). The Intel `iwx(4)` driver is here too but is not
+built: it is the base [drivers/wireless/iwlmld](../../drivers/wireless/iwlmld) forks,
+kept to diff the fork against.
 
 `sys/` mirrors the layout of OpenBSD's `sys/` directory, at the commit in
 [COMMIT](COMMIT) of the GitHub mirror, <https://github.com/openbsd/src>. The files

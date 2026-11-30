@@ -66,6 +66,10 @@ PATHS = [
     "dev/pci/if_iwm.c",
     "dev/pci/if_iwmreg.h",
     "dev/pci/if_iwmvar.h",
+    # Not built: the base drivers/wireless/iwlmld forks, kept to diff the fork against.
+    "dev/pci/if_iwx.c",
+    "dev/pci/if_iwxreg.h",
+    "dev/pci/if_iwxvar.h",
 ]
 
 root = Path(__file__).resolve().parent.parent / "external" / "openbsd"

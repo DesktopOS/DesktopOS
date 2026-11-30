@@ -2364,9 +2364,10 @@ if arch == 'x86_64'
   desktop_inputs += files('external/libdrm/data/amdgpu.ids')
 endif
 
-# The Wi-Fi firmware drivers/wireless/iwm hands its card, under the name linux-firmware gives it,
-# with the license its redistribution requires beside it. firmware/README.md records its source.
-foreach name : ['iwlwifi-9260-th-b0-jf-b0-46.ucode', 'LICENCE.iwlwifi_firmware']
+# The Wi-Fi firmware the iwm and iwlmld drivers in drivers/wireless hand their cards, under the names
+# linux-firmware gives them, with the license their redistribution requires beside them.
+# firmware/README.md records their source.
+foreach name : ['iwlwifi-9260-th-b0-jf-b0-46.ucode', 'iwlwifi-bz-b0-wh-b0-c106.ucode', 'LICENCE.iwlwifi_firmware']
   desktop_command += ['--entry', '/Firmware/iwlwifi/' + name, files('firmware/iwlwifi' / name)[0]]
   desktop_inputs += files('firmware/iwlwifi' / name)
 endforeach
