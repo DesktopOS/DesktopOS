@@ -4,8 +4,8 @@
 (`8086:fd80`). This is its first step, G1 in the [bring-up plan](../xps13-proposal.md#display-and-gpu):
 it keeps the built-in eDP panel as firmware lit it and adds what
 [FirmwareFb](../firmwarefb/README.md) cannot, the panel's backlight and blanking by it. It
-programs no mode, link or panel power, and runs nothing on the GPU. Built 2026-11-30; untried on
-the laptop.
+programs no mode, link or panel power, and runs nothing on the GPU. Built 2026-11-30;
+brightness and the keys work on the laptop, and blanking is untried there.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop.

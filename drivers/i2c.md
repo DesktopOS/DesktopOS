@@ -143,7 +143,11 @@ pin. Opening the controller takes `devices:gpio` in I2cHid's manifest
 ([declared use](../library/loader.md#declared-use)); without it the Device Manager refuses the
 open and the device is polled. Each time the pin fires it reads the input register once and
 acknowledges the pin; a device with another report keeps the pin asserted, so it fires again. A
-read every second besides catches a report whose interrupt was lost.
+read every second besides catches a report whose interrupt was lost, taking up to 16 reports. A
+device read without asking should answer a length of zero, as the EliteBook's touchpad does, but
+some answer with their last report again, which delivered would count as input every second and
+keep the screen from going idle; a report such a read finds that is the same bytes as the last one
+delivered is dropped, and the first is logged.
 
 Without an interrupt, or without a driver for its controller, input is polled: every 3 ms
 while the device has reported in the last half second, and every 20 ms otherwise. The

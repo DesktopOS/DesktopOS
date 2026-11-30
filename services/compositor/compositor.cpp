@@ -11421,8 +11421,19 @@ int main(int, char *argv[], char *[]) {
   // which a machine without ACPI never does.
   IdleSettings idleSettings;
   auto onBattery = false;
-  auto retime = [&screen, &idleSettings, &onBattery] {
-    screen.blankAfter(idleSettings.blankAfter(onBattery));
+  auto applied = std::numeric_limits<uint64_t>::max();
+  auto retime = [&screen, &idleSettings, &onBattery, &applied] {
+    auto timeout = idleSettings.blankAfter(onBattery);
+    if (timeout != applied) {
+      applied = timeout;
+      if (timeout) {
+        desktop::base::logInfo("The screen goes dark after %llu s without input.",
+                               static_cast<unsigned long long>(timeout / 1000000));
+      } else {
+        desktop::base::logInfo("The screen does not go dark without input.");
+      }
+    }
+    screen.blankAfter(timeout);
   };
   retime();
   idleSettings.follow(executor, retime);

@@ -79,9 +79,11 @@ constexpr uint64_t kActivePoll = 3 * 1000;
 constexpr uint64_t kIdlePoll = 20 * 1000;
 constexpr uint64_t kActiveFor = 500 * 1000;
 
-// Without polling, a read every second in case an interrupt was lost, and how long to wait for the
-// GPIO controller's driver to bind.
+// Without polling, a read every second in case an interrupt was lost, and how many reports one of
+// those reads goes on to take: a device with a backlog keeps answering, but one that answers every
+// read must not be read forever. And how long to wait for the GPIO controller's driver to bind.
 constexpr uint64_t kSafetyPoll = 1000 * 1000;
+constexpr unsigned kSafetyReports = 16;
 constexpr uint64_t kGpioPatience = 5000 * 1000;
 
 // How long a reset is given before reports are expected.
@@ -302,7 +304,12 @@ private:
   // Reads the input register once and queues what it held. A report's first two bytes are its
   // length, including themselves; zero means nothing was pending. Too many failures in a row take
   // the device offline rather than retrying forever.
-  base::Async<Input> readInput() {
+  //
+  // `announced` says the interrupt asked for the read. A device read when it has not asked should
+  // answer a length of zero, as the EliteBook's touchpad does, but some answer their last report
+  // again: such a repeat, the same bytes as the report before, is dropped, since a touchpad frame
+  // or key state delivered again would count as input and keep the screen from going idle.
+  base::Async<Input> readInput(bool announced = true) {
     std::optional<std::vector<uint8_t>> bytes;
     {
       // Asleep, the device answers nothing, and the failures would be counted against it.
@@ -335,7 +342,19 @@ private:
       co_return Input::kEmpty;
     }
 
+    bytes->resize(length);
+    if (!announced && (*bytes == lastReport_)) {
+      if (!repeatsSeen_) {
+        base::logInfo("%s answers a read its interrupt did not ask for with its last report "
+                      "again; such repeats are dropped.",
+                      name_.c_str());
+      }
+      ++repeatsSeen_;
+      co_return Input::kEmpty;
+    }
+
     functions_.deliver(bytes->data() + 2, length - 2, arrived);
+    lastReport_ = std::move(*bytes);
     co_return Input::kReport;
   }
 
@@ -422,7 +441,9 @@ private:
     while (online_) {
       timer.setAfter(std::chrono::microseconds(kSafetyPoll));
       (void)co_await base::Awaitable(executor_, timer.handle());
-      while (online_ && (co_await readInput() == Input::kReport)) {
+      for (unsigned taken = 0;
+           online_ && (taken < kSafetyReports) && (co_await readInput(false) == Input::kReport);
+           ++taken) {
       }
     }
   }
@@ -622,6 +643,11 @@ private:
   bool online_ = false;
   bool suspended_ = false;
   unsigned failures_ = 0;
+
+  // The last report delivered, with its length, which an unannounced read answering the same is a
+  // repeat of, and how many such repeats were dropped.
+  std::vector<uint8_t> lastReport_;
+  uint64_t repeatsSeen_ = 0;
 
   Interrupt interrupt_;
   std::unique_ptr<base::rpc::Client> gpioTransport_;

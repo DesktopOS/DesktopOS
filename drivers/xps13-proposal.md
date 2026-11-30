@@ -4,7 +4,7 @@ This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the
 EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
-laptop; the touchpad (T0-T3) and G1 are built and untried there; the rest is a plan.
+laptop, and so do the touchpad (T0-T3) and G1's brightness; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -145,8 +145,8 @@ RTC fixed event armed.
 | Phase | Work | Size |
 |---|---|---|
 | S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
-| S1 | The kernel's freeze: processors parked in MWAIT with timers stopped, back to the Acpi service on each wake to run EC queries and decide between waking and freezing again; the LPS0 calls; a suspend kind passed to drivers; PciBus puts each function in its constraint state; the LPIT counters (PC10 MSR 0x632, SLP_S0 at 0xFE00193C) logged at each wake | L |
-| S2 | S0ix on hardware: every device on the constraint list in its state, which needs the LPSS, display and CNVi drivers below; the NPU and LPSS functions powered down while driverless | L-XL |
+| S1 | The kernel's freeze: processors parked in MWAIT with timers stopped, back to the Acpi service on each wake to run EC queries and decide between waking and freezing again; the LPS0 calls; a suspend kind passed to drivers; PciBus puts each function in its constraint state; the LPIT counters (PC10 MSR 0x632, SLP_S0 at 0xFE00193C) logged at each wake. IntelGpu accepting a suspend, which it refuses until then, and the touchpad's high Latency Mode while asleep, as Linux sets it | L |
+| S2 | S0ix on hardware: every device on the constraint list in its state, which needs the LPSS, display and CNVi drivers below; the NPU and LPSS functions powered down while driverless, and LpssI2c's controllers in D3 between transfers, as Linux keeps them | L-XL |
 
 QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`
 standing in for the LPS0 device; only the laptop shows residency.
@@ -180,7 +180,7 @@ standing in for the LPS0 device; only the laptop shows residency.
 The pad is a Windows Precision Touchpad (report 4: five contacts with confidence, tip,
 ID, X 0-3637 and Y 0-2063 over 118 x 67 mm, scan time, count and a button; a depressible
 clickpad; reports every 7 ms). It has no pressure or haptics usages. I2cHid, HidTouchpad
-and the gestures carry over. Built 2026-11-30, untried on the laptop:
+and the gestures carry over. Built 2026-11-30, and working on the laptop the same day:
 
 | Phase | Work | Size |
 |---|---|---|
@@ -194,7 +194,12 @@ fast-mode counts 0x4a and 0x96 and SDA hold 0x10004, which the computation repro
 FIFOs are 64 deep and it has no iDMA; reads of the pad use a repeated start; at bind Linux
 sets Latency Mode normal, Input Mode `{3, 0}` and Selective Reporting `{3, 0}`; and pin 18 is
 host-owned with its interrupt enabled. Linux's controller sat in D3 while idle, which the driver
-handles at bind; runtime power management of it is not built.
+handles at bind; keeping it in D3 between transfers is S2's.
+
+The touchpad, the brightness keys and brightness worked on the laptop on 2026-11-30. The
+screen did not go dark when idle; the likely cause is the pad answering I2cHid's once-a-second
+safety read, made without an interrupt, with its last report again, which counted as input
+every second ([i2c.md](i2c.md#hid-over-i2c)). Such repeats are dropped since, untried.
 
 On the laptop the log should show PciBus routing 00:19.1's INTB to line 21, IntelGpio taking
 five communities on line 14, LpssI2c taking 00:19.1 and publishing `\_SB_.PC00.I2C5.TPD0`,
@@ -218,8 +223,8 @@ amdgpu-shaped.
 
 | Phase | Work | Size |
 |---|---|---|
-| G1 | Built 2026-11-30, untried on the laptop: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
-| G2 | Its own eDP modeset: power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
+| G1 | Built 2026-11-30; brightness and the keys work on the laptop, blanking is untried: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
+| G2 | Its own eDP modeset: the VBT (panel power sequencing, the backlight's range, which G1 takes as this panel's), power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel's EDID and refresh rate, which G1 does not report, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
 | G5 | The GT: forcewake, steering, workarounds for these steppings, PAT and MOCS, the GGTT, interrupts, GuC loading and submission, SLPC frequency control, both GTs | XL |
@@ -311,10 +316,10 @@ USB-C adapter on both laptops in the meantime.
 ## Order
 
 1. **Boot** (x2APIC, MADT, timing, the scheduler's start), then P1 (idle states), S0 (no
-   S3), the power button and the 8042, all built and untried on the laptop. The desktop
-   should then run on the firmware framebuffer with the keyboard and NVMe.
-2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), built and untried on the
-   laptop.
+   S3), the power button and the 8042. The desktop runs with the keyboard and NVMe; P1's
+   effect on idle power is unmeasured.
+2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), working on the laptop but
+   for blanking when idle, which waits on the repeat fix above.
 3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
    CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C
    adapter wired networking for netboot, logs and updates, and serves the HP as well.
