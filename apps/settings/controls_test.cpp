@@ -3,6 +3,7 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <drawing/raster.h>
@@ -1965,8 +1966,8 @@ void appearance() {
 
   Store edited(schema);
   check(edited.loadText("",
-                        R"({"scheme": "Brick",
-                            "schemes": {"Brick": {"face": "#102030", "hud": {"rule": "#010203"}}},
+                        R"({"scheme": "Glacier",
+                            "schemes": {"Glacier": {"face": "#102030", "hud": {"rule": "#010203"}}},
                             "fonts": {"ui": {"size": 14}, "monospace": {"size": 16}},
                             "wallpaper": {"image": "/User/Home/Beach.jpg", "placement": "tile"}})",
                         error),
@@ -1977,18 +1978,22 @@ void appearance() {
   check(look.wallpaper.image == "/User/Home/Beach.jpg" &&
             look.wallpaper.placement == ui::Wallpaper::Placement::kTile,
         "the wallpaper's path and placement are read");
-  check(look.colors.text == ui::Colors{}.text && look.caption.bold,
-        "and everything else keeps its default");
+  Store shipped(schema);
+  check(shipped.loadText("", R"({"scheme": "Glacier"})", error) &&
+            look.colors.text == ui::Appearance::from(shipped).colors.text &&
+            look.colors.text != ui::Colors{}.text && look.caption.bold,
+        "and everything else keeps the scheme's value or its default");
 
-  // Brick ships only its accent, so the rest of its accent's family is made from it, except the
-  // one color the user set.
-  ui::Colors brick;
-  brick.accent = look.colors.accent;
-  brick = ui::accented(brick);
+  // Glacier leaves its selection, selection row and HUD to its accent, so they are made from it,
+  // except the one color the user set.
+  ui::Colors glacier;
+  glacier.accent = look.colors.accent;
+  glacier.window = look.colors.window;
+  glacier = ui::accented(glacier);
   check(look.colors.accent != ui::Colors{}.accent && look.colors.selection == look.colors.accent &&
             look.colors.caption.activeStart == look.colors.accent &&
-            look.colors.caption.activeEnd == brick.caption.activeEnd &&
-            look.colors.hud.background == brick.hud.background &&
+            look.colors.selectionRow == glacier.selectionRow &&
+            look.colors.hud.background == glacier.hud.background &&
             look.colors.hud.rule == 0x00010203,
         "a scheme's colors come from its accent unless it sets them");
   check(look.colors.hud.background != ui::Colors{}.hud.background &&
@@ -2000,6 +2005,17 @@ void appearance() {
             ui::Appearance::from(unknown).colors == ui::Colors{},
         "a scheme no scheme has draws in the built-in colors");
 
+  // The selection row is a tint of the window: pale behind text on a light window, and a shade
+  // on a dark one, where a pale row would lose the light text drawn on it.
+  ui::Colors dark;
+  dark.window = 0x00202020;
+  dark = ui::accented(dark);
+  auto brightest = [](uint32_t rgb) {
+    return std::max({rgb >> 16 & 0xff, rgb >> 8 & 0xff, rgb & 0xff});
+  };
+  check(brightest(dark.selectionRow) < 0x80 && dark.selectionRow != dark.window,
+        "a dark window's selection row is a shade of it");
+
   // A gray accent makes grays: nothing in the family leans toward a hue it does not have.
   ui::Colors gray;
   gray.accent = 0x00505050;
@@ -2008,6 +2024,55 @@ void appearance() {
                         gray.hud.selection, gray.hud.background, gray.hud.field, gray.hud.rule}) {
     auto r = made >> 16 & 0xff, g = made >> 8 & 0xff, b = made & 0xff;
     check(std::max({r, g, b}) - std::min({r, g, b}) <= 1, "a gray accent makes grays");
+  }
+
+  // Every scheme the schema ships keeps text readable on what it is drawn on, by WCAG 2's
+  // contrast ratio, 4.5 for text. Disabled text is held only to Standard's own contrast.
+  auto luminance = [](uint32_t rgb) {
+    auto channel = [](uint32_t value) {
+      double c = value / 255.0;
+      return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(rgb >> 16 & 0xff) + 0.7152 * channel(rgb >> 8 & 0xff) +
+           0.0722 * channel(rgb & 0xff);
+  };
+  auto contrast = [&](uint32_t a, uint32_t b) {
+    auto x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+  };
+  const Value *schemes = defaults.get("schemes");
+  check(schemes && schemes->isObject() && schemes->asObject().size() > 1,
+        "the schema ships schemes");
+  for (const auto &entry : schemes && schemes->isObject() ? schemes->asObject() : Value::Object{}) {
+    const auto &name = entry.first;
+    Store chosen(schema);
+    if (!chosen.loadText("", R"({"scheme": ")" + name + R"("})", error)) {
+      check(false, "a shipped scheme can be chosen");
+      continue;
+    }
+    const auto c = ui::Appearance::from(chosen).colors;
+    const std::pair<uint32_t, uint32_t> text[] = {
+        {c.text, c.window},
+        {c.text, c.face},
+        {c.secondaryText, c.face},
+        {c.text, c.selectionRow},
+        {c.text, c.inactiveSelectionRow},
+        {c.selectionText, c.selection},
+        {c.caption.activeText, c.caption.activeStart},
+        {c.caption.inactiveText, c.caption.inactiveStart},
+        {c.hud.text, c.hud.background},
+        {c.hud.secondaryText, c.hud.background},
+        {c.hud.selectionText, c.hud.selection},
+    };
+    bool readable = std::all_of(std::begin(text), std::end(text), [&](const auto &pair) {
+      return contrast(pair.first, pair.second) >= 4.5;
+    });
+    if (!readable) {
+      std::fprintf(stderr, "%s: ", name.c_str());
+    }
+    check(readable, "a shipped scheme's text contrasts with what it is drawn on");
+    check(contrast(c.grayText, c.face) >= contrast(ui::Colors{}.grayText, ui::Colors{}.face) - 0.1,
+          "a shipped scheme's disabled text is as legible as Standard's");
   }
 }
 
@@ -2098,6 +2163,68 @@ void hudOutline() {
       }
     }
   }
+}
+
+// A scheme's field rule rings a field at rest and gives way to the sink under the pointer, and a
+// scheme that does not emboss draws disabled text with nothing lighter than the face beneath it.
+void schemeKnobs() {
+  ui::Lifetime owner;
+  ui::State<std::string> text("");
+  constexpr uint32_t width = 120, height = 40;
+  auto faces = ui::Faces::open(kFamily, 12, window::kUnitScale);
+  check(faces != nullptr, "scheme knob faces opened");
+  if (!faces) {
+    return;
+  }
+  std::vector<uint32_t> pixels;
+  auto painted = [&](const ui::Colors &colors, ui::Element element, bool pointed = false) {
+    pixels.assign(size_t(width) * height, 0);
+    auto surface = drawing::wrapRaster({pixels.data(), width, height, width * 4});
+    ui::Tree tree;
+    tree.update(ui::column("root", {std::move(element)}));
+    tree.layout(width, height);
+    auto bounds = tree.find("control")->bounds;
+    if (pointed) {
+      tree.hover(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    }
+    check(surface && ui::paint(*surface->getCanvas(), tree, *faces, controlPictures(), colors),
+          "a scheme knob painted");
+    return bounds;
+  };
+  auto at = [&](float x, float y) { return pixels[size_t(y) * width + size_t(x)] & 0x00ffffff; };
+
+  ui::Colors ruled;
+  ruled.fieldRule = 0x00123456;
+  auto field = [&] { return ui::field("control", "Name", text.bind(), {.compact = true}); };
+  auto b = painted(ui::Colors{}, field());
+  check(at(b.x, b.y + b.height / 2) == ui::Colors{}.face, "a field has no rule at rest by default");
+  b = painted(ruled, field());
+  check(at(b.x, b.y + b.height / 2) == 0x00123456 && at(b.x + 1, b.y + b.height / 2) == ruled.face,
+        "a scheme's field rule rings a field at rest");
+  b = painted(ruled, field(), true);
+  check(at(b.x, b.y + b.height / 2) == ruled.raiseShadow,
+        "the field's sink replaces its rule under the pointer");
+  check(!ui::hudColors(ruled, ui::HudSurface::Popup).fieldRule,
+        "a HUD palette's fields have no rule");
+
+  auto lighter = [&](ui::Rect r, uint32_t face) {
+    size_t count = 0;
+    for (auto y = r.y + 1; y < r.y + r.height - 1; ++y) {
+      for (auto x = r.x + 1; x < r.x + r.width - 1; ++x) {
+        auto pixel = at(x, y);
+        count += (pixel >> 16 & 0xff) > (face >> 16 & 0xff) &&
+                 (pixel >> 8 & 0xff) > (face >> 8 & 0xff) && (pixel & 0xff) > (face & 0xff);
+      }
+    }
+    return count;
+  };
+  auto disabled = [&] { return ui::button("control", "Apply", {owner.token(), [] {}}, false); };
+  b = painted(ui::Colors{}, disabled());
+  check(lighter(b, ui::Colors{}.face) > 0, "disabled text is embossed by default");
+  ui::Colors flat;
+  flat.emboss = false;
+  b = painted(flat, disabled());
+  check(lighter(b, flat.face) == 0, "a scheme can draw disabled text without the emboss");
 }
 
 void choicePainting() {
@@ -6249,6 +6376,7 @@ int tests(const char *output) {
   images();
   outlines();
   hudOutline();
+  schemeKnobs();
   layersAndHud();
   choicePainting();
   secretPainting();

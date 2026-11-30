@@ -26,6 +26,14 @@ bool color(const Value &scheme, std::string_view key, uint32_t &into) {
   return true;
 }
 
+// A color from a scheme's `key` that it may leave out, meaning none.
+void optionalColor(const Value &scheme, std::string_view key, std::optional<uint32_t> &into) {
+  uint32_t value = 0;
+  if (color(scheme, key, value)) {
+    into = value;
+  }
+}
+
 // A percentage from a scheme's `key`, when it sets one from 0 to 100.
 void percent(const Value &scheme, std::string_view key, uint32_t &into) {
   if (const Value *value = scheme.atPath(key);
@@ -121,11 +129,15 @@ Colors schemeColors(const Value &scheme) {
   color(scheme, "raiseShadow", c.raiseShadow);
   color(scheme, "darkShadow", c.darkShadow);
   color(scheme, "latched", c.latched);
+  optionalColor(scheme, "fieldRule", c.fieldRule);
   color(scheme, "selectionText", c.selectionText);
   color(scheme, "inactiveSelectionRow", c.inactiveSelectionRow);
   color(scheme, "scrollThumb", c.scrollThumb);
   color(scheme, "scrollThumbPointed", c.scrollThumbPointed);
   color(scheme, "desktop", c.desktop);
+  if (const Value *emboss = scheme.atPath("emboss"); emboss && emboss->isBoolean()) {
+    c.emboss = emboss->asBoolean();
+  }
   color(scheme, "caption.activeText", c.caption.activeText);
   color(scheme, "caption.inactiveStart", c.caption.inactiveStart);
   color(scheme, "caption.inactiveEnd", c.caption.inactiveEnd);
@@ -151,9 +163,12 @@ Colors schemeColors(const Value &scheme) {
 } // namespace
 
 // The lightnesses and shares of the accent's chroma are those that make the Standard scheme's
-// colors from its navy; library/ui/style.md#schemes describes the family.
+// colors from its navy; library/ui/style.md#schemes describes the family. The selection row is a
+// step from the window's lightness toward the middle, so it is a tint behind text on a light window
+// and a shade on a dark one.
 Colors accented(Colors colors) {
   const auto accent = lab(colors.accent);
+  const double surface = lab(colors.window).lightness;
   const double chroma = std::hypot(accent.a, accent.b);
   const double hue = std::atan2(accent.b, accent.a);
   auto tone = [&](double lightness, double share) { return lch(lightness, chroma * share, hue); };
@@ -161,7 +176,7 @@ Colors accented(Colors colors) {
   colors.caption.activeStart = colors.accent;
   colors.caption.activeEnd = tone(std::min(accent.lightness + 0.25, 0.9), 0.74);
   colors.pointedRule = tone(0.625, 0.48);
-  colors.selectionRow = tone(0.865, 0.25);
+  colors.selectionRow = tone(surface > 0.5 ? surface - 0.135 : surface + 0.135, 0.25);
   colors.hud.selection = tone(0.5, 1.18);
   colors.hud.background = tone(0.235, 0.2);
   colors.hud.field = tone(0.3, 0.2);
@@ -179,6 +194,7 @@ Colors hudColors(const Colors &colors, HudSurface surface) {
                                           100);
   made.faceOpacity = static_cast<uint8_t>((opacity * 255 + 50) / 100);
   made.flat = true;
+  made.fieldRule.reset();
   made.outline = surface != HudSurface::Bar;
   made.window = hud.field;
   made.text = hud.text;

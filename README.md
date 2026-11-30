@@ -221,12 +221,12 @@ caption, and a new window opens as a tab of the focused stack.
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
 in a Terminal:
 
-- Change a setting and watch it apply. Every window frame and the bar redraw in the new colors
-  at once, and the same key is a control in the Settings window and a line in a JSON file under
-  `/User/Settings` ([library/settings.md](library/settings.md)):
+- Change a setting and watch it apply. Window frames, the bar and the system's own programs redraw
+  in the new colors at once, and the same key is a control in the Settings window and a line in a
+  JSON file under `/User/Settings` ([library/settings.md](library/settings.md)):
 
   ```
-  Settings set system.appearance.scheme Marine
+  Settings set system.appearance.scheme Graphite
   ```
 
   `Settings set system.display.brightness 150` is refused, since the schema caps the brightness at

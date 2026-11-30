@@ -94,17 +94,14 @@ public:
   }
 
   // Office 2000's: the field's two-unit ring of face, which sinks under the pointer, with focus or
-  // while the list is open; and an 11 x 18 drop button flush inside it, whose one-unit edge is the
-  // field's white at rest, raises under the pointer and sinks while the list is open.
+  // while the list is open, and is otherwise ruled if the scheme rules fields; and an 11 x 18 drop
+  // button flush inside it, whose one-unit edge is the field's white at rest, raises under the
+  // pointer and sinks while the list is open.
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto b = node.bounds;
     const auto &colors = p.colors;
     bool open = tree.overlay() == node.id;
-    p.box(b, colors.face);
-    p.box(inset(b, 2), colors.window);
-    if (shown.pointed || shown.focused || open) {
-      p.sink(b);
-    }
+    p.well(b, shown.pointed || shown.focused || open);
     Rect drop{b.x + b.width - 2 - 11, b.y + 2, 11, std::max(0.0f, b.height - 4)};
     p.box(drop, colors.face);
     if (open) {

@@ -78,12 +78,72 @@
       "x-ui-entry-noun": "scheme",
       "default": {
         "Standard": {},
-        "Brick": {"accent": "#7A1E14"},
-        "Eggplant": {"accent": "#4B2466"},
-        "Maple": {"accent": "#6B3A10"},
-        "Marine": {"accent": "#0B4F63"},
-        "Slate": {"accent": "#3A4A5C"},
-        "Spruce": {"accent": "#1E4D2B"}
+        "Ember": {
+          "accent": "#B4561B", "face": "#3D3430", "window": "#2A2421", "text": "#F1E7DC",
+          "secondaryText": "#B5A698", "grayText": "#85776D", "highlight": "#5C4F48",
+          "shadow": "#1E1916", "raiseShadow": "#191513", "darkShadow": "#0C0A09",
+          "latched": "#2F2825", "inactiveSelectionRow": "#4A3F39", "scrollThumb": "#62544C",
+          "scrollThumbPointed": "#B5A698", "desktop": "#1A1513",
+          "caption": {"activeStart": "#8E3A12", "activeEnd": "#D4893F", "inactiveStart": "#2F2825",
+                      "inactiveEnd": "#3D3430", "inactiveText": "#B5A698"}
+        },
+        "Glacier": {
+          "accent": "#0F6A80", "face": "#D3DCE4", "text": "#13202B", "secondaryText": "#4B5C6C",
+          "grayText": "#7C8996", "shadow": "#8194A5", "raiseShadow": "#617486",
+          "darkShadow": "#33424F", "latched": "#E5EBF0", "inactiveSelectionRow": "#E1E7EC",
+          "scrollThumb": "#A7B5C2", "scrollThumbPointed": "#33424F", "desktop": "#2C4757",
+          "caption": {"activeEnd": "#86C7C4", "inactiveStart": "#A9B6C2", "inactiveEnd": "#D3DCE4",
+                      "inactiveText": "#32404C"}
+        },
+        "Graphite": {
+          "accent": "#2F6CC8", "face": "#3A3D42", "window": "#25272B", "text": "#E9EAEC",
+          "secondaryText": "#A3A8AF", "grayText": "#7B7F86", "highlight": "#575B62",
+          "shadow": "#1C1E21", "raiseShadow": "#17181A", "darkShadow": "#0A0B0C",
+          "latched": "#2C2F33", "inactiveSelectionRow": "#3B3F45", "scrollThumb": "#5B5F66",
+          "scrollThumbPointed": "#A3A8AF", "desktop": "#18191B",
+          "caption": {"activeStart": "#1E4E9C", "activeEnd": "#5D8FD6", "inactiveStart": "#2C2F33",
+                      "inactiveEnd": "#3A3D42", "inactiveText": "#A3A8AF"}
+        },
+        "High Contrast": {
+          "accent": "#1AEBFF", "face": "#000000", "window": "#000000", "text": "#FFFFFF",
+          "secondaryText": "#D0D0D0", "grayText": "#3FF23F", "emboss": false,
+          "highlight": "#FFFFFF", "shadow": "#FFFFFF", "raiseShadow": "#808080",
+          "darkShadow": "#FFFF00", "latched": "#404040", "fieldRule": "#FFFFFF",
+          "pointedRule": "#FFFF00", "selectionText": "#000000", "selectionRow": "#004A52",
+          "inactiveSelectionRow": "#404040", "scrollThumb": "#FFFFFF",
+          "scrollThumbPointed": "#FFFF00", "desktop": "#000000",
+          "caption": {"activeEnd": "#1AEBFF", "activeText": "#000000", "inactiveStart": "#000000",
+                      "inactiveEnd": "#000000", "inactiveText": "#FFFFFF"},
+          "hud": {"background": "#000000", "opacity": 100, "popupOpacity": 100, "panelOpacity": 100,
+                  "field": "#000000", "text": "#FFFFFF", "secondaryText": "#D0D0D0",
+                  "selection": "#1AEBFF", "selectionText": "#000000", "rule": "#606060"}
+        },
+        "Ink": {
+          "accent": "#111111", "face": "#EFEDE8", "text": "#111111", "secondaryText": "#5A5A5A",
+          "grayText": "#8A8A8A", "emboss": false, "shadow": "#111111", "raiseShadow": "#111111",
+          "darkShadow": "#111111", "latched": "#DCD9D2", "fieldRule": "#111111",
+          "selectionRow": "#E0DDD6", "inactiveSelectionRow": "#E0DDD6", "scrollThumb": "#B4B1AA",
+          "scrollThumbPointed": "#111111", "desktop": "#D9D6CE",
+          "caption": {"activeEnd": "#111111", "inactiveStart": "#E0DDD5", "inactiveEnd": "#E0DDD5",
+                      "inactiveText": "#555555"}
+        },
+        "Parchment": {
+          "accent": "#8E3426", "face": "#E4D9C2", "window": "#FFFCF3", "text": "#2E2417",
+          "secondaryText": "#6A5A44", "grayText": "#8C7C62", "highlight": "#FFFDF7",
+          "shadow": "#A8967A", "raiseShadow": "#86735A", "darkShadow": "#4E4130",
+          "latched": "#EEE6D5", "inactiveSelectionRow": "#EAE1CF", "scrollThumb": "#C5B597",
+          "scrollThumbPointed": "#5A4B37", "desktop": "#4B5A40",
+          "caption": {"activeEnd": "#C98A4B", "inactiveStart": "#C7B99D", "inactiveEnd": "#E4D9C2",
+                      "inactiveText": "#4E4130"}
+        },
+        "Wisteria": {
+          "accent": "#5A2D7C", "face": "#DBD4E6", "text": "#1D1428", "secondaryText": "#5A4E69",
+          "grayText": "#8A809A", "shadow": "#998CAD", "raiseShadow": "#76698C",
+          "darkShadow": "#42375A", "latched": "#EAE5F1", "inactiveSelectionRow": "#E8E3EF",
+          "scrollThumb": "#B6AAC8", "scrollThumbPointed": "#42375A", "desktop": "#3C3150",
+          "caption": {"activeEnd": "#C48BC4", "inactiveStart": "#B8AEC8", "inactiveEnd": "#DBD4E6",
+                      "inactiveText": "#453B55"}
+        }
       },
       "additionalProperties": {
         "type": "object",
@@ -97,7 +157,7 @@
           "face": {
             "type": "string", "format": "color", "default": "#D4D0C8",
             "title": "Face",
-            "description": "Control faces, window borders, menus and the panel."
+            "description": "Control faces, window borders and menus."
           },
           "window": {
             "type": "string", "format": "color", "default": "#FFFFFF",
@@ -113,6 +173,11 @@
             "type": "string", "format": "color", "default": "#808080",
             "title": "Disabled text",
             "description": "Text and glyphs of a disabled control."
+          },
+          "emboss": {
+            "type": "boolean", "default": true,
+            "title": "Embossed disabled text",
+            "description": "Disabled text drawn over a one-unit offset in the highlight color, so it reads as stamped into the face. Off, it is drawn flat in the disabled text color."
           },
           "secondaryText": {
             "type": "string", "format": "color", "default": "#595650",
@@ -143,6 +208,11 @@
             "type": "string", "format": "color", "default": "#E6E3DD",
             "title": "Latched",
             "description": "The fill of a latched toolbar button, and the scroll bar and trackbar channel."
+          },
+          "fieldRule": {
+            "type": "string", "format": "color",
+            "title": "Field rule",
+            "description": "The rule around a field, combo box or spin box at rest. Left empty, there is none, and only the face rings the field."
           },
           "pointedRule": {
             "type": "string", "format": "color",

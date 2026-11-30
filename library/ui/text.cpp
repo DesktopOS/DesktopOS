@@ -191,14 +191,10 @@ public:
     if (!options_.compact) {
       p.label(e.label, b.x, b.y, 18, true);
     }
-    // 22 tall: a two-unit ring of face around the white field, so at rest no rule shows. Under the
-    // pointer or with the caret, the ring's outer unit sinks.
+    // 22 tall: a two-unit ring of face around the white field, so at rest no rule shows unless the
+    // scheme rules fields. Under the pointer or with the caret, the ring's outer unit sinks.
     Rect field = box(node);
-    p.box(field, colors.face);
-    p.box(inset(field, 2), colors.window);
-    if (shown.pointed || shown.focused) {
-      p.sink(field);
-    }
+    p.well(field, shown.pointed || shown.focused);
     SkAutoCanvasRestore fieldRestore(&p.canvas, true);
     auto inner = inset(field, 2);
     inner.width = std::max(0.0f, inner.width - trailing());

@@ -48,7 +48,7 @@ void sink(SkCanvas &canvas, Rect r, const Colors &colors) {
   ring(canvas, r, colors.raiseShadow, colors.highlight);
 }
 // The colors for the Controls set's roles. `ink` is the text role's color: the normal text color,
-// or the greyed one for a disabled control.
+// or the grayed one for a disabled control.
 drawing::Palette palette(uint32_t ink, const Colors &colors) {
   return drawing::Palette()
       .set("text", drawing::opaque(ink))
@@ -99,8 +99,9 @@ void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
   polygon(canvas, x, y, outline, !up, 7, color);
 }
 
-// One line of text in a row `height` tall at `top`, centred on the face's ink and starting at `x`.
-// A disabled label is grey over a one-unit highlight, so it reads as embossed.
+// One line of text in a row `height` tall at `top`, centered on the face's ink and starting at `x`.
+// A disabled label is gray, over a one-unit highlight so it reads as embossed unless the scheme
+// draws it flat.
 struct Writer {
   SkCanvas &canvas;
   drawing::Text &text;
@@ -122,7 +123,7 @@ struct Writer {
               drawing::opaque(color));
   }
   void write(std::string_view value, float x, float top, float height, bool available) {
-    if (!available) {
+    if (!available && colors.emboss) {
       draw(value, x + 1, top + 1, height, colors.highlight);
     }
     draw(value, x, top, height, available ? colors.text : colors.grayText);
@@ -156,6 +157,15 @@ void Painter::box(Rect r, uint32_t color) { ui::box(canvas, r, color); }
 void Painter::ring(Rect r, uint32_t light, uint32_t dark) { ui::ring(canvas, r, light, dark); }
 void Painter::raise(Rect r) { ui::raise(canvas, r, colors); }
 void Painter::sink(Rect r) { ui::sink(canvas, r, colors); }
+void Painter::well(Rect r, bool sunk) {
+  ui::box(canvas, r, colors.face);
+  ui::box(canvas, inset(r, 2), colors.window);
+  if (sunk) {
+    ui::sink(canvas, r, colors);
+  } else if (colors.fieldRule) {
+    ui::ring(canvas, r, *colors.fieldRule, *colors.fieldRule);
+  }
+}
 void Painter::focus(Rect r) {
   auto color = colors.flat ? colors.selection : colors.pointedRule;
   ui::ring(canvas, r, color, color);

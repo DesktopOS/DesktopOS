@@ -3,6 +3,7 @@
 #include <desktop/export.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace desktop::base {
@@ -38,6 +39,9 @@ struct Colors {
   uint32_t raiseShadow = 0x00606060;
   uint32_t darkShadow = 0x00404040;
   uint32_t latched = 0x00e6e3dd;
+  // The rule around a field, combo box or spin box at rest, or none, which leaves only the face
+  // around its well.
+  std::optional<uint32_t> fieldRule;
   uint32_t pointedRule = 0x007588ad; // from the accent
   uint32_t selection = 0x000a246a;   // from the accent
   uint32_t selectionText = 0x00ffffff;
@@ -46,6 +50,10 @@ struct Colors {
   uint32_t scrollThumb = 0x00ada9a0;
   uint32_t scrollThumbPointed = 0x00404040;
   uint32_t desktop = 0x0027313b;
+
+  // Whether disabled text is embossed: drawn over a one-unit offset in `highlight`, as Windows 2000
+  // draws it. Without, it is flat in `grayText`.
+  bool emboss = true;
 
   // How opaque the face a window is cleared with is, out of 255. Below 255 only in a palette made
   // for a translucent window, such as hudColors() makes, whose host then acquires translucent
@@ -94,11 +102,12 @@ struct Colors {
 };
 
 // `colors` with each color marked "from the accent" made from `colors.accent`. Each is the accent's
-// hue at a fixed lightness, and a fixed fraction of its chroma, in the OKLCH color space, so every
-// accent gives a family whose contrasts are those of the Standard scheme's: the selection and the
-// focused title bar's left end are the accent itself, its right end is lighter, the pointed rule
-// and the selection row are lighter again and grayer, the HUD's selection is a brighter accent for
-// a dark surface, and the HUD's background, field and rules are near-grays leaning toward it. See
+// hue at a fixed fraction of its chroma, in the OKLCH color space, and at a fixed lightness or one
+// a fixed step from `colors.window`'s, so every accent gives a family whose contrasts are those of
+// the Standard scheme's: the selection and the focused title bar's left end are the accent itself,
+// its right end is lighter, the pointed rule is a grayer mid tone, the selection row is a tint of
+// the window toward the accent, the HUD's selection is a brighter accent for a dark surface, and
+// the HUD's background, field and rules are near-grays leaning toward it. See
 // library/ui/style.md#schemes.
 Export Colors accented(Colors colors);
 
@@ -111,8 +120,8 @@ enum class HudSurface : uint8_t {
 
 // A palette for one of the desktop's own surfaces, from `colors.hud`: the face is the HUD's
 // background at the surface's opacity, text and selections are the HUD's, a field's well is the
-// search field color with its bevel drawn in the same color, rules and `latched` are `hud.rule`,
-// and buttons, icons and sliders are drawn flat (Colors::flat). See
+// search field color with its bevel drawn in the same color and no field rule, rules and `latched`
+// are `hud.rule`, and buttons, icons and sliders are drawn flat (Colors::flat). See
 // library/ui/style.md#hud-surfaces.
 Export Colors hudColors(const Colors &colors, HudSurface surface);
 

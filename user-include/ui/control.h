@@ -30,12 +30,13 @@ public:
   // The width of `value` in logical units, in the regular face or the one `style` draws with.
   float width(std::string_view value, LabelStyle style = LabelStyle::Normal) const;
 
-  // One line of regular text, or in `style`'s face, in a row `height` tall at `top`, centred on the
-  // face's ink.
+  // One line of regular text, or in `style`'s face, in a row `height` tall at `top`, centered on
+  // the face's ink.
   void text(std::string_view value, float x, float top, float height, uint32_t color,
             LabelStyle style = LabelStyle::Normal);
 
-  // As text, in the text color, or greyed and embossed when not `available`.
+  // As text, in the text color, or grayed, and embossed if the scheme embosses (Colors::emboss),
+  // when not `available`.
   void label(std::string_view value, float x, float top, float height, bool available,
              LabelStyle style = LabelStyle::Normal);
 
@@ -47,6 +48,11 @@ public:
   void raise(Rect r);
   void sink(Rect r);
 
+  // A field's well inside `r`: a two-unit ring of the face around the window color, whose outer
+  // unit is a sink while `sunk`, as under the pointer or with the caret, and otherwise the
+  // scheme's field rule, if it has one (Colors::fieldRule).
+  void well(Rect r, bool sunk);
+
   // Keyboard focus around `r`: a one-unit rule in `pointedRule`, or in a flat palette, as on a HUD
   // surface, in the selection color.
   void focus(Rect r);
@@ -55,7 +61,8 @@ public:
   void styled(std::string_view value, float x, float top, float height, uint32_t color,
               LabelStyle style);
 
-  // The colors for an icon set's roles, with `ink` for its text role, and a picture centred in `r`.
+  // The colors for an icon set's roles, with `ink` for its text role, and a picture centered in
+  // `r`.
   drawing::Palette palette(uint32_t ink) const;
   void picture(const drawing::Icon &icon, Rect r, uint32_t ink);
 

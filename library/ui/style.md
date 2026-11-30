@@ -64,7 +64,8 @@ Sizes are logical units at 1×.
 
 **Push button.** 22 tall, at least 72 wide, label centered with 8 either side. At rest a rule;
 pointed at, a raise; pressed, a sink. The default button's rule is `darkShadow`, with a raise inside
-it when pointed at. Disabled text is `grayText` over a one-unit `highlight` offset.
+it when pointed at. Disabled text is `grayText` over a one-unit `highlight` offset, so it reads as
+embossed, unless the scheme turns `emboss` off, which draws it flat.
 
 **Toolbar button.** 22 × 22, a 16-unit icon with 3 on every side; with a label, 3 before the icon, 4
 between and 5 after. No edge at rest; raise pointed at; sink pressed. A latched button is sunken on
@@ -72,8 +73,8 @@ between and 5 after. No edge at rest; raise pointed at; sink pressed. A latched 
 button's two halves raise together; the arrow half is 11 wide with a 7 × 4 arrow.
 
 **Field.** 22 tall: a two-unit ring of `face` around an 18-unit `window` field, so at rest no rule
-shows. Pointed at or focused, the ring's outer unit becomes a sink. Text starts 4 in from the outer
-edge.
+shows unless the scheme sets `fieldRule`, which rules the ring's outer unit. Pointed at or focused,
+that unit becomes a sink. Text starts 4 in from the outer edge.
 
 **Combo box.** A field whose drop button is 11 × 18, flush with the field's right edge and its full
 height. At rest the button is `face` with a one-unit `window` edge. Pointed at, that edge becomes a
@@ -164,8 +165,8 @@ toolbar button is. A dialog has only Close. A tab too narrow for every button dr
 Fullscreen. The bar is a
 gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is
 unfocused.
-The active gradient runs from the scheme's accent to a lighter tone of it, with white text; the
-inactive gradient uses dark text over light grays. Colors a scheme sets are drawn as supplied.
+Unless a scheme sets them, the active gradient runs from its accent to a lighter tone of it, with
+white text, and the inactive one is Standard's dark text over light grays.
 Neighboring tiles share one splitter rather than each drawing a border: 3 units of the face with a
 one-unit `shadow` rule down the middle, the same weight as the rule at the screen's edge. The rules
 of the splitters meet in a T where three tiles meet, and a cross where four do. Either side of the
@@ -235,30 +236,46 @@ text color under the pointer or while dragged.
 ## Schemes
 
 A color scheme is a named set of every color above, and `scheme` in `system.appearance` chooses
-the one drawn in. Standard is the Windows 2000 look; the others the schema ships differ only in
-their `accent`, as the Windows 2000 schemes mostly differed in their title bars and selection. A
-person can change a shipped scheme or add one in Settings, and a scheme may set any color itself.
+the one drawn in. A scheme sets the colors it changes, and each it leaves out is made from its
+`accent`, as below, or is Standard's. A person can change a shipped scheme or add one in Settings.
 
-Each scheme is made from its `accent`. The selection and the focused title bar's left end are the
-accent itself, and these colors, which the scheme leaves empty unless it sets them, are made from
-it by `ui::accented`:
+Standard is the Windows 2000 look. The others [appearance.json](appearance.json) ships change the
+face, bevels and text with the accent, so each is a look of its own rather than another title bar:
+light ones on tinted faces (Glacier, Parchment, Wisteria), dark ones (Ember, Graphite), Ink's black
+rules on off-white, and High Contrast, white on black for low vision. Several run their title bars
+between two hues. Two settings shape how a scheme draws rather than coloring anything:
+
+- `fieldRule` rules a field, combo box or spin box at rest, where Standard shows only the face
+  around it. A scheme whose face and window are alike needs it, as High Contrast's black on black
+  does, and Ink uses it for its outlined look.
+- `emboss`, on by default, draws disabled text over the highlight. Off, as in High Contrast and
+  Ink, disabled text is flat `grayText`, which High Contrast makes green.
+
+The selection and the focused title bar's left end are the accent itself, and these colors, which a
+scheme leaves empty unless it sets them, are made from it by `ui::accented`:
 
 | Color | Made as |
 |---|---|
 | `caption.activeEnd` | the accent, 0.25 lighter |
 | `pointedRule` | a mid tone, at about half the accent's chroma |
-| `selectionRow` | a pale tint, at a quarter of its chroma |
+| `selectionRow` | a tint of `window`, 0.135 from its lightness toward the middle, at a quarter of the accent's chroma |
 | `hud.selection` | a mid tone a little more saturated than the accent, for white text on a dark surface |
 | `hud.background`, `hud.field`, `hud.rule` | three dark tones, at a fifth of its chroma |
 
-Each keeps the accent's hue at a fixed OKLCH lightness, and the share of its chroma that
-[appearance.cpp](appearance.cpp) gives, reduced where sRGB cannot show it. Lightness in OKLCH is
-perceptual, so every accent gives the contrasts Standard's navy does, a gray accent gives grays,
-and the HUD leans toward the scheme's hue without leaving near-black. From Standard's navy, the
-fractions make the Windows 2000 title bar and Office 2000 rule and selection row blues.
+Each keeps the accent's hue at a fixed OKLCH lightness, or for the selection row one a step from the
+window's, and the share of its chroma that [appearance.cpp](appearance.cpp) gives, reduced where
+sRGB cannot show it. Lightness in OKLCH is perceptual, so every accent gives the contrasts
+Standard's navy does, a gray accent gives grays, the selection row is a pale tint behind dark text
+on a light window and a shade behind light text on a dark one, and the HUD leans toward the
+scheme's hue without leaving near-black. From Standard's navy, the fractions make the Windows 2000
+title bar and Office 2000 rule and selection row blues.
 
-The other colors, the face, the bevels, the text and the unfocused title bar, are the same in
-every shipped scheme, so a scheme cannot make a bevel or a label unreadable unless it sets them.
+Colors a scheme sets are drawn as supplied, so a scheme that changes the face sets the bevels, text
+and unfocused title bar to go with it. The `declarative controls` host test
+([controls_test.cpp](../../apps/settings/controls_test.cpp)) checks that in each shipped scheme the
+text on the window, face and selection rows, secondary text, selected text, both title bars' text
+and the HUD's text reach WCAG 2's 4.5:1 contrast for text, and that disabled text contrasts with
+the face as much as Standard's does.
 
 ## Icons
 
