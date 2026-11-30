@@ -1447,11 +1447,11 @@ def install_drive(disk: str, boot: bool) -> list[str]:
 
 
 def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[str]:
-    """The later boots of --install: the build's usual machine, with the simulated radio's uplink and, when the first
-    boot had one, the Bluetooth controller at RootCanal's HCI port `bluetooth`, which the installed command line
-    expects, and Install.disk in place of the boot disk and the system volume. The data volume stays, since the suite
-    writes to it."""
-    command = add_wireless_uplink(qemu_command(directory, False))
+    """The later boots of --install: the build's usual machine, with the simulated radio's uplink, the USB adapter's
+    network and, when the first boot had one, the Bluetooth controller at RootCanal's HCI port `bluetooth`, which the
+    installed command line expects, and Install.disk in place of the boot disk and the system volume. The data volume
+    stays, since the suite writes to it."""
+    command = add_usb_network(add_wireless_uplink(qemu_command(directory, False)))
     if bluetooth:
         command = add_bluetooth(command, bluetooth)
     kept = []
@@ -2179,7 +2179,7 @@ def main() -> int:
             line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
             # The USB adapter is plugged in over QMP, which only a headless run has.
             if arguments.headless:
-                command += ["-netdev", f"user,id=usbnet0,net={USB_NETWORK},ipv6-net={USB_NETWORK_IPV6}"]
+                command = add_usb_network(command)
                 line = (line + f" usbnettest={USB_NETWORK_ADDRESS}").strip()
             # With Bluetooth, the suite steers the simulated mouse at btmouse and the keyboard at btkeyboard;
             # without, it skips those checks.
@@ -2374,6 +2374,11 @@ WIRELESS_UPLINK_IPV6_NETWORK = "fec1::/64"
 USB_NETWORK_ADDRESS = "52:54:00:12:34:59"
 USB_NETWORK = "10.0.4.0/24"
 USB_NETWORK_IPV6 = "fec2::/64"
+
+
+def add_usb_network(command: list[str]) -> list[str]:
+    """The user-mode network QEMU's usb-net joins once the suite asks for the adapter, which provoke plugs in."""
+    return [*command, "-netdev", f"user,id=usbnet0,net={USB_NETWORK},ipv6-net={USB_NETWORK_IPV6}"]
 
 
 def forward_ports(command: list[str], ports: list[int]) -> list[str]:
