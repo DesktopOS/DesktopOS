@@ -14,6 +14,7 @@
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -21,12 +22,16 @@
 #include <ethernet.rpc.h>
 #include <fcntl.h>
 #include <functional>
+#include <memory>
+#include <netinet/in.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <network/socket.h>
 #include <optional>
+#include <poll.h>
 #include <settings/registry.h>
 #include <string>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <vector>
 
@@ -271,6 +276,52 @@ bool listsInterface(::Network::ConfigurationResults::Reader configuration,
     }
   }
   return false;
+}
+
+// A TCP connection to run.py's echo server through the device `name`, once the network service has
+// leased it the address the device's subnet gives, checked by one byte echoed. The descriptor, or
+// -1 if there is none.
+base::Async<int> holdConnection(Test &test, rpc::Network::Client &network, const std::string &name,
+                                uint16_t port) {
+  auto leased = co_await waitForConfiguration(network, [&](auto configuration) {
+    for (auto interface : configuration.getInterfaces()) {
+      if (name != interface.getName().cStr()) {
+        continue;
+      }
+      for (auto address : interface.getAddresses()) {
+        auto bytes = address.getAddress();
+        if (bytes.isIpv4() && bytes.getIpv4().size() == 4 &&
+            !memcmp(bytes.getIpv4().begin(), test.subnet.guest, 4)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+  if (!leased) {
+    test.check(false, "the network service did not lease the USB adapter its address");
+    co_return -1;
+  }
+
+  auto connection = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in host{};
+  host.sin_family = AF_INET;
+  host.sin_port = htons(port);
+  memcpy(&host.sin_addr, test.subnet.gateway, 4);
+  char byte = 'u';
+  pollfd ready{connection, POLLIN, 0};
+  auto echoed = connection >= 0 &&
+                !connect(connection, reinterpret_cast<sockaddr *>(&host), sizeof(host)) &&
+                send(connection, &byte, 1, 0) == 1 && poll(&ready, 1, 5000) == 1 &&
+                recv(connection, &byte, 1, 0) == 1 && byte == 'u';
+  if (!echoed) {
+    test.check(false, "no connection through the USB adapter to the host's echo server");
+    if (connection >= 0) {
+      close(connection);
+    }
+    co_return -1;
+  }
+  co_return connection;
 }
 
 std::string settingsKey(const uint8_t *address) {
@@ -562,9 +613,38 @@ base::Task exercise(Test &test) {
   }
   firstTransport.stop();
 
-  // Taking the adapter away removes its device.
+  // Taking the adapter away removes its device. A connection through it is open as it goes, so
+  // the network service, which ends the connection as the interface goes, would send its reset
+  // through the frame pool of a driver that has let go of the device.
   if (test.wanted) {
-    test.abandon = [&] { registryTransport.stop(); };
+    std::unique_ptr<base::rpc::Client> networkTransport;
+    std::optional<rpc::Network::Client> network;
+    int held = -1;
+    auto echo = base::commandLineOption("netecho");
+    if (echo && !echo->empty()) {
+      auto opened = co_await base::openService(test.executor, "network");
+      if (opened.ok()) {
+        networkTransport = std::make_unique<base::rpc::Client>(
+            test.executor, opened.handles.service.take(), rpc::Network::kInterfaceId);
+        network.emplace(*networkTransport);
+        networkTransport->start();
+        test.abandon = [&] {
+          registryTransport.stop();
+          networkTransport->stop();
+        };
+        held = co_await holdConnection(test, *network, name,
+                                       static_cast<uint16_t>(strtoul(echo->c_str(), nullptr, 10)));
+      } else {
+        test.check(false, "network service did not open");
+      }
+    }
+
+    test.abandon = [&] {
+      registryTransport.stop();
+      if (networkTransport) {
+        networkTransport->stop();
+      }
+    };
     base::logInfo("USB-NET unplug");
     auto present = true;
     uint64_t generation = 0;
@@ -583,6 +663,17 @@ base::Task exercise(Test &test) {
       }
     }
     test.check(!present, "the USB network adapter's device stayed after it was taken away");
+
+    if (network) {
+      // Answered by the process that answered before, which ended the connection rather than
+      // crashing.
+      test.check((co_await network->configurationRequest().send()).ok(),
+                 "the network service ended when the USB adapter was taken away");
+      networkTransport->stop();
+    }
+    if (held >= 0) {
+      close(held);
+    }
   }
 
   test.abandon = {};

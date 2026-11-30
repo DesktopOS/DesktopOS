@@ -193,9 +193,9 @@ private:
   uint64_t bitsPerSecond_ = 0;
   base::Waiters linkChanged_;
 
-  // The frame path, present while a connection has it open. The pool is created per opening and
-  // revoked at close, after `reclaim` has stopped the device using it, so a later client never
-  // sees an earlier one's frames.
+  // The frame path, present while a connection has it open. The pool is created per opening, so a
+  // later client never sees an earlier one's frames, and revoked at close, after `reclaim` has
+  // stopped the device using it, unless the device is gone or failed (see closeFramePath).
   Service *owner_ = nullptr;
   base::Pageset pool_;
   base::Vmar poolMapping_;

@@ -160,6 +160,9 @@ base::Task Interface::run() {
 }
 
 void Interface::retire() {
+  // Nothing more reaches the frame pool, not even the resets lwIP sends below as netif_remove ends
+  // the interface's connections: the driver may already have taken the pool back.
+  finished_ = true;
   sys_untimeout(expireDns, this);
   advertisedDns_.clear();
   if (added_) {
@@ -172,7 +175,6 @@ void Interface::retire() {
   }
 
   // Closing the channel is what tells the driver the frame path is free; see drivers/ethernet.md.
-  finished_ = true;
   transport_.close();
 }
 

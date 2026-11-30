@@ -647,7 +647,13 @@ void Device::closeFramePath() {
   poolMapping_ = {};
   frames_ = nullptr;
   if (pool_.valid()) {
-    pool_.revoke();
+    // A working device can be opened again, with a new pool each time, so the owner that closed
+    // must not keep the old one's memory. A device gone or failed is never opened again, and its
+    // owner, not yet told, may be writing a frame or reading one lwIP still holds: revoking would
+    // turn that into a fault in the owner's process.
+    if (!dead_) {
+      pool_.revoke();
+    }
 
     // The device is stopped, by reclaim or halt, so it no longer needs the memory.
     if (access.valid()) {

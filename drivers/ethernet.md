@@ -88,9 +88,16 @@ and writing a queued buffer can only corrupt the client's own traffic.
 
 `close`, or the owning connection closing, takes the frame path back. The driver
 stops the device so it holds no buffer, which for the PCI drivers means a reset, and
-revokes the pool, so a later owner gets new memory and cannot see an earlier
-owner's frames. Waiting `receive` and `acquire` calls return `kCanceled`. Link
-state is still reported while no one owns the frame path.
+revokes the pool, so the owner that closed keeps none of its memory; each opening
+gets a new pool, so a later owner cannot see an earlier owner's frames. Waiting
+`receive` and `acquire` calls return `kCanceled`. Link state is still reported
+while no one owns the frame path.
+
+When the device is detached or fails, the driver stops it the same way but leaves
+the pool to its owner, who learns of it only from the next call it makes: a
+revoked pool would fault a frame the owner was writing at that moment, or one its
+stack still held, in the owner's process. The owner stops using the pool once a
+call returns `kCanceled`, and the memory goes when it unmaps the pool.
 
 Frame path calls from a connection that does not own it return `kNotReady`, as does
 `open` while any connection owns it. Once the device is detached or has failed,
