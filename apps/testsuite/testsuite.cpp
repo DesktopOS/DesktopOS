@@ -32716,9 +32716,25 @@ static int installSystem() {
     return failures + 1;
   }
 
-  auto dry = runToybox({kProgram, "--dry-run"}, code, failures);
-  logOutput("sysinstall --dry-run", dry);
-  failures += (code != 0) || (dry.find("Nothing was written") == std::string::npos);
+  // Install.disk has two EFI system partitions, neither holding a build, and this boot's loader
+  // came over the network, so an install has to be told which to write: by unique GUID, which
+  // tools/gpt.py derives for EFI from its serial, "partition:45464920", or by mount point.
+  constexpr const char *kTestEsp = "84815889-7983-5dc1-b3e6-56b36cb7d9cd";
+  auto unnamed = runToybox({kProgram, "--dry-run"}, code, failures);
+  logOutput("sysinstall --dry-run", unnamed);
+  if ((code == 0) || (unnamed.find("choose one with --esp") == std::string::npos)) {
+    desktop::base::logError("sysinstall chose between two EFI system partitions by itself.");
+    ++failures;
+  }
+  auto spare = runToybox({kProgram, "--dry-run", "--esp", "/Volumes/SPARE"}, code, failures);
+  logOutput("sysinstall --dry-run --esp", spare);
+  if ((code != 0) ||
+      (spare.find("boot files into /Volumes/SPARE/EFI/DesktopOS") == std::string::npos)) {
+    desktop::base::logError("sysinstall --esp did not choose the partition mounted there.");
+    ++failures;
+  }
+  runToybox({kProgram, "--dry-run", "--esp", kTestSlot}, code, failures);
+  failures += code == 0;
 
   // A partition that does not exist is refused, and so is the running system volume, which is a
   // RAM disk here and has no GUID to name it by.
@@ -32736,9 +32752,19 @@ static int installSystem() {
   }
   line.replace(at, strlen("installtest=write"), "installtest=boot");
 
-  auto installed = runToybox({kProgram, "--removable", "--command-line", line}, code, failures);
+  auto installed = runToybox({kProgram, "--removable", "--esp", kTestEsp, "--command-line", line},
+                             code, failures);
   logOutput("sysinstall", installed);
   failures += code != 0;
+
+  // Once one of the two holds a build, an install finds it by itself, so --update needs no --esp.
+  auto again = runToybox({kProgram, "--dry-run"}, code, failures);
+  logOutput("sysinstall --dry-run", again);
+  if ((code != 0) ||
+      (again.find("boot files into /Volumes/EFI/EFI/DesktopOS") == std::string::npos)) {
+    desktop::base::logError("sysinstall did not choose the EFI system partition holding a build.");
+    ++failures;
+  }
 
   // QEMU's NVMe controller takes Dataset Management, so the slot past the volume is discarded.
   if (installed.find("discarded the rest of the slot") == std::string::npos) {

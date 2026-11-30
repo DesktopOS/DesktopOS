@@ -44,9 +44,9 @@
 
 // Copies a build onto a disk it can boot from: the system volume into a system slot, and the
 // loader, kernel, boot archive and command line into \EFI\DesktopOS\ on the same disk's EFI system
-// partition. The build is the running one, whose boot files a network boot's boot partition holds,
-// or one fetched from the manifest --from names, which tools/publish.py serves; see
-// kernel/boot.md#installing-to-a-disk.
+// partition, or the one --esp names; see chooseEsp for a disk with several. The build is the
+// running one, whose boot files a network boot's boot partition holds, or one fetched from the
+// manifest --from names, which tools/publish.py serves; see kernel/boot.md#installing-to-a-disk.
 //
 // A system slot is a GPT partition named "Desktop System". With two, the slot written is the one
 // the build kept to fall back to does not occupy, and the EFI system partition is changed last,
@@ -146,6 +146,7 @@ struct Options {
   bool reboot = false;
   bool confirm = false;
   std::string slot;
+  std::string esp;
   std::string from;
   std::optional<std::string> commandLine;
   std::optional<std::string> setCommandLine;
@@ -249,6 +250,21 @@ template <typename Integer> Integer readLittle(const std::vector<uint8_t> &bytes
 }
 
 std::string shortSeal(const std::string &seal) { return seal.substr(0, 12); }
+
+// The text of a GUID as a GPT entry stores it, as the partition layer writes one.
+std::string guidText(const uint8_t *guid) {
+  static constexpr unsigned kOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string text;
+  for (unsigned at = 0; at < 16; ++at) {
+    if (at == 4 || at == 6 || at == 8 || at == 10) {
+      text += '-';
+    }
+    text += kDigits[guid[kOrder[at]] >> 4];
+    text += kDigits[guid[kOrder[at]] & 0xf];
+  }
+  return text;
+}
 
 // One file a manifest names.
 struct Listed {
@@ -545,6 +561,88 @@ bool isSlot(const Partition &partition, const Options &options) {
   return partition.gpt && (partition.label == kSlotName);
 }
 
+// The unique GUID of the partition the loader that started this boot came from, or empty if it did
+// not come from one, as a network boot's does not. `into`, if given, receives what the loader said.
+std::string loaderPartition(desktop::SystemBootSource *into = nullptr) {
+  desktop::SystemBootSource source{};
+  if ((desktop::base::systemBootSource(&source) != desktop::SystemCallError::kSuccess) ||
+      std::all_of(std::begin(source.partition), std::end(source.partition),
+                  [](uint8_t byte) { return byte == 0; })) {
+    return {};
+  }
+  if (into) {
+    *into = source;
+  }
+  return guidText(source.partition);
+}
+
+// Chooses the EFI system partition the boot files go into: the one --esp names, on any disk, since
+// the boot archive finds its system volume by seal wherever it is; or else the one on `disk`, the
+// slots'. Of several there, the one this boot's loader came from, or else the only one already
+// holding an installed build, so an installed system updates without --esp; otherwise it asks for
+// --esp.
+bool chooseEsp(Plan &plan, const Options &options, const std::string &disk) {
+  if (!options.esp.empty()) {
+    plan.esp = desktop::partitions::find(plan, options.esp);
+    if (!plan.esp) {
+      fprintf(stderr, "sysinstall: no partition is named %s.\n", options.esp.c_str());
+      return false;
+    }
+    if (!plan.esp->gpt || (plan.esp->typeGuid != kEspType)) {
+      fprintf(stderr, "sysinstall: %s is not an EFI system partition.\n", options.esp.c_str());
+      plan.esp = nullptr;
+      return false;
+    }
+    return true;
+  }
+
+  std::vector<const Partition *> esps;
+  for (const auto &partition : plan.partitions) {
+    if ((partition.disk == disk) && partition.gpt && (partition.typeGuid == kEspType)) {
+      esps.push_back(&partition);
+    }
+  }
+  if (esps.empty()) {
+    fprintf(stderr, "sysinstall: %s has no EFI system partition; name one with --esp.\n",
+            disk.c_str());
+    return false;
+  }
+  if (esps.size() == 1) {
+    plan.esp = esps.front();
+    return true;
+  }
+
+  auto loader = loaderPartition();
+  std::vector<const Partition *> holding;
+  for (const auto *esp : esps) {
+    if (!loader.empty() && sameText(esp->uniqueGuid, loader)) {
+      plan.esp = esp;
+      return true;
+    }
+    std::error_code error;
+    if (esp->mount &&
+        fs::exists(esp->mount->target + "/" + kInstallDirectory + "/" + kBootFiles[kArchive],
+                   error)) {
+      holding.push_back(esp);
+    }
+  }
+  if (holding.size() == 1) {
+    plan.esp = holding.front();
+    return true;
+  }
+
+  fprintf(stderr,
+          "sysinstall: %s has %zu EFI system partitions, and %s; choose one with --esp, by its "
+          "unique GUID or where it is mounted:\n",
+          disk.c_str(), esps.size(),
+          holding.empty() ? "none holds an installed build" : "more than one holds a build");
+  for (const auto *esp : esps) {
+    fprintf(stderr, "  %s  %s  %s\n", esp->uniqueGuid.c_str(), sizeText(esp->bytes()).c_str(),
+            esp->mount ? esp->mount->target.c_str() : "not mounted");
+  }
+  return false;
+}
+
 // Chooses the slot and the EFI system partition, or says why it cannot.
 bool choose(Plan &plan, const Options &options) {
   std::vector<const Partition *> slots;
@@ -575,20 +673,7 @@ bool choose(Plan &plan, const Options &options) {
     }
   }
 
-  // The EFI system partition beside the slots.
-  for (const auto &partition : plan.partitions) {
-    if ((partition.disk == slots.front()->disk) && partition.gpt &&
-        (partition.typeGuid == kEspType)) {
-      if (plan.esp) {
-        fprintf(stderr, "sysinstall: %s has more than one EFI system partition.\n",
-                partition.disk.c_str());
-        return false;
-      }
-      plan.esp = &partition;
-    }
-  }
-  if (!plan.esp) {
-    fprintf(stderr, "sysinstall: %s has no EFI system partition.\n", slots.front()->disk.c_str());
+  if (!chooseEsp(plan, options, slots.front()->disk)) {
     return false;
   }
   if (!plan.esp->mount || !isFat(*plan.esp->mount) || plan.esp->mount->readOnly) {
@@ -1049,21 +1134,6 @@ bool writeEsp(const Plan &plan, const Options &options,
   return true;
 }
 
-// The text of a GUID as a GPT entry stores it, as the partition layer writes one.
-std::string guidText(const uint8_t *guid) {
-  static constexpr unsigned kOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
-  static constexpr char kDigits[] = "0123456789abcdef";
-  std::string text;
-  for (unsigned at = 0; at < 16; ++at) {
-    if (at == 4 || at == 6 || at == 8 || at == 10) {
-      text += '-';
-    }
-    text += kDigits[guid[kOrder[at]] >> 4];
-    text += kDigits[guid[kOrder[at]] & 0xf];
-  }
-  return text;
-}
-
 // The directory, under its partition's mount, of the loader `source` says started this boot, which
 // holds its build's files. False, saying why, unless that partition is mounted as a FAT volume this
 // program may write.
@@ -1091,12 +1161,10 @@ bool loaderDirectory(const Plan &plan, const desktop::SystemBootSource &source,
 // the command line beside it, which that build's next boot reads.
 void printLoader(const Plan &plan) {
   desktop::SystemBootSource source{};
-  if ((desktop::base::systemBootSource(&source) != desktop::SystemCallError::kSuccess) ||
-      std::all_of(std::begin(source.partition), std::end(source.partition),
-                  [](uint8_t byte) { return byte == 0; })) {
+  auto guid = loaderPartition(&source);
+  if (guid.empty()) {
     return;
   }
-  auto guid = guidText(source.partition);
   for (const auto &partition : plan.partitions) {
     if (partition.gpt && sameText(partition.uniqueGuid, guid) && partition.mount) {
       auto directory = partition.mount->target + source.directory;
@@ -1399,11 +1467,13 @@ int usage(int status) {
       "usage: sysinstall --list\n"
       "       sysinstall --confirm\n"
       "       sysinstall --set-command-line TEXT\n"
-      "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--command-line TEXT]\n"
-      "                  [--removable] [--force] [--reinstall] [--reboot] [--dry-run]\n"
+      "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--esp PARTITION]\n"
+      "                  [--command-line TEXT] [--removable] [--force] [--reinstall] [--reboot]\n"
+      "                  [--dry-run]\n"
       "Copies a build onto a disk it can boot from: the system volume into a GPT partition\n"
       "named \"%s\", and the boot files into \\EFI\\DesktopOS\\ on that disk's EFI\n"
-      "system partition. The build is the running one unless --from or --update names another.\n"
+      "system partition, or the one --esp names. The build is the running one unless --from\n"
+      "or --update names another.\n"
       "  --list          show every partition and what it holds, and write nothing\n"
       "  --confirm       say the running build reached the desktop, so the loader stops\n"
       "                  counting its boots and will not fall back to the previous build\n"
@@ -1414,6 +1484,10 @@ int usage(int status) {
       "                  %s, as tools/publish.py serves it, and record SOURCE beside it\n"
       "  --update        fetch the build from the source recorded beside the installed one\n"
       "  --slot GUID     write this partition, by its unique GUID, instead of a named slot\n"
+      "  --esp PARTITION write the boot files to this EFI system partition, on any disk, by\n"
+      "                  its unique GUID or mount point; needed when the slots' disk has\n"
+      "                  several and neither this boot's loader nor an installed build is\n"
+      "                  on one of them\n"
       "  --command-line  the installed kernel command line; by default the running one, or\n"
       "                  with --from or --update the installed one\n"
       "  --removable     also write \\EFI\\BOOT\\, for a disk nothing else boots from\n"
@@ -1452,6 +1526,8 @@ int main(int argc, char *argv[], char *[]) {
       options.from = argv[++index];
     } else if ((argument == "--slot") && (index + 1 < argc)) {
       options.slot = argv[++index];
+    } else if ((argument == "--esp") && (index + 1 < argc)) {
+      options.esp = argv[++index];
     } else if ((argument == "--command-line") && (index + 1 < argc)) {
       options.commandLine = argv[++index];
     } else if ((argument == "--set-command-line") && (index + 1 < argc)) {
@@ -1464,9 +1540,10 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
 
-  if (options.setCommandLine && (options.list || options.confirm || options.update ||
-                                 !options.from.empty() || options.commandLine || options.reboot ||
-                                 options.dryRun || options.removable || !options.slot.empty())) {
+  if (options.setCommandLine &&
+      (options.list || options.confirm || options.update || !options.from.empty() ||
+       options.commandLine || options.reboot || options.dryRun || options.removable ||
+       !options.slot.empty() || !options.esp.empty())) {
     fprintf(stderr, "sysinstall: --set-command-line changes the command line alone; to install "
                     "with one, --command-line gives it.\n");
     return usage(1);

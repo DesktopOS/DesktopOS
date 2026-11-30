@@ -126,6 +126,15 @@ def main() -> int:
     parser.add_argument("--esp-size", type=int, default=DEFAULT_ESP_SIZE, help="(default: %(default)d)")
     parser.add_argument("--esp-label", default="BOOT")
     parser.add_argument("--esp-serial", default="424f4f54", help="(default: %(default)s, which is BOOT)")
+    parser.add_argument(
+        "--extra-esp",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("LABEL", "SERIAL"),
+        help="another, empty EFI system partition of --esp-size after the first, as a machine with two systems may"
+        " have; SERIAL is its volume serial, from which its unique GUID derives",
+    )
     parser.add_argument("--map", help="where to write the layout as JSON (default: the output plus .map.json)")
     options = parser.parse_args()
 
@@ -166,6 +175,15 @@ def main() -> int:
         }
     )
     at += options.esp_size
+
+    extra = []
+    for label, serial in options.extra_esp:
+        partitions.append(Partition(at // SECTOR_SIZE, options.esp_size // SECTOR_SIZE, GPT_TYPE_ESP, label, serial))
+        layout.append(
+            {"label": label, "kind": "esp", "offset": at, "size": options.esp_size, "source": None, "sourceOffset": 0}
+        )
+        extra.append(Volume(options.output, at, label, serial))
+        at += options.esp_size
 
     for volume in volumes:
         at = align(at)
@@ -212,9 +230,11 @@ def main() -> int:
     for image_path, source in options.entry:
         with open(source, "rb") as handle:
             esp.write(image_path, handle.read())
+    for volume in extra:
+        volume.format(options.esp_size // SECTOR_SIZE)
 
     with open(options.output, "r+b") as handle:
-        for volume, entry in zip(volumes, layout[1:]):
+        for volume, entry in zip(volumes, layout[1 + len(extra) :]):
             with open(volume.path, "rb") as source:
                 source.seek(volume.offset)
                 handle.seek(entry["offset"])

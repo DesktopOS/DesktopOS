@@ -326,7 +326,12 @@ sudo sgdisk -n 0:0:+256M -c 0:"Desktop System" /dev/nvme0n1
 ```
 
 The EFI system partition is the disk's own, shared with whatever else it boots.
-`\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
+A disk with more than one, as one that had two systems installed may have, uses
+the one the loader that started this boot came from, or else the only one already
+holding `\EFI\DesktopOS\Boot.img`, so an installed system updates with no more
+said; otherwise `sysinstall` lists them and stops. `--esp` names one by its
+unique GUID or mount point, on any disk, since the boot archive finds its system
+volume by seal wherever it is. `\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
 so it is left alone unless `--removable` says the disk is ours alone. The firmware
 needs a boot entry naming the loader. The kernel calls UEFI runtime services
 only for [a panic's text](watchdog.md#the-panics-text), so `sysinstall` cannot
@@ -393,9 +398,12 @@ installed, does not restart.
 
 `tools/run.py test x86_64 --headless --install` tests this in three boots. The
 first is a network boot with a blank NVMe disk shaped like the laptop's (an EFI
-system partition holding another system's file, and two empty slots); the suite
-runs `sysinstall --list`, `--dry-run`, a refusal and an install with
-`--removable`, since edk2's fresh variable store names no boot entry. The second
+system partition holding another system's file, and two empty slots) with a
+second, empty EFI system partition; the suite runs `sysinstall --list`, a
+`--dry-run` that has to be told which EFI system partition to write and one that
+`--esp` tells by mount point, refusals, and an install naming the first by its
+GUID with `--removable`, since edk2's fresh variable store names no boot entry,
+then a `--dry-run` that finds that partition by the build it now holds. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the
 slot and that the other system's file is still there, that the loader in
 `\EFI\BOOT\` counted the boot and that `sysinstall --confirm`, opened through

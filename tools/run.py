@@ -1382,9 +1382,10 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
 
 # The disk tools/run.py --install installs onto, shaped as the laptop's SSD is for an install: an EFI system partition
 # holding a file of another system's, which the install must keep, and two empty system slots with room for the system
-# volume to grow into. See kernel/disk-boot-proposal.md. Its EFI system partition holds three sets of boot files at once
-# while the second boot's reinstall writes one beside the two installed, each about 17 MB in a test build, with room
-# for them to grow.
+# volume to grow into. See kernel/disk-boot-proposal.md. A second, empty EFI system partition, SPARE, makes the first
+# install name the one it writes with --esp, as a machine with two would. The first EFI system partition holds three
+# sets of boot files at once while the second boot's reinstall writes one beside the two installed, each about 17 MB in
+# a test build, with room for them to grow.
 INSTALL_DISK = "Install.disk"
 INSTALL_ESP_SIZE = 128 * 1024 * 1024
 INSTALL_SLOT_SIZE = 256 * 1024 * 1024
@@ -1408,6 +1409,9 @@ def make_install_disk(directory: str) -> str:
                 "EFI",
                 "--esp-serial",
                 "45464920",
+                "--extra-esp",
+                "SPARE",
+                "53504152",
                 "--entry",
                 "/EFI/Other/Other.efi",
                 other.name,
