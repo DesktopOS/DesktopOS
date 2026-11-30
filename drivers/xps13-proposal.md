@@ -224,7 +224,7 @@ covers. SAE, GCMP, 6 GHz channels, EHT and MLO are gaps in the stack, not the dr
 
 | Phase | Work | Size |
 |---|---|---|
-| W0 | Vendor c106; host tests parsing its TLVs (sections, IML, embedded PNVM); the loader hands Intel's CNVi UEFI variables to drivers | S |
+| W0 | Vendor the firmware (see [Decisions](#decisions)); host tests parsing its TLVs (sections, IML, embedded PNVM); the loader hands Intel's CNVi UEFI variables to drivers | S |
 | W1 | The transport, from iwx: context info, IML, ALIVE, the command queue, one RX queue and one vector | M |
 | W2 | A station op mode for the MLD firmware API, written from Linux's iwlmld, on net80211: init (regulatory, SAR, coexistence), MAC/link/station configuration, firmware TX queues and rate control, scan, keys, block ack, power, suspend. Target: WPA2-PSK at 802.11ac 80 MHz | L |
 | W3 | 802.11ax and 160 MHz | M |
@@ -273,30 +273,44 @@ needs the display driver as well.
 A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a
 USB-C adapter on both laptops in the meantime.
 
-## Proposed order
+## Order
 
 1. **Boot** (x2APIC, MADT, timing), then P1 (idle states), S0 (no S3), the power
    button and the 8042 fix. The desktop then runs on the firmware framebuffer with the
    keyboard and NVMe.
 2. **Touchpad** (T0-T3) and **G1** (brightness and blanking).
-3. **Wi-Fi** (W0-W2): the machine has no Ethernet, so until then updates and logs go by
-   USB stick.
-4. **Power**: P2-P4 and S1, in parallel with **G2-G4** (own modeset, USB-C, VRR).
+3. **USB Ethernet**, then **Wi-Fi** (W0-W2). The machine has no Ethernet port; a USB
+   CDC-ECM/NCM driver (size M, testable under QEMU's usb-net) gives the user's USB-C
+   adapter wired networking for netboot, logs and updates, and serves the HP as well.
+   Until then updates and logs go by USB stick.
+4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
 5. **GPU acceleration** (G5-G7), the longest piece; G5 can start beside G2.
-6. **Video** (G8), **Bluetooth** (B1-B3), **TPM CRB**.
-7. **Sound** (A1-A6), starting with an A1 spike since the DSP boot gates everything
+6. **Video** (G8) and **Bluetooth** (B1-B3).
+7. **Sound** (A1-A5), starting with an A1 spike since the DSP boot gates everything
    after it.
+8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
+9. **The touchscreen.**
 
 For comparison, the AMD driver took about nine weeks for display, GPU and video. The
 Intel display work should be similar; the GT is larger, because the GuC's protocol lives
 in memory and the trace does not show it.
 
-## Decisions to make
+## Decisions
 
-- **Order**, as above, or another.
-- **Development loop.** Without Ethernet the laptop can netboot only through firmware that
-  supports a USB network adapter. A USB CDC-ECM/NCM driver (size M, testable under QEMU)
-  would give wired networking through most USB-C adapters and help both laptops.
+Made by the user on 2026-11-29:
+
+- The order above.
+- The built-in speakers are in scope (A1-A5).
+- The Bluetooth PCIe transport is written from reading Linux's GPL btintel_pcie, as the
+  Bluetooth driver already uses BlueZ.
+- The touchscreen is in scope, after everything else.
+- Firmware is the newest linux-firmware offers that the driver supports: for the GPU,
+  the newest GuC, HuC, GSC and DMC for this platform (GuC 70.83.0 when written, newer
+  than the 70.72.1 Linux ran); for Wi-Fi, the newest `iwlwifi-bz-b0-wh-b0-c*.ucode` whose
+  API the op mode implements.
+
+Recommended, awaiting a decision when the phase starts:
+
 - **HWP.** Enable it here (it cannot be turned off until reset), keep `PERF_CTL` for AMD;
   autonomous selection with EPP; interactive threads raise the minimum to nominal with
   EPP 0; a balanced, performance and efficiency setting maps to EPP.
@@ -308,13 +322,6 @@ in memory and the trace does not show it.
 - **Video.** iHD over that protocol.
 - **Wi-Fi.** Our own driver from iwx's transport and Linux's MLD op mode on net80211;
   WPA3 and 6 GHz deferred.
-- **Bluetooth.** Write the PCIe transport from reading Linux's GPL driver, as the
-  Bluetooth driver already uses BlueZ.
-- **Sound.** Whether the speakers are in scope now, and whether a USB Audio Class driver
-  comes first.
-- **Touchscreen.** In or out of scope.
-- **Firmware pins.** GuC 70.72.1 as Linux ran it or 70.83.0 from linux-firmware;
-  Wi-Fi c106.
 
 ## More to capture from Linux
 
