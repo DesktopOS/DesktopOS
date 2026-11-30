@@ -51,8 +51,9 @@ size of a TCP/IP stack, and writing one is not the point of this project.
 | FreeBSD `net80211` + `iwm(4)` | yes | BSD | wpa_supplicant only | 11n support on iwm is newer and less exercised; FreeBSD steers newer cards to LinuxKPI |
 | Linux `iwlwifi` + `mac80211` | yes | iwlwifi is GPL-2.0 OR BSD-3-Clause; mac80211 and cfg80211 are GPL-2.0 only | wpa_supplicant or iwd | The reference for the hardware, but its 802.11 layer cannot be taken |
 
-The choice is OpenBSD's: `sys/net80211` and `sys/dev/pci/if_iwm*`, built unmodified
-against a compatibility layer. They are vendored in [external/openbsd](../external/openbsd/README.md)
+The choice is OpenBSD's: `sys/net80211` and `sys/dev/pci/if_iwm*`, built against a
+compatibility layer, unmodified but for two small patches to iwm (see
+[iwm's patches](#iwms-patches)). They are vendored in [external/openbsd](../external/openbsd/README.md)
 at one commit of the GitHub mirror, copied rather than a submodule; the README says
 why. Linux's iwlwifi stays the reference for the hardware, both as source (its BSD
 license allows reading and borrowing from it) and through the traces in
@@ -71,7 +72,7 @@ What this gives up:
 ### The compatibility layer
 
 net80211 and iwm together are tens of thousands of lines. Translating them would make
-every later fix from OpenBSD a manual merge, so they compile unmodified against a
+every later fix from OpenBSD a manual merge, so they compile, net80211 unmodified, against a
 small emulation of the OpenBSD kernel interfaces they use, in
 [drivers/wireless/bsd](wireless/bsd). [meson.build](wireless/meson.build) builds the
 vendored files and the layer into one archive, `openbsd`, for the system, and again
@@ -266,8 +267,8 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
   and start it again (for iwm and iwlmld, loading the firmware); the scan counts and
   probes from zero, as a radio brought up does; and the scan under way ends at once
   where the driver gives the layer a way to end it (`bsd_wlan_set_end_scan`: iwlmld
-  aborts its firmware scan, the simulator stops its own), so net80211 chooses from
-  what the radio has already heard. Without one, as with iwm, the join waits for that
+  and iwm abort their firmware scans, the simulator stops its own), so net80211
+  chooses from what the radio has already heard. Without one the join waits for that
   scan to finish. On the XPS 13 a firmware load takes about 0.6 s and a scan of
   every channel 3.7 s, by Linux's trace of the same card
   (`wifi-capture-20261130-085318`), so a join after a scan saves both.
@@ -377,8 +378,8 @@ ethernet device's name, or an empty name for the first radio the service manages
   not hear (only an idle radio can), and joins the known network heard strongest, the
   earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp). So
   a known network heard on its usual channel is joined without looking for a stronger
-  one elsewhere. A driver that cannot limit a scan, such as iwm, scans every channel
-  each time.
+  one elsewhere. A driver that cannot limit a scan scans every channel each time;
+  iwlmld, iwm and the simulator all can.
   A network heard with other security than it is known by is never chosen, so an
   open network cannot stand in for a protected one of the same name. Finding nothing,
   it scans again after 5 seconds, doubling to a minute; a change of settings, of the
@@ -487,7 +488,7 @@ joined on its own.
 `Iwm` ([iwm/iwm.cpp](wireless/iwm/iwm.cpp)) binds `pci:8086:2526`, the 9260. It
 maps the function's configuration space and registers, has the Device Manager allocate
 its message interrupt and programs it, MSI-X where the function has it, and attaches
-OpenBSD's `if_iwm.c`, built unmodified, with `bsd_pci_attach`. Attaching runs on the
+OpenBSD's `if_iwm.c`, with the patches below, with `bsd_pci_attach`. Attaching runs on the
 layer's control thread, since iwm loads its firmware and reads the card's address there,
 sleeping until the firmware answers. The interface it attached is then served through
 [`Radio`](#a-radio-on-both-classes), as the simulator's station is; a card whose
@@ -556,6 +557,28 @@ address could not be read is declined.
 The platform's kill switch and stopping the machine are described in
 [Turning the radio off](#turning-the-radio-off).
 
+#### iwm's patches
+
+Two changes to `if_iwm.c` and `if_iwmvar.h` are kept as patches in
+[external/openbsd/patches](../external/openbsd/patches), which
+[tools/openbsd-import.py](../tools/openbsd-import.py) applies on every import and
+`--check` applies before comparing, so the vendored files are OpenBSD's at the
+recorded commit plus these. Each change is marked `DesktopOS:` in the source.
+
+- **A scan limited to some channels** (`0001-iwm-scan-limit.patch`): iwm takes the
+  layer's limit with `bsd_wlan_take_scan_limit` as it builds a scan's channel list,
+  for the Wireless service's scan of its known networks' channels.
+- **The INIT firmware kept from attaching** (`0002-iwm-keep-init-firmware.patch`):
+  the 9260's firmware has separate INIT and regular images, and iwm loads INIT to
+  read the NVM at attach, and again to calibrate before loading the regular image
+  each time the interface comes up. The INIT firmware attaching started now runs on
+  for 60 s, and a bring-up in that time calibrates it rather than loading it again;
+  the regular image is loaded as before. It is stopped as the iwlmld driver's is: at
+  the end of the 60 s, before a suspend, at once when the kill switch holds the radio
+  off, and by any device stop.
+
+Ending a scan at once needs no patch: [iwm/scan.c](wireless/iwm/scan.c) sends iwm's
+own scan abort, beside the other helpers that reach into iwm's softc.
 ### The iwlmld driver
 
 `Iwlmld` ([iwlmld/iwlmld.cpp](wireless/iwlmld/iwlmld.cpp)) binds `pci:8086:4d40`, the

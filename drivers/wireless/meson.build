@@ -2,9 +2,10 @@
 #   OpenBSD's 802.11 stack and the layer it runs on
 #
 #   external/openbsd holds OpenBSD kernel sources at one commit
-#   (tools/openbsd-import.py). They compile unmodified against the
-#   compatibility headers in bsd/include, never the C library's, which
-#   is why their flags start from -nostdlibinc rather than user_include.
+#   (tools/openbsd-import.py), with iwm's patches applied. They compile
+#   against the compatibility headers in bsd/include, never the C
+#   library's, which is why their flags start from -nostdlibinc rather
+#   than user_include.
 #   The C side reaches the program only through bsd/host.h, implemented
 #   in C++ by bsd/host.cpp. See drivers/wireless.md.
 #
@@ -201,8 +202,9 @@ test_package_manifests += files('sim/wirelesssim.json')
 #############################################################
 #   iwm
 #
-#   OpenBSD's driver for Intel's 7000, 8000 and 9000 series, built
-#   unmodified, on a PCI function iwm/iwm.cpp claims, served through
+#   OpenBSD's driver for Intel's 7000, 8000 and 9000 series, with the
+#   patches in external/openbsd/patches, on a PCI function iwm/iwm.cpp
+#   claims, served through
 #   radio.cpp as the simulator's station is. Its received frames reach
 #   net80211 through bsd_wlan_inputm, which the define below names in
 #   place of ieee80211_inputm. The firmware is installed from
@@ -222,7 +224,7 @@ program_archives += {
     ),
     static_library(
       'iwm-softc',
-      files('iwm/killswitch.c', 'iwm/beacon.c', 'iwm/power.c', 'iwm/timeouts.c'),
+      files('iwm/killswitch.c', 'iwm/beacon.c', 'iwm/power.c', 'iwm/timeouts.c', 'iwm/scan.c'),
       # if_iwmreg.h defines static functions only if_iwm.c calls.
       c_args: user_program_flags + user_visibility_flags + openbsd_flags + first_party_warning_flags + [
         '-Wno-unused-function',

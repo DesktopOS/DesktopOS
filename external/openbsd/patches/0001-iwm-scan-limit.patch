@@ -1,0 +1,55 @@
+Limit a scan to the channels the wireless layer asks for.
+
+iwm builds each scan's channel list from every channel the radio has. The
+layer (drivers/wireless/bsd/kern/wlan.c) can ask for one scan of only some,
+which the Wireless service uses for the channels its known networks were last
+joined on; bsd_wlan_take_scan_limit gives that limit to the next scan built.
+
+--- a/sys/dev/pci/if_iwm.c
++++ b/sys/dev/pci/if_iwm.c
+@@ -162,6 +162,8 @@
+ #include <dev/pci/if_iwmreg.h>
+ #include <dev/pci/if_iwmvar.h>
+ 
++#include "wlan.h"	/* DesktopOS: bsd_wlan_take_scan_limit */
++
+ const uint8_t iwm_nvm_channels[] = {
+ 	/* 2.4 GHz */
+ 	1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+@@ -7550,12 +7552,17 @@
+ 	struct ieee80211com *ic = &sc->sc_ic;
+ 	struct ieee80211_channel *c;
+ 	uint8_t nchan;
++	/* DesktopOS: a scan the layer limits to some channels. */
++	uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
++	int limited = bsd_wlan_take_scan_limit(&ic->ic_if, limit);
+ 
+ 	for (nchan = 0, c = &ic->ic_channels[1];
+ 	    c <= &ic->ic_channels[IEEE80211_CHAN_MAX] &&
+ 	    nchan < sc->sc_capa_n_scan_channels;
+ 	    c++) {
+ 		if (c->ic_flags == 0)
++			continue;
++		if (limited && isclr(limit, ieee80211_chan2ieee(ic, c)))
+ 			continue;
+ 
+ 		chan->channel_num = htole16(ieee80211_mhz2ieee(c->ic_freq, 0));
+@@ -7578,6 +7585,9 @@
+ 	struct ieee80211com *ic = &sc->sc_ic;
+ 	struct ieee80211_channel *c;
+ 	uint8_t nchan;
++	/* DesktopOS: a scan the layer limits to some channels. */
++	uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
++	int limited = bsd_wlan_take_scan_limit(&ic->ic_if, limit);
+ 
+ 	for (nchan = 0, c = &ic->ic_channels[1];
+ 	    c <= &ic->ic_channels[IEEE80211_CHAN_MAX] &&
+@@ -7585,6 +7595,8 @@
+ 	    c++) {
+ 		if (c->ic_flags == 0)
+ 			continue;
++		if (limited && isclr(limit, ieee80211_chan2ieee(ic, c)))
++			continue;
+ 
+ 		chan->channel_num = ieee80211_mhz2ieee(c->ic_freq, 0);
+ 		chan->iter_count = 1;

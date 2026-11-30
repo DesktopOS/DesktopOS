@@ -162,6 +162,11 @@ int iwm_debug = 1;
 #include <dev/pci/if_iwmreg.h>
 #include <dev/pci/if_iwmvar.h>
 
+#include "wlan.h"	/* DesktopOS: bsd_wlan_take_scan_limit */
+
+/* DesktopOS: how long iwm_preinit keeps the INIT firmware running. */
+#define IWM_FW_KEEP_SEC	60
+
 const uint8_t iwm_nvm_channels[] = {
 	/* 2.4 GHz */
 	1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
@@ -560,6 +565,8 @@ void	iwm_attach(struct device *, struct device *, void *);
 void	iwm_init_task(void *);
 int	iwm_activate(struct device *, int);
 void	iwm_resume(struct iwm_softc *);
+void	iwm_release_fw(void *);
+void	iwm_release_fw_later(void *);
 int	iwm_wakeup(struct iwm_softc *);
 
 #if NBPFILTER > 0
@@ -2068,6 +2075,7 @@ iwm_stop_device(struct iwm_softc *sc)
 	int chnl, ntries;
 	int qid;
 
+	sc->sc_fw_kept = 0;	/* DesktopOS: nothing is left running */
 	iwm_disable_interrupts(sc);
 	sc->sc_flags &= ~IWM_FLAG_USE_ICT;
 
@@ -4464,11 +4472,20 @@ iwm_run_init_mvm_ucode(struct iwm_softc *sc, int justnvm)
 
 	s = splnet();
 	sc->sc_init_complete = 0;
-	err = iwm_load_ucode_wait_alive(sc, IWM_UCODE_TYPE_INIT);
-	if (err) {
-		printf("%s: failed to load init firmware\n", DEVNAME(sc));
-		splx(s);
-		return err;
+	if (sc->sc_fw_kept && !justnvm) {
+		/*
+		 * DesktopOS: iwm_preinit left this firmware running after
+		 * reading the NVM; calibrate it, as one INIT run does both.
+		 */
+		sc->sc_fw_kept = 0;
+	} else {
+		err = iwm_load_ucode_wait_alive(sc, IWM_UCODE_TYPE_INIT);
+		if (err) {
+			printf("%s: failed to load init firmware\n",
+			    DEVNAME(sc));
+			splx(s);
+			return err;
+		}
 	}
 
 	if (sc->sc_device_family < IWM_DEVICE_FAMILY_8000) {
@@ -7550,12 +7567,17 @@ iwm_lmac_scan_fill_channels(struct iwm_softc *sc,
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_channel *c;
 	uint8_t nchan;
+	/* DesktopOS: a scan the layer limits to some channels. */
+	uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
+	int limited = bsd_wlan_take_scan_limit(&ic->ic_if, limit);
 
 	for (nchan = 0, c = &ic->ic_channels[1];
 	    c <= &ic->ic_channels[IEEE80211_CHAN_MAX] &&
 	    nchan < sc->sc_capa_n_scan_channels;
 	    c++) {
 		if (c->ic_flags == 0)
+			continue;
+		if (limited && isclr(limit, ieee80211_chan2ieee(ic, c)))
 			continue;
 
 		chan->channel_num = htole16(ieee80211_mhz2ieee(c->ic_freq, 0));
@@ -7578,12 +7600,17 @@ iwm_umac_scan_fill_channels(struct iwm_softc *sc,
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_channel *c;
 	uint8_t nchan;
+	/* DesktopOS: a scan the layer limits to some channels. */
+	uint8_t limit[BSD_WLAN_CHANNEL_BYTES];
+	int limited = bsd_wlan_take_scan_limit(&ic->ic_if, limit);
 
 	for (nchan = 0, c = &ic->ic_channels[1];
 	    c <= &ic->ic_channels[IEEE80211_CHAN_MAX] &&
 	    nchan < sc->sc_capa_n_scan_channels;
 	    c++) {
 		if (c->ic_flags == 0)
+			continue;
+		if (limited && isclr(limit, ieee80211_chan2ieee(ic, c)))
 			continue;
 
 		chan->channel_num = ieee80211_mhz2ieee(c->ic_freq, 0);
@@ -10379,14 +10406,22 @@ iwm_init(struct ifnet *ifp)
 
 	generation = ++sc->sc_generation;
 
-	err = iwm_preinit(sc);
-	if (err)
-		return err;
+	if (sc->sc_fw_kept) {
+		/* DesktopOS: iwm_preinit's work, of the firmware it kept. */
+		timeout_del(&sc->sc_fw_kept_to);
+		IEEE80211_ADDR_COPY(sc->sc_ic.ic_myaddr,
+		    ((struct arpcom *)ifp)->ac_enaddr);
+	} else {
+		err = iwm_preinit(sc);
+		if (err)
+			return err;
 
-	err = iwm_start_hw(sc);
-	if (err) {
-		printf("%s: could not initialize hardware\n", DEVNAME(sc));
-		return err;
+		err = iwm_start_hw(sc);
+		if (err) {
+			printf("%s: could not initialize hardware\n",
+			    DEVNAME(sc));
+			return err;
+		}
 	}
 
 	err = iwm_init_hw(sc);
@@ -11662,10 +11697,22 @@ iwm_preinit(struct iwm_softc *sc)
 		return err;
 	}
 
+	/*
+	 * DesktopOS: bringing the interface up runs this INIT firmware again
+	 * to calibrate, so it is kept running for a while in case that comes
+	 * soon, and the calibration continues from it. Nothing scans or
+	 * transmits meanwhile, and the timeout stops it. A radio its kill
+	 * switch holds off is stopped at once, since it cannot come up.
+	 */
 	err = iwm_run_init_mvm_ucode(sc, 1);
-	iwm_stop_device(sc);
-	if (err)
-		return err;
+	if (err || (sc->sc_flags & IWM_FLAG_RFKILL)) {
+		iwm_stop_device(sc);
+		if (err)
+			return err;
+	} else {
+		sc->sc_fw_kept = 1;
+		timeout_add_sec(&sc->sc_fw_kept_to, IWM_FW_KEEP_SEC);
+	}
 
 	/* Print version info and MAC address on first successful fw load. */
 	sc->attached = 1;
@@ -12061,6 +12108,8 @@ iwm_attach(struct device *parent, struct device *self, void *aux)
 			ml_init(&rxba->entries[j].frames);
 	}
 	task_set(&sc->init_task, iwm_init_task, sc);
+	timeout_set(&sc->sc_fw_kept_to, iwm_release_fw_later, sc);
+	task_set(&sc->sc_fw_release_task, iwm_release_fw, sc);
 	task_set(&sc->newstate_task, iwm_newstate_task, sc);
 	task_set(&sc->ba_task, iwm_ba_task, sc);
 	task_set(&sc->mac_ctxt_task, iwm_mac_ctxt_task, sc);
@@ -12202,6 +12251,31 @@ iwm_wakeup(struct iwm_softc *sc)
 	return 0;
 }
 
+/*
+ * DesktopOS: stops the INIT firmware iwm_preinit kept if nothing has brought
+ * the interface up since: when sc_fw_kept_to ends, and before a suspend.
+ */
+void
+iwm_release_fw(void *arg)
+{
+	struct iwm_softc *sc = arg;
+
+	rw_enter_write(&sc->ioctl_rwl);
+	if (sc->sc_fw_kept) {
+		timeout_del(&sc->sc_fw_kept_to);
+		iwm_stop_device(sc);
+	}
+	rw_exit(&sc->ioctl_rwl);
+}
+
+void
+iwm_release_fw_later(void *arg)
+{
+	struct iwm_softc *sc = arg;
+
+	task_add(systq, &sc->sc_fw_release_task);
+}
+
 int
 iwm_activate(struct device *self, int act)
 {
@@ -12216,6 +12290,7 @@ iwm_activate(struct device *self, int act)
 			iwm_stop(ifp);
 			rw_exit(&sc->ioctl_rwl);
 		}
+		iwm_release_fw(sc);
 		break;
 	case DVACT_RESUME:
 		iwm_resume(sc);

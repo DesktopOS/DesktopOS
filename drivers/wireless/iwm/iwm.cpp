@@ -13,6 +13,7 @@
 #include "beacon.h"
 #include "killswitch.h"
 #include "power.h"
+#include "scan.h"
 #include "timeouts.h"
 
 #include <algorithm>
@@ -317,6 +318,8 @@ public:
     }
     bsd_host_lock();
     bsd_wlan_set_signal_floor(interface, kSignalFloor);
+    bsd_wlan_set_end_scan(interface, iwm_end_scan);
+    bsd_wlan_set_limited_scans(interface);
     kept->interrupts->attached(kept->softc, interface);
     iwm_watch_timeouts(kept->softc);
     iwm_carry_beacon_timing(kept->softc);

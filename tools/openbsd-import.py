@@ -4,6 +4,10 @@
     openbsd-import.py COMMIT     replace external/openbsd/sys with the listed files at COMMIT
     openbsd-import.py --check    compare external/openbsd/sys with the commit it records
 
+Either way the patches in external/openbsd/patches are applied to the files, in the order of their
+names, so the tree is OpenBSD's at the commit plus those patches. A patch that no longer applies to
+a new commit stops the import, to be brought up to date by hand.
+
 The sources are vendored rather than a submodule: a checkout of the whole tree is 1.9 GB, and on a
 case-insensitive file system four of its paths collide, which would leave a submodule permanently
 modified. This takes a sparse, blob-filtered clone of the GitHub mirror instead, which fetches only
@@ -100,6 +104,18 @@ def listed(sys_root: Path) -> list[Path]:
     return files
 
 
+def apply_patches(tree: Path) -> None:
+    """Applies external/openbsd/patches to `tree`, which holds sys/."""
+    for patch in sorted((root / "patches").glob("*.patch")):
+        result = subprocess.run(
+            ["patch", "--silent", "--forward", "-p1", "-d", str(tree), "-i", str(patch)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            sys.exit(f"{patch.name} does not apply:\n{result.stdout}{result.stderr}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?")
@@ -116,6 +132,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         sys_root = fetch(commit, Path(temporary))
         files = listed(sys_root)
+        apply_patches(sys_root.parent)
 
         if arguments.check:
             differing = [

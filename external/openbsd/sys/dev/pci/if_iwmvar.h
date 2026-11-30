@@ -477,6 +477,16 @@ struct iwm_softc {
 	int sc_newstate_pending;
 	int attached;
 
+	/*
+	 * DesktopOS: the INIT firmware iwm_preinit started is still running,
+	 * for iwm_run_init_mvm_ucode to calibrate rather than load again,
+	 * until sc_fw_kept_to ends it (iwm_release_fw). Changed under
+	 * ioctl_rwl.
+	 */
+	int sc_fw_kept;
+	struct timeout sc_fw_kept_to;
+	struct task sc_fw_release_task;
+
 	struct ieee80211_amrr sc_amrr;
 	struct timeout sc_calib_to;
 	struct timeout sc_led_blink_to;

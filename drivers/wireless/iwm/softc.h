@@ -52,5 +52,7 @@ void iwm_add_task(struct iwm_softc *, struct taskq *, struct task *);
 void iwm_power_build_cmd(struct iwm_softc *, struct iwm_node *, struct iwm_mac_power_cmd *);
 int iwm_enable_beacon_filter(struct iwm_softc *, struct iwm_node *);
 int iwm_update_beacon_abort(struct iwm_softc *, struct iwm_node *, int);
+int iwm_umac_scan_abort(struct iwm_softc *);
+int iwm_lmac_scan_abort(struct iwm_softc *);
 
 #endif
