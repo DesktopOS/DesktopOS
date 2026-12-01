@@ -339,9 +339,10 @@ and "GPU: both GTs are set up and their GuCs manage their power". A failure name
 the GuC's start, its status decoded. With the GuC managing RC6, `battery --package` should show the
 graphics energy counter move and idle power not rise.
 
-With submission, each GT's lines should also include "recorded the default render, copy, compute
-contexts and gave them to the GuC" (video decode and video enhancement on GT1), after the full
-load, and "engines ran a batch through the GuC: rcs0 in N us, ..." after SLPC.
+Each GT's lines also include "recorded the default render, copy, compute contexts and gave them
+to the GuC" (video decode and video enhancement on GT1), after the full load, and "engines ran a
+batch through the GuC: rcs0 in 141 us, bcs0 in 85 us, ..." after SLPC (vcs0 and vecs0 took about
+200 us on 2026-12-01).
 
 ## Limitations
 
@@ -351,7 +352,6 @@ load, and "engines ran a batch through the GuC: rcs0 in N us, ..." after SLPC.
   is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
   GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
   registers at a hang, and its log is off.
-- Submission is untried on the laptop.
 - The HuC, the GSC and their interrupts are G8's.
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13

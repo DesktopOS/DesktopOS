@@ -5,8 +5,8 @@ EliteBook 745 G6 has: processor power management, GPU acceleration, panel contro
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
 laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, USB Ethernet,
-Wi-Fi, RAPL, HWP and hybrid placement (P2-P4), and G5a and G5b, the GTs set up with
-their GuCs managing power. G2 and G4, the display driver's own modeset and variable
+Wi-Fi, RAPL, HWP and hybrid placement (P2-P4), and G5a-G5c, the GTs set up with
+their GuCs managing power and running the driver's jobs. G2 and G4, the display driver's own modeset and variable
 refresh, and S1's suspend to idle are built and untried there; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
@@ -241,7 +241,7 @@ amdgpu-shaped.
 | G4 | Built 2026-11-30, untried on the laptop: the timing generator's VMAX stretched to the EDID's 30 Hz and a push per flip ([Variable refresh](intelgpu/README.md#variable-refresh)), `OutputMode`'s minimum refresh rate in the Display protocol, which the compositor asks for wherever a mode offers it, and pacing at each output's own refresh rate, or none with variable refresh ([displays.md](../services/displays.md)) | M |
 | G5a | Built 2026-12-01, and working on the laptop the same day: each GT's identity, forcewake and PAT, the driver's GGTT and system memory, GuC 70.83.0 loaded minimally into both GTs as xe's first load does, the hardware configuration table read, and the command transport buffers enabled ([The GT](intelgpu/README.md#the-gt)) | M |
 | G5b | Built 2026-12-01, and working on the laptop the same day: the MSI and the GT's interrupt tree, the command transport's requests and the GuC's messages, the engines from the fuses and xe 7.4's rule tables for graphics 30.03 and media 30.02 (save-restore and context lists, steering, workarounds), MOCS, power gating, status pages and idle delays, the GuC's full load with the engines' register lists and workaround KLVs, its opt-in features and yield policy, SLPC within the fused range, and RC6 under the GuC ([The GT](intelgpu/README.md#the-gt)) | L |
-| G5c | Built 2026-12-01, untried on the laptop: logical ring contexts, registering and scheduling them through the GuC, the golden contexts recorded on each engine class, a sequence number and user interrupt per job, a store run on every engine, and GGTT invalidation through the GuC ([Submission](intelgpu/README.md#submission)). Resets beyond the GuC's own are not built | L |
+| G5c | Built 2026-12-01, and working on the laptop the same day: logical ring contexts, registering and scheduling them through the GuC, the golden contexts recorded on each engine class, a sequence number and user interrupt per job, a store run on every engine, and GGTT invalidation through the GuC ([Submission](intelgpu/README.md#submission)). Resets beyond the GuC's own are not built | L |
 | G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression after, since flat CCS needs its metadata cleared by the copy engine | L |
 | G7 | The xe native context (commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV; the compositor on the GPU, with tiled scan-out | L |
 | G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
@@ -346,7 +346,7 @@ USB-C adapter on both laptops in the meantime.
    most USB-C adapters, on either laptop. An adapter with no CDC configuration, such as
    ASIX's AX88179, needs a driver of its own.
 4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
-5. **GPU acceleration** (G5-G7), the longest piece; G5a and G5b work.
+5. **GPU acceleration** (G5-G7), the longest piece; G5a-G5c work.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5), starting with an A1 spike since the DSP boot gates everything
    after it.
