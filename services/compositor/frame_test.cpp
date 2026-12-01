@@ -39,7 +39,7 @@ std::unique_ptr<desktop::drawing::Text> titleText;
 
 void openTitleText() {
   titleText = desktop::drawing::Text::open(
-      "Noto Sans", true, desktop::window::pixelsFor(desktop::ui::Appearance{}.caption.size, 240));
+      "Noto Sans", true, desktop::window::emPixels(desktop::ui::Appearance{}.caption.size, 240));
 }
 
 void check(const char *what, bool held) {
@@ -629,7 +629,7 @@ void titleSizes() {
     Frame frame(scale);
     for (uint32_t size = 8; size <= Frame::kLargestTitle; ++size) {
       auto text =
-          desktop::drawing::Text::open("Noto Sans", true, desktop::window::pixelsFor(size, scale));
+          desktop::drawing::Text::open("Noto Sans", true, desktop::window::emPixels(size, scale));
       auto ink = text ? text->metrics().ascent + text->metrics().descent : 0;
       if (!text || ink > frame.caption() + 1) {
         printf("a %u-unit title is %u pixel(s) taller than the caption at %u/120\n", size,

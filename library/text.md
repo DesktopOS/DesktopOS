@@ -25,7 +25,8 @@ Skia's text modules. The decisions come first, then what each part of the system
   a font manager over the installed fonts, `SkShaper` over
   HarfBuzz, `SkUnicode` over ICU, and `SkParagraph` for layout, fallback, ellipsis and hit
   testing. This brings color glyphs and lets Graphite draw text from its glyph atlas. Glyphs use
-  FreeType's normal hinting at whole-pixel positions. Skia types stay inside clients; service
+  FreeType's light hinting, vertical only, at subpixel positions with unrounded advances
+  ([drawing](drawing/README.md#text)). Skia types stay inside clients; service
   protocols carry UTF-8 and nothing of Skia's.
 - **Color emoji** come from a COLRv1 font, `Noto Color Emoji`. Other scripts, among them Arabic,
   Hebrew, the Indic scripts, Thai and CJK, come from the Noto fonts listed in

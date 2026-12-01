@@ -7,24 +7,24 @@ namespace desktop::ui {
 std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint32_t scale,
                                    bool figures, const Font *monospace) {
   std::unique_ptr<Faces> faces(new Faces());
-  auto pixels = window::pixelsFor(size, scale);
+  auto pixels = window::emPixels(size, scale);
   faces->text_ = drawing::Text::open(family, false, pixels);
   faces->tabular_ = drawing::Text::open(family, false, pixels, drawing::Figures::Tabular);
   faces->heading_ = drawing::Text::open(family, true, pixels);
-  faces->display_ = drawing::Text::open(family, true, window::pixelsFor(2 * size, scale),
+  faces->display_ = drawing::Text::open(family, true, window::emPixels(2 * size, scale),
                                         drawing::Figures::Tabular);
   if (!faces->text_ || !faces->tabular_ || !faces->heading_ || !faces->display_) {
     return nullptr;
   }
   if (figures) {
-    faces->figures_ = drawing::Text::open(family, true, window::pixelsFor(kFigureSize, scale));
+    faces->figures_ = drawing::Text::open(family, true, window::emPixels(kFigureSize, scale));
     if (faces->figures_) {
       faces->figureTop_ = faces->figures_->inkTop('0');
     }
   }
   if (monospace) {
     faces->monospace_ = drawing::Text::open(monospace->family, monospace->bold,
-                                            window::pixelsFor(monospace->size, scale));
+                                            window::emPixels(monospace->size, scale));
   }
   faces->scale_ = scale;
   return faces;

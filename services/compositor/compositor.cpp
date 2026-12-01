@@ -895,7 +895,7 @@ std::unique_ptr<desktop::drawing::Text> openTitle(const std::string &family,
 
   // Scaled by screen density, like every other frame measurement.
   return desktop::drawing::Text::open(family, font.bold,
-                                      desktop::window::pixelsFor(font.size, scale));
+                                      desktop::window::emPixels(font.size, scale));
 }
 
 using desktop::compositor::Chrome;

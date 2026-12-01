@@ -53,9 +53,9 @@ void recordedScene() {
       sk_sp<SkPicture> picture;
       {
         auto title =
-            desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(22, scale));
+            desktop::drawing::Text::open("Noto Sans", false, desktop::window::emPixels(22, scale));
         auto body =
-            desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(14, scale));
+            desktop::drawing::Text::open("Noto Sans", false, desktop::window::emPixels(14, scale));
         check(title && body, "recorded scene fonts failed");
         if (!title || !body) {
           return;
@@ -93,9 +93,9 @@ int main(int argc, char **argv) {
   for (bool paths : {false, true}) {
     for (auto scale : {120u, 150u, 180u, 240u}) {
       auto title =
-          desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(22, scale));
+          desktop::drawing::Text::open("Noto Sans", false, desktop::window::emPixels(22, scale));
       auto body =
-          desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(14, scale));
+          desktop::drawing::Text::open("Noto Sans", false, desktop::window::emPixels(14, scale));
       if (!title || !body) {
         return 1;
       }

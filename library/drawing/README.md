@@ -32,7 +32,8 @@ See [composition backends](../../services/windows.md#backends) and the
 
 [`drawing::Text`](../../user-include/drawing/text.h) is one line of text in one font at one size,
 drawn through Skia's text stack ([text](../text.md)). `Text::open` takes a family, bold or regular
-and an em size in pixels, and is null when the family is not installed; a bold the family lacks is
+and an em size in pixels, which need not be whole (`window::emPixels` gives a logical size's at a
+scale exactly), and is null when the family is not installed; a bold the family lacks is
 its nearest style. `draw` shapes the whole string with HarfBuzz, so kerning and ligatures apply and
 right-to-left runs are reordered, and characters the font lacks are drawn from other installed
 fonts. It returns the pen after the text, rounded to a whole pixel, as `measure` does without
@@ -56,8 +57,10 @@ one with an emoji presentation selector (U+FE0F) even when the requested font ha
 character. Emoji are drawn in color from `Noto Color Emoji`, a COLRv1 font that Skia renders through
 FreeType at any size ([fonts](../../fonts/README.md)).
 
-Glyphs are rendered with FreeType's normal hinting, whole-pixel glyph positions, hinted advances
-and grayscale antialiasing. Skia keeps rasterized glyphs in its own cache, so recorded
+Glyphs are rendered with grayscale antialiasing and FreeType's light hinting, which fits them to
+the pixel grid only vertically, so baselines, x-heights and cap heights are crisp. Advances are the
+font's own, unrounded, and glyphs are placed at quarter-pixel positions along the line, so a line's
+width follows its size at every size and scale and only its end is rounded. Skia keeps rasterized glyphs in its own cache, so recorded
 pictures and blobs keep what they draw with after the `Text` is gone.
 
 ### Where fonts are found
@@ -91,7 +94,8 @@ fills and inside outlines under positive axis-aligned canvas scale and translati
 to the nearest device-pixel edge. Strokes use the nearest whole device-pixel width, at least one
 pixel, and the same width on opposite sides. A one-unit rule is one pixel at 125%, two at 150%,
 and two at 200%. Window extents still round outward through `window::pixelsFor`; a frame's
-three-unit border is sized as one extent rather than a multiple of its rounded rule.
+three-unit border is sized as one extent rather than a multiple of its rounded rule. Font sizes are
+not rounded at all: `window::emPixels` gives the em exactly.
 
 Rotation, skew, perspective and nonpositive scales retain logical geometry. Alignment records
 ordinary canvas drawing commands and requires no CPU mapping. Antialiased vector glyphs keep

@@ -24,6 +24,12 @@ constexpr uint32_t pixelsFor(uint32_t logical, uint32_t scale) {
                                kUnitScale);
 }
 
+// Pixels for a font's em of `logical` units: exact rather than rounded, since text is drawn at
+// fractional sizes, and rounding up would make each size a different fraction larger than asked.
+constexpr float emPixels(uint32_t logical, uint32_t scale) {
+  return static_cast<float>(logical) * static_cast<float>(scale) / static_cast<float>(kUnitScale);
+}
+
 // Pixels for a logical position, rounded up as pixelsFor is on either side of zero, so a window's
 // edges keep their order however far it is past the left or top of the screen.
 constexpr int32_t pixelsAt(int32_t logical, uint32_t scale) {

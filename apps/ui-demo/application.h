@@ -141,8 +141,8 @@ private:
       const auto configuration = frame.configuration();
       if (faceScale_ != configuration.scale) {
         scene_.reset();
-        title_ = drawing::Text::open(kFamily, false, window::pixelsFor(22, configuration.scale));
-        body_ = drawing::Text::open(kFamily, false, window::pixelsFor(14, configuration.scale));
+        title_ = drawing::Text::open(kFamily, false, window::emPixels(22, configuration.scale));
+        body_ = drawing::Text::open(kFamily, false, window::emPixels(14, configuration.scale));
         faceScale_ = configuration.scale;
       }
       if (!title_ || !body_) {

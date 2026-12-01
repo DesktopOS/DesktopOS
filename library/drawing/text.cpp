@@ -317,26 +317,29 @@ struct Text::State {
 Text::Text(std::unique_ptr<State> state) : state_(std::move(state)) {}
 Text::~Text() = default;
 
-std::unique_ptr<Text> Text::open(std::string_view family, bool bold, uint32_t pixels,
+std::unique_ptr<Text> Text::open(std::string_view family, bool bold, float pixels,
                                  Figures figures) {
   auto typeface = installedFonts()->matchFamilyStyle(
       std::string(family).c_str(), bold ? SkFontStyle::Bold() : SkFontStyle::Normal());
   return typeface ? open(std::move(typeface), pixels, figures) : nullptr;
 }
 
-std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, uint32_t pixels, Figures figures) {
-  if (!typeface || !pixels) {
+std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, float pixels, Figures figures) {
+  if (!typeface || !(pixels > 0)) {
     return nullptr;
   }
   auto state = std::make_unique<State>();
   state->figures = figures;
 
-  // Skia's defaults: FreeType's normal hinting, whole-pixel glyph positions and hinted advances,
-  // grayscale antialiasing.
+  // Grayscale antialiasing, hinted only vertically, so the baseline, x-height and cap height fall
+  // on whole pixels, with the font's own advances and glyphs placed between pixels, so text is as
+  // wide as its size says at every size and scale. Advances rounded to whole pixels would make Noto
+  // Sans's lines up to about 6% wider at some sizes than others, and space letters unevenly.
   state->font = SkFont(std::move(typeface), static_cast<SkScalar>(pixels));
   state->font.setEdging(SkFont::Edging::kAntiAlias);
-  state->font.setHinting(SkFontHinting::kNormal);
-  state->font.setSubpixel(false);
+  state->font.setHinting(SkFontHinting::kSlight);
+  state->font.setSubpixel(true);
+  state->font.setLinearMetrics(true);
 
   SkFontMetrics measured;
   state->font.getMetrics(&measured);

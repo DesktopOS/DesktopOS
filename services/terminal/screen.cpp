@@ -1798,7 +1798,7 @@ bool Screen::resize() {
   //
   // Recreated rather than kept, since each has one size. Shared metrics keep the grid stable when
   // a program changes weight.
-  auto pixels = desktop::window::pixelsFor(fontSize_, configuration.scale);
+  auto pixels = desktop::window::emPixels(fontSize_, configuration.scale);
   text_ = drawing::Text::open(family_, boldBase_, pixels);
   boldText_ = boldBase_ ? nullptr : drawing::Text::open(family_, true, pixels);
   if (!text_) {

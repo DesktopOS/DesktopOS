@@ -63,12 +63,13 @@ enum class Figures : uint8_t { Default, Tabular };
 class Export Text {
 public:
   // `family` in bold or regular with an em of `pixels`, from installedFonts(). Null if the family
-  // is not installed. A bold the family does not have is its nearest style.
-  static std::unique_ptr<Text> open(std::string_view family, bool bold, uint32_t pixels,
+  // is not installed. A bold the family does not have is its nearest style. The em need not be a
+  // whole number of pixels: window::emPixels gives a logical size's exactly.
+  static std::unique_ptr<Text> open(std::string_view family, bool bold, float pixels,
                                     Figures figures = Figures::Default);
 
   // The same over a typeface already found.
-  static std::unique_ptr<Text> open(sk_sp<SkTypeface> typeface, uint32_t pixels,
+  static std::unique_ptr<Text> open(sk_sp<SkTypeface> typeface, float pixels,
                                     Figures figures = Figures::Default);
 
   ~Text();
@@ -76,7 +77,8 @@ public:
   Text &operator=(const Text &) = delete;
 
   // Draws `text` with its left end at `pen` and returns where it ends, rounded to a whole pixel.
-  // Shaped as a whole, so kerning and ligatures apply and right-to-left runs are reordered.
+  // Shaped as a whole, so kerning and ligatures apply and right-to-left runs are reordered. Its
+  // glyphs fall between pixels as their advances add up; only the end is rounded.
   int32_t draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t baseline,
                SkColor color);
 
