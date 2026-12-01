@@ -95,13 +95,15 @@ copies nothing. The compositor also maps the pages, for the CPU path's raster im
 
 A pass that would draw starts only once no present is queued, and then at the time `Pacing`
 ([pacing.h](compositor/pacing.h)) gives: a margin before the next refresh it can still make,
-predicted from when presents reached the screen. Damage from pointer reports and commits
+predicted from when presents reached the screen, a refresh period apart at the output's own
+refresh rate (60 Hz's where it reports none). Damage from pointer reports and commits
 during a refresh is drawn by that one pass. A pass per report or commit would queue a present
 each, and a commit behind two queued presents would be answered two or three refreshes later,
 so a client that draws a frame per answer, as `ui-demo` does, would run at a half or a third
 of the rate. When nothing has been shown for 250 ms the pass starts at once, and its present
 gives the next prediction. A pass that draws nothing, or one while the display is dark, never
-waits.
+waits, and neither does one on an output lit with variable refresh, which shows each present as
+it comes, so there is no refresh to aim for.
 
 The margin is the costliest of the recent passes plus a guard. A pass's cost is what it took
 the CPU to record and submit and the GPU to draw. The guard stands for what those leave out:
@@ -376,7 +378,10 @@ compositor converts to the 120ths everything below it counts in
 Each entry in `system.display.displays` may also name a mode, its width, height and
 refresh rate, which the display is lit at when it offers it: of that size, at the
 refresh rate nearest the one named. A display without one is lit at its preferred
-mode. `Compositor.outputs` lists the modes each display offers.
+mode. Where the mode offers variable refresh, the display is lit with it: each frame is
+shown when it is drawn, down to the mode's slowest refresh rate when nothing changes
+([display.capnp](../drivers/display.capnp)'s `OutputMode`). `Compositor.outputs` lists the
+modes each display offers.
 
 The space every output shares counts in pixels at the system scale: the seat keeps
 the pointer there, and windows' frames and content are placed there for input. An

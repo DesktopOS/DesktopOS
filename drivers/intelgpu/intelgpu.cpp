@@ -449,6 +449,25 @@ public:
     co_return lit_;
   }
 
+  uint32_t width() const { return layout_.width; }
+  uint32_t height() const { return layout_.height; }
+
+  // Variable refresh on or off, from the next frame while lit, and kept for the next lighting.
+  // With it each flip starts its frame at once, so the panel refreshes as often as the picture
+  // changes, between the EDID's range limits.
+  base::Async<bool> setVariable(bool variable) {
+    if (variable && !plan_.variable) {
+      co_return false;
+    }
+    auto held = co_await lock_.lock();
+    variable_ = variable;
+    if (lit_ && !blanked_) {
+      engine_.setVariable(plan_, variable);
+    }
+    base::logInfo("The panel's refresh is %s.", variable ? "variable" : "fixed");
+    co_return true;
+  }
+
   base::rpc::Handled mode(ModeContext context) override {
     answer(context);
     co_return;
@@ -927,6 +946,18 @@ private:
     plan.transcoder = mode::transcoder(timing);
     plan.fixed = mode::refresh(timing);
 
+    // Variable refresh, as intel_vrr_is_capable allows it on eDP: the sink ignores the MSA's
+    // timing, its EDID gives a range more than 10 Hz wide with continuous frequencies, and the mode
+    // is within it.
+    auto refresh = timing.refreshMillihertz();
+    if ((capabilities[dpcd::kDownstreamPort] & dpcd::kMsaTimingIgnorable) &&
+        parsed->continuousFrequencies && parsed->minimumVerticalHz &&
+        (parsed->maximumVerticalHz > parsed->minimumVerticalHz + 10) &&
+        (refresh >= parsed->minimumVerticalHz * 1000) &&
+        (refresh <= (parsed->maximumVerticalHz + 1) * 1000)) {
+      plan.variable = mode::refresh(timing, parsed->minimumVerticalHz);
+    }
+
     // The CD clock must keep up with two pixels a clock; the driver keeps the one firmware chose.
     auto cdclk = engine.cdclkKhz();
     if (!cdclk || (uint64_t{cdclk} * 2 < timing.pixelClockKhz)) {
@@ -968,11 +999,12 @@ private:
         (uint64_t{plan.pwmPeriod} * std::min(floor, kFloorLimit) + kFloorScale / 2) / kFloorScale);
 
     plan.delays = engine.setupPanelPower(panel ? &panel->power : nullptr);
-    base::logInfo("%s: lighting %ux%u at %u.%03u Hz, %u bits a pixel, over %u lanes at %u kHz (%s "
-                  "index %d); CD clock %u kHz; panel delays %u, %u, %u, %u, %u ms; watermarks "
-                  "%08x, %08x, buffer %08x.",
-                  name.c_str(), timing.width, timing.height, timing.refreshMillihertz() / 1000,
-                  timing.refreshMillihertz() % 1000, plan.bitsPerPixel, plan.link.lanes,
+    auto minimum = plan.variable ? plan.variable->minimumMillihertz : 0;
+    base::logInfo("%s: lighting %ux%u at %u.%03u Hz (variable down to %u.%03u Hz), %u bits a "
+                  "pixel, over %u lanes at %u kHz (%s index %d); CD clock %u kHz; panel delays "
+                  "%u, %u, %u, %u, %u ms; watermarks %08x, %08x, buffer %08x.",
+                  name.c_str(), timing.width, timing.height, refresh / 1000, refresh % 1000,
+                  minimum / 1000, minimum % 1000, plan.bitsPerPixel, plan.link.lanes,
                   plan.link.rateKhz, rateTable ? "rate table" : "link bandwidth",
                   plan.link.rateIndex ? int{*plan.link.rateIndex} : -1, cdclk, plan.delays.powerUp,
                   plan.delays.backlightOn, plan.delays.backlightOff, plan.delays.powerDown,
@@ -1117,14 +1149,18 @@ private:
       co_return "the display engine could not be set up";
     }
     auto refresh = chosen->timing.refreshMillihertz();
-    display::SingleOutput::Description output{.connector = "eDP",
-                                              .builtIn = true,
-                                              .width = chosen->timing.width,
-                                              .height = chosen->timing.height,
-                                              .refreshMillihertz = refresh,
-                                              .edid = edid};
+    auto minimum = chosen->variable ? chosen->variable->minimumMillihertz : 0;
     auto own = std::make_unique<OwnPanel>(executor_, *engine, std::move(*chosen), surfaces, level);
     auto *lighting = own.get();
+    display::SingleOutput::Description output{
+        .connector = "eDP",
+        .builtIn = true,
+        .width = lighting->width(),
+        .height = lighting->height(),
+        .refreshMillihertz = refresh,
+        .edid = edid,
+        .minimumRefreshMillihertz = minimum,
+        .variable = [lighting](bool variable) { return lighting->setVariable(variable); }};
     device_ = std::make_unique<Device>(executor_, std::move(registers), std::move(mapping),
                                        std::move(mmio), std::move(engine), std::move(mappings),
                                        std::move(own), std::move(output));

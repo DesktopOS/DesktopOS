@@ -50,7 +50,8 @@ in [the AMD driver's README](../drivers/amdgpu/README.md).
 [display.capnp](../drivers/display.capnp) is the contract. `Display` is a display engine, one per
 `display/N`: `outputs` describes each output (its connector, whether a display is connected, its
 EDID, the modes it offers, the mode it is lit at, and whether it is a window on a host), `configure` lights, changes and puts out
-outputs all or none, `output` gives a channel speaking `Output`, which carries the per-screen calls,
+outputs all or none, and turns variable refresh on where a mode offers it (`OutputMode`'s minimum
+refresh rate), `output` gives a channel speaking `Output`, which carries the per-screen calls,
 and `accelerator` gives the GPU. `Output.setColor` has an engine that can convert what an output
 shows to its display's colors ([color-proposal.md](color-proposal.md#the-display-engine)). A display taken away puts its output out, and lighting it again is
 the caller's. [display/edid.h](../user-include/display/edid.h) reads EDIDs, and its `identity()`
@@ -59,6 +60,9 @@ display without a serial number. Each output keeps its framebuffer for the drive
 pageset cannot be revoked.
 
 - **FirmwareFb** serves one output, lit at firmware's mode.
+- **IntelGpu** serves the XPS 13's panel as one output at its EDID's preferred mode, which offers
+  variable refresh down to the EDID's slowest rate, 30 Hz on that panel
+  ([Variable refresh](../drivers/intelgpu/README.md#variable-refresh)).
 - **VirtioGpu** serves every scanout its device has, with QEMU's EDIDs.
 - **AmdGpu** serves the panel as output 0 and an output for each connector besides it, which it
   lights on a pipe of its own ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)),
@@ -73,7 +77,9 @@ named by its connector, which `drawing::VulkanDisplay::open` takes by that name.
 
 `Screen` in [compositor.cpp](compositor/compositor.cpp) holds what the desktop shares (workspaces,
 seat, focus, windows) and an `Output` for each output: its channel, framebuffer or swapchain,
-`Scene`, pacing, cursor plane, blanking and wallpaper. A window is in the scene of the output its
+`Scene`, pacing (at its own refresh rate, or none with variable refresh; see
+[Backends](windows.md#backends)), cursor plane, blanking and wallpaper. An output lit at fixed
+refresh whose mode offers variable refresh is lit again with it. A window is in the scene of the output its
 workspace is on, and that output's passes carry its commits and answer them. `Workspaces`
 ([workspaces.h](compositor/workspaces.h)) gives each workspace an output, keeps one shown on each,
 and keeps the records of the sets of displays; `arrangement::arrange`

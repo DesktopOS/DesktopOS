@@ -1609,6 +1609,11 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
     named[identifier] = true;
     auto mode = setting.getMode();
     auto refresh = mode.getRefreshMillihertz();
+    // No mode this driver lights offers variable refresh.
+    if (setting.getLit() && mode.getMinimumRefreshMillihertz()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
     if (identifier == 0) {
       if (!setting.getLit()) {
         context.fail(SystemCallError::kNoCall);

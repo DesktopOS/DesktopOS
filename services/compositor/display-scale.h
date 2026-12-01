@@ -64,15 +64,20 @@ inline uint32_t displayScale(const DisplayFacts &facts, uint32_t fallback) {
   return facts.fromSize ? *facts.fromSize : fallback;
 }
 // A mode a display offers, as Display.outputs lists it. Whether its color is subsampled describes
-// it, and does not tell it from another of the same size and refresh rate.
+// it, and does not tell it from another of the same size and refresh rate. Its minimum refresh rate
+// is the variable refresh the mode offers, or that an output is lit with, zero for fixed refresh;
+// it tells modes apart, so an output lit at fixed refresh is not at the mode that offers variable
+// refresh, and is lit again with it.
 struct DisplayMode {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t refreshMillihertz = 0;
   bool subsampled = false;
+  uint32_t minimumRefreshMillihertz = 0;
   bool operator==(const DisplayMode &other) const {
     return (width == other.width) && (height == other.height) &&
-           (refreshMillihertz == other.refreshMillihertz);
+           (refreshMillihertz == other.refreshMillihertz) &&
+           (minimumRefreshMillihertz == other.minimumRefreshMillihertz);
   }
 };
 

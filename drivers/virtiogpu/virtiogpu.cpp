@@ -2353,7 +2353,8 @@ public:
         auto mode = setting.getMode();
         if (setting.getLit() &&
             (!scanout.connected || (mode.getWidth() != scanout.reportedWidth) ||
-             (mode.getHeight() != scanout.reportedHeight) || mode.getRefreshMillihertz())) {
+             (mode.getHeight() != scanout.reportedHeight) || mode.getRefreshMillihertz() ||
+             mode.getMinimumRefreshMillihertz())) {
           context.fail(desktop::SystemCallError::kInvalid);
           co_return;
         }

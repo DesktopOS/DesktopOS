@@ -168,6 +168,12 @@ struct Edid {
   bool ycbcr422 = false;
   EdidAudio audio;
   EdidColor color;
+  // The vertical refresh rates its display range limits descriptor gives, in hertz, zero where it
+  // has none; and whether its base block says it takes continuous frequencies within them, which
+  // EDID 1.4 asks of a display that takes any refresh in its range, as variable refresh needs.
+  uint32_t minimumVerticalHz = 0;
+  uint32_t maximumVerticalHz = 0;
+  bool continuousFrequencies = false;
 
   bool hasSerial() const { return serialNumber || !serialText.empty(); }
 
@@ -485,6 +491,14 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
         result.serialText = text(descriptor);
       } else if (descriptor[3] == 0xfc) {
         result.name = text(descriptor);
+      } else if (descriptor[3] == 0xfd) {
+        // Range limits: from EDID 1.4, the fourth byte's low bits add 255 to the vertical maximum
+        // and, with it, the minimum, as drm_get_monitor_range reads them.
+        constexpr uint8_t kVerticalMaximumOffset = 0x02;
+        constexpr uint8_t kVerticalMinimumOffset = 0x01;
+        auto offsets = (base[18] == 1) && (base[19] >= 4) ? descriptor[4] : 0;
+        result.minimumVerticalHz = descriptor[5] + ((offsets & kVerticalMinimumOffset) ? 255 : 0);
+        result.maximumVerticalHz = descriptor[6] + ((offsets & kVerticalMaximumOffset) ? 255 : 0);
       }
     }
   }
@@ -495,9 +509,11 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
   constexpr size_t kFeatures = 24;
   constexpr uint8_t kDigital = 0x80;
   constexpr uint8_t kFeatureYcbcr422 = 0x10;
+  constexpr uint8_t kFeatureContinuous = 0x01;
   constexpr uint8_t kCtaYcbcr422 = 0x10;
   auto digital = (base[kVersion] == 1) && (base[kRevision] >= 3) && (base[kVideoInput] & kDigital);
   result.ycbcr422 = digital && (base[kRevision] >= 4) && (base[kFeatures] & kFeatureYcbcr422);
+  result.continuousFrequencies = base[kFeatures] & kFeatureContinuous;
   baseColor(base, digital, result.color);
 
   auto extensions = base[126];

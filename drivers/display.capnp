@@ -25,6 +25,14 @@ struct OutputMode {
   height @1 :UInt32;
   refreshMillihertz @2 :UInt32;
   subsampled @3 :Bool;
+
+  # Variable refresh: each frame shown as soon as it is flushed or presented, rather than at the next
+  # of a fixed cadence, down to this refresh rate, in thousandths of a hertz, when nothing new comes,
+  # and up to refreshMillihertz. Zero where the mode's refresh is fixed. In OutputInfo.modes it is
+  # what the mode offers, which the display and its driver must both take; in OutputInfo.mode it
+  # is nonzero while the output is lit with variable refresh; in OutputSetting.mode it asks for
+  # variable refresh, and must be what the mode offers.
+  minimumRefreshMillihertz @4 :UInt32;
 }
 
 # One output of a display engine: a connector, and the display plugged into it, if any.
@@ -102,7 +110,8 @@ struct OutputSetting {
   identifier @0 :UInt32;
 
   # Lit at `mode`, which must be one of the output's modes; a refresh rate of zero takes the first of
-  # the modes with that size. Unlit, `mode` is ignored.
+  # the modes with that size. A minimum refresh rate asks for variable refresh, which that mode must
+  # offer, and zero for fixed. Unlit, `mode` is ignored.
   lit @1 :Bool;
   mode @2 :OutputMode;
 }
@@ -129,8 +138,8 @@ interface Display {
   output @1 (identifier :UInt32) -> (output :UInt32 $Rpc.handle(channel));
 
   # Lights, changes or puts out the outputs named, all of them or, on a failure, none: kInvalid for
-  # an output the display does not have, one named twice, a mode the output does not offer, or
-  # lighting an output with nothing connected; kOutOfBounds for a combination the engine cannot
+  # an output the display does not have, one named twice, a mode the output does not offer, variable
+  # refresh the mode does not offer, or lighting an output with nothing connected; kOutOfBounds for a combination the engine cannot
   # drive at once; kNoCall for a change the driver cannot make at all, as the firmware framebuffer
   # can neither put its output out nor change its mode. Outputs not named stay as they are, and
   # naming an output as it is changes nothing.

@@ -5,8 +5,8 @@ EliteBook 745 G6 has: processor power management, GPU acceleration, panel contro
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
 laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, USB Ethernet and
-Wi-Fi. G2, the display driver's own modeset, is built and untried there; the rest is a
-plan.
+Wi-Fi. G2 and G4, the display driver's own modeset and variable refresh, are built and
+untried there; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -232,7 +232,7 @@ amdgpu-shaped.
 | G1 | Built 2026-11-30, and working on the laptop the same day: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
 | G2 | Built 2026-11-30, untried on the laptop: [IntelGpu](intelgpu/README.md) lights the panel itself at its EDID's preferred mode, 30 bits a pixel over four lanes at 5.4 Gbps as xe did: the VBT through the OpRegion (panel power sequence, backlight, the eDP child), power wells, DBUF, MBUS and watermarks, the C10 PHY's PLL and drive, DDI, link training, transcoder and pipe, two surfaces in stolen memory flipped at vertical blanks, the panel power sequencer, and DMC 2.31 with DC6 while dark. It reports the EDID and refresh rate. Blanking is panel power off. The CD clock stays firmware's; LOBF, ALPM and FBC are not built. Where it cannot plan the lighting, or with `intelgpu.modeset=0`, it keeps G1's | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
-| G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
+| G4 | Built 2026-11-30, untried on the laptop: the timing generator's VMAX stretched to the EDID's 30 Hz and a push per flip ([Variable refresh](intelgpu/README.md#variable-refresh)), `OutputMode`'s minimum refresh rate in the Display protocol, which the compositor asks for wherever a mode offers it, and pacing at each output's own refresh rate, or none with variable refresh ([displays.md](../services/displays.md)) | M |
 | G5 | The GT: forcewake, steering, workarounds for these steppings, PAT and MOCS, the GGTT, interrupts, GuC loading and submission, SLPC frequency control, both GTs | XL |
 | G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression after, since flat CCS needs its metadata cleared by the copy engine | L |
 | G7 | The xe native context (about 15 commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV and iris | L |

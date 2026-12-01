@@ -49,6 +49,9 @@ int main() {
     check("its identity uses the serial text", dell->identity() == "DEL-D070-TESTSERIAL01");
     check("its size is the preferred timing's millimeters",
           (dell->widthMillimeters == 553) && (dell->heightMillimeters == 311));
+    check("its range limits' vertical rates",
+          (dell->minimumVerticalHz == 56) && (dell->maximumVerticalHz == 86));
+    check("it takes no continuous frequencies", !dell->continuousFrequencies);
 
     // The base block's one detailed timing, then the extension's five.
     check("it has six detailed timings", dell->timings.size() == 6);
@@ -236,6 +239,26 @@ int main() {
                                             (lenovo->color.red == EdidChromaticity{699, 318}) &&
                                             (lenovo->color.green == EdidChromaticity{269, 685}) &&
                                             (lenovo->color.blue == EdidChromaticity{154, 50}));
+  // The XPS 13's panel's range limits, 30 to 120 Hz with continuous frequencies, in the Dell's
+  // range descriptor, and with EDID 1.4's offsets adding 255 to both.
+  {
+    auto edited = base;
+    constexpr size_t kRange = 108;
+    edited[19] = 4;
+    edited[24] |= 0x01;
+    edited[kRange + 5] = 30;
+    edited[kRange + 6] = 120;
+    fixChecksum(edited, 0);
+    auto ranged = parseEdid(edited);
+    check("a panel's range limits", ranged && (ranged->minimumVerticalHz == 30) &&
+                                        (ranged->maximumVerticalHz == 120) &&
+                                        ranged->continuousFrequencies);
+    edited[kRange + 4] = 0x03;
+    fixChecksum(edited, 0);
+    ranged = parseEdid(edited);
+    check("EDID 1.4's range offsets",
+          ranged && (ranged->minimumVerticalHz == 285) && (ranged->maximumVerticalHz == 375));
+  }
   auto deferred = colored({0x01, 0x04, 0xa5, 0x1e, 0x11, 0xff});
   check("a gamma left to an extension reads as none",
         deferred && (deferred->color.gammaHundredths == 0));

@@ -24,13 +24,14 @@ namespace desktop::compositor {
 // whole refresh where starting it too early costs only the difference, so the margin rises at once
 // and falls slowly. A pass that misses its refresh raises it further and holds it there.
 //
-// Refreshes are predicted from when presents reached the screen, since the display reports no
-// refresh rate. Times are microseconds on the monotonic clock. Arithmetic only, so it is tested on
-// the build machine.
+// Refreshes are predicted from when presents reached the screen, a period apart: the output's
+// refresh rate's, or 60 Hz's where it reports none. An output with variable refresh shows each
+// present as it comes, so there is no refresh to aim for and a pass starts at once. Times are
+// microseconds on the monotonic clock. Arithmetic only, so it is tested on the build machine.
 class Pacing {
 public:
-  // The laptop's panel measured 60.1 Hz by its flips; a period slightly long drifts later only
-  // within kTrusted.
+  // The period where the output reports no refresh rate. The HP's panel measured 60.1 Hz by its
+  // flips; a period slightly long drifts later only within kTrusted.
   static constexpr uint64_t kPeriod = 16'667;
 
   // How long after a present was shown its time still predicts refreshes. Past it, a pass starts
@@ -50,7 +51,8 @@ public:
   static constexpr uint64_t kGuard = 1'500;
 
   static constexpr uint64_t kMinimumMargin = 2'500;
-  static constexpr uint64_t kMaximumMargin = kPeriod - 1'000;
+  // The largest margin is a millisecond short of the period.
+  static constexpr uint64_t kMaximumMarginShort = 1'000;
 
   // How many passes the prediction looks back over: half a second at 60 Hz, so a whole-screen pass
   // keeps the margin up through what usually follows one.
@@ -72,10 +74,21 @@ public:
     uint64_t refresh = 0;
   };
 
+  // The output's refresh rate in thousandths of a hertz, zero for none, and whether it is variable.
+  void setRefresh(uint32_t refreshMillihertz, bool variable) {
+    period_ = refreshMillihertz ? std::max<uint64_t>(1'000'000'000ull / refreshMillihertz, 2'000)
+                                : kPeriod;
+    variable_ = variable;
+    margin_ = std::clamp(margin_, kMinimumMargin, maximumMargin());
+  }
+
+  uint64_t period() const { return period_; }
+  uint64_t maximumMargin() const { return std::max(period_ - kMaximumMarginShort, kMinimumMargin); }
+
   // A present reached the screen, as reported at `at`.
   void shown(uint64_t at) {
     if (refresh_ && (at >= refresh_) && (at - refresh_ <= kTrusted)) {
-      auto predicted = refresh_ + (at - refresh_ + kPeriod / 2) / kPeriod * kPeriod;
+      auto predicted = refresh_ + (at - refresh_ + period_ / 2) / period_ * period_;
       if ((at >= predicted) && (at - predicted <= kLatency)) {
         refresh_ = predicted;
         return;
@@ -95,7 +108,7 @@ public:
     for (auto recent : costs_) {
       peak = std::max(peak, recent);
     }
-    auto wanted = std::clamp(peak + kGuard, kMinimumMargin, kMaximumMargin);
+    auto wanted = std::clamp(peak + kGuard, kMinimumMargin, maximumMargin());
 
     if (wanted > margin_) {
       margin_ = wanted;
@@ -119,22 +132,22 @@ public:
   // Whether a pass aimed at `refresh` missed it, going by when its present was reported at `at`,
   // and raises the margin if it did. One aimed at nothing cannot miss.
   bool landed(uint64_t refresh, uint64_t at) {
-    if (!refresh || (at <= refresh + kPeriod / 2)) {
+    if (!refresh || (at <= refresh + period_ / 2)) {
       return false;
     }
-    margin_ = std::min(margin_ + kMissPenalty, kMaximumMargin);
+    margin_ = std::min(margin_ + kMissPenalty, maximumMargin());
     hold_ = kMissHold;
     quiet_ = 0;
     return true;
   }
 
   // When a pass for damage that arrived at `now` should start: the margin before the first
-  // predicted refresh it can still make, or `now` with nothing to predict from.
+  // predicted refresh it can still make, or `now` with nothing to predict from or variable refresh.
   Plan plan(uint64_t now) const {
-    if (!refresh_ || (now < refresh_) || (now - refresh_ > kTrusted)) {
+    if (variable_ || !refresh_ || (now < refresh_) || (now - refresh_ > kTrusted)) {
       return {now, 0};
     }
-    auto refresh = refresh_ + (now - refresh_ + margin_ + kPeriod - 1) / kPeriod * kPeriod;
+    auto refresh = refresh_ + (now - refresh_ + margin_ + period_ - 1) / period_ * period_;
     return {refresh - margin_, refresh};
   }
 
@@ -148,6 +161,8 @@ public:
   uint64_t margin() const { return margin_; }
 
 private:
+  uint64_t period_ = kPeriod;
+  bool variable_ = false;
   uint64_t refresh_ = 0;
   uint64_t margin_ = kInitialMargin;
   std::array<uint64_t, kWindow> costs_{};

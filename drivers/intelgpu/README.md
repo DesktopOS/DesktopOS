@@ -2,8 +2,8 @@
 
 `IntelGpu` drives the Xe3 graphics of the Dell XPS 13 DX13260's Wildcat Lake processor
 (`8086:fd80`, display version 30.02), so far its display: the built-in eDP panel, which the driver
-lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)), with its
-backlight and blanking. It runs nothing on the GPU.
+lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)) with variable
+refresh (G4), its backlight and blanking. It runs nothing on the GPU.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
@@ -11,8 +11,8 @@ at 5.4 Gbps, and its DPMS off and on. Where the trace and Linux 7.4's source dif
 follows the trace, which is what ran on this machine.
 
 G1, the first step, kept the plane firmware lit and added its backlight and blanking; it worked on
-the laptop on 2026-11-30. G2 was built the same day and is **untried on the laptop**; what its log
-should show is under [On the laptop](#on-the-laptop).
+the laptop on 2026-11-30. G2 and G4 were built the same day and are **untried on the laptop**;
+what the log should show is under [On the laptop](#on-the-laptop).
 
 ## Binding
 
@@ -102,6 +102,25 @@ it, so nothing tears and a caller drawing a frame per flush draws one per refres
 scanned out within 100 ms is logged. The output reports the panel's EDID and its preferred
 timing's refresh rate.
 
+## Variable refresh
+
+G4. From display 30 the variable refresh timing generator times every frame: a frame lasts from
+VMIN to VMAX lines, ending at the flip line once a frame has been pushed. At fixed refresh all
+three are the mode's vertical total. Where the panel can take variable refresh, as Linux's
+`intel_vrr_is_capable` decides for eDP (the sink ignores the MSA's timing, DPCD 007h bit 6, and
+its EDID's range limits are more than 10 Hz apart with continuous frequencies, and hold the mode's
+refresh rate), the mode is offered with a minimum refresh rate: the EDID's, 30 Hz on the XPS 13,
+whose frames reach the 6,776 lines `intel_vrr_compute_vmax` gives. `Display.configure` with that
+minimum turns it on, and the compositor asks for it wherever it is offered. Then VMAX is that
+frame length, each flip writes TRANS_PUSH's send bit after the plane's surface so its frame starts
+at once, and package C states lose their line time (LNL_PKG_C_LATENCY's none, as xe writes with
+variable refresh). So the panel refreshes as often as the picture changes, up to 120 Hz, and at 30
+Hz while it is still. The link's DOWNSPREAD_CTRL asks the sink to ignore the MSA's timing at every
+training, as xe's did, so turning variable refresh on or off takes no modeset, as Linux's fastset
+does it. The setting is kept across blanking.
+
+The mode is offered without variable refresh when the driver keeps firmware's lighting.
+
 ## The backlight
 
 The PWM's period is firmware's, or the VBT's frequency in cycles of the 38.4 MHz clock (192000,
@@ -161,12 +180,18 @@ over 4 lanes at 540000 kHz (rate table index 6); CD clock 288000 kHz; panel dela
 firmware's picture". The screen goes dark for about a second at the bind, as it does under Linux's
 probe.
 
+Then the compositor's "Lit output 0 at 2560x1600, 120.001 Hz, variable down to 30.000 Hz" and
+the driver's "The panel's refresh is variable"; `displays` lists the mode with "variable down to
+30.000 Hz". Under Linux with variable refresh on, the trace shows VMAX 0x1a77 written and TRANS_PUSH
+sent; a still screen should refresh at 30 Hz, which a camera or the frame counter (PIPE_FRMCOUNT,
+0x70040) shows.
+
 If the panel stays dark, the error before the last line says which step failed. Booting with
 `intelgpu.modeset=0` keeps firmware's lighting instead.
 
 ## Limitations
 
-- **All of G2 is untried on the laptop.** QEMU has no Intel GPU; the host tests check the
+- **All of G2 and G4 is untried on the laptop.** QEMU has no Intel GPU; the host tests check the
   arithmetic against xe's values, and the sequences follow its trace.
 - Suspend is refused: waking needs the engine's global state set up again (the DMC reloaded, the
   CD clock and DBUF checked), which S1 adds.

@@ -10965,6 +10965,7 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
   wanted.setWidth(mode.width);
   wanted.setHeight(mode.height);
   wanted.setRefreshMillihertz(mode.refreshMillihertz);
+  wanted.setMinimumRefreshMillihertz(mode.minimumRefreshMillihertz);
   auto configured = co_await request.send();
   if (configured.status() == desktop::SystemCallError::kNoCall) {
     // A driver that cannot light this output, or not at this mode, as the AMD driver cannot light
@@ -10977,8 +10978,16 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
                             mode.height, static_cast<long>(configured.status()));
     co_return false;
   }
-  desktop::base::logInfo("Lit output %u at %ux%u, %u.%03u Hz.", identifier, mode.width, mode.height,
-                         mode.refreshMillihertz / 1000, mode.refreshMillihertz % 1000);
+  if (mode.minimumRefreshMillihertz) {
+    desktop::base::logInfo("Lit output %u at %ux%u, %u.%03u Hz, variable down to %u.%03u Hz.",
+                           identifier, mode.width, mode.height, mode.refreshMillihertz / 1000,
+                           mode.refreshMillihertz % 1000, mode.minimumRefreshMillihertz / 1000,
+                           mode.minimumRefreshMillihertz % 1000);
+  } else {
+    desktop::base::logInfo("Lit output %u at %ux%u, %u.%03u Hz.", identifier, mode.width,
+                           mode.height, mode.refreshMillihertz / 1000,
+                           mode.refreshMillihertz % 1000);
+  }
   co_return true;
 }
 
@@ -10986,8 +10995,8 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
 std::vector<desktop::compositor::DisplayMode> modesOf(::OutputInfo::Reader described) {
   std::vector<desktop::compositor::DisplayMode> modes;
   for (auto mode : described.getModes()) {
-    modes.push_back(
-        {mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(), mode.getSubsampled()});
+    modes.push_back({mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(),
+                     mode.getSubsampled(), mode.getMinimumRefreshMillihertz()});
   }
   return modes;
 }
@@ -11117,7 +11126,8 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       }
       auto lit = described.getMode();
       desktop::compositor::DisplayMode mode{lit.getWidth(), lit.getHeight(),
-                                            lit.getRefreshMillihertz()};
+                                            lit.getRefreshMillihertz(), lit.getSubsampled(),
+                                            lit.getMinimumRefreshMillihertz()};
       if (auto *known = outputFor(identifier)) {
         // Another display on a lit output is another set of displays.
         known->connector = described.getConnector().cStr();
@@ -11128,6 +11138,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         known->colorTransform = described.getColorTransform();
         known->modes = std::move(offered);
         known->mode = mode;
+        known->pacing.setRefresh(mode.refreshMillihertz, mode.minimumRefreshMillihertz != 0);
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
         if (auto identity = identityOf(described);
             identity != known->identity || builtIn != known->builtIn) {
@@ -11167,6 +11178,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.colorTransform = described.getColorTransform();
       output.modes = std::move(offered);
       output.mode = mode;
+      output.pacing.setRefresh(mode.refreshMillihertz, mode.minimumRefreshMillihertz != 0);
       output.scale = scaleFor(output);
       output.color = colorFor(output);
       desktop::base::logInfo("Output %u (%s) shows %s.", identifier,

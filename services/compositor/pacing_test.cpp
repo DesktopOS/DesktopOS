@@ -156,16 +156,39 @@ int main() {
   {
     Pacing pacing;
     drawMany(pacing, 100'000, 1);
-    check("the margin never reaches the whole period", pacing.margin() == Pacing::kMaximumMargin);
+    check("the margin never reaches the whole period", pacing.margin() == Pacing().maximumMargin());
     for (auto miss = 0; miss < 20; ++miss) {
       pacing.landed(kRefresh, kRefresh + Pacing::kPeriod);
     }
-    check("nor do misses take it past the maximum", pacing.margin() == Pacing::kMaximumMargin);
+    check("nor do misses take it past the maximum", pacing.margin() == Pacing().maximumMargin());
 
     Pacing cheap;
     drawMany(cheap, 0, Pacing::kSettle * 80);
     check("the margin stops at its minimum", cheap.margin() >= Pacing::kMinimumMargin);
     check("and reaches it", cheap.margin() < Pacing::kMinimumMargin + Pacing::kBand);
+  }
+
+  // An output that reports 120 Hz is paced at its period, and one with variable refresh not at all.
+  {
+    Pacing pacing;
+    pacing.setRefresh(120'000, false);
+    constexpr uint64_t kPeriod120 = 8'333;
+    check("120 Hz's period", pacing.period() == kPeriod120);
+    check("120 Hz's largest margin", pacing.maximumMargin() == kPeriod120 - 1'000);
+    pacing.shown(kShown);
+    check("a pass aims at the next 120 Hz refresh",
+          pacing.plan(kShown + 1).refresh == kShown + kPeriod120);
+    check("a present a 120 Hz refresh late is a miss",
+          pacing.landed(kShown + kPeriod120, kShown + 2 * kPeriod120));
+
+    Pacing variable;
+    variable.setRefresh(120'000, true);
+    variable.shown(kShown);
+    auto plan = variable.plan(kShown + 1);
+    check("variable refresh starts a pass at once", (plan.start == kShown + 1) && !plan.refresh);
+    check("and gives no deadline", variable.deadline(kShown + 1) == 0);
+    variable.setRefresh(0, false);
+    check("no refresh rate is 60 Hz's period", variable.period() == Pacing::kPeriod);
   }
 
   if (failures) {
