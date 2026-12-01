@@ -24,6 +24,7 @@ namespace desktop::compositor {
 // the client library, and are imported into this namespace here.
 using desktop::window::kUnitScale;
 using desktop::window::logicalAt;
+using desktop::window::logicalCovering;
 using desktop::window::logicalFor;
 using desktop::window::pixelsAt;
 using desktop::window::pixelsFor;

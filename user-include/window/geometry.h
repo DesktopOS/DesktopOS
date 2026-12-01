@@ -39,6 +39,14 @@ constexpr uint32_t logicalFor(uint32_t pixels, uint32_t scale) {
                     : static_cast<uint32_t>((static_cast<uint64_t>(pixels) * kUnitScale) / scale);
 }
 
+// Logical units for a pixel extent, rounded up, so the logical size's pixels cover it: for what
+// must reach the far edge of an output, as the panel does, at the cost of up to a unit past it.
+constexpr uint32_t logicalCovering(uint32_t pixels, uint32_t scale) {
+  return scale == 0 ? 0
+                    : static_cast<uint32_t>(
+                          (static_cast<uint64_t>(pixels) * kUnitScale + scale - 1) / scale);
+}
+
 // Logical units for a pixel position, rounded down as logicalFor is on either side of zero.
 constexpr int32_t logicalAt(int32_t pixels, uint32_t scale) {
   if (scale == 0) {

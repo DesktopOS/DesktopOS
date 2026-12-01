@@ -1479,6 +1479,13 @@ int main() {
   check("and down past the left", logicalAt(-105, 125) == -101);
   checkValue("1920 pixels at 1.5", logicalFor(1920, 180), 1280);
   checkValue("a scale of nothing", logicalFor(1920, 0), 0);
+  // 2560 pixels at 1.75 is 1462.9 units: rounded down, its pixels stop one short of the edge, and
+  // rounded up, they reach it.
+  using desktop::compositor::logicalCovering;
+  checkValue("2560 pixels at 1.75 rounded down", pixelsFor(logicalFor(2560, 210), 210), 2559);
+  checkValue("2560 pixels at 1.75 covered", logicalCovering(2560, 210), 1463);
+  checkValue("covering pixels that divide", logicalCovering(2560, 240), 1280);
+  checkValue("covering at a scale of nothing", logicalCovering(1920, 0), 0);
 
   // Rectangles.
   {

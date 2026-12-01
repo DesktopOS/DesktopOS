@@ -7071,7 +7071,8 @@ Screen::targetAt(uint32_t key, uint32_t window, int32_t x, int32_t y, Rectangle 
   const auto &output = outputAt(key);
   auto scale = output.scale;
   auto area = target->area.meet(
-      {0, 0, desktop::compositor::logicalFor(output.scene.output().width, scale), kPanelHeight});
+      {0, 0, desktop::compositor::logicalCovering(output.scene.output().width, scale),
+       kPanelHeight});
   auto left = pixelsAt(area.x, scale);
   auto top = pixelsAt(area.y, scale);
   shown = {left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
@@ -7300,7 +7301,9 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     // output's.
     auto inShared = false;
     if (entry.panelOutput) {
-      area = {0, 0, width, reserved};
+      // As wide as covers the output's last pixel, which a width rounded down would leave to the
+      // wallpaper; the output crops what is past it.
+      area = {0, 0, desktop::compositor::logicalCovering(scene.output().width, scale), reserved};
     } else if (const auto *overlay = overlayFor(identifier)) {
       // A menu follows its owner's icon, which a tab joining or leaving the stack moves. The owner
       // was made first, so this arrangement has already placed it.
@@ -7320,12 +7323,20 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     // neighbors meet without overlapping and each draws its own part of the splitter between them.
     // An overlay's area is in the shared logical units, so its corner goes through the shared pixel
     // space (overlayArea).
+    // A tile on the workspace's right or bottom edge reaches the output's, past the whole logical
+    // units the workspace was rounded down to.
     auto left = pixelsAt(area.x, scale);
     auto top = pixelsAt(area.y, scale);
+    auto right = area.right() >= static_cast<int32_t>(width)
+                     ? static_cast<int32_t>(scene.output().width)
+                     : pixelsAt(area.right(), scale);
+    auto bottom = area.bottom() >= static_cast<int32_t>(height)
+                      ? static_cast<int32_t>(scene.output().height)
+                      : pixelsAt(area.bottom(), scale);
     desktop::compositor::Bounds sceneFrame{
         inShared ? overlayArea(output, area)
-        : tiled ? Rectangle{left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
-                            static_cast<uint32_t>(pixelsAt(area.bottom(), scale) - top)}
+        : tiled ? Rectangle{left, top, static_cast<uint32_t>(right - left),
+                            static_cast<uint32_t>(bottom - top)}
                 : Rectangle{left, top, pixelsFor(area.width, scale), pixelsFor(area.height, scale)},
         shared};
     auto fullscreen = workspace && workspace->fullScreen() == identifier;

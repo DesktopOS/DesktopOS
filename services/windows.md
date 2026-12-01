@@ -350,8 +350,12 @@ suite's display test had flushed its test picture, and as soon as `vkpresent` an
 Window dimensions and input coordinates use logical units. Scale is an integer in
 120ths: 120 means 1.0, 180 means 1.5 and 240 means 2.0. Buffer dimensions and damage
 use pixels. Use the shared conversion helpers so allocation and rendering agree
-on rounding. Placement uses whole logical units; output pixels outside the
-rounded logical extent remain background.
+on rounding. Placement uses whole logical units, and an output's logical size is
+rounded down, so at a fractional scale the output can have up to a unit of pixels
+past it on the right and bottom. Tiles on those edges, and fullscreen windows,
+reach the output's last pixel; the panel is as many whole units wide as
+reach it (`window::logicalCovering`), and the output crops the fraction of a unit
+past its edge.
 
 Clients report the scale they rendered at. When it differs from the output scale,
 the compositor resamples. The Terminal sizes its text again at the configured
