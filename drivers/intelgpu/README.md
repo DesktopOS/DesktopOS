@@ -138,6 +138,15 @@ into the surface on the screen and lights the panel again, which takes the panel
 power-up delays, about 0.7 seconds on the XPS 13. While dark, with the DMC loaded, DC6 is allowed,
 and with pipe A's well and PG2 off the DMC can enter it.
 
+## Suspending
+
+A suspend to idle, the XPS 13's only sleep, keeps the display engine powered and as it was. The
+driver darkens the panel as [Blanking](#blanking) does, as Linux turns the display off for
+s2idle, so the engine reads no memory while the machine sleeps, with DC6 allowed. Flushes
+meanwhile only gather their rectangles. Waking lights the panel again with the whole frame,
+unless it was blanked, about 0.7 seconds as unblanking takes. Firmware's lighting, kept by the
+fallback, stays as it is through a suspend to idle. A suspend to RAM is refused.
+
 ## The display microcontroller
 
 The DMC saves and restores the display engine across DC5 and DC6. The driver reads
@@ -193,8 +202,9 @@ If the panel stays dark, the error before the last line says which step failed. 
 
 - **All of G2 and G4 is untried on the laptop.** QEMU has no Intel GPU; the host tests check the
   arithmetic against xe's values, and the sequences follow its trace.
-- Suspend is refused: waking needs the engine's global state set up again (the DMC reloaded, the
-  CD clock and DBUF checked), which S1 adds.
+- Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
+  DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13
+  never suspends that way.
 - The CD clock is firmware's. A mode needing more than it carries is not lit by the driver.
 - PSR and Panel Replay stay off, as Linux keeps them on this panel. Linux also keeps the link off
   between frames (LOBF, with AUX-less ALPM) and compresses the plane (FBC); neither is built, so

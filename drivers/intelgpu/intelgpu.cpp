@@ -223,10 +223,13 @@ struct Plane {
   uint64_t physical = 0;
 };
 
-// The panel's Output, either way it is lit, and what it lets go of when a caller's channel ends.
+// The panel's Output, either way it is lit, what it lets go of when a caller's channel ends, and
+// what it does as the machine suspends to idle and wakes.
 class PanelOutput : public rpc::Output::Service {
 public:
   virtual void forget(const base::rpc::Server &caller) = 0;
+  virtual base::Async<bool> suspend() { co_return true; }
+  virtual base::Async<bool> resume() { co_return true; }
 };
 
 // The panel as firmware lit it, the driver's first step and its fallback: the copy callers draw
@@ -468,6 +471,33 @@ public:
     co_return true;
   }
 
+  // Suspending to idle darkens the panel as blanking does, as Linux turns the display off for
+  // s2idle, so the engine reads no memory until the machine wakes; flushes meanwhile only gather
+  // their rectangles. Waking lights it again with the whole frame unless it was blanked.
+  base::Async<bool> suspend() override {
+    auto held = co_await lock_.lock();
+    suspended_ = true;
+    if (lit_) {
+      co_await engine_.darken(plan_);
+      lit_ = false;
+    }
+    co_return true;
+  }
+
+  base::Async<bool> resume() override {
+    auto held = co_await lock_.lock();
+    suspended_ = false;
+    if (!blanked_ && !lit_) {
+      damage(Damage{0, 0, layout_.width, layout_.height});
+      copyPending(front_);
+      lit_ = co_await engine_.light(plan_, front_, duty(), variable_);
+      if (!lit_) {
+        base::logError("The panel did not light again after the machine woke.");
+      }
+    }
+    co_return true;
+  }
+
   base::rpc::Handled mode(ModeContext context) override {
     answer(context);
     co_return;
@@ -493,7 +523,7 @@ public:
         damage(Damage{rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
                       rectangle.getHeight()});
       }
-      if (lit_ && !blanked_) {
+      if (lit_ && !blanked_ && !suspended_) {
         auto back = 1 - front_;
         copyPending(back);
         if (co_await engine_.flip(plan_, back, kFlipLimit)) {
@@ -524,7 +554,10 @@ public:
   base::rpc::Handled blank(BlankContext context) override {
     auto blanked = context.params().getBlanked();
     auto held = co_await lock_.lock();
-    if (blanked != blanked_) {
+    if ((blanked != blanked_) && suspended_) {
+      // Waking decides: the panel lights then only if it is not blanked.
+      blanked_ = blanked;
+    } else if (blanked != blanked_) {
       blanked_ = blanked;
       if (blanked) {
         if (lit_) {
@@ -653,6 +686,7 @@ private:
   uint16_t level_;
   bool lit_ = false;
   bool blanked_ = false;
+  bool suspended_ = false;
   bool variable_ = false;
   unsigned lateFlips_ = 0;
   std::vector<WatchContext> watchers_;
@@ -681,11 +715,24 @@ public:
     co_return;
   }
 
-  // Refused: waking needs the display engine's global state set up again (the DMC reloaded and the
-  // CD clock and DBUF checked), which S1 in drivers/xps13-proposal.md adds. The XPS 13 cannot
-  // suspend to RAM, so nothing asks yet.
+  // To idle, which keeps the display engine powered and as it was: the panel darkened, as Linux
+  // turns the display off for s2idle, and lit again on waking. To RAM is refused: waking from it
+  // needs the engine's global state set up again (the DMC reloaded, the CD clock and DBUF checked),
+  // which the driver does not do, and the XPS 13 never suspends that way. Firmware's lighting, kept
+  // by the fallback, stays as it is through a suspend to idle.
   base::rpc::Handled suspend(SuspendContext context) override {
-    context.fail(SystemCallError::kNotFound);
+    if (!context.params().getIdle()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    (void)co_await panel_->suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    (void)co_await panel_->resume();
+    context.reply();
     co_return;
   }
 
