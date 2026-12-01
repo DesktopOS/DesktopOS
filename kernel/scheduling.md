@@ -405,10 +405,31 @@ big and the rest little, and checks that a background spinner ran on the little 
 that a normal spinner ran on the big half once it had run for 150 ms, and that an
 interactive thread woke on the big half, each at least nine times in ten.
 
+## Placement on the XPS 13
+
+Measured 2026-12-01 on the XPS 13 DX13260, on battery with the processors favoring
+battery life with balance and the display at half brightness: `battery --package
+--sample 60` at an idle desktop, and `battery --package --sample 20` with each job
+running, on one boot with placement and one with `hybrid=0`.
+
+| Load | Placement | `hybrid=0` |
+|---|---|---|
+| Idle | 0.58 W | 0.57 W |
+| `nice -n 19 yes \| nice -n 19 wc -c` | 5.40 W; CPUs 0-1 idle | 6.11 W; CPU 3 busy, CPU 0 about 14% |
+| `yes \| wc -c` | 15.88 W; CPU 1 busy | 6.18 W; CPU 3 busy, CPU 0 about 14% |
+
+Package power, the mean over the sample. The background job saves 0.7 W by keeping off
+the P-cores. The normal job's busy thread moved to CPU 1, the favored core, where the
+package drew about 17.4 W for 7 s and then 14.96 W, held at the firmware's 15 W PL1
+([drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)): one P-core
+at its highest performance needs more than the package's sustained limit. How much
+more work the P-core did for 2.6 times the power was not measured.
+
 ## Placement's limits
 
 - Kind and capacity decide, not energy. Nothing estimates what running a thread on
-  either kind costs, and how much placement saves has not been measured.
+  either kind costs; above, a busy normal thread on a P-core drew 2.6 times the power
+  it did on an E-core.
 - Utilization is weighted by capacity, not by the frequency a processor ran at, so a
   thread on a processor HWP has slowed counts as busy as one at full speed.
 - Device interrupts go where their drivers asked, as before, so one can still wake a
