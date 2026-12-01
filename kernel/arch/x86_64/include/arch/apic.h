@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <kernel/kernel.h>
 #include <vector>
@@ -163,6 +164,10 @@ uint32_t readIoApicIrq(int irq);
 // the controllers. See arch/x86_64/sleep.cpp.
 void saveIoApics();
 void restoreIoApics();
+
+// Masks every line saveIoApics recorded except `keep`, for suspending to idle, which only the kept
+// lines may end; restoreIoApics puts them back.
+void maskIoApicsExcept(const uint32_t *keep, size_t count);
 
 extern volatile uint32_t *ApicBase;
 extern uint32_t ApicCyclesInOneMillisecond;

@@ -506,10 +506,18 @@ fixed power button; the Embedded Controller's query `_Q10` notifies `HIDD` with
 interpreter. The Device Manager calls it once every device is suspended; the order
 around it is in [services/power.md](../power.md#suspending).
 
-1. Firmware whose FADT sets the Low Power S0 Idle flag sleeps by suspending to
-   idle and is taken not to offer S3, whatever `\_S3_` says, and the call fails with
-   `kNoCall`. Otherwise `AcpiGetSleepTypeData` reads `\_S3_`; firmware without it
-   does not offer the state, and the call fails the same way.
+`sleepState` says first how the machine sleeps, which the Device Manager asks
+before it suspends anything, so drivers know. Firmware whose FADT sets the Low
+Power S0 Idle flag sleeps by suspending to idle and is taken not to offer S3,
+whatever `\_S3_` says: the Dell XPS 13 DX13260's DSDT hard-codes `\_S3_` on, and
+Linux's S3 there never woke. `sleep=idle` on the boot command line suspends to
+idle on any machine, which is how QEMU tests it. Otherwise the machine suspends
+to RAM if `AcpiGetSleepTypeData` reads `\_S3_`, and cannot sleep without it;
+`suspend` then fails with `kNoCall`.
+
+### To RAM
+
+1. `\_S3_` is read for the sleep type values.
 2. The wake devices are armed: every lid (`PNP0C0D`) and power and sleep button
    device (`PNP0C0C`, `PNP0C0E`) whose `_PRW` names an event that can wake from S3,
    and a device for each PCI function in `wakers`, which its bus has armed to signal
@@ -548,7 +556,39 @@ A button the FADT declares a fixed event needs no arming: its enable bit stays s
 through the sleep, and the press that wakes the machine is cleared by
 `AcpiLeaveSleepState` rather than reported.
 
-The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid. Its
+### To idle
+
+Suspending to idle runs no `_PTS` or `_WAK`, as Linux runs none: the machine
+stays in S0 and the firmware is told through the LPS0 device instead.
+
+1. The wake devices are found as for S3, from any `_PRW`, since every one can
+   wake from S0, and armed the same way with `_DSW(1, 0, 3)`. Their events are
+   also enabled, since no sleep state switches ACPICA's events over; the events
+   the machine runs with stay enabled too, and end the sleep briefly when they
+   fire, where Linux disables them.
+2. The LPS0 device (`INT33A1`, or `PNP0D80`) is told, by the functions its `_DSM`
+   supports under Intel's UUID and Microsoft's, in Linux's order: display off,
+   Microsoft's modern standby entry, then entry. The LPIT's residency counters in
+   memory, such as the PMC's `SLP_S0` counter, are read.
+3. The kernel's `systemSuspendToIdle` suspends the machine
+   ([kernel/suspend.md](../../kernel/suspend.md#suspending-to-idle)), leaving
+   unmasked the SCI's line and the wired lines of the devices that asked to wake
+   it, which the Device Manager passes (the i8042's, for a keyboard).
+4. When it returns, an interrupt from a device line ends the sleep. The SCI ends
+   it only for a reason to stay awake: the service waits for the interrupt thread
+   to handle the interrupt and for the queries and notifications it starts to run,
+   then stays awake for a press of the power or sleep button, as a fixed event or
+   the Intel HID device's `0xCE`, a device's wake notification (`0x02`), or the lid
+   opening. Anything else, such as a battery's report, suspends again.
+5. The LPS0 device is told the reverse (exit, Microsoft's modern standby exit,
+   display on), the wake devices are disarmed, and the log says how long the
+   machine slept, how often it woke, what woke it last, and the share of the
+   sleep the package spent in its deepest state and each LPIT counter counted,
+   which says how far the platform got toward S0ix.
+
+The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid, and no
+LPS0 device or LPIT, so with `sleep=idle` it suspends to idle telling the
+firmware nothing. Its
 namespace gives its xHCI and host bridge no `_PRW`, so a function asked to wake would
 only be logged, though PciBus asks for none: QEMU's xHCI cannot signal a PME from D3. On the HP
 EliteBook 745 G6 the DSDT has `\_S3_`, and Linux reported S0, S3, S4 and S5

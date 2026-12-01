@@ -234,8 +234,10 @@ it is untried on the laptop.
 
 ## Suspend and resume
 
-Suspending to RAM removes power from every device; [services/power.md](../services/power.md#suspending)
-has the sequence. The Device Manager sends `DeviceProvider.suspend` to every bound
+Suspending to RAM removes power from every device; suspending to idle, the way machines
+such as the Dell XPS 13 DX13260 sleep, keeps it on, and `DeviceProvider.suspend`'s
+`idle` says which. [services/power.md](../services/power.md#suspending) has the
+sequence. The Device Manager sends `DeviceProvider.suspend` to every bound
 device one at a time, children before their buses and devices before their
 [suppliers](#starting-devices), and `DeviceProvider.resume` after waking to each as
 soon as its bus and supplier have resumed, alongside the others. The contract is in
@@ -244,7 +246,9 @@ work in progress, stops the device's DMA and interrupts and keeps what resume ne
 until resume, requests are held, not failed; resume brings the device back to how
 suspend left it and lets the held work through. The default answer, `kNotFound`, says
 the driver cannot bring its device back, and refuses the suspend for the whole
-machine. A resume that fails is logged and counted in the suspend's reply, and the
+machine. A driver that cannot bring its device back from RAM may still accept a suspend
+to idle, which leaves the device as it was unless the driver powers it down: FirmwareFb
+does. A resume that fails is logged and counted in the suspend's reply, and the
 suite's suspend tests fail on it; see
 [services/power.md](../services/power.md#suspending).
 

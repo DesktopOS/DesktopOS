@@ -94,25 +94,31 @@ the register documentation. The aarch64 path runs on every headless test run.
 
 ## Suspending
 
-`suspend` suspends the machine to RAM (ACPI S3) and replies once it has woken.
-Nothing is ended: programs keep running up to the sleep and carry on after it.
+`suspend` suspends the machine and replies once it has woken: to RAM (ACPI S3),
+or to idle on a machine whose firmware says it sleeps that way, such as the Dell
+XPS 13 DX13260 (see [acpi/acpi.md](acpi/acpi.md#suspending)). Nothing is ended:
+programs keep running up to the sleep and carry on after it.
 
 1. Power logs the reason, enters the `suspending` stage, has the [Lock
    service](lock.md#sleeping) cover the session, so nothing of it shows on waking until
    Lock decides, and has the Vfs flush every volume, so a battery that runs out while
    the machine sleeps loses nothing written.
 2. `DeviceRegistry.suspend` in [device.capnp](devicemanager/device.capnp) does
-   the rest: the Device Manager sends `DeviceProvider.suspend` to every bound
-   device one at a time, most recently bound first, with each device before its bus
-   and its [supplier](../drivers/README.md#starting-devices); then `Acpi.suspend`
-   through `firmware/0`; then `DeviceProvider.resume` to each device it suspended
+   the rest: the Device Manager asks `Acpi.sleepState` how the machine sleeps, sends
+   `DeviceProvider.suspend` to every bound device one at a time, most recently bound
+   first, with each device before its bus and its
+   [supplier](../drivers/README.md#starting-devices), telling each whether the
+   machine suspends to idle; then `Acpi.suspend` through `firmware/0`, with the
+   wired lines of the devices that asked to wake the machine; then `DeviceProvider.resume` to each device it suspended
    as soon as its bus and supplier have resumed, alongside the others, so a bus
    restores what its children need (PciBus their configuration, xHCI their
    addresses) before their drivers are asked.
-3. `Acpi.suspend` runs `_PTS`, arms the lid, any button devices and the PCI
-   functions the devices' answers asked for to wake the machine through their
-   `_PRW` events, and has ACPICA enter S3, which hands the final register write to
-   the kernel. See [acpi/acpi.md](acpi/acpi.md#suspending)
+3. `Acpi.suspend` arms the lid, any button devices and the PCI functions the
+   devices' answers asked for to wake the machine through their `_PRW` events. To
+   RAM, it runs `_PTS` and has ACPICA enter S3, which hands the final register
+   write to the kernel. To idle, it tells the LPS0 device and has the kernel stop
+   the processors until an interrupt, suspending again after a firmware event
+   that asks for nothing more. See [acpi/acpi.md](acpi/acpi.md#suspending)
    and [kernel/suspend.md](../kernel/suspend.md).
 4. On waking the stage returns to `idle`, watchers are told `resumed`, Power
    logs how long the machine slept and how many devices did not come back, and Lock
@@ -145,9 +151,11 @@ what each driver does.
 **A driver that cannot bring its device back refuses, and nothing sleeps.** The
 default answer to `DeviceProvider.suspend` is `kNotFound`, which means exactly
 that; the manager resumes the devices already suspended, logs which driver
-refused, and the call fails with `kNoCall`. The firmware framebuffer refuses,
-since waking leaves the display engine unprogrammed and FirmwareFb knows only the
-framebuffer's memory. VirtioGpu refuses while it runs Venus, since the reset that
+refused, and the call fails with `kNoCall`. A suspend to idle keeps every device
+powered, so a driver may accept it where it refuses one to RAM. The firmware
+framebuffer refuses a suspend to RAM, since waking leaves the display engine
+unprogrammed and FirmwareFb knows only the framebuffer's memory, and accepts one to
+idle. VirtioGpu refuses while it runs Venus, since the reset that
 waking brings discards every context's state on the host, and the driver could not
 recreate it; only the UTM development machine has such a device. AmdGpu lights its
 panel again after waking through the video BIOS, and refuses only where it could not
@@ -170,16 +178,12 @@ shows "A device did not wake". The suite's suspend tests
 ([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp)) fail on it, for
 their own suspend and for the power button's and idle sleep's, and expect
 `refused` to be one on the hardware device set, whose firmware framebuffer the
-suite's own suspend forces past, and zero otherwise. Under Venus they expect the
+suite's own suspend forces past, and zero otherwise, including with `sleep=idle`. Under Venus they expect the
 refusal, and the suite's own suspend checks only that, since forcing past VirtioGpu
 would leave it awake on a device QEMU resets.
 
-A machine with no firmware device (every aarch64 board) answers `kNoCall` without
-suspending anything. One whose firmware offers no S3 answers it after the devices
-have suspended and resumed again: no `\_S3_`, or a FADT with the Low Power S0 Idle
-flag, which says the machine sleeps by suspending to idle, a state not implemented
-here. The Dell XPS 13 DX13260 keeps a `\_S3_` its firmware does not support; Linux's
-S3 there never woke.
+A machine with no firmware device (every aarch64 board), or whose firmware offers
+neither S3 nor suspending to idle, answers `kNoCall` without suspending anything.
 
 ### Waking
 
@@ -536,5 +540,17 @@ the woken machine. On the hardware device set the display is the firmware
 framebuffer, which refuses, so the test forces the suspend there and only there.
 On aarch64 it checks that the call answers `kNoCall`.
 
+`--command-line sleep=idle` has the same three suspend to idle instead. QEMU raises
+no event for a guest that only waits, so the harness answers each `FREEZE entered`
+line the kernel of a test build prints by waiting a second and pressing the power
+button, which the firmware reports through the SCI. Nothing resets on waking from
+that, so drivers' resume paths run without their devices having lost anything, and
+the firmware framebuffer accepts it, so nothing is forced:
+
+```sh
+tools/run.py test x86_64 --headless --tests watchAcpiPowerButton,useSuspend,useIdleSleep --command-line sleep=idle
+```
+
 Changes here must pass on both architectures, both device sets, and both
-`--power off` and `--power restart`.
+`--power off` and `--power restart`; a change to suspending to idle, with
+`sleep=idle` as well.

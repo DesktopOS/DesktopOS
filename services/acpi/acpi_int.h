@@ -238,6 +238,10 @@ void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *st
 // which runs on the interrupt thread.
 void countEvent(bool general, uint32_t number);
 
+// How many interrupts the interrupt thread has handled, acknowledged and counted since the service
+// started.
+uint64_t servedInterrupts();
+
 // Starts the command thread, the worker threads and, if ACPICA requested an interrupt, the thread
 // that waits on it. Called once the service is idle, ending single-threaded bring-up.
 void startEventDelivery(base::Interrupt &line);
@@ -286,11 +290,28 @@ void setUpWakeEvents();
 // AML.
 uint32_t enableRuntimeEvents();
 
-// Suspends the machine to RAM (S3) and returns once it is awake again, with what the kernel
-// answered: kSuccess, or why it did not sleep. kNoCall if the firmware has no \_S3_. `wakers` are
-// PCI functions armed to signal a wake, whose events are armed with the lid's. Runs on the command
-// thread, which holds the interpreter. See sleep.cpp.
-SystemCallError suspend(const std::vector<PciFunction> &wakers);
+// How the machine sleeps: whether it can, and whether by suspending to idle rather than to RAM.
+// The FADT's Low Power S0 Idle flag says to idle, and so does `sleep=idle` on the boot command
+// line, for trying it where S3 works; otherwise RAM, if the firmware has \_S3_. See sleep.cpp.
+struct SleepState {
+  bool offered;
+  bool idle;
+};
+SleepState sleepState();
+
+// Suspends the machine as sleepState says and returns once it is awake again, with what the kernel
+// answered: kSuccess, or why it did not sleep. kNoCall if it cannot sleep. `wakers` are PCI
+// functions armed to signal a wake, whose events are armed with the lid's, and `wakeLines` the
+// wired lines of the devices that asked to wake the machine, which a suspend to idle leaves
+// unmasked. Runs on the command thread, which holds the interpreter. See sleep.cpp.
+SystemCallError suspend(const std::vector<PciFunction> &wakers,
+                        const std::vector<uint32_t> &wakeLines);
+
+// Tell a suspend to idle under way what happened while it was briefly awake: the power or sleep
+// button was pressed, and the lid changed. Called by the handlers that report them; nothing
+// otherwise.
+void noteWakeRequest();
+void noteLidChange();
 
 // AcpiOsEnterSleep's half for S3: gives the kernel the PM1 control values.
 uint32_t enterSuspend(uint32_t pm1aControl, uint32_t pm1bControl);

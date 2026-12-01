@@ -1,4 +1,12 @@
-# Suspending to RAM
+# Suspending
+
+A machine sleeps one of two ways. Suspending to RAM (ACPI S3) removes power
+from everything but memory; this page describes it first. Suspending to idle,
+which machines whose firmware sets the FADT's Low Power S0 Idle flag use
+instead, keeps everything powered and stops the processors in their deepest
+idle states until an interrupt; see [Suspending to idle](#suspending-to-idle).
+
+## Suspending to RAM
 
 Suspending (ACPI S3) stops every processor and removes power from everything
 but memory. Waking starts the boot processor at a firmware-chosen address in real
@@ -92,11 +100,53 @@ The general-purpose registers and FPU state of whatever each processor was
 running are in its trap frame, since every entry to the kernel saves them, so the
 saved context only needs what compiled code preserves across a call.
 
+## Suspending to idle
+
+`systemSuspendToIdle` ([system.h](../common-include/base/system/system.h)),
+which needs the `power` right, stops the processors without removing power. The
+[Acpi service](../services/acpi/acpi.md#suspending) calls it, with the wired
+lines that may end the sleep, the firmware's SCI among them. The machine's part
+is in [machine/pc/power.cpp](machine/pc/power.cpp), which stops the hardware
+watchdog around it since nothing pets it meanwhile, and the processors' in
+[arch/x86_64/sleep.cpp](arch/x86_64/sleep.cpp). The virt board answers
+`kNoCall`.
+
+The boot processor gathers the others with the sleep interrupt, as for S3. Then
+each other processor stops its local timer and waits with interrupts disabled in
+the deepest `MWAIT` state it was [given](idle.md), without interrupt break
+events, so only the boot processor's store to the line it watches ends the
+wait. An interrupt meant for it waits in its request register until then.
+
+The boot processor takes any interrupt already raised, stops its own timer,
+records the I/O APICs' entries and masks every line but the wake lines. It then
+waits in its own deepest `MWAIT` state with interrupt break events, or by polling
+where it has none, until a device's vector, a wired line's or a message
+interrupt's, is raised. A vector of the kernel's own, such as a timer raised
+before it stopped, is taken at `kSync`, above every device's level, and the wait
+goes on. The entries are written back, the clocks adjusted, the others released
+and every local timer rearmed. `wake` says which vector ended the sleep, its
+wired line if it has one (`kNoWakeLine` otherwise), how long the machine slept,
+and how much of that the package spent in its deepest state, from Intel's
+`PKG_C10_RESIDENCY` where the processor has it.
+
+Message interrupts cannot be masked centrally, but a suspended device raises
+none; one that does ends the sleep. The Acpi service decides after each end
+whether to stay awake or suspend again: a firmware event that is only a
+battery's report, say, goes back to sleep.
+
+A test build prints `FREEZE entered` as the boot processor starts to wait,
+which the headless harness answers with the ACPI power button, since QEMU raises
+no event for a guest that only waits. `sleep=idle` on the boot command line has
+the Acpi service suspend to idle where it would otherwise use S3, which is how
+QEMU tests it; see [services/power.md](../services/power.md#testing).
+
 ## Time
 
 The monotonic clock carries on from its reading before the suspend: time asleep
 is not counted, so no timer fires early for it and every deadline keeps its
-distance. The realtime clock does count it: it is advanced by what the CMOS clock
+distance. That holds for both kinds of sleep. Suspending to idle advances the
+realtime clock by the time stamp counter, which keeps running, rather than the
+CMOS clock. The realtime clock does count it: it is advanced by what the CMOS clock
 measured between the two readings, which keeps any correction made since boot
 (an SNTP adjustment, say) where reading the CMOS clock afresh would lose it, at
 the CMOS clock's one-second resolution.
@@ -116,3 +166,9 @@ shown and responsive (2026-10-08). No other physical machine has been tried.
 
 Not exercised: a processor that does not stop (the two-second timeout) and a
 write to the PM1 registers that does not take.
+
+Suspending to idle is tested on x86-64 with `sleep=idle`, which the suite's
+suspend tests then use; the harness ends each sleep with the ACPI power button.
+QEMU's processors have no `MWAIT` states from `_CST`, so there the boot processor
+polls and the others spin, and its package residency register reads zero and is
+not reported. No physical machine has suspended to idle yet.

@@ -8,6 +8,7 @@
 #include <audio.capnp.h>
 #include <audio.rpc.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/power.h>
@@ -90,10 +91,14 @@ bool hasDevice(const char *deviceClass, std::string_view prefix) {
 bool virtioSound() { return hasDevice("audio-output", "pci:1af4:"); }
 } // namespace
 
-// Whether a display is the firmware's framebuffer, whose driver refuses to suspend since it could
-// not bring the picture back; see drivers/firmwarefb. The hardware device set has one. The power
-// button's test uses it too.
-bool firmwareDisplay() { return hasDevice("display", "firmware:framebuffer"); }
+// Whether a display is the firmware's framebuffer, whose driver refuses to suspend to RAM since it
+// could not bring the picture back; see drivers/firmwarefb. The hardware device set has one. A
+// suspend to idle, which `sleep=idle` on the command line asks for, keeps the display powered, and
+// the driver accepts it. The power button's test uses it too.
+bool firmwareDisplay() {
+  return hasDevice("display", "firmware:framebuffer") &&
+         (base::commandLineOption("sleep") != "idle");
+}
 
 // Whether a GPU speaks Venus, which only VirtioGpu's does on the UTM machine. Its driver refuses to
 // suspend, since resetting the device would discard every context's state on the host; see

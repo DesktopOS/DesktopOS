@@ -118,6 +118,11 @@ STOP_MARKER = "POWER-STOP requested"
 SUSPEND_MARKER = "SUSPEND requested"
 SUSPEND_WAKE_SECONDS = 1.0
 
+# The line the kernel of a test build prints each time it suspends the machine to idle, as it does with `sleep=idle` on
+# the command line. QEMU raises no event for that, since the guest's processors only wait, so the harness wakes it from
+# this line instead, SUSPEND_WAKE_SECONDS later, with the ACPI power button, as a person would. See kernel/suspend.md.
+FREEZE_MARKER = "FREEZE entered"
+
 # The `reason` QEMU reports when the guest stops, per --power.
 #
 # QEMU runs with -no-reboot -no-shutdown, so a stopping guest does not end QEMU: it raises an event and the VM pauses.
@@ -1605,9 +1610,12 @@ def watch(
     expect_stop = False
     stopping_at = None
 
-    # Suspends: how many the harness has woken, and when QEMU reported the one it has not woken yet asleep.
+    # Suspends: how many the harness has woken, and when QEMU reported the one it has not woken yet asleep. The same for
+    # suspends to idle, which the console reports.
     wakes_sent = 0
     suspended_at = None
+    freezes_woken = 0
+    frozen_at = None
 
     # Where in the transcript this boot began, since a second boot is judged by its own lines.
     boot_start = 0
@@ -1718,6 +1726,12 @@ def watch(
                     qmp.execute("system_wakeup")
                     wakes_sent += 1
                     suspended_at = None
+                if frozen_at is None and transcript.count(FREEZE_MARKER, boot_start) > freezes_woken:
+                    frozen_at = time.monotonic()
+                if frozen_at is not None and time.monotonic() >= frozen_at + SUSPEND_WAKE_SECONDS:
+                    qmp.execute("system_powerdown")
+                    freezes_woken += 1
+                    frozen_at = None
 
             if not selector.select(min(remaining, 0.25 if qmp is not None else 1.0)):
                 if process.poll() is not None:
@@ -1778,7 +1792,7 @@ def watch(
             if expect_panic and qmp is None and LOCKUP_MARKER in current:
                 qmp = Qmp(qmp_path, deadline)
 
-            if qmp_path and qmp is None and SUSPEND_MARKER in transcript:
+            if qmp_path and qmp is None and (SUSPEND_MARKER in transcript or FREEZE_MARKER in transcript):
                 qmp = Qmp(qmp_path, deadline)
 
             if failed_at is not None:

@@ -286,8 +286,10 @@ interface DeviceProvider {
   # the manager release memory as bind's `reset` does.
   wakeChild @4 (deviceId :UInt64) -> (reset :Bool);
 
-  # The machine is about to suspend to RAM, which removes the device's power and loses its state.
-  # Finish or hold the work in progress, stop the device's DMA and interrupts, keep what resume will
+  # The machine is about to suspend. To RAM, which `idle` false says, removes the device's power and
+  # loses its state. To idle keeps power on, so a device keeps its state unless its driver powers it
+  # down, and a driver that cannot bring its device back from RAM may still accept this. Either way,
+  # finish or hold the work in progress, stop the device's DMA and interrupts, keep what resume will
   # need, and reply once the device will not touch memory again.
   #
   # Until resume, hold new requests rather than touching the device or failing them. Programs keep
@@ -305,7 +307,7 @@ interface DeviceProvider {
   # as xHCI arms an empty port to wake on a connection, so its own bus arms the next link; it
   # answers `never` if it left a waker unarmed only because of a quiet child sharing its wake.
   # Every child has suspended before its bus is asked. See drivers/README.md#waking-the-machine.
-  suspend @5 (wakers :List(UInt64), quiet :List(UInt64)) -> (wake :Wake);
+  suspend @5 (wakers :List(UInt64), quiet :List(UInt64), idle :Bool) -> (wake :Wake);
 
   # The machine woke from suspend. Firmware may have reset the device or left it unpowered: bring
   # it back to how suspend left it, from the state it kept, and carry on with what it held. A bus

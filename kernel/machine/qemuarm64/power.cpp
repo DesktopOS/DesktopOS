@@ -40,4 +40,8 @@ void machineWatchdogStop() {}
 
 // The virt board has no ACPI sleep registers, and QEMU's PSCI has no SYSTEM_SUSPEND.
 SystemCallError machineSuspend(uint32_t, uint32_t) { return SystemCallError::kNoCall; }
+
+SystemCallError machineSuspendToIdle(const uint32_t *, size_t, SystemIdleWake &) {
+  return SystemCallError::kNoCall;
+}
 } // namespace desktop::kernel

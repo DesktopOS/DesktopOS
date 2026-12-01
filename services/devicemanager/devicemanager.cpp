@@ -1723,6 +1723,15 @@ public:
       co_return;
     }
 
+    // How the machine sleeps, which the drivers are told: to idle, a device keeps its power.
+    auto state = co_await firmware->sleepStateRequest().send();
+    if (!state.ok() || !state.results().getOffered()) {
+      suspending_ = false;
+      context.fail(state.ok() ? desktop::SystemCallError::kNoCall : state.status());
+      co_return;
+    }
+    auto idle = state.results().getIdle();
+
     auto devices = dependencyOrder();
 
     // Children before the buses they are on and consumers before their suppliers, one at a time,
@@ -1733,6 +1742,7 @@ public:
     std::map<uint64_t, ::Wake> answers;
     std::map<uint64_t, std::vector<uint64_t>> wakers;
     std::map<uint64_t, std::vector<uint64_t>> quiet;
+    std::vector<uint32_t> wakeLines;
     uint32_t forced = 0;
     auto refused = false;
     for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
@@ -1746,6 +1756,7 @@ public:
               wakers[device.deviceId]);
       fillIds(request.initQuiet(static_cast<unsigned>(quiet[device.deviceId].size())),
               quiet[device.deviceId]);
+      request.setIdle(idle);
       std::optional<DeviceSpan> span(std::in_place, "suspend", traceName(device));
       auto response = co_await request.send();
       span.reset();
@@ -1759,6 +1770,14 @@ public:
           wakers[bus->deviceId].push_back(device.deviceId);
         } else if (bus && (wake == ::Wake::NEVER)) {
           quiet[bus->deviceId].push_back(device.deviceId);
+        }
+
+        // A device that wakes the machine through its own wired line, as the i8042 does for a
+        // keyboard, needs the line left on through a suspend to idle.
+        if ((wake == ::Wake::WAKE) && entry && entry->hasInterrupt &&
+            (std::find(wakeLines.begin(), wakeLines.end(), entry->interruptNumber) ==
+             wakeLines.end())) {
+          wakeLines.push_back(entry->interruptNumber);
         }
         continue;
       }
@@ -1792,6 +1811,10 @@ public:
       for (unsigned i = 0; i < functions.size(); ++i) {
         list[i].setSegment(functions[i].first);
         list[i].setRequester(functions[i].second);
+      }
+      auto lines = request.initWakeLines(static_cast<unsigned>(wakeLines.size()));
+      for (unsigned i = 0; i < wakeLines.size(); ++i) {
+        lines.set(i, wakeLines[i]);
       }
       auto slept = co_await request.send();
       error = slept.status();

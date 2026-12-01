@@ -8,7 +8,12 @@
  **********************************************************/
 #pragma once
 #include <base/system/systemcall.h>
+#include <cstddef>
 #include <cstdint>
+
+namespace desktop {
+struct SystemIdleWake;
+}
 
 namespace desktop::kernel {
 
@@ -56,4 +61,15 @@ SystemCallError machineSuspend(uint32_t pm1aControl, uint32_t pm1bControl);
 // waking the firmware jumps to the trampoline at `boot::StartApCode` on the boot processor, which
 // restores itself and starts the rest. Architecture-specific; see arch/x86_64/sleep.cpp.
 SystemCallError suspendProcessors(void (*enter)(void *context), void *context);
+
+// Suspends the machine to idle: stops every processor but the boot one, each in its deepest idle
+// state, and returns once an interrupt reaches the boot processor, saying in `wake` which and how
+// long the machine slept. Every wired line but `wakeLines` is masked meanwhile; message interrupts
+// cannot be, but a device suspended raises none. Returns kNoCall on a machine that cannot, kBusy if
+// a suspend is already in progress and kTimedOut if a processor would not stop. Devices and the
+// firmware's part are the caller's, as for machineSuspend. See kernel/suspend.md.
+SystemCallError machineSuspendToIdle(const uint32_t *wakeLines, size_t count, SystemIdleWake &wake);
+
+// The processors' half of machineSuspendToIdle. Architecture-specific; see arch/x86_64/sleep.cpp.
+SystemCallError freezeProcessors(const uint32_t *wakeLines, size_t count, SystemIdleWake &wake);
 } // namespace desktop::kernel

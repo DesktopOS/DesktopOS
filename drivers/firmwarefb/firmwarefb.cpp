@@ -187,12 +187,23 @@ public:
     co_return;
   }
 
-  // Refused. Waking from suspend leaves the display engine as power-on left it, and firmware does
-  // not run its graphics driver again on that path: QEMU's VGA, for one, comes back in text mode.
-  // This driver only knows the framebuffer's memory, not how to program the device behind it, so
-  // it could not bring the picture back, and a machine that woke to a dark screen would look dead.
+  // Refused to RAM. Waking from that leaves the display engine as power-on left it, and firmware
+  // does not run its graphics driver again on that path: QEMU's VGA, for one, comes back in text
+  // mode. This driver only knows the framebuffer's memory, not how to program the device behind it,
+  // so it could not bring the picture back, and a machine that woke to a dark screen would look
+  // dead. Suspending to idle keeps the display engine powered and as it was, so nothing need be
+  // done.
   base::rpc::Handled suspend(SuspendContext context) override {
-    context.fail(SystemCallError::kNotFound);
+    if (!context.params().getIdle()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    context.reply();
     co_return;
   }
 

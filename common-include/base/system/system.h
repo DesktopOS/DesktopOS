@@ -235,6 +235,26 @@ struct SystemEnergyInfo {
   uint64_t platform;
 };
 
+// The most wired lines systemSuspendToIdle can be asked to leave unmasked.
+inline constexpr size_t kMaxWakeLines = 16;
+
+// SystemIdleWake::line when the interrupt that ended the sleep came from no wired line, such as a
+// device's message interrupt.
+inline constexpr uint32_t kNoWakeLine = ~uint32_t{0};
+
+// What ended a suspend to idle, and how it slept. See systemSuspendToIdle.
+struct SystemIdleWake {
+  // The vector raised, and the wired line it is, or kNoWakeLine.
+  uint32_t vector;
+  uint32_t line;
+
+  // How long the machine slept, and how much of that its package spent in its deepest state if
+  // `deepestCounted`: where the processor counts it, as Intel's PKG_C10_RESIDENCY does.
+  uint64_t sleptMicroseconds;
+  uint64_t deepestMicroseconds;
+  bool deepestCounted;
+};
+
 // SystemBootSource::triesLeft when the loader is not counting this build's boots.
 inline constexpr uint32_t kBootUncounted = ~uint32_t{0};
 
@@ -428,6 +448,23 @@ SystemCall SystemCallError systemPower(SystemHandle system, desktop::SystemPower
 // suspend. See services/power.md.
 SystemCall SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aControl,
                                          uint32_t pm1bControl);
+
+// Suspends the machine to idle and returns once an interrupt from a device ends the sleep: stops
+// every processor but the boot one in its deepest idle state, masks every wired line but
+// `wakeLines`, and has the boot processor wait in its own for an interrupt from a wired line left
+// unmasked or a device's message interrupt. Nothing loses power, so nothing needs restoring. As
+// for systemSuspend, monotonic time does not advance while asleep; the realtime clock does, by the
+// time stamp counter. `wake` says what ended the sleep and how long it lasted. See
+// kernel/suspend.md#suspending-to-idle.
+//
+// `count` is at most kMaxWakeLines. Returns kAccessDenied without SystemRights::kPowerOff, kInvalid
+// for too many lines, kNoCall on a machine that cannot (every aarch64 board), kBusy if a suspend is
+// already in progress and kTimedOut if a processor would not stop.
+//
+// Devices are not prepared here and the firmware is not told; the Acpi service does both. See
+// services/acpi/acpi.md#suspending.
+SystemCall SystemCallError systemSuspendToIdle(SystemHandle system, const uint32_t *wakeLines,
+                                               size_t count, desktop::SystemIdleWake *wake);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

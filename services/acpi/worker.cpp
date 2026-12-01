@@ -7,6 +7,7 @@
  *   Desktop ACPI Service
  **********************************************************/
 #include "acpi_int.h"
+#include <atomic>
 #include <base/error.h>
 #include <base/log.h>
 #include <base/port.h>
@@ -81,6 +82,10 @@ struct StormCounts {
 };
 StormCounts Storm;
 uint64_t StormWindowStart = 0;
+
+// Interrupts handled since the service started, which a suspend to idle compares to know the one
+// that woke the machine has been.
+std::atomic<uint64_t> Served{0};
 uint64_t StormReported = 0;
 bool StormEverReported = false;
 
@@ -230,6 +235,7 @@ void *serviceInterrupts(void *context) {
       auto claimed = InterruptHandler(InterruptContext) != 0;
       line.acknowledge();
       countInterrupt(claimed);
+      Served.fetch_add(1, std::memory_order_release);
     }
   } catch (const std::exception &thrown) {
     base::logError("The ACPI interrupt thread stopped: %s.", thrown.what());
@@ -238,6 +244,8 @@ void *serviceInterrupts(void *context) {
   return nullptr;
 }
 } // namespace
+
+uint64_t servedInterrupts() { return Served.load(std::memory_order_acquire); }
 
 void countEvent(bool general, uint32_t number) {
   if (general && (number < std::size(Storm.gpes))) {

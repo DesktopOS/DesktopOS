@@ -3,17 +3,22 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Suspending to RAM
+ *   Suspending to RAM or to idle
  *   Desktop ACPI Service
  **********************************************************/
 #include "acpi_int.h"
 #include "acpica.h"
 #include <algorithm>
+#include <atomic>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/system/system.h>
+#include <cinttypes>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <time.h>
 #include <vector>
 
 namespace desktop::acpi {
@@ -72,10 +77,11 @@ bool readWakeEvent(ACPI_HANDLE device, WakeDevice &wake, UINT64 &deepest) {
   return valid;
 }
 
-// Reads a device's _PRW. False if it has none, or cannot wake the machine from S3.
-bool readWake(ACPI_HANDLE device, WakeDevice &wake) {
+// Reads a device's _PRW. False if it has none, or cannot wake the machine from `state`: S3, or S0
+// for suspending to idle, from which every _PRW can.
+bool readWake(ACPI_HANDLE device, WakeDevice &wake, UINT8 state) {
   UINT64 deepest = 0;
-  return readWakeEvent(device, wake, deepest) && (deepest >= ACPI_STATE_S3);
+  return readWakeEvent(device, wake, deepest) && (deepest >= state);
 }
 
 // The events of the buttons and the lid, which wake the machine and also report while it runs, so
@@ -117,7 +123,7 @@ ACPI_STATUS setUpWakeDevice(ACPI_HANDLE device, UINT32, void *context, void **) 
 
 // Tells the device it may wake the machine, or no longer may: _DSW, or the older _PSW where there
 // is no _DSW. Neither is required.
-void allowWake(ACPI_HANDLE device, bool allow) {
+void allowWake(ACPI_HANDLE device, bool allow, UINT8 state) {
   ACPI_OBJECT arguments[3] = {};
   for (auto &argument : arguments) {
     argument.Integer.Type = ACPI_TYPE_INTEGER;
@@ -125,7 +131,7 @@ void allowWake(ACPI_HANDLE device, bool allow) {
 
   // Enable, the sleep state being entered, and the device state it will be in: D3, as Linux passes.
   arguments[0].Integer.Value = allow ? 1 : 0;
-  arguments[1].Integer.Value = ACPI_STATE_S3;
+  arguments[1].Integer.Value = state;
   arguments[2].Integer.Value = ACPI_STATE_D3;
   ACPI_OBJECT_LIST list = {.Count = 3, .Pointer = arguments};
 
@@ -144,23 +150,24 @@ void allowWake(ACPI_HANDLE device, bool allow) {
 
 struct WakeSearch {
   const char *what;
+  UINT8 state;
   std::vector<WakeDevice> *found;
 };
 
 ACPI_STATUS takeWakeDevice(ACPI_HANDLE device, UINT32, void *context, void **) {
   auto &search = *static_cast<WakeSearch *>(context);
   WakeDevice wake = {.what = search.what};
-  if (readWake(device, wake)) {
+  if (readWake(device, wake, search.state)) {
     search.found->push_back(wake);
   }
   return AE_OK;
 }
 
-// The device that wakes the machine for a PCI function signaling a PME: the function's own node if
-// its _PRW can wake from S3, otherwise the nearest bridge above it, ending at the host bridge,
-// whose can, as Linux looks for one. A PCI Express function's PME reaches the platform through its
-// root port, so firmware often describes the event on the port.
-bool pciWakeDevice(const PciFunction &function, WakeDevice &wake) {
+// The device that wakes the machine from `state` for a PCI function signaling a PME: the function's
+// own node if its _PRW can, otherwise the nearest bridge above it, ending at the host bridge, whose
+// can, as Linux looks for one. A PCI Express function's PME reaches the platform through its root
+// port, so firmware often describes the event on the port.
+bool pciWakeDevice(const PciFunction &function, WakeDevice &wake, UINT8 state) {
   auto nodes = pciNodes(function);
 
   auto name = [](void *node) -> std::string {
@@ -172,7 +179,7 @@ bool pciWakeDevice(const PciFunction &function, WakeDevice &wake) {
   };
 
   for (auto at = nodes.rbegin(); at != nodes.rend(); ++at) {
-    if (readWake(static_cast<ACPI_HANDLE>(*at), wake)) {
+    if (readWake(static_cast<ACPI_HANDLE>(*at), wake, state)) {
       wake.what = name(*at);
       return true;
     }
@@ -183,11 +190,11 @@ bool pciWakeDevice(const PciFunction &function, WakeDevice &wake) {
   return false;
 }
 
-// The devices that may wake the machine: the lid, so opening it wakes a laptop that closing it
-// suspended, buttons the firmware describes as devices, and the devices whose events PCI functions
-// armed to signal a wake reach. A button the FADT declares as a fixed event wakes the machine
-// through its enable bit, which stays set through the sleep.
-std::vector<WakeDevice> wakeDevices(const std::vector<PciFunction> &wakers) {
+// The devices that may wake the machine from `state`: the lid, so opening it wakes a laptop that
+// closing it suspended, buttons the firmware describes as devices, and the devices whose events PCI
+// functions armed to signal a wake reach. A button the FADT declares as a fixed event wakes the
+// machine through its enable bit, which stays set through the sleep.
+std::vector<WakeDevice> wakeDevices(const std::vector<PciFunction> &wakers, UINT8 state) {
   std::vector<WakeDevice> found;
   struct Kind {
     char identifier[8];
@@ -196,17 +203,17 @@ std::vector<WakeDevice> wakeDevices(const std::vector<PciFunction> &wakers) {
   Kind kinds[] = {
       {"PNP0C0D", "the lid"}, {"PNP0C0C", "the power button"}, {"PNP0C0E", "the sleep button"}};
   for (auto &kind : kinds) {
-    WakeSearch search = {.what = kind.what, .found = &found};
+    WakeSearch search = {.what = kind.what, .state = state, .found = &found};
     AcpiGetDevices(kind.identifier, takeWakeDevice, &search, nullptr);
   }
 
   for (const auto &waker : wakers) {
     WakeDevice wake = {};
-    if (!pciWakeDevice(waker, wake)) {
+    if (!pciWakeDevice(waker, wake, state)) {
       base::logWarning("PCI function %04x:%02x:%02x.%u cannot wake the machine: neither it nor a "
-                       "bridge above it has a _PRW that wakes from S3 (the namespace reached %s).",
+                       "bridge above it has a _PRW that wakes from S%u (the namespace reached %s).",
                        waker.segment, waker.requester >> 8, (waker.requester >> 3) & 0x1f,
-                       waker.requester & 7, wake.what.c_str());
+                       waker.requester & 7, state, wake.what.c_str());
       continue;
     }
 
@@ -222,7 +229,7 @@ std::vector<WakeDevice> wakeDevices(const std::vector<PciFunction> &wakers) {
 // only those with their wake mask set, and on waking enables again those with a runtime reference.
 // setUpWakeEvents set up every present device's event at startup; this repeats it for one that was
 // absent then, and ACPICA answers AE_ALREADY_EXISTS for one it already notifies.
-void armWake(const std::vector<WakeDevice> &devices, bool arm) {
+void armWake(const std::vector<WakeDevice> &devices, bool arm, UINT8 state) {
   for (const auto &device : devices) {
     if (arm) {
       auto status = AcpiSetupGpeForWake(device.device, device.gpeBlock, device.gpe);
@@ -241,7 +248,7 @@ void armWake(const std::vector<WakeDevice> &devices, bool arm) {
       continue;
     }
 
-    allowWake(device.device, arm);
+    allowWake(device.device, arm, state);
     if (arm) {
       base::logInfo("Armed %s to wake the machine, through event %#x.", device.what.c_str(),
                     device.gpe);
@@ -334,14 +341,9 @@ ACPI_STATUS enterSuspend(UINT32 pm1aControl, UINT32 pm1bControl) {
   return (KernelAnswer == SystemCallError::kSuccess) ? AE_CTRL_TERMINATE : AE_ERROR;
 }
 
-SystemCallError suspend(const std::vector<PciFunction> &wakers) {
-  // Firmware that sets the FADT's Low Power S0 Idle flag sleeps by suspending to idle, and may keep
-  // a \_S3_ it does not support: the Dell XPS 13 DX13260's DSDT hard-codes \_S3_ on, and Linux's
-  // S3 there never woke, from the clock or a key. So such a machine offers no S3.
-  if (AcpiGbl_FADT.Flags & ACPI_FADT_LOW_POWER_S0) {
-    return SystemCallError::kNoCall;
-  }
-
+namespace {
+// Suspends to RAM. See suspend.
+SystemCallError suspendToRam(const std::vector<PciFunction> &wakers) {
   UINT8 typeA = 0;
   UINT8 typeB = 0;
   if (ACPI_FAILURE(AcpiGetSleepTypeData(ACPI_STATE_S3, &typeA, &typeB))) {
@@ -349,8 +351,8 @@ SystemCallError suspend(const std::vector<PciFunction> &wakers) {
     return SystemCallError::kNoCall;
   }
 
-  auto waking = wakeDevices(wakers);
-  armWake(waking, true);
+  auto waking = wakeDevices(wakers, ACPI_STATE_S3);
+  armWake(waking, true, ACPI_STATE_S3);
 
   KernelAnswer = SystemCallError::kUnexpected;
   // Runs _PTS, telling the firmware the machine is about to sleep.
@@ -376,7 +378,341 @@ SystemCallError suspend(const std::vector<PciFunction> &wakers) {
   AcpiWriteBitRegister(ACPI_BITREG_SCI_ENABLE, 1);
   AcpiLeaveSleepState(ACPI_STATE_S3);
 
-  armWake(waking, false);
+  armWake(waking, false, ACPI_STATE_S3);
   return ACPI_SUCCESS(status) ? SystemCallError::kSuccess : KernelAnswer;
 }
+
+// What happened while a suspend to idle was briefly awake, counted by the handlers that report it.
+std::atomic<uint64_t> WakeRequests{0};
+std::atomic<uint64_t> LidChanges{0};
+
+// The low power S0 idle device (LPS0: Intel's INT33A1, or PNP0D80) and the functions of its _DSM
+// it supports, by Intel's UUID and Microsoft's. Firmware takes these calls as the machine entering
+// and leaving its sleep, which it may need to let the platform reach its lowest power (S0ix).
+struct Lps0 {
+  ACPI_HANDLE device = nullptr;
+  uint64_t intel = 0;
+  uint64_t microsoft = 0;
+};
+
+// c4eb40a0-6cd2-11e2-bcfd-0800200c9a66 and 11e00d56-ce64-47ce-837b-1f898f9aa461, in ToUUID's byte
+// order.
+constexpr uint8_t kIntelLps0[16] = {0xa0, 0x40, 0xeb, 0xc4, 0xd2, 0x6c, 0xe2, 0x11,
+                                    0xbc, 0xfd, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66};
+constexpr uint8_t kMicrosoftLps0[16] = {0x56, 0x0d, 0xe0, 0x11, 0x64, 0xce, 0xce, 0x47,
+                                        0x83, 0x7b, 0x1f, 0x89, 0x8f, 0x9a, 0xa4, 0x61};
+
+// The functions both sets number alike, and Microsoft's modern standby entry and exit.
+constexpr UINT64 kLps0DisplayOff = 3;
+constexpr UINT64 kLps0DisplayOn = 4;
+constexpr UINT64 kLps0Entry = 5;
+constexpr UINT64 kLps0Exit = 6;
+constexpr UINT64 kLps0ModernEntry = 7;
+constexpr UINT64 kLps0ModernExit = 8;
+
+// Evaluates the device's _DSM function with revision 0 and no arguments, as Linux does. The answer
+// is the caller's to free.
+ACPI_STATUS callDsm(ACPI_HANDLE device, const uint8_t *uuid, UINT64 function, ACPI_BUFFER &answer) {
+  ACPI_OBJECT arguments[4] = {};
+  arguments[0].Buffer.Type = ACPI_TYPE_BUFFER;
+  arguments[0].Buffer.Length = 16;
+  arguments[0].Buffer.Pointer = const_cast<uint8_t *>(uuid);
+  arguments[1].Integer.Type = ACPI_TYPE_INTEGER;
+  arguments[1].Integer.Value = 0;
+  arguments[2].Integer.Type = ACPI_TYPE_INTEGER;
+  arguments[2].Integer.Value = function;
+  arguments[3].Package.Type = ACPI_TYPE_PACKAGE;
+  ACPI_OBJECT_LIST list = {.Count = 4, .Pointer = arguments};
+  char method[] = "_DSM";
+  answer = {ACPI_ALLOCATE_BUFFER, nullptr};
+  return AcpiEvaluateObject(device, method, &list, &answer);
+}
+
+// The functions a _DSM supports, from its function 0: a bit per function, little-endian. None
+// unless bit 0, which says the rest mean anything, is set.
+uint64_t supportedFunctions(ACPI_HANDLE device, const uint8_t *uuid) {
+  ACPI_BUFFER answer = {};
+  if (ACPI_FAILURE(callDsm(device, uuid, 0, answer)) || !answer.Pointer) {
+    return 0;
+  }
+  uint64_t mask = 0;
+  const auto &object = *static_cast<const ACPI_OBJECT *>(answer.Pointer);
+  if (object.Type == ACPI_TYPE_BUFFER) {
+    memcpy(&mask, object.Buffer.Pointer, std::min<size_t>(object.Buffer.Length, sizeof(mask)));
+  } else if (object.Type == ACPI_TYPE_INTEGER) {
+    mask = object.Integer.Value;
+  }
+  ACPI_FREE(answer.Pointer);
+  return (mask & 1) ? mask : 0;
+}
+
+ACPI_STATUS takeFirst(ACPI_HANDLE device, UINT32, void *context, void **) {
+  *static_cast<ACPI_HANDLE *>(context) = device;
+  return AE_CTRL_TERMINATE;
+}
+
+Lps0 findLps0() {
+  Lps0 lps0;
+  char identifiers[][8] = {"INT33A1", "PNP0D80"};
+  for (auto *identifier : identifiers) {
+    AcpiGetDevices(identifier, takeFirst, &lps0.device, nullptr);
+    if (lps0.device) {
+      break;
+    }
+  }
+  if (lps0.device) {
+    lps0.intel = supportedFunctions(lps0.device, kIntelLps0);
+    lps0.microsoft = supportedFunctions(lps0.device, kMicrosoftLps0);
+  }
+  return lps0;
+}
+
+void callLps0(const Lps0 &lps0, bool microsoft, UINT64 function) {
+  auto supported = microsoft ? lps0.microsoft : lps0.intel;
+  if (!(supported & (uint64_t{1} << function))) {
+    return;
+  }
+  ACPI_BUFFER answer = {};
+  auto status = callDsm(lps0.device, microsoft ? kMicrosoftLps0 : kIntelLps0, function, answer);
+  if (answer.Pointer) {
+    ACPI_FREE(answer.Pointer);
+  }
+  if (ACPI_FAILURE(status)) {
+    base::logWarning("The LPS0 device's %s function %" PRIu64 " failed: %s",
+                     microsoft ? "Microsoft" : "Intel", static_cast<uint64_t>(function),
+                     AcpiFormatException(status));
+  }
+}
+
+// The calls around the sleep, in Linux's order: the display off, then entry; then exit, then the
+// display on.
+void enterLps0(const Lps0 &lps0) {
+  callLps0(lps0, false, kLps0DisplayOff);
+  callLps0(lps0, true, kLps0DisplayOff);
+  callLps0(lps0, true, kLps0ModernEntry);
+  callLps0(lps0, true, kLps0Entry);
+  callLps0(lps0, false, kLps0Entry);
+}
+
+void leaveLps0(const Lps0 &lps0) {
+  callLps0(lps0, false, kLps0Exit);
+  callLps0(lps0, true, kLps0Exit);
+  callLps0(lps0, true, kLps0ModernExit);
+  callLps0(lps0, true, kLps0DisplayOn);
+  callLps0(lps0, false, kLps0DisplayOn);
+}
+
+// The residency counters the LPIT describes in memory, such as the PMC's SLP_S0 counter, which
+// says how long the platform spent in S0ix. A counter that is a model-specific register, the
+// package's deepest state, is the kernel's to read; systemSuspendToIdle reports it.
+struct ResidencyCounter {
+  uint16_t state;
+  ACPI_GENERIC_ADDRESS address;
+  uint64_t frequency;
+  UINT64 before;
+};
+
+std::vector<ResidencyCounter> residencyCounters() {
+  std::vector<ResidencyCounter> counters;
+  ACPI_TABLE_HEADER *table = nullptr;
+  char signature[] = "LPIT";
+  if (ACPI_FAILURE(AcpiGetTable(signature, 1, &table))) {
+    return counters;
+  }
+
+  auto *at = reinterpret_cast<const uint8_t *>(table) + sizeof(ACPI_TABLE_LPIT);
+  auto *end = reinterpret_cast<const uint8_t *>(table) + table->Length;
+  while (at + sizeof(ACPI_LPIT_HEADER) <= end) {
+    ACPI_LPIT_HEADER header;
+    memcpy(&header, at, sizeof(header));
+    if ((header.Length < sizeof(header)) || (at + header.Length > end)) {
+      break;
+    }
+    if ((header.Type == ACPI_LPIT_TYPE_NATIVE_CSTATE) &&
+        (header.Length >= sizeof(ACPI_LPIT_NATIVE))) {
+      ACPI_LPIT_NATIVE native;
+      memcpy(&native, at, sizeof(native));
+      auto usable = !(native.Header.Flags & (ACPI_LPIT_STATE_DISABLED | ACPI_LPIT_NO_COUNTER)) &&
+                    (native.ResidencyCounter.SpaceId == ACPI_ADR_SPACE_SYSTEM_MEMORY) &&
+                    native.CounterFrequency;
+      if (usable) {
+        counters.push_back({.state = native.Header.UniqueId,
+                            .address = native.ResidencyCounter,
+                            .frequency = native.CounterFrequency,
+                            .before = 0});
+      }
+    }
+    at += header.Length;
+  }
+  AcpiPutTable(table);
+  return counters;
+}
+
+// Waits up to `microseconds` for the interrupt thread to have handled an interrupt after `seen`.
+bool waitForInterrupt(uint64_t seen, uint64_t microseconds) {
+  for (uint64_t waited = 0; waited < microseconds; waited += 1000) {
+    if (servedInterrupts() > seen) {
+      return true;
+    }
+    timespec pause = {0, 1000000};
+    nanosleep(&pause, nullptr);
+  }
+  return servedInterrupts() > seen;
+}
+
+// A firmware event while a suspend to idle was briefly awake asks for the machine to stay awake if
+// it was a button, a device's wake notification, or the lid opening; anything else, such as a
+// battery's report, lets it sleep again.
+bool firmwareWantsWake(uint64_t wakeRequests, uint64_t lidChanges, std::string &reason) {
+  if (WakeRequests.load() != wakeRequests) {
+    reason = "a button or a device's wake";
+    return true;
+  }
+  bool open = false;
+  if ((LidChanges.load() != lidChanges) && readLid(open) && open) {
+    reason = "the lid opening";
+    return true;
+  }
+  return false;
+}
+
+// Counts the devices' wake notifications (0x02), which an armed device's event raises.
+void notifiedWake(ACPI_HANDLE, UINT32 value, void *) {
+  if (value == ACPI_NOTIFY_DEVICE_WAKE) {
+    WakeRequests.fetch_add(1);
+  }
+}
+
+// Suspends to idle. See suspend.
+SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
+                              const std::vector<uint32_t> &wakeLines) {
+  // The SCI wakes the machine too, whenever the firmware has an event; this decides after each
+  // whether it is one to stay awake for.
+  std::vector<uint32_t> lines = wakeLines;
+  lines.push_back(AcpiGbl_FADT.SciInterrupt);
+
+  // Every _PRW can wake from S0. Armed devices' events are enabled as well as their wake masks
+  // set, since nothing here enters a sleep state for ACPICA to switch the events over; the events
+  // the machine runs with stay enabled, and end the sleep briefly when they fire.
+  auto waking = wakeDevices(wakers, ACPI_STATE_S0);
+  armWake(waking, true, ACPI_STATE_S0);
+  for (const auto &device : waking) {
+    AcpiEnableGpe(device.gpeBlock, device.gpe);
+  }
+  AcpiInstallNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake, nullptr);
+
+  auto lps0 = findLps0();
+  auto counters = residencyCounters();
+  for (auto &counter : counters) {
+    AcpiRead(&counter.before, &counter.address);
+  }
+  enterLps0(lps0);
+
+  uint64_t slept = 0;
+  uint64_t deepest = 0;
+  auto deepestCounted = true;
+  unsigned wakes = 0;
+  std::string reason;
+  auto error = SystemCallError::kSuccess;
+  for (;;) {
+    auto served = servedInterrupts();
+    auto wakeRequests = WakeRequests.load();
+    auto lidChanges = LidChanges.load();
+
+    SystemIdleWake wake = {};
+    error = base::systemSuspendToIdle(base::systemHandle(), lines.data(), lines.size(), &wake);
+    if (error != SystemCallError::kSuccess) {
+      base::logError("Suspending to idle failed with %ld.", static_cast<long>(error));
+      break;
+    }
+    slept += wake.sleptMicroseconds;
+    deepest += wake.deepestMicroseconds;
+    deepestCounted = deepestCounted && wake.deepestCounted;
+    ++wakes;
+
+    if (wake.line != AcpiGbl_FADT.SciInterrupt) {
+      char what[64];
+      if (wake.line == kNoWakeLine) {
+        snprintf(what, sizeof(what), "a device's message interrupt (vector %#x)", wake.vector);
+      } else {
+        snprintf(what, sizeof(what), "a device on line %u", wake.line);
+      }
+      reason = what;
+      break;
+    }
+
+    // The firmware's event: let the interrupt thread handle it, and the queries and notifications
+    // it starts run, before deciding.
+    waitForInterrupt(served, 1000000);
+    AcpiOsWaitEventsComplete();
+    if (firmwareWantsWake(wakeRequests, lidChanges, reason)) {
+      break;
+    }
+  }
+
+  leaveLps0(lps0);
+  AcpiRemoveNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake);
+  for (const auto &device : waking) {
+    AcpiDisableGpe(device.gpeBlock, device.gpe);
+  }
+  armWake(waking, false, ACPI_STATE_S0);
+
+  if (error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // What the platform reached, which S0ix needs every device on the constraint list down.
+  std::string residency;
+  if (slept) {
+    char line[96];
+    if (deepestCounted) {
+      snprintf(line, sizeof(line), "the package in its deepest state %" PRIu64 "%%",
+               deepest * 100 / slept);
+      residency = line;
+    }
+    for (const auto &counter : counters) {
+      UINT64 after = 0;
+      if (ACPI_FAILURE(AcpiRead(&after, const_cast<ACPI_GENERIC_ADDRESS *>(&counter.address)))) {
+        continue;
+      }
+      uint64_t ticks = (after >= counter.before) ? after - counter.before : 0;
+      snprintf(line, sizeof(line), "%sLPIT state %u %" PRIu64 "%%", residency.empty() ? "" : ", ",
+               counter.state, ticks * 1000000 / counter.frequency * 100 / slept);
+      residency += line;
+    }
+  }
+  base::logInfo("Slept %" PRIu64 " s to idle, woken %u time(s), the last by %s; %s.",
+                slept / 1000000, wakes, reason.c_str(),
+                residency.empty() ? "no residency measured" : residency.c_str());
+  return SystemCallError::kSuccess;
+}
+} // namespace
+
+SleepState sleepState() {
+  // Firmware that sets the FADT's Low Power S0 Idle flag sleeps by suspending to idle, and may keep
+  // a \_S3_ it does not support: the Dell XPS 13 DX13260's DSDT hard-codes \_S3_ on, and Linux's
+  // S3 there never woke, from the clock or a key. So such a machine is never suspended to RAM.
+  if ((AcpiGbl_FADT.Flags & ACPI_FADT_LOW_POWER_S0) ||
+      (base::commandLineOption("sleep") == "idle")) {
+    return {.offered = true, .idle = true};
+  }
+
+  UINT8 typeA = 0;
+  UINT8 typeB = 0;
+  return {.offered = ACPI_SUCCESS(AcpiGetSleepTypeData(ACPI_STATE_S3, &typeA, &typeB)),
+          .idle = false};
+}
+
+SystemCallError suspend(const std::vector<PciFunction> &wakers,
+                        const std::vector<uint32_t> &wakeLines) {
+  auto state = sleepState();
+  if (!state.offered) {
+    return SystemCallError::kNoCall;
+  }
+  return state.idle ? suspendToIdle(wakers, wakeLines) : suspendToRam(wakers);
+}
+
+void noteWakeRequest() { WakeRequests.fetch_add(1); }
+
+void noteLidChange() { LidChanges.fetch_add(1); }
 } // namespace desktop::acpi

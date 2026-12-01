@@ -310,6 +310,9 @@ public:
     for (auto waker : context.params().getWakers()) {
       work.wakers.push_back({.segment = waker.getSegment(), .requester = waker.getRequester()});
     }
+    for (auto line : context.params().getWakeLines()) {
+      work.wakeLines.push_back(line);
+    }
     co_await OnAcpiThread(executor_, runSuspend, &work);
     if (work.error != desktop::SystemCallError::kSuccess) {
       desktop::base::logError("Suspending failed with %ld.", static_cast<long>(work.error));
@@ -321,6 +324,15 @@ public:
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
 
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled sleepState(SleepStateContext context) override {
+    desktop::acpi::SleepState state = {};
+    co_await OnAcpiThread(executor_, runSleepState, &state);
+    context.results().setOffered(state.offered);
+    context.results().setIdle(state.idle);
     context.reply();
     co_return;
   }
@@ -594,6 +606,7 @@ private:
 
   struct Suspend {
     std::vector<desktop::acpi::PciFunction> wakers;
+    std::vector<uint32_t> wakeLines;
     desktop::SystemCallError error = desktop::SystemCallError::kUnexpected;
   };
 
@@ -682,10 +695,14 @@ private:
 
   static void runSuspend(void *state) {
     auto &work = *static_cast<Suspend *>(state);
-    work.error = desktop::acpi::suspend(work.wakers);
+    work.error = desktop::acpi::suspend(work.wakers, work.wakeLines);
     if (work.error == desktop::SystemCallError::kSuccess) {
       ++Wakes;
     }
+  }
+
+  static void runSleepState(void *state) {
+    *static_cast<desktop::acpi::SleepState *>(state) = desktop::acpi::sleepState();
   }
 
   static void runReset(void *state) {
@@ -1017,6 +1034,7 @@ private:
   static UINT32 reportButton(void *context) {
     auto which = static_cast<const Button *>(context);
     desktop::base::logInfo("ACPI event: the %s button was pressed.", which->name);
+    desktop::acpi::noteWakeRequest();
 
     // The event before the count, since a watcher reads the count first and would otherwise see an
     // event whose identity was not yet written.
@@ -1038,6 +1056,7 @@ private:
 
   // Runs on a worker thread, like reportPowerChange. Callers reread the lid with Acpi.lid.
   static void reportLidChange() {
+    desktop::acpi::noteLidChange();
     LastEvent.store(::Event::LID_CHANGED, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
@@ -1055,6 +1074,7 @@ private:
   // reports it.
   static void reportHidPowerButton() {
     desktop::base::logInfo("ACPI event: the power button was pressed.");
+    desktop::acpi::noteWakeRequest();
     LastEvent.store(::Event::POWER_BUTTON, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();

@@ -92,17 +92,20 @@ interface Acpi {
 
   # Suspends the machine to RAM (S3) and replies once it has woken, or failed to sleep.
   #
-  # Runs _PTS, arms the lid, any button devices and the PCI functions in `wakers` to wake the
-  # machine, and has the kernel make the final register write, since the processors' state must be
-  # saved first; then _WAK. Watchers are told `resumed` afterwards. Devices are not prepared here:
-  # the Device Manager suspends them around this call, and their buses have armed `wakers` to
-  # signal a wake (PME) by then. See services/power.md and services/acpi/acpi.md#suspending.
+  # Suspends the machine as `sleepState` says, and returns once it is awake again. To RAM: runs _PTS,
+  # arms the lid, any button devices and the PCI functions in `wakers` to wake the machine, and has
+  # the kernel make the final register write, since the processors' state must be saved first; then
+  # _WAK. To idle: arms the same, tells the LPS0 device, and has the kernel stop the processors
+  # until an interrupt from the firmware or a device on one of `wakeLines`, the wired lines of the
+  # devices that asked to wake the machine; the firmware's events that ask for nothing more put it
+  # back to sleep. Watchers are told `resumed` afterwards. Devices are not prepared here: the Device
+  # Manager suspends them around this call, and their buses have armed `wakers` to signal a wake
+  # (PME) by then. See services/power.md and services/acpi/acpi.md#suspending.
   #
-  # kNoCall if the firmware does not offer S3 (no \_S3_, or a FADT whose Low Power S0 Idle flag says
-  # it sleeps by suspending to idle), or the kernel has no way to enter it. Otherwise the
+  # kNoCall if the machine cannot sleep, or the kernel has no way to enter the state. Otherwise the
   # kernel's error if the machine did not sleep. A waker the namespace gives no wake event is
   # logged and does not stop the suspend.
-  suspend @10 (wakers :List(PciAddress)) -> ();
+  suspend @10 (wakers :List(PciAddress), wakeLines :List(UInt32)) -> ();
 
   # The firmware's `instance`th table (from 1) with the four-character `signature`, such as "VFCT",
   # whole and with its header, in a pageset `size` bytes long, since a table can be larger than a
@@ -129,6 +132,12 @@ interface Acpi {
   # for any other, and on a machine that did not start through the loader. kInvalid if `vendor` is
   # not a GUID.
   variable @13 (name :Text, vendor :Text) -> (value :Data, attributes :UInt32);
+
+  # How the machine sleeps: `offered` if it can, and `idle` if by suspending to idle rather than to
+  # RAM (S3). Idle where the FADT sets the Low Power S0 Idle flag, or `sleep=idle` is on the boot
+  # command line; otherwise RAM, where the firmware has \_S3_. The Device Manager asks before
+  # suspending any device, so their drivers know which. See services/acpi/acpi.md#suspending.
+  sleepState @14 () -> (offered :Bool, idle :Bool);
 }
 
 # The channel the ACPI service publishes a PCI host bridge with, for the bus driver that binds it:

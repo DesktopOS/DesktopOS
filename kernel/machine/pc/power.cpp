@@ -151,6 +151,15 @@ SystemCallError machineSuspend(uint32_t pm1aControl, uint32_t pm1bControl) {
   return result;
 }
 
+SystemCallError machineSuspendToIdle(const uint32_t *wakeLines, size_t count,
+                                     SystemIdleWake &wake) {
+  // The chipset keeps power, so the watchdog would go on counting while nothing pets it.
+  auto watching = suspendWatchdog();
+  auto result = freezeProcessors(wakeLines, count, wake);
+  resumeWatchdog(watching);
+  return result;
+}
+
 void machineReset() {
   machineWatchdogStop();
 

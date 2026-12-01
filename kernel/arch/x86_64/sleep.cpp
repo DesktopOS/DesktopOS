@@ -14,6 +14,7 @@
 #include <arch/msr.h>
 #include <arch/time.h>
 #include <atomic>
+#include <base/system/system.h>
 #include <cstddef>
 #include <emmintrin.h>
 #include <kernel/debug.h>
@@ -23,9 +24,11 @@
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
 #include <kernel/semaphore.h>
+#include <optional>
 
-// Suspending stops every processor where it is and keeps memory powered; waking starts them all
-// again from the reset state. See kernel/suspend.md.
+// Suspending to RAM stops every processor where it is and keeps memory powered; waking starts them
+// all again from the reset state. Suspending to idle stops them in their deepest idle states until
+// an interrupt. See kernel/suspend.md.
 namespace desktop::kernel {
 
 // The registers compiled code needs to carry on after a processor loses power, in the order sleep.S
@@ -122,6 +125,10 @@ enum class Phase : int {
   // Every processor has stopped. Each saves its state, writes back its caches and spins until
   // the machine sleeps, or until the phase changes if it did not.
   kFreezing,
+
+  // Suspending to idle: every processor but the boot one counts itself in Parked and waits in its
+  // deepest idle state with interrupts off until Thawed. The boot processor waits for an interrupt.
+  kParking,
 };
 
 SavedProcessor Saved[kMaxProcessors];
@@ -129,17 +136,26 @@ MemoryTypes SavedMemoryTypes;
 std::atomic<Phase> SleepPhase{Phase::kIdle};
 std::atomic<unsigned> Gathered;
 std::atomic<unsigned> Frozen;
+std::atomic<unsigned> Parked;
 
 // Set by the boot processor once every processor is running again, which releases them all.
 std::atomic<bool> Thawed;
 
-// What the syscall thread hands to the boot processor's DPC.
+// What the syscall thread hands to the boot processor's DPC: for suspending to RAM, `enter` and
+// its context; for suspending to idle, the lines that may end it and where to say what did.
 struct SleepRequest {
   void (*enter)(void *);
   void *context;
+  const uint32_t *wakeLines;
+  size_t wakeLineCount;
+  SystemIdleWake *wake;
   SemaphoreRef done;
   SystemCallError status;
 };
+
+// PKG_C10_RESIDENCY: how long the package has spent in its deepest state, at the time stamp
+// counter's rate. Intel's, so read with readMsrSafe.
+constexpr uint32_t kPackageDeepestResidency = 0x632;
 
 SleepRequest *Request;
 std::atomic<bool> Suspending;
@@ -316,6 +332,133 @@ bool startProcessor(unsigned number) {
   return waitFor([] { return startupData().initFinished; }, kStartMicroseconds);
 }
 
+// The MWAIT hint of the deepest state the processor was given, or nothing if it was given no MWAIT
+// state.
+std::optional<uint32_t> deepestMwait(const ProcessorControlBlock &pcb) {
+  for (auto state = pcb.idleStateCount; state-- > 0;) {
+    if (pcb.idleStates[state].entry == IdleEntry::kMwait) {
+      return pcb.idleStates[state].address;
+    }
+  }
+  return std::nullopt;
+}
+
+// Whether a device raised `vector`: a wired line or a message interrupt, rather than the kernel's
+// own timer and processor-to-processor vectors.
+bool deviceVector(uint32_t vector) {
+  return (vector >= kIrq0Vector) && (vector < kIrq0Vector + kInterruptLineCount);
+}
+
+// The vectors raised on this processor and not yet delivered: whether there are any, and the
+// highest a device raised, or zero. Vectors below 32 are exceptions, never raised as interrupts, so
+// the first word is not read.
+bool pendingVectors(uint32_t &device) {
+  device = 0;
+  auto any = false;
+  for (unsigned word = 7; word >= 1; --word) {
+    auto bits = readApicRegister(static_cast<ApicRegister>(
+        static_cast<uint32_t>(ApicRegister::kInterruptRequest) + 0x10 * word));
+    any = any || bits;
+    while (bits) {
+      auto bit = 31 - static_cast<uint32_t>(__builtin_clz(bits));
+      if (deviceVector(word * 32 + bit)) {
+        device = word * 32 + bit;
+        return true;
+      }
+      bits &= ~(1u << bit);
+    }
+  }
+  return any;
+}
+
+// A processor other than the boot one, suspending to idle: waits with interrupts off in its deepest
+// idle state until the boot processor sets Thawed. Without interrupt break events MWAIT ends only
+// on the store to the line it watches, so an interrupt meant for this processor waits in its
+// request register until it is thawed, and only the boot processor's interrupts end the sleep.
+void park() {
+  stopApicTimer();
+  auto hint = deepestMwait(*currentPcb());
+  ++Parked;
+  while (!Thawed.load()) {
+    if (hint) {
+      asm volatile("monitor" ::"a"(&Thawed), "c"(0), "d"(0));
+      if (!Thawed.load()) {
+        asm volatile("mwait" ::"a"(*hint), "c"(0) : "memory");
+      }
+    } else {
+      _mm_pause();
+    }
+  }
+}
+
+// On the boot processor, with every other processor parked and interrupts off: masks every wired
+// line but the wake lines, waits in its deepest idle state for an interrupt from a device, and puts
+// back what it changed. The time asleep is left out of the monotonic clock, as for suspending to
+// RAM, and added to the realtime clock, measured by the time stamp counter, which kept running.
+void freezeOnBootProcessor(const SleepRequest &request) {
+  // Interrupts already raised are taken now, before the lines' entries are saved: a wired line's
+  // handler masks its line until the driver acknowledges it, and restoring would undo that. Then
+  // the timer stops, since only a device may end the sleep.
+  asm volatile("sti; nop; cli" ::: "memory");
+  stopApicTimer();
+  saveIoApics();
+  maskIoApicsExcept(request.wakeLines, request.wakeLineCount);
+
+  auto ticks = getMonotonicTicks();
+  auto realtime = getRealtimeClock();
+  // A counter that reads zero has never counted, which is how QEMU answers a register it lacks.
+  uint64_t deepBefore = 0;
+  auto countsDeepest = readMsrSafe(kPackageDeepestResidency, deepBefore) && deepBefore;
+  auto started = __rdtsc();
+  DbgPrintf("FREEZE entered");
+
+  // The line MWAIT watches. Nothing writes it, so only an interrupt ends the wait, which interrupt
+  // break events let it do with interrupts off. A vector of the kernel's own, such as a timer
+  // raised before it stopped, is taken above the devices' levels, so that no device's is taken with
+  // it, and the timer its handler may have armed stopped again.
+  alignas(64) volatile uint8_t monitored[64] = {};
+  auto hint = deepestMwait(*currentPcb());
+  uint32_t vector = 0;
+  for (;;) {
+    if (pendingVectors(vector)) {
+      if (vector) {
+        break;
+      }
+      {
+        InterruptProtection::Region protection(Irql::kSync);
+        asm volatile("sti; nop; cli" ::: "memory");
+      }
+      stopApicTimer();
+      continue;
+    }
+    if (hint) {
+      asm volatile("monitor" ::"a"(monitored), "c"(0), "d"(0));
+      asm volatile("mwait" ::"a"(*hint), "c"(1) : "memory");
+    } else {
+      _mm_pause();
+    }
+  }
+
+  auto slept = (__rdtsc() - started) / TscCyclesInOneMicrosecond;
+  auto &wake = *request.wake;
+  wake = {};
+  uint64_t deepAfter = 0;
+  if (countsDeepest && readMsrSafe(kPackageDeepestResidency, deepAfter) &&
+      (deepAfter >= deepBefore)) {
+    wake.deepestMicroseconds = (deepAfter - deepBefore) / TscCyclesInOneMicrosecond;
+    wake.deepestCounted = true;
+  }
+
+  restoreIoApics();
+  resumeMonotonicClock(ticks);
+  setRealtimeClock(realtime + slept);
+
+  wake.vector = vector;
+  wake.line = (vector < kIrq0Vector + kWiredLineCount) ? (vector - kIrq0Vector) : kNoWakeLine;
+  wake.sleptMicroseconds = slept;
+  DbgPrintf("Thawed after %llu us, by vector %#x", static_cast<unsigned long long>(slept), vector);
+}
+
 // After waking, on the boot processor, back in the context it saved: puts back what is shared by
 // every processor, then starts the others one at a time, since they share the trampoline's stack.
 void resumeMachine(uint64_t ticks, uint64_t realtime, uint64_t cmos) {
@@ -373,6 +516,23 @@ void sleepOnBootProcessor(void *) {
 
   // Every other processor is now spinning with nothing left to ask of this one.
   asm volatile("cli");
+  if (request.wake) {
+    Parked = 0;
+    SleepPhase = Phase::kParking;
+    while (Parked.load() != others) {
+      _mm_pause();
+    }
+    freezeOnBootProcessor(request);
+    request.status = SystemCallError::kSuccess;
+
+    SleepPhase = Phase::kIdle;
+    Thawed = true;
+    rearmLocalTimer();
+    asm volatile("sti");
+    request.done->release();
+    return;
+  }
+
   SleepPhase = Phase::kFreezing;
   while (Frozen.load() != others) {
     _mm_pause();
@@ -423,6 +583,10 @@ void sleepHandler(TrapFrame *) {
     _mm_pause();
   }
 
+  if (SleepPhase.load() == Phase::kParking) {
+    park();
+  }
+
   if (SleepPhase.load() == Phase::kFreezing) {
     asm volatile("cli");
     auto &saved = Saved[currentPcb()->number];
@@ -446,7 +610,8 @@ void sleepHandler(TrapFrame *) {
   rearmLocalTimer();
 }
 
-SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
+// Hands `request` to the boot processor's DPC and waits for it to finish.
+SystemCallError runOnBootProcessor(SleepRequest &request) {
   if (NumProcessors > kMaxProcessors) {
     return SystemCallError::kNoCall;
   }
@@ -455,10 +620,6 @@ SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
     return SystemCallError::kBusy;
   }
 
-  SleepRequest request = {.enter = enter,
-                          .context = context,
-                          .done = Semaphore::create(0, 1),
-                          .status = SystemCallError::kUnexpected};
   Request = &request;
   SleepDpc.queue(0);
 
@@ -466,8 +627,8 @@ SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
   // until it releases `done`, so this must not return before then however the wait ends. A thread
   // being terminated has every wait return at once (see Object::waitMultiple), so it spins here
   // instead until the DPC finishes. That is seconds at most of processor time: the gathering
-  // timeout, then `enter`'s wait for the write to take, and a machine that does sleep stops this
-  // processor along with the rest.
+  // timeout, then `enter`'s wait for the write to take, and a machine that does sleep, to RAM or to
+  // idle, stops this processor along with the rest.
   while (!request.done->wait()) {
     cpuRelax();
   }
@@ -475,5 +636,27 @@ SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
 
   Suspending = false;
   return request.status;
+}
+
+SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
+  SleepRequest request = {.enter = enter,
+                          .context = context,
+                          .wakeLines = nullptr,
+                          .wakeLineCount = 0,
+                          .wake = nullptr,
+                          .done = Semaphore::create(0, 1),
+                          .status = SystemCallError::kUnexpected};
+  return runOnBootProcessor(request);
+}
+
+SystemCallError freezeProcessors(const uint32_t *wakeLines, size_t count, SystemIdleWake &wake) {
+  SleepRequest request = {.enter = nullptr,
+                          .context = nullptr,
+                          .wakeLines = wakeLines,
+                          .wakeLineCount = count,
+                          .wake = &wake,
+                          .done = Semaphore::create(0, 1),
+                          .status = SystemCallError::kUnexpected};
+  return runOnBootProcessor(request);
 }
 } // namespace desktop::kernel

@@ -413,4 +413,36 @@ SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aControl, uint32_
 
   return machineSuspend(pm1aControl, pm1bControl);
 }
+
+SystemCallError systemSuspendToIdle(SystemHandle system, const uint32_t *wakeLines, size_t count,
+                                    desktop::SystemIdleWake *wake) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kPowerOff)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  if (count > desktop::kMaxWakeLines) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  uint32_t lines[desktop::kMaxWakeLines] = {};
+  if ((count && !space.copyOut(lines, wakeLines, count * sizeof(*lines))) ||
+      !isWritable(space, wake)) {
+    return SystemCallError::kFault;
+  }
+
+  desktop::SystemIdleWake woke = {};
+  auto result = machineSuspendToIdle(lines, count, woke);
+  if (result == SystemCallError::kSuccess) {
+    space.copyIn(wake, &woke, sizeof(woke));
+  }
+  return result;
+}
 } // namespace desktop::kernel::syscall

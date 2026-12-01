@@ -6,6 +6,7 @@
  *   APIC support
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <arch/apic.h>
 #include <arch/cpuid.h>
 #include <arch/msr.h>
@@ -266,6 +267,24 @@ void restoreIoApics() {
       *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line] >> 32);
       *(ioApic.address) = 0x10 + entry * 2;
       *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line]);
+    }
+  }
+}
+
+void maskIoApicsExcept(const uint32_t *keep, size_t count) {
+  Spinlock::Region lock(IoApicLock);
+
+  for (const auto &ioApic : IoApics) {
+    auto entries = redirectionCount(ioApic);
+    for (unsigned entry = 0; entry < entries; ++entry) {
+      auto line = ioApic.irqBase + entry;
+      if ((line >= kWiredLineCount) || !SavedRedirectionValid[line] ||
+          (std::find(keep, keep + count, line) != keep + count)) {
+        continue;
+      }
+
+      *(ioApic.address) = 0x10 + entry * 2;
+      *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line]) | (1u << 16);
     }
   }
 }
