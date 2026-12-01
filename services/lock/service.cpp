@@ -26,6 +26,7 @@
 #include <base/waiters.h>
 #include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <keyboard.capnp.h>
 #include <lock.capnp.h>
 #include <lock.rpc.h>
@@ -71,14 +72,24 @@ constexpr auto kTpmWait = std::chrono::seconds(10);
 // so.
 constexpr uint32_t kFewTries = 3;
 
-// The windows' widths and the room their parts take, in logical units, as Policy's sheets.
+// The windows' widths and the room their parts take, in logical units, as Policy's sheets: a
+// captioned field is its caption, a gap and its box (library/ui/README.md).
 constexpr uint32_t kWidth = 360;
 constexpr uint32_t kPadding = 16;
 constexpr uint32_t kLine = 18;
 constexpr uint32_t kHeading = 18;
-constexpr uint32_t kField = 42;
 constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
+constexpr uint32_t kField = kLine + kGap + kButtons;
+
+// The height of a window whose column stacks parts of `heights`, kGap apart, inside its padding.
+uint32_t stacked(std::initializer_list<uint32_t> heights) {
+  uint32_t height = 2 * kPadding;
+  for (auto part : heights) {
+    height += part;
+  }
+  return height + kGap * static_cast<uint32_t>(heights.size() > 1 ? heights.size() - 1 : 0);
+}
 
 constexpr std::string_view kPowerScope = "power";
 constexpr std::string_view kKeysScope = "keys";
@@ -226,7 +237,8 @@ public:
         volume_(std::move(volume)) {}
 
   uint32_t height() const {
-    return 2 * kPadding + kHeading + kLine + (password_ ? kField : 0) + kLine + kButtons + 5 * kGap;
+    return password_ ? stacked({kHeading, kLine, kField, kLine, kButtons})
+                     : stacked({kHeading, kLine, kLine, kButtons});
   }
 
   void tell(std::string message) {
@@ -279,12 +291,16 @@ public:
     return "";
   }
 
+  // The recovery key's introduction wraps to three lines at this width.
   uint32_t height() const {
     if (!recovery_.empty()) {
-      return 2 * kPadding + kHeading + 3 * kLine + kLine + kButtons + 4 * kGap;
+      return stacked({kHeading, 3 * kLine, kLine, kButtons});
     }
-    auto fields = (current_ ? 1u : 0u) + (choosing() ? 2u : 0u);
-    return 2 * kPadding + kHeading + kLine + fields * kField + kLine + kButtons + 6 * kGap;
+    if (!choosing()) {
+      return stacked({kHeading, kLine, kField, kLine, kButtons});
+    }
+    return current_ ? stacked({kHeading, kLine, kField, kField, kField, kLine, kButtons})
+                    : stacked({kHeading, kLine, kField, kField, kLine, kButtons});
   }
 
   // The next thing the person did.
