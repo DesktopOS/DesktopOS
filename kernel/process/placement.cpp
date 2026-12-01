@@ -34,6 +34,9 @@ PlacementTopology Machine;
 const PlacementTopology *Placed = nullptr;
 std::atomic<const PlacementTopology *> Active{nullptr};
 
+// The processors' preference, as setPlacementPreference was last given it.
+std::atomic<PerformancePreference> Preference{PerformancePreference::kBalancedPerformance};
+
 // Fills `order` with the processors in `mask`, by capacity, largest first, then by number.
 unsigned orderByCapacity(uint64_t mask, const uint32_t *capacities, uint8_t *order) {
   unsigned count = 0;
@@ -168,6 +171,14 @@ int choosePlacement(const PlacementTopology &topology, uint64_t idle, unsigned s
 }
 
 const PlacementTopology *placementTopology() { return Active.load(std::memory_order_acquire); }
+
+PerformancePreference setPlacementPreference(PerformancePreference preference) {
+  return Preference.exchange(preference, std::memory_order_relaxed);
+}
+
+bool placementMovesBusy() {
+  return Preference.load(std::memory_order_relaxed) != PerformancePreference::kEfficiency;
+}
 
 void initializePlacement() {
   auto count = processorCount();

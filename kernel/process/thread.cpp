@@ -169,8 +169,10 @@ Placement Thread::placementAt(const PlacementTopology &topology, uint64_t now,
   auto idle = (stopped > utilizationAt_) ? (stopped - utilizationAt_) : 0;
   auto running = now - stopped;
   auto utilization = accumulateUtilization(utilization_, idle, running, share);
+  // Kept up to date whether or not busy threads move, so a change of preference takes effect at
+  // the next placement.
   busy_ = busyUtilization(topology, busy_, utilization);
-  return busy_ ? Placement::kBig : Placement::kNormal;
+  return (busy_ && placementMovesBusy()) ? Placement::kBig : Placement::kNormal;
 }
 
 Thread *Thread::pickPlaced(const PlacementTopology &topology, int level, Placement wanted,
@@ -855,9 +857,12 @@ void Thread::selectThread() {
   auto now = getMonotonicTicks();
 
   // On a hybrid machine: what schedule() woke this processor for, which it takes ahead of others at
-  // the same level, and whether a look at the thread it runs finds that thread keeping a little
-  // processor busy while a big one is idle, which gives the thread up to be placed again.
+  // the same level, and whether a look at the thread it runs finds it belongs on the other kind
+  // while one of that kind is idle, which gives the thread up to be placed again: on a little
+  // processor, a thread that keeps it busy; on a big one, a thread that never moves to one, which
+  // an awake big processor took while no little one was idle.
   auto *topology = placementTopology();
+  auto onBig = topology && (topology->big & (uint64_t{1} << self));
   auto wokenFor = std::exchange(placement.wokenFor, Placement::kNone);
   auto look = placement.lookNow.load(std::memory_order_relaxed);
   if (look) {
@@ -866,20 +871,28 @@ void Thread::selectThread() {
   auto keeps = current && (current->state_ == State::kRunning);
   auto running = keeps && (current != currentPcb()->idleThread.get());
   auto moving = false;
-  if (topology && look && running && (topology->little & (uint64_t{1} << self))) {
+  if (topology && look && running) {
     auto wanted = current->placementAt(*topology, now, currentPcb()->quantumStart.load(),
                                        topology->share[self]);
-    moving = (wanted == Placement::kBig) && idleProcessorsIn(topology->big);
+    auto staysLittle =
+        (wanted == Placement::kLittle) || ((wanted == Placement::kNormal) && !placementMovesBusy());
+    moving = onBig ? (staysLittle && idleProcessorsIn(topology->little))
+                   : ((wanted == Placement::kBig) && idleProcessorsIn(topology->big));
   }
 
-  // A little processor looks again, every kPlacementLook, at a thread that might come to keep it
-  // busy: one placed normally, or a busy one no big processor was idle for.
+  // The processor looks again, every kPlacementLook, at a thread that might come to belong on the
+  // other kind. A little one at a thread placed normally, which might come to keep it busy, unless
+  // busy threads stay where they are. A big one at a thread that never moves to one: a background
+  // or below-normal thread, or, while busy threads stay where they are, any but an interactive one.
   auto planLook = [&](Thread *thread) {
     constexpr auto kNormalLevel = static_cast<int>(Process::Priority::kNormal);
     uint64_t at = 0;
-    if (topology && thread && (topology->little & (uint64_t{1} << self)) &&
-        (thread->latency_ == Latency::kNormal) && (levelOf(*thread) >= kNormalLevel)) {
-      at = now + kPlacementLook;
+    if (topology && thread && (thread->latency_ != Latency::kInteractive)) {
+      auto normal = (thread->latency_ == Latency::kNormal) && (levelOf(*thread) >= kNormalLevel);
+      auto moves = placementMovesBusy();
+      if (onBig ? (!normal || !moves) : (normal && moves)) {
+        at = now + kPlacementLook;
+      }
     }
 
     auto previous = placement.lookAt.exchange(at, std::memory_order_relaxed);

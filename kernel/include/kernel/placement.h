@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <desktop/types.h>
 
 // Which processor a waking thread is given on a machine with two kinds of core, such as Intel's
 // performance and efficient cores. See kernel/scheduling.md#placement.
@@ -20,9 +21,10 @@ namespace desktop::kernel {
 enum class CoreKind : uint8_t { kUnknown, kBig, kLittle };
 
 // Where a thread is placed, from its latency class, its level and how busy it keeps a processor:
-// an interactive thread, or a normal one that keeps a little processor busy, wakes a big processor
-// first (kBig); a background or below-normal thread wakes only a little one (kLittle); anything
-// else wakes a little processor first and a big one if no little one is idle (kNormal).
+// an interactive thread, or a normal one that keeps a little processor busy unless the processors
+// favor efficiency, wakes a big processor first (kBig); a background or below-normal thread wakes
+// only a little one (kLittle); anything else wakes a little processor first and a big one if no
+// little one is idle (kNormal).
 enum class Placement : uint8_t { kNone, kBig, kNormal, kLittle };
 
 // One processor's part. `kind` and `capacity` are set once as the processor starts; the rest are
@@ -38,15 +40,16 @@ struct ProcessorPlacement {
   // prefers, or kNone. Under the scheduler lock.
   Placement wokenFor = Placement::kNone;
 
-  // While a little processor runs a thread that might come to keep it busy, when it next looks at
-  // whether that thread should move to a big processor, or zero. Written by this processor's
-  // scheduler and read by its timer interrupt, which sets `lookNow` and asks for the scheduler when
-  // the time comes.
+  // While the processor runs a thread that might come to belong on the other kind, when it next
+  // looks at whether that thread should move, or zero: a little processor's thread that might come
+  // to keep it busy, or a big processor's thread that never moves to one. Written by this
+  // processor's scheduler and read by its timer interrupt, which sets `lookNow` and asks for the
+  // scheduler when the time comes.
   std::atomic_uint64_t lookAt{0};
   std::atomic_bool lookNow{false};
 
-  // Set by the selection that gave up a busy thread for a big processor, so completeSwitch places
-  // it once it is queued again. Only this processor uses it.
+  // Set by the selection that gave up a thread for a processor of the other kind, so completeSwitch
+  // places it once it is queued again. Only this processor uses it.
   bool moving = false;
 };
 
@@ -59,7 +62,7 @@ inline constexpr uint32_t kFullUtilization = uint32_t{1} << 20;
 // does now.
 inline constexpr uint64_t kUtilizationHalfLife = 32000;
 
-// How often a little processor looks at whether the thread it runs keeps it busy.
+// How often a processor looks at whether the thread it runs belongs on the other kind.
 inline constexpr uint64_t kPlacementLook = 10000;
 
 // The most processors placement handles, one bit each in the masks below.
@@ -117,11 +120,19 @@ int choosePlacement(const PlacementTopology &topology, uint64_t idle, unsigned s
 // processor, and with hybrid=0 on the boot command line.
 const PlacementTopology *placementTopology();
 
+// Follows the processors' preference as systemPerformancePreference sets it: while it is
+// kEfficiency, a normal thread that keeps a little processor busy stays there. Returns the
+// preference it replaces. Until the first call, busy threads move, as at every other preference.
+PerformancePreference setPlacementPreference(PerformancePreference preference);
+
+// Whether a busy normal thread moves to a big processor, as the preference above has it.
+bool placementMovesBusy();
+
 // Reads every processor's kind and capacity once they have all started, and turns placement on if
 // the machine is hybrid.
 void initializePlacement();
 
-// Called by the timer interrupt, at timer level. Once a little processor's look is due, asks its
+// Called by the timer interrupt, at timer level. Once the processor's look is due, asks its
 // scheduler to make it. Returns when the next look is due, or kNoDeadline.
 uint64_t placementTimer(uint64_t now);
 

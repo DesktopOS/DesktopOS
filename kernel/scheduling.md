@@ -327,7 +327,7 @@ favored cores a level or two above the rest.
 
 | Placement | Threads | Wakes |
 |---|---|---|
-| big | Interactive latency class, and normal threads that are [busy](#busy-threads) | An idle big processor, largest capacity first, or an idle little one if no big one is idle |
+| big | Interactive latency class, and normal threads that are [busy](#busy-threads) unless the processors favor efficiency | An idle big processor, largest capacity first, or an idle little one if no big one is idle |
 | normal | Normal latency class, at the normal level or above | An idle little processor, or an idle big one if no little one is idle |
 | little | Background latency class, and every thread below the normal level | Only an idle little processor |
 
@@ -336,7 +336,8 @@ is awake already. A little thread finds no processor while only big ones are idl
 it waits: for a little processor to finish what it runs, or for its turn on a running
 processor by the [preemption](#fair-scheduling) any queued thread gets. That can be a
 big one, as can a big processor that is already awake and selects it while no little
-processor is idle, but a little thread never wakes one.
+processor is idle, but a little thread never wakes one, and a big processor running one
+gives it up once a little processor is idle ([below](#busy-threads)).
 
 Raised levels, such as the input drivers and the Compositor, are placed by latency class
 like everything else. Their work comes in short bursts, and the Compositor and every
@@ -379,18 +380,34 @@ the most it could have. It becomes busy once its utilization passes four fifths 
 largest little processor's weight, and stays busy until it falls below three fifths, so
 a thread near the line does not move at every wake.
 
+While the processors' preference is `kEfficiency` (`system.power.performance` set to
+`efficiency`; see [services/power.md](../services/power.md#the-processors-preference)),
+busy threads stay on the little processors. On the XPS 13 such a thread does about half
+as much work on an efficient core, for about two thirds of the energy per byte
+([below](#placement-on-the-xps-13)), and the setting asks for battery life over speed.
+Interactive threads still wake big processors, and a normal thread still takes an idle
+big processor while no little one is idle.
+
 - Utilization is brought up to date when a thread is switched off a processor, and
-  decayed to the moment when a queued thread is placed.
+  decayed to the moment when a queued thread is placed. It is kept whatever the
+  preference, so a change of preference takes effect at the next placement.
 - A little processor running a normal thread looks at it every 10 ms
-  (`kPlacementLook`). Its timer interrupt asks for the scheduler, since it cannot take
-  the scheduler's lock, and the selection works out the thread's utilization through
-  the quantum it is in. If the thread is busy and a big processor is idle, the
-  processor gives the thread up: it takes another queued thread or goes idle, and
-  `completeSwitch` queues the thread again and places it, on the idle big processor.
+  (`kPlacementLook`), except while the preference is `kEfficiency`. Its timer interrupt
+  asks for the scheduler, since it cannot take the scheduler's lock, and the selection
+  works out the thread's utilization through the quantum it is in. If the thread is
+  busy and a big processor is idle, the processor gives the thread up: it takes another
+  queued thread or goes idle, and `completeSwitch` queues the thread again and places
+  it, on the idle big processor.
 - From nothing, a thread running without a break on a little processor becomes busy
   after about 75 ms, and moves within the next look.
-- A busy thread does not move back while it runs. It is placed normally at a later
-  wake once its utilization has fallen below the lower line.
+- A big processor looks the same way at a thread that never moves to one, which it took
+  while no little processor was idle: a little thread, or any normal one while the
+  preference is `kEfficiency`. Once a little processor is idle, it gives the thread up
+  to be placed there. A normal thread on a big processor otherwise stays, since it would
+  become busy there and move straight back.
+- A busy thread on a big processor does not move back while it runs, unless the
+  preference turns to `kEfficiency`. It is placed normally at a later wake once its
+  utilization has fallen below the lower line.
 
 On a machine with one kind none of this is kept: utilization is not updated and no
 processor looks.
@@ -402,8 +419,11 @@ Every virtual machine here has one kind. The debug boot self-test
 topology and each choice with the XPS 13's processors. It then has the scheduler place
 threads on the machine's own processors by a made-up topology, the lower-numbered half
 big and the rest little, and checks that a background spinner ran on the little half,
-that a normal spinner ran on the big half once it had run for 150 ms, and that an
-interactive thread woke on the big half, each at least nine times in ten.
+that a normal spinner ran on the big half once it had run for 150 ms but stayed on the
+little half while the preference was `kEfficiency`, and that an interactive thread woke
+on the big half, each at least nine times in ten. The `kEfficiency` spinner can start
+on a big processor if no little one is idle as it starts, as it has on x86_64, and then
+passes only if the big processor's look moves it; nothing makes it start there.
 
 ## Placement on the XPS 13
 
@@ -443,8 +463,8 @@ not a measure of computation in general.
 
 - Kind and capacity decide, not energy. Nothing estimates what running a thread on
   either kind costs; above, a busy normal thread's work cost 1.53 times the energy on a
-  P-core that it did on an E-core, and the processors' preference does not change where
-  it goes.
+  P-core that it did on an E-core. Only `kEfficiency` keeps such a thread off the big
+  processors, and no preference caps what a big processor draws once it has one.
 - Utilization is weighted by capacity, not by the frequency a processor ran at, so a
   thread on a processor HWP has slowed counts as busy as one at full speed.
 - Device interrupts go where their drivers asked, as before, so one can still wake a

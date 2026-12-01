@@ -18,6 +18,7 @@
 #include <kernel/energy.h>
 #include <kernel/heap.h>
 #include <kernel/idle.h>
+#include <kernel/placement.h>
 #include <kernel/power.h>
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
@@ -367,7 +368,11 @@ SystemCallError systemPerformancePreference(SystemHandle system,
     return SystemCallError::kAccessDenied;
   }
 
-  return setPerformancePreference(preference);
+  auto result = setPerformancePreference(preference);
+  if (result == SystemCallError::kSuccess) {
+    setPlacementPreference(preference);
+  }
+  return result;
 }
 
 SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action) {

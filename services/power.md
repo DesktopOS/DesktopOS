@@ -451,7 +451,10 @@ as on battery only when an adapter says it is offline, as the idle timeouts do.
 
 On a processor that chooses its own frequency (Intel's HWP) the preference steers
 that choice; where the kernel chooses from `_PSS`, only `performance` changes
-anything, keeping every processor at its fastest allowed state. Threads drawing
+anything, keeping every processor at its fastest allowed state. On a machine with
+two kinds of processor, `efficiency` also keeps a busy thread on an efficient core
+rather than moving it to a performance core
+([kernel/scheduling.md](../kernel/scheduling.md#busy-threads)). Threads drawing
 on screen run fast whatever the setting. See
 [kernel/performance.md](../kernel/performance.md#hardware-controlled-performance).
 

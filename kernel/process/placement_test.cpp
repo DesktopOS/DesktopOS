@@ -236,6 +236,22 @@ void checkPlacing() {
                  where.onLittle.load() - littleBefore);
   }
 
+  // While the processors favor efficiency, a busy normal thread stays on a little processor: a move
+  // at about 85 ms, as above, would leave it more than half its turns on a big one. One that starts
+  // on a big processor, because no little one was idle as it started, leaves at the big
+  // processor's next look.
+  {
+    auto previous = setPlacementPreference(PerformancePreference::kEfficiency);
+    Where where;
+    where.bigMask = madeUp.big;
+    auto thread = startPlaced(spin, where, Thread::Latency::kNormal);
+    sleep(200000);
+    stopPlaced(thread, where);
+    setPlacementPreference(previous);
+    expectMostly("a busy normal spinner favoring efficiency", where.onLittle.load(),
+                 where.onBig.load());
+  }
+
   // An interactive thread wakes on a big processor.
   {
     Where where;
