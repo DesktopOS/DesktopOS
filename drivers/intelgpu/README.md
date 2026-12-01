@@ -330,9 +330,11 @@ selects PPGTT mode.
 
 - The GPU does not snoop the processor's caches when it walks these tables (xe's `has_cached_pt`
   is false for Panther Lake and Wildcat Lake, so xe maps them write-combining). The driver can
-  map memory only write-back, so it writes each table back to memory (`cacheWriteback`) once it
-  changed, a new table before the entry that points at it, and names tables with the uncached
-  PAT index 3. Without that the GPU read zeros where entries were, and every job faulted.
+  map memory only write-back, so it writes each table back to memory once it changed, by
+  `CLFLUSH` on each line, a new table before the entry that points at it, and names tables with
+  the uncached PAT index 3. (The `cacheWriteback` system call does nothing on x86, where every
+  other device snoops.) Without that the GPU read zeros where entries were, and every job
+  faulted.
 
 - A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing
   is mapped: empty entries are NULL entries of their level, and the root's point at one shared
