@@ -26,21 +26,31 @@ checked against traces of xe on the laptop.
    ([Enumeration and matching](../README.md#enumeration-and-matching)). The driver reads its
    address from configuration space and maps the surface through a physical pageset, which its
    manifest's `physical-memory` right allows, write-combining.
-4. If firmware left the south display's first backlight PWM running, the driver takes it over.
+4. It reads the panel's EDID over port A's AUX channel by I2C over AUX
+   ([aux.cpp](aux.cpp)), which answers while firmware keeps the panel lit.
+5. It reads the Video BIOS Table ([vbt.cpp](vbt.cpp)) from the ACPI OpRegion that PCI configuration
+   register ASLS (0xFC) names: in mailbox 4, or where the ASLE mailbox's RVDA and RVDS put it,
+   relative to the OpRegion from version 2.1. The XPS 13's OpRegion 3.2 keeps its 7,391-byte VBT
+   just past itself. The VBT's LFP options ask for the panel entry whose PNP ID matches the
+   EDID's, entry 1 on the XPS 13, which gives the panel power sequence (200, 1, 200, 50 and 500
+   ms for power up, backlight on, backlight off, power down and power cycle), a 200 Hz PWM
+   backlight with a minimum of 6/255, and the eDP child device on port A with AUX A. The bind logs
+   all of it.
+6. If firmware left the south display's first backlight PWM running, the driver takes it over.
 
 ## Presentation
 
 As FirmwareFb does: callers draw into a pageset of packed XRGB8888, and `flush` copies the
 rectangles into the surface with the processor. Nothing waits for a vertical blank, so a copy can
-tear. The output is the panel, built in, at firmware's mode; its EDID and refresh rate are not
-read yet, so it reports neither.
+tear. The output is the panel, built in, at firmware's mode, with the EDID it gave and the refresh
+rate of its preferred timing where that has firmware's size (120.001 Hz on the XPS 13).
 
 ## The backlight
 
 The PWM's period is the VBT's frequency in cycles of its clock (192000, 200 Hz, on the XPS 13),
-and its duty cycle is the brightness. `setBrightness`'s level runs from a floor of 6/255 of the
-period, the XPS 13's VBT minimum that Linux keeps, to the whole period; the VBT itself is not read
-yet. The level found is what firmware left (the whole period under Linux's capture). The
+and its duty cycle is the brightness. `setBrightness`'s level runs from the VBT's minimum, 6/255 of the
+period on the XPS 13, rounded as Linux's `cnp_setup_backlight` rounds it, to the whole period;
+without a VBT the floor is that 6/255. The level found is what firmware left (the whole period under Linux's capture). The
 brightness keys reach the compositor as ACPI video notifications, and it sets the level
 ([Brightness](../../services/windows.md#brightness)).
 

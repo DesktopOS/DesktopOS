@@ -7,6 +7,9 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../firmwarefb/pixels.h"
+#include "aux.h"
+#include "registers.h"
+#include "vbt.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -24,6 +27,7 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <display.rpc.h>
+#include <display/edid.h>
 #include <display/outputs.h>
 #include <display/showing.h>
 #include <exception>
@@ -45,74 +49,55 @@ namespace desktop::intel_gpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// Configuration space: BAR 2's two halves. PciBus publishes BAR 2 empty, since the firmware
-// framebuffer is in it, so its address is read here.
+// Configuration space: BAR 2's two halves, and ASLS, the ACPI OpRegion's physical address. PciBus
+// publishes BAR 2 empty, since the firmware framebuffer is in it, so its address is read here.
 constexpr size_t kBar2 = 0x18;
+constexpr size_t kAsls = 0xfc;
 constexpr uint64_t kBarAddressMask = ~uint64_t{0xf};
 
-// BAR 0: the registers, and the global GTT eight megabytes in.
-constexpr size_t kGgtt = 0x800000;
+// BAR 0: the registers, and the GGTT eight megabytes in.
 constexpr size_t kRegistersSize = 0x1000000;
 
-// A GGTT entry: present, and on graphics 12.70 and later "device memory", where the address is an
-// offset from the start of BAR 2 rather than a physical address (xe's detect_bar2_integrated:
-// stolen memory sits eight megabytes into BAR 2, after the GGTT).
-constexpr uint64_t kPtePresent = 1u << 0;
-constexpr uint64_t kPteDeviceMemory = 1u << 1;
-constexpr uint64_t kPteAddress = ((uint64_t{1} << 52) - 1) & ~uint64_t{0xfff};
+using namespace reg;
 
-// Pipe A's transcoder and its first plane.
-constexpr size_t kTranscoderConfiguration = 0x70008;
-constexpr uint32_t kTranscoderEnable = 1u << 31;
-constexpr size_t kPlaneControl = 0x70180;
-constexpr size_t kPlaneStride = 0x70188;
-constexpr size_t kPlaneSize = 0x70190;
-constexpr size_t kPlaneSurface = 0x7019c;
-constexpr size_t kPlaneOffset = 0x701a4;
-constexpr uint32_t kPlaneEnable = 1u << 31;
-constexpr uint32_t kPlaneFormatMask = 0x1fu << 23;
-constexpr uint32_t kPlaneFormatXrgb8888 = 4u << 24;
-constexpr uint32_t kPlaneTilingMask = 0x7u << 10;
-constexpr uint32_t kPlaneDecompression = (1u << 15) | (1u << 4);
-constexpr uint32_t kPlaneStrideMask = 0xfff;
-constexpr uint32_t kPlaneStrideUnit = 64;
-constexpr uint32_t kSurfaceMask = ~uint32_t{0xfff};
-
-// The panel power sequencer's control: bit 2 enables the panel's backlight.
-constexpr size_t kPanelControl = 0xc7204;
-constexpr uint32_t kBacklightEnable = 1u << 2;
-
-// The south display's first backlight PWM: its control, period and duty cycle, in cycles of its
-// clock.
-constexpr size_t kPwmControl = 0xc8250;
-constexpr size_t kPwmPeriod = 0xc8254;
-constexpr size_t kPwmDuty = 0xc8258;
-constexpr uint32_t kPwmEnable = 1u << 31;
-
-// The dimmest the backlight is driven, as a share of the period: the XPS 13's VBT gives 6 of 255,
-// which Linux keeps as its minimum. The VBT itself is not read yet.
-constexpr uint32_t kFloorShare = 6;
+// The dimmest the backlight is driven where the VBT gives no minimum: the XPS 13's VBT's 6 of 255.
+constexpr uint32_t kDefaultFloor = 6;
 constexpr uint32_t kFloorScale = 255;
+// intel_backlight's clamp on the VBT's minimum.
+constexpr uint32_t kFloorLimit = 64;
 
 // How long unblanking waits between showing the plane and lighting the backlight: more than a
 // frame at 60 Hz, so the panel is lit on the picture rather than on the black the pipe showed.
 constexpr uint64_t kPlaneSettle = 20 * 1000;
-} // namespace
 
-class Mmio {
-public:
-  uint32_t read(size_t offset) const {
-    return *reinterpret_cast<volatile uint32_t *>(base_ + offset);
-  }
-  void write(size_t offset, uint32_t value) const {
-    *reinterpret_cast<volatile uint32_t *>(base_ + offset) = value;
-  }
-  uint64_t read64(size_t offset) const {
-    return uint64_t{read(offset)} | (uint64_t{read(offset + 4)} << 32);
+// Physical memory mapped into the driver: the OpRegion, the VBT, the scanout surface.
+struct PhysicalMapping {
+  PhysicalMapping(uint64_t address, size_t size, MemoryCache cache) {
+    auto start = address & ~uint64_t{kPageSize - 1};
+    auto offset = static_cast<size_t>(address - start);
+    auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
+    pages = base::Pageset::createPhysical(base::systemHandle(), start, extent);
+    mapping = base::Vmar::reserve(kCurrentAddressSpace, extent);
+    bytes = reinterpret_cast<volatile uint8_t *>(mapping.map(
+                pages, extent, MemoryPermissions::kReadWrite, cache, 0, mapping.start())) +
+            offset;
+    this->size = size;
   }
 
-  volatile uint8_t *base_ = nullptr;
+  std::vector<uint8_t> copy() const {
+    std::vector<uint8_t> result(size);
+    for (size_t at = 0; at < size; ++at) {
+      result[at] = bytes[at];
+    }
+    return result;
+  }
+
+  base::Pageset pages;
+  base::Vmar mapping;
+  volatile uint8_t *bytes = nullptr;
+  size_t size = 0;
 };
+} // namespace
 
 // The panel's backlight through the PWM firmware left running. Brightness is Output.setBrightness's
 // level: 0 is the floor, 65535 the whole period.
@@ -121,14 +106,14 @@ public:
   static constexpr uint16_t kBrightest = 0xffff;
 
   // The backlight firmware lit, which the driver takes over, or none if the PWM is off or has no
-  // period.
-  static std::optional<Backlight> take(const Mmio &mmio) {
+  // period. Its floor is `floor` of 255 of the period, rounded as cnp_setup_backlight rounds it.
+  static std::optional<Backlight> take(const Mmio &mmio, uint32_t floor) {
     auto control = mmio.read(kPwmControl);
     auto period = mmio.read(kPwmPeriod);
     if (!(control & kPwmEnable) || !period) {
       return std::nullopt;
     }
-    Backlight backlight(control & ~kPwmEnable, period);
+    Backlight backlight(control & ~kPwmEnable, period, floor);
     auto duty = std::min(mmio.read(kPwmDuty), period);
     auto span = period - backlight.floor_;
     backlight.level_ =
@@ -141,6 +126,7 @@ public:
 
   uint16_t level() const { return level_; }
   uint32_t period() const { return period_; }
+  uint32_t floor() const { return floor_; }
   uint32_t duty() const { return duty(level_); }
 
   void set(const Mmio &mmio, uint16_t level) {
@@ -173,9 +159,10 @@ public:
   }
 
 private:
-  Backlight(uint32_t control, uint32_t period)
+  Backlight(uint32_t control, uint32_t period, uint32_t floor)
       : control_(control), period_(period),
-        floor_(static_cast<uint32_t>(uint64_t{period} * kFloorShare / kFloorScale)) {}
+        floor_(static_cast<uint32_t>(
+            (uint64_t{period} * std::min(floor, kFloorLimit) + kFloorScale / 2) / kFloorScale)) {}
 
   uint32_t duty(uint16_t level) const {
     return floor_ + static_cast<uint32_t>((uint64_t{period_ - floor_} * level) / kBrightest);
@@ -384,13 +371,18 @@ private:
 class Device final : public rpc::DeviceProvider::Service {
 public:
   Device(base::Executor &executor, base::Pageset registers, base::Vmar mapping, Mmio mmio,
-         const Plane &plane, std::optional<Backlight> backlight)
+         const Plane &plane, std::optional<Backlight> backlight, uint32_t refreshMillihertz,
+         std::vector<uint8_t> edid)
       : executor_(executor), registers_(std::move(registers)), mapping_(std::move(mapping)),
         mmio_(mmio), panel_(executor, mmio_, plane, std::move(backlight)),
-        display_(
-            executor, panel_,
-            {.connector = "eDP", .builtIn = true, .width = plane.width, .height = plane.height},
-            [this](const base::rpc::Server &caller) { panel_.forget(caller); }) {}
+        display_(executor, panel_,
+                 {.connector = "eDP",
+                  .builtIn = true,
+                  .width = plane.width,
+                  .height = plane.height,
+                  .refreshMillihertz = refreshMillihertz,
+                  .edid = std::move(edid)},
+                 [this](const base::rpc::Server &caller) { panel_.forget(caller); }) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto caller = std::make_unique<rpc::Display::Server>(
@@ -468,6 +460,58 @@ public:
   }
 
 private:
+  // The VBT through the OpRegion ASLS names, and the panel's part of it, logged. Nothing where
+  // there is no OpRegion or it holds no valid VBT.
+  std::optional<vbt::Panel> readVbt(const std::string &name, volatile uint8_t *configuration,
+                                    std::span<const uint8_t> edid) {
+    auto asls = *reinterpret_cast<volatile uint32_t *>(configuration + kAsls);
+    if (!asls) {
+      base::logInfo("%s: firmware gives no OpRegion, so no VBT.", name.c_str());
+      return std::nullopt;
+    }
+    std::vector<uint8_t> bytes;
+    try {
+      PhysicalMapping region(asls, vbt::kOpRegionSize, MemoryCache::kWriteBack);
+      auto opRegion = region.copy();
+      auto location = vbt::locate(opRegion);
+      if (!location) {
+        base::logError("%s: no OpRegion at %08x.", name.c_str(), asls);
+        return std::nullopt;
+      }
+      if (location->kind == vbt::Location::Kind::kMailbox) {
+        bytes.assign(opRegion.begin() + static_cast<ptrdiff_t>(location->offset),
+                     opRegion.begin() + static_cast<ptrdiff_t>(location->offset + location->size));
+      } else {
+        auto address = (location->kind == vbt::Location::Kind::kRelative) ? asls + location->offset
+                                                                          : location->offset;
+        bytes = PhysicalMapping(address, location->size, MemoryCache::kWriteBack).copy();
+      }
+    } catch (const std::exception &thrown) {
+      base::logError("%s: the OpRegion at %08x could not be mapped: %s.", name.c_str(), asls,
+                     thrown.what());
+      return std::nullopt;
+    }
+    auto panel = vbt::read(bytes, edid);
+    if (!panel) {
+      base::logError("%s: the OpRegion holds no valid VBT.", name.c_str());
+      return std::nullopt;
+    }
+    const auto &power = panel->power;
+    base::logInfo(
+        "%s: VBT %u, panel entry %u chosen by %s: power up %u, backlight on %u, backlight "
+        "off %u, power down %u, power cycle %u (100 us); %s; eDP on port %c, AUX %c, "
+        "link rate limit %u kHz.",
+        name.c_str(), panel->version, panel->index, panel->chosenBy, power.powerUp,
+        power.backlightOn, power.backlightOff, power.powerDown, power.powerCycle,
+        panel->backlight ? ("PWM backlight at " + std::to_string(panel->backlight->pwmHz) +
+                            " Hz on controller " + std::to_string(panel->backlight->controller) +
+                            ", minimum " + std::to_string(panel->backlight->minimum) + "/255")
+                               .c_str()
+                         : "no PWM backlight",
+        'A' + panel->port, 'A' + panel->aux, panel->maxLinkRateKhz);
+    return panel;
+  }
+
   // Maps the registers, finds the plane firmware lit and its surface, and takes the backlight.
   // Null on success, otherwise why not.
   base::Async<const char *> take(BindContext &context) {
@@ -554,19 +598,45 @@ private:
     }
     plane.physical = (entry & kPteAddress) + ((entry & kPteDeviceMemory) ? bar2 : 0);
 
-    auto backlight = Backlight::take(mmio);
+    // The panel's EDID over its AUX channel, which answers while firmware keeps it lit, and the
+    // VBT, which needs the EDID to choose this panel's entry.
+    AuxChannel aux(mmio);
+    auto edid = aux.readEdid();
+    uint32_t refresh = 0;
+    if (edid.empty()) {
+      base::logError("%s: the panel's EDID did not read (AUX status %08x).", name.c_str(),
+                     aux.lastStatus());
+    } else if (auto parsed = display::parseEdid(edid)) {
+      if (!parsed->timings.empty()) {
+        const auto &preferred = parsed->timings.front();
+        if ((preferred.width == plane.width) && (preferred.height == plane.height)) {
+          refresh = preferred.refreshMillihertz();
+        }
+      }
+      base::logInfo("%s: the panel is %s %s (%s), %zu EDID bytes, %u.%03u Hz.", name.c_str(),
+                    parsed->manufacturer.c_str(), parsed->name.c_str(), parsed->identity().c_str(),
+                    edid.size(), refresh / 1000, refresh % 1000);
+    } else {
+      base::logError("%s: the panel's EDID did not parse.", name.c_str());
+      edid.clear();
+    }
+
+    auto panel = readVbt(name, configuration, edid);
+    auto floor = (panel && panel->backlight) ? panel->backlight->minimum : kDefaultFloor;
+    auto backlight = Backlight::take(mmio, floor);
     base::logInfo("Took %s: Intel Xe3 display, eDP panel %ux%u at %llx (GGTT entry %llx), "
                   "backlight %s.",
                   name.c_str(), plane.width, plane.height,
                   static_cast<unsigned long long>(plane.physical),
                   static_cast<unsigned long long>(entry),
                   backlight ? ("PWM period " + std::to_string(backlight->period()) + ", duty " +
-                               std::to_string(backlight->duty()))
+                               std::to_string(backlight->duty()) + ", floor " +
+                               std::to_string(backlight->floor()))
                                   .c_str()
                             : "not lit by firmware, so not controlled");
 
     device_ = std::make_unique<Device>(executor_, std::move(registers), std::move(mapping), mmio,
-                                       plane, std::move(backlight));
+                                       plane, std::move(backlight), refresh, std::move(edid));
     co_return nullptr;
   }
 

@@ -128,9 +128,10 @@ if arch == 'x86_64'
     'i2chid/i2chid.json',
   )
 
-  # The first step of the Intel GPU driver: the eDP panel firmware lit, its backlight and blanking.
-  # See drivers/intelgpu/README.md.
-  program_sources += {'IntelGpu': files('intelgpu/intelgpu.cpp')}
+  # The Intel GPU driver: the eDP panel, its backlight and blanking. See drivers/intelgpu/README.md.
+  program_sources += {
+    'IntelGpu': files('intelgpu/intelgpu.cpp', 'intelgpu/aux.cpp', 'intelgpu/vbt.cpp'),
+  }
   program_schemas += {'IntelGpu': ['device', 'display', 'service_registry', 'logger']}
   service_programs += ['IntelGpu']
   package_manifests += files('intelgpu/intelgpu.json')
@@ -464,6 +465,16 @@ amdgpu_dpcd_test = executable(
   ] + first_party_warning_flags,
 )
 test('DisplayPort link choices', amdgpu_dpcd_test)
+
+# The Intel GPU driver's reading of the Video BIOS Table: where the OpRegion puts it, the panel entry
+# a PNP ID chooses, and the panel's power sequence, backlight and port.
+intelgpu_vbt_test = executable(
+  'intelgpu-vbt-test',
+  files('intelgpu/vbt_test.cpp', 'intelgpu/vbt.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Intel Video BIOS Table', intelgpu_vbt_test)
 
 # EDIDs, read by display drivers and the compositor: a real monitor's and edited copies of it.
 edid_test = executable(
