@@ -38,6 +38,12 @@ out-of-memory killer, end it as `SIGKILL` would (`signalledExitCode` in
 [process.h](../common-include/base/system/process.h)). SError on aarch64
 remains fatal to the machine.
 
+A fault in the kernel itself panics, with one exception: on x86_64,
+`readMsrSafe` ([arch/msr.h](arch/x86_64/include/arch/msr.h)) reads a
+model-specific register CPUID cannot vouch for, and the general protection
+fault a missing register raises resumes it to report the failure. Its one
+`rdmsr` is the only instruction the handler resumes past.
+
 ## Stages
 
 An exception is offered to up to four channels in turn, each a *stage* of the

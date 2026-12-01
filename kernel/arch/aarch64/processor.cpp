@@ -146,7 +146,7 @@ SystemCallError setPerformanceStates(unsigned, uint32_t, const PerformanceState 
 void performanceSwitch(bool, bool, uint64_t) {}
 
 // Neither board has a counter of the energy its processors use.
-SystemCallError readEnergy(uint64_t &, SystemCoreEnergy *, size_t, size_t &) {
+SystemCallError readEnergy(SystemEnergyInfo &, SystemCoreEnergy *, size_t, size_t &) {
   return SystemCallError::kNoCall;
 }
 

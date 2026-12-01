@@ -35,4 +35,19 @@ constexpr uint64_t kSystemCallFlagMask =
 
 uint64_t readMsr(uint32_t reg);
 void writeMsr(uint32_t reg, uint64_t value);
+
+// Reads `reg` into `value`, or returns false if the processor faulted because it has no such
+// register. For registers CPUID cannot vouch for, such as Intel's RAPL counters: a read of a
+// missing register raises a general protection exception, which generalProtectionHandler resumes
+// from here (recoverMsrRead) and nowhere else.
+bool readMsrSafe(uint32_t reg, uint64_t &value);
+
+struct TrapFrame;
+
+// Whether `frame` is a fault in readMsrSafe's read, which it then resumes to report the failure.
+bool recoverMsrRead(TrapFrame *frame);
+
+// Checks that readMsrSafe reads a register that exists and recovers from one that does not. Debug
+// builds, on the boot processor.
+void msrSelfTest();
 } // namespace desktop::kernel

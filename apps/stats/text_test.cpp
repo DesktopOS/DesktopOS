@@ -103,6 +103,8 @@ Snapshot sample() {
   };
   from.energy = {.available = true,
                  .packageMicrojoules = 52000000,
+                 .coresMicrojoules = 16000000,
+                 .platformMicrojoules = 180000000,
                  .cores = {{.processor = 0, .microjoules = 9000000},
                            {.processor = 2, .microjoules = 7000000}}};
   from.gpus = {
@@ -339,6 +341,12 @@ void checkNames() {
   check("a core's energy", text::namedValue(from, "energy.core.1.total", value), true);
   check("its total", value, "7000000");
   check("a core past the end", text::namedValue(from, "energy.core.2.total", value), false);
+  check("the cores together", text::namedValue(from, "energy.cores", value), true);
+  check("their microjoules", value, "16000000");
+  check("the platform's energy", text::namedValue(from, "energy.platform", value), true);
+  check("its microjoules", value, "180000000");
+  check("a domain the processor does not count", text::namedValue(from, "energy.graphics", value),
+        false);
 
   // Without energy counters there are no names, rather than zeros that would look measured.
   auto without = from;

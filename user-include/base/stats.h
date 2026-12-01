@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <desktop/export.h>
+#include <optional>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -92,11 +93,21 @@ struct CoreEnergy {
   uint64_t microjoules = 0;
 };
 
-// The processor's own count of the energy it used since boot. Unavailable where it has no energy
-// counters: everywhere but AMD family 17h and later. See kernel/energy.md.
+// The processor's own count of the energy it and the parts of the machine it watches used since
+// boot. Unavailable where it has no energy counters: everywhere but AMD family 17h and later and
+// Intel processors with RAPL. See kernel/energy.md.
 struct Energy {
   bool available = false;
   uint64_t packageMicrojoules = 0;
+
+  // The cores together, the integrated GPU, the memory, and the platform (the whole machine's draw
+  // as its power supply sees it), where the processor counts them.
+  std::optional<uint64_t> coresMicrojoules;
+  std::optional<uint64_t> graphicsMicrojoules;
+  std::optional<uint64_t> memoryMicrojoules;
+  std::optional<uint64_t> platformMicrojoules;
+
+  // Each core's, where the processor counts them separately.
   std::vector<CoreEnergy> cores;
 
   // When the package's figure was read, on the uptime's clock.

@@ -199,6 +199,28 @@ struct SystemCoreEnergy {
   uint64_t microjoules;
 };
 
+// SystemEnergyInfo::domains: which of its figures the processor counts.
+inline constexpr uint32_t kEnergyPackage = 1;
+inline constexpr uint32_t kEnergyCores = 2;
+inline constexpr uint32_t kEnergyGraphics = 4;
+inline constexpr uint32_t kEnergyMemory = 8;
+inline constexpr uint32_t kEnergyPlatform = 16;
+
+// The energy since boot of each part of the machine the processor counts, in microjoules. A figure
+// whose bit is clear in `domains` is zero. See kernel/energy.md for what each covers.
+struct SystemEnergyInfo {
+  uint32_t domains;
+
+  // The processor package; its cores together; the integrated GPU; the memory; and the platform,
+  // which on Intel's processors that count it is the whole machine's draw as its power supply sees
+  // it.
+  uint64_t package;
+  uint64_t cores;
+  uint64_t graphics;
+  uint64_t memory;
+  uint64_t platform;
+};
+
 // SystemBootSource::triesLeft when the loader is not counting this build's boots.
 inline constexpr uint32_t kBootUncounted = ~uint32_t{0};
 
@@ -255,24 +277,24 @@ SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressur
 SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t *count,
                                                uint64_t *upMicroseconds);
 
-// Reports the energy the processor package has used since boot and each core's share, in
-// microjoules, from the processor's energy counters, and the uptime they were read at.
+// Reports the energy the parts of the machine the processor counts have used since boot, in
+// microjoules, each core's where the processor counts cores separately, and the uptime they were
+// read at.
 //
 // `count` is in and out (see systemcall.h), at most kMaxProcessorInfoCount; on return it is the
-// core count if the capacity was large enough. The package figure is read during the call. A core's
-// is as of the last time one of its processors went idle, woke or took a timer interrupt, at most
-// 10 ms ago while it is busy; an idle core's is as of when it went idle. The uptime is read after
-// them.
+// count of separately counted cores if the capacity was large enough, zero where the processor
+// counts its cores only together. The figures in `info` are read during the call. A core's is as of
+// the last time one of its processors went idle, woke or took a timer interrupt, at most 10 ms ago
+// while it is busy; an idle core's is as of when it went idle. The uptime is read after them.
 //
-// What the package covers is the processor's to say: the cores and caches, but not the display,
-// memory or storage. See kernel/energy.md.
+// What each figure covers is the processor's to say. See kernel/energy.md.
 //
 // Returns kNoCall where the processor has no energy counters: everywhere but AMD family 17h and
-// later, so on every virtual machine here.
+// later and Intel processors with RAPL, so on every virtual machine here.
 //
 // Unprivileged, like systemProcessorInfo. A fine-grained power reading is a side channel, which
 // security.md leaves out of scope.
-SystemCall SystemCallError systemEnergyInfo(uint64_t *packageMicrojoules,
+SystemCall SystemCallError systemEnergyInfo(desktop::SystemEnergyInfo *info,
                                             desktop::SystemCoreEnergy *cores, size_t *count,
                                             uint64_t *upMicroseconds);
 

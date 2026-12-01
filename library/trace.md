@@ -30,7 +30,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `block` | Block-device transfers |
 | `fs` | Filesystem operations and page fills |
 | `ui` | A [window host's](ui/README.md#window-host) rebuilds, layout, painting and commits, and [input to photon](#input-to-photon) |
-| `power` | Package and core power from the processor's [energy counters](../kernel/energy.md#tracing) |
+| `power` | Package, core, GPU, memory and platform power from the processor's [energy counters](../kernel/energy.md#tracing) |
 | `sample` | What each busy processor is running, with its stack, a thousand times a second of running time; see [Sampling](#sampling) |
 | `messages` | Permits recording RPC messages with their payloads, for the flows of a program traced for them; see [Messages](#messages) |
 | `device` | The Device Manager starting, suspending and resuming each device, a span apiece; see [Starting devices](../drivers/README.md#starting-devices) |

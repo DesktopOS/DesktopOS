@@ -221,17 +221,22 @@ public:
   }
 
   base::rpc::Handled energy(EnergyContext context) override {
-    uint64_t package = 0;
+    desktop::SystemEnergyInfo info = {};
     uint64_t up = 0;
     desktop::SystemCoreEnergy cores[desktop::kMaxProcessorInfoCount];
     size_t count = desktop::kMaxProcessorInfoCount;
-    auto error = base::systemEnergyInfo(&package, cores, &count, &up);
+    auto error = base::systemEnergyInfo(&info, cores, &count, &up);
     if (error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
     }
 
-    context.results().setPackageMicrojoules(package);
+    context.results().setDomains(info.domains);
+    context.results().setPackageMicrojoules(info.package);
+    context.results().setCoresMicrojoules(info.cores);
+    context.results().setGraphicsMicrojoules(info.graphics);
+    context.results().setMemoryMicrojoules(info.memory);
+    context.results().setPlatformMicrojoules(info.platform);
     context.results().setUpMicroseconds(up);
     auto listed = context.results().initCores(static_cast<unsigned>(count));
     for (size_t index = 0; index < count; ++index) {

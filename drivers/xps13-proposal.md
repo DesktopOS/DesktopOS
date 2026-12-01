@@ -100,8 +100,8 @@ What the captures show:
   every core would stay at the ratio firmware left in `PERF_CTL` (1.5 GHz). HWP's highest
   performance values (P-cores 50 and 52, E-cores 34) are comparable across core types and
   serve as capacities; CPU 1 is the favored core.
-- **Energy.** RAPL counts the package, the cores, the GPU, DRAM and the platform.
-  kernel/energy.md supports only AMD's counters.
+- **Energy.** RAPL counts the package, the cores, the GPU, DRAM and the platform
+  (`RAPL_POWER_UNIT` 0x0a0e03: 61 µJ), which P2 reads.
 - **Linux's idle**, the baseline to measure against (`turbostat --quiet --interval 30
   --num_iterations 1`, 2026-11-29, on battery, screen on at 40%, Wi-Fi associated,
   Bluetooth's driver blacklisted): every core 93-96% in the 0x60 state, the P-cores in
@@ -118,7 +118,7 @@ Proposed phases:
 | Phase | Work | Size |
 |---|---|---|
 | P1 | Built, untried on the laptop: the Acpi service declares Linux's capability bits through each processor's `_OSC` before reading `_CST`, and keeps Intel's C3-type `MWAIT` states that need no bus master avoidance ([acpi.md](../services/acpi/acpi.md#processor-idle-states)). The platform `\_SB._OSC` waits for P3 | S |
-| P2 | RAPL counters for package, cores, graphics and platform through the existing energy fold and Stats | S-M |
+| P2 | Built, untried on the laptop: RAPL's package, cores, graphics, memory and platform counters, found by reading each register with a fault-safe read rather than from a model list, through the energy fold, Stats, `sysctl energy` and `battery --package` ([energy.md](../kernel/energy.md#intel)) | S-M |
 | P3 | HWP: enable per processor (`hwp=0` opts out), read capabilities per processor, request autonomous selection with EPP from a power profile; interactive threads raise the minimum to the nominal 2.5 GHz with EPP 0 while they run; report frequency from APERF/MPERF | M |
 | P4 | Topology from CPUID 0x1F, 0x4 and 0x1A with HWP capacities; idle wakes ordered by class (interactive threads to P-cores, background threads to E-cores) | M-L |
 | P5 | The thermal interrupt: capacity changes, temperature and limit reasons into Stats; HFI as a later input | M |
@@ -360,21 +360,26 @@ Made by the user on 2026-11-29:
   than the 70.72.1 Linux ran); for Wi-Fi, the newest `iwlwifi-bz-b0-wh-b0-c*.ucode` whose
   API the op mode implements.
 
-Made by the user on 2026-11-30:
+Made by the user on 2026-11-30, the last four when step 4 began:
 
 - **Wi-Fi.** A fork of iwx, brought up to the MLD firmware's command versions from
   Linux's iwlmld, on net80211; WPA3 and 6 GHz later. Porting iwlwifi over a mac80211
   shim was the alternative.
 - The USB-C Ethernet adapter is Realtek-based, which CDC ECM or NCM covers.
+- **HWP.** Enabled wherever the processor has it (it cannot be turned off until reset;
+  `hwp=0` opts out), with `PERF_CTL` kept for AMD and for `hwp=0`, where Intel's
+  functional fixed hardware `_PCT` is read as `PERF_CTL` as Linux's acpi-cpufreq reads
+  it. Autonomous selection with EPP from a performance, balanced and efficiency setting,
+  balanced being 0x80 on AC and 0xC0 on battery as under Linux; while an interactive
+  thread runs, its processor's minimum rises to the base frequency with EPP 0.
+- **Hybrid placement.** By class: interactive threads wake on P-cores, background and
+  low-priority threads on E-cores, and normal threads prefer an idle E-core and move to a
+  P-core when they keep one busy; measured with RAPL before anything more elaborate.
+- **Suspend.** s2idle ships as soon as S1 works, before S0ix, logging package C10 and
+  SLP_S0 residency at each wake.
 
 Recommended, awaiting a decision when the phase starts:
 
-- **HWP.** Enable it here (it cannot be turned off until reset), keep `PERF_CTL` for AMD;
-  autonomous selection with EPP; interactive threads raise the minimum to nominal with
-  EPP 0; a balanced, performance and efficiency setting maps to EPP.
-- **Hybrid placement.** The class-based policy above, measured with RAPL before anything
-  more.
-- **Suspend.** Ship s2idle before S0ix works, logging the residency at each wake.
 - **GPU protocol.** A new xe-shaped native context, with the Mesa changes carried as
   patches in the port.
 - **Video.** iHD over that protocol.

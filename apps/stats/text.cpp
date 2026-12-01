@@ -215,7 +215,8 @@ std::vector<std::pair<std::string, std::string>> powerStateValues(const Processo
   return values;
 }
 
-// The energy counters' figures, in microjoules since boot: energy.package, then per core
+// The energy counters' figures, in microjoules since boot: energy.package, then energy.cores,
+// energy.graphics, energy.memory and energy.platform where the processor counts them, then per core
 // energy.core.N.processor and energy.core.N.total. None where the processor has no counters, rather
 // than zeros that would read as a measurement.
 std::vector<std::pair<std::string, std::string>> energyValues(const Energy &of) {
@@ -224,6 +225,14 @@ std::vector<std::pair<std::string, std::string>> energyValues(const Energy &of) 
     return values;
   }
   values.emplace_back("energy.package", decimal(of.packageMicrojoules));
+  for (const auto &[name, figure] : {std::pair{"energy.cores", &of.coresMicrojoules},
+                                     std::pair{"energy.graphics", &of.graphicsMicrojoules},
+                                     std::pair{"energy.memory", &of.memoryMicrojoules},
+                                     std::pair{"energy.platform", &of.platformMicrojoules}}) {
+    if (*figure) {
+      values.emplace_back(name, decimal(**figure));
+    }
+  }
   for (size_t index = 0; index < of.cores.size(); ++index) {
     auto prefix = "energy.core." + decimal(index) + ".";
     values.emplace_back(prefix + "processor", decimal(of.cores[index].processor));

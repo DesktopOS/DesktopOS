@@ -51,10 +51,14 @@ interface Stats {
   # counts them; see services/network.md.
   network @8 () -> (interfaces :List(NetworkInterfaceInfo), protocols :List(NetworkProtocolInfo));
 
-  # The energy the processor package and each of its cores used since boot, from the processor's
-  # own counters, and the uptime they were read at. kNoCall where the processor has none, which is
-  # everywhere but AMD family 17h and later. See kernel/energy.md.
-  energy @9 () -> (packageMicrojoules :UInt64, cores :List(CoreEnergy), upMicroseconds :UInt64);
+  # The energy the parts of the machine the processor counts used since boot, from the processor's
+  # own counters, each core's where it counts them separately, and the uptime they were read at.
+  # `domains` holds SystemEnergyInfo's bits (base/system/system.h) for the figures counted; the
+  # others are zero. kNoCall where the processor has no counters, which is everywhere but AMD family
+  # 17h and later and Intel processors with RAPL. See kernel/energy.md.
+  energy @9 () -> (domains :UInt32, packageMicrojoules :UInt64, coresMicrojoules :UInt64,
+                   graphicsMicrojoules :UInt64, memoryMicrojoules :UInt64,
+                   platformMicrojoules :UInt64, cores :List(CoreEnergy), upMicroseconds :UInt64);
 
   # Every GPU the Device Manager has bound, and what its driver says of its use: the clocks and load
   # now, and what each ring its clients' work runs on has done since the driver started, by program.

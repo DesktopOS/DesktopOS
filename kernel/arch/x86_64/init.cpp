@@ -531,6 +531,7 @@ void initializeKernel() {
 #ifdef DBG
   lockOrderStart();
   lockOrderSelfTest();
+  msrSelfTest();
 #endif
 }
 

@@ -2456,7 +2456,8 @@ static int useProcessorTime() {
 }
 
 // The processor's energy counters. No virtual machine here has them, so there the call must say so;
-// on a processor that has them, the totals only grow and each core is named by a real processor.
+// on a processor that has them, the totals only grow, the package is always counted, and each core
+// is named by a real processor.
 static int useEnergyInfo() {
   int failures = 0;
   auto check = [&failures](bool held, const char *what) {
@@ -2466,11 +2467,11 @@ static int useEnergyInfo() {
     }
   };
 
-  uint64_t package = 0;
+  desktop::SystemEnergyInfo info = {};
   uint64_t uptime = 0;
   desktop::SystemCoreEnergy cores[desktop::kMaxProcessorInfoCount];
   size_t count = desktop::kMaxProcessorInfoCount;
-  auto error = desktop::base::systemEnergyInfo(&package, cores, &count, &uptime);
+  auto error = desktop::base::systemEnergyInfo(&info, cores, &count, &uptime);
 
   desktop::stats::Energy relayed;
   check(desktop::stats::readEnergy(relayed), "the statistics service did not answer");
@@ -2486,11 +2487,17 @@ static int useEnergyInfo() {
     return failures + 1;
   }
 
+  check(info.domains & desktop::kEnergyPackage, "the package is not counted");
+  check(relayed.coresMicrojoules.has_value() == ((info.domains & desktop::kEnergyCores) != 0),
+        "the statistics service disagreed with the kernel about the cores");
+  check(relayed.platformMicrojoules.has_value() == ((info.domains & desktop::kEnergyPlatform) != 0),
+        "the statistics service disagreed with the kernel about the platform");
+
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
   size_t processorCount = desktop::kMaxProcessorInfoCount;
   uint64_t processorUptime = 0;
   desktop::base::systemProcessorInfo(processors, &processorCount, &processorUptime);
-  check(count && (count <= processorCount), "the core count is not between one and the processors");
+  check(count <= processorCount, "more cores than processors");
   for (size_t index = 0; index < count; ++index) {
     check(cores[index].processor < processorCount, "a core names a processor that does not exist");
     for (size_t other = 0; other < index; ++other) {
@@ -2511,23 +2518,34 @@ static int useEnergyInfo() {
     clock_gettime(CLOCK_MONOTONIC, &end);
   }
 
-  uint64_t later = 0;
+  desktop::SystemEnergyInfo later = {};
   uint64_t laterUptime = 0;
   desktop::SystemCoreEnergy again[desktop::kMaxProcessorInfoCount];
   size_t againCount = desktop::kMaxProcessorInfoCount;
   check(desktop::base::systemEnergyInfo(&later, again, &againCount, &laterUptime) ==
             desktop::SystemCallError::kSuccess,
         "a second reading failed");
-  check(later > package, "the package used no energy while a processor was busy");
+  check(later.domains == info.domains, "the counted domains changed between two readings");
+  check(later.package > info.package, "the package used no energy while a processor was busy");
+  check((later.cores >= info.cores) && (later.graphics >= info.graphics) &&
+            (later.memory >= info.memory) && (later.platform >= info.platform),
+        "a domain's energy went backwards");
   check(laterUptime > uptime, "the uptime did not move between two readings");
   check(againCount == count, "the core count changed between two readings");
   for (size_t index = 0; (index < count) && (index < againCount); ++index) {
     check(again[index].microjoules >= cores[index].microjoules, "a core's energy went backwards");
   }
 
-  debugf("  Package %.2f W over %llu us, %zu core(s).\n",
-         static_cast<double>(later - package) / static_cast<double>(laterUptime - uptime),
-         static_cast<unsigned long long>(laterUptime - uptime), count);
+  auto watts = [&](uint64_t before, uint64_t after) {
+    return static_cast<double>(after - before) / static_cast<double>(laterUptime - uptime);
+  };
+  debugf(
+      "  Package %.2f W, cores %.2f W, graphics %.2f W, memory %.2f W, platform %.2f W over %llu "
+      "us (domains %#x), %zu separately counted core(s).\n",
+      watts(info.package, later.package), watts(info.cores, later.cores),
+      watts(info.graphics, later.graphics), watts(info.memory, later.memory),
+      watts(info.platform, later.platform), static_cast<unsigned long long>(laterUptime - uptime),
+      later.domains, count);
   return failures;
 }
 

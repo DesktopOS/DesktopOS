@@ -14,6 +14,7 @@
 #include <ctime>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 // Shows each battery's charge and what holds the machine awake, and with --sample measures the
 // machine's draw over a period.
@@ -26,7 +27,9 @@
 //
 // With --package it reads the processor's energy counters instead, which give the package's power
 // within a second, on AC as well as battery. The package is the processor alone, not the display,
-// memory, storage or radios. See kernel/energy.md.
+// memory, storage or radios; where the processor also counts its cores together, its GPU, the
+// memory or the platform (the whole machine as its power supply sees it), those get columns too.
+// See kernel/energy.md.
 namespace {
 using desktop::power::Battery;
 
@@ -35,7 +38,8 @@ int usage(int status) {
   fprintf(out, "usage: battery [--package] [--sample SECONDS] [--every SECONDS]\n");
   fprintf(out, "  Shows each battery's charge and the rate it is charging or discharging at, and\n"
                "  what keeps the machine or the screen awake.\n");
-  fprintf(out, "  --package         the processor package's power from its energy counters\n");
+  fprintf(out, "  --package         the processor's power from its energy counters, and the\n"
+               "                    cores', GPU's, memory's and machine's where it counts them\n");
   fprintf(out,
           "  --sample SECONDS  read for this long, one line per reading, then the average draw\n");
   fprintf(out, "  --every SECONDS   time between readings while sampling (default 10; 1 with\n"
@@ -267,8 +271,22 @@ double watts(uint64_t before, uint64_t after, double seconds) {
   return static_cast<double>(after - before) / 1e6 / seconds;
 }
 
-// Reads the package's energy every `every` seconds for `duration`, printing its power and the
-// cores' over each interval, then the means over the whole period.
+// The figures an Energy reading has beyond the package, as a column name and a way to read each,
+// so the columns can be chosen once from the first reading.
+struct Column {
+  const char *name;
+  std::optional<uint64_t> desktop::stats::Energy::*figure;
+};
+
+constexpr Column kColumns[] = {
+    {"cores", &desktop::stats::Energy::coresMicrojoules},
+    {"graphics", &desktop::stats::Energy::graphicsMicrojoules},
+    {"memory", &desktop::stats::Energy::memoryMicrojoules},
+    {"platform", &desktop::stats::Energy::platformMicrojoules},
+};
+
+// Reads the energy every `every` seconds for `duration`, printing the package's power and each
+// other figure's over each interval, then the means over the whole period.
 int samplePackage(double duration, double every) {
   desktop::stats::Energy first;
   if (!desktop::stats::readEnergy(first)) {
@@ -280,7 +298,16 @@ int samplePackage(double duration, double every) {
     return 1;
   }
 
-  printf("%8s %8s %8s\n", "seconds", "package", "cores");
+  std::vector<const Column *> columns;
+  printf("%8s %8s", "seconds", "package");
+  for (const auto &column : kColumns) {
+    if (first.*column.figure) {
+      columns.push_back(&column);
+      printf(" %8s", column.name);
+    }
+  }
+  printf("\n");
+
   auto start = now();
   auto elapsed = 0.0;
   auto last = first;
@@ -297,15 +324,13 @@ int samplePackage(double duration, double every) {
 
     // Against the kernel's clock rather than this loop's, which also counts the time to ask.
     auto span = static_cast<double>(reading.upMicroseconds - last.upMicroseconds) / 1e6;
-    uint64_t cores = 0;
-    uint64_t lastCores = 0;
-    for (size_t index = 0; index < reading.cores.size(); ++index) {
-      cores += reading.cores[index].microjoules;
-      lastCores += last.cores[index].microjoules;
+    printf("%8.0f %6.2f W", elapsed,
+           watts(last.packageMicrojoules, reading.packageMicrojoules, span));
+    for (const auto *column : columns) {
+      printf(" %6.2f W", watts((last.*column->figure).value_or(0),
+                               (reading.*column->figure).value_or(0), span));
     }
-    printf("%8.0f %6.2f W %6.2f W\n", elapsed,
-           watts(last.packageMicrojoules, reading.packageMicrojoules, span),
-           watts(lastCores, cores, span));
+    printf("\n");
     fflush(stdout);
     last = reading;
   }
@@ -317,6 +342,10 @@ int samplePackage(double duration, double every) {
   printf("package       %.1f J in %.0f s: %.2f W\n",
          static_cast<double>(last.packageMicrojoules - first.packageMicrojoules) / 1e6, span,
          watts(first.packageMicrojoules, last.packageMicrojoules, span));
+  for (const auto *column : columns) {
+    printf("%-13s %.2f W\n", column->name,
+           watts((first.*column->figure).value_or(0), (last.*column->figure).value_or(0), span));
+  }
   for (size_t index = 0; index < last.cores.size(); ++index) {
     printf("core of cpu %-2u %.2f W\n", last.cores[index].processor,
            watts(first.cores[index].microjoules, last.cores[index].microjoules, span));

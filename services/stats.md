@@ -44,11 +44,14 @@ performance states also reports `cpu.N.pstate`, the state it last asked for (0
 fastest), and `cpu.N.pstateK.time`, the microseconds it was busy at each; see
 [kernel/performance.md](../kernel/performance.md#seeing-what-happened).
 
-`Stats.energy` relays `systemEnergyInfo`: the microjoules the processor package
-and each core used since boot, from the processor's own counters, as `sysctl
-energy.package`, `energy.core.N.total` and `energy.core.N.processor`, the
-lowest-numbered processor on that core. Where the processor has no counters
-the call fails with `kNoCall` and `sysctl` lists no `energy` names. What the
+`Stats.energy` relays `systemEnergyInfo`: the microjoules used since boot by
+the processor package and, where the processor counts them, its cores together,
+its GPU, the memory and the platform, as `sysctl energy.package`,
+`energy.cores`, `energy.graphics`, `energy.memory` and `energy.platform`; and,
+where it counts cores one by one, `energy.core.N.total` and
+`energy.core.N.processor`, the lowest-numbered processor on that core. Where
+the processor has no counters the call fails with `kNoCall` and `sysctl` lists
+no `energy` names. What the
 figures cover and how current they are is in
 [kernel/energy.md](../kernel/energy.md).
 

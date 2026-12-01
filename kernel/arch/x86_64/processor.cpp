@@ -524,6 +524,60 @@ void writeMsr(uint32_t reg, uint64_t value) {
   asm volatile("wrmsr" ::"c"(reg), "d"(hi), "a"(lo));
 }
 
+// The checked read is in assembly so its rdmsr has one known address: readMsrCheckedAccess. A
+// fault there resumes at readMsrCheckedFailed, which returns false.
+extern "C" bool readMsrChecked(uint32_t reg, uint64_t *value);
+extern "C" const char readMsrCheckedAccess[];
+extern "C" const char readMsrCheckedFailed[];
+
+asm(R"(
+.pushsection .text
+.intel_syntax noprefix
+.global readMsrChecked
+.type readMsrChecked, @function
+readMsrChecked:
+    mov ecx, edi
+.global readMsrCheckedAccess
+readMsrCheckedAccess:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov qword ptr [rsi], rax
+    mov eax, 1
+    ret
+.global readMsrCheckedFailed
+readMsrCheckedFailed:
+    xor eax, eax
+    ret
+.size readMsrChecked, . - readMsrChecked
+.att_syntax prefix
+.popsection
+)");
+
+bool readMsrSafe(uint32_t reg, uint64_t &value) { return readMsrChecked(reg, &value); }
+
+bool recoverMsrRead(TrapFrame *frame) {
+  if ((frame->cs & 3) || (frame->rip != reinterpret_cast<uintptr_t>(readMsrCheckedAccess))) {
+    return false;
+  }
+  frame->rip = reinterpret_cast<uintptr_t>(readMsrCheckedFailed);
+  return true;
+}
+
+void msrSelfTest() {
+  // 0x801 is a reserved x2APIC register, which faults in either APIC mode and on a processor
+  // without x2APIC. IA32_APIC_BASE (0x1b) exists on every x86-64 processor and holds the local
+  // APIC's address, so it is never zero, which not every register can promise: QEMU's TCG answers
+  // the time stamp counter's with zero.
+  uint64_t value = 0;
+  if (readMsrSafe(0x801, value)) {
+    panic("readMsrSafe read the reserved register 0x801");
+  }
+  if (!readMsrSafe(0x1b, value) || !value) {
+    panic("readMsrSafe could not read IA32_APIC_BASE");
+  }
+}
+
 // Initialize every field, including those boot fills in shortly after. Another processor's IPI can
 // reach this control block before this processor has finished starting, so an uninitialized member
 // could be called through.

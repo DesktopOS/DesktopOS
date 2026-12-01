@@ -141,7 +141,7 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
   return SystemCallError::kSuccess;
 }
 
-SystemCallError systemEnergyInfo(uint64_t *packageMicrojoules, desktop::SystemCoreEnergy *cores,
+SystemCallError systemEnergyInfo(desktop::SystemEnergyInfo *info, desktop::SystemCoreEnergy *cores,
                                  size_t *count, uint64_t *upMicroseconds) {
   auto &space = currentProcess()->addressSpace();
   size_t capacity = 0;
@@ -150,15 +150,15 @@ SystemCallError systemEnergyInfo(uint64_t *packageMicrojoules, desktop::SystemCo
     return error;
   }
 
-  if (!isWritable(space, packageMicrojoules) || !isWritable(space, upMicroseconds) ||
+  if (!isWritable(space, info) || !isWritable(space, upMicroseconds) ||
       !isWritable(space, cores, capacity * sizeof(*cores))) {
     return SystemCallError::kFault;
   }
 
   desktop::SystemCoreEnergy staged[desktop::kMaxProcessorInfoCount] = {};
-  uint64_t package = 0;
+  desktop::SystemEnergyInfo read = {};
   size_t written = 0;
-  if (auto error = readEnergy(package, staged, capacity, written);
+  if (auto error = readEnergy(read, staged, capacity, written);
       error != SystemCallError::kSuccess) {
     return error;
   }
@@ -167,7 +167,7 @@ SystemCallError systemEnergyInfo(uint64_t *packageMicrojoules, desktop::SystemCo
   auto now = getMonotonicTicks();
 
   space.copyIn(cores, staged, written * sizeof(*staged));
-  space.copyIn(packageMicrojoules, &package, sizeof(package));
+  space.copyIn(info, &read, sizeof(read));
   space.copyIn(upMicroseconds, &now, sizeof(now));
   space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;

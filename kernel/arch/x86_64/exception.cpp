@@ -10,6 +10,7 @@
 #include <arch/context.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <arch/msr.h>
 #include <cstdio>
 #include <kernel/address_space.h>
 #include <kernel/debug.h>
@@ -131,6 +132,9 @@ extern "C" void doubleFaultHandler(TrapFrame *frame) {
 }
 
 extern "C" void generalProtectionHandler(TrapFrame *frame) {
+  if (recoverMsrRead(frame)) {
+    return;
+  }
   terminateOrPanic("General protection exception", frame, ExceptionType::kGeneral, 0x0d,
                    errorOf(frame));
 }

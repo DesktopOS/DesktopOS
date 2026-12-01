@@ -418,17 +418,21 @@ brightness the same between runs, and sample for thirty minutes or more.
 
 `battery --package [--sample SECONDS] [--every SECONDS]` reads the processor's
 [energy counters](../kernel/energy.md) through Stats instead of the fuel gauge.
-Each line is the package's power and the sum of its cores' over one interval
-(default one second), and the sample ends with the package's energy and mean
-power over the whole period and each core's mean. Without `--sample` it reads
-one interval. It works on AC as well, since it does not watch the battery.
+Each line is the package's power over one interval (default one second), and
+beside it each other part the processor counts: its cores together, and on
+Intel's processors that count them, its GPU, the memory and the platform. The
+sample ends with the package's energy and mean power over the whole period,
+each other part's mean, and each core's where they are counted one by one.
+Without `--sample` it reads one interval. It works on AC as well, since it does
+not watch the battery.
 
-The counters resolve a change within a second, but they cover only the
-processor package: not the display, Wi-Fi, storage or the rest of the board,
-which the fuel gauge's figures include. Use them to compare what a change does
-to the processor, and the gauge for what it does to battery life. Processors
-without the counters, which includes every virtual machine here, are reported
-and the tool exits with status 1.
+The counters resolve a change within a second, but the package covers only the
+processor: not the display, Wi-Fi, storage or the rest of the board, which the
+fuel gauge's figures include. Intel's platform figure is the exception, the
+whole machine as its power supply sees it, where the firmware has set it up.
+Use them to compare what a change does to the processor, and the gauge for what
+it does to battery life. Processors without the counters, which includes every
+virtual machine here, are reported and the tool exits with status 1.
 
 ## Authority
 

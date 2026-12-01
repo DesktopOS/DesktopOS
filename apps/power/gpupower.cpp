@@ -222,23 +222,31 @@ struct Summary {
   }
 };
 
-// The package's and cores' power between two readings of the energy counters, as ", package 5.1
-// W, cores 1.2 W", or nothing without counters.
+// The package's, cores' and, where the processor counts it, the GPU's power between two readings of
+// the energy counters, as ", package 5.1 W, cores 1.2 W, graphics 2.0 W", or nothing without
+// counters.
 std::string power(const desktop::stats::Energy &before, const desktop::stats::Energy &after) {
-  if (!before.available || !after.available || (after.upMicroseconds <= before.upMicroseconds) ||
-      (before.cores.size() != after.cores.size())) {
+  if (!before.available || !after.available || (after.upMicroseconds <= before.upMicroseconds)) {
     return {};
   }
   auto seconds = static_cast<double>(after.upMicroseconds - before.upMicroseconds) / 1e6;
-  uint64_t cores = 0;
-  for (size_t index = 0; index < after.cores.size(); ++index) {
-    cores += after.cores[index].microjoules - before.cores[index].microjoules;
+  auto watts = [seconds](uint64_t from, uint64_t to) {
+    return static_cast<double>(to - from) / 1e6 / seconds;
+  };
+
+  auto format = [](double watts) {
+    char text[24];
+    snprintf(text, sizeof(text), "%.1f W", watts);
+    return std::string(text);
+  };
+  std::string text =
+      ", package " + format(watts(before.packageMicrojoules, after.packageMicrojoules));
+  if (before.coresMicrojoules && after.coresMicrojoules) {
+    text += ", cores " + format(watts(*before.coresMicrojoules, *after.coresMicrojoules));
   }
-  char text[64];
-  snprintf(text, sizeof(text), ", package %.1f W, cores %.1f W",
-           static_cast<double>(after.packageMicrojoules - before.packageMicrojoules) / 1e6 /
-               seconds,
-           static_cast<double>(cores) / 1e6 / seconds);
+  if (before.graphicsMicrojoules && after.graphicsMicrojoules) {
+    text += ", graphics " + format(watts(*before.graphicsMicrojoules, *after.graphicsMicrojoules));
+  }
   return text;
 }
 

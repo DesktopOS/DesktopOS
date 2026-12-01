@@ -12,13 +12,15 @@
 #include <arch/time.h>
 #include <base/system/system.h>
 #include <cstdio>
+#include <kernel/debug.h>
 #include <kernel/energy.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
 #include <kernel/spinlock.h>
 #include <kernel/trace.h>
 
-// Extends AMD's 32-bit energy counters into totals since boot. See kernel/energy.md.
+// Extends the processor's 32-bit energy counters into totals since boot: AMD's per core and
+// package, and Intel's RAPL domains. See kernel/energy.md.
 namespace desktop::kernel {
 namespace {
 // The energy unit (bits 12:8, the energy as 1/2^n J), each core's counter and the package's. Family
@@ -27,18 +29,41 @@ constexpr uint32_t kAmdPowerUnit = 0xc0010299;
 constexpr uint32_t kAmdCoreEnergy = 0xc001029a;
 constexpr uint32_t kAmdPackageEnergy = 0xc001029b;
 
+// Intel's RAPL unit register, whose bits 12:8 give the energy unit as AMD's do.
+constexpr uint32_t kIntelPowerUnit = 0x606;
+
 // How often a counter is folded into its total at most. The hardware updates the counters about
 // every millisecond, so a shorter interval would mostly read the same value; this one makes the
-// power trace's figures good to about 1.5 mW at the usual 15.3 uJ unit.
+// power trace's figures good to about 1.5 mW at AMD's usual 15.3 uJ unit.
 constexpr uint64_t kSamplePeriod = 10000;
 
 // How often a processor that stays busy reads them, by its timer. A busy processor takes no timer
-// interrupt of its own when nothing else wants it, and a core's counter wraps after hours at most.
+// interrupt of its own when nothing else wants it, and a counter wraps after hours at most.
 constexpr uint64_t kBusyPeriod = 60000000;
 
-// "AuthenticAMD" and "HygonGenuine", by the first four bytes in EBX.
+// "AuthenticAMD", "HygonGenuine" and "GenuineIntel", by the first four bytes in EBX.
 constexpr uint32_t kAmd = 0x68747541;
 constexpr uint32_t kHygon = 0x6f677948;
+constexpr uint32_t kIntel = 0x756e6547;
+
+// The parts of the machine counted as a whole, wherever a processor reads them: their RAPL status
+// register on Intel, where SystemEnergyInfo reports them, and their power trace counter.
+struct Domain {
+  uint32_t intelRegister;
+  uint32_t bit;
+  uint64_t SystemEnergyInfo::*field;
+  const char *traceName;
+};
+
+constexpr Domain kDomains[] = {
+    {0x611, kEnergyPackage, &SystemEnergyInfo::package, "packagePower"},
+    {0x639, kEnergyCores, &SystemEnergyInfo::cores, "coresPower"},
+    {0x641, kEnergyGraphics, &SystemEnergyInfo::graphics, "graphicsPower"},
+    {0x619, kEnergyMemory, &SystemEnergyInfo::memory, "memoryPower"},
+    {0x64d, kEnergyPlatform, &SystemEnergyInfo::platform, "platformPower"},
+};
+constexpr size_t kDomainCount = sizeof(kDomains) / sizeof(kDomains[0]);
+constexpr size_t kPackageDomain = 0;
 
 unsigned family() {
   auto eax = cpuid(1).eax;
@@ -56,9 +81,9 @@ struct Counter {
   uint64_t sampledUnits = 0;
 };
 
-// Adds what the counter advanced since it was last read. It wraps at 32 bits, which at the usual
-// unit is 65.5 kJ: over an hour at 15 W. Read more often than that, the difference modulo 2^32 is
-// the advance.
+// Adds what the counter advanced since it was last read. It wraps at 32 bits, which at AMD's usual
+// unit is 65.5 kJ, over an hour at 15 W, and at Intel's usual 61 uJ is 262 kJ. Read more often than
+// that, the difference modulo 2^32 is the advance.
 void fold(Counter &counter, uint32_t raw) {
   if (counter.started) {
     counter.units += static_cast<uint32_t>(raw - counter.last);
@@ -75,14 +100,20 @@ struct Core {
   Counter counter;
 };
 
-// Set on the boot processor before any other starts, and not changed after.
-bool Supported = false;
+// Which counters the processor has. Set on the boot processor before any other starts, and not
+// changed after; so are EnergyShift and DomainRegisters.
+enum class Counters { kNone, kAmd, kIntel };
+Counters Kind = Counters::kNone;
 unsigned EnergyShift = 0;
 
-// Guards the counters. A core's siblings share its counter, and any processor reads the package's.
+// Each domain's status register, or zero where it is not counted. AMD counts only the package as a
+// whole; its cores are counted one by one.
+uint32_t DomainRegisters[kDomainCount] = {};
+
+// Guards the counters. A core's siblings share its counter, and any processor reads the domains'.
 // Timer level, since the timer interrupt samples.
 Spinlock EnergyLock("energy counters", Irql::kTimer);
-Counter Package;
+Counter Domains[kDomainCount];
 Core Cores[kMaxProcessorInfoCount];
 size_t CoreCount = 0;
 
@@ -116,38 +147,49 @@ bool sample(Counter &counter, uint64_t now, uint64_t &milliwatts) {
   return known;
 }
 
-// Folds processor `number`'s core counter and the package's into their totals, unless it did so
-// within the last period, and records their power if the power category is traced. At timer level.
+// Folds processor `number`'s core counter, if it has one, and the domains' into their totals,
+// unless it did so within the last period, and records their power if the power category is
+// traced. At timer level.
 void energySample(unsigned number, uint64_t now) {
   if ((now > SampledAt[number]) && (now - SampledAt[number] < kSamplePeriod)) {
     return;
   }
   SampledAt[number] = now;
 
-  uint64_t packagePower = 0;
+  uint64_t domainPower[kDomainCount] = {};
+  bool domainKnown[kDomainCount] = {};
   uint64_t corePower = 0;
-  bool packageKnown = false;
   bool coreKnown = false;
   unsigned processor = 0;
   {
     Spinlock::Region region(EnergyLock);
-    auto &core = Cores[CoreOf[number] - 1];
-    fold(core.counter, static_cast<uint32_t>(readMsr(kAmdCoreEnergy)));
-    coreKnown = sample(core.counter, now, corePower);
-    processor = core.processor;
+    if (CoreOf[number]) {
+      auto &core = Cores[CoreOf[number] - 1];
+      fold(core.counter, static_cast<uint32_t>(readMsr(kAmdCoreEnergy)));
+      coreKnown = sample(core.counter, now, corePower);
+      processor = core.processor;
+    }
 
-    if (!Package.sampledAt ||
-        ((now > Package.sampledAt) && (now - Package.sampledAt >= kSamplePeriod))) {
-      fold(Package, static_cast<uint32_t>(readMsr(kAmdPackageEnergy)));
-      packageKnown = sample(Package, now, packagePower);
+    // The domains are sampled together, so the package's sample says when all of them were.
+    const auto &package = Domains[kPackageDomain];
+    if (!package.sampledAt ||
+        ((now > package.sampledAt) && (now - package.sampledAt >= kSamplePeriod))) {
+      for (size_t domain = 0; domain < kDomainCount; ++domain) {
+        if (DomainRegisters[domain]) {
+          fold(Domains[domain], static_cast<uint32_t>(readMsr(DomainRegisters[domain])));
+          domainKnown[domain] = sample(Domains[domain], now, domainPower[domain]);
+        }
+      }
     }
   }
 
   if (!traceEnabled(TraceCategory::kPower)) {
     return;
   }
-  if (packageKnown) {
-    traceCounter(TraceCategory::kPower, "packagePower", packagePower);
+  for (size_t domain = 0; domain < kDomainCount; ++domain) {
+    if (domainKnown[domain]) {
+      traceCounter(TraceCategory::kPower, kDomains[domain].traceName, domainPower[domain]);
+    }
   }
   if (coreKnown) {
     // Named by the core's first processor, so both threads of a core draw one line.
@@ -157,10 +199,43 @@ void energySample(unsigned number, uint64_t now) {
   }
 }
 
-// This processor's number, if it has a core to sample.
+// This processor's number, if it has counters to sample: on AMD its core's, on Intel the domains',
+// which any processor reads.
 bool sampling(unsigned &number) {
   number = currentPcb()->number;
-  return Supported && (number < kMaxProcessorInfoCount) && CoreOf[number];
+  if ((Kind == Counters::kNone) || (number >= kMaxProcessorInfoCount)) {
+    return false;
+  }
+  return (Kind == Counters::kIntel) || CoreOf[number];
+}
+
+// Whether this Intel processor has RAPL, and which of its domains it counts. CPUID does not say,
+// and a model list would need updating for every new processor, so each register is read with
+// readMsrSafe: a domain counts if its register exists and has moved from zero, as Linux's
+// intel_rapl decides. A virtual machine without the registers faults on the unit register.
+bool probeIntel() {
+  uint64_t unit = 0;
+  if (!readMsrSafe(kIntelPowerUnit, unit)) {
+    return false;
+  }
+
+  uint32_t found[kDomainCount] = {};
+  for (size_t domain = 0; domain < kDomainCount; ++domain) {
+    uint64_t value = 0;
+    if (readMsrSafe(kDomains[domain].intelRegister, value) && static_cast<uint32_t>(value)) {
+      found[domain] = kDomains[domain].intelRegister;
+    }
+  }
+  if (!found[kPackageDomain]) {
+    return false;
+  }
+
+  std::copy_n(found, kDomainCount, DomainRegisters);
+  EnergyShift = (unit >> 8) & 0x1f;
+  DbgPrintf("RAPL energy counters: package%s%s%s%s, unit 1/%llu J", found[1] ? ", cores" : "",
+            found[2] ? ", graphics" : "", found[3] ? ", memory" : "", found[4] ? ", platform" : "",
+            static_cast<unsigned long long>(1ull << EnergyShift));
+  return true;
 }
 } // namespace
 
@@ -169,13 +244,18 @@ void initializeEnergyCounters() {
   if (number == 0) {
     auto vendor = cpuid(0).ebx;
     auto highest = cpuid(0x80000000).eax;
-    Supported = ((vendor == kAmd) || (vendor == kHygon)) && (family() >= 0x17) &&
-                (highest >= 0x80000007) && (cpuid(0x80000007).edx & (1u << 14));
-    if (Supported) {
+    if (((vendor == kAmd) || (vendor == kHygon)) && (family() >= 0x17) && (highest >= 0x80000007) &&
+        (cpuid(0x80000007).edx & (1u << 14))) {
+      Kind = Counters::kAmd;
       EnergyShift = (readMsr(kAmdPowerUnit) >> 8) & 0x1f;
+      DomainRegisters[kPackageDomain] = kAmdPackageEnergy;
+    } else if ((vendor == kIntel) && probeIntel()) {
+      Kind = Counters::kIntel;
     }
   }
-  if (!Supported || (number >= kMaxProcessorInfoCount)) {
+
+  // Intel counts its cores only together, so only AMD's processors need their cores found.
+  if ((Kind != Counters::kAmd) || (number >= kMaxProcessorInfoCount)) {
     return;
   }
 
@@ -197,13 +277,15 @@ void initializeEnergyCounters() {
 }
 
 void resumeEnergyCounters() {
-  if (!Supported) {
+  if (Kind == Counters::kNone) {
     return;
   }
 
   Spinlock::Region region(EnergyLock);
-  Package.started = false;
-  Package.sampledAt = 0;
+  for (auto &domain : Domains) {
+    domain.started = false;
+    domain.sampledAt = 0;
+  }
   for (size_t index = 0; index < CoreCount; ++index) {
     Cores[index].counter.started = false;
     Cores[index].counter.sampledAt = 0;
@@ -246,22 +328,37 @@ uint64_t energyTimer(uint64_t now) {
   return Due[number] ? Due[number] : kNoDeadline;
 }
 
-SystemCallError readEnergy(uint64_t &packageMicrojoules, SystemCoreEnergy *cores, size_t capacity,
+SystemCallError readEnergy(SystemEnergyInfo &info, SystemCoreEnergy *cores, size_t capacity,
                            size_t &count) {
-  if (!Supported) {
+  if (Kind == Counters::kNone) {
     return SystemCallError::kNoCall;
   }
 
-  // The package's counter is read now. So is this processor's core's, since it is awake to do it;
-  // the others are as their processors last sampled them.
+  // The domains are read now. So is this processor's core's counter, since it is awake to do it;
+  // the other cores' are as their processors last sampled them.
+  info = {};
   Spinlock::Region region(EnergyLock);
-  fold(Package, static_cast<uint32_t>(readMsr(kAmdPackageEnergy)));
+  for (size_t domain = 0; domain < kDomainCount; ++domain) {
+    if (DomainRegisters[domain]) {
+      fold(Domains[domain], static_cast<uint32_t>(readMsr(DomainRegisters[domain])));
+      info.domains |= kDomains[domain].bit;
+      info.*kDomains[domain].field = microjoules(Domains[domain].units);
+    }
+  }
+
   auto number = currentPcb()->number;
   if ((number < kMaxProcessorInfoCount) && CoreOf[number]) {
     fold(Cores[CoreOf[number] - 1].counter, static_cast<uint32_t>(readMsr(kAmdCoreEnergy)));
   }
 
-  packageMicrojoules = microjoules(Package.units);
+  // AMD's cores together are the sum of their own counters.
+  if (CoreCount) {
+    info.domains |= kEnergyCores;
+    for (size_t index = 0; index < CoreCount; ++index) {
+      info.cores += microjoules(Cores[index].counter.units);
+    }
+  }
+
   count = std::min(capacity, CoreCount);
   for (size_t index = 0; index < count; ++index) {
     cores[index] = {.processor = Cores[index].processor,

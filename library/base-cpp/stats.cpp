@@ -14,6 +14,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/stats.h>
+#include <base/system/system.h>
 #include <memory>
 #include <mutex>
 #include <service_registry.capnp.h>
@@ -306,7 +307,15 @@ base::Task readEnergyFrom(base::Executor &executor, rpc::Stats::Client &stats, E
   }
 
   into.available = true;
+  auto domains = answer.results().getDomains();
+  auto counted = [domains](uint32_t bit, uint64_t microjoules) -> std::optional<uint64_t> {
+    return (domains & bit) ? std::optional<uint64_t>(microjoules) : std::nullopt;
+  };
   into.packageMicrojoules = answer.results().getPackageMicrojoules();
+  into.coresMicrojoules = counted(kEnergyCores, answer.results().getCoresMicrojoules());
+  into.graphicsMicrojoules = counted(kEnergyGraphics, answer.results().getGraphicsMicrojoules());
+  into.memoryMicrojoules = counted(kEnergyMemory, answer.results().getMemoryMicrojoules());
+  into.platformMicrojoules = counted(kEnergyPlatform, answer.results().getPlatformMicrojoules());
   into.upMicroseconds = answer.results().getUpMicroseconds();
   into.cores.clear();
   for (auto entry : answer.results().getCores()) {
