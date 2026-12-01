@@ -626,6 +626,8 @@ public:
     tables.erase(page.address);
     --live;
   }
+  void flush(const ppgtt::Page &page) override { flushed.push_back(page.address); }
+  std::vector<uint64_t> flushed;
   std::map<uint64_t, std::unique_ptr<uint64_t[]>> tables;
   uint64_t next = 0x10000000;
   size_t live = 0;
@@ -635,7 +637,7 @@ public:
 // The page tables' entries as xe encodes them (xelp_pte_encode_addr, xelp_pde_encode_bo,
 // __xe_pt_empty_pte), the PAT indices a mapping may use, and selective invalidations' ranges.
 void testPageTables() {
-  equal(ppgtt::pde(0x12345000), uint64_t{0x12345013}, "a table entry");
+  equal(ppgtt::pde(0x12345000), uint64_t{0x1234501b}, "a table entry, uncached");
   equal(ppgtt::pte(0x5000, 1, 0), uint64_t{0x500b}, "a cached coherent 4 KiB entry");
   equal(ppgtt::pte(0x5000, 31, 0, true),
         uint64_t{0x5000 | 0x1 | 0x8 | 0x10 | 0x80} | (uint64_t{1} << 62) | (uint64_t{1} << 61),
@@ -665,21 +667,41 @@ void testPageTables() {
     FakePages pages;
     ppgtt::Tree tree(pages, true);
     check(tree.valid(), "a tree with scratch pages");
-    equal(tree.descriptor(), uint64_t{0x10000013}, "the root's entry");
+    equal(tree.descriptor(), uint64_t{0x1000001b}, "the root's entry");
+    // The scratch table, then the root that points at it, written back.
+    check(pages.flushed == std::vector<uint64_t>{0x10001000, 0x10000000},
+          "a new tree's tables are written back, the scratch table first");
+    pages.flushed.clear();
     equal(tree.tables(), size_t{2}, "the root and the scratch table");
     constexpr uint64_t kHigh = 0x0000'0008'0000'0000;
     equal(*tree.leaf(kHigh), ppgtt::empty(2, true), "unmapped space reads scratch");
     uint64_t addresses[] = {0xa000, 0xb000};
     check(tree.map(kHigh, addresses, 1, false), "a mapping");
     equal(tree.tables(), size_t{5}, "a mapping's three tables");
+    // Each new table before its parent's entry, then the root and the level-2 and level-1 tables
+    // that gained entries, and the leaf table with the mapping, once each.
+    equal(pages.flushed.size(), size_t{7}, "a mapping's write-backs");
+    if (pages.flushed.size() == 7) {
+      check((pages.flushed[0] == 0x10002000) && (pages.flushed[1] == 0x10003000) &&
+                (pages.flushed[2] == 0x10004000),
+            "new tables are written back before their parents");
+      std::vector<uint64_t> after(pages.flushed.begin() + 3, pages.flushed.end());
+      std::sort(after.begin(), after.end());
+      check(after == std::vector<uint64_t>{0x10000000, 0x10002000, 0x10003000, 0x10004000},
+            "the changed tables are written back once each");
+    }
+    pages.flushed.clear();
     equal(*tree.leaf(kHigh), uint64_t{0xa00b}, "the first page's entry");
     equal(*tree.leaf(kHigh + 0x1000), uint64_t{0xb00b}, "the second page's entry");
     equal(*tree.leaf(kHigh + 0x2000), ppgtt::empty(0, true), "its neighbor reads scratch");
     equal(*tree.leaf(kHigh + 0x200000), ppgtt::empty(1, true), "the next 2 MiB reads scratch");
     check(tree.mapNull(kHigh + 0x2000, 0x1000), "a NULL mapping");
     equal(*tree.leaf(kHigh + 0x2000), ppgtt::empty(0, true), "a NULL entry");
+    pages.flushed.clear();
     tree.unmap(kHigh, 0x2000);
     equal(*tree.leaf(kHigh), ppgtt::empty(0, true), "an unmapped page reads scratch");
+    check(pages.flushed == std::vector<uint64_t>{0x10004000},
+          "unmapping writes back the leaf table once");
     equal(tree.tables(), size_t{5}, "unmapping keeps the tables");
     check(!tree.map(kHigh + 0x800, addresses, 1, false), "an unaligned mapping is refused");
     check(!tree.map(ppgtt::kAddressLimit - 0x1000, addresses, 1, false),

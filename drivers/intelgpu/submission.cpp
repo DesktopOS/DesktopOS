@@ -30,6 +30,9 @@ constexpr uint32_t kActionRegisterContext = 0x4502;
 constexpr uint32_t kActionDeregisterContext = 0x4503;
 constexpr uint32_t kNoticeDeregisterContextDone = 0x4600;
 constexpr uint32_t kNoticeMemoryCatError = 0x6000;
+constexpr uint32_t kNoticePageFault = 0x6002;      // REPORT_PAGE_FAULT_REQ_DESC
+constexpr uint32_t kActionPageFaultReply = 0x6003; // PAGE_FAULT_RES_DESC
+constexpr uint32_t kNoticeStateCapture = 0x8002;   // STATE_CAPTURE_NOTIFICATION
 
 constexpr uint32_t kContextDisable = 0;
 constexpr uint32_t kContextEnable = 1;
@@ -507,6 +510,41 @@ void Submission::engineInterrupt(unsigned engineClass, unsigned instance, uint16
   }
 }
 
+// A page fault the GuC reports (xe_guc_pagefault_desc): the driver's VMs are not in fault mode, so
+// it is never serviced. The reply says so (guc_ack_fault with an error), which has the engine
+// raise a memory error for the context and the GuC reset it, rather than leave it waiting.
+void Submission::pageFault(std::span<const uint32_t> descriptor) {
+  if (descriptor.size() < 4) {
+    base::logError("%s: the GuC reported a page fault in %zu dwords.", gt_.name(),
+                   descriptor.size());
+    return;
+  }
+  auto level = descriptor[0] & 0x7;
+  auto engineInstance = (descriptor[0] >> 19) & 0x3f;
+  auto engineClass = (descriptor[0] >> 25) & 0x7;
+  auto data = (descriptor[0] >> 28) | ((descriptor[1] & 0xfff) << 4);
+  auto asid = descriptor[1] >> 12;
+  auto access = descriptor[2] & 0x3;
+  auto type = (descriptor[2] >> 2) & 0x3;
+  auto prefetch = (descriptor[2] >> 11) & 1;
+  auto address = (uint64_t{descriptor[3]} << 32) | (descriptor[2] & 0xfffff000);
+  static constexpr const char *kAccesses[] = {"read", "write", "atomic", "access"};
+  static constexpr const char *kTypes[] = {"not present", "write to read-only",
+                                           "atomic to non-atomic", "fault"};
+  if (loggedFaults_++ < kLoggedFaults) {
+    base::logError("%s: engine class %u instance %u faulted on a %s of %llx in VM %u (%s, at "
+                   "level %u).",
+                   gt_.name(), engineClass, engineInstance, kAccesses[access],
+                   static_cast<unsigned long long>(address), asid, kTypes[type], level);
+  }
+  constexpr uint32_t kValid = 1u << 0;
+  constexpr uint32_t kUnserviced = 1u << 1; // PFR_SUCCESS, which xe sets for an error
+  constexpr uint32_t kFaultResponse = 1u << 10;
+  uint32_t reply[] = {kActionPageFaultReply, kValid | kUnserviced | kFaultResponse | (asid << 12),
+                      (prefetch << 6) | (engineInstance << 7) | (engineClass << 13) | (data << 16)};
+  (void)post(reply, "answer a page fault");
+}
+
 // The GuC's notices about contexts (xe_guc_sched_done_handler, xe_guc_deregister_done_handler,
 // xe_guc_exec_queue_reset_handler, xe_guc_exec_queue_reset_failure_handler and
 // xe_guc_exec_queue_memory_cat_error_handler).
@@ -556,6 +594,12 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
       q->lost_ = true;
     }
     break;
+  case kNoticePageFault:
+    pageFault(data);
+    return true;
+  case kNoticeStateCapture:
+    // The GuC captured nothing, having no capture lists; the reset that follows says what failed.
+    return true;
   case kNoticeEngineFailure:
     base::logError("%s: the GuC could not reset engine class %u instance %u (reason %x).",
                    gt_.name(), data.size() > 0 ? data[0] : 0, data.size() > 1 ? data[1] : 0,

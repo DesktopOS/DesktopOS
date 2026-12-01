@@ -13,10 +13,17 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 // A VM's page tables (PPGTT), as xe_pt builds them for graphics 30.03 and media 30.02: four levels
 // of 512 entries over a 48-bit address space, each table a page of system memory the GPU reads by
 // its device address. Kept pure, so gt_test.cpp can walk them.
+//
+// Panther Lake's GPU does not snoop the processor's caches when it walks page tables (xe's
+// has_cached_pt is false there), so xe maps them write-combining and names them uncached. The
+// driver maps all memory write-back, so each table is written back to memory once changed
+// (Pages::flush), a new table before the entry that points at it, and tables are named with
+// the uncached PAT index.
 //
 // A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing is
 // bound: its empty entries are NULL entries (XE_PTE_NULL) of their level, and the root's empty
@@ -35,9 +42,11 @@ inline constexpr uint64_t kWritable = 1u << 1;
 inline constexpr uint64_t kNull = 1u << 9;
 inline constexpr uint64_t kAddressMask = 0x0000fffffffff000;
 
-// The PAT index the tables themselves, and NULL entries, are mapped with: write-back, coherent
-// (XE_CACHE_WB).
-inline constexpr unsigned kTablePat = 2;
+// The PAT index tables are named with, uncached (XE_CACHE_NONE, which pde_pat_index picks for
+// tables the processor maps write-combining); and the one NULL entries carry, write-back
+// (XE_CACHE_WB, as __xe_pt_empty_pte gives them), which no memory access uses.
+inline constexpr unsigned kTablePat = 3;
+inline constexpr unsigned kNullPat = 2;
 
 // A table entry pointing at the next level's table at `address`.
 uint64_t pde(uint64_t address);
@@ -71,12 +80,14 @@ struct Page {
   uint64_t address = 0;
 };
 
-// Where the tree's pages come from and go back to.
+// Where the tree's pages come from and go back to, and how what it writes reaches memory.
 class Pages {
 public:
   virtual ~Pages() = default;
   virtual std::optional<Page> allocate() = 0;
   virtual void free(const Page &page) = 0;
+  // Writes the page's entries back to memory, where the GPU's walks read them.
+  virtual void flush(const Page &page) = 0;
 };
 
 class Tree {
@@ -111,11 +122,14 @@ private:
   Table *table(Table &parent, unsigned index, unsigned level);
   template <typename Write> bool walk(uint64_t address, uint64_t size, Write write);
   void release(Table &table);
+  // Writes back each table an operation changed, once.
+  void flushTouched();
 
   Pages &pages_;
   bool scratch_;
   std::unique_ptr<Table> root_;
   std::unique_ptr<Table> scratchTable_;
   size_t tables_ = 0;
+  std::vector<Table *> touched_;
 };
 } // namespace desktop::intel_gpu::ppgtt

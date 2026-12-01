@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <base/log.h>
+#include <base/vmar.h>
 #include <cstring>
 #include <utility>
 
@@ -34,6 +35,13 @@ std::optional<ppgtt::Page> Vm::TablePages::allocate() {
 }
 
 void Vm::TablePages::free(const ppgtt::Page &page) { buffers_.erase(page.address); }
+
+void Vm::TablePages::flush(const ppgtt::Page &page) {
+  auto result = base::cacheWriteback(page.entries, ppgtt::kPage);
+  if (result != SystemCallError::kSuccess) {
+    base::logError("GPU: writing back a page table failed with %d.", static_cast<int>(result));
+  }
+}
 
 Vm::Vm(Memory &memory, std::vector<Guc *> gucs, uint32_t asid, bool scratch)
     : gucs_(std::move(gucs)), asid_(asid), pages_(std::make_unique<TablePages>(memory)),

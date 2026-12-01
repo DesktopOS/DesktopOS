@@ -328,6 +328,12 @@ memory the GPU walks by its device address, so VMs take no GGTT space. A context
 its root in its register state, with the VM's address space ID (ASID), and its descriptor
 selects PPGTT mode.
 
+- The GPU does not snoop the processor's caches when it walks these tables (xe's `has_cached_pt`
+  is false for Panther Lake and Wildcat Lake, so xe maps them write-combining). The driver can
+  map memory only write-back, so it writes each table back to memory (`cacheWriteback`) once it
+  changed, a new table before the entry that points at it, and names tables with the uncached
+  PAT index 3. Without that the GPU read zeros where entries were, and every job faulted.
+
 - A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing
   is mapped: empty entries are NULL entries of their level, and the root's point at one shared
   table of NULL 1 GiB entries, as `xe_vm_create_scratch` makes it. Mapping to nothing
@@ -342,6 +348,10 @@ selects PPGTT mode.
   GuCs invalidate that range of the VM's translations (`TLB_INVALIDATION`, page-selective by
   ASID, rounded out as xe rounds it), waiting for their answers; only then may the memory go.
 - Tables stay until their VM goes, and ASIDs are not reused.
+- A fault the GuC reports (`REPORT_PAGE_FAULT_REQ_DESC`) is logged with its engine, address,
+  access and VM, and answered as one the driver does not service, since no VM is in fault mode:
+  the engine then raises a memory error for the context, which the GuC resets, as xe's reply does.
+  Unanswered, the context would wait until its preemption timeout.
 
 After both GTs, the log should show "GPU: VM 1's page tables took writes from rcs0, bcs0, bcs8,
 ccs0, vcs0, vecs0, dropped those to nothing, and followed its buffer's move": every engine wrote

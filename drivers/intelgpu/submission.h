@@ -128,6 +128,7 @@ private:
   bool post(std::span<const uint32_t> action, const char *what);
   void release(Queue &queue);
   base::Task wakeAt(base::MonotonicClock::time_point when);
+  void pageFault(std::span<const uint32_t> descriptor);
   // Copies `bytes` into a new GGTT buffer for a batch. Null after logging.
   std::unique_ptr<Buffer> batch(std::span<const uint32_t> dwords, const char *name);
   base::Async<bool> run(Queue &queue, uint64_t batch, const char *what);
@@ -146,5 +147,7 @@ private:
   // Each class's default context image, from its status page; empty until recorded.
   std::array<std::vector<uint8_t>, 6> defaults_;
   std::vector<std::unique_ptr<Buffer>> kept_;
+  static constexpr unsigned kLoggedFaults = 16;
+  unsigned loggedFaults_ = 0;
 };
 } // namespace desktop::intel_gpu

@@ -64,6 +64,7 @@ private:
     explicit TablePages(Memory &memory) : memory_(memory) {}
     std::optional<ppgtt::Page> allocate() override;
     void free(const ppgtt::Page &page) override;
+    void flush(const ppgtt::Page &page) override;
 
   private:
     Memory &memory_;

@@ -40,7 +40,7 @@ struct Tree::Table {
 };
 
 uint64_t pde(uint64_t address) {
-  return (address & kAddressMask) | kPresent | kWritable | kPat1; // kTablePat's two bits
+  return (address & kAddressMask) | kPresent | kWritable | kPat0 | kPat1; // kTablePat's two bits
 }
 
 uint64_t pte(uint64_t address, unsigned pat, unsigned level, bool readOnly) {
@@ -67,7 +67,7 @@ uint64_t pte(uint64_t address, unsigned pat, unsigned level, bool readOnly) {
 }
 
 uint64_t empty(unsigned level, bool scratch) {
-  return scratch ? pte(0, kTablePat, level) | kNull : 0;
+  return scratch ? pte(0, kNullPat, level) | kNull : 0;
 }
 
 Coherence coherence(unsigned pat) {
@@ -153,11 +153,13 @@ Tree::Tree(Pages &pages, bool scratch) : pages_(pages), scratch_(scratch) {
     for (unsigned entry = 0; entry < kEntries; ++entry) {
       scratchPage->entries[entry] = empty(kLevels - 2, true);
     }
+    pages_.flush(*scratchPage);
     rootEmpty = pde(scratchPage->address);
   }
   for (unsigned entry = 0; entry < kEntries; ++entry) {
     rootPage->entries[entry] = rootEmpty;
   }
+  pages_.flush(*rootPage);
   root_ = std::move(root);
 }
 
@@ -203,8 +205,20 @@ Tree::Table *Tree::table(Table &parent, unsigned index, unsigned level) {
   for (unsigned entry = 0; entry < kEntries; ++entry) {
     page->entries[entry] = empty(level, scratch_);
   }
+  // The new table in memory before the entry pointing at it.
+  pages_.flush(*page);
   parent.page.entries[index] = pde(page->address);
+  touched_.push_back(&parent);
   return child.get();
+}
+
+void Tree::flushTouched() {
+  std::sort(touched_.begin(), touched_.end());
+  touched_.erase(std::unique(touched_.begin(), touched_.end()), touched_.end());
+  for (auto *table : touched_) {
+    pages_.flush(table->page);
+  }
+  touched_.clear();
 }
 
 template <typename Write> bool Tree::walk(uint64_t address, uint64_t size, Write write) {
@@ -212,17 +226,24 @@ template <typename Write> bool Tree::walk(uint64_t address, uint64_t size, Write
       (size > kAddressLimit - address)) {
     return false;
   }
+  Table *last = nullptr;
   for (uint64_t offset = 0; offset < size; offset += kPage) {
     auto at = address + offset;
     auto *table = root_.get();
     for (unsigned level = kLevels - 1; level > 0; --level) {
       table = this->table(*table, index(at, level), level - 1);
       if (!table) {
+        flushTouched();
         return false;
       }
     }
     write(table->page.entries[index(at, 0)], offset / kPage);
+    if (table != last) {
+      touched_.push_back(table);
+      last = table;
+    }
   }
+  flushTouched();
   return true;
 }
 
@@ -233,7 +254,7 @@ bool Tree::map(uint64_t address, std::span<const uint64_t> pages, unsigned pat, 
 
 bool Tree::mapNull(uint64_t address, uint64_t size) {
   return walk(address, size,
-              [](uint64_t &entry, uint64_t) { entry = pte(0, kTablePat, 0) | kNull; });
+              [](uint64_t &entry, uint64_t) { entry = pte(0, kNullPat, 0) | kNull; });
 }
 
 void Tree::unmap(uint64_t address, uint64_t size) {
@@ -248,8 +269,10 @@ void Tree::unmap(uint64_t address, uint64_t size) {
     }
     if (table) {
       table->page.entries[index(at, 0)] = empty(0, scratch_);
+      touched_.push_back(const_cast<Table *>(table));
     }
   }
+  flushTouched();
 }
 
 std::optional<uint64_t> Tree::leaf(uint64_t address) const {
