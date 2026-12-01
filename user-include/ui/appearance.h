@@ -127,7 +127,7 @@ Export Colors hudColors(const Colors &colors, HudSurface surface);
 
 struct Export Font {
   std::string family = "Noto Sans";
-  uint32_t size = 12; // logical units
+  uint32_t size = 13; // logical units
   bool bold = false;
 
   bool operator==(const Font &) const = default;
@@ -150,8 +150,8 @@ struct Wallpaper {
 struct Export Appearance {
   Colors colors;
   Font ui;
-  Font caption{"Noto Sans", 12, true};
-  Font monospace{"JetBrainsMono Nerd Font Mono", 12, false};
+  Font caption{"Noto Sans", 13, true};
+  Font monospace{"JetBrainsMono Nerd Font Mono", 13, false};
   Wallpaper wallpaper;
 
   // The values a system.appearance store holds: the colors of the scheme `scheme` names, with

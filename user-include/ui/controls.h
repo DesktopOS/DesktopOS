@@ -63,7 +63,7 @@ struct Length {
 constexpr Length content() { return {}; }
 constexpr Length fixed(float length) { return {Length::Kind::Fixed, length}; }
 // A fixed height for something that holds `lines` lines of text or rows of controls, such as a
-// heading's row or a table shown some rows tall: `length` at the default font, and taller by the
+// heading's row or a table shown some rows tall: `length` before the text grows, and taller by the
 // text's growth (Tree::textGrowth) for each, as the toolkit's own rows are.
 constexpr Length textHeight(float length, float lines = 1) {
   Length result{Length::Kind::Fixed, length};
@@ -197,7 +197,7 @@ enum class Role {
 };
 enum class CheckState { Off, On, Mixed };
 enum class MenuMark { None, Check, Radio };
-// A menu's metrics at the default font. Its rows grow with the text (Tree::textGrowth); the gutter,
+// A menu's metrics before the text grows. Its rows grow with it (Tree::textGrowth); the gutter,
 // inset and separators do not.
 struct MenuMetrics {
   static constexpr float kInset = 3;
@@ -1069,7 +1069,7 @@ struct Export Trackbar {
 // When that is fewer than there are choices, a scroll bar inside the rule scrolls them, a row at a
 // time. Drawn over everything else in the window.
 struct DropDown {
-  // A row at the default font; rows grow with the text (Tree::textGrowth).
+  // A row before the text grows; rows grow with it (Tree::textGrowth).
   static constexpr float kRow = 18;
 
   bool shown = false;

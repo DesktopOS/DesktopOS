@@ -27,8 +27,8 @@ holds the desktop's [wallpaper](../../services/windows.md#the-desktop).
   [pixel alignment](../drawing/README.md#pixel-alignment). Vector glyphs and arrows are antialiased.
 - **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check and radio rows
   are 18. Spacing is 4 between related controls
-  and 8 for margins and between groups. These are the metrics at the default font; the heights
-  that hold text grow with a larger one ([type](#type)).
+  and 8 for margins and between groups. These are the metrics for Noto Sans at 12 units; the
+  heights that hold text grow with a larger font ([type](#type)), the default included.
 - **State isn't color alone.** Focus is a one-unit rule in a color of its own, a latched button is
   sunken, and a selection turns gray when its window loses focus.
 
@@ -48,12 +48,14 @@ is not used.
 
 ## Type
 
-The defaults use Noto Sans at 12 units for window text (`fonts.ui`) and the same face and size in
+The defaults use Noto Sans at 13 units for window text (`fonts.ui`) and the same face and size in
 bold for title bars (`fonts.caption`). The two settings can be customized independently. Single-line text is
-centered in its row: 22 for controls, 18 for list and check rows. The Terminal draws its cells in
-JetBrainsMono Nerd Font Mono at 12 units (`fonts.monospace`).
+centered in its row. The Terminal draws its cells in JetBrainsMono Nerd Font Mono at 13 units
+(`fonts.monospace`).
 
-The metrics in this document fit Noto Sans at 12 units, whose ascent and descent span 16.3 units.
+The metrics in this document fit Noto Sans at 12 units, whose ascent and descent span 16.3 units;
+at the default 13 units they grow by one, so controls are 23 units tall and list and check rows
+19.
 A UI font whose span is taller grows every height that holds a line of text by the difference,
 rounded to whole units (`Faces::growth`): a label's or paragraph's line, a list, check, table,
 drop-down or menu row, a push button, field, combo box, spin box or horizontal trackbar, a tab

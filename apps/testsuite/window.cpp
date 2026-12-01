@@ -2301,9 +2301,12 @@ base::Task terminalSelectionTests(Harness &test) {
   test.service.reconfigure(120, 80, 120);
   test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
              "attach selection test window");
+  // At 12 units, whatever the default, since the rows below are counted for that: five of them in
+  // the 80-pixel window.
+  auto font = ui::Appearance{}.monospace;
+  font.size = 12;
   terminal::Screen screen;
-  test.check(screen.attach(test.window, ui::Appearance{}.monospace),
-             "allocate the selection test grid");
+  test.check(screen.attach(test.window, font), "allocate the selection test grid");
   if (!screen.valid()) {
     test.executor.stop();
     co_return;

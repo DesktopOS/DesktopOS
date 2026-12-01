@@ -45,8 +45,8 @@ struct Look {
   bool radio = false;
 };
 
-// The heights of a row, at the default font, and of a separator, in logical units. A row grows with
-// the text (Tree::textGrowth).
+// The heights of a row, before the text grows, and of a separator, in logical units. A row grows
+// with the text (Tree::textGrowth).
 inline constexpr float kRowHeight = 26;
 inline constexpr float kSeparatorHeight = 9;
 

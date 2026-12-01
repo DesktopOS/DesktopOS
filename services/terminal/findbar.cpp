@@ -8,6 +8,8 @@
  **********************************************************/
 #include "findbar.h"
 
+#include <algorithm>
+#include <cmath>
 #include <keyboard.capnp.h>
 #include <ui/controls.h>
 #include <utility>
@@ -42,9 +44,11 @@ ui::Element FindBar::view() {
   field.height = ui::textHeight(22);
   field.action = {lifetime_.token(), events_.older};
 
-  // A count too wide for its space is clipped; "9999 of 9999" fits in 72 at the default font.
+  // As wide as "9999 of 9999", and at least 72, so the buttons after it hold still as it changes; a
+  // count too wide for its space is clipped.
   auto count = ui::label("count", status_);
-  count.width = ui::fixed(72);
+  count.width =
+      ui::fixed(std::max(72.0f, faces_ ? std::ceil(faces_->measure("9999 of 9999")) : 0.0f));
   count.height = ui::textHeight(22);
 
   auto button = [this](const char *key, const char *name, float width,

@@ -74,7 +74,7 @@ constexpr uint32_t kFewTries = 3;
 
 // The windows' widths and the room their parts take, in logical units, as Policy's sheets: a
 // captioned field is its caption, a gap and its box (library/ui/README.md). Each part is its height
-// at the default font and the lines of text or controls in it, each of which grows with the text.
+// before the text grows and the lines of text or controls in it, each of which grows with it.
 struct Part {
   uint32_t height;
   uint32_t lines = 1;
@@ -121,7 +121,7 @@ struct Look {
     return opened;
   }
 
-  // How much taller than at the default font each line is (Fonts::growth).
+  // How much each line grows with the text (Fonts::growth).
   float growth() { return open() ? fonts.growth() : 0; }
 };
 
@@ -199,7 +199,7 @@ public:
   ui::Lifetime lifetime;
 
 protected:
-  // How much taller than at the default font each line of the window is.
+  // How much each line of the window grows with the text.
   float lineGrowth() const { return look_.growth(); }
   virtual void escaped() {}
 

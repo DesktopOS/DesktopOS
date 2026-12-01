@@ -18609,6 +18609,8 @@ static int useHud() {
     }
     check(co_await waitFor(tiled, Input::kFocused), "the neighbour starts focused");
     auto screen = panel.configuration().width;
+    // The panel is as tall as the compositor reserves for it, which grows with the UI font.
+    auto reserved = static_cast<int32_t>(panel.configuration().height);
 
     check(!co_await tiled.openHud(refused, 300, 200, HudPlacement::kLauncher, true),
           "a window that is not the panel cannot open a HUD surface");
@@ -18622,7 +18624,7 @@ static int useHud() {
       co_return;
     }
     check(granted.width == 300 && granted.height == 200 &&
-              granted.x == int32_t((screen - 300) / 2) && granted.y >= 29 + 8,
+              granted.x == int32_t((screen - 300) / 2) && granted.y >= reserved + 8,
           "the launcher is centered below the panel");
     check(co_await waitFor(launcher, Input::kFocused), "an interactive HUD surface takes focus");
     check(co_await waitFor(tiled, Input::kUnfocused), "the neighbour yields focus to it");
@@ -18639,7 +18641,7 @@ static int useHud() {
 
     if (co_await panel.openHud(notification, 200, 60, HudPlacement::kNotification, false,
                                &granted)) {
-      check(granted.x + 200 + 8 == int32_t(screen) && granted.y == 29 + 8,
+      check(granted.x + 200 + 8 == int32_t(screen) && granted.y == reserved + 8,
             "a notification is at the right, under the panel");
       check(co_await tiled.setKeyboardCapture(true),
             "a passive HUD surface leaves focus where it was");

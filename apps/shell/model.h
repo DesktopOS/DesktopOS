@@ -342,8 +342,8 @@ public:
   // the one shown. The menu is as tall as ui::menuHeight makes its rows.
   static constexpr float kWorkspacesWidth = 180;
 
-  // The rename dialog: the field over a row of buttons, at the default font; the field and buttons
-  // each grow with the text.
+  // The rename dialog: the field over a row of buttons, before the text grows; the field and
+  // buttons each grow with it.
   static constexpr float kRenameWidth = 260;
   static constexpr float kRenameHeight = 2 * kPadding + 22 + 4 + 22;
 

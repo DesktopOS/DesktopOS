@@ -1119,7 +1119,7 @@ private:
         if (c == 0 && row.icon != Icon::None) {
           x = textLeft(geometry, index, c, row) - kPicture - kInset;
           if (const auto *picture = p.pictures.of(row.icon)) {
-            // Centered in the row, a unit from its top at the default font.
+            // Centered in the row, a unit from its top before the text grows.
             float top = cell.y + std::floor((cell.height - kPicture) / 2);
             // A dimmed row's picture is drawn half transparent, a ghost of itself.
             SkAutoCanvasRestore ghost(&p.canvas, true);

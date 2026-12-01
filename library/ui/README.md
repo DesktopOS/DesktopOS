@@ -88,7 +88,8 @@ Scroll regions and menus stack as a column does, but keep every child's preferre
 scroll instead. A fill gets its share and keeps to its limits; what a limit holds back is not
 given to the others.
 
-The heights here and below are at the default font. Every height that holds a line of text grows
+The heights here and below are those for Noto Sans at 12 units. Every height that holds a line of
+text grows
 with a larger UI font by the tree's `Tree::textGrowth`, which the window host sets from the faces
 it draws with (`Faces::growth`, [type](style.md#type)), so rows and controls make room for the
 text rather than clipping it. An element whose fixed height holds text says so with

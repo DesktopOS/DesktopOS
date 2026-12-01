@@ -36,8 +36,8 @@ struct Look {
   // paragraph breaks it, for sizing the sheet before it is shown.
   uint32_t lines(const std::string &text);
 
-  // How much taller each line of text and row of controls is than its height at the default font
-  // (Fonts::growth), which a sheet's height adds for each.
+  // How much each line of text and row of controls grows with the text (Fonts::growth), which a
+  // sheet's height adds for each.
   uint32_t growth() { return static_cast<uint32_t>(fonts.growth()); }
 };
 

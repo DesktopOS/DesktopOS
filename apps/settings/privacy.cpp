@@ -17,7 +17,7 @@ namespace desktop::settings {
 namespace {
 
 // How wide a section of the page grows, so that a button stays near the line it acts on, how tall a
-// row of the table is at the default font, how many it shows before it scrolls, and how much its
+// row of the table is before the text grows, how many it shows before it scrolls, and how much its
 // frame adds. Its header and rows grow with the text.
 constexpr float kWidest = 640;
 constexpr float kRow = 18;

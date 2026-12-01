@@ -13,7 +13,7 @@
 namespace desktop::ui::launcher {
 namespace {
 
-// The compact field's height at the default font, the space between it and the rows, and between
+// The compact field's height before the text grows, the space between it and the rows, and between
 // the rows and their scroll bar.
 constexpr float kFieldHeight = 22;
 constexpr float kGap = 6;

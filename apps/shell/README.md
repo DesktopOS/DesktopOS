@@ -52,10 +52,10 @@ only the right one. Letting go of Super, or pressing another key with it, hides 
 shown while the launcher is open.
 
 The window's commands are read each time it is shown, and the compositor's keys the first time, since
-they do not change. Two columns of 296 units and the twenty-one rows the desktop's keys take fit a
-screen of 640 by 400 units at the default font, as [tools/drive.py](../../tools/drive.py)'s 1280 by
-800 pixels at a scale of 2 is; a window with more commands with keys makes the guide taller, and the compositor holds
-it inside the screen.
+they do not change. Two columns of 296 units fit a screen 640 units wide, as
+[tools/drive.py](../../tools/drive.py)'s 1280 by 800 pixels at a scale of 2 is. Each row is a line
+of text, so a window with more commands with keys, or a larger font, makes the guide taller, and
+the compositor holds it inside the screen.
 
 ## Keyboard hints
 

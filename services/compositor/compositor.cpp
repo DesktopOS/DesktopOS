@@ -779,9 +779,9 @@ desktop::compositor::Shortcuts makeShortcuts() {
   return shortcuts;
 }
 
-// The height the panel's surface is given at the default font, in logical units, and taken from the
-// tiled area: the shell's 22-unit controls with 3 above and below and a one-unit rule. The controls
-// grow with the UI font (Screen::panelHeight_). See apps/shell/README.md.
+// The height the panel's surface is given before the text grows, in logical units, and taken from
+// the tiled area: the shell's 22-unit controls with 3 above and below and a one-unit rule. The
+// controls grow with the UI font (Screen::panelHeight_). See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
 
 // The panel's height for `appearance`'s UI font: kPanelHeight, and the growth its controls take.

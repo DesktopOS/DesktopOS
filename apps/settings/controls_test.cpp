@@ -3056,15 +3056,15 @@ void richForm() {
 }
 
 // Lengths: fills share by weight, fixed and content lengths stay, and minimums and maximums hold.
-// Every height that holds a line of text grows with the text: by nothing at the default font, and
-// by how much taller a larger font's text is, the same at every scale.
+// Every height that holds a line of text grows with the text: by nothing for Noto Sans at 12 units,
+// and by how much taller a larger font's text is, the same at every scale.
 void textGrowth() {
   for (uint32_t scale : {120u, 150u, 180u, 200u}) {
     auto growth = [&](uint32_t size) {
       auto faces = ui::Faces::open("Noto Sans", size, scale, false);
       return faces ? faces->growth() : -1.0f;
     };
-    check(growth(12) == 0 && growth(8) == 0, "the default font, or a smaller one, grows nothing");
+    check(growth(12) == 0 && growth(8) == 0, "12 units, or a smaller size, grows nothing");
     check(growth(13) == 1 && growth(14) == 3 && growth(16) == 5 && growth(24) == 16,
           "a larger font grows rows by the span its text adds, the same at every scale");
   }

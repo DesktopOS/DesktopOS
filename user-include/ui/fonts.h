@@ -44,11 +44,12 @@ public:
   Cell cell() const;
 
   // The span from the text face's ascent to its descent that library/ui/style.md's metrics hold:
-  // Noto Sans's at 12 units, the default font. The host test checks it against the font.
+  // Noto Sans's at 12 units, a unit smaller than the default font, which grows them by one. The
+  // host test checks it against the font.
   static constexpr float kFittedSpan = 16.344f;
 
   // How much taller than that the text face's span is, in whole logical units, as Tree::textGrowth
-  // takes it: zero for the default font and for anything smaller, and the same at every scale,
+  // takes it: zero for Noto Sans at 12 units and anything smaller, and the same at every scale,
   // since text is sized exactly. Rounded to the nearest unit, which leaves a row at least a unit
   // more than the span.
   float growth() const { return growth_; }

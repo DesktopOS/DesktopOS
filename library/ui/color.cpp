@@ -306,7 +306,7 @@ public:
   }
 
 private:
-  // The panel at the default font; its help lines grow with the text.
+  // The panel before the text grows; its help lines grow with it.
   static constexpr float kWidth = 220, kHeight = 206;
   static float height(const Tree &tree) { return kHeight + 2 * tree.textGrowth(); }
 

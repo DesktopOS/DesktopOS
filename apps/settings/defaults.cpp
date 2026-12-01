@@ -16,8 +16,8 @@
 namespace desktop::settings {
 namespace {
 
-// How wide a section of the page grows, as the other pages' do, how tall a table's row is at the
-// default font, and how much its frame adds. A table's header and rows grow with the text.
+// How wide a section of the page grows, as the other pages' do, how tall a table's row is before
+// the text grows, and how much its frame adds. A table's header and rows grow with the text.
 constexpr float kWidest = 640;
 constexpr float kRow = 18;
 constexpr float kFrame = 4;

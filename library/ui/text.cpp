@@ -819,7 +819,7 @@ protected:
 private:
   static constexpr float kArrowWidth = 11;
 
-  // The two arrows stacked inside the ring, each half its height: 9 units at the default font.
+  // The two arrows stacked inside the ring, each half its height: 9 units before the text grows.
   static Rect arrowRect(const Tree &tree, const Node &node, int arrow) {
     auto field = box(tree, node);
     auto height = std::max(0.0f, field.height - 4) / 2;
