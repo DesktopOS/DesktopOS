@@ -288,23 +288,23 @@ second) has them read anyway, logging whether the answer had arrived without an 
 
 ### On the laptop
 
-After the display's lines the log should show: "GPU: graphics 30.03 revision 1, media 30.02
-revision 0; device fd80 revision 1"; the GuC firmware 70.83.0; "GPU: interrupts by MSI"; for GT0
-the WOPCM locked at [6144K, 832K), "the GuC started in N ms at 2500 MHz", the hardware
-configuration's attributes (under Linux, 49 of them: `[1]=1 [70]=2 [71]=8 ...`, in
-`intel-gpu-capture-20261130-085052/session/debugfs-gt0-hwconfig.txt`), the command transport
+Both GTs come up this way on the laptop. After the display's lines the log shows: "GPU: graphics
+30.03 revision 1, media 30.02 revision 0; device fd80 revision 1"; the GuC firmware 70.83.0; "GPU:
+interrupts by MSI"; for GT0 the WOPCM locked at [6144K, 832K), "the GuC started in N ms at 2500
+MHz", the hardware configuration's attributes (under Linux, 49 of them: `[1]=1 [70]=2 [71]=8 ...`,
+in `intel-gpu-capture-20261130-085052/session/debugfs-gt0-hwconfig.txt`), the command transport
 enabled, what it read of the GT ("graphics 30.03 stepping A1; DSS 3 geometry, 3 compute, 2 to a
 group; L3 banks 3 on nodes 1; fuse4 00011231; engines rcs0, bcs0, bcs8, ccs0"), "set up with 4
-engines" and the idle delays, the full load, "took its features and policies over the command transport" with a
-count of interrupts above zero, and "SLPC runs" with its range; the same for GT1 at
-[5136K, 832K) and 1200 MHz without the table, with "engine fuses 00010001; engines vcs0, vecs0"; and "GPU: both GTs are set up and their GuCs manage
-their power". A failure names the step and, for the GuC's start, its status decoded. With the GuC
-managing RC6, `battery --package` should show the graphics energy counter move and idle power not
-rise.
+engines" and the idle delays, the full load, "took its features and policies over the command
+transport" with a count of interrupts above zero, and "SLPC runs" with its range; the same for GT1
+at [5136K, 832K) and 1200 MHz without the table, with "engine fuses 00010001; engines vcs0, vecs0";
+and "GPU: both GTs are set up and their GuCs manage their power". A failure names the step and, for
+the GuC's start, its status decoded. With the GuC managing RC6, `battery --package` should show the
+graphics energy counter move and idle power not rise.
 
 ## Limitations
 
-- **All of G2, G4 and G5's start is untried on the laptop.** QEMU has no Intel GPU; the host tests
+- **G2 and G4 are untried on the laptop.** QEMU has no Intel GPU; the host tests
   check the arithmetic against xe's values, and the sequences follow its trace.
 - Nothing is submitted to the engines yet (G5c), so the golden contexts the GuC restores after
   an engine reset are zeros, and the LRC workaround settings xe records into them (four on
