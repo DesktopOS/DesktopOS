@@ -1102,8 +1102,8 @@ public:
   // Widths are kept as they are measured, since layout asks for the same text many times, until the
   // measure is set again; set it again when what it measures with changes.
   void measure(std::function<float(std::string_view)> width);
-  // The same for text in the face of `style`, which a label of that style is sized by: the heading
-  // and display faces have their own. Without one, a style is measured as other text is.
+  // The same for text in the face of `style`, which a label of that style is sized by: the heading,
+  // tabular and display faces have their own. Without one, a style is measured as other text is.
   void measureStyle(LabelStyle style, std::function<float(std::string_view)> width);
   // A key press on the focused control. Space holds a button, checkbox, radio button or icon, which
   // the matching keyUp activates, as Windows does. On a slider, Up and Right move a step up and

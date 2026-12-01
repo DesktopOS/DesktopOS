@@ -270,8 +270,9 @@ private:
   window::PopupArea placed_{};
   // Whether the window last heard it has the focus, which the overlay's popup takes from it.
   bool ownerFocused_ = true;
-  // The faces' generation the tree's measure was set for.
+  // The faces' generation and the scale the tree's measure was set for.
   uint64_t measured_ = 0;
+  uint32_t measuredScale_ = 0;
   // Whether the window's pixels are described as its output's preferred space, which it then draws
   // in, and the primaries of the space its buffers were last drawn in. See
   // services/color-proposal.md, The window library and the toolkit.

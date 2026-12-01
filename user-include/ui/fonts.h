@@ -71,8 +71,8 @@ private:
 // library/drawing/README.md#text for where fonts are found.
 Export std::string installedFamily(const Font &font, const Font &fallback);
 
-// The installed family an Appearance names for controls, and the text sized from it for a window's
-// scale.
+// The installed family an Appearance names for controls, and the text sized from it for each
+// window scale in use.
 class Export Fonts {
 public:
   // Takes Appearance::ui, falling back to the default family when it is not installed, and
@@ -83,12 +83,14 @@ public:
   // the text is sized again at the next at().
   void restyle(const Appearance &appearance);
 
-  // The text at `scale`, in 120ths, sized again when the scale or the appearance has changed. Null
-  // if it cannot be.
+  // The text at `scale`, in 120ths, sized the first time a scale is asked for and kept until the
+  // appearance changes, so windows on outputs at different scales do not size it again in turn.
+  // Null if it cannot be.
   Faces *at(uint32_t scale);
 
   // The text at() last returned, without sizing it. Null before the first and after a restyle.
-  Faces *current() { return faces_.get(); }
+  // Measure with at() where the scale is known: another window may have asked for another since.
+  Faces *current() { return current_; }
 
   // Counts the text at() has sized, so a caller can tell when text measures differently.
   uint64_t generation() const { return generation_; }
@@ -97,7 +99,8 @@ private:
   std::string family_;
   uint32_t size_ = 0;
   Font monospace_;
-  std::unique_ptr<Faces> faces_;
+  std::vector<std::unique_ptr<Faces>> faces_;
+  Faces *current_ = nullptr;
   uint64_t generation_ = 0;
 };
 } // namespace desktop::ui

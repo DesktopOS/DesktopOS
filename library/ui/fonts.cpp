@@ -21,7 +21,8 @@ std::string installedFamily(const Font &font, const Font &fallback) {
 }
 
 bool Fonts::open(const Appearance &appearance) {
-  faces_.reset();
+  faces_.clear();
+  current_ = nullptr;
   size_ = appearance.ui.size;
   family_ = installedFamily(appearance.ui, Appearance{}.ui);
   monospace_ = appearance.monospace;
@@ -30,7 +31,8 @@ bool Fonts::open(const Appearance &appearance) {
 }
 
 void Fonts::restyle(const Appearance &appearance) {
-  faces_.reset();
+  faces_.clear();
+  current_ = nullptr;
   size_ = appearance.ui.size;
   // A fixed-width family that is not installed keeps the one in use.
   monospace_.size = appearance.monospace.size;
@@ -70,12 +72,18 @@ std::vector<std::string> installedFamilies(bool fixedPitch) {
 }
 
 Faces *Fonts::at(uint32_t scale) {
-  if (faces_ && faces_->scale() == scale) {
-    return faces_.get();
+  for (const auto &faces : faces_) {
+    if (faces->scale() == scale) {
+      return current_ = faces.get();
+    }
   }
-  faces_ =
+  auto faces =
       Faces::open(family_, size_, scale, true, monospace_.family.empty() ? nullptr : &monospace_);
+  if (!faces) {
+    return current_ = nullptr;
+  }
   ++generation_;
-  return faces_.get();
+  faces_.push_back(std::move(faces));
+  return current_ = faces_.back().get();
 }
 } // namespace desktop::ui

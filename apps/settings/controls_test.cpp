@@ -3111,6 +3111,19 @@ void lengths() {
   tree.layout(400, 200);
   check(tree.find("note")->bounds.height == 18, "and one line when it fits");
 
+  // A label in a style with a face of its own is as wide as that face draws it: tabular figures
+  // can be wider than a font's default ones.
+  auto size = ui::label("size", "1,111 KB", ui::LabelStyle::Tabular);
+  size.width = ui::content();
+  auto name = ui::label("name", "1,111 KB");
+  name.width = ui::content();
+  tree.update(ui::row("row", {size, name}));
+  tree.measureStyle(ui::LabelStyle::Tabular,
+                    [](std::string_view text) { return 10.0f * static_cast<float>(text.size()); });
+  tree.layout(400, 40);
+  check(tree.find("size")->bounds.width == 80 && tree.find("name")->bounds.width == 64,
+        "a tabular label is measured in the tabular face, other text in the regular one");
+
   ui::Element bad = ui::label("bad", "Bad");
   bad.width = ui::fill().atLeast(20).atMost(10);
   check(!tree.update(bad), "a length whose minimum passes its maximum is refused");

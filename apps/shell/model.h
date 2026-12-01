@@ -78,7 +78,7 @@ public:
   std::vector<Pinned> quickLaunch;
 
   // How wide text is, once the bar has been drawn with a font: in the regular face, and in the
-  // tabular one the clock is drawn in. Zero before then.
+  // tabular one the clock is drawn in, at the scale of the bar being built. Zero before then.
   std::function<float(std::string_view)> measure;
   std::function<float(std::string_view)> measureTabular;
 
@@ -236,23 +236,20 @@ public:
   }
 
   // As wide as the clock's widest reading, so the bar does not shift as the time changes: the
-  // widest of the hours at :58, measured again when the settings change. Its figures are
-  // tabular, so the reading itself holds still within that width.
-  float clockWidth() {
+  // widest of the hours at :58, in the conventions and the font the bar is drawn with now. Its
+  // figures are tabular, so the reading itself holds still within that width. Measured each time
+  // rather than kept, since bars on outputs at different scales measure differently; the text
+  // keeps each reading shaped, so it is a lookup.
+  float clockWidth() const {
     if (!measureTabular || !locale) {
       return kClockWidth;
     }
-    auto identifier = locale->preferences().identifier();
-    if (identifier != clockMeasuredFor_ || clockWidth_ <= 0) {
-      constexpr time_t kSample = 1767574680; // 2026-01-05 00:58 UTC
-      float widest = 0;
-      for (int hour = 0; hour < 24; ++hour) {
-        widest = std::max(widest, measureTabular(locale->time(kSample + hour * 3600)));
-      }
-      clockWidth_ = std::ceil(widest);
-      clockMeasuredFor_ = identifier;
+    constexpr time_t kSample = 1767574680; // 2026-01-05 00:58 UTC
+    float widest = 0;
+    for (int hour = 0; hour < 24; ++hour) {
+      widest = std::max(widest, measureTabular(locale->time(kSample + hour * 3600)));
     }
-    return clockWidth_ > 0 ? clockWidth_ : kClockWidth;
+    return widest > 0 ? std::ceil(widest) : kClockWidth;
   }
 
   // The bar of `output`: its workspaces, the launcher, Quick Launch and, where it is on that
@@ -353,9 +350,5 @@ public:
 
   // The clock's width before the bar has a font to measure it with.
   static constexpr float kClockWidth = 64;
-
-private:
-  float clockWidth_ = 0;
-  std::string clockMeasuredFor_;
 };
 } // namespace desktop::shell

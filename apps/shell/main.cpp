@@ -67,12 +67,12 @@ public:
         smokeEntry_(std::move(smokeEntry)) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
-      auto *current = fonts_.current();
-      return current ? current->measure(value) : 0.0f;
+      auto *faces = measuring();
+      return faces ? faces->measure(value) : 0.0f;
     };
     model_.measureTabular = [this](std::string_view value) {
-      auto *current = fonts_.current();
-      return current ? current->measureTabular(value) : 0.0f;
+      auto *faces = measuring();
+      return faces ? faces->measureTabular(value) : 0.0f;
     };
     model_.launcher = [this] { toggleLauncher(); };
     model_.dismiss = [this] { closeSurface(); };
@@ -254,6 +254,11 @@ private:
     }
     return running ? *running : *bars_.front();
   }
+
+  // The faces the bar being built, and what opens from it, are measured with: those of the scale
+  // its window was last drawn at, which may differ from another output's bar's. Before it has
+  // been drawn, the faces last sized.
+  ui::Faces *measuring() { return measuringScale_ ? fonts_.at(measuringScale_) : fonts_.current(); }
 
   // The bar of `output`, or the fallback when that output has none.
   ui::WindowHost &hostOf(uint32_t output) {
@@ -2447,6 +2452,8 @@ private:
   // current window where it is on that output. Closing a surface releases its window and tree,
   // which takes the field history with it, including a secret field's undo snapshots.
   ui::Element view(uint32_t output) {
+    const auto *own = barOn(output);
+    measuringScale_ = own ? own->host->window().configuration().scale : 0;
     auto bar = model_.view(itemIcons(), output, barFor(currentOutput_) == output);
     if (notice_ && noticeOutput_ == output) {
       if (auto *item = itemOf(*notice_)) {
@@ -2622,6 +2629,8 @@ private:
   std::string smokeItem_, smokeEntry_;
   bool smokeOpened_ = false, smokeChosen_ = false;
   bool clockPointed_ = false;
+  // The scale of the bar whose view is being built, which Model::measure measures at.
+  uint32_t measuringScale_ = 0;
   unsigned work_ = 0;
   base::Timer timer_;
 

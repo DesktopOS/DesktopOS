@@ -72,9 +72,9 @@ What a child gets along each axis is its [`Length`](../../user-include/ui/contro
 one), or a fill with a weight. Every length keeps to its `minimum` and `maximum`. Content is the
 natural width when the control has one, as a button, check box, radio button or combo box does
 once the application gives the tree a text measure with `Tree::measure`; without one, content
-fills. A label of `LabelStyle::Heading` or `LabelStyle::Display` is measured in its own face, by the
-measure `Tree::measureStyle` gives for the style, which the window host sets with the other, or by
-the text measure without one; a display label's line is 36 units tall rather than 18. A button is as wide as its label plus 8 either side, at least 72.
+fills. A label of `LabelStyle::Heading`, `LabelStyle::Tabular` or `LabelStyle::Display` is measured
+in its own face, by the measure `Tree::measureStyle` gives for the style, which the window host sets
+with the other, or by the text measure without one; a display label's line is 36 units tall rather than 18. A button is as wide as its label plus 8 either side, at least 72.
 
 A row gives its fixed and content children their widths, shrinking them in proportion when they
 do not fit, and shares what is left among its fills by weight, after the gap its `Arrangement`
@@ -1066,8 +1066,8 @@ says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) 
 schema's defaults built in so a program that cannot read the settings draws the same. A program
 keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to hear about saved
 changes. A [`ui::Fonts`](../../user-include/ui/fonts.h) opens the font `Appearance::ui` names and
-the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for the
-window scale with `at`: the UI font at its size for controls' text, the same with tabular figures
+the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for each
+window scale with `at`, keeping each scale's until the appearance changes: the UI font at its size for controls' text, the same with tabular figures
 ([drawing](../drawing/README.md#text)) for numbers that line up, the bold at a fixed size
 for figures, the size the battery's picture is drawn to hold, and the fixed-width font
 (`Appearance::monospace`) an [editor](editor.md#laying-out-text) draws in. The window host gives the tree that

@@ -29,18 +29,15 @@ public:
   // offered.
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
     const auto &e = node.element;
-    const auto &measure = tree.measurer();
-    auto styled = (style_ == LabelStyle::Heading) || (style_ == LabelStyle::Display);
-    float width = !measure ? 0
-                  : styled ? std::ceil(tree.measureStyled(style_, e.label))
-                           : std::ceil(measure(e.label));
+    // In the face it is drawn in, which Tree::measureStyle gives for the styles that have their
+    // own: tabular figures can be wider than a font's default ones.
+    float width = tree.measurer() ? std::ceil(tree.measureStyled(style_, e.label)) : 0;
     auto line = style_ == LabelStyle::Display ? kDisplayLine : kLine;
     if (!wrap_ || !std::isfinite(constraints.maxWidth)) {
       return {width, line};
     }
-    auto lines = wrapLines(e.label, constraints.maxWidth, [&](std::string_view text) {
-      return styled ? tree.measureStyled(style_, text) : tree.measureText(text);
-    });
+    auto lines = wrapLines(e.label, constraints.maxWidth,
+                           [&](std::string_view text) { return tree.measureStyled(style_, text); });
     return {width, line * static_cast<float>(std::max<size_t>(1, lines.size()))};
   }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
@@ -53,11 +50,10 @@ public:
       return;
     }
     // Broken with the tree's measure, as measure broke it, so the lines are the ones it counted.
-    auto styled = (style_ == LabelStyle::Heading) || (style_ == LabelStyle::Display);
     auto height = style_ == LabelStyle::Display ? kDisplayLine : kLine;
     float top = node.bounds.y;
     for (auto line : wrapLines(e.label, node.bounds.width, [&](std::string_view text) {
-           return styled ? tree.measureStyled(style_, text) : tree.measureText(text);
+           return tree.measureStyled(style_, text);
          })) {
       p.styled(line, node.bounds.x, top, height, color, style_);
       top += height;

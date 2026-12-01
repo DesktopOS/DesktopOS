@@ -110,7 +110,8 @@ Hovering over an item's icon or the clock for half a second opens a
 [tooltip](../../library/ui/README.md#tooltips) without taking keyboard focus or intercepting
 pointer input. An item's tooltip is its own. The clock shows the full
 local date, time with seconds and time zone in the same conventions. The clock is as wide as the
-widest hour it can show, measured again when the settings change.
+widest hour it can show, in the region settings and font the bar is drawn with and at its output's
+scale.
 Service updates refresh visible tooltips. Leaving, clicking, scrolling or typing dismisses
 them, and opening a menu, slider or dialog suppresses them.
 

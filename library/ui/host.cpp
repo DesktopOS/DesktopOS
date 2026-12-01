@@ -1122,18 +1122,21 @@ base::Task WindowHost::render() {
       break;
     }
     // Buttons are as wide as their labels, measured with the faces the window draws with, whose
-    // widths the tree keeps until they are sized again.
-    if (fonts_.generation() != measured_) {
+    // widths the tree keeps until they are sized again or the window moves to another scale. By
+    // scale rather than Fonts::current, which another window at another scale may have moved.
+    if (fonts_.generation() != measured_ || configuration.scale != measuredScale_) {
       measured_ = fonts_.generation();
-      tree_.measure([this](std::string_view value) {
-        auto *current = fonts_.current();
-        return current ? current->measure(value) : 0.0f;
+      measuredScale_ = configuration.scale;
+      tree_.measure([this, scale = configuration.scale](std::string_view value) {
+        auto *sized = fonts_.at(scale);
+        return sized ? sized->measure(value) : 0.0f;
       });
-      for (auto style : {LabelStyle::Heading, LabelStyle::Display}) {
-        tree_.measureStyle(style, [this, style](std::string_view value) {
-          auto *current = fonts_.current();
-          return current ? current->measure(value, style) : 0.0f;
-        });
+      for (auto style : {LabelStyle::Heading, LabelStyle::Tabular, LabelStyle::Display}) {
+        tree_.measureStyle(style,
+                           [this, style, scale = configuration.scale](std::string_view value) {
+                             auto *sized = fonts_.at(scale);
+                             return sized ? sized->measure(value, style) : 0.0f;
+                           });
       }
       tree_.cell(faces->cell());
     }
