@@ -416,20 +416,35 @@ running, on one boot with placement and one with `hybrid=0`.
 |---|---|---|
 | Idle | 0.58 W | 0.57 W |
 | `nice -n 19 yes \| nice -n 19 wc -c` | 5.40 W; CPUs 0-1 idle | 6.11 W; CPU 3 busy, CPU 0 about 14% |
-| `yes \| wc -c` | 15.88 W; CPU 1 busy | 6.18 W; CPU 3 busy, CPU 0 about 14% |
+| `yes \| wc -c` | 15.88 W; CPU 1 busy | 6.18 W on CPU 3, 16.13 W on a P-core |
 
 Package power, the mean over the sample. The background job saves 0.7 W by keeping off
-the P-cores. The normal job's busy thread moved to CPU 1, the favored core, where the
-package drew about 17.4 W for 7 s and then 14.96 W, held at the firmware's 15 W PL1
-([drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)): one P-core
-at its highest performance needs more than the package's sustained limit. How much
-more work the P-core did for 2.6 times the power was not measured.
+the P-cores. Without placement the busy thread of the normal job landed on an E-core on
+one run and a P-core on the next. With placement it moved to CPU 1, the favored core,
+where the package drew about 17.4 W for 7 s and then 14.96 W, held at the firmware's
+15 W PL1 ([drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)):
+one P-core at its highest performance needs more than the package's sustained limit.
+
+What the P-core buys, from `timeout 20 yes | wc -c` and the same job with
+`nice -n 19` on each command, run one after the other on the placement boot with
+`battery --package --sample 20`, a minute apart:
+
+| `yes \| wc -c` on | Bytes in 20 s | Package | Bytes per joule |
+|---|---|---|---|
+| A P-core (normal) | 2,631,073,792 | 14.92 W | 8.8 MB |
+| An E-core (background) | 1,405,259,776 | 5.22 W | 13.5 MB |
+
+The P-core did 1.87 times the work for 2.86 times the power, so each byte cost 1.53
+times the energy it did on an E-core. The P-core's run started at the PL1, so it ran
+below its highest performance for most of it. The job is mostly pipe writes and reads,
+not a measure of computation in general.
 
 ## Placement's limits
 
 - Kind and capacity decide, not energy. Nothing estimates what running a thread on
-  either kind costs; above, a busy normal thread on a P-core drew 2.6 times the power
-  it did on an E-core.
+  either kind costs; above, a busy normal thread's work cost 1.53 times the energy on a
+  P-core that it did on an E-core, and the processors' preference does not change where
+  it goes.
 - Utilization is weighted by capacity, not by the frequency a processor ran at, so a
   thread on a processor HWP has slowed counts as busy as one at full speed.
 - Device interrupts go where their drivers asked, as before, so one can still wake a
