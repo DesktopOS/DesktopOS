@@ -252,9 +252,12 @@ with the display's own space, its primaries or profile's matrix with sRGB's curv
 night light (`Screen::compositionSpaceOf`, `description::displaySpaceOf`), so Skia converts every
 draw to it; a display taken as sRGB with the night light off is tagged sRGB, which converts nothing
 that says nothing. A change of that space redraws the output. The GPU swapchain and workspace
-snapshots are tagged with the composition space. Each window's buffers are drawn through `SkImage::reinterpretColorSpace`
-in the space its description names (`WindowService::sceneBuffer`), kept with each buffer so a
-raster buffer is not uploaded again at every commit; a window that says nothing is drawn as it was.
+snapshots are tagged with the composition space. Each window's buffers are drawn as being in the
+space its description names (`WindowService::sceneBuffer`), kept with each buffer so a raster buffer
+is not uploaded again at every commit; a window that says nothing is drawn as it was. A texture's
+image shares the texture (`SkImage::reinterpretColorSpace`); a raster buffer's reads the client's
+pages in place (`drawing::reinterpretInPlace`), since `reinterpretColorSpace` copies a raster
+image's pixels and the copy would go on showing the buffer as it was first drawn.
 The wallpaper is decoded into sRGB from its profile. Each window is told what its output prefers
 (`WindowService::compose`): the space it composes in, unwarmed, where that is the display's own,
 and sRGB otherwise; a window drawing in the preferred space follows it. `Compositor.outputs`

@@ -71,6 +71,8 @@ struct WindowMemory {
 
   // The image last drawn from it in a window's color space (WindowService::sceneBuffer), the image
   // it was made from and the space, kept so a raster image is not uploaded again at every commit.
+  // It reads the pages in place (drawing::reinterpretInPlace), as `raster` does, so what the client
+  // draws into them later shows.
   mutable sk_sp<SkImage> described;
   mutable uint32_t describedFrom = 0;
   mutable sk_sp<SkColorSpace> describedSpace;

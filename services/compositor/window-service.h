@@ -659,7 +659,7 @@ public:
     if (color_ && image) {
       if (!memory.described || (memory.describedFrom != image->uniqueID()) ||
           (memory.describedSpace != color_)) {
-        memory.described = image->reinterpretColorSpace(color_);
+        memory.described = desktop::drawing::reinterpretInPlace(image, color_);
         memory.describedFrom = image->uniqueID();
         memory.describedSpace = color_;
       }

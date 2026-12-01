@@ -8,6 +8,7 @@
  **********************************************************/
 #include "ages.h"
 #include "include/core/SkBitmap.h"
+#include "include/core/SkCanvas.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "installed_icons_test.h"
@@ -484,6 +485,25 @@ void opaqueAroundSurfaces() {
 
 // A translucent window's premultiplied pixels blend over what is beneath it, which it does not
 // hide, and a change beneath it shows through when only the window below is damaged.
+// A window's buffer taken as its display's own space, as one drawing in it is, reads the client's
+// pixels in place, so what the client draws into them later shows. SkImage::reinterpretColorSpace
+// copies a raster image's pixels, and a lock screen on a display with its own primaries went on
+// showing its buffers as they were when first composed.
+void reinterpretedInPlace() {
+  uint32_t pixels[4] = {0xffff0000, 0xffff0000, 0xffff0000, 0xffff0000};
+  auto image = desktop::drawing::borrowRaster({pixels, 2, 2, 8});
+  auto space = SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, SkNamedGamut::kDisplayP3);
+  auto described = desktop::drawing::reinterpretInPlace(image, space);
+  check("a reinterpreted image is in its new space",
+        described && SkColorSpace::Equals(described->colorSpace(), space.get()));
+  pixels[0] = 0xff00ff00;
+  uint32_t drawn[4] = {};
+  auto surface = desktop::drawing::wrapRaster({drawn, 2, 2, 8}, space);
+  surface->getCanvas()->drawImage(described, 0, 0);
+  checkValue("and draws what its pixels hold now", drawn[0], 0xff00ff00);
+  checkValue("as they were where unchanged", drawn[3], 0xffff0000);
+}
+
 // A buffer of video samples made into pixels for the CPU: two by two pixels of white, black, a
 // saturated red and mid gray, in eight bits of BT.709's narrow range, the same in ten as P010 holds
 // them, and in BT.601's full range, each pixel taking the chroma of the pair it is in.
@@ -1428,6 +1448,7 @@ int main() {
   embeddedSurfaces();
   embeddedOcclusion();
   opaqueAroundSurfaces();
+  reinterpretedInPlace();
   videoSamples();
   effectsDamage();
   focusAndModalEffects();

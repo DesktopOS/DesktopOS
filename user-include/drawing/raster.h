@@ -59,4 +59,19 @@ inline sk_sp<SkImage> borrowRaster(const Raster &source) {
       source.pixels, source.stride);
   return SkImages::RasterFromPixmap(pixels, nullptr, nullptr);
 }
+
+// `image` taken as being in `space`, reading the same pixels, so writes to an image borrowRaster
+// made show in the next draw of either. SkImage::reinterpretColorSpace copies a raster image's
+// pixels, and the copy would go on showing them as they were; a texture's it shares, so it serves
+// for those. The new image holds `image`; its storage must outlive every draw of both.
+inline sk_sp<SkImage> reinterpretInPlace(const sk_sp<SkImage> &image, sk_sp<SkColorSpace> space) {
+  SkPixmap pixels;
+  if (image->isTextureBacked() || !image->peekPixels(&pixels)) {
+    return image->reinterpretColorSpace(std::move(space));
+  }
+  pixels.setColorSpace(std::move(space));
+  return SkImages::RasterFromPixmap(
+      pixels, [](const void *, void *held) { static_cast<SkImage *>(held)->unref(); },
+      SkRef(image.get()));
+}
 } // namespace desktop::drawing
