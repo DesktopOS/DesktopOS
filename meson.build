@@ -2354,6 +2354,13 @@ if arch == 'x86_64'
     desktop_inputs += files('firmware/amdgpu' / name)
   endforeach
 
+  # The display microcontroller's firmware drivers/intelgpu loads for the XPS 13's display, under
+  # the name linux-firmware gives it, with its license beside it.
+  foreach name : ['xe3lpd_3002_dmc.bin', 'LICENSE.i915']
+    desktop_command += ['--entry', '/Firmware/i915/' + name, files('firmware/i915' / name)[0]]
+    desktop_inputs += files('firmware/i915' / name)
+  endforeach
+
   # libdrm's table of AMD product names, where libdrm's own build installs it under its data
   # directory. drivers/amdgpu names the device from it, as libdrm's amdgpu_get_marketing_name does.
   desktop_command += [

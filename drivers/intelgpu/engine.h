@@ -1,0 +1,156 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Intel Xe3 display engine
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "aux.h"
+#include "dmc.h"
+#include "mode.h"
+#include "phy.h"
+#include "registers.h"
+#include "vbt.h"
+#include "watermarks.h"
+
+#include <array>
+#include <base/async.h>
+#include <base/clock.h>
+#include <base/executor.h>
+#include <chrono>
+#include <cstdint>
+#include <display/edid.h>
+#include <optional>
+#include <string>
+
+namespace desktop::intel_gpu {
+
+// The panel power sequencer's delays, in milliseconds, as pps_init_delays takes them: the larger of
+// the registers firmware left and the VBT's, or eDP's limits where both are zero.
+struct PanelDelays {
+  uint32_t powerUp = 210;
+  uint32_t backlightOn = 50;
+  uint32_t backlightOff = 50;
+  uint32_t powerDown = 500;
+  uint32_t powerCycle = 510;
+};
+
+// Everything one lighting of the panel takes, decided once at bind from the EDID, DPCD and VBT.
+struct Plan {
+  display::Timing timing;
+  unsigned bitsPerPixel = 24;
+  mode::Link link;
+  mode::Ratios ratios;
+  mode::Transcoder transcoder;
+  // The fixed refresh's timing generator, and where the panel takes it, the variable one's.
+  mode::Refresh fixed;
+  std::optional<mode::Refresh> variable;
+  watermarks::Values marks;
+  watermarks::Values variableMarks;
+  C10Pll pll{};
+  // The sink: its DPCD receiver capabilities, and whether it takes enhanced framing, TPS3 and TPS4.
+  std::array<uint8_t, 16> capabilities{};
+  bool enhancedFraming = false;
+  bool tps3 = false;
+  bool tps4 = false;
+  PanelDelays delays;
+  // The scanout surfaces' GGTT addresses and their stride.
+  std::array<uint32_t, 2> surfaces{};
+  uint32_t stride = 0;
+  // The backlight's PWM period and floor in cycles of its clock.
+  uint32_t pwmPeriod = 0;
+  uint32_t pwmFloor = 0;
+};
+
+// The display engine with pipe A driving the built-in eDP panel through transcoder A, DDI A and its
+// C10 PHY, as Linux's xe display code drives it on display 30, and the global state that needs:
+// DC states and the display microcontroller, power wells, the display buffer and memory bus. See
+// drivers/intelgpu/README.md for the order and what is left out.
+class Engine {
+public:
+  Engine(base::Executor &executor, const Mmio &mmio)
+      : executor_(executor), mmio_(mmio), aux_(mmio), phy_(mmio) {}
+
+  AuxChannel &aux() { return aux_; }
+  uint32_t read(uint32_t offset) const { return mmio_.read(offset); }
+
+  // The AUX channel's power, which Linux leaves off between uses, on for a while.
+  base::Async<bool> powerAux();
+
+  // The state a lighting needs that does not change with it, as icl_display_core_init leaves it
+  // with firmware's work already done: DC states off, the power wells pipe A, its port and AUX need
+  // on and those it does not off, the VGA plane off, the DBUF's slices and MBUS for one joined
+  // pipe, and the display microcontroller loaded from `firmware` where there is one. Logs what it
+  // found and did. False if the engine is in no state to light the panel.
+  bool initialize(const dmc::Firmware *firmware, const watermarks::Values &marks);
+
+  // The CD clock firmware left, and its PLL's VCO, in kHz; zero if the PLL is off.
+  uint32_t cdclkKhz() const;
+  uint32_t vcoKhz() const;
+
+  // The panel's power sequencer's delays, from the registers and the VBT's, and the sequencer's
+  // registers programmed with them, as pps_init_delays and pps_init_registers do.
+  PanelDelays setupPanelPower(const vbt::PowerSequence *vbt);
+
+  // Whether firmware left the panel lit, as the bind finds it.
+  bool lit() const;
+
+  // Everything between a dark panel and a lit one, in the order xe's modeset takes: DC states off,
+  // the pipe's DMC on, panel power, the PHY's PLL, the DDI and its training, the transcoder and
+  // pipe with the timing generator, the plane scanning out `surface`, and the backlight at
+  // `duty`. False after logging which step failed, with the panel left dark.
+  base::Async<bool> light(const Plan &plan, unsigned surface, uint32_t duty, bool variable);
+
+  // Everything back: the backlight, plane, pipe and transcoder off, the link and its PHY down, the
+  // panel's power off and, with a DMC loaded, DC6 allowed.
+  base::Async<bool> darken(const Plan &plan);
+
+  // Shows `surface` (an index into the plan's) from the next frame, and with variable refresh,
+  // starts that frame now. Then waits for it to be scanned out, at most `limit`.
+  base::Async<bool> flip(const Plan &plan, unsigned surface, std::chrono::milliseconds limit);
+
+  // The backlight's duty cycle, while lit.
+  void setDuty(uint32_t duty);
+
+  // Fixed or variable refresh on a lit pipe, from the next frame.
+  void setVariable(const Plan &plan, bool variable);
+
+  // Sleeps for `time`. Always true; the coroutines here return a value.
+  base::Async<bool> sleep(std::chrono::microseconds time);
+  // Polls until the register's `mask` reads `value`, every `period` up to `limit`.
+  base::Async<bool> poll(uint32_t offset, uint32_t mask, uint32_t value,
+                         std::chrono::microseconds limit, std::chrono::microseconds period);
+
+private:
+  // DC states: off, with the DMC's wakelock, as gen9_disable_dc_states does; and DC6 allowed, as
+  // skl_enable_dc6 does, where a DMC is loaded.
+  void disableDcStates();
+  void allowDc6();
+  void writeDcState(uint32_t state);
+  bool loadDmc(const dmc::Firmware &firmware);
+  void enablePipeDmc(bool enable);
+
+  bool enableWell(unsigned index, unsigned fuse, const char *name);
+  void disableWell(unsigned index, const char *name);
+
+  base::Async<bool> panelOn(const PanelDelays &delays);
+  base::Async<bool> panelOff(const PanelDelays &delays);
+  base::Async<bool> train(const Plan &plan);
+  void setPattern(const Plan &plan, uint32_t pattern);
+  void programPlane(const Plan &plan, unsigned surface);
+  void programMarks(const watermarks::Values &marks);
+  base::Async<bool> waitVblank(std::chrono::milliseconds limit);
+
+  base::Executor &executor_;
+  const Mmio &mmio_;
+  AuxChannel aux_;
+  C10Phy phy_;
+  bool dmcLoaded_ = false;
+  // When panel power last went off, for the power cycle delay.
+  base::MonotonicClock::time_point poweredOff_{};
+  base::MonotonicClock::time_point poweredOn_{};
+  bool variable_ = false;
+};
+} // namespace desktop::intel_gpu

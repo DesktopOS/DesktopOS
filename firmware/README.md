@@ -39,6 +39,22 @@ Verify a file with `shasum -a 256`.
     c7f19468456f1054fb7858f9bce82ce7245c455fe7e049f9e9397989d104372d  picasso_sdma.bin
     d376048d547b418effa4f357a4d1cddd418d101874f6a679144ab4df069f3aeb  picasso_vcn.bin
 
+## i915
+
+Firmware for the display microcontroller (DMC) of Xe3LPD display 30.02, the Dell XPS 13
+DX13260's Wildcat Lake, which the [Intel GPU driver](../drivers/intelgpu/README.md#the-display-microcontroller)
+loads into the display engine: the main DMC, which saves and restores the display across the
+DC6 power state, and a DMC per pipe, whose events the driver leaves disabled. Version 2.31.
+
+From <https://gitlab.com/kernel-firmware/linux-firmware>, tag `20261124` (commit
+`c46910a4cbd8332ac45205424c5383dfbcb99ac5`, blob `69046a9b174d49fd12e32ed6c64703e30263a1de`),
+directory `i915/`, added by commit `563b533d4f56`. It is the newest for this display there and
+on the main branch as of 2026-11-30. Redistributable under `LICENSE.i915`, from `LICENSES/` in
+the same commit. Its SHA-256 is the one Linux 7.2.15's xe logged loading it on the laptop on
+2026-11-30.
+
+    dbc2923b62a6fc9663b928719dd0504df6adba85a0f5b49e1482b7afbc4b36b7  xe3lpd_3002_dmc.bin
+
 ## iwlwifi
 
 Microcode for Intel's Wireless-AC 9260, which the [iwm driver](../drivers/wireless.md)

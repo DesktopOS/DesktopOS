@@ -4,7 +4,8 @@ This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the
 EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
-laptop, and so do the touchpad (T0-T3) and G1's brightness and blanking; the rest is a
+laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, USB Ethernet and
+Wi-Fi. G2, the display driver's own modeset, is built and untried there; the rest is a
 plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
@@ -226,7 +227,7 @@ amdgpu-shaped.
 | Phase | Work | Size |
 |---|---|---|
 | G1 | Built 2026-11-30, and working on the laptop the same day: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
-| G2 | Its own eDP modeset: the VBT (panel power sequencing, the backlight's range, which G1 takes as this panel's), power wells, cdclk, DBUF and watermarks, the C10 PHY, DDI and transcoder, planes, AUX and link training, the panel's EDID and refresh rate, which G1 does not report, the panel power sequencer, DMC firmware for DC states. Blanking becomes panel power off | L |
+| G2 | Built 2026-11-30, untried on the laptop: [IntelGpu](intelgpu/README.md) lights the panel itself at its EDID's preferred mode, 30 bits a pixel over four lanes at 5.4 Gbps as xe did: the VBT through the OpRegion (panel power sequence, backlight, the eDP child), power wells, DBUF, MBUS and watermarks, the C10 PHY's PLL and drive, DDI, link training, transcoder and pipe, two surfaces in stolen memory flipped at vertical blanks, the panel power sequencer, and DMC 2.31 with DC6 while dark. It reports the EDID and refresh rate. Blanking is panel power off. The CD clock stays firmware's; LOBF, ALPM and FBC are not built. Where it cannot plan the lighting, or with `intelgpu.modeset=0`, it keeps G1's | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Variable refresh: the driver's VMIN/VMAX/flipline (S), and a refresh range in the Display protocol and the compositor's pacing (M) | M |
 | G5 | The GT: forcewake, steering, workarounds for these steppings, PAT and MOCS, the GGTT, interrupts, GuC loading and submission, SLPC frequency control, both GTs | XL |
@@ -250,8 +251,10 @@ experimental on Xe3 and Chromium has no Vulkan Video decoder, so iHD follows the
 
 PSR and Panel Replay stay off: Linux's kernel applied quirks disabling both on this
 panel. It keeps the link off between frames (LOBF, with AUX-less ALPM) and compresses
-the panel's plane (FBC), which G2 should follow. DC5 and DC6 were never entered under
-Linux either; they depend on the display driver owning the panel (G2).
+the panel's plane (FBC); G2 does neither yet, which leaves the link and memory busy while
+the picture is still. Under Linux the DMC entered DC5 only while the panel was dark (its
+count rose from 7 to 10 across the blanking capture and held while lit), which is when G2
+allows DC6.
 
 ## Wi-Fi
 

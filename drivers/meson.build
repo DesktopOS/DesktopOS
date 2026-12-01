@@ -130,7 +130,14 @@ if arch == 'x86_64'
 
   # The Intel GPU driver: the eDP panel, its backlight and blanking. See drivers/intelgpu/README.md.
   program_sources += {
-    'IntelGpu': files('intelgpu/intelgpu.cpp', 'intelgpu/aux.cpp', 'intelgpu/vbt.cpp'),
+    'IntelGpu': files(
+      'intelgpu/intelgpu.cpp',
+      'intelgpu/aux.cpp',
+      'intelgpu/dmc.cpp',
+      'intelgpu/engine.cpp',
+      'intelgpu/phy.cpp',
+      'intelgpu/vbt.cpp',
+    ),
   }
   program_schemas += {'IntelGpu': ['device', 'display', 'service_registry', 'logger']}
   service_programs += ['IntelGpu']
@@ -475,6 +482,20 @@ intelgpu_vbt_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Intel Video BIOS Table', intelgpu_vbt_test)
+
+# The Intel GPU driver's display arithmetic, checked against what xe wrote on the XPS 13: watermarks
+# and buffer allocation, the link, M/N and timings, the C10 PHY's PLL and drive levels, and the DMC
+# firmware's layout.
+intelgpu_display_test = executable(
+  'intelgpu-display-test',
+  files('intelgpu/display_test.cpp', 'intelgpu/dmc.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('Intel display arithmetic', intelgpu_display_test)
 
 # EDIDs, read by display drivers and the compositor: a real monitor's and edited copies of it.
 edid_test = executable(

@@ -1,71 +1,180 @@
 # Intel GPU driver
 
 `IntelGpu` drives the Xe3 graphics of the Dell XPS 13 DX13260's Wildcat Lake processor
-(`8086:fd80`). This is its first step, G1 in the [bring-up plan](../xps13-proposal.md#display-and-gpu):
-it keeps the built-in eDP panel as firmware lit it and adds what
-[FirmwareFb](../firmwarefb/README.md) cannot, the panel's backlight and blanking by it. It
-programs no mode, link or panel power, and runs nothing on the GPU. Built 2026-11-30;
-brightness, the keys and blanking work on the laptop.
+(`8086:fd80`, display version 30.02), so far its display: the built-in eDP panel, which the driver
+lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)), with its
+backlight and blanking. It runs nothing on the GPU.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
-checked against traces of xe on the laptop.
+checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
+at 5.4 Gbps, and its DPMS off and on. Where the trace and Linux 7.4's source differ, the driver
+follows the trace, which is what ran on this machine.
+
+G1, the first step, kept the plane firmware lit and added its backlight and blanking; it worked on
+the laptop on 2026-11-30. G2 was built the same day and is **untried on the laptop**; what its log
+should show is under [On the laptop](#on-the-laptop).
 
 ## Binding
 
-1. It reads pipe A's transcoder and its first plane as firmware left them, and logs them. It
-   takes the device only if the transcoder and plane are on and the plane scans out linear,
-   uncompressed XRGB8888 from the start of its surface, which the processor can write; otherwise
-   it declines, and FirmwareFb shows the screen. Under Linux, firmware left a 2560x1600 plane
-   at GGTT address 0xff000000 with a 10240-byte stride.
-2. It finds the surface's memory through the GGTT, eight megabytes into BAR 0. Each entry must
-   be present and the entries one run. From graphics 12.70 an entry marked "device memory" holds
-   an offset into BAR 2, whose first eight megabytes are the GGTT and the rest stolen memory, as
-   xe's `detect_bar2_integrated` says; an entry without the mark holds a physical address. Linux
-   found firmware's framebuffer 8 MB into BAR 2, at the start of stolen memory.
-3. BAR 2 holds the firmware framebuffer, so PciBus publishes it empty rather than size it
-   ([Enumeration and matching](../README.md#enumeration-and-matching)). The driver reads its
-   address from configuration space and maps the surface through a physical pageset, which its
-   manifest's `physical-memory` right allows, write-combining.
-4. It reads the panel's EDID over port A's AUX channel by I2C over AUX
-   ([aux.cpp](aux.cpp)), which answers while firmware keeps the panel lit.
-5. It reads the Video BIOS Table ([vbt.cpp](vbt.cpp)) from the ACPI OpRegion that PCI configuration
-   register ASLS (0xFC) names: in mailbox 4, or where the ASLE mailbox's RVDA and RVDS put it,
-   relative to the OpRegion from version 2.1. The XPS 13's OpRegion 3.2 keeps its 7,391-byte VBT
-   just past itself. The VBT's LFP options ask for the panel entry whose PNP ID matches the
-   EDID's, entry 1 on the XPS 13, which gives the panel power sequence (200, 1, 200, 50 and 500
-   ms for power up, backlight on, backlight off, power down and power cycle), a 200 Hz PWM
-   backlight with a minimum of 6/255, and the eDP child device on port A with AUX A. The bind logs
-   all of it.
-6. If firmware left the south display's first backlight PWM running, the driver takes it over.
+1. The bind reads pipe A's plane as firmware left it, which the driver may keep (below), and logs
+   it. Under Linux, firmware left a 2560x1600 linear XRGB8888 plane at GGTT address 0xff000000,
+   at the start of stolen memory.
+2. It powers the AUX channel and reads the panel's EDID by I2C over AUX ([aux.cpp](aux.cpp)).
+3. It reads the Video BIOS Table ([vbt.cpp](vbt.cpp)) from the ACPI OpRegion that PCI
+   configuration register ASLS (0xFC) names: in mailbox 4, or where the ASLE mailbox's RVDA and
+   RVDS put it, relative to the OpRegion from version 2.1. The XPS 13's OpRegion 3.2 keeps its
+   7,391-byte VBT just past itself. Its LFP options ask for the panel entry whose PNP ID matches
+   the EDID's, entry 1, which gives the panel power sequence (200, 1, 200, 50 and 500 ms for power
+   up, backlight on, backlight off, power down and power cycle), a 200 Hz PWM backlight with a
+   minimum of 6/255, and the eDP child device on port A with AUX A.
+4. It plans the lighting (`plan` in [intelgpu.cpp](intelgpu.cpp)), reading the DPCD:
+   - The mode is the EDID's preferred timing (2560x1600, 552.93 MHz, 120.002 Hz).
+   - The bits per pixel are the EDID's color depth, 30 for the panel's 10 bits, or 24.
+   - The link is the slowest that carries the mode at them ([mode.h](mode.h)), from the rates the
+     sink's eDP 1.4 table and the C10 PHY's PLL tables share, below the VBT's limit and not among
+     the rates it rejects, lanes counted up at each rate. The panel trains at 5.4 Gbps on four
+     lanes, index 6 of its table, as xe's probe did.
+   - The data and link M/N, the transcoder's timings and the variable refresh timing generator's
+     line counts are Linux's arithmetic, and the watermarks and DBUF split
+     ([watermarks.h](watermarks.h)) are skl_watermark.c's for one linear plane. A host test,
+     `display_test.cpp`, checks each against the value xe wrote on the laptop. The timing
+     generator's guardband is the whole vertical blank less the context latency, rather than xe's
+     shorter one from its prefill model.
+   - The CD clock must carry two pixels a clock. The driver keeps the one firmware chose, 288 MHz,
+     and does not plan a mode it cannot carry.
+   - The panel power sequencer's delays are the larger of firmware's registers and the VBT's, as
+     `pps_init_delays` takes them, and are written back.
+   - Two surfaces of the mode fit in stolen memory, whose size GGC gives (56 MiB).
+5. If the plan fails, or `intelgpu.modeset=0` is on the command line, the driver keeps firmware's
+   plane as G1 did ([Keeping firmware's lighting](#keeping-firmwares-lighting)), logging why.
+6. Otherwise it reads the DMC firmware (below), maps its two surfaces into the GGTT with the flags
+   firmware's entries had, powers down whatever firmware lit (as [Blanking](#blanking) does), sets
+   up the engine's global state, and lights the panel. The first surface is where firmware's plane
+   was, at the start of stolen memory, so where the layouts match the boot splash stays on the
+   screen through the lighting.
+
+## The display engine
+
+[engine.cpp](engine.cpp) holds the engine's sequences. Setting up, once:
+
+- DC states off, through the DMC's wakelock where DC6 was allowed.
+- The power wells: PG1 and pipe A's on, and pipe B's, pipe C's, PG2 and the Type-C PHYs' PICA
+  well off, as Linux leaves them while the panel is lit. The VGA plane goes off first.
+- The DBUF's four slices on with the trackers one pipe on a joined MBUS needs, the MBUS joined,
+  pipe A's DBOX credits, and IPC.
+- The DMC loaded (below).
+
+Lighting the panel takes, in xe's order:
+
+1. DC states off, pipe A's well, the AUX channel's power, and pipe A's DMC.
+2. Panel power: the power cycle delay since it went off, then power and reset on, until the
+   sequencer reports the panel on and idle.
+3. The C10 PHY ([phy.cpp](phy.cpp)) over its message bus: the port clock, the lanes out of reset
+   into their ready state, the PLL's twenty bytes from Linux's table without spread spectrum (as
+   xe programmed it), the unused TX lanes disabled, the DDI's link symbol clock, and the PLL
+   locked.
+4. The transcoder's clock and DDI function, Intel's OUI and D0 in the sink's DPCD, then the
+   die-to-die link and the DDI buffer, and link training as `intel_dp_link_training.c` does it for
+   one 8b/10b link without repeaters: the link's settings (MSA timing ignored where the sink
+   allows it, the lane count with enhanced framing, the rate by the sink's table), clock recovery
+   with TPS1, equalization with TPS3 or TPS4 where the sink takes it, and each lane's swing and
+   pre-emphasis as the sink asks, through the C10's `mtl_c10_trans_dp14` table. A failed training
+   is tried once more.
+5. The transcoder and pipe: MSA, source size, M/N, timings, the context latency, colors passed
+   through, the line time, the DDI function on, then the variable refresh timing generator, which
+   from display 30 times every frame, set to the fixed refresh, and the transcoder on.
+6. The plane at the next vertical blank: linear XRGB8888 with its watermarks and DBUF share, the
+   other planes off and the cursor's share kept. Then the backlight, a frame later and no sooner
+   than the panel's backlight-on delay: the PWM's period, duty and enable, and the sequencer's
+   backlight enable.
+7. The AUX channel's power off until next needed, as Linux leaves it.
+
+Darkening reverses it: the plane, the backlight with its 200 ms delay before the PWM stops, the
+transcoder and timing generator, the DDI function, the sink in D3, the DDI buffer and die-to-die
+link, the panel's power, the PHY's PLL, pipe A's DMC and well, and DC6 allowed.
 
 ## Presentation
 
-As FirmwareFb does: callers draw into a pageset of packed XRGB8888, and `flush` copies the
-rectangles into the surface with the processor. Nothing waits for a vertical blank, so a copy can
-tear. The output is the panel, built in, at firmware's mode, with the EDID it gave and the refresh
-rate of its preferred timing where that has firmware's size (120.001 Hz on the XPS 13).
+Callers draw into a pageset of packed XRGB8888. `flush` copies the rectangles flushed since that
+surface was last shown into the surface not on the screen, writes the plane's surface address,
+which the plane takes at the next vertical blank, and answers once the plane's live address shows
+it, so nothing tears and a caller drawing a frame per flush draws one per refresh. A flip not
+scanned out within 100 ms is logged. The output reports the panel's EDID and its preferred
+timing's refresh rate.
 
 ## The backlight
 
-The PWM's period is the VBT's frequency in cycles of its clock (192000, 200 Hz, on the XPS 13),
-and its duty cycle is the brightness. `setBrightness`'s level runs from the VBT's minimum, 6/255 of the
-period on the XPS 13, rounded as Linux's `cnp_setup_backlight` rounds it, to the whole period;
-without a VBT the floor is that 6/255. The level found is what firmware left (the whole period under Linux's capture). The
-brightness keys reach the compositor as ACPI video notifications, and it sets the level
-([Brightness](../../services/windows.md#brightness)).
+The PWM's period is firmware's, or the VBT's frequency in cycles of the 38.4 MHz clock (192000,
+200 Hz, on the XPS 13), and its duty cycle is the brightness: `setBrightness`'s level runs from the
+VBT's minimum, 6/255 of the period on the XPS 13, rounded as Linux's `cnp_setup_backlight` rounds
+it, to the whole period. The driver starts at the level firmware left. The brightness keys reach
+the compositor as ACPI video notifications, and it sets the level
+([Brightness](../../services/windows.md#brightness)). While blanked the level is kept for the next
+lighting.
 
 ## Blanking
 
-Blanking puts the plane out, so the pipe shows black and stops reading memory, then clears the
-panel power sequencer's backlight enable and stops the PWM: Linux's order for the backlight, less
-its 200 ms wait before panel power goes, since the panel stays powered. Unblanking copies the whole
-frame, shows the plane, waits 20 ms for it to be scanned out, then starts the PWM as Linux's
-`cnp_enable_backlight` does and sets the enable. The link and the panel stay on throughout; turning
-the panel off is G2's, once the driver can light it again.
+Blanking darkens the panel as above, as Linux's DPMS off does; unblanking copies the whole frame
+into the surface on the screen and lights the panel again, which takes the panel's power cycle and
+power-up delays, about 0.7 seconds on the XPS 13. While dark, with the DMC loaded, DC6 is allowed,
+and with pipe A's well and PG2 off the DMC can enter it.
+
+## The display microcontroller
+
+The DMC saves and restores the display engine across DC5 and DC6. The driver reads
+`/Desktop/Firmware/i915/xe3lpd_3002_dmc.bin` ([firmware/README.md](../../firmware/README.md#i915)),
+version 2.31, the newest linux-firmware has for display 30.02 and the one Linux loaded on the
+laptop. [dmc.cpp](dmc.cpp) reads it as `intel_dmc.c` does: a CSS header, a package header naming
+five images (the main DMC and pipes A to D's), and each image's version 3 header, register list and
+program; the file's images all match every stepping. Loading writes each image's handlers off, its
+program and its registers, with the pipe DMCs' events made FALSE, as Linux leaves them when nothing
+uses the flip queue or DC balancing, then the flip queue's selection and DC_STATE_DEBUG's masks.
+Pipe A's DMC is let run while its pipe is lit. Without the file the driver lights the panel with no
+DC states.
+
+DC6 is allowed only while the panel is dark. Lit, the DMC cannot enter DC5 or DC6 without PSR or
+Panel Replay, which Linux keeps off on this panel, so the driver keeps DC states off and its flips
+need no wakelock.
+
+## Keeping firmware's lighting
+
+The fallback is G1, the driver's first step: firmware's plane kept as it is, if it is enabled,
+linear, uncompressed XRGB8888 at the start of one run of GGTT pages, which the processor can
+write. Its surface is found through the GGTT, eight megabytes into BAR 0; from graphics 12.70 an
+entry marked "device memory" holds an offset into BAR 2, whose first eight megabytes are the GGTT
+and the rest stolen memory, as xe's `detect_bar2_integrated` says. PciBus publishes BAR 2 empty
+rather than size it ([Enumeration and matching](../README.md#enumeration-and-matching)), so the
+driver reads its address from configuration space and maps the surface through a physical
+pageset, which its manifest's `physical-memory` right allows. `flush` copies rectangles into it, so
+a copy can tear; the backlight is the PWM firmware left running; and blanking puts the plane out and
+the backlight off, keeping the panel and link powered. If firmware's plane is not one the processor
+can draw into, the device is declined and FirmwareFb shows the screen.
+
+## On the laptop
+
+The log should show, in order: the firmware plane and BAR 2; the panel as `SHP` `LQ134Z1` with its
+EDID, preferring 120.001 Hz; VBT 266, entry 1 chosen by the EDID's PNP ID, with the power sequence
+above; DMC firmware 2.31 with five images; "lighting 2560x1600 at 120.001 Hz, 30 bits a pixel,
+over 4 lanes at 540000 kHz (rate table index 6); CD clock 288000 kHz; panel delays 200, 1, 200,
+50, 500 ms; watermarks a000802a, 800842b5, buffer 0f910000"; "The panel's link trained: 4 lanes at
+5.40 Gbps" with the drive the panel settled on; and "the eDP panel lit by the driver, keeping
+firmware's picture". The screen goes dark for about a second at the bind, as it does under Linux's
+probe.
+
+If the panel stays dark, the error before the last line says which step failed. Booting with
+`intelgpu.modeset=0` keeps firmware's lighting instead.
 
 ## Limitations
 
-- Suspend is refused, as FirmwareFb refuses it: waking needs the display engine programmed again.
-  The XPS 13 cannot suspend to RAM, so nothing asks.
-- Only the panel. USB-C displays are G3.
-- The cursor is the compositor's to draw, and nothing converts color.
+- **All of G2 is untried on the laptop.** QEMU has no Intel GPU; the host tests check the
+  arithmetic against xe's values, and the sequences follow its trace.
+- Suspend is refused: waking needs the engine's global state set up again (the DMC reloaded, the
+  CD clock and DBUF checked), which S1 adds.
+- The CD clock is firmware's. A mode needing more than it carries is not lit by the driver.
+- PSR and Panel Replay stay off, as Linux keeps them on this panel. Linux also keeps the link off
+  between frames (LOBF, with AUX-less ALPM) and compresses the plane (FBC); neither is built, so
+  the link and memory stay busy while the picture is still.
+- Spread spectrum is off, as xe left it on the laptop.
+- A link that fails to train twice is not tried at a slower rate; the panel stays dark.
+- Only the panel. USB-C displays are G3. The cursor is the compositor's to draw, and nothing
+  converts color.

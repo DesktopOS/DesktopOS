@@ -7,8 +7,6 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include <base/clock.h>
-
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -45,7 +43,7 @@ public:
   // microseconds Linux makes with intel_de_wait; longer ones sleep (Engine::poll). True if reached.
   bool spin(uint32_t offset, uint32_t mask, uint32_t value, std::chrono::microseconds limit,
             uint32_t *last = nullptr) const {
-    auto deadline = base::MonotonicClock::now() + limit;
+    auto deadline = std::chrono::steady_clock::now() + limit;
     while (true) {
       auto read = this->read(offset);
       if (last) {
@@ -54,7 +52,7 @@ public:
       if ((read & mask) == value) {
         return true;
       }
-      if (base::MonotonicClock::now() >= deadline) {
+      if (std::chrono::steady_clock::now() >= deadline) {
         return false;
       }
     }
