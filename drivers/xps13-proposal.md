@@ -243,7 +243,7 @@ amdgpu-shaped.
 | G5b | Built 2026-12-01, and working on the laptop the same day: the MSI and the GT's interrupt tree, the command transport's requests and the GuC's messages, the engines from the fuses and xe 7.4's rule tables for graphics 30.03 and media 30.02 (save-restore and context lists, steering, workarounds), MOCS, power gating, status pages and idle delays, the GuC's full load with the engines' register lists and workaround KLVs, its opt-in features and yield policy, SLPC within the fused range, and RC6 under the GuC ([The GT](intelgpu/README.md#the-gt)) | L |
 | G5c | Submission: logical ring contexts, registering and scheduling them through the GuC, the golden contexts recorded on each engine class, a fence per job, engine and GT resets | L |
 | G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression after, since flat CCS needs its metadata cleared by the copy engine | L |
-| G7 | The xe native context (about 15 commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV and iris | L |
+| G7 | The xe native context (commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV; the compositor on the GPU, with tiled scan-out | L |
 | G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
 
 xe's reports for G5 and G6: about 74 registers in the save-and-restore lists of the
@@ -389,10 +389,22 @@ Made by the user on 2026-11-30, the last four when step 4 began:
 - **Suspend.** s2idle ships as soon as S1 works, before S0ix, logging package C10 and
   SLP_S0 residency at each wake.
 
-Recommended, awaiting a decision when the phase starts:
+Made by the user on 2026-12-01, for G5c-G8:
 
-- **GPU protocol.** A new xe-shaped native context, with the Mesa changes carried as
-  patches in the port.
+- **GPU protocol.** An xe-shaped native context: the community one
+  ([xe-native-context-enablement](https://github.com/cmspam/xe-native-context-enablement),
+  eight commands mirroring `DRM_IOCTL_XE_*`, Mesa's shared Intel virtio layer, an iHD
+  shim) if its patches hold up on reading, otherwise one of the same shape written here.
+  Mesa's upstream i915 native context does not apply to Xe3.
+- **Vulkan only.** ANV, with no iris: nothing on the system uses OpenGL.
+- **The Mesa changes** are carried as patches the port applies, the submodule unmodified.
+- **What a client may do** follows the AMD driver's rules ([gpu.md](gpu.md#client-isolation)):
+  render, compute and copy engines in G7 and video in G8; no performance counters,
+  protected content or GSC; client memory charged to the client; a program blamed for
+  repeated resets refused. The GuC resets one context, so a hang costs only its owner.
+- **Compression** follows rendering, as its own step; until then Mesa is told not to use it.
+- **G7 includes composing the desktop on the GPU**: resources attached across contexts
+  and the display scanning out tiled buffers.
 - **Video.** iHD over that protocol.
 
 ## More to capture from Linux
