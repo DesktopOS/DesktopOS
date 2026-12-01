@@ -10,7 +10,9 @@
 #include "gt_setup.h"
 #include "guc_abi.h"
 #include "guc_firmware.h"
+#include "lrc.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -447,6 +449,161 @@ void testEngines() {
   equal(gt::engineStateSize(gt::kClassRender), size_t{12288 - 384}, "render's engine state");
 }
 
+// A dword of a context image: its index from the register state's start, and its value.
+struct Dword {
+  unsigned index;
+  uint32_t value;
+};
+
+// The MI_LOAD_REGISTER_IMM headers and register offsets of the default contexts xe's debugfs
+// printed on the laptop (default_lrc_rcs and default_lrc_bcs), as far as xe's offsets tables
+// reach; past them the hardware writes the rest when it saves a context.
+constexpr Dword kRcsLayout[] = {
+    {0x1, 0x1108101d}, {0x2, 0x2244},      {0x4, 0x2034},  {0x6, 0x2030},  {0x8, 0x2038},
+    {0xa, 0x203c},     {0xc, 0x2168},      {0xe, 0x2140},  {0x10, 0x2110}, {0x12, 0x21c0},
+    {0x14, 0x21c4},    {0x16, 0x21c8},     {0x18, 0x2180}, {0x1a, 0x22b4}, {0x1c, 0x2120},
+    {0x1e, 0x2124},    {0x21, 0x11081011}, {0x22, 0x23a8}, {0x24, 0x23ac}, {0x26, 0x2108},
+    {0x28, 0x2284},    {0x2a, 0x2280},     {0x2c, 0x227c}, {0x2e, 0x2278}, {0x30, 0x2274},
+    {0x32, 0x2270},    {0x36, 0x11081003}, {0x37, 0x25a8}, {0x39, 0x25ac}, {0x41, 0x11080001},
+    {0x42, 0x20c8}};
+constexpr Dword kBcsLayout[] = {{0x41, 0x11081003}, {0x42, 0x22200}, {0x44, 0x22204}};
+// Where each table ends, and with it what the empty image sets.
+constexpr unsigned kXcsEnd = 0x34;
+constexpr unsigned kRcsEnd = 0x44;
+constexpr unsigned kBcsEnd = 0x46;
+
+void checkLayout(unsigned engineClass, uint32_t base, std::span<const Dword> expected, unsigned end,
+                 const char *what) {
+  std::vector<uint32_t> registers((gt::contextSize(engineClass) - lrc::kStatusPageSize) / 4);
+  lrc::emptyRegisters(engineClass, base, registers);
+  std::vector<bool> named(end);
+  for (const auto &dword : expected) {
+    equal(registers[dword.index], dword.value, what);
+    named[dword.index] = true;
+  }
+  for (unsigned index = 0; index < end; ++index) {
+    if (!named[index] && (index != lrc::kContextControl)) {
+      equal(registers[index], uint32_t{0}, what);
+    }
+  }
+  equal(registers[lrc::kContextControl], uint32_t{0x90009}, what);
+  equal(registers[end], lrc::kBatchBufferEnd | 1, what);
+}
+
+// The empty context images against the laptop's default ones; and a new context's ring, status
+// page and workaround batch where xe placed them there (rcs0's ring at 0x01db9000, its workaround
+// batch's pointer 0x01dc1001; vcs0's 0x036bf000 and 0x036c5001).
+void testContexts() {
+  // The tables share their start, so the compute and video engines' are the render one's first
+  // part on their own base.
+  std::vector<Dword> common;
+  for (const auto &dword : kRcsLayout) {
+    if (dword.index < kXcsEnd) {
+      common.push_back(dword);
+    }
+  }
+  auto rebased = [&](uint32_t base) {
+    auto dwords = common;
+    for (auto &dword : dwords) {
+      if (dword.value < 0x10000000) {
+        dword.value = dword.value - 0x2000 + base;
+      }
+    }
+    return dwords;
+  };
+  checkLayout(gt::kClassRender, 0x2000, kRcsLayout, kRcsEnd, "rcs0's empty context");
+  auto copy = rebased(0x22000);
+  copy.insert(copy.end(), std::begin(kBcsLayout), std::end(kBcsLayout));
+  checkLayout(gt::kClassCopy, 0x22000, copy, kBcsEnd, "bcs0's empty context");
+  checkLayout(gt::kClassCompute, 0x1a000, rebased(0x1a000), kXcsEnd, "ccs0's empty context");
+  checkLayout(gt::kClassVideoDecode, 0x1c0000, rebased(0x1c0000), kXcsEnd, "vcs0's empty context");
+  checkLayout(gt::kClassVideoEnhance, 0x1c8000, rebased(0x1c8000), kXcsEnd,
+              "vecs0's empty context");
+
+  auto render = lrc::layout(gt::kClassRender);
+  equal(render.statusPage, size_t{0x4000}, "a render context's status page");
+  equal(render.workaroundBatch, size_t{0x8000}, "a render context's workaround batch");
+  equal(render.size, size_t{0x9000}, "a render context's buffer");
+  equal(lrc::layout(gt::kClassVideoDecode).workaroundBatch, size_t{0x6000},
+        "a decode context's workaround batch");
+  std::vector<uint32_t> registers((gt::contextSize(gt::kClassRender) - lrc::kStatusPageSize) / 4);
+  lrc::emptyRegisters(gt::kClassRender, 0x2000, registers);
+  lrc::initRegisters(registers, 0x01db9000, 0x01db9000 + render.workaroundBatch);
+  equal(registers[lrc::kRingStart], uint32_t{0x01db9000}, "rcs0's ring");
+  equal(registers[lrc::kRingControl], uint32_t{0x3001}, "rcs0's ring control");
+  equal(registers[lrc::kBatchPerContextPointer], uint32_t{0x01dc1001},
+        "rcs0's workaround batch pointer");
+  equal(0x036bf000 + static_cast<uint32_t>(lrc::layout(gt::kClassVideoDecode).workaroundBatch) | 1,
+        uint32_t{0x036c5001}, "vcs0's workaround batch pointer");
+  equal(lrc::descriptor(0x01dbd000), uint64_t{0x01dbd019}, "a kernel context's descriptor");
+
+  const std::vector<uint32_t> kWorkarounds = {
+      0x12480002, 0x8c, 0x1000, 0, 0x10400002, 0x2000, 0, 1, 0x10400002, 0x2004, 0, 0, 0x05000000};
+  check(lrc::workaroundBatch(0x1000, 0x2000, 0x2004) == kWorkarounds,
+        "the utilization workaround batch");
+
+  // Each class's job: the timestamp recorded first, the batch started from the GGTT, the user
+  // interrupt last, and no more than MAX_JOB_SIZE_DW.
+  lrc::Job job{.batch = 0x5000,
+               .seqno = 7,
+               .seqnoAddress = 0x6000,
+               .startSeqnoAddress = 0x6008,
+               .jobTimestampAddress = 0x7200};
+  constexpr std::pair<unsigned, size_t> kLengths[] = {{gt::kClassRender, 35},
+                                                      {gt::kClassCompute, 35},
+                                                      {gt::kClassCopy, 19},
+                                                      {gt::kClassVideoDecode, 21},
+                                                      {gt::kClassVideoEnhance, 21}};
+  for (auto [engineClass, length] : kLengths) {
+    auto dwords = lrc::emitJob(engineClass, job);
+    equal(dwords.size(), length, "a job's length");
+    check(dwords.size() <= 74, "a job fits MAX_JOB_SIZE_DW");
+    equal(dwords[0], uint32_t{0x12480002}, "a job's timestamp copy");
+    auto start = std::find(dwords.begin(), dwords.end(), uint32_t{0x18800001});
+    check((start != dwords.end()) && (start[1] == 0x5000) && (start[2] == 0),
+          "a job starts its batch from the GGTT");
+    check(dwords.size() >= 3 && dwords[dwords.size() - 3] == 0x01000000 &&
+              dwords[dwords.size() - 2] == 0x04000001 && dwords.back() == 0x02800000,
+          "a job ends with the user interrupt");
+  }
+  // Render's end of job: the seqno written by a PIPE_CONTROL with a CS stall.
+  auto renderJob = lrc::emitJob(gt::kClassRender, job);
+  const std::vector<uint32_t> kRenderSeqno = {0x7a000004, 0x01104080, 0x6000, 0, 7, 0};
+  check(std::search(renderJob.begin(), renderJob.end(), kRenderSeqno.begin(), kRenderSeqno.end()) !=
+            renderJob.end(),
+        "render's job writes its seqno with a PIPE_CONTROL");
+  // Copy's: by MI_FLUSH_DW.
+  auto copyJob = lrc::emitJob(gt::kClassCopy, job);
+  const std::vector<uint32_t> kCopySeqno = {0x13004002, 0x6004, 0, 7};
+  check(std::search(copyJob.begin(), copyJob.end(), kCopySeqno.begin(), kCopySeqno.end()) !=
+            copyJob.end(),
+        "copy's job writes its seqno with MI_FLUSH_DW");
+
+  // rcs0's context settings on the laptop: three masked registers in one MI_LOAD_REGISTER_IMM,
+  // then FF_MODE, multicast, read, modified and written through GPR 0 under DSS steering.
+  auto setup = gt::setUp(primaryFacts());
+  if (auto *rcs0 = setup.find(gt::kClassRender, 0)) {
+    auto batch = lrc::contextWorkaroundBatch(*rcs0);
+    const std::vector<uint32_t> kStart = {
+        0x11000005, 0x6208, 0x200020,   0x7300,     0x10201020, 0x731c, 0x20002000,
+        0x11000001, 0x20cc, 0x40000000, 0x15080001, 0x6210,     0x600,  0x11080003,
+        0x608,      0x10,   0x610,      0x10,       0x0d000007};
+    equal(batch.size(), size_t{41}, "rcs0's context workaround batch's length");
+    check(std::equal(kStart.begin(), kStart.end(), batch.begin()),
+          "rcs0's context workaround batch");
+    const std::vector<uint32_t> kEnd = {0x15040001, 0x600,  0x6210, 0x11080005, 0x600,
+                                        0,          0x608,  0,      0x610,      0,
+                                        0x11000001, 0x20cc, 0,      0x05000000};
+    check(std::equal(kEnd.begin(), kEnd.end(), batch.end() - kEnd.size()),
+          "rcs0's context workaround batch's end");
+  }
+  auto media = gt::setUp(mediaFacts());
+  if (auto *vcs0 = media.find(gt::kClassVideoDecode, 0)) {
+    check(lrc::contextWorkaroundBatch(*vcs0) == std::vector<uint32_t>{0x05000000},
+          "vcs0 has no context settings");
+  }
+}
+
 void testHwconfig() {
   // Two of the table's entries from the laptop's, and one of two dwords.
   std::vector<uint32_t> table = {1, 1, 1, 70, 1, 2, 99, 2, 5, 6};
@@ -477,6 +634,7 @@ int main() {
   testSettings();
   testRules();
   testEngines();
+  testContexts();
   if (failures) {
     std::fprintf(stderr, "%d failures\n", failures);
     return EXIT_FAILURE;

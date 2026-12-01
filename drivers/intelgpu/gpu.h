@@ -12,6 +12,7 @@
 #include "guc.h"
 #include "interrupts.h"
 #include "memory.h"
+#include "submission.h"
 
 #include <array>
 #include <base/device.h>
@@ -68,6 +69,8 @@ private:
   // What each GT reports of itself and what xe's rules set up from it: the primary GT's first.
   std::array<gt::Facts, 2> facts_;
   std::array<gt::Setup, 2> setups_;
+  // Each GT's submission through its GuC, once its GuC runs fully.
+  std::array<std::unique_ptr<Submission>, 2> submissions_;
   // Each engine's hardware status page, which RING_HWS_PGA names.
   std::vector<std::unique_ptr<Buffer>> statusPages_;
   unsigned loggedEngineInterrupts_ = 0;

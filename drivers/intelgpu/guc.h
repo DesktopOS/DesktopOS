@@ -19,6 +19,7 @@
 #include <base/executor.h>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -66,8 +67,8 @@ public:
   // SOFT_SCRATCH(15) read. False after logging.
   base::Async<bool> enableCommunication();
 
-  // xe_guc_post_load_init less the golden contexts: the opt-in features and, on the primary GT,
-  // the render and compute yield policy, each a request the GuC answers.
+  // The rest of xe_guc_post_load_init, after the golden contexts: the opt-in features and, on the
+  // primary GT, the render and compute yield policy, each a request the GuC answers.
   base::Async<bool> configure();
 
   // xe_guc_pc_start: SLPC reset with its shared data, then running between the GT's fused
@@ -78,6 +79,20 @@ public:
 
   // The GuC's interrupt bits: its messages, and its first software interrupt.
   void interrupt(uint16_t bits);
+
+  // send_tlb_inval_ggtt once submission is enabled (after configure): the GuC asked to invalidate
+  // its own and the engines' GGTT translations, in order with what is sent to it after. False
+  // before then, or where the request could not be sent, for the GT's registers to do it instead.
+  bool invalidateGgtt();
+
+  // guc_golden_lrc_populate for one engine class: its default context image, from its status page,
+  // copied to the place the ADS gives the GuC, which restores it after resetting an engine. False
+  // after logging where the class has no place or the image does not fit it.
+  bool writeGoldenContext(unsigned engineClass, std::span<const uint8_t> image);
+
+  // Called for each message the GuC sends before it is logged as unknown; true where it was the
+  // submission's.
+  std::function<bool(std::span<const uint32_t> message)> onSubmissionMessage;
 
   const std::vector<uint32_t> &hwconfig() const { return hwconfig_; }
   CommandTransport &transport() { return *transport_; }
@@ -121,6 +136,11 @@ private:
   unsigned rp0_ = 0;
   unsigned rpn_ = 0;
   unsigned loggedMessages_ = 0;
+  // Whether the GuC schedules contexts (xe_guc_submit_enable), and the GGTT invalidations sent to
+  // it and answered.
+  bool submissionEnabled_ = false;
+  uint32_t invalidationsSent_ = 0;
+  uint32_t invalidationsDone_ = 0;
 };
 
 } // namespace desktop::intel_gpu

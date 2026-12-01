@@ -35,6 +35,15 @@ constexpr auto kBusyTimeout = 2s;
 // How many times a message the GuC asks to be sent again is sent before giving up.
 constexpr unsigned kRetries = 8;
 
+// GGTT translations invalidated through the GuC, and its answer.
+constexpr uint32_t kActionTlbInvalidation = 0x7000;
+constexpr uint32_t kNoticeTlbInvalidationDone = 0x7001;
+
+// The engine class of each GuC class, in the GuC's order.
+constexpr unsigned kEngineClassOf[] = {gt::kClassRender,       gt::kClassVideoDecode,
+                                       gt::kClassVideoEnhance, gt::kClassCopy,
+                                       gt::kClassCompute,      gt::kClassOther};
+
 const char *bootromProblem(unsigned bootrom) {
   switch (bootrom) {
   case 0x13:
@@ -156,9 +165,9 @@ void Guc::populateMinimalAds() {
 
 // xe_guc_ads_populate for this GT's engines: the policies, which engines there are and their GuC
 // numbering, each engine's register list for the GuC to restore after resetting it, the places of
-// the golden contexts (recorded once submission works; until then an engine reset restores
-// zeros), the capture lists (empty: the GuC captures nothing at a hang), the page fault queues,
-// the doorbells, the workaround KLVs and the private data.
+// the golden contexts (filled once Submission records them), the capture lists (empty: the GuC
+// captures nothing at a hang), the page fault queues, the doorbells, the workaround KLVs and the
+// private data.
 void Guc::populateAds() {
   AdsLayout layout(firmware_.privateDataSize);
   std::memset(ads_->bytes(), 0, ads_->size());
@@ -218,10 +227,8 @@ void Guc::populateAds() {
         .reserved = 0};
   }
 
-  // guc_golden_lrc_init: a page-aligned context per engine class, in the GuC's class order.
-  static constexpr unsigned kEngineClassOf[] = {gt::kClassRender,       gt::kClassVideoDecode,
-                                                gt::kClassVideoEnhance, gt::kClassCopy,
-                                                gt::kClassCompute,      gt::kClassOther};
+  // guc_golden_lrc_init: a page-aligned context per engine class, in the GuC's class order,
+  // filled once the default contexts are recorded (writeGoldenContext).
   auto golden = base + static_cast<uint32_t>(layout.goldenContexts);
   for (unsigned gucClass = 0; gucClass < std::size(kEngineClassOf); ++gucClass) {
     if (!blob->systemInfo.engineEnabledMasks[gucClass]) {
@@ -604,11 +611,53 @@ void Guc::interrupt(uint16_t bits) {
   }
 }
 
-// The GuC's own requests and events. None is acted on yet; each is logged, the first few at
-// least, and the ones that report a fault as errors.
+bool Guc::invalidateGgtt() {
+  if (!submissionEnabled_) {
+    return false;
+  }
+  // Type GuC (the GGTT), heavy mode, flushing the caches with the translations.
+  constexpr uint32_t kInvalidateGgtt = 0x3 | (1u << 31);
+  auto seqno = ++invalidationsSent_;
+  if (!seqno) {
+    seqno = ++invalidationsSent_;
+  }
+  uint32_t action[] = {kActionTlbInvalidation, seqno, kInvalidateGgtt};
+  return transport_->post(action);
+}
+
+bool Guc::writeGoldenContext(unsigned engineClass, std::span<const uint8_t> image) {
+  auto *blob = ads_->at<guc::AdsBlob>(0);
+  for (unsigned gucClass = 0; gucClass < std::size(kEngineClassOf); ++gucClass) {
+    if ((kEngineClassOf[gucClass] != engineClass) || !blob->ads.goldenContextLrca[gucClass]) {
+      continue;
+    }
+    auto offset = blob->ads.goldenContextLrca[gucClass] - ads_->ggtt();
+    if ((image.size() != gt::contextSize(engineClass)) || (offset + image.size() > ads_->size())) {
+      break;
+    }
+    std::memcpy(ads_->bytes() + offset, image.data(), image.size());
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+  }
+  base::logError("%s: the ADS has no place for the default context of engine class %u.", gt_.name(),
+                 engineClass);
+  return false;
+}
+
+// The GuC's own requests and events: the submission's notices, and otherwise logged, the first
+// few at least, and the ones that report a fault as errors.
 void Guc::handleMessage(std::span<const uint32_t> message) {
   constexpr unsigned kLogged = 32;
+  if (onSubmissionMessage && onSubmissionMessage(message)) {
+    return;
+  }
   auto action = guc::hxgAction(message[0]);
+  if (action == kNoticeTlbInvalidationDone) {
+    if (message.size() >= 2) {
+      invalidationsDone_ = message[1];
+    }
+    return;
+  }
   switch (action) {
   case 0x8004:
     base::logError("%s: the GuC posted a crash dump.", gt_.name());
@@ -629,8 +678,8 @@ void Guc::handleMessage(std::span<const uint32_t> message) {
   }
 }
 
-// xe_guc_post_load_init's requests, less the golden contexts, which need submission: the opt-in
-// features xe asks for on GuC 70.83 (extended CAT error types, and on the primary GT dynamic
+// xe_guc_post_load_init's requests, after Submission has given the GuC the golden contexts: the
+// opt-in features xe asks for on GuC 70.83 (extended CAT error types, and on the primary GT dynamic
 // context switch inhibition), and the primary GT's render and compute yield.
 base::Async<bool> Guc::configure() {
   std::vector<uint32_t> features = {guc::klv(guc::kKlvOptInExtendedCatErrors, 0)};
@@ -656,6 +705,8 @@ base::Async<bool> Guc::configure() {
                 "messages, %llu interrupts).",
                 gt_.name(), static_cast<unsigned long long>(transport_->received()),
                 static_cast<unsigned long long>(transport_->interruptsSeen()));
+  // xe_guc_submit_enable: from here GGTT invalidations go through the GuC.
+  submissionEnabled_ = true;
   co_return true;
 }
 

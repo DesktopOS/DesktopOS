@@ -25,8 +25,16 @@ namespace desktop::intel_gpu {
 // System memory the GPU reaches through the GGTT, which the processor maps write-back: the GGTT's
 // entries name PAT index 2, which xe gives its own buffers (write-back, coherent both ways), so
 // the GPU snoops the processor's caches. The pages need not be contiguous; the GGTT makes them so.
+// Destroying one takes it out of the GGTT before its pages go, so nothing the GPU may still use is
+// to be destroyed.
+class Ggtt;
 class Buffer {
 public:
+  Buffer() = default;
+  Buffer(const Buffer &) = delete;
+  Buffer &operator=(const Buffer &) = delete;
+  ~Buffer();
+
   uint32_t ggtt() const { return ggtt_; }
   size_t size() const { return size_; }
   uint8_t *bytes() const { return bytes_; }
@@ -46,6 +54,7 @@ public:
 
 private:
   friend class Memory;
+  Ggtt *owner_ = nullptr;
   base::Pageset pages_;
   base::Vmar mapping_;
   uint8_t *bytes_ = nullptr;

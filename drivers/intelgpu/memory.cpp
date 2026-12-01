@@ -31,6 +31,13 @@ constexpr uint32_t kGfxFlush = 0x101008;
 constexpr uint32_t kGfxFlushEnable = 1u << 0;
 } // namespace
 
+Buffer::~Buffer() {
+  if (owner_) {
+    owner_->unmap(ggtt_, size_);
+    owner_->release(ggtt_, size_);
+  }
+}
+
 std::optional<uint32_t> Ggtt::reserve(size_t size) {
   size = (size + kPage - 1) & ~(kPage - 1);
   for (auto it = free_.begin(); it != free_.end(); ++it) {
@@ -147,6 +154,7 @@ std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char
     return nullptr;
   }
   buffer->ggtt_ = *ggtt;
+  buffer->owner_ = &ggtt_;
   ggtt_.map(*ggtt, buffer->addresses_, uncached);
   return buffer;
 }

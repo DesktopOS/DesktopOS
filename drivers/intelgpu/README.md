@@ -273,13 +273,50 @@ alone.
    access counter queues (64 KiB each), the doorbells, and the workaround KLVs xe's rules give for
    the GT and the firmware's version; and the parameters with SLPC, lite restore and the
    workaround bits xe's rules give (the dual queue, on the GT with compute engines).
-9. Its communication again, then over the command transport the opt-in features (extended CAT
-   error types, and on the primary GT dynamic context switch inhibition) and the primary GT's render
-   and compute yield, each answered.
-10. SLPC: reset with its shared data until its state is running, DCC off, IBC version 3 on the
+9. Its communication again, then each engine class's default context, recorded as
+   `xe_gt_record_default_lrcs` does (see [Submission](#submission)) and copied into the ADS,
+   where the GuC restores it after resetting an engine.
+10. Over the command transport, the opt-in features (extended CAT error types, and on the primary
+    GT dynamic context switch inhibition) and the primary GT's render and compute yield, each
+    answered. From here GGTT updates are invalidated through the GuC (`TLB_INVALIDATION`, in order
+    with what is sent to it after), as xe's `send_tlb_inval_ggtt` does once submission is enabled;
+    before, through the GT's registers.
+11. SLPC: reset with its shared data until its state is running, DCC off, IBC version 3 on the
     primary GT, its frequency range kept within the fused one (RPn to RP0), the compute strategy and
     the base power profile; then RC6 handed to the GuC (`SETUP_PC_GUCRC`). The domains are let go,
     so the GT can sleep.
+12. A batch storing a value runs on every engine, with the domains let go, and the value is
+    checked, logging how long each took.
+
+### Submission
+
+[submission.cpp](submission.cpp) runs jobs on the engines through the GuC, as xe's GuC submission
+does for an exec queue of width one; [lrc.cpp](lrc.cpp) builds the contexts and the commands the
+rings run, and the host test checks them against the default contexts xe's debugfs printed on the
+laptop.
+
+- A queue's context is one buffer in the GGTT: a 16 KiB ring, the context image (the
+  per-process status page, the register state and the engine state: 16 KiB for render, 12 KiB
+  for compute, 8 KiB for the others) and a page for the workaround batch the engine runs after
+  restoring it, which records which engine runs the context (`setup_utilization_wa`). A page beside
+  it takes the sequence numbers jobs write as they start and finish. The register state comes
+  from the class's default context, or before that is recorded from xe's offsets table for the
+  class, with restoring the engine state inhibited.
+- The first job registers the context with the GuC (`REGISTER_CONTEXT`, the KMD's high priority,
+  a 1 ms time slice, a 640 ms preemption timeout) and enables its scheduling; later ones only ask
+  the GuC to schedule it. A job is the commands xe's ring ops write for the engine's class: the
+  context timestamp copied, caches invalidated on render and compute, the start sequence number,
+  the batch, a flush with the finish sequence number, and the user interrupt, which wakes whoever
+  waits on the queue. Its ring holds up to 55 jobs.
+- A queue is retired by disabling its scheduling and deregistering it, each answered by the GuC.
+  Contexts the GuC reset, or whose memory access it refused, are lost and take no more jobs.
+- Each class's default context is the first engine's context after running the class's context
+  settings (`emit_wa_job`: masked and whole registers by one `MI_LOAD_REGISTER_IMM`, the others
+  read, modified and written through the command streamer's GPRs, steered where multicast), saved
+  by switching to a second context.
+
+The driver's queues have no page tables, so their batches are GGTT addresses; programs' contexts,
+with their own page tables, are G6 and G7.
 
 Messages over the registers wait for the answer as `xe_guc_mmio_send_recv` does, including the
 GuC's busy and retry answers. Requests over the command transport carry a fence their answer
@@ -302,13 +339,19 @@ and "GPU: both GTs are set up and their GuCs manage their power". A failure name
 the GuC's start, its status decoded. With the GuC managing RC6, `battery --package` should show the
 graphics energy counter move and idle power not rise.
 
+With submission, each GT's lines should also include "recorded the default render, copy, compute
+contexts and gave them to the GuC" (video decode and video enhancement on GT1), after the full
+load, and "engines ran a batch through the GuC: rcs0 in N us, ..." after SLPC.
+
 ## Limitations
 
 - **G2 and G4 are untried on the laptop.** QEMU has no Intel GPU; the host tests
   check the arithmetic against xe's values, and the sequences follow its trace.
-- Nothing is submitted to the engines yet (G5c), so the golden contexts the GuC restores after
-  an engine reset are zeros, and the LRC workaround settings xe records into them (four on
-  rcs0) are not applied. The GuC captures no registers at a hang, and its log is off.
+- Only the driver's own queues run, without page tables (G6 and G7 add programs'). A hung context
+  is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
+  GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
+  registers at a hang, and its log is off.
+- Submission is untried on the laptop.
 - The HuC, the GSC and their interrupts are G8's.
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13

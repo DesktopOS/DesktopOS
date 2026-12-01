@@ -54,10 +54,14 @@ Gpu::Gpu(base::Executor &executor, const Mmio &mmio, base::Device access, base::
       configuration_(configuration), deviceId_(deviceId), revision_(revision), ggtt_(mmio),
       memory_(access_, ggtt_), interrupts_(executor, mmio),
       primary_(executor, mmio, Gt::Kind::kPrimary), media_(executor, mmio, Gt::Kind::kMedia) {
-  // ggtt_invalidate_gt_tlb for each GT, with its GT domain awake, as xe invalidates before the
-  // GuC communicates.
+  // ggtt_invalidate_gt_tlb for each GT: through its GuC once that schedules contexts, as xe's
+  // send_tlb_inval_ggtt does, and before then through the GT's registers with its domain awake.
   for (auto *gt : {&primary_, &media_}) {
-    ggtt_.addInvalidator([gt] {
+    ggtt_.addInvalidator([this, gt] {
+      auto *guc = gt->media() ? mediaGuc_.get() : primaryGuc_.get();
+      if (guc && guc->invalidateGgtt()) {
+        return;
+      }
       if (gt->wake(Gt::kDomainGt)) {
         gt->invalidateGgtt();
         gt->release(Gt::kDomainGt);
@@ -159,9 +163,10 @@ base::Async<bool> Gpu::loadMinimal(Gt &gt, Guc &guc) {
   co_return started;
 }
 
-// xe_gt_init's part with every domain awake, then xe_uc_load_hw less the golden contexts and the
-// HuC: the GT set up, the GuC's full load, its communication, configuration, SLPC and RC6. The
-// domains are let go afterwards, so the GT can sleep.
+// xe_gt_init's part with every domain awake, then xe_uc_load_hw less the HuC: the GT set up, the
+// GuC's full load, its communication, the default contexts recorded, its configuration, SLPC and
+// RC6. The domains are let go afterwards, so the GT can sleep, and a batch is run on each engine
+// to check submission works without them.
 base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
   if (!gt.wake(Gt::kDomainGt)) {
     co_return false;
@@ -173,12 +178,20 @@ base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
     done = gt.wake(domains);
     if (done) {
       done = (co_await guc.loadFull(facts_[index], setups_[index])) &&
-             (co_await guc.enableCommunication()) && (co_await guc.configure()) &&
-             (co_await guc.startPowerManagement());
+             (co_await guc.enableCommunication());
+      if (done) {
+        submissions_[index] =
+            std::make_unique<Submission>(executor_, gt, guc, memory_, setups_[index]);
+        done = (co_await submissions_[index]->recordDefaultContexts()) &&
+               (co_await guc.configure()) && (co_await guc.startPowerManagement());
+      }
       gt.release(domains);
     }
   }
   gt.release(Gt::kDomainGt);
+  if (done) {
+    done = co_await submissions_[index]->checkEngines();
+  }
   co_return done;
 }
 
@@ -367,6 +380,13 @@ void Gpu::onInterrupt(const Interrupts::Source &source) {
       mediaGuc_->interrupt(source.bits);
       return;
     }
+  }
+  // The media GT's engines are the decode and enhancement ones.
+  auto media = (source.engineClass == gt::kClassVideoDecode) ||
+               (source.engineClass == gt::kClassVideoEnhance);
+  if ((source.engineClass != Interrupts::kClassOther) && submissions_[media ? 1 : 0]) {
+    submissions_[media ? 1 : 0]->engineInterrupt(source.engineClass, source.instance, source.bits);
+    return;
   }
   if (loggedEngineInterrupts_++ < kLoggedEngineInterrupts) {
     base::logInfo("GPU: an interrupt from class %u instance %u, bits %04x.", source.engineClass,
