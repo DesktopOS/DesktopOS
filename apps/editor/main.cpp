@@ -395,7 +395,7 @@ private:
            ui::button("cancel", "Cancel", cancel)});
       auto dialog = ui::dialog("save-changes", "Editor",
                                ui::column("asking", {std::move(question), std::move(buttons)}), 380,
-                               80, cancel);
+                               80 + 3 * fonts_.growth(), cancel);
       dialog.focus = true;
       dialog.escape = true;
       root.popups.push_back(std::move(dialog));

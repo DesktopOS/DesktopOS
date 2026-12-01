@@ -340,7 +340,7 @@ private:
         static_cast<float>(configuration.width) - (listed ? listWidth() + ui::kSplitterWidth : 0);
     auto height = static_cast<float>(configuration.height);
     if (width > 0 && height > 0) {
-      pane_.give({width, height}, scale);
+      pane_.give({width, height}, scale, fonts_.growth());
     }
     noticeEnd();
 

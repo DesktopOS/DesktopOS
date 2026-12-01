@@ -43,6 +43,7 @@ std::string lowered(std::string_view text) {
 
 struct TableState : ContextMenuState {
   float offset = 0; // how far the rows are scrolled
+  float growth = 0; // the tree's text growth at the last layout, which the rows and header add
 
   // The contents, selection, selected row's identity and sort the declaration last gave, so a
   // change can scroll to the top or reveal the selection once the table is laid out.
@@ -186,8 +187,9 @@ public:
     return {widest, 240};
   }
 
-  void arranged(Tree &, Node &node) const override {
+  void arranged(Tree &tree, Node &node) const override {
     auto &state = *stateOf<TableState>(node);
+    state.growth = tree.textGrowth();
     auto geometry = geometryOf(node, state.offset);
     state.offset = geometry.offset;
     if (std::exchange(state.reveal, false)) {
@@ -364,7 +366,8 @@ public:
       float travel = geometry.bar.channel.height - geometry.bar.thumb.height;
       if (travel > 0) {
         float along = std::clamp(y - state.grab - geometry.bar.channel.y, 0.0f, travel);
-        state.offset = along / travel * (content() - geometry.body.height);
+        auto content = static_cast<float>(table_.count) * geometry.rowHeight;
+        state.offset = along / travel * (content - geometry.body.height);
         tree.relayout();
       }
       return true;
@@ -434,7 +437,7 @@ public:
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
     if (auto direction = edge(state, geometry)) {
-      return by(tree, node, direction * TableGeometry::kRow);
+      return by(tree, node, static_cast<float>(direction) * geometry.rowHeight);
     }
     if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
       return onArrow(tree, state, geometry) && step(tree, node);
@@ -531,8 +534,7 @@ public:
       return outlineKey(tree, node, press.key == Key::Right);
     }
     auto geometry = geometryOf(node, state.offset);
-    auto page =
-        std::max<size_t>(1, static_cast<size_t>(geometry.body.height / TableGeometry::kRow));
+    auto page = std::max<size_t>(1, static_cast<size_t>(geometry.body.height / geometry.rowHeight));
     page = page > 1 ? page - 1 : 1;
     auto current = table_.selected.get();
     bool none = !current || *current >= table_.count;
@@ -674,15 +676,20 @@ public:
     }
   }
 
+  // The rows and header grow with the text the tree was last laid out with.
   TableGeometry geometryOf(const Node &node, float offset) const {
     TableGeometry result;
+    const auto *state = stateOf<TableState>(node);
+    float growth = state ? state->growth : 0;
+    result.rowHeight = TableGeometry::kRow + growth;
     auto inner = inset(node.bounds, 1);
-    float header = table_.header ? std::min(TableGeometry::kHeader, inner.height) : 0;
+    float header = table_.header ? std::min(TableGeometry::kHeader + growth, inner.height) : 0;
     result.header = {inner.x, inner.y, inner.width, header};
     result.body = {inner.x, inner.y + header, inner.width, inner.height - header};
     result.count = table_.count;
-    result.offset = std::clamp(offset, 0.0f, std::max(0.0f, content() - result.body.height));
-    result.bar = ScrollBar::in(result.body, content(), result.offset);
+    float content = static_cast<float>(table_.count) * result.rowHeight;
+    result.offset = std::clamp(offset, 0.0f, std::max(0.0f, content - result.body.height));
+    result.bar = ScrollBar::in(result.body, content, result.offset);
 
     // The fixed columns first, then what is left shared among the fills by weight. Fixed columns
     // that overflow are shrunk in proportion, and leave nothing to the fills.
@@ -715,8 +722,6 @@ public:
   }
 
 private:
-  float content() const { return static_cast<float>(table_.count) * TableGeometry::kRow; }
-
   // A header's columns keep their place whether or not the bar is shown. A list box's one column
   // takes the whole width while it has no bar.
   bool scrollRoom(const TableGeometry &geometry) const {
@@ -902,12 +907,12 @@ private:
       return 0;
     }
     const auto &body = geometry.body;
-    float scrollable =
-        std::max(0.0f, static_cast<float>(geometry.count) * TableGeometry::kRow - body.height);
-    if (state.dragY < body.y + TableGeometry::kRow && geometry.offset > 0) {
+    const float row = geometry.rowHeight;
+    float scrollable = std::max(0.0f, static_cast<float>(geometry.count) * row - body.height);
+    if (state.dragY < body.y + row && geometry.offset > 0) {
       return -1;
     }
-    if (state.dragY >= body.y + body.height - TableGeometry::kRow && geometry.offset < scrollable) {
+    if (state.dragY >= body.y + body.height - row && geometry.offset < scrollable) {
       return 1;
     }
     return 0;
@@ -927,11 +932,12 @@ private:
   // Scrolls the least that shows row `index` in the body, or its top in a body shorter than a row,
   // as a window's first layout can be before it takes its size.
   static void show(TableState &state, const TableGeometry &geometry, size_t index) {
-    float top = static_cast<float>(index) * TableGeometry::kRow;
+    const float row = geometry.rowHeight;
+    float top = static_cast<float>(index) * row;
     if (top < state.offset) {
       state.offset = top;
-    } else if (top + TableGeometry::kRow > state.offset + geometry.body.height) {
-      state.offset = std::clamp(top + TableGeometry::kRow - geometry.body.height, 0.0f, top);
+    } else if (top + row > state.offset + geometry.body.height) {
+      state.offset = std::clamp(top + row - geometry.body.height, 0.0f, top);
     }
   }
 
@@ -982,9 +988,10 @@ private:
     auto &state = *stateOf<TableState>(node);
     bool up = state.part == ScrollPart::Up || state.part == ScrollPart::PageUp;
     bool page = state.part == ScrollPart::PageUp || state.part == ScrollPart::PageDown;
-    float height = geometryOf(node, state.offset).body.height;
-    float distance =
-        page ? std::max(TableGeometry::kRow, height - TableGeometry::kRow) : TableGeometry::kRow;
+    auto geometry = geometryOf(node, state.offset);
+    const float row = geometry.rowHeight;
+    float height = geometry.body.height;
+    float distance = page ? std::max(row, height - row) : row;
     return by(tree, node, up ? -distance : distance);
   }
   static bool onArrow(const Tree &tree, const TableState &state, const TableGeometry &geometry) {
@@ -1072,9 +1079,9 @@ private:
     if (shown.focused && !(selected && *selected < table_.count)) {
       p.focus(inset(geometry.row(0), 1));
     }
-    auto first = static_cast<size_t>(geometry.offset / TableGeometry::kRow);
+    auto first = static_cast<size_t>(geometry.offset / geometry.rowHeight);
     auto last = std::min(table_.count, static_cast<size_t>(std::ceil(
-                                           (geometry.offset + body.height) / TableGeometry::kRow)));
+                                           (geometry.offset + body.height) / geometry.rowHeight)));
     float right = geometry.columns.empty()
                       ? body.x
                       : geometry.columns.back().x + geometry.columns.back().width;
@@ -1112,13 +1119,15 @@ private:
         if (c == 0 && row.icon != Icon::None) {
           x = textLeft(geometry, index, c, row) - kPicture - kInset;
           if (const auto *picture = p.pictures.of(row.icon)) {
+            // Centered in the row, a unit from its top at the default font.
+            float top = cell.y + std::floor((cell.height - kPicture) / 2);
             // A dimmed row's picture is drawn half transparent, a ghost of itself.
             SkAutoCanvasRestore ghost(&p.canvas, true);
             if (row.dimmed) {
-              auto area = SkRect::MakeXYWH(x, cell.y + 1, kPicture, kPicture);
+              auto area = SkRect::MakeXYWH(x, top, kPicture, kPicture);
               p.canvas.saveLayerAlpha(&area, 0x60);
             }
-            p.picture(*picture, {x, cell.y + 1, kPicture, kPicture},
+            p.picture(*picture, {x, top, kPicture, kPicture},
                       shown.available ? colors.text : colors.grayText);
           }
         }
@@ -1149,18 +1158,20 @@ private:
 
 Rect TableGeometry::row(size_t index) const {
   float right = columns.empty() ? body.x : columns.back().x + columns.back().width;
-  return {body.x, body.y - offset + static_cast<float>(index) * kRow, right - body.x, kRow};
+  return {body.x, body.y - offset + static_cast<float>(index) * rowHeight, right - body.x,
+          rowHeight};
 }
 std::optional<size_t> TableGeometry::rowAt(float x, float y) const {
   if (!body.contains(x, y) || (bar.shown && bar.bar.contains(x, y))) {
     return {};
   }
-  auto index = static_cast<size_t>((y - body.y + offset) / kRow);
+  auto index = static_cast<size_t>((y - body.y + offset) / rowHeight);
   return index < count ? std::optional(index) : std::nullopt;
 }
 Rect TableGeometry::disclosure(size_t index, unsigned depth) const {
   float left = columns.empty() ? body.x : columns.front().x;
-  return {left + kInset + static_cast<float>(depth) * kIndent, row(index).y, kDisclosure, kRow};
+  return {left + kInset + static_cast<float>(depth) * kIndent, row(index).y, kDisclosure,
+          rowHeight};
 }
 std::optional<size_t> TableGeometry::dividerAt(float x, float y) const {
   if (!header.contains(x, y)) {

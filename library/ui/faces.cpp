@@ -1,9 +1,29 @@
+#include "include/core/SkFontMetrics.h"
+#include <algorithm>
+#include <cmath>
 #include <ui/fonts.h>
 #include <window/geometry.h>
 
 // Separate from fonts.cpp, which decides which family to use; this sizes one, so the build
 // machine's tests can use it with the tree's fonts.
 namespace desktop::ui {
+namespace {
+// How much taller than Faces::kFittedSpan the span from `text`'s ascent to its descent is, in whole
+// logical units, for text sized for `scale`.
+float growthOf(const drawing::Text &text, uint32_t scale) {
+  SkFontMetrics metrics;
+  text.font().getMetrics(&metrics);
+  auto span = (metrics.fDescent - metrics.fAscent) * static_cast<float>(window::kUnitScale) /
+              static_cast<float>(scale);
+  return std::max(0.0f, std::round(span - Faces::kFittedSpan));
+}
+} // namespace
+
+float textGrowth(std::string_view family, uint32_t size) {
+  auto text = drawing::Text::open(family, false, window::emPixels(size, window::kUnitScale));
+  return text ? growthOf(*text, window::kUnitScale) : 0;
+}
+
 std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint32_t scale,
                                    bool figures, const Font *monospace) {
   std::unique_ptr<Faces> faces(new Faces());
@@ -27,6 +47,7 @@ std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint3
                                             window::emPixels(monospace->size, scale));
   }
   faces->scale_ = scale;
+  faces->growth_ = growthOf(*faces->text_, scale);
   return faces;
 }
 

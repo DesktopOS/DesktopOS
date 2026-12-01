@@ -113,8 +113,11 @@ ui::Element PairingSheet::view() {
 }
 
 uint32_t PairingSheet::height() const {
-  return 2 * kPadding + kHeading + kDisplay +
-         kLine * (look_.lines(introduction()) + look_.lines(footnote())) + kButtons + 5 * kGap;
+  // Each line and row as tall as the text makes it; the passkey's display line is two lines.
+  auto growth = look_.growth();
+  return 2 * kPadding + kHeading + growth + kDisplay + 2 * growth +
+         (kLine + growth) * (look_.lines(introduction()) + look_.lines(footnote())) + kButtons +
+         growth + 5 * kGap;
 }
 
 base::Async<bool> PairingSheet::run(bool &shown) {

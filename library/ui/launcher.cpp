@@ -13,8 +13,8 @@
 namespace desktop::ui::launcher {
 namespace {
 
-// The compact field's height, the space between it and the rows, and between the rows and their
-// scroll bar.
+// The compact field's height at the default font, the space between it and the rows, and between
+// the rows and their scroll bar.
 constexpr float kFieldHeight = 22;
 constexpr float kGap = 6;
 constexpr float kBarGap = 4;
@@ -82,7 +82,8 @@ Element Panel::content(float granted) {
   // it keeps its focus as the button comes and goes.
   std::vector<Element> above;
   if (!path.empty()) {
-    above.push_back(launcher::back("back", kFieldHeight, {lifetime_.token(), [this] { back(); }}));
+    above.push_back(
+        launcher::back("back", kFieldHeight + growth_, {lifetime_.token(), [this] { back(); }}));
   }
   above.push_back(std::move(field));
   auto heading = ui::row("top", std::move(above), {.gap = kBarGap});
@@ -118,12 +119,12 @@ Element Panel::content(float granted) {
     }
     children.push_back(launcher::row(
         std::move(key), std::move(look),
-        {lifetime_.token(), [this, index] { apply(model_.choose(index, seconds()), true); }},
-        wheel));
+        {lifetime_.token(), [this, index] { apply(model_.choose(index, seconds()), true); }}, wheel,
+        kRowHeight + growth_));
   }
   if (rows.empty()) {
     auto empty = label("empty", "Nothing here", LabelStyle::Secondary);
-    empty.height = kRowHeight;
+    empty.height = kRowHeight + growth_;
     children.push_back(std::move(empty));
   }
 
@@ -163,24 +164,25 @@ Element Panel::content(float granted) {
 
 float Panel::height() const {
   const auto &rows = model_.rows();
-  float total = rows.empty() ? kRowHeight : 0;
+  float total = rows.empty() ? kRowHeight + growth_ : 0;
   for (size_t index = 0; index < rows.size(); ++index) {
     total += rowHeight(index);
   }
-  return 2 * options_.padding + kFieldHeight + kGap + total;
+  return 2 * options_.padding + kFieldHeight + growth_ + kGap + total;
 }
 
 float Panel::rowHeight(size_t index) const {
   const auto &rows = model_.rows();
   return index < rows.size() && rows[index].kind == Row::Kind::kSeparator ? kSeparatorHeight
-                                                                          : kRowHeight;
+                                                                          : kRowHeight + growth_;
 }
 
 float Panel::room() const {
   if (granted_ <= 0) {
     return std::numeric_limits<float>::infinity();
   }
-  return std::max(kRowHeight, granted_ - 2 * options_.padding - kFieldHeight - kGap);
+  return std::max(kRowHeight + growth_,
+                  granted_ - 2 * options_.padding - kFieldHeight - growth_ - kGap);
 }
 
 size_t Panel::lastFirst() const {
@@ -242,7 +244,7 @@ bool Panel::scrollTo(size_t first) {
 }
 
 bool Panel::wheel(float distance) {
-  auto by = static_cast<int64_t>(std::lround(distance / kRowHeight));
+  auto by = static_cast<int64_t>(std::lround(distance / (kRowHeight + growth_)));
   by = by ? by : (distance > 0 ? 1 : -1);
   auto next = std::max<int64_t>(0, static_cast<int64_t>(first_) + by);
   return scrollTo(static_cast<size_t>(next));

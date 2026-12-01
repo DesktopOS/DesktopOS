@@ -73,22 +73,29 @@ constexpr auto kTpmWait = std::chrono::seconds(10);
 constexpr uint32_t kFewTries = 3;
 
 // The windows' widths and the room their parts take, in logical units, as Policy's sheets: a
-// captioned field is its caption, a gap and its box (library/ui/README.md).
+// captioned field is its caption, a gap and its box (library/ui/README.md). Each part is its height
+// at the default font and the lines of text or controls in it, each of which grows with the text.
+struct Part {
+  uint32_t height;
+  uint32_t lines = 1;
+  constexpr Part operator*(uint32_t count) const { return {height * count, lines * count}; }
+};
 constexpr uint32_t kWidth = 360;
 constexpr uint32_t kPadding = 16;
-constexpr uint32_t kLine = 18;
-constexpr uint32_t kHeading = 18;
-constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
-constexpr uint32_t kField = kLine + kGap + kButtons;
+constexpr Part kLine{18};
+constexpr Part kHeading{18};
+constexpr Part kButtons{22};
+constexpr Part kField{18 + kGap + 22, 2};
 
-// The height of a window whose column stacks parts of `heights`, kGap apart, inside its padding.
-uint32_t stacked(std::initializer_list<uint32_t> heights) {
+// The height of a window whose column stacks `parts`, kGap apart, inside its padding, with each of
+// their lines `growth` taller.
+uint32_t stacked(float growth, std::initializer_list<Part> parts) {
   uint32_t height = 2 * kPadding;
-  for (auto part : heights) {
-    height += part;
+  for (auto part : parts) {
+    height += part.height + part.lines * static_cast<uint32_t>(growth);
   }
-  return height + kGap * static_cast<uint32_t>(heights.size() > 1 ? heights.size() - 1 : 0);
+  return height + kGap * static_cast<uint32_t>(parts.size() > 1 ? parts.size() - 1 : 0);
 }
 
 constexpr std::string_view kPowerScope = "power";
@@ -113,6 +120,9 @@ struct Look {
     }
     return opened;
   }
+
+  // How much taller than at the default font each line is (Fonts::growth).
+  float growth() { return open() ? fonts.growth() : 0; }
 };
 
 // The edge both windows draw, having no frame, as Policy's sheets do.
@@ -189,6 +199,8 @@ public:
   ui::Lifetime lifetime;
 
 protected:
+  // How much taller than at the default font each line of the window is.
+  float lineGrowth() const { return look_.growth(); }
   virtual void escaped() {}
 
 private:
@@ -237,8 +249,9 @@ public:
         volume_(std::move(volume)) {}
 
   uint32_t height() const {
-    return password_ ? stacked({kHeading, kLine, kField, kLine, kButtons})
-                     : stacked({kHeading, kLine, kLine, kButtons});
+    auto growth = lineGrowth();
+    return password_ ? stacked(growth, {kHeading, kLine, kField, kLine, kButtons})
+                     : stacked(growth, {kHeading, kLine, kLine, kButtons});
   }
 
   void tell(std::string message) {
@@ -293,14 +306,15 @@ public:
 
   // The recovery key's introduction wraps to three lines at this width.
   uint32_t height() const {
+    auto growth = lineGrowth();
     if (!recovery_.empty()) {
-      return stacked({kHeading, 3 * kLine, kLine, kButtons});
+      return stacked(growth, {kHeading, kLine * 3, kLine, kButtons});
     }
     if (!choosing()) {
-      return stacked({kHeading, kLine, kField, kLine, kButtons});
+      return stacked(growth, {kHeading, kLine, kField, kLine, kButtons});
     }
-    return current_ ? stacked({kHeading, kLine, kField, kField, kField, kLine, kButtons})
-                    : stacked({kHeading, kLine, kField, kField, kLine, kButtons});
+    return current_ ? stacked(growth, {kHeading, kLine, kField, kField, kField, kLine, kButtons})
+                    : stacked(growth, {kHeading, kLine, kField, kField, kLine, kButtons});
   }
 
   // The next thing the person did.

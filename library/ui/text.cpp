@@ -169,9 +169,11 @@ public:
       tree.closeOverlay();
     }
   }
-  // A compact field is its box; a captioned one is its caption, a gap and the box.
-  Size measure(const Tree &, const Node &, Constraints) const override {
-    return {0, options_.compact ? 22.0f : 18 + 4 + 22.0f};
+  // A compact field is its box; a captioned one is its caption, a gap and the box. The caption's
+  // line and the box grow with the text.
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    auto growth = tree.textGrowth();
+    return {0, options_.compact ? 22 + growth : 18 + growth + 4 + 22 + growth};
   }
   void arranged(Tree &tree, Node &node) const override {
     sync(*stateOf<TextState>(node));
@@ -189,11 +191,11 @@ public:
     const auto &colors = p.colors;
     const auto &state = *stateOf<TextState>(node);
     if (!options_.compact) {
-      p.label(e.label, b.x, b.y, 18, true);
+      p.label(e.label, b.x, b.y, 18 + tree.textGrowth(), true);
     }
     // 22 tall: a two-unit ring of face around the white field, so at rest no rule shows unless the
     // scheme rules fields. Under the pointer or with the caret, the ring's outer unit sinks.
-    Rect field = box(node);
+    Rect field = box(tree, node);
     p.well(field, shown.pointed || shown.focused);
     SkAutoCanvasRestore fieldRestore(&p.canvas, true);
     auto inner = inset(field, 2);
@@ -206,7 +208,9 @@ public:
     float x = field.x + 4 - state.offset;
     size_t first = std::min(state.caret, state.anchor), last = std::max(state.caret, state.anchor);
     float left = p.width(asDrawn(edited, first));
-    Rect selection{x + left, field.y + 4, p.width(asDrawn(edited, last)) - left, 14};
+    // The selection and caret leave 4 above and below them.
+    Rect selection{x + left, field.y + 4, p.width(asDrawn(edited, last)) - left,
+                   std::max(0.0f, field.height - 8)};
     bool selected = first != last && tree.focus() == node.id && shown.available;
     if (selected) {
       p.box(selection, shown.focused ? colors.selection : colors.inactiveSelectionRow);
@@ -223,7 +227,8 @@ public:
     }
     if (shown.focused) {
       drawing::PixelGrid grid(p.canvas);
-      p.box({grid.x(x + caret), field.y + 4, grid.width(), 14}, colors.text);
+      p.box({grid.x(x + caret), field.y + 4, grid.width(), std::max(0.0f, field.height - 8)},
+            colors.text);
     }
   }
 
@@ -352,7 +357,7 @@ public:
     auto width = [&](size_t count) {
       return tree.measureText(std::string_view(state.editing.value).substr(0, count));
     };
-    float along = x - box(node).x - 4 + state.offset;
+    float along = x - box(tree, node).x - 4 + state.offset;
     bool beyond = along >= width(last) && last < state.editing.value.size();
     if (first == last || along < width(first) || beyond) {
       state.caret = state.anchor = at;
@@ -431,11 +436,12 @@ public:
   static const FieldControl &of(const Node &node) {
     return static_cast<const FieldControl &>(*node.element.control);
   }
-  // The 22-unit box the value is edited in: the whole field when compact, otherwise below its
-  // caption.
-  static Rect box(const Node &node) {
+  // The box the value is edited in, 22 units and the text's growth: the top of the field when
+  // compact, otherwise below its caption.
+  static Rect box(const Tree &tree, const Node &node) {
     auto b = node.bounds;
-    return {b.x, of(node).options_.compact ? b.y : b.y + b.height - 22, b.width, 22};
+    auto height = std::min(b.height, 22 + tree.textGrowth());
+    return {b.x, of(node).options_.compact ? b.y : b.y + b.height - height, b.width, height};
   }
   // Its value as drawn: an asterisk per character when secret.
   std::string masked() const {
@@ -469,7 +475,7 @@ public:
   static void reveal(const Tree &tree, Node &node) {
     auto &state = *stateOf<TextState>(node);
     const auto &field = of(node);
-    float visible = std::max(0.0f, box(node).width - 9 - field.trailing());
+    float visible = std::max(0.0f, box(tree, node).width - 9 - field.trailing());
     float caret = tree.measureText(field.asDrawn(state.editing.value, state.caret));
     state.offset =
         std::clamp(state.offset, 0.0f, std::max(0.0f, tree.measureText(field.masked()) - visible));
@@ -485,7 +491,7 @@ public:
       return tree.measureText(
           field.asDrawn(value, boundaries[std::min(index, boundaries.size() - 1)]));
     };
-    float along = x - box(node).x - 4 + state.offset;
+    float along = x - box(tree, node).x - 4 + state.offset;
     size_t first = 0, last = boundaries.size() - 1;
     while (first < last) {
       size_t middle = first + (last - first) / 2;
@@ -663,7 +669,9 @@ public:
   Role role() const override { return Role::SpinBox; }
   // Enter goes on to the default button; the element's action is what a step runs.
   bool enters(const Element &, bool) const override { return false; }
-  Size measure(const Tree &, const Node &, Constraints) const override { return {72, 22}; }
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    return {72, 22 + tree.textGrowth()};
+  }
 
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     FieldControl::paint(p, tree, node, shown);
@@ -671,7 +679,7 @@ public:
     const auto &colors = p.colors;
     bool holding = tree.captured() == node.id && state.arrowSunk;
     for (int arrow : {1, -1}) {
-      auto r = arrowRect(node, arrow);
+      auto r = arrowRect(tree, node, arrow);
       bool sunk = holding && state.arrow == arrow;
       p.box(r, colors.face);
       if (sunk) {
@@ -682,7 +690,7 @@ public:
         p.ring(r, colors.window, colors.window);
       }
       float press = sunk ? 1 : 0;
-      p.spinArrow(r.x + 3 + press, r.y + 3 + press, arrow > 0,
+      p.spinArrow(r.x + 3 + press, r.y + std::floor((r.height - 3) / 2) + press, arrow > 0,
                   shown.available ? colors.text : colors.grayText);
     }
   }
@@ -742,7 +750,7 @@ public:
   // The arrows are held to repeat, as a scroll bar's are; the rest of it is a field.
   Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
     auto &state = *stateOf<TextState>(node);
-    state.arrow = arrowAt(node, press.x, press.y);
+    state.arrow = arrowAt(tree, node, press.x, press.y);
     state.arrowSunk = state.arrow != 0;
     if (!state.arrow) {
       return FieldControl::press(tree, node, press);
@@ -755,7 +763,7 @@ public:
     if (!state.arrow) {
       return FieldControl::drag(tree, node, x, y);
     }
-    bool sunk = arrowAt(node, x, y) == state.arrow;
+    bool sunk = arrowAt(tree, node, x, y) == state.arrow;
     return std::exchange(state.arrowSunk, sunk) != sunk;
   }
   bool release(Tree &tree, Node &node, float x, float y) const override {
@@ -778,13 +786,13 @@ public:
     auto &state = *stateOf<TextState>(node);
     return state.arrowSunk && step(tree, node, state.arrow * spin_.step);
   }
-  bool moved(Tree &, Node &node, float x, float y) const override {
-    auto arrow = arrowAt(node, x, y);
+  bool moved(Tree &tree, Node &node, float x, float y) const override {
+    auto arrow = arrowAt(tree, node, x, y);
     return std::exchange(stateOf<TextState>(node)->pointedArrow, arrow) != arrow;
   }
   std::string_view cursor(const Tree &tree, const Node &node) const override {
-    return arrowAt(node, tree.pointerX(), tree.pointerY()) ? icons::cursors::kArrow
-                                                           : FieldControl::cursor(tree, node);
+    return arrowAt(tree, node, tree.pointerX(), tree.pointerY()) ? icons::cursors::kArrow
+                                                                 : FieldControl::cursor(tree, node);
   }
 
   // The wheel is left to the region around it unless it has focus.
@@ -809,15 +817,19 @@ protected:
   float trailing() const override { return kArrowWidth + 2; }
 
 private:
-  static constexpr float kArrowWidth = 11, kArrowHeight = 9;
+  static constexpr float kArrowWidth = 11;
 
-  static Rect arrowRect(const Node &node, int arrow) {
-    auto field = box(node);
-    return {field.x + field.width - 2 - kArrowWidth, field.y + 2 + (arrow > 0 ? 0 : kArrowHeight),
-            kArrowWidth, kArrowHeight};
+  // The two arrows stacked inside the ring, each half its height: 9 units at the default font.
+  static Rect arrowRect(const Tree &tree, const Node &node, int arrow) {
+    auto field = box(tree, node);
+    auto height = std::max(0.0f, field.height - 4) / 2;
+    return {field.x + field.width - 2 - kArrowWidth, field.y + 2 + (arrow > 0 ? 0 : height),
+            kArrowWidth, height};
   }
-  static int arrowAt(const Node &node, float x, float y) {
-    return arrowRect(node, 1).contains(x, y) ? 1 : arrowRect(node, -1).contains(x, y) ? -1 : 0;
+  static int arrowAt(const Tree &tree, const Node &node, float x, float y) {
+    return arrowRect(tree, node, 1).contains(x, y)    ? 1
+           : arrowRect(tree, node, -1).contains(x, y) ? -1
+                                                      : 0;
   }
 
   // The number the field holds, if it holds one and nothing else.

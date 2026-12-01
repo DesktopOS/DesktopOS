@@ -616,7 +616,7 @@ private:
                      ui::button("keep", "Cancel", cancel)});
       auto dialog = ui::dialog("ending", force ? "Force End Process" : "End Process",
                                ui::column("confirm", {std::move(question), std::move(buttons)}),
-                               380, 96, cancel);
+                               380, 96 + 4 * fonts_.growth(), cancel);
       dialog.focus = true;
       dialog.escape = true;
       root.popups.push_back(std::move(dialog));
@@ -631,7 +631,7 @@ private:
           ui::column("refusal", {ui::paragraph("reason", *refusal_),
                                  ui::row("answer", {ui::spacer("gap"),
                                                     ui::defaultButton("ok", "OK", dismiss)})}),
-          380, 80, dismiss);
+          380, 80 + 3 * fonts_.growth(), dismiss);
       dialog.focus = true;
       dialog.escape = true;
       root.popups.push_back(std::move(dialog));

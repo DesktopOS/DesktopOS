@@ -16,8 +16,9 @@ namespace {
 // Between scroll content and its bar.
 constexpr float kBarGap = 4;
 
-// How far an arrow or a key scrolls: one 18-unit row.
+// How far an arrow or a key scrolls: one 18-unit row, which grows with the text.
 constexpr float kLine = 18;
+float line(const Tree &tree) { return kLine + tree.textGrowth(); }
 
 // An etched line along the top of `r`, or down its left side: one unit of shadow, then one of
 // highlight, each the width the pixel grid gives a one-unit rule.
@@ -289,10 +290,10 @@ public:
     float distance = 0;
     switch (press.key) {
     case Key::Up:
-      distance = -kLine;
+      distance = -line(tree);
       break;
     case Key::Down:
-      distance = kLine;
+      distance = line(tree);
       break;
     case Key::PageUp:
       distance = -node.bounds.height;
@@ -330,7 +331,7 @@ public:
     if (act != Act::Increment && act != Act::Decrement) {
       return false;
     }
-    return by(tree, node, act == Act::Increment ? kLine : -kLine);
+    return by(tree, node, act == Act::Increment ? line(tree) : -line(tree));
   }
 
   // A press on an arrow moves a row and on the channel a page, and is held for repeat to move more;
@@ -401,7 +402,8 @@ private:
     auto part = stateOf<ScrollState>(node)->part;
     bool up = part == ScrollPart::Up || part == ScrollPart::PageUp;
     bool page = part == ScrollPart::PageUp || part == ScrollPart::PageDown;
-    float distance = page ? std::max(kLine, node.bounds.height - kLine) : kLine;
+    float row = line(tree);
+    float distance = page ? std::max(row, node.bounds.height - row) : row;
     return by(tree, node, up ? -distance : distance);
   }
   static bool onArrow(const Tree &tree, const Node &node, const ScrollBar &bar) {
@@ -540,21 +542,24 @@ public:
     ScrollControl::updated(tree, node, previous);
     stateOf<ListState>(node)->stale = true;
   }
-  Size measure(const Tree &, const Node &, Constraints) const override { return {0, content()}; }
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    return {0, content(tree)};
+  }
 
   void arrange(Tree &tree, Node &node) const override {
     auto &state = *stateOf<ListState>(node);
     const auto bounds = node.bounds;
+    const float rowHeight = row(tree);
     float width = std::max(0.0f, bounds.width - ScrollBar::kWidth - kBarGap);
-    state.content = content();
+    state.content = content(tree);
     state.offset = std::clamp(state.offset, 0.0f, std::max(0.0f, state.content - bounds.height));
 
     // The rows in view, and those input is on.
     std::vector<size_t> wanted;
     if (count_ > 0 && bounds.height > 0) {
-      auto first = static_cast<size_t>(state.offset / rowHeight_);
+      auto first = static_cast<size_t>(state.offset / rowHeight);
       auto last = std::min(
-          count_, static_cast<size_t>(std::ceil((state.offset + bounds.height) / rowHeight_)));
+          count_, static_cast<size_t>(std::ceil((state.offset + bounds.height) / rowHeight)));
       for (auto index = first; index < last; ++index) {
         wanted.push_back(index);
       }
@@ -584,8 +589,8 @@ public:
       }
     }
     for (size_t index = 0; index < node.children.size(); ++index) {
-      float y = bounds.y - state.offset + static_cast<float>(state.rows[index]) * rowHeight_;
-      tree.place(node.children[index], {bounds.x, y, width, rowHeight_}, node.clip);
+      float y = bounds.y - state.offset + static_cast<float>(state.rows[index]) * rowHeight;
+      tree.place(node.children[index], {bounds.x, y, width, rowHeight}, node.clip);
     }
   }
 
@@ -597,7 +602,8 @@ public:
     if (press.control || !at || count_ == 0) {
       return ScrollControl::key(tree, node, press);
     }
-    auto page = std::max<size_t>(1, static_cast<size_t>(node.bounds.height / rowHeight_) - 1);
+    const float rowHeight = row(tree);
+    auto page = std::max<size_t>(1, static_cast<size_t>(node.bounds.height / rowHeight) - 1);
     size_t target = *at;
     switch (press.key) {
     case Key::Up:
@@ -622,11 +628,11 @@ public:
       return false;
     }
     auto id = node.id;
-    float top = static_cast<float>(target) * rowHeight_;
+    float top = static_cast<float>(target) * rowHeight;
     if (top < state.offset) {
       state.offset = top;
-    } else if (top + rowHeight_ > state.offset + node.bounds.height) {
-      state.offset = top + rowHeight_ - node.bounds.height;
+    } else if (top + rowHeight > state.offset + node.bounds.height) {
+      state.offset = top + rowHeight - node.bounds.height;
     }
     tree.relayout();
     // Laying out made the row, and may have made the list's children anew.
@@ -654,7 +660,9 @@ public:
   }
 
 private:
-  float content() const { return static_cast<float>(count_) * rowHeight_; }
+  // A row: the height the list was declared with, and the text's growth, since rows hold text.
+  float row(const Tree &tree) const { return rowHeight_ + tree.textGrowth(); }
+  float content(const Tree &tree) const { return static_cast<float>(count_) * row(tree); }
   // The index of the row a path is in, if it is in one of this list's.
   static std::optional<size_t> rowOf(const Node &node, const ListState &state, const Id &id) {
     auto under = node.id + "/";
@@ -911,8 +919,8 @@ class StatusBarControl : public BoxControl {
 public:
   StatusBarControl() : BoxControl({kBetween, false, 0}) {}
   Role role() const override { return Role::StatusBar; }
-  Size measure(const Tree &, const Node &, Constraints) const override {
-    return {0, kStatusBarHeight};
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    return {0, kStatusBarHeight + tree.textGrowth()};
   }
   void arrange(Tree &tree, Node &node) const override {
     const auto inner = cells(node);
@@ -1140,8 +1148,9 @@ Element etchedLine(std::string key) {
 }
 Element statusBar(std::string key, std::vector<Element> cells) {
   static const auto made = std::make_shared<const StatusBarControl>();
+  // As tall as it measures, which grows with the text.
   auto result = container(std::move(key), std::move(cells), made);
-  result.height = fixed(kStatusBarHeight);
+  result.height = content();
   return result;
 }
 } // namespace desktop::ui

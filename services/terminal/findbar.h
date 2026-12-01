@@ -27,7 +27,8 @@ namespace desktop::terminal {
 // services/terminal.md#finding-text.
 class FindBar {
 public:
-  // In logical units: the bar's height, and the width it takes if the window has it.
+  // In logical units: the bar's height at the default font, 22-unit controls with 4 above and
+  // below, and the width it takes if the window has it.
   static constexpr float kHeight = 30;
   static constexpr float kWidth = 430;
 
@@ -43,6 +44,9 @@ public:
   // Opens fonts for a window's scale and appearance. False if no font could be opened, and it then
   // cannot be shown.
   bool restyle(const ui::Appearance &appearance, uint32_t scale);
+
+  // Its height: kHeight, with its controls grown with the text of the fonts it last opened.
+  float height() const { return kHeight + (faces_ ? faces_->growth() : 0); }
 
   // Shows the bar with its text selected and the keyboard at it, or moves the keyboard back to it.
   void open();

@@ -43,6 +43,16 @@ public:
   // character's advance and the distance between baselines. Eight by sixteen without one.
   Cell cell() const;
 
+  // The span from the text face's ascent to its descent that library/ui/style.md's metrics hold:
+  // Noto Sans's at 12 units, the default font. The host test checks it against the font.
+  static constexpr float kFittedSpan = 16.344f;
+
+  // How much taller than that the text face's span is, in whole logical units, as Tree::textGrowth
+  // takes it: zero for the default font and for anything smaller, and the same at every scale,
+  // since text is sized exactly. Rounded to the nearest unit, which leaves a row at least a unit
+  // more than the span.
+  float growth() const { return growth_; }
+
   // How far a figure's ink rises above the baseline, in pixels, for centring figures by their ink
   // rather than by the face's ascent, which leaves room for accents above them.
   int32_t figureTop() const { return figureTop_; }
@@ -64,7 +74,13 @@ private:
   std::unique_ptr<drawing::Text> monospace_;
   uint32_t scale_ = 0;
   int32_t figureTop_ = 0;
+  float growth_ = 0;
 };
+
+// Faces::growth for text in `family` at `size` logical units, without sizing the other faces: for
+// reserving room for a row of the toolkit's controls before anything draws it, as the compositor
+// reserves the shell's bar. Zero if the family is not installed.
+Export float textGrowth(std::string_view family, uint32_t size);
 
 // The family to draw `font` with: its own if it is installed, and `fallback`'s otherwise, as when
 // the user's settings name a family that is not installed or has been removed. See
@@ -94,6 +110,11 @@ public:
 
   // Counts the text at() has sized, so a caller can tell when text measures differently.
   uint64_t generation() const { return generation_; }
+
+  // Faces::growth for the font, which is the same at every scale: for sizing a window or popup
+  // to its rows before it is drawn. Sizes the text at one scale if none has been. Zero if it
+  // cannot be.
+  float growth();
 
 private:
   std::string family_;

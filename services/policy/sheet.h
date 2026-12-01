@@ -35,6 +35,10 @@ struct Look {
   // How many lines a paragraph of `text` takes at a sheet's width, broken between words as the
   // paragraph breaks it, for sizing the sheet before it is shown.
   uint32_t lines(const std::string &text);
+
+  // How much taller each line of text and row of controls is than its height at the default font
+  // (Fonts::growth), which a sheet's height adds for each.
+  uint32_t growth() { return static_cast<uint32_t>(fonts.growth()); }
 };
 
 // One question a sheet asks: an item, and why the application says it needs it, or nothing where

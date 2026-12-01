@@ -83,14 +83,14 @@ public:
   Size measure(const Tree &tree, const Node &node, Constraints) const override {
     const auto &measure = tree.measurer();
     if (!measure) {
-      return {0, 22};
+      return {0, 22 + tree.textGrowth()};
     }
     float widest = 0;
     for (const auto &choice : of(node).choices_) {
       widest = std::max(widest, measure(choice));
     }
     // 4 before the text, 4 between it and the 11-unit button, and the 2-unit ring after it.
-    return {std::max(72.0f, std::ceil(widest) + 4 + 4 + 11 + 2), 22};
+    return {std::max(72.0f, std::ceil(widest) + 4 + 4 + 11 + 2), 22 + tree.textGrowth()};
   }
 
   // Office 2000's: the field's two-unit ring of face, which sinks under the pointer, with focus or
@@ -122,7 +122,8 @@ public:
     auto value = value_.get();
     auto ink = shown.available ? colors.text : colors.grayText;
     if (shown.focused && !open && shown.available) {
-      p.box({b.x + 3, b.y + 3, std::min(p.width(value) + 2, drop.x - b.x - 4), 16},
+      p.box({b.x + 3, b.y + 3, std::min(p.width(value) + 2, drop.x - b.x - 4),
+             std::max(0.0f, b.height - 6)},
             colors.selection);
       ink = colors.selectionText;
     }
@@ -165,9 +166,9 @@ public:
   }
   // A popup hangs below the box, as wide as it, with room for up to twelve rows; longer lists
   // scroll.
-  std::optional<OverlayPopup> overlayPopup(const Tree &, const Node &node) const override {
+  std::optional<OverlayPopup> overlayPopup(const Tree &tree, const Node &node) const override {
     auto rows = static_cast<float>(std::min<size_t>(12, of(node).choices_.size()));
-    return OverlayPopup{node.bounds, node.bounds.width, rows * DropDown::kRow + 2};
+    return OverlayPopup{node.bounds, node.bounds.width, rows * rowHeight(tree) + 2};
   }
   // Shows the highlighted row in the area the popup was granted.
   void overlayPlaced(Tree &tree, Node &node) const override { reveal(tree, node); }
@@ -298,7 +299,7 @@ public:
       return {};
     }
     auto &state = *stateOf<ComboState>(node);
-    auto rows = tree.wheelSteps(node.id, distance, DropDown::kRow);
+    auto rows = tree.wheelSteps(node.id, distance, rowHeight(tree));
     auto limit = static_cast<long>(of(node).choices_.size() - shown.count);
     state.first = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
     return rows != 0;
@@ -329,6 +330,8 @@ public:
   }
 
   // The open list: below the box inline, or filling a hosted popup's viewport.
+  // A row of the open list: DropDown::kRow, growing with the text.
+  static float rowHeight(const Tree &tree) { return DropDown::kRow + tree.textGrowth(); }
   static DropDown list(const Tree &tree, const Node &node) {
     DropDown result;
     const auto *state = stateOf<ComboState>(node);
@@ -342,15 +345,16 @@ public:
     const size_t total = of(node).choices_.size();
     const float top = hosted ? area.y : b.y + b.height;
     const float room = hosted ? area.height - 2 : tree.area().height - top - 2;
-    const size_t fits = room >= DropDown::kRow ? static_cast<size_t>(room / DropDown::kRow) : 1;
+    const float row = rowHeight(tree);
+    result.rowHeight = row;
+    const size_t fits = room >= row ? static_cast<size_t>(room / row) : 1;
     result.count = std::min(total, fits);
     result.first = std::min(state->first, total - result.count);
     result.list = {hosted ? area.x : b.x, top, hosted ? area.width : b.width,
-                   hosted ? area.height : static_cast<float>(result.count) * DropDown::kRow + 2};
+                   hosted ? area.height : static_cast<float>(result.count) * row + 2};
     result.bar = ScrollBar::in(
         {result.list.x + 1, result.list.y + 1, result.list.width - 2, result.list.height - 2},
-        static_cast<float>(total) * DropDown::kRow,
-        static_cast<float>(result.first) * DropDown::kRow);
+        static_cast<float>(total) * row, static_cast<float>(result.first) * row);
     result.shown = true;
     return result;
   }

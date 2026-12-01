@@ -352,7 +352,7 @@ private:
     auto logicalWidth =
         std::min(FindBar::kWidth, static_cast<float>(screen_.textWidth()) *
                                       desktop::window::kUnitScale / window_.configuration().scale);
-    if (auto *canvas = screen_.showPanel(logicalWidth, FindBar::kHeight)) {
+    if (auto *canvas = screen_.showPanel(logicalWidth, findBar_.height())) {
       findBar_.paint(*canvas, logicalWidth);
     }
   }

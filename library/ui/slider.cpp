@@ -48,8 +48,10 @@ public:
       tree.dropCapture();
     }
   }
-  Size measure(const Tree &, const Node &, Constraints) const override {
-    return {0, track_.orientation == Orientation::Horizontal ? 22.0f : 100.0f};
+  // A horizontal one is a control's height, growing with the text as the fields it lines up with
+  // do, with its track and thumb centered in it.
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    return {0, track_.orientation == Orientation::Horizontal ? 22 + tree.textGrowth() : 100.0f};
   }
 
   // Its range and value, and that it can be moved a step either way.

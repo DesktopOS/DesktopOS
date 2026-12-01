@@ -40,6 +40,9 @@ struct Length {
   Kind kind = Kind::Content;
   float value = 0;
   float minimum = 0, maximum = kUnbounded;
+  // How many lines of text a fixed height holds, each of which adds the text's growth
+  // (Tree::textGrowth) to it; see textHeight.
+  float lines = 0;
 
   constexpr Length() = default;
   constexpr Length(float fixed) : kind(Kind::Fixed), value(fixed) {}
@@ -59,6 +62,14 @@ struct Length {
 };
 constexpr Length content() { return {}; }
 constexpr Length fixed(float length) { return {Length::Kind::Fixed, length}; }
+// A fixed height for something that holds `lines` lines of text or rows of controls, such as a
+// heading's row or a table shown some rows tall: `length` at the default font, and taller by the
+// text's growth (Tree::textGrowth) for each, as the toolkit's own rows are.
+constexpr Length textHeight(float length, float lines = 1) {
+  Length result{Length::Kind::Fixed, length};
+  result.lines = lines;
+  return result;
+}
 constexpr Length fill(float weight = 1) { return {Length::Kind::Fill, weight}; }
 
 struct Size {
@@ -74,13 +85,14 @@ struct Cell {
 
 // What a dialog sized to what it shows may take (Popup::fit): the most content a floating window
 // may have on the screen, in logical units, unbounded until the compositor has said; device pixels
-// to a logical unit; and the fixed-width face's cell. Once a person has resized the dialog by its
-// frame, which it then keeps until it closes, `resized` says so and `given` is the size of its
-// content now, in logical units.
+// to a logical unit; the fixed-width face's cell; and the text's growth (Tree::textGrowth), which
+// its rows and controls add. Once a person has resized the dialog by its frame, which it then keeps
+// until it closes, `resized` says so and `given` is the size of its content now, in logical units.
 struct Room {
   float width = kUnbounded, height = kUnbounded;
   float scale = 1;
   Cell cell;
+  float growth = 0;
   bool resized = false;
   Size given;
 };
@@ -185,6 +197,8 @@ enum class Role {
 };
 enum class CheckState { Off, On, Mixed };
 enum class MenuMark { None, Check, Radio };
+// A menu's metrics at the default font. Its rows grow with the text (Tree::textGrowth); the gutter,
+// inset and separators do not.
 struct MenuMetrics {
   static constexpr float kInset = 3;
   static constexpr float kRow = 22;
@@ -623,7 +637,8 @@ struct Table {
 };
 
 // A list view of rows in columns, under a header whose items sort by their column: rows 18 units
-// tall, each with a 16-unit picture before its first cell, scrolling beneath the header. Pressing
+// tall, growing with the text, each with a 16-unit picture before its first cell, scrolling
+// beneath the header. Pressing
 // a row selects it, or with a selection binding, adds to it as Table::selection describes, and
 // pressing it twice in quick succession runs `opened`, as Enter does. Up,
 // Down, Page Up, Page Down, Home and End move the selection, and typing selects the next row whose
@@ -644,7 +659,8 @@ Export Element listBox(std::string key, std::vector<std::string> items,
 // One line of text in `style` (LabelStyle). It clips what does not fit.
 Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
-// Text broken into lines to fit its width (wrapLines), 18 units tall for each line.
+// Text broken into lines to fit its width (wrapLines), 18 units tall for each line, growing with
+// the text (Tree::textGrowth).
 Export Element paragraph(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
 // A single-line text field. A compact one uses its name as a hint instead of a caption above it. A
@@ -684,7 +700,8 @@ Export Element menuItem(std::string key, std::string name, Action action, bool e
                         MenuMark mark = MenuMark::None, std::string shortcut = {});
 Export Element separator(std::string key);
 // Preferred popup dimensions, including its border/inset, from the declared rows and text measure.
-Export float menuHeight(const Element &menu);
+// `growth` is the text's (Tree::textGrowth, Fonts::growth), which each row adds.
+Export float menuHeight(const Element &menu, float growth);
 Export float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure);
 // Checkboxes toggle on release and invoke changed after writing the binding. A mixed checkbox
 // becomes On when activated; subsequent activations toggle On/Off.
@@ -747,7 +764,8 @@ enum class SliderWheel : uint8_t { Ignore, Step };
 
 // A trackbar in whole steps of `step` from `minimum`: horizontal by default, minimum at the left
 // and maximum at the right, or vertical with maximum at the top. Arrow keys move it a step and Page
-// Up and Down a page. Horizontal sliders are 22 units tall and fill the available width; vertical
+// Up and Down a page. Horizontal sliders are 22 units tall, growing with the text as the fields
+// beside them do, and fill the available width; vertical
 // ones are 100 tall by default. Element::height overrides either height. `name` describes it but is
 // not drawn. `changed` runs after each value change, whether by pointer, keyboard or, as `wheel`
 // allows, the wheel.
@@ -812,8 +830,9 @@ Export Element grid(std::string key, std::vector<Element> rows, Arrangement arra
 // units tall, a unit of shadow over one of highlight. A separator, but not a menu's.
 Export Element etchedLine(std::string key);
 
-// A window's status bar: 22 units tall, its cells side by side after 4 units, as a row lays out
-// its children, divided by 14-unit etched lines, under an etched line across its top. A cell is
+// A window's status bar: 22 units tall and growing with the text, its cells side by side after 4
+// units, as a row lays out its children, divided by 14-unit etched lines, under an etched line
+// across its top. A cell is
 // usually a label, which fills; give the others a width. It belongs along the window's bottom edge,
 // at the end of a root column with no inset, in a window host with no padding; the column before
 // it keeps the margin (Arrangement::inset).
@@ -1050,6 +1069,7 @@ struct Export Trackbar {
 // When that is fewer than there are choices, a scroll bar inside the rule scrolls them, a row at a
 // time. Drawn over everything else in the window.
 struct DropDown {
+  // A row at the default font; rows grow with the text (Tree::textGrowth).
   static constexpr float kRow = 18;
 
   bool shown = false;
@@ -1057,12 +1077,14 @@ struct DropDown {
   size_t first = 0;
   size_t count = 0;
   ScrollBar bar;
+  // Each row's height: kRow and the text's growth.
+  float rowHeight = kRow;
 
   // The row showing choice `first + index`, beside the bar when there is one.
   Rect row(size_t index) const {
     float width = std::max(0.0f, list.width - 2 - (bar.shown ? ScrollBar::kWidth : 0));
-    float top = list.y + 1 + static_cast<float>(index) * kRow;
-    float height = std::clamp(list.y + list.height - 1 - top, 0.0f, kRow);
+    float top = list.y + 1 + static_cast<float>(index) * rowHeight;
+    float height = std::clamp(list.y + list.height - 1 - top, 0.0f, rowHeight);
     return {list.x + 1, top, width, height};
   }
 };
@@ -1272,6 +1294,12 @@ public:
   // the next layout().
   void scale(float scale) { scale_ = scale > 0 ? scale : 1; }
   float scale() const { return scale_; }
+  // How much taller than the metrics in library/ui/style.md a line of the text the tree is drawn
+  // with is, in whole units (Faces::growth): every height that holds a line of text, a label, a
+  // row, a push button, a field, adds it, so a larger font grows them rather than overflowing
+  // them. Zero until its owner gives it one. Laid out again on the next layout().
+  void textGrowth(float units) { growth_ = units > 0 ? units : 0; }
+  float textGrowth() const { return growth_; }
   // The pictures with a surface embedded beneath them (ui/image.h) that the last layout placed, as
   // their controls report them from Control::arranged, for the host to embed and place.
   void embeds(std::shared_ptr<Embedded> embedded) { embedded_.push_back(std::move(embedded)); }
@@ -1410,6 +1438,7 @@ private:
   std::array<std::function<float(std::string_view)>, 5> measureStyled_; // by LabelStyle
   Cell cell_;
   float scale_ = 1;
+  float growth_ = 0;
   std::vector<std::shared_ptr<Embedded>> embedded_; // reported by the last layout
   float width_ = 0, height_ = 0, padding_ = 8;
   // While a layout runs, what each node's preferred size was at each width asked.
@@ -1452,7 +1481,8 @@ struct Export TextField {
 // A table's parts in its bounds' coordinates: inside a one-unit rule, its header 20 units tall, and
 // below it the body its rows scroll in, with a scroll bar at the body's right edge. `columns` gives
 // each column's span across the header and the rows; the bar's width is left out of them, so they
-// do not move when it appears. `offset` is how far the rows are scrolled.
+// do not move when it appears. `offset` is how far the rows are scrolled. The header and rows grow
+// with the text (Tree::textGrowth): `rowHeight` is a row's.
 struct Export TableGeometry {
   static constexpr float kHeader = 20;
   static constexpr float kRow = 18;
@@ -1470,6 +1500,7 @@ struct Export TableGeometry {
   ScrollBar bar;
   float offset = 0;
   size_t count = 0;
+  float rowHeight = kRow;
 
   // Row `index`'s rectangle, which may lie outside the body.
   Rect row(size_t index) const;
@@ -1486,9 +1517,10 @@ struct Export TableGeometry {
   static TableGeometry of(const Node &table);
 };
 
-// A tab control's parts in its bounds' coordinates: the strip its tabs stand in, 22 units tall, and
-// each tab, the chosen one 2 units wider either side and 2 taller than the rest; the page below,
-// inside its raised edge; and the area inside the page's margin, where its content goes.
+// A tab control's parts in its bounds' coordinates: the strip its tabs stand in, 22 units tall and
+// growing with the text, and each tab, the chosen one 2 units wider either side and 2 taller than
+// the rest; the page below, inside its raised edge; and the area inside the page's margin, where
+// its content goes.
 struct Export TabStrip {
   static constexpr float kStrip = 22;
   static constexpr float kMargin = 8;

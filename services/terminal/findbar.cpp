@@ -29,6 +29,7 @@ bool FindBar::restyle(const ui::Appearance &appearance, uint32_t scale) {
   }
   faces_ = std::move(faces);
   tree_.measure([this](std::string_view value) { return faces_->measure(value); });
+  tree_.textGrowth(faces_->growth());
   if (shown_) {
     declare();
   }
@@ -38,19 +39,19 @@ bool FindBar::restyle(const ui::Appearance &appearance, uint32_t scale) {
 ui::Element FindBar::view() {
   auto field = ui::field(kField, "Find", text_.bind(), {.compact = true});
   field.width = ui::fill();
-  field.height = ui::fixed(22);
+  field.height = ui::textHeight(22);
   field.action = {lifetime_.token(), events_.older};
 
   // A count too wide for its space is clipped; "9999 of 9999" fits in 72 at the default font.
   auto count = ui::label("count", status_);
   count.width = ui::fixed(72);
-  count.height = ui::fixed(22);
+  count.height = ui::textHeight(22);
 
   auto button = [this](const char *key, const char *name, float width,
                        const std::function<void()> &run) {
     auto made = ui::button(key, name, ui::Action{lifetime_.token(), run});
     made.width = ui::fixed(width);
-    made.height = ui::fixed(22);
+    made.height = ui::textHeight(22);
     return made;
   };
   return ui::row("bar",
@@ -64,7 +65,7 @@ void FindBar::declare() {
     return;
   }
   tree_.update(view());
-  tree_.layout(width_, kHeight, 4);
+  tree_.layout(width_, height(), 4);
 }
 
 void FindBar::open() {

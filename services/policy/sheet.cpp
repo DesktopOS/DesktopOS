@@ -193,13 +193,16 @@ ui::Element Sheet::view() {
 }
 
 uint32_t Sheet::height() const {
-  // The title, the path, the introduction, the footnote and the buttons, with the gaps between.
-  auto height = 2 * kPadding + kHeading + kLine + kLine * look_.lines(introduction()) +
-                kLine * look_.lines(footnote()) + kButtons + 4 * kGap;
+  // The title, the path, the introduction, the footnote and the buttons, with the gaps between,
+  // each line and row as tall as the text makes it.
+  auto growth = look_.growth();
+  auto line = kLine + growth;
+  auto height = 2 * kPadding + kHeading + growth + line + line * look_.lines(introduction()) +
+                line * look_.lines(footnote()) + kButtons + growth + 4 * kGap;
   for (const auto &question : questions_) {
-    height += kCheckbox + kGap;
+    height += kCheckbox + growth + kGap;
     for (const auto &text : {meaningOf(question.item).detail, reason(question)}) {
-      height += text.empty() ? 0 : kLine * look_.lines(text) + kGap;
+      height += text.empty() ? 0 : line * look_.lines(text) + kGap;
     }
   }
   return height;

@@ -25,8 +25,8 @@
 namespace desktop::settings {
 namespace {
 
-// How wide a section of the page grows, as the Display page's do, and the captions of its rows, so
-// they line up.
+// How wide a section of the page grows, as the Display page's do, and the captions of its rows at
+// least, so they line up while their text fits.
 constexpr float kWidest = 640;
 constexpr float kCaptionWidth = 80;
 
@@ -139,7 +139,7 @@ ui::Element MousePage::pointerView(const Shown &pointer, Controls &controls) {
 
   auto captioned = [&](std::string suffix, std::string caption, std::vector<Element> controls) {
     auto named = label(key + "-" + suffix + "-label", std::move(caption));
-    named.width = fixed(kCaptionWidth);
+    named.width = content().atLeast(kCaptionWidth);
     controls.insert(controls.begin(), std::move(named));
     parts.push_back(row(key + "-" + suffix + "-row", std::move(controls)));
   };
@@ -170,7 +170,7 @@ ui::Element MousePage::pointerView(const Shown &pointer, Controls &controls) {
     track.width = fill().atMost(Form::kControl);
     track.tooltip = kSpeedTip;
     auto readout = label(key + "-speed-value", speedName(stepped(controls.speed.get())));
-    readout.width = fixed(64);
+    readout.width = content().atLeast(64);
     captioned("speed", "Speed", {std::move(track), std::move(readout)});
     box("acceleration", "Acceleration", kAccelerationTip, controls.acceleration, "acceleration");
   }

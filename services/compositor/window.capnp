@@ -311,7 +311,7 @@ enum WindowRole {
 
   # An undecorated desktop surface above the tiled area of one output, which createWindow names:
   # one an output, claimed by the first client to ask for that output's. It reserves 29 logical
-  # units there. See apps/shell/README.md.
+  # units there, more for a larger UI font. See apps/shell/README.md.
   panel @1;
 
   # A client-positioned surface above everything else, with no frame: a menu or a popup. A dialog

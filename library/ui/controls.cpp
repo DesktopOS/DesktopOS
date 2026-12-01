@@ -462,7 +462,8 @@ Size Tree::measured(const Node &node, float width) const {
   float own = e.width.kind == Length::Kind::Fixed     ? e.width.value
               : e.width.kind == Length::Kind::Content ? content.width
                                                       : 0;
-  float tall = e.height.kind == Length::Kind::Fixed ? e.height.value : content.height;
+  float tall = e.height.kind == Length::Kind::Fixed ? e.height.value + e.height.lines * growth_
+                                                    : content.height;
   return {own ? e.width.clamp(own) : 0, e.height.clamp(tall)};
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }

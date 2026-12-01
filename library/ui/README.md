@@ -86,7 +86,17 @@ space is insufficient; that lets a scroll viewport fill the space between a head
 In a column, a child is its own width up to the column's, and fills the column's otherwise.
 Scroll regions and menus stack as a column does, but keep every child's preferred height and
 scroll instead. A fill gets its share and keeps to its limits; what a limit holds back is not
-given to the others. A label clips its text, and a `ui::paragraph` breaks its text at spaces
+given to the others.
+
+The heights here and below are at the default font. Every height that holds a line of text grows
+with a larger UI font by the tree's `Tree::textGrowth`, which the window host sets from the faces
+it draws with (`Faces::growth`, [type](style.md#type)), so rows and controls make room for the
+text rather than clipping it. An element whose fixed height holds text says so with
+`ui::textHeight(length, lines)`, which adds the growth once for each line, as a heading row or a
+table shown some rows tall does. `Room::growth` gives the same to a dialog sized to what it shows,
+and `Fonts::growth` to a program sizing a window before it draws one.
+
+A label clips its text, and a `ui::paragraph` breaks its text at spaces
 with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for each line,
 which the rows, columns and grids around it make room for. Both accept a `LabelStyle`: normal
 text, a same-sized bold heading, secondary text in the `secondaryText` color, normal text with

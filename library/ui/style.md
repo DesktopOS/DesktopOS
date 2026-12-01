@@ -27,7 +27,8 @@ holds the desktop's [wallpaper](../../services/windows.md#the-desktop).
   [pixel alignment](../drawing/README.md#pixel-alignment). Vector glyphs and arrows are antialiased.
 - **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check and radio rows
   are 18. Spacing is 4 between related controls
-  and 8 for margins and between groups.
+  and 8 for margins and between groups. These are the metrics at the default font; the heights
+  that hold text grow with a larger one ([type](#type)).
 - **State isn't color alone.** Focus is a one-unit rule in a color of its own, a latched button is
   sunken, and a selection turns gray when its window loses focus.
 
@@ -51,6 +52,16 @@ The defaults use Noto Sans at 12 units for window text (`fonts.ui`) and the same
 bold for title bars (`fonts.caption`). The two settings can be customized independently. Single-line text is
 centered in its row: 22 for controls, 18 for list and check rows. The Terminal draws its cells in
 JetBrainsMono Nerd Font Mono at 12 units (`fonts.monospace`).
+
+The metrics in this document fit Noto Sans at 12 units, whose ascent and descent span 16.3 units.
+A UI font whose span is taller grows every height that holds a line of text by the difference,
+rounded to whole units (`Faces::growth`): a label's or paragraph's line, a list, check, table,
+drop-down or menu row, a push button, field, combo box, spin box or horizontal trackbar, a tab
+strip, a table's header, a status bar, the launcher's rows and the panel, and so the dialogs and
+popups sized to hold them. Icons, rules, indicators, gaps and margins keep their sizes, and
+pictures and marks are centered in the taller rows. A font no taller grows nothing. Noto Sans grows
+them by 1 at 13 units, 3 at 14, 5 at 16 and 16 at 24, the same at every scale, since text is sized
+exactly. The title bar does not grow; `fonts.caption` is held to what fits it.
 
 Section headings use the UI family and size in bold, with regular text as a fallback. Settings
 reserves a 26-unit heading row, adding space above and below the ink between groups. Supporting
@@ -299,7 +310,8 @@ describes the pipeline.
   submenus ([anchored popups](../../services/windows.md#anchored-popups)), but the toolkit's
   menus have none yet.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
-  the centering rule above constrains them in pairs that a schema cannot express.
+  the centering rule above constrains them in pairs that a schema cannot express. Only the UI
+  font changes them, by growing the heights that hold text ([type](#type)).
 - **Icons.** There is no 32-unit set, and no icons yet for menus. Lists have a folder and a page,
   toolbars back, forward and up arrows, and players the symbols for playing, pausing, previous,
   next, shuffle, repeat, a slide show and entering and leaving full screen.

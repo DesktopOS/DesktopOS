@@ -75,6 +75,10 @@ public:
   // What shows every row, with the padding on each side.
   float height() const;
 
+  // The text's growth (Tree::textGrowth, Fonts::growth), which the field and each row add: set it
+  // before content() and height() when the font may have changed.
+  void textGrowth(float growth) { growth_ = growth; }
+
   // The input the panel answers before its field sees it, for Popup::intercept or
   // WindowHost::Options::intercept: the keys that move the selection, choose, go into and out of
   // menus, and close, and a pointer's side buttons and a touchpad's swipe across, back of which
@@ -108,6 +112,7 @@ private:
   // given.
   size_t first_ = 0;
   float rows_ = 0;
+  float growth_ = 0;
   float granted_ = 0;
   bool historyRead_ = false;
   BackForward going_;

@@ -779,9 +779,16 @@ desktop::compositor::Shortcuts makeShortcuts() {
   return shortcuts;
 }
 
-// The height the panel's surface is given, in logical units, and taken from the tiled area: the
-// shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
+// The height the panel's surface is given at the default font, in logical units, and taken from the
+// tiled area: the shell's 22-unit controls with 3 above and below and a one-unit rule. The controls
+// grow with the UI font (Screen::panelHeight_). See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
+
+// The panel's height for `appearance`'s UI font: kPanelHeight, and the growth its controls take.
+uint32_t panelHeightFor(const desktop::ui::Appearance &appearance) {
+  auto family = desktop::ui::installedFamily(appearance.ui, desktop::ui::Appearance{}.ui);
+  return kPanelHeight + static_cast<uint32_t>(desktop::ui::textGrowth(family, appearance.ui.size));
+}
 
 // How long an output's display may be away before its workspaces go to the first output, since some
 // monitors drop hot plug detect when they go to standby.
@@ -2219,6 +2226,9 @@ private:
   // current scale.
   std::string titleFamily_;
 
+  // The panel's height in logical units, as panelHeightFor makes it for the UI font.
+  uint32_t panelHeight_ = kPanelHeight;
+
   // The frame pictures, opened once. The Scene copies the icons it needs each time it is attached,
   // so the set only needs to last until then.
   std::unique_ptr<desktop::drawing::Icons> windowIcons_;
@@ -2887,7 +2897,7 @@ uint32_t Screen::reservedOn(uint32_t key) const {
     return 0;
   }
   const auto &output = outputAt(key);
-  return std::min(kPanelHeight,
+  return std::min(panelHeight_,
                   desktop::compositor::logicalFor(output.scene.output().height, output.scale));
 }
 
@@ -6290,7 +6300,7 @@ bool Screen::currentMenu(int32_t left, uint32_t width) {
   using desktop::compositor::pixelsFor;
   const auto &output = outputAt(key);
   auto height = std::min(
-      kPanelHeight, desktop::compositor::logicalFor(output.scene.output().height, output.scale));
+      panelHeight_, desktop::compositor::logicalFor(output.scene.output().height, output.scale));
   entry->barAnchor = toShared(
       output,
       {static_cast<int32_t>(pixelsFor(static_cast<uint32_t>(std::max(left, 0)), output.scale)), 0,
@@ -7070,7 +7080,7 @@ const desktop::compositor::WorkspaceTarget *
 Screen::targetAt(uint32_t key, uint32_t window, int32_t x, int32_t y, Rectangle &shown) {
   auto panel = panelOn(key);
   const auto *entry = panel ? entryFor(panel) : nullptr;
-  if (!entry || workspaces_.shownOn(key)->fullScreen() || y >= static_cast<int32_t>(kPanelHeight) ||
+  if (!entry || workspaces_.shownOn(key)->fullScreen() || y >= static_cast<int32_t>(panelHeight_) ||
       rootOf(window) == panel) {
     return nullptr;
   }
@@ -7086,7 +7096,7 @@ Screen::targetAt(uint32_t key, uint32_t window, int32_t x, int32_t y, Rectangle 
   auto scale = output.scale;
   auto area = target->area.meet(
       {0, 0, desktop::compositor::logicalCovering(output.scene.output().width, scale),
-       kPanelHeight});
+       panelHeight_});
   auto left = pixelsAt(area.x, scale);
   auto top = pixelsAt(area.y, scale);
   shown = {left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
@@ -7606,6 +7616,7 @@ bool Screen::attach(desktop::rpc::Output::Client &display, uint32_t identifier,
   // Chosen once here rather than per mode, since a resize only sizes the text again.
   titleFamily_ =
       desktop::ui::installedFamily(appearance_.caption, desktop::ui::Appearance{}.caption);
+  panelHeight_ = panelHeightFor(appearance_);
 
   // Likewise for the pictures: an unreadable set leaves frames without glyphs and no pointer, and
   // Icons::open has logged why.
@@ -8202,11 +8213,19 @@ bool Screen::restyle(const desktop::ui::Appearance &appearance) {
   }
 
   appearance_ = std::move(next);
+  // A UI font whose text is taller grows the panel, which takes that from every output's tiled
+  // area, so the outputs are arranged again.
+  auto panel = panelHeightFor(appearance_);
+  auto grew = std::exchange(panelHeight_, panel) != panel;
   if (!valid()) {
     return true;
   }
 
   retitle();
+  if (grew) {
+    desktop::base::logInfo("The panel is %u units tall for the UI font.", panelHeight_);
+    arrange();
+  }
   return true;
 }
 

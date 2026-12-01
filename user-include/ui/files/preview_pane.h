@@ -289,8 +289,8 @@ public:
   // decoded smaller than it is that would be shown larger than it was decoded, never past its own
   // size. A picture is shown made smaller or larger to fit it, keeping its proportions. Until it is
   // given one, a file is decoded for as many pixels as the screen has and shown a pixel to a device
-  // pixel.
-  void give(Size size, float scale);
+  // pixel. `growth` is the text's (Tree::textGrowth), which its status line adds.
+  void give(Size size, float scale, float growth);
 
   // How a file shown next would be decoded, for the size the pane was given, from its first page:
   // for an owner decoding one ahead of showing it (decodeAhead in ui/files/preview.h).
@@ -374,6 +374,8 @@ private:
   // cleared; and whether the decode waited for only redraws what is shown at that size.
   std::optional<Size> given_;
   float scale_ = 1;
+  // The text's growth where it was last given a size or fitted, which its rows and status line add.
+  float growth_ = 0;
   bool redrawing_ = false;
   // The pixels across and down the last decode asked for, 0 for the screen's.
   Size asked_;

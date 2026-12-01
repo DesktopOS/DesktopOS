@@ -3,6 +3,7 @@
 #include <drawing/text.h>
 #include <ui/fonts.h>
 #include <utility>
+#include <window/geometry.h>
 
 namespace desktop::ui {
 namespace {
@@ -69,6 +70,11 @@ std::vector<std::string> installedFamilies(bool fixedPitch) {
     return found;
   }();
   return fixedPitch ? lists.second : lists.first;
+}
+
+float Fonts::growth() {
+  auto *faces = current_ ? current_ : at(window::kUnitScale);
+  return faces ? faces->growth() : 0;
 }
 
 Faces *Fonts::at(uint32_t scale) {

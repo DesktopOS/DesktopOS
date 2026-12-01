@@ -65,14 +65,14 @@ Size PreviewWindow::size(const Room &room) {
   // Over the whole display, what it shows is decoded for the room its screen has, and once it is
   // back in its place for the room it has there.
   if (full_ && room.width < kUnbounded && room.height < kUnbounded) {
-    pane_.give({room.width, room.height}, room.scale);
+    pane_.give({room.width, room.height}, room.scale, room.growth);
     gaveFull_ = true;
   } else if (!full_ && std::exchange(gaveFull_, false)) {
     pane_.ungive();
   }
   // The size a person gave it, which what it shows is decoded for from now on.
   if (!full_ && room.resized && room.given.width > 0 && room.given.height > 0) {
-    pane_.give(room.given, room.scale);
+    pane_.give(room.given, room.scale, room.growth);
   }
   return pane_.fit(room);
 }

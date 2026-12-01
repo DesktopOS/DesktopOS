@@ -31,7 +31,8 @@ namespace desktop::settings {
 namespace {
 
 // How wide a section of the page grows, as the Privacy page's do, and the captions of each
-// display's drop-downs, so they line up.
+// display's drop-downs at least, so they line up while their text fits, as it does at the default
+// font.
 constexpr float kWidest = 640;
 constexpr float kCaptionWidth = 80;
 
@@ -290,7 +291,7 @@ std::vector<ui::Element> DisplaysPage::view() {
         }
       };
       auto caption = label(key + "-mode-label", "Resolution");
-      caption.width = fixed(kCaptionWidth);
+      caption.width = content().atLeast(kCaptionWidth);
       parts.push_back(
           row(key + "-moding",
               {std::move(caption), comboBox(key + "-mode", std::move(modes), chosenMode.bind(),
@@ -304,7 +305,7 @@ std::vector<ui::Element> DisplaysPage::view() {
         }
       };
       auto caption = label(key + "-brightness-label", "Brightness");
-      caption.width = fixed(kCaptionWidth);
+      caption.width = content().atLeast(kCaptionWidth);
       parts.push_back(
           row(key + "-brightening",
               {std::move(caption), slider(key + "-brightness", "Brightness", brightness_.bind(), 0,
@@ -338,7 +339,7 @@ std::vector<ui::Element> DisplaysPage::view() {
         }
       };
       auto caption = label(key + "-scale-label", "Scale");
-      caption.width = fixed(kCaptionWidth);
+      caption.width = content().atLeast(kCaptionWidth);
       auto scaling =
           comboBox(key + "-scale", std::move(choices), chosen.bind(), {lifetime_.token(), changed});
       scaling.tooltip = "Only scales that divide this resolution evenly are offered. Fewer ppi "
@@ -365,7 +366,7 @@ std::vector<ui::Element> DisplaysPage::view() {
         }
       };
       auto caption = label(key + "-color-label", "Color");
-      caption.width = fixed(kCaptionWidth);
+      caption.width = content().atLeast(kCaptionWidth);
       parts.push_back(
           row(key + "-coloring",
               {std::move(caption), comboBox(key + "-color", std::move(colors), chosenColor.bind(),
@@ -403,7 +404,7 @@ ui::Element DisplaysPage::nightView() {
     whens.emplace_back(title);
   }
   auto caption = label("night-when-label", "When");
-  caption.width = fixed(kCaptionWidth);
+  caption.width = content().atLeast(kCaptionWidth);
   parts.push_back(row("night-when-row", {std::move(caption),
                                          comboBox("night-when", std::move(whens), nightWhen_.bind(),
                                                   {lifetime_.token(), written})}));
@@ -416,7 +417,7 @@ ui::Element DisplaysPage::nightView() {
       return offered;
     };
     auto from = label("night-from-label", "From");
-    from.width = fixed(kCaptionWidth);
+    from.width = content().atLeast(kCaptionWidth);
     auto until = label("night-to-label", "until");
     parts.push_back(row(
         "night-times",
@@ -426,14 +427,14 @@ ui::Element DisplaysPage::nightView() {
          comboBox("night-to", times(nightTo_), nightTo_.bind(), {lifetime_.token(), written})}));
   }
   auto warmth = label("night-warmth-label", "Warmth");
-  warmth.width = fixed(kCaptionWidth);
+  warmth.width = content().atLeast(kCaptionWidth);
   auto warming = slider("night-warmth", "Warmth", nightWarmth_.bind(), 1900, 6500, 100, 500,
                         {lifetime_.token(), written});
   warming.tooltip = "Lower is warmer; 6500 K changes nothing.";
   // A readout as wide as the form's sliders have.
   auto kelvin = label("night-warmth-value",
                       std::to_string(static_cast<int>(std::lround(nightWarmth_.get()))) + " K");
-  kelvin.width = fixed(64);
+  kelvin.width = content().atLeast(64);
   parts.push_back(row("night-warming", {std::move(warmth), std::move(warming), std::move(kelvin)}));
   return column("night", std::move(parts));
 }

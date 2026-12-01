@@ -214,16 +214,18 @@ inline ui::Element menuView(const bar::Menu &menu, std::weak_ptr<bool> owner,
 }
 
 // The size a menu opens at: its rows, or the room it asks for, held below kMenuHeight, which it
-// scrolls past.
+// scrolls past. Its rows grow with the text by `growth` (Tree::textGrowth).
 inline constexpr float kMenuMinimumWidth = 160;
 inline constexpr float kMenuMaximumWidth = 480;
 inline constexpr float kMenuHeight = 360;
 
 inline std::pair<float, float> menuSize(const bar::Menu &menu, const ui::Element &content,
-                                        const std::function<float(std::string_view)> &measure) {
+                                        const std::function<float(std::string_view)> &measure,
+                                        float growth) {
   auto width = std::max(static_cast<float>(menu.width), ui::menuWidth(content, measure));
-  auto height = std::max(ui::menuHeight(content),
-                         2 * ui::MenuMetrics::kInset + menu.rows * ui::MenuMetrics::kRow);
+  auto height = std::max(ui::menuHeight(content, growth),
+                         2 * ui::MenuMetrics::kInset +
+                             static_cast<float>(menu.rows) * (ui::MenuMetrics::kRow + growth));
   return {std::clamp(width, kMenuMinimumWidth, kMenuMaximumWidth), std::min(height, kMenuHeight)};
 }
 
@@ -242,7 +244,8 @@ inline std::string levelText(double value, const bar::Level &level) {
 // A level's surface: its value over a vertical slider, which the arrow keys and the wheel move a
 // step and Page Up and Down a page, its toggles centered below it, and below them its choices'
 // heading and radio buttons at the left. Surfaces use kPadding on every side, the value's 18-unit
-// label sits 4 above the slider, and every row below it is 18 units, 4 below the one before.
+// label sits 4 above the slider, and every row below it is 18 units, 4 below the one before; the
+// label and the rows grow with the text.
 inline constexpr float kPadding = 8;
 inline constexpr float kSliderHeight = 131;
 inline constexpr float kLevelWidth = 60;
@@ -299,9 +302,11 @@ inline ui::Element levelView(Item &item, std::weak_ptr<bool> owner, std::functio
 }
 
 // Wide enough for the value at its widest, each toggle's and choice's 22 units of box and gap
-// before its label, and the choices' heading, and tall enough for each of their rows.
+// before its label, and the choices' heading, and tall enough for each of their rows, which grow
+// with the text by `growth`.
 inline std::pair<float, float> levelSize(const bar::Level &level,
-                                         const std::function<float(std::string_view)> &measure) {
+                                         const std::function<float(std::string_view)> &measure,
+                                         float growth) {
   auto width = kLevelWidth;
   if (measure) {
     width = std::max(width, std::ceil(measure(levelText(level.maximum, level))) + 2 * kPadding);
@@ -316,7 +321,7 @@ inline std::pair<float, float> levelSize(const bar::Level &level,
     }
   }
   auto rows = level.toggles.size() + (level.choices.empty() ? 0 : 1 + level.choices.size());
-  return {width, kLevelHeight + static_cast<float>(rows) * kLevelRow};
+  return {width, kLevelHeight + growth + static_cast<float>(rows) * (kLevelRow + growth)};
 }
 
 // A dialog an item gave, and what its fields hold while it is shown.
@@ -439,9 +444,10 @@ inline ui::Element formView(FormState &state, std::weak_ptr<bool> owner,
 inline constexpr float kFormWidth = 400;
 
 inline float formHeight(const ui::Element &content,
-                        const std::function<float(std::string_view)> &measure) {
+                        const std::function<float(std::string_view)> &measure, float growth) {
   ui::Tree tree;
   tree.measure(measure);
+  tree.textGrowth(growth);
   tree.update(content);
   tree.layout(kFormWidth, 1000, kPadding);
   const auto *buttons = tree.find("buttons");

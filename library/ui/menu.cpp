@@ -143,12 +143,14 @@ void ApplicationMenu::open() {
       [this, &session] {
         // The compositor gives the menu less than it asks for where the room below or above its
         // icon is shorter, and the panel scrolls.
+        panel_.textGrowth(fonts_.growth());
         auto content =
             panel_.content(session.opening ? 0 : session.host->window().configuration().height);
         sized(session);
         return content;
       },
       fonts_, *pictures_, colors_, std::move(options));
+  panel_.textGrowth(fonts_.growth());
   (void)panel_.content();
   session.height = session.wanted = panel_.height();
   ++work_;

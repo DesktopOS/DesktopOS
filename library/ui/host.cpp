@@ -354,6 +354,7 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         static_cast<float>(configuration.scale ? configuration.scale : window::kUnitScale) /
         static_cast<float>(window::kUnitScale);
     room.cell = tree_.cell();
+    room.growth = tree_.textGrowth();
   }
 
   for (auto &entry : declared) {
@@ -901,9 +902,11 @@ void WindowHost::endDragIcon() {
 // at the opacity of a ghost of what is dragged, and its hotspot is where the press was on it.
 base::Task WindowHost::dragging(std::shared_ptr<DragIcon> icon, DragOut out) {
   Work held(*this);
-  constexpr float kPicture = 16, kGap = 2, kHeight = 18;
+  constexpr float kPicture = 16, kGap = 2;
   auto *faces = fonts_.current();
   float label = faces ? std::ceil(faces->measure(out.label)) : 0;
+  // A row of a list, as tall as the text makes one.
+  const float kHeight = 18 + (faces ? faces->growth() : 0);
   float picture = out.icon == Icon::None ? 0 : kPicture + kGap;
   auto width = static_cast<uint32_t>(
       std::min<float>(window::kMaximumDragIcon, picture + (label > 0 ? label + 4 : 0)));
@@ -946,7 +949,7 @@ base::Task WindowHost::dragging(std::shared_ptr<DragIcon> icon, DragOut out) {
     canvas.saveLayerAlpha(nullptr, 0xa0);
     Painter painter(canvas, *sized, pictures_, colors_);
     if (const auto *drawn = picture > 0 ? pictures_.of(out.icon) : nullptr) {
-      painter.picture(*drawn, {0, 1, kPicture, kPicture}, colors_.text);
+      painter.picture(*drawn, {0, (kHeight - kPicture) / 2, kPicture, kPicture}, colors_.text);
     }
     if (label > 0) {
       painter.box({picture, 1, label + 4, kHeight - 2}, colors_.selection);
@@ -1139,6 +1142,7 @@ base::Task WindowHost::render() {
                            });
       }
       tree_.cell(faces->cell());
+      tree_.textGrowth(faces->growth());
     }
     tree_.scale(static_cast<float>(configuration.scale) / static_cast<float>(window::kUnitScale));
     // The layout says where each embedded surface's picture is, if it lays one out.

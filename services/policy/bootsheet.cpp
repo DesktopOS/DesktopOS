@@ -100,8 +100,11 @@ ui::Element BootSheet::view() {
 }
 
 uint32_t BootSheet::height() const {
-  return 2 * kPadding + kHeading + kLine * look_.lines(introduction()) + kLine + kButtons +
-         4 * kGap;
+  // Each line and row as tall as the text makes it.
+  auto growth = look_.growth();
+  auto line = kLine + growth;
+  return 2 * kPadding + kHeading + growth + line * look_.lines(introduction()) + line + kButtons +
+         growth + 4 * kGap;
 }
 
 base::Async<std::optional<bool>> BootSheet::run(bool &shown) {

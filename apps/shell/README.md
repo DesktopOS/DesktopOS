@@ -53,8 +53,8 @@ shown while the launcher is open.
 
 The window's commands are read each time it is shown, and the compositor's keys the first time, since
 they do not change. Two columns of 296 units and the twenty-one rows the desktop's keys take fit a
-screen of 640 by 400 units, as [tools/drive.py](../../tools/drive.py)'s 1280 by 800 pixels at a
-scale of 2 is; a window with more commands with keys makes the guide taller, and the compositor holds
+screen of 640 by 400 units at the default font, as [tools/drive.py](../../tools/drive.py)'s 1280 by
+800 pixels at a scale of 2 is; a window with more commands with keys makes the guide taller, and the compositor holds
 it inside the screen.
 
 ## Keyboard hints
@@ -272,8 +272,9 @@ compositor hides a panel while its output is not in use and shows it again after
 alike, the first included: the Shell runs while any of them does, and a bar ending leaves the
 others as they are. The compositor
 reserves 29 logical units above tiled applications on that output: the bar's 22-unit controls
-with 3 above and below, and the one-unit rule the shell draws along its bottom edge. Closing the
-panel releases the reservation.
+with 3 above and below, and the one-unit rule the shell draws along its bottom edge. A larger UI
+font makes it taller by the growth the controls take ([type](../../library/ui/style.md#type)).
+Closing the panel releases the reservation.
 
 Each bar shows the workspaces on its output, its shown one pressed, and tells the compositor where
 they are, so a window dropped on one goes there. The current window is on the bar of the output

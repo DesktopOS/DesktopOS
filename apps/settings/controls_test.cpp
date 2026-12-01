@@ -1,6 +1,7 @@
 #include "../shell/model.h"
 #include "arrangement.h"
 #include "include/core/SkBitmap.h"
+#include "include/core/SkFontMetrics.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
 #include <algorithm>
@@ -345,7 +346,8 @@ void menus() {
         {owner.token(), [&] { ++dismissed; }});
   };
   auto menu = view();
-  check(ui::menuHeight(menu) == 80, "menu height includes its rows, separator and inset");
+  check(ui::menuHeight(menu, 0) == 80, "menu height includes its rows, separator and inset");
+  check(ui::menuHeight(menu, 3) == 80 + 3 * 3, "and each row grows with the text");
   check(ui::menuWidth(menu, [](std::string_view text) { return text.size() * 6; }) == 122,
         "menu width reserves the gutter and shortcut gap");
   check(tree.update(std::move(menu)), "menu declarations accepted");
@@ -705,6 +707,8 @@ void sliderForm() {
   form.build(*registry);
   form.select("apps.sliders");
   ui::Tree tree;
+  // A readout is as wide as its text, and at least 64, as a window's measure makes it.
+  tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
   tree.update(form.view());
   tree.layout(640, 480);
   auto speed = tree.find("apps.sliders.speed");
@@ -3052,6 +3056,100 @@ void richForm() {
 }
 
 // Lengths: fills share by weight, fixed and content lengths stay, and minimums and maximums hold.
+// Every height that holds a line of text grows with the text: by nothing at the default font, and
+// by how much taller a larger font's text is, the same at every scale.
+void textGrowth() {
+  for (uint32_t scale : {120u, 150u, 180u, 200u}) {
+    auto growth = [&](uint32_t size) {
+      auto faces = ui::Faces::open("Noto Sans", size, scale, false);
+      return faces ? faces->growth() : -1.0f;
+    };
+    check(growth(12) == 0 && growth(8) == 0, "the default font, or a smaller one, grows nothing");
+    check(growth(13) == 1 && growth(14) == 3 && growth(16) == 5 && growth(24) == 16,
+          "a larger font grows rows by the span its text adds, the same at every scale");
+  }
+  check(ui::textGrowth("Noto Sans", 14) == 3 && ui::textGrowth("No Such Family", 14) == 0,
+        "the growth for a family and size, without sizing faces");
+  if (auto faces = ui::Faces::open("Noto Sans", 12, 120, false)) {
+    SkFontMetrics metrics;
+    faces->text().font().getMetrics(&metrics);
+    check(std::abs(metrics.fDescent - metrics.fAscent - ui::Faces::kFittedSpan) < 0.01f,
+          "the metrics fit Noto Sans at 12 units");
+  }
+
+  constexpr float kGrowth = 3;
+  ui::Lifetime owner;
+  ui::State<bool> on(false);
+  ui::State<std::string> text("value"), choice("One"), count("1"), page("first");
+  ui::Table table;
+  table.columns = {{"name", "Name", ui::fill()}};
+  table.count = 40;
+  table.row = [](size_t index) { return ui::TableRow{.cells = {std::to_string(index)}}; };
+  auto files = ui::table("table", std::move(table));
+  files.height = 200;
+  auto heading = ui::label("heading", "Heading", ui::LabelStyle::Heading);
+  heading.height = ui::textHeight(26);
+  auto shown = ui::label("shown", "Shown");
+  shown.height = ui::textHeight(18 * 3, 3);
+  auto view = [&] {
+    return ui::column(
+        "root",
+        {std::move(heading), std::move(shown), ui::label("label", "Label"),
+         ui::paragraph("paragraph", "one two three four five six"),
+         ui::button("button", "Button", {owner.token(), [] {}}),
+         ui::checkbox("check", "Check", on.bind()), ui::field("captioned", "Caption", text.bind()),
+         ui::field("compact", "Compact", text.bind(), {.compact = true}),
+         ui::comboBox("combo", {"One", "Two", "Three"}, choice.bind()),
+         ui::spinBox("spin", "Count", count.bind(), {.minimum = 0, .maximum = 9}),
+         ui::tabs("tabs", {{"first", "First"}}, page.bind(), ui::label("page", "Page")),
+         std::move(files), ui::statusBar("status", {ui::label("cell", "Cell")})},
+        {.gap = 0, .inset = 0});
+  };
+  ui::Tree tree;
+  tree.measure([](std::string_view value) { return 8.0f * static_cast<float>(value.size()); });
+  tree.textGrowth(kGrowth);
+  check(tree.update(view()), "a column of controls declares");
+  tree.layout(160, 2000, 0);
+  auto height = [&](std::string_view key) {
+    const auto *node = tree.find(key);
+    return node ? node->bounds.height : -1;
+  };
+  check(height("label") == 18 + kGrowth && height("check") == 18 + kGrowth,
+        "a label's line and a check box's row grow");
+  check(height("paragraph") == 2 * (18 + kGrowth), "as does each line of a paragraph");
+  check(height("button") == 22 + kGrowth && height("compact") == 22 + kGrowth &&
+            height("combo") == 22 + kGrowth && height("spin") == 22 + kGrowth &&
+            height("status") == ui::kStatusBarHeight + kGrowth,
+        "push buttons, fields, combo and spin boxes and status bars grow");
+  check(height("captioned") == 18 + 4 + 22 + 2 * kGrowth,
+        "a captioned field's caption and box each grow");
+  check(height("heading") == 26 + kGrowth && height("shown") == 3 * (18 + kGrowth),
+        "a text height grows by the growth for each line it holds");
+  auto strip = ui::TabStrip::of(tree, *tree.find("tabs"));
+  check(strip.strip.height == ui::TabStrip::kStrip + kGrowth &&
+            strip.tabs.front().height == ui::TabStrip::kStrip + kGrowth,
+        "a tab control's strip grows");
+  auto geometry = ui::TableGeometry::of(*tree.find("table"));
+  check(geometry.header.height == ui::TableGeometry::kHeader + kGrowth &&
+            geometry.rowHeight == ui::TableGeometry::kRow + kGrowth &&
+            geometry.row(1).y == geometry.body.y + geometry.rowHeight,
+        "a table's header and rows grow");
+  check(geometry.rowAt(geometry.body.x + 4, geometry.body.y + 18 + kGrowth / 2) == 0,
+        "and a point is on the row drawn there");
+
+  // Open, the combo box's rows grow, and so does a menu's.
+  tree.focusOn(tree.find("combo")->id);
+  tree.key(ui::Key::Space);
+  auto list = ui::ComboBox::list(tree);
+  check(list.shown && list.rowHeight == ui::DropDown::kRow + kGrowth &&
+            list.row(1).y == list.row(0).y + ui::DropDown::kRow + kGrowth,
+        "an open combo box's rows grow");
+  auto menu = ui::menu("menu", {ui::menuItem("first", "First", {}), ui::separator("rule"),
+                                ui::menuItem("second", "Second", {})});
+  check(ui::menuHeight(menu, kGrowth) == ui::menuHeight(menu, 0) + 2 * kGrowth,
+        "a menu's rows grow, and its separators do not");
+}
+
 void lengths() {
   ui::Tree tree;
   auto a = ui::label("a", "A");
@@ -4851,7 +4949,7 @@ void previewPaneGiven() {
       {.decode = [&](std::string, files::Decoding decoding,
                      uint64_t request) { asked.emplace_back(decoding, request); },
        .ask = [&](uint64_t, files::Asking asking) { askings.push_back(asking); }});
-  pane.give({800, 600 + ui::kStatusBarHeight}, 2);
+  pane.give({800, 600 + ui::kStatusBarHeight}, 2, 0);
   files::Item photo;
   photo.name = "photo.png";
   photo.path = "/Pictures/photo.png";
@@ -4883,7 +4981,7 @@ void previewPaneGiven() {
   check(!tree.find("about") && asked.size() == 2 && asked[1].first.height == 1244 &&
             asked[1].first.settle,
         "bare, it has no status line, and decodes for the room it leaves");
-  pane.give({1000, 700}, 2);
+  pane.give({1000, 700}, 2, 0);
   check(asked.size() == 3 && asked[2].first.width == 2000 && asked[2].first.height == 1400 &&
             pane.wants(asked[2].second) && !pane.wants(asked[1].second),
         "given another size, it decodes for that, superseding the decode before");
@@ -4988,7 +5086,7 @@ void previewPaneOwned() {
       {.decode = [&](std::string, files::Decoding, uint64_t request) { asked.push_back(request); },
        .ask = [&](uint64_t, files::Asking asking) { askings.push_back(asking); },
        .controls = false});
-  pane.give({800, 600}, 1);
+  pane.give({800, 600}, 1, 0);
   ui::Lifetime owner;
   ui::Tree tree;
   auto lay = [&] {
@@ -5365,7 +5463,7 @@ int tests(const char *output) {
         shell::menuView(item.state.menus.front(), model.lifetime.token(),
                         [&](const bar::Entry &entry) { chosen.push_back(entry.identifier); }, {});
     auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
-    auto [width, height] = shell::menuSize(item.state.menus.front(), menu, measure);
+    auto [width, height] = shell::menuSize(item.state.menus.front(), menu, measure, 0);
     tree.update(std::move(menu));
     tree.layout(width, height);
     check(tree.semantics("home")->checked == ui::CheckState::On &&
@@ -5379,7 +5477,7 @@ int tests(const char *output) {
     item.state.menus.front().rows = 16;
     std::tie(width, height) = shell::menuSize(
         item.state.menus.front(),
-        shell::menuView(item.state.menus.front(), model.lifetime.token(), {}, {}), measure);
+        shell::menuView(item.state.menus.front(), model.lifetime.token(), {}, {}), measure, 0);
     check(height == std::min(shell::kMenuHeight,
                              2 * ui::MenuMetrics::kInset + 16 * ui::MenuMetrics::kRow),
           "a menu that grows opens with the room it asks for, up to the most a menu takes");
@@ -5403,7 +5501,7 @@ int tests(const char *output) {
       return shell::formView(form, owner.token(), [&] { ++submitted; }, [] {}, [] {});
     };
     auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
-    auto height = shell::formHeight(view(), measure);
+    auto height = shell::formHeight(view(), measure, 0);
     ui::Tree tree;
     tree.measure(measure);
     tree.update(view());
@@ -5670,7 +5768,7 @@ int tests(const char *output) {
     int moves = 0;
     std::vector<std::string> toggled;
     auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
-    auto [width, height] = shell::levelSize(item.state.level, measure);
+    auto [width, height] = shell::levelSize(item.state.level, measure, 0);
     check(width >= 8 * 4 + 22 + 2 * shell::kPadding && height == shell::kLevelHeight + 22,
           "a level's surface fits its value and each toggle");
     ui::Tree tree;
@@ -6405,6 +6503,7 @@ int tests(const char *output) {
   listBoxes();
   richForm();
   lengths();
+  textGrowth();
   flows();
   cursors();
   appearance();

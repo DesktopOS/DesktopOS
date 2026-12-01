@@ -53,7 +53,8 @@ public:
   bool asking() const { return dialog_ != nullptr; }
 
   // The dialog as it now is, while asking().
-  ui::Popup dialog();
+  // `growth` is the text's (Fonts::growth), which each of its rows adds to its height.
+  ui::Popup dialog(float growth);
 
   // Learns again which folders are shares' mount points, from the namespace's mounts.
   void refresh();

@@ -339,12 +339,11 @@ public:
   // in the caption the compositor draws around it.
   //
   // Menu rows share a selection gutter; a separator sets New Workspace apart from the actions on
-  // the one shown.
+  // the one shown. The menu is as tall as ui::menuHeight makes its rows.
   static constexpr float kWorkspacesWidth = 180;
-  static constexpr float kWorkspacesHeight =
-      2 * ui::MenuMetrics::kInset + 4 * ui::MenuMetrics::kRow + ui::MenuMetrics::kSeparator;
 
-  // The rename dialog: the field over a row of buttons.
+  // The rename dialog: the field over a row of buttons, at the default font; the field and buttons
+  // each grow with the text.
   static constexpr float kRenameWidth = 260;
   static constexpr float kRenameHeight = 2 * kPadding + 22 + 4 + 22;
 

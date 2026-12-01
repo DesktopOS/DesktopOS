@@ -1623,7 +1623,7 @@ private:
     }
     if (field.type == "object") {
       auto heading = label(field.key, field.title, LabelStyle::Heading);
-      heading.height = 26;
+      heading.height = textHeight(26);
       into.push_back(std::move(heading));
       return;
     }
@@ -1734,7 +1734,7 @@ private:
                            }});
       track.width = fill().atMost(kControl);
       auto readout = label(id + "-value", field.content.get() + unitOf(*schema, false));
-      readout.width = 64;
+      readout.width = content().atLeast(64);
       into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
                               {std::move(track), std::move(readout)}));
       return;
@@ -1822,10 +1822,11 @@ private:
                         }};
     };
     auto rowsBox = listBox(id, std::move(rows), field.row.bind());
-    rowsBox.height = 92;
+    // Five rows inside its frame, each growing with the text.
+    rowsBox.height = textHeight(92, 5);
     rowsBox.width = fill();
     auto wide = [](Element element) {
-      element.width = 88;
+      element.width = content().atLeast(88);
       return element;
     };
     auto buttons = column(
@@ -2042,7 +2043,7 @@ private:
   void mapControl(Map &map, std::vector<ui::Element> &into) {
     using namespace ui;
     auto heading = label(map.key, map.title, LabelStyle::Heading);
-    heading.height = 26;
+    heading.height = textHeight(26);
     into.push_back(std::move(heading));
     auto named = map.noun;
     named[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(named[0])));

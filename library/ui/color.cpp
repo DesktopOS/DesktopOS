@@ -180,8 +180,9 @@ public:
       p.ring({x - 1, shown.hue.y + 1, 3, std::max(0.0f, shown.hue.height - 2)}, 0xffffff, 0xffffff);
     }
     float help = shown.hue.y + shown.hue.height + 6;
-    p.text("Arrows: saturation / brightness", shown.panel.x + 8, help, 18, colors.text);
-    p.text("Ctrl+Left/Right: hue", shown.panel.x + 8, help + 18, 18, colors.text);
+    float line = 18 + tree.textGrowth();
+    p.text("Arrows: saturation / brightness", shown.panel.x + 8, help, line, colors.text);
+    p.text("Ctrl+Left/Right: hue", shown.panel.x + 8, help + line, line, colors.text);
   }
 
   bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const override {
@@ -255,8 +256,8 @@ public:
     return tree.overlayHosted() || stateOf<ColorState>(node)->drag != ColorState::Drag::None;
   }
   // A popup hangs below the swatch, the panel's size, so the panel can leave the window.
-  std::optional<OverlayPopup> overlayPopup(const Tree &, const Node &node) const override {
-    return OverlayPopup{node.bounds, kWidth, kHeight};
+  std::optional<OverlayPopup> overlayPopup(const Tree &tree, const Node &node) const override {
+    return OverlayPopup{node.bounds, kWidth, height(tree)};
   }
   void closed(Tree &tree, Node &node) const override {
     auto &state = *stateOf<ColorState>(node);
@@ -286,7 +287,7 @@ public:
     } else {
       auto window = tree.area();
       width = std::min(kWidth, window.width);
-      height = std::min(kHeight, window.height);
+      height = std::min(PickerControl::height(tree), window.height);
       x = std::clamp(node.bounds.x, 0.0f, window.width - width);
       float below = node.bounds.y + node.bounds.height;
       y = below + height <= window.height ? below : node.bounds.y - height;
@@ -294,7 +295,9 @@ public:
     }
     result.shown = true;
     result.panel = {x, y, width, height};
-    float inside = std::max(0.0f, width - 16), spectrumHeight = std::max(0.0f, height - 78);
+    // Below the spectrum: the hue strip, then two lines of help, which grow with the text.
+    float inside = std::max(0.0f, width - 16),
+          spectrumHeight = std::max(0.0f, height - 78 - 2 * tree.textGrowth());
     result.spectrum = {x + 8, y + 8, inside, spectrumHeight};
     result.hue = {x + 8, y + 16 + spectrumHeight, inside,
                   std::clamp(height - spectrumHeight - 24, 0.0f, 16.0f)};
@@ -303,7 +306,9 @@ public:
   }
 
 private:
+  // The panel at the default font; its help lines grow with the text.
   static constexpr float kWidth = 220, kHeight = 206;
+  static float height(const Tree &tree) { return kHeight + 2 * tree.textGrowth(); }
 
   static bool moved(const ColorHSV &before, const ColorHSV &after) {
     return before.hue != after.hue || before.saturation != after.saturation ||

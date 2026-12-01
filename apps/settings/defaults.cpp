@@ -16,12 +16,12 @@
 namespace desktop::settings {
 namespace {
 
-// How wide a section of the page grows, as the other pages' do, how tall a table's row is, and how
-// much its frame adds.
+// How wide a section of the page grows, as the other pages' do, how tall a table's row is at the
+// default font, and how much its frame adds. A table's header and rows grow with the text.
 constexpr float kWidest = 640;
 constexpr float kRow = 18;
 constexpr float kFrame = 4;
-// The caption before each table's drop-down.
+// The caption before each table's drop-down, at least, so they line up while their text fits.
 constexpr float kCaptionWidth = 80;
 // What a type opens with when the types beneath it open with different applications.
 constexpr const char *kSeveral = "Several";
@@ -363,7 +363,7 @@ ui::Element DefaultsPage::typesView() {
   };
   auto shown = ui::table("defaults-types", std::move(table));
   shown.label = "Types of file";
-  shown.height = fixed(kRow * 11 + kFrame);
+  shown.height = textHeight(kRow * 11 + kFrame, 11);
   return column("defaults-files", {label("defaults-files-heading", "Files", LabelStyle::Heading),
                                    std::move(shown), chooser(files_, "defaults-types")});
 }
@@ -389,7 +389,8 @@ ui::Element DefaultsPage::schemesView() {
   auto shown = ui::table("defaults-schemes", std::move(table));
   shown.label = "Links";
   auto rows = std::clamp<size_t>(links_.rows.size(), 2, 6);
-  shown.height = fixed(kRow * static_cast<float>(1 + rows) + kFrame);
+  shown.height =
+      textHeight(kRow * static_cast<float>(1 + rows) + kFrame, static_cast<float>(1 + rows));
   return column("defaults-links", {label("defaults-links-heading", "Links", LabelStyle::Heading),
                                    std::move(shown), chooser(links_, "defaults-schemes")});
 }
@@ -406,7 +407,7 @@ ui::Element DefaultsPage::chooser(Table &table, const std::string &key) {
     names.push_back(table.application.get());
   }
   auto caption = label(key + "-caption", "Open with");
-  caption.width = fixed(kCaptionWidth);
+  caption.width = content().atLeast(kCaptionWidth);
   auto choice =
       comboBox(key + "-application", std::move(names), table.application.bind(),
                {lifetime_.token(), [this, &table] { choose(table, table.application.get()); }});

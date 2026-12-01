@@ -45,7 +45,8 @@ struct Look {
   bool radio = false;
 };
 
-// The heights of a row and of a separator, in logical units.
+// The heights of a row, at the default font, and of a separator, in logical units. A row grows with
+// the text (Tree::textGrowth).
 inline constexpr float kRowHeight = 26;
 inline constexpr float kSeparatorHeight = 9;
 
@@ -75,8 +76,8 @@ public:
     activate(tree, node);
     return true;
   }
-  ui::Size measure(const ui::Tree &, const ui::Node &, ui::Constraints) const override {
-    return {0, kRowHeight};
+  ui::Size measure(const ui::Tree &tree, const ui::Node &, ui::Constraints) const override {
+    return {0, kRowHeight + tree.textGrowth()};
   }
 
   std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
@@ -365,15 +366,16 @@ private:
   std::function<bool(float)> wheel_;
 };
 
-// One row of the launcher's list. `chosen` runs when it is clicked; `wheel` scrolls the list.
+// One row of the launcher's list, `height` tall: kRowHeight and the text's growth. `chosen` runs
+// when it is clicked; `wheel` scrolls the list.
 inline ui::Element row(std::string key, Look look, ui::Action chosen,
-                       std::function<bool(float)> wheel) {
+                       std::function<bool(float)> wheel, float height = kRowHeight) {
   ui::Element element;
   element.key = std::move(key);
   element.label = look.name;
   element.enabled = !look.disabled;
   element.action = std::move(chosen);
-  element.height = kRowHeight;
+  element.height = height;
   element.control = std::make_shared<const RowControl>(std::move(look), std::move(wheel));
   return element;
 }

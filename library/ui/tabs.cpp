@@ -52,7 +52,7 @@ public:
                         : 0.0f;
       height = tree.preferred(node.children.front(), width).height;
     }
-    return {0, TabStrip::kStrip - 1 + around + height};
+    return {0, TabStrip::kStrip + tree.textGrowth() - 1 + around + height};
   }
   void arrange(Tree &tree, Node &node) const override {
     if (node.children.empty()) {
@@ -186,12 +186,14 @@ private:
     p.box({r.x, r.y + 1, 1, r.height - 1}, colors.highlight);
     p.box({r.x + 1, r.y, std::max(0.0f, r.width - 2), 1}, colors.highlight);
     p.box({r.x + r.width - 1, r.y + 1, 1, r.height - 1}, colors.raiseShadow);
+    // A title is on a line the height of the tabs behind the chosen one.
     float row = chosen ? r.y + 1 : r.y;
+    float line = chosen ? r.height - 3 : r.height;
     float width = p.width(title);
     float x = r.x + std::max(TabStrip::kPadding, std::round((r.width - width) / 2));
     SkAutoCanvasRestore clipped(&p.canvas, true);
     p.canvas.clipRect(SkRect::MakeXYWH(r.x + 1, r.y + 1, std::max(0.0f, r.width - 2), r.height));
-    p.label(title, x, row, 19, available);
+    p.label(title, x, row, line, available);
   }
 
   // Writes the binding and runs the action, if that changes which is chosen. The action runs
@@ -234,8 +236,9 @@ TabStrip TabStrip::of(const Tree &tree, const Node &tabs) {
     return result;
   }
   const auto b = tabs.bounds;
-  result.strip = {b.x, b.y, b.width, kStrip};
-  result.page = {b.x, b.y + kStrip - 1, b.width, std::max(0.0f, b.height - kStrip + 1)};
+  const float strip = kStrip + tree.textGrowth();
+  result.strip = {b.x, b.y, b.width, strip};
+  result.page = {b.x, b.y + strip - 1, b.width, std::max(0.0f, b.height - strip + 1)};
   result.content = inset(result.page, 1 + kMargin);
   const auto &pages = control->pages();
   std::vector<float> widths;
@@ -251,9 +254,9 @@ TabStrip TabStrip::of(const Tree &tree, const Node &tabs) {
   for (size_t i = 0; i < pages.size(); ++i) {
     float width = std::floor(widths[i] * squeeze);
     if (i == result.chosen) {
-      result.tabs.push_back({x - 2, b.y, width + 4, kStrip});
+      result.tabs.push_back({x - 2, b.y, width + 4, strip});
     } else {
-      result.tabs.push_back({x, b.y + 2, width, kStrip - 3});
+      result.tabs.push_back({x, b.y + 2, width, strip - 3});
     }
     x += width;
   }

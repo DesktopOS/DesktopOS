@@ -182,11 +182,13 @@ public:
     return true;
   }
 
-  void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
+  void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
              const ui::Shown &) const override {
     auto b = node.bounds;
     p.box(b, p.colors.desktop);
     p.sink(b);
+    // A display's title is a line of text, as tall as the text makes one.
+    const float line = 18 + tree.textGrowth();
     const auto *state = ui::stateOf<ArrangementState>(node);
     auto fit = ArrangementFit::of(displays_, b);
     auto drawOne = [&](size_t index, bool dragged) {
@@ -203,8 +205,8 @@ public:
       if (p.width(title) > r.width - 8) {
         title = number;
       }
-      if (p.width(title) <= r.width - 4 && r.height >= 18) {
-        p.text(title, r.x + (r.width - p.width(title)) / 2, r.y + (r.height - 18) / 2, 18, ink);
+      if (p.width(title) <= r.width - 4 && r.height >= line) {
+        p.text(title, r.x + (r.width - p.width(title)) / 2, r.y + (r.height - line) / 2, line, ink);
       }
     };
     auto dragging = state ? state->dragging : std::nullopt;

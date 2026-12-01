@@ -116,33 +116,34 @@ void Shares::ask() {
   }
 }
 
-ui::Popup Shares::dialog() {
+ui::Popup Shares::dialog(float growth) {
   auto cancel = ui::Action{lifetime_.token(), [this] {
                              dialog_.reset();
                              changed();
                            }};
   // Each step is a dialog of its own, sized for what it holds, since a dialog keeps the size it
   // opened with; the next opens as the last closes. The heights allow a line more than the step's
-  // text takes at its shortest, for a long server name or message.
+  // text takes at its shortest, for a long server name or message, and grow with the text for each
+  // line and row: the address and login steps have nine, the choice the shares and four more.
   ui::Element content;
   float height = 0;
   std::string step;
   switch (dialog_->step) {
   case Step::kAddress:
     content = addressView();
-    height = 222;
+    height = 222 + 9 * growth;
     step = "address";
     break;
   case Step::kLogin:
     content = loginView();
-    height = 222;
+    height = 222 + 9 * growth;
     step = "login";
     break;
   case Step::kChoice:
     content = choiceView();
     height = (dialog_->shares.size() > kMostRadioButtons)
-                 ? 134
-                 : 108 + 22 * static_cast<float>(dialog_->shares.size());
+                 ? 134 + 5 * growth
+                 : 108 + (22 + growth) * static_cast<float>(dialog_->shares.size()) + 4 * growth;
     step = "choice";
     break;
   }

@@ -32,7 +32,7 @@ public:
     // In the face it is drawn in, which Tree::measureStyle gives for the styles that have their
     // own: tabular figures can be wider than a font's default ones.
     float width = tree.measurer() ? std::ceil(tree.measureStyled(style_, e.label)) : 0;
-    auto line = style_ == LabelStyle::Display ? kDisplayLine : kLine;
+    auto line = lineHeight(tree);
     if (!wrap_ || !std::isfinite(constraints.maxWidth)) {
       return {width, line};
     }
@@ -50,7 +50,7 @@ public:
       return;
     }
     // Broken with the tree's measure, as measure broke it, so the lines are the ones it counted.
-    auto height = style_ == LabelStyle::Display ? kDisplayLine : kLine;
+    auto height = lineHeight(tree);
     float top = node.bounds.y;
     for (auto line : wrapLines(e.label, node.bounds.width, [&](std::string_view text) {
            return tree.measureStyled(style_, text);
@@ -61,8 +61,13 @@ public:
   }
 
 private:
+  // A line is 18 units, and grows with the text; display text is twice the size, on lines twice as
+  // tall.
   static constexpr float kLine = 18;
-  static constexpr float kDisplayLine = 2 * kLine;
+  float lineHeight(const Tree &tree) const {
+    auto line = kLine + tree.textGrowth();
+    return style_ == LabelStyle::Display ? 2 * line : line;
+  }
   LabelStyle style_;
   bool wrap_;
 };
@@ -96,10 +101,12 @@ public:
     result.isDefault = default_;
     return result;
   }
-  // As wide as its label plus 8 either side, and at least 72, once there is a text measure.
+  // As wide as its label plus 8 either side, and at least 72, once there is a text measure, and
+  // 22 tall, growing with the text.
   Size measure(const Tree &tree, const Node &node, Constraints) const override {
     const auto &measure = tree.measurer();
-    return {measure ? std::max(72.0f, std::ceil(measure(node.element.label)) + 16) : 0, 22};
+    return {measure ? std::max(72.0f, std::ceil(measure(node.element.label)) + 16) : 0,
+            22 + tree.textGrowth()};
   }
   // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press has
   // a darkShadow rule instead, with the raise or sink one unit inside it. In a flat palette it is a
@@ -347,10 +354,11 @@ private:
 // units after it, and focus drawn around the label.
 class IndicatorControl : public HeldControl {
 public:
-  // The indicator and its label, with room for the label's focus rule, on an 18-unit row.
+  // The indicator and its label, with room for the label's focus rule, on an 18-unit row that
+  // grows with the text.
   Size measure(const Tree &tree, const Node &node, Constraints) const override {
     const auto &measure = tree.measurer();
-    return {measure ? std::ceil(measure(node.element.label)) + 22 : 0, 18};
+    return {measure ? std::ceil(measure(node.element.label)) + 22 : 0, 18 + tree.textGrowth()};
   }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
@@ -565,8 +573,8 @@ public:
     return result;
   }
   const std::string &shortcut() const { return shortcut_; }
-  Size measure(const Tree &, const Node &, Constraints) const override {
-    return {0, MenuMetrics::kRow};
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    return {0, MenuMetrics::kRow + tree.textGrowth()};
   }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
@@ -687,10 +695,10 @@ Element separator(std::string key) {
   static const auto made = std::make_shared<const SeparatorControl>();
   return named(std::move(key), {}, made);
 }
-float menuHeight(const Element &menu) {
+float menuHeight(const Element &menu, float growth) {
   float height = 2 * MenuMetrics::kInset;
   for (const auto &item : menu.children) {
-    height += item.role() == Role::Separator ? MenuMetrics::kSeparator : MenuMetrics::kRow;
+    height += item.role() == Role::Separator ? MenuMetrics::kSeparator : MenuMetrics::kRow + growth;
   }
   return height;
 }

@@ -17,7 +17,8 @@ namespace desktop::settings {
 namespace {
 
 // How wide a section of the page grows, so that a button stays near the line it acts on, how tall a
-// row of the table is, how many it shows before it scrolls, and how much its frame adds.
+// row of the table is at the default font, how many it shows before it scrolls, and how much its
+// frame adds. Its header and rows grow with the text.
 constexpr float kWidest = 640;
 constexpr float kRow = 18;
 constexpr size_t kRows = 8;
@@ -131,7 +132,8 @@ ui::Element PrivacyPage::table() {
   auto shown = ui::table("privacy-applications", std::move(table));
   shown.label = "Applications";
   auto rows = std::clamp<size_t>(rows_.size(), 3, kRows);
-  shown.height = fixed(kRow * static_cast<float>(1 + rows) + kFrame);
+  shown.height =
+      textHeight(kRow * static_cast<float>(1 + rows) + kFrame, static_cast<float>(1 + rows));
   return shown;
 }
 

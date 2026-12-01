@@ -378,7 +378,7 @@ void PreviewPane::bare(bool bare) {
   redecode();
 }
 
-float PreviewPane::below() const { return bare_ ? 0.0f : kStatusBarHeight; }
+float PreviewPane::below() const { return bare_ ? 0.0f : kStatusBarHeight + growth_; }
 
 // The status line under what is shown, holding `cells` and, where the owner offers it, the Full
 // Screen button, or nothing for a bare pane.
@@ -404,18 +404,21 @@ void PreviewPane::ungive() {
   sized_.reset();
 }
 
-void PreviewPane::give(Size size, float scale) {
+void PreviewPane::give(Size size, float scale, float growth) {
   scale = scale > 0 ? scale : 1.0f;
   if (size.width <= 0 || size.height <= 0 ||
-      (given_ && given_->width == size.width && given_->height == size.height && scale_ == scale)) {
+      (given_ && given_->width == size.width && given_->height == size.height && scale_ == scale &&
+       growth_ == growth)) {
     return;
   }
   given_ = size;
   scale_ = scale;
+  growth_ = growth;
   redecode();
 }
 
 Size PreviewPane::fit(const Room &room) {
+  growth_ = room.growth;
   // In whole units, held to the room.
   auto held = [&room](float width, float height) {
     return Size{std::ceil(std::min(width, room.width)), std::ceil(std::min(height, room.height))};
@@ -431,14 +434,15 @@ Size PreviewPane::fit(const Room &room) {
     auto picture = preview_.image
                        ? std::min(kCoverSide, static_cast<float>(preview_.image->height()) / scale)
                        : kIconSide;
-    auto height =
-        2 * kSoundInset + picture + kSoundGap + 20 + kSoundGap + 18 + kSoundGap + 24 + below();
+    // Each of the title, the artist and the controls grows with the text.
+    auto height = 2 * kSoundInset + picture + kSoundGap + 20 + kSoundGap + 18 + kSoundGap + 24 +
+                  3 * growth_ + below();
     size = held(kSoundWidth, height);
   } else if (item_ && preview_.status == Preview::Status::Decoded &&
              preview_.kind == Preview::Kind::Listing) {
     // Every entry where there is room, under the table's header and over the status line.
     auto rows = static_cast<float>(std::max<size_t>(preview_.entries.size(), 3));
-    size = held(kListingWidth, kListingHeader + rows * kListingRow + below());
+    size = held(kListingWidth, kListingHeader + growth_ + rows * (kListingRow + growth_) + below());
   } else if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
     // A pixel to a device pixel, made smaller to fit, keeping its proportions; a film wide and tall
     // enough for its controls over it.

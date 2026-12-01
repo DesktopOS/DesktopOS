@@ -214,7 +214,7 @@ public:
   ui::Size measure(const ui::Tree &tree, const ui::Node &node, ui::Constraints) const override {
     const auto &measure = tree.measurer();
     auto width = measure ? std::ceil(measure(node.element.label)) + 2 * kInset : 0;
-    return {std::min(width, kMaximum), 22};
+    return {std::min(width, kMaximum), 22 + tree.textGrowth()};
   }
   void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
              const ui::Shown &given) const override {
@@ -267,12 +267,12 @@ public:
     }
     const auto &measure = tree.measurer();
     if (!measure) {
-      return {0, 22};
+      return {0, 22 + tree.textGrowth()};
     }
     auto width = kPicture + 2 * kInset + kGap + std::ceil(measure(node.element.label));
     auto most =
         std::isfinite(constraints.maxWidth) ? std::floor(constraints.maxWidth / 4) : kMaximum;
-    return {std::max(22.0f, std::min({width, kMaximum, most})), 22};
+    return {std::max(22.0f, std::min({width, kMaximum, most})), 22 + tree.textGrowth()};
   }
   void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
              const ui::Shown &shown) const override {

@@ -333,11 +333,17 @@ private:
       edge.setColor(drawing::opaque(colors.latched));
       canvas.drawRect(SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale),
                       edge);
-      // In the space between the left of the bar and the right, when it fits there.
+      // In the space between the left of the bar and the right, when it fits there, centered on
+      // its ink above the rule as the bar's labels are.
       if (const auto *gap = host.tree().find("gap"); gap && !status_.empty()) {
         auto x = static_cast<int>(gap->bounds.x) + 8;
         if (faces.measure(status_) <= gap->bounds.width - 16) {
-          faces.text().draw(canvas, status_, x * scale, 19 * scale, drawing::opaque(colors.text));
+          const auto &metrics = faces.text().metrics();
+          auto ink = static_cast<float>(metrics.ascent + metrics.descent);
+          auto baseline = (rule * scale - ink) / 2 + static_cast<float>(metrics.ascent);
+          faces.text().draw(canvas, status_, static_cast<int32_t>(std::lround(x * scale)),
+                            static_cast<int32_t>(std::lround(baseline)),
+                            drawing::opaque(colors.text));
         }
       }
     };
@@ -946,8 +952,10 @@ private:
                                 invalidate();
                                 executor_.spawn(activateItem(item, entry.identifier));
                               });
+    // A row of a control's height, or two with actions, each growing with the text.
+    auto row = 22 + fonts_.growth();
     auto popup = ui::hud("notice", std::move(content), actions ? kActionNoticeWidth : kNoticeWidth,
-                         actions ? 2 * 22 + 8 + 2 * kPadding : 22 + 2 * kPadding,
+                         actions ? 2 * row + 8 + 2 * kPadding : row + 2 * kPadding,
                          ui::HudPlace::Notification, {model_.lifetime.token(), [this] {
                                                         notice_.reset();
                                                         invalidate();
@@ -1771,8 +1779,8 @@ private:
     auto content = ui::row("guide", std::move(columns), {.gap = kGap, .alignTop = true});
     auto popup =
         ui::hud("guide", std::move(content), count * kColumn + (count - 1) * kGap + 2 * kPadding,
-                static_cast<float>(rows + 1) * kRow + 2 * kPadding, ui::HudPlace::Launcher,
-                {model_.lifetime.token(), [this] { hideGuide(); }});
+                static_cast<float>(rows + 1) * (kRow + fonts_.growth()) + 2 * kPadding,
+                ui::HudPlace::Launcher, {model_.lifetime.token(), [this] { hideGuide(); }});
     popup.title = "Keys";
     popup.padding = kPadding;
     popup.colors = surfaceColors_;
@@ -1954,9 +1962,11 @@ private:
     if (!hints_) {
       return;
     }
-    constexpr float kHeight = 16, kInset = 3;
+    constexpr float kInset = 3;
     constexpr uint32_t kFace = 0x00ffe375, kRule = 0x00404040, kInk = 0x00000000,
                        kTyped = 0x00807050;
+    // 16 units tall, growing with the text.
+    const float kHeight = 16 + faces.growth();
     SkAutoCanvasRestore restore(&canvas, true);
     float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
     canvas.scale(scale, scale);
@@ -2402,6 +2412,7 @@ private:
   // which ends above the bottom of the screen.
   ui::Popup launcherPopup(ui::WindowHost &bar) {
     auto *shown = bar.popup("launcher");
+    launcher_.textGrowth(fonts_.growth());
     auto content = launcher_.content(shown ? shown->window().configuration().height : 0);
     auto popup =
         ui::hud("launcher", std::move(content), launcher_.width(), launcher_.height(),
@@ -2508,18 +2519,20 @@ private:
     ui::Id anchor = "bar";
     ui::Element content;
     auto *item = itemOf(kind == Surface::Form ? form_.service : shownItem_);
+    // Rows and controls grow with the text, and the surfaces holding them with them.
+    const float growth = fonts_.growth();
     switch (kind) {
     case Surface::Workspaces:
       content = model_.workspacesView(menuWorkspace_);
       width = std::max(Model::kWorkspacesWidth, ui::menuWidth(content, model_.measure));
-      height = Model::kWorkspacesHeight;
+      height = ui::menuHeight(content, growth);
       title = "Workspaces";
       id = "workspace-menu";
       anchor = Model::workspaceKey(menuWorkspace_);
       break;
     case Surface::Rename:
       width = Model::kRenameWidth;
-      height = Model::kRenameHeight;
+      height = Model::kRenameHeight + 2 * growth;
       title = "Rename Workspace";
       id = "rename";
       content = model_.renameView();
@@ -2532,7 +2545,7 @@ private:
       content = menuView(*menu, model_.lifetime.token(),
                          [this, item](const bar::Entry &entry) { chooseEntry(*item, entry); },
                          {model_.lifetime.token(), [this] { closeSurface(); }});
-      std::tie(width, height) = menuSize(*menu, content, model_.measure);
+      std::tie(width, height) = menuSize(*menu, content, model_.measure, growth);
       title = item->state.name;
       id = item->service + ":" + menu->identifier;
       anchor = item->service;
@@ -2546,7 +2559,7 @@ private:
           *item, model_.lifetime.token(), [this, item] { levelMoved(*item); },
           [this, item](const std::string &toggle) { toggled(*item, toggle); },
           [this, item] { chose(*item); }, model_.measure);
-      std::tie(width, height) = levelSize(item->state.level, model_.measure);
+      std::tie(width, height) = levelSize(item->state.level, model_.measure, growth);
       title = item->state.name;
       id = item->service + ":level";
       anchor = item->service;
@@ -2559,7 +2572,7 @@ private:
           form_, model_.lifetime.token(), [this] { submitForm(); }, [this] { closeSurface(); },
           [this] { invalidate(); });
       width = kFormWidth;
-      height = formHeight(content, model_.measure);
+      height = formHeight(content, model_.measure, growth);
       title = form_.form.title;
       id = formId();
       break;
@@ -2617,9 +2630,9 @@ private:
     invalidate();
   }
 
-  // The panel height, the compositor's reservation; see apps/shell/README.md. The panel is 22-unit
-  // controls with 3 above and below, then a one-unit rule along its bottom edge.
-  static constexpr float kBarHeight = 29;
+  // The panel is 22-unit controls, which grow with the text, with 3 above and below, then a
+  // one-unit rule along its bottom edge. Its height is the compositor's to give, which reserves
+  // that much; see apps/shell/README.md.
   static constexpr float kRule = 1;
   static constexpr float kBarPadding = 3;
 

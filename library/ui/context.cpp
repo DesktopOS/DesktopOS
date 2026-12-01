@@ -15,8 +15,9 @@ ContextMenu::ContextMenu(const Tree &owner, float x, float y, std::vector<Elemen
   }
   auto menu = ui::menu("context-menu", std::move(items),
                        {lifetime_.token(), [this] { dismissed_ = true; }});
-  at_ = {x, y, menuWidth(menu, owner.measurer()), menuHeight(menu)};
+  at_ = {x, y, menuWidth(menu, owner.measurer()), menuHeight(menu, owner.textGrowth())};
   tree_.measure(owner.measurer());
+  tree_.textGrowth(owner.textGrowth());
   tree_.update(std::move(menu));
 }
 

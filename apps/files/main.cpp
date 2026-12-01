@@ -281,7 +281,7 @@ private:
       root.popups.push_back(openWithDialog());
     }
     if (shares_.asking()) {
-      root.popups.push_back(shares_.dialog());
+      root.popups.push_back(shares_.dialog(fonts_.growth()));
     }
     if (organizer_.asking()) {
       root.popups.push_back(organizer_.question());
@@ -462,8 +462,9 @@ private:
                    ui::defaultButton("open", "Open", {lifetime_.token(), [this] { openChosen(); }}),
                    ui::button("keep", "Cancel", cancel)}));
     // The question, a row for each application, the check box and the buttons, with a line to spare
-    // for a name long enough to wrap the question.
-    auto height = 100 + 22 * static_cast<float>(choosing_->handlers.size());
+    // for a name long enough to wrap the question; each line and row grows with the text.
+    auto handlers = static_cast<float>(choosing_->handlers.size());
+    auto height = 100 + 22 * handlers + (handlers + 4) * fonts_.growth();
     auto dialog = ui::dialog("open-with", "Open With", ui::column("choices", std::move(rows)), 380,
                              height, cancel);
     dialog.focus = true;
