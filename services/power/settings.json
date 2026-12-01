@@ -59,6 +59,13 @@
       "description": "Sleep suspends the machine to memory until the lid opens or the power button is pressed, if every device can sleep; otherwise the screen goes dark instead. Blank only turns the screen off, and leaves everything running.",
       "default": "sleep",
       "x-ui-enum-titles": ["Sleep", "Turn the screen off"]
+    },
+    "performance": {
+      "enum": ["performance", "balanced", "efficiency"],
+      "title": "Processor",
+      "description": "How the processor trades speed for battery life. Balanced favors speed while plugged in and battery life on battery. Drawing on screen runs fast whatever this says.",
+      "default": "balanced",
+      "x-ui-enum-titles": ["Fastest", "Balanced", "Longest battery life"]
     }
   }
 }

@@ -122,6 +122,10 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
         .quantumStart = std::min(entry.quantumStart, now),
         .ipiCalls = entry.block->ipiCalls.load(std::memory_order_relaxed),
         .performanceState = entry.block->performance.reported.load(std::memory_order_relaxed),
+        .hardwareRequest = entry.block->performance.reportedRequest.load(std::memory_order_relaxed),
+        .referenceMegahertz = entry.block->performance.countsCycles ? referenceCycleMegahertz() : 0,
+        .activeCycles = entry.block->performance.activeCycles.load(std::memory_order_relaxed),
+        .referenceCycles = entry.block->performance.referenceCycles.load(std::memory_order_relaxed),
     };
     for (size_t state = 0; state < desktop::kMaxPerformanceStates; ++state) {
       answer.performanceStateMicroseconds[state] =
@@ -348,6 +352,20 @@ SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId
   }
 
   return setPerformanceStates(number, controlRegister, copied, count, limit);
+}
+
+SystemCallError systemPerformancePreference(SystemHandle system,
+                                            desktop::PerformancePreference preference) {
+  SystemRights rights;
+  if (!currentProcess()->handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kProcessorPower)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  return setPerformancePreference(preference);
 }
 
 SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action) {

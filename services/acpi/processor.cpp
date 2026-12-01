@@ -333,8 +333,14 @@ struct Performance {
 // one does not move the others.
 std::deque<Performance> Performances;
 
-// _PCT's control register, if it is functional fixed hardware naming a model-specific register: the
-// only kind the kernel writes. The status register is not used.
+// Intel's IA32_PERF_CTL and AMD's P-state control register.
+constexpr uint32_t kIntelPerformanceControl = 0x199;
+constexpr uint32_t kAmdPerformanceControl = 0xc0010062;
+
+// _PCT's control register, if it is functional fixed hardware: the only kind the kernel writes. As
+// Linux's acpi-cpufreq reads it, functional fixed hardware means the vendor's performance control
+// register whatever address it gives: the Dell XPS 13 DX13260's gives 0. An AMD address that is
+// not zero is taken as given. The status register is not used.
 std::optional<uint32_t> readControlRegister(ACPI_HANDLE object) {
   ACPI_BUFFER held = {ACPI_ALLOCATE_BUFFER, nullptr};
   char method[] = "_PCT";
@@ -351,7 +357,11 @@ std::optional<uint32_t> readControlRegister(ACPI_HANDLE object) {
         (control.Buffer.Pointer[3] == ACPI_ADR_SPACE_FIXED_HARDWARE)) {
       uint64_t address = 0;
       memcpy(&address, control.Buffer.Pointer + 7, sizeof(address));
-      found = static_cast<uint32_t>(address);
+      if (intelProcessor()) {
+        found = kIntelPerformanceControl;
+      } else {
+        found = address ? static_cast<uint32_t>(address) : kAmdPerformanceControl;
+      }
     }
   }
   ACPI_FREE(held.Pointer);
@@ -454,6 +464,14 @@ void setProcessorPerformanceStates() {
       // Described but not started, as with smp=.
       Performances.pop_back();
       continue;
+    }
+    if (result == SystemCallError::kNoCall) {
+      // The processor chooses its own frequency
+      // (kernel/performance.md#hardware-controlled-performance), so none of them want the table.
+      base::logInfo("The processors choose their own frequencies; %s's _PSS is not used.",
+                    performance.path.c_str());
+      Performances.pop_back();
+      return;
     }
     if (result != SystemCallError::kSuccess) {
       base::logWarning("The kernel refused %s's performance states (register %#x): %ld.",

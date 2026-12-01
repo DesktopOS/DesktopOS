@@ -24,8 +24,14 @@ extern uint64_t TscCyclesInOneMicrosecond;
 // other processor is stopped.
 void resumeMonotonicClock(uint64_t microseconds);
 
-// Writes this processor's chosen performance state to the hardware again, after waking from suspend
-// returned it to firmware's choice. Nothing on a processor without states.
+// Finds whether this processor counts its cycles and, on the boot processor, whether the processors
+// choose their own frequency (Intel's HWP), which it then turns on for each. Called once per
+// processor as it starts. See arch/x86_64/performance.cpp.
+void initializePerformance();
+
+// Writes this processor's chosen performance state, or its HWP request, to the hardware again,
+// after waking from suspend returned it to firmware's choice. Nothing on a processor without
+// either.
 void resumePerformanceState();
 
 // Finds this processor's energy counters, and on the boot processor whether there are any. Called

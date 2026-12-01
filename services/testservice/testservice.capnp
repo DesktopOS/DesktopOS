@@ -56,8 +56,9 @@ interface TestService {
 
   # Exercises systemPerformanceStates without changing any frequency: states naming a register the
   # kernel will not write (the time stamp counter), then a processor that does not exist. QEMU has
-  # no _PSS, so nothing is ever installed here.
-  performanceStates @5 () -> (invalidRegister :Int64, unknown :Int64);
+  # no _PSS, so nothing is ever installed here. Then systemPerformancePreference with a preference
+  # that does not exist, which changes nothing either.
+  performanceStates @5 () -> (invalidRegister :Int64, unknown :Int64, unknownPreference :Int64);
 
   # Moves the real-time clock by `seconds` with clockSet, for checking that the network service
   # sets it back from a time server.

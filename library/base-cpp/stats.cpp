@@ -128,6 +128,10 @@ base::Task readProcessorsFrom(base::Executor &executor, rpc::Stats::Client &stat
       processor.idleStateMicroseconds.push_back(spent);
     }
     processor.performanceState = entry.getPerformanceState();
+    processor.hardwareRequest = entry.getHardwareRequest();
+    processor.referenceMegahertz = entry.getReferenceMegahertz();
+    processor.activeCycles = entry.getActiveCycles();
+    processor.referenceCycles = entry.getReferenceCycles();
     for (auto spent : entry.getPerformanceStateMicroseconds()) {
       processor.performanceStateMicroseconds.push_back(spent);
     }

@@ -201,6 +201,9 @@ public:
         desktop::base::systemPerformanceStates(system_, 0, kTimeStampCounter, states, 2, 0)));
     context.results().setUnknown(static_cast<int64_t>(desktop::base::systemPerformanceStates(
         system_, 0xfffffff0, kTimeStampCounter, states, 2, 0)));
+    context.results().setUnknownPreference(
+        static_cast<int64_t>(desktop::base::systemPerformancePreference(
+            system_, static_cast<desktop::PerformancePreference>(99))));
     context.reply();
     co_return;
   }

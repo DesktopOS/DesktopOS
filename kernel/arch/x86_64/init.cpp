@@ -257,6 +257,7 @@ static void initializeProcessor() {
   reportMachineChecks();
   initializeLocalApic();
   initializeEnergyCounters();
+  initializePerformance();
 
   if (currentPcb()->number == 0) {
     calibrateTimer();

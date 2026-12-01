@@ -9,6 +9,7 @@
 #pragma once
 #include <base/stats.h>
 #include <functional>
+#include <optional>
 #include <string>
 
 // Formatting of the figures in <base/stats.h>, in one place.
@@ -48,6 +49,10 @@ std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicrose
 std::string formatPosixTime(uint64_t microseconds);
 std::string formatPosixElapsed(uint64_t microseconds);
 std::string formatPosixShare(uint64_t part, uint64_t whole);
+
+// A processor's average frequency while busy between two readings, in MHz, from its cycle
+// counters: nothing without them, or if it did not run in between. See kernel/performance.md.
+std::optional<uint32_t> busyMegahertz(const Processor &before, const Processor &after);
 
 // Memory figures, computed once.
 //

@@ -85,6 +85,17 @@ struct Processor {
   // per state, as far as the last state used. See kernel/performance.md.
   uint32_t performanceState = 0xffffffff;
   std::vector<uint64_t> performanceStateMicroseconds;
+
+  // Where the processor chooses its own frequency (Intel's HWP), the low 32 bits of its request:
+  // minimum performance in bits 7:0, maximum in 15:8, energy/performance preference in 31:24.
+  // Zero otherwise.
+  uint32_t hardwareRequest = 0;
+
+  // Cycles run since boot at the frequency the processor ran and at `referenceMegahertz`, counted
+  // only while it runs; all zero without the counters. See kernel/performance.md.
+  uint32_t referenceMegahertz = 0;
+  uint64_t activeCycles = 0;
+  uint64_t referenceCycles = 0;
 };
 
 // One core's energy since boot, listed by the lowest-numbered processor on it.

@@ -70,7 +70,11 @@ Snapshot sample() {
        .runningProcessId = 0,
        .idle = true,
        .idleStateEntries = {40, 7},
-       .idleStateMicroseconds = {0, 9000000}},
+       .idleStateMicroseconds = {0, 9000000},
+       .hardwareRequest = 0xc0003201,
+       .referenceMegahertz = 2496,
+       .activeCycles = 3000000,
+       .referenceCycles = 2000000},
   };
   from.mounts = {
       {.target = "/Desktop",
@@ -333,6 +337,27 @@ void checkNames() {
   check("that time", value, "1000000");
   check("performance states on a processor without any",
         text::namedValue(from, "cpu.1.pstate", value), false);
+  check("an HWP request's minimum", text::namedValue(from, "cpu.1.hwp.minimum", value), true);
+  check("its value", value, "1");
+  check("an HWP request's maximum", text::namedValue(from, "cpu.1.hwp.maximum", value), true);
+  check("its value", value, "50");
+  check("an HWP request's preference", text::namedValue(from, "cpu.1.hwp.preference", value), true);
+  check("its value", value, "192");
+  check("no HWP request where the processor has none",
+        text::namedValue(from, "cpu.0.hwp.minimum", value), false);
+  check("active cycles", text::namedValue(from, "cpu.1.cycles.active", value), true);
+  check("their count", value, "3000000");
+  check("no cycles without the counters", text::namedValue(from, "cpu.0.cycles.active", value),
+        false);
+
+  // Average frequency while busy: 2496 MHz times 1.5.
+  auto later = from.processors[1];
+  later.activeCycles += 3000000;
+  later.referenceCycles += 2000000;
+  check("the frequency between two readings",
+        text::busyMegahertz(from.processors[1], later) == std::optional<uint32_t>(3744), true);
+  check("no frequency without the counters",
+        text::busyMegahertz(from.processors[0], from.processors[0]).has_value(), false);
 
   check("the package's energy", text::namedValue(from, "energy.package", value), true);
   check("its microjoules", value, "52000000");

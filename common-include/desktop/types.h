@@ -180,6 +180,15 @@ struct PerformanceState {
   uint64_t control;
 };
 
+// How processors trade speed for power, from fastest to most frugal. See
+// systemPerformancePreference.
+enum class PerformancePreference : uint32_t {
+  kPerformance = 0,
+  kBalancedPerformance = 1,
+  kBalancedEfficiency = 2,
+  kEfficiency = 3,
+};
+
 // A pointer that names memory the caller cannot read or write.
 class Export AccessViolationException : public std::exception {
 public:

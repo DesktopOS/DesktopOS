@@ -195,9 +195,21 @@ constexpr NamedProcessor kProcessorNames[] = {
 };
 
 // A processor's idle-state figures, as many as it used: stateN.entries and stateN.time; then, if it
-// was given performance states, pstate and pstateN.time.
+// was given performance states, pstate and pstateN.time; if it chooses its own frequency,
+// hwp.minimum, hwp.maximum and hwp.preference; and if it counts its cycles, cycles.active,
+// cycles.reference and cycles.megahertz, the reference cycles' rate.
 std::vector<std::pair<std::string, std::string>> powerStateValues(const Processor &of) {
   std::vector<std::pair<std::string, std::string>> values;
+  if (of.hardwareRequest) {
+    values.emplace_back("hwp.minimum", decimal(of.hardwareRequest & 0xff));
+    values.emplace_back("hwp.maximum", decimal((of.hardwareRequest >> 8) & 0xff));
+    values.emplace_back("hwp.preference", decimal(of.hardwareRequest >> 24));
+  }
+  if (of.referenceMegahertz) {
+    values.emplace_back("cycles.active", decimal(of.activeCycles));
+    values.emplace_back("cycles.reference", decimal(of.referenceCycles));
+    values.emplace_back("cycles.megahertz", decimal(of.referenceMegahertz));
+  }
   if (of.performanceState != 0xffffffff) {
     values.emplace_back("pstate", decimal(of.performanceState));
     for (size_t state = 0; state < of.performanceStateMicroseconds.size(); ++state) {
@@ -542,6 +554,16 @@ std::string formatPosixTime(uint64_t microseconds) { return clockTime(microsecon
 std::string formatPosixElapsed(uint64_t microseconds) { return clockTime(microseconds, false); }
 
 std::string formatPosixShare(uint64_t part, uint64_t whole) { return percentage(part, whole); }
+
+std::optional<uint32_t> busyMegahertz(const Processor &before, const Processor &after) {
+  if (!after.referenceMegahertz || (after.referenceCycles <= before.referenceCycles) ||
+      (after.activeCycles < before.activeCycles)) {
+    return std::nullopt;
+  }
+  auto active = static_cast<double>(after.activeCycles - before.activeCycles);
+  auto reference = static_cast<double>(after.referenceCycles - before.referenceCycles);
+  return static_cast<uint32_t>(after.referenceMegahertz * active / reference + 0.5);
+}
 
 MemorySummary summarise(const Memory &memory) {
   MemorySummary summary;

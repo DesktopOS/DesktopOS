@@ -2,9 +2,14 @@
 
 A processor running work can run at one of several frequencies. A slower one
 takes a lower voltage and less power, at the cost of finishing later. Until it is
-told otherwise, a processor runs at whatever frequency firmware left it at. Boost
-(AMD's core performance boost) is left as firmware set it; only the base
-performance states are chosen here.
+told otherwise, a processor runs at whatever frequency firmware left it at.
+
+Intel processors with hardware-controlled performance (HWP) choose their own
+frequency, within limits and with a preference the kernel gives them; see
+[Hardware-controlled performance](#hardware-controlled-performance). Elsewhere
+on x86-64 the kernel chooses from the states firmware describes, as the rest of
+this page explains until that section. Boost (AMD's core performance boost) is
+left as firmware set it; only the base performance states are chosen.
 
 ## Who decides what
 
@@ -78,6 +83,47 @@ On the laptop (x86_64 test build, kept logs of 2026-10-01), `ui-demo`'s paint to
 refresh while the pointer moved. Without them it took 9.5 ms, and 11 ms while the pointer
 moved, which halved its frame rate.
 
+## Hardware-controlled performance
+
+On an Intel processor whose CPUID leaf 6 offers HWP with its energy/performance
+preference, the boot processor turns HWP on (`IA32_PM_ENABLE`) and each
+processor writes its own `IA32_HWP_REQUEST` as it starts, in
+[arch/x86_64/performance.cpp](arch/x86_64/performance.cpp). Once on, HWP stays
+on until the next reset, and `IA32_PERF_CTL` no longer sets the frequency, so
+the kernel answers `systemPerformanceStates` with `kNoCall` and the Acpi service
+gives it no table. `hwp=0` on the boot command line leaves HWP off, and the
+governor above runs on `_PSS` instead.
+
+The request lets the processor run anywhere from the lowest performance level
+its `IA32_HWP_CAPABILITIES` names to the highest, turbo included, and leaves the
+level and the window it averages over to the processor. What steers it is the
+energy/performance preference, from 0 (performance) to 255 (energy), which
+`systemPerformancePreference` sets for every processor
+([system.h](../common-include/base/system/system.h)):
+
+| Preference | Value | Linux's name |
+|---|---|---|
+| `kPerformance` | 0x00 | `performance` |
+| `kBalancedPerformance` | 0x80 | `balance_performance` |
+| `kBalancedEfficiency` | 0xc0 | `balance_power` |
+| `kEfficiency` | 0xff | `power` |
+
+The kernel starts at `kBalancedPerformance`. The Power service sets the
+preference from the `system.power.performance` setting and the AC adapter: its
+balanced setting is `kBalancedPerformance` plugged in and `kBalancedEfficiency`
+on battery, as Linux's power-profiles-daemon chose on the XPS 13 DX13260
+([services/power.md](../services/power.md#the-processors-preference)).
+
+While an [interactive thread](#interactive-threads) runs, its processor asks for
+nothing below its guaranteed performance, the base frequency, with preference 0,
+and goes back to the shared request when another thread runs. Leaving that state
+waits for the next thread, as with the governor. A wake from suspend writes each
+processor's request again.
+
+Where the kernel chooses from `_PSS` instead, `kPerformance` keeps every processor
+at its fastest allowed state and the other preferences leave the choice to the
+governor.
+
 ## Platform limits
 
 The Acpi service watches each processor for notification `0x80`, which means
@@ -93,11 +139,30 @@ notifies the first processor.
 
 `systemProcessorInfo` reports each processor's current state and, per state, the
 microseconds it was busy there since boot. Through Stats these are
-`sysctl cpu.N.pstate` and `cpu.N.pstateK.time`.
+`sysctl cpu.N.pstate` and `cpu.N.pstateK.time`. Under HWP it reports the low 32
+bits of each processor's request instead, as `cpu.N.hwp.minimum`,
+`cpu.N.hwp.maximum` and `cpu.N.hwp.preference`.
+
+Where CPUID leaf 6 offers the APERF and MPERF counters, a processor also reads
+them as it starts and stops being busy, and reports what they advanced since
+boot: `activeCycles` at the frequency it ran, `referenceCycles` at
+`referenceMegahertz`, the time stamp counter's rate. Both count only while it
+runs, so over an interval, `referenceMegahertz` times the active cycles over the
+reference cycles is the average frequency it ran at while busy. `top` shows that
+for each processor over its interval, and `sysctl` lists the totals as
+`cpu.N.cycles.active` and `cpu.N.cycles.reference`. A processor that stays busy
+without a switch reports its counts as of its last one.
 
 ## Limitations
 
 - x86-64 only. Neither aarch64 board's devicetree describes operating points.
+- HWP has not run on hardware yet: the XPS 13 DX13260 is the first machine with
+  it. Its guaranteed performance can change at run time, which the processor
+  reports by an interrupt the kernel does not take (P5 in
+  [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)), so
+  an interactive thread's floor is the guaranteed level read at boot.
+- HWP is not offered without its energy/performance preference, which every
+  processor with HWP since Skylake has; `IA32_ENERGY_PERF_BIAS` is not used.
 - `_PSD` (which processors share a frequency) is not read. On the HP laptop it
   puts processors 0 and 1, 2 and 3, and so on in domains of two coordinated by
   hardware (`HW_ALL`), which runs the core at the faster of the pair's two

@@ -10,11 +10,15 @@
 #include <arch/cpuid.h>
 #include <arch/msr.h>
 #include <arch/time.h>
+#include <iterator>
+#include <kernel/commandline.h>
+#include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/performance.h>
 #include <kernel/processor.h>
 
-// Chooses each processor's frequency from how busy it has been. See kernel/performance.md.
+// Chooses each processor's frequency from how busy it has been, or has the processor choose it
+// (Intel's HWP), and counts the cycles it ran. See kernel/performance.md.
 namespace desktop::kernel {
 namespace {
 // How often a busy processor looks again, and the shortest window worth judging when it goes idle.
@@ -36,6 +40,39 @@ constexpr uint32_t kIntelPerformanceControl = 0x199;
 // "AuthenticAMD" and "GenuineIntel", by the first four bytes in EBX.
 constexpr uint32_t kAmd = 0x68747541;
 constexpr uint32_t kIntel = 0x756e6547;
+
+// Intel's hardware-controlled performance (HWP): IA32_PM_ENABLE, which turns it on for the package
+// until the next reset, and each processor's IA32_HWP_CAPABILITIES and IA32_HWP_REQUEST.
+constexpr uint32_t kHwpEnable = 0x770;
+constexpr uint32_t kHwpCapabilities = 0x771;
+constexpr uint32_t kHwpRequest = 0x774;
+
+// CPUID leaf 6's EAX: HWP itself and its energy/performance preference field; its ECX: the APERF
+// and MPERF cycle counters.
+constexpr uint32_t kCpuidHwp = 1u << 7;
+constexpr uint32_t kCpuidHwpPreference = 1u << 10;
+constexpr uint32_t kCpuidCycleCounters = 1u << 0;
+
+// MPERF counts at a fixed reference frequency and APERF at the frequency the processor runs, both
+// only while it runs (C0).
+constexpr uint32_t kReferenceCycles = 0xe7;
+constexpr uint32_t kActiveCycles = 0xe8;
+
+// The energy/performance preference HWP is asked for at each PerformancePreference: the values
+// Linux's intel_pstate names performance, balance_performance, balance_power and power.
+constexpr uint8_t kPreferenceValues[] = {0x00, 0x80, 0xc0, 0xff};
+
+// Whether the processors choose their own frequency. Decided by the boot processor before the
+// others start, and not changed after.
+bool HardwareChooses = false;
+
+// What systemPerformancePreference last set. Until the Power service sets it, balanced as firmware
+// and Linux begin.
+std::atomic<PerformancePreference> Preference{PerformancePreference::kBalancedPerformance};
+
+bool prefersPerformance() {
+  return Preference.load(std::memory_order_relaxed) == PerformancePreference::kPerformance;
+}
 
 unsigned family() {
   auto eax = cpuid(1).eax;
@@ -74,10 +111,11 @@ void settle(ProcessorPerformance &performance, uint64_t now) {
   performance.busySince = now;
 }
 
-// Asks the hardware for the fastest allowed state while an interactive thread runs, and for the
-// governor's choice otherwise.
+// Asks the hardware for the fastest allowed state while an interactive thread runs or the
+// preference is performance, and for the governor's choice otherwise.
 void apply(ProcessorPerformance &performance) {
-  auto wanted = performance.interactive ? performance.limit : performance.current;
+  auto wanted =
+      (performance.interactive || prefersPerformance()) ? performance.limit : performance.current;
   if (wanted != performance.applied) {
     writeMsr(performance.controlRegister, performance.states[wanted].control);
     performance.applied = wanted;
@@ -111,6 +149,55 @@ void judge(ProcessorPerformance &performance, uint64_t now) {
   performance.windowStart = now;
   performance.busy = 0;
   performance.work = 0;
+}
+
+// The HWP request for the thread running: the whole range from the lowest performance to the
+// highest, which the processor chooses within, steered by the preference; or, while an interactive
+// thread runs, nothing below the guaranteed performance and the preference for performance. Bits
+// 7:0 hold the minimum, 15:8 the maximum, 23:16 the desired performance, zero to leave it to the
+// processor, and 31:24 the energy/performance preference; the activity window above is left to the
+// processor too.
+uint64_t hardwareRequest(const ProcessorPerformance &performance) {
+  auto minimum = performance.interactive ? performance.guaranteed : performance.lowest;
+  auto preference =
+      performance.interactive
+          ? kPreferenceValues[0]
+          : kPreferenceValues[static_cast<uint32_t>(Preference.load(std::memory_order_relaxed))];
+  return uint64_t{minimum} | (uint64_t{performance.highest} << 8) | (uint64_t{preference} << 24);
+}
+
+// Writes the request for the thread running, if it differs from the one in force.
+void applyHardware(ProcessorPerformance &performance) {
+  auto request = hardwareRequest(performance);
+  if (request != performance.request) {
+    writeMsr(kHwpRequest, request);
+    performance.request = request;
+    performance.reportedRequest.store(static_cast<uint32_t>(request), std::memory_order_relaxed);
+  }
+}
+
+// Adds what APERF and MPERF advanced since they were last read. They only grow until the processor
+// is reset, as a wake from suspend can reset it, so a smaller reading starts the count over.
+void countCycles(ProcessorPerformance &performance) {
+  auto active = readMsr(kActiveCycles);
+  auto reference = readMsr(kReferenceCycles);
+  if ((active >= performance.lastActive) && (reference >= performance.lastReference)) {
+    performance.activeCycles.fetch_add(active - performance.lastActive, std::memory_order_relaxed);
+    performance.referenceCycles.fetch_add(reference - performance.lastReference,
+                                          std::memory_order_relaxed);
+  }
+  performance.lastActive = active;
+  performance.lastReference = reference;
+}
+
+// Applies a new preference on every processor, at IPI level.
+void applyPreference(void *) {
+  auto &performance = currentPcb()->performance;
+  if (performance.hardware) {
+    applyHardware(performance);
+  } else if (performance.count) {
+    apply(performance);
+  }
 }
 
 struct Installation {
@@ -165,15 +252,73 @@ void install(void *context) {
 }
 } // namespace
 
+void initializePerformance() {
+  auto &pcb = *currentPcb();
+  auto &performance = pcb.performance;
+  auto power = cpuid(6);
+  if (power.ecx & kCpuidCycleCounters) {
+    performance.countsCycles = true;
+    performance.lastActive = readMsr(kActiveCycles);
+    performance.lastReference = readMsr(kReferenceCycles);
+  }
+
+  // HWP is all or nothing: once on, IA32_PERF_CTL no longer sets the frequency, so it is turned on
+  // for every processor or none, as the boot processor finds it. hwp=0 leaves it off for the
+  // governor, which then uses the processor's _PSS.
+  if (pcb.number == 0) {
+    HardwareChooses = (cpuid(0).ebx == kIntel) && (power.eax & kCpuidHwp) &&
+                      (power.eax & kCpuidHwpPreference) && commandLineNumber("hwp", 1);
+  }
+  if (!HardwareChooses) {
+    return;
+  }
+
+  writeMsr(kHwpEnable, 1);
+  auto capabilities = readMsr(kHwpCapabilities);
+  performance.highest = static_cast<uint8_t>(capabilities);
+  performance.guaranteed = static_cast<uint8_t>(capabilities >> 8);
+  performance.lowest = static_cast<uint8_t>(capabilities >> 24);
+  performance.hardware = true;
+  performance.request = ~uint64_t{0};
+  applyHardware(performance);
+  DbgPrintf("Processor %u chooses its own frequency: performance %u to %u, guaranteed %u",
+            pcb.number, performance.lowest, performance.highest, performance.guaranteed);
+}
+
 void resumePerformanceState() {
   auto &performance = currentPcb()->performance;
-  if (performance.count) {
+  if (performance.countsCycles) {
+    performance.lastActive = readMsr(kActiveCycles);
+    performance.lastReference = readMsr(kReferenceCycles);
+  }
+  if (performance.hardware) {
+    writeMsr(kHwpEnable, 1);
+    writeMsr(kHwpRequest, performance.request);
+  } else if (performance.count) {
     writeMsr(performance.controlRegister, performance.states[performance.applied].control);
   }
 }
 
+uint32_t referenceCycleMegahertz() {
+  return currentPcb()->performance.countsCycles ? static_cast<uint32_t>(TscCyclesInOneMicrosecond)
+                                                : 0;
+}
+
+SystemCallError setPerformancePreference(PerformancePreference preference) {
+  if (static_cast<uint32_t>(preference) >= std::size(kPreferenceValues)) {
+    return SystemCallError::kInvalid;
+  }
+  Preference.store(preference, std::memory_order_relaxed);
+  ipiCall(applyPreference);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError setPerformanceStates(unsigned number, uint32_t controlRegister,
                                      const PerformanceState *states, size_t count, uint32_t limit) {
+  // The processor chooses its own frequency; there is nothing for a table to do.
+  if (HardwareChooses) {
+    return SystemCallError::kNoCall;
+  }
   if ((count > kMaxPerformanceStates) || (count && (limit >= count))) {
     return SystemCallError::kInvalid;
   }
@@ -202,6 +347,19 @@ void performanceSwitch(bool toIdle, bool interactive, uint64_t now) {
   // another one partway through.
   InterruptProtection::Region protection(Irql::kTimer);
   auto &performance = currentPcb()->performance;
+  if (performance.countsCycles) {
+    countCycles(performance);
+  }
+
+  // As with the governor below, leaving the interactive state waits for the next thread.
+  if (performance.hardware) {
+    performance.interactive = !toIdle && interactive;
+    if (!toIdle) {
+      applyHardware(performance);
+    }
+    return;
+  }
+
   if (!performance.count) {
     return;
   }

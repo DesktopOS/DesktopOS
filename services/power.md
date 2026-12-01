@@ -434,6 +434,23 @@ Use them to compare what a change does to the processor, and the gauge for what
 it does to battery life. Processors without the counters, which includes every
 virtual machine here, are reported and the tool exits with status 1.
 
+## The processors' preference
+
+`system.power.performance` says how the processors trade speed for battery life:
+`performance`, `balanced` (the default) or `efficiency`. The service gives the
+kernel the matching preference with `systemPerformancePreference`, which needs
+the `processor-power` right its manifest holds, at its first connection, after
+every firmware event, since the AC adapter may be what changed, and whenever the
+setting changes, logging each change at info. Balanced is
+`kBalancedPerformance` plugged in and `kBalancedEfficiency` on battery, counting
+as on battery only when an adapter says it is offline, as the idle timeouts do.
+
+On a processor that chooses its own frequency (Intel's HWP) the preference steers
+that choice; where the kernel chooses from `_PSS`, only `performance` changes
+anything, keeping every processor at its fastest allowed state. Threads drawing
+on screen run fast whatever the setting. See
+[kernel/performance.md](../kernel/performance.md#hardware-controlled-performance).
+
 ## Authority
 
 Several grants are involved, and none can be claimed by the caller.

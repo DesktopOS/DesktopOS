@@ -13758,12 +13758,29 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
     co_return;
   }
 #ifdef __x86_64__
-  expect("performance states on the time stamp counter", performance.results().getInvalidRegister(),
+  // A processor that chooses its own frequency (HWP) takes no table at all.
+  desktop::SystemProcessorInfo first[1] = {};
+  size_t firstCount = 1;
+  uint64_t firstUptime = 0;
+  desktop::base::systemProcessorInfo(first, &firstCount, &firstUptime);
+  if (first[0].hardwareRequest) {
+    expect("performance states where the processor chooses",
+           performance.results().getInvalidRegister(),
+           static_cast<int64_t>(desktop::SystemCallError::kNoCall));
+  } else {
+    expect("performance states on the time stamp counter",
+           performance.results().getInvalidRegister(),
+           static_cast<int64_t>(desktop::SystemCallError::kInvalid));
+    expect("performance states for no processor", performance.results().getUnknown(),
+           static_cast<int64_t>(desktop::SystemCallError::kNotFound));
+  }
+  expect("a performance preference that does not exist",
+         performance.results().getUnknownPreference(),
          static_cast<int64_t>(desktop::SystemCallError::kInvalid));
-  expect("performance states for no processor", performance.results().getUnknown(),
-         static_cast<int64_t>(desktop::SystemCallError::kNotFound));
 #else
   expect("performance states", performance.results().getInvalidRegister(),
+         static_cast<int64_t>(desktop::SystemCallError::kNoCall));
+  expect("a performance preference", performance.results().getUnknownPreference(),
          static_cast<int64_t>(desktop::SystemCallError::kNoCall));
 #endif
 

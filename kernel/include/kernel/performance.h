@@ -46,6 +46,24 @@ struct ProcessorPerformance {
   // What systemProcessorInfo reports.
   std::atomic_uint32_t reported{kNoPerformanceState};
   std::atomic_uint_fast64_t busyIn[kMaxPerformanceStates] = {};
+
+  // Set where the processor chooses its own frequency (Intel's HWP), which replaces the governor
+  // above: its lowest, guaranteed and highest performance levels, and the request last written,
+  // whose low 32 bits systemProcessorInfo reports. See kernel/performance.md.
+  bool hardware = false;
+  uint8_t lowest = 0;
+  uint8_t guaranteed = 0;
+  uint8_t highest = 0;
+  uint64_t request = 0;
+  std::atomic_uint32_t reportedRequest{0};
+
+  // The active (APERF) and reference (MPERF) cycle counters as last read, and their advance since
+  // boot, which systemProcessorInfo reports. Read where the processor starts and stops being busy.
+  bool countsCycles = false;
+  uint64_t lastActive = 0;
+  uint64_t lastReference = 0;
+  std::atomic_uint64_t activeCycles{0};
+  std::atomic_uint64_t referenceCycles{0};
 };
 
 // Gives processor `number` its states, as systemPerformanceStates describes them, after checking
@@ -57,4 +75,12 @@ SystemCallError setPerformanceStates(unsigned number, uint32_t controlRegister,
 // (`toIdle`) or back, or when the running thread's interactivity changes: by the scheduler, and by
 // a thread changing its own latency class. A no-op without states, and on aarch64.
 void performanceSwitch(bool toIdle, bool interactive, uint64_t now);
+
+// Sets how every processor trades speed for power, as systemPerformancePreference describes.
+// Architecture-specific: aarch64 returns kNoCall.
+SystemCallError setPerformancePreference(PerformancePreference preference);
+
+// The frequency the reference cycle counter (MPERF) counts at, in MHz, or zero where the processor
+// has none.
+uint32_t referenceCycleMegahertz();
 } // namespace desktop::kernel

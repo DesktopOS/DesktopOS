@@ -190,6 +190,20 @@ struct SystemProcessorInfo {
   // state, the microseconds it was busy there since boot.
   uint32_t performanceState;
   uint64_t performanceStateMicroseconds[kMaxPerformanceStates];
+
+  // Where the processor chooses its own frequency (Intel's HWP), the low 32 bits of the request it
+  // was last given: the minimum performance in bits 7:0, the maximum in 15:8 and the
+  // energy/performance preference in 31:24. Zero otherwise. See kernel/performance.md.
+  uint32_t hardwareRequest;
+
+  // The cycles the processor ran since boot, by its APERF counter (`activeCycles`, at the frequency
+  // it ran) and MPERF counter (`referenceCycles`, at `referenceMegahertz`), which count only while
+  // it runs. Over an interval, referenceMegahertz times the active over the reference cycles is its
+  // average frequency while busy. Read as it starts and stops being busy, so a processor busy
+  // throughout reports them as of its last switch. All zero where it has no such counters.
+  uint32_t referenceMegahertz;
+  uint64_t activeCycles;
+  uint64_t referenceCycles;
 };
 
 // One core's energy since boot, from the processor's own counter. Processors sharing a core share
@@ -365,11 +379,23 @@ SystemCall SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwa
 // is not running, kInvalid for a register the kernel does not write for this processor (only the
 // vendor's performance control register: AMD's P-state control MSR, Intel's IA32_PERF_CTL), a
 // control value it would not accept, states out of order or a limit past the last, and kNoCall on
-// a machine with no firmware processor IDs.
+// a machine with no firmware processor IDs or whose processors choose their own frequency (HWP).
 SystemCall SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId,
                                                    uint32_t controlRegister,
                                                    const desktop::PerformanceState *states,
                                                    size_t count, uint32_t limit);
+
+// Sets how every processor trades speed for power, from kPerformance to kEfficiency. Where the
+// processor chooses its own frequency (Intel's HWP), this is its energy/performance preference,
+// except on a processor running an interactive thread, which asks for performance. Where the kernel
+// chooses from systemPerformanceStates' table, kPerformance keeps every processor at the fastest
+// allowed state and the others leave the choice to the kernel. Applies at once, and to tables given
+// later. The kernel starts at kBalancedPerformance. See kernel/performance.md.
+//
+// Returns kAccessDenied without SystemRights::kProcessorPower, kInvalid for an unknown preference,
+// and kNoCall where the kernel sets no frequencies, as on aarch64.
+SystemCall SystemCallError systemPerformancePreference(SystemHandle system,
+                                                       desktop::PerformancePreference preference);
 
 // Powers off or restarts the machine immediately.
 //

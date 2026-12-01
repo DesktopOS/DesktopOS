@@ -95,11 +95,14 @@ What the captures show:
   need no bus-master arbitration. Linux spent 76% of idle in the 0x60 state and reached
   package C10.
 - **Performance.** Firmware leaves HWP off; Linux enables it and runs it autonomously
-  with EPP 0xC0 on battery. `_PCT` names functional fixed hardware with address 0, which
-  the kernel's [performance.cpp](../kernel/arch/x86_64/performance.cpp) refuses, so today
-  every core would stay at the ratio firmware left in `PERF_CTL` (1.5 GHz). HWP's highest
-  performance values (P-cores 50 and 52, E-cores 34) are comparable across core types and
-  serve as capacities; CPU 1 is the favored core.
+  with EPP 0xC0 on battery, asking for at least performance 5 on the P-cores and 4 on the
+  E-cores (400 MHz) though HWP's lowest is 1. `_PCT` names functional fixed hardware with
+  address 0, which the kernel used to refuse, leaving every core at the ratio firmware
+  left in `PERF_CTL` (1.5 GHz); P3 replaces that with HWP. HWP's highest performance
+  values (P-cores 50 and 52, E-cores 34) are comparable across core types and serve as
+  capacities; CPU 1 is the favored core. Guaranteed performance is 17 on the P-cores and
+  14 on the E-cores, their 1.5 and 1.4 GHz base; `PLATFORM_INFO`'s ratio of 25 is the
+  time stamp counter's 2.5 GHz, not a base frequency.
 - **Energy.** RAPL counts the package, the cores, the GPU, DRAM and the platform
   (`RAPL_POWER_UNIT` 0x0a0e03: 61 µJ), which P2 reads.
 - **Linux's idle**, the baseline to measure against (`turbostat --quiet --interval 30
@@ -119,7 +122,7 @@ Proposed phases:
 |---|---|---|
 | P1 | Built, untried on the laptop: the Acpi service declares Linux's capability bits through each processor's `_OSC` before reading `_CST`, and keeps Intel's C3-type `MWAIT` states that need no bus master avoidance ([acpi.md](../services/acpi/acpi.md#processor-idle-states)). The platform `\_SB._OSC` waits for P3 | S |
 | P2 | Built, untried on the laptop: RAPL's package, cores, graphics, memory and platform counters, found by reading each register with a fault-safe read rather than from a model list, through the energy fold, Stats, `sysctl energy` and `battery --package` ([energy.md](../kernel/energy.md#intel)) | S-M |
-| P3 | HWP: enable per processor (`hwp=0` opts out), read capabilities per processor, request autonomous selection with EPP from a power profile; interactive threads raise the minimum to the nominal 2.5 GHz with EPP 0 while they run; report frequency from APERF/MPERF | M |
+| P3 | Built, untried on the laptop: HWP turned on at boot (`hwp=0` opts out), each processor's request spanning its lowest to highest performance with the preference the Power service derives from `system.power.performance` and the adapter; interactive threads raise the floor to the guaranteed level (base, 1.5 GHz on the P-cores) with preference 0 while they run; frequency from APERF/MPERF in `top` ([performance.md](../kernel/performance.md#hardware-controlled-performance)). With `hwp=0`, `_PCT`'s functional fixed hardware is read as `PERF_CTL` | M |
 | P4 | Topology from CPUID 0x1F, 0x4 and 0x1A with HWP capacities; idle wakes ordered by class (interactive threads to P-cores, background threads to E-cores) | M-L |
 | P5 | The thermal interrupt: capacity changes, temperature and limit reasons into Stats; HFI as a later input | M |
 

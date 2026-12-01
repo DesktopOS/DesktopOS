@@ -118,6 +118,7 @@ struct Sample {
   uint64_t taken = 0;
   std::map<uint64_t, uint64_t> processorMicroseconds;
   std::vector<uint64_t> idleMicroseconds;
+  std::vector<desktop::stats::Processor> processors;
 };
 
 void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t elapsed,
@@ -150,6 +151,24 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
     printf(" %zu:%s", index, formatPercent(busy, elapsed ? elapsed : 1).c_str());
   }
   printf("\n");
+
+  // Each processor's average frequency while busy over the interval, where it counts its cycles;
+  // a processor that did not run shows a dash.
+  auto frequencies = !now.processors.empty() && now.processors.front().referenceMegahertz;
+  if (frequencies) {
+    printf("mhz ");
+    for (size_t index = 0; index < processors; ++index) {
+      auto megahertz = (index < before.processors.size())
+                           ? busyMegahertz(before.processors[index], now.processors[index])
+                           : std::nullopt;
+      if (megahertz) {
+        printf(" %zu:%u", index, *megahertz);
+      } else {
+        printf(" %zu:-", index);
+      }
+    }
+    printf("\n");
+  }
 
   printf("memory %s total, %s used, %s free, %s cached (%s)\n",
          formatBytes(summary.totalBytes).c_str(), formatBytes(summary.usedBytes).c_str(),
@@ -197,7 +216,8 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
 
   // One row per available line. Zero rows means the screen height is unknown, as for a pipe, and
   // then everything is printed.
-  auto room = rows ? (rows - kHeaderLines) : now.processes.size();
+  unsigned header = kHeaderLines + (frequencies ? 1 : 0);
+  auto room = rows ? ((rows > header) ? rows - header : 0) : now.processes.size();
   size_t printed = 0;
 
   for (const auto *process : ordered) {
@@ -228,6 +248,7 @@ Sample sampleOf(const desktop::stats::Snapshot &from) {
 
   for (const auto &processor : from.processors) {
     sample.idleMicroseconds.push_back(processor.idleMicroseconds);
+    sample.processors.push_back(processor);
   }
 
   return sample;

@@ -190,6 +190,10 @@ public:
 
       listed[index].setIpiCalls(entry.ipiCalls);
       listed[index].setPerformanceState(entry.performanceState);
+      listed[index].setHardwareRequest(entry.hardwareRequest);
+      listed[index].setReferenceMegahertz(entry.referenceMegahertz);
+      listed[index].setActiveCycles(entry.activeCycles);
+      listed[index].setReferenceCycles(entry.referenceCycles);
 
       unsigned performed = 0;
       for (unsigned state = 0; state < desktop::kMaxPerformanceStates; ++state) {

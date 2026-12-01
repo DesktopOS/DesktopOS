@@ -249,6 +249,18 @@ struct ProcessorInfo {
   # used. See kernel/performance.md.
   performanceState @7 :UInt32;
   performanceStateMicroseconds @8 :List(UInt64);
+
+  # Where the processor chooses its own frequency (Intel's HWP), the low 32 bits of its request:
+  # minimum performance in bits 7:0, maximum in 15:8, energy/performance preference in 31:24. Zero
+  # otherwise.
+  hardwareRequest @9 :UInt32;
+
+  # The cycles it ran since boot at the frequency it ran (APERF) and at `referenceMegahertz`
+  # (MPERF), both counted only while it runs; all zero without the counters. Their ratio over an
+  # interval gives its average frequency while busy. See kernel/performance.md.
+  referenceMegahertz @10 :UInt32;
+  activeCycles @11 :UInt64;
+  referenceCycles @12 :UInt64;
 }
 
 # One mount, as services/vfs/vfs.capnp reports it. Redefined rather than shared, so callers need not

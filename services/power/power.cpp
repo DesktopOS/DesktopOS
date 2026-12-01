@@ -549,6 +549,7 @@ private:
     }
 
     executor_.spawn(sleepWhenIdle(*firmware));
+    executor_.spawn(choosePerformance());
 
     uint64_t seen = 0;
     while (true) {
@@ -574,8 +575,10 @@ private:
         break;
       case ::Event::BATTERY_CHANGED:
         report(::Power::Event::BATTERY_CHANGED);
-        // The AC adapter may be what changed, which chooses the idle timeout.
+        // The AC adapter may be what changed, which chooses the idle timeout and how balanced the
+        // processors are.
         rethinkIdle();
+        executor_.spawn(choosePerformance());
         break;
       case ::Event::BRIGHTNESS_UP:
       case ::Event::BRIGHTNESS_DOWN:
@@ -678,6 +681,9 @@ private:
       settings_->subscribe(key, [this](std::string_view, const settings::Value *,
                                        const settings::Value *) { rethinkIdle(); });
     }
+    settings_->subscribe("performance",
+                         [this](std::string_view, const settings::Value *,
+                                const settings::Value *) { executor_.spawn(choosePerformance()); });
     settingsWatcher_ = std::make_unique<settings::Watcher>(
         executor_, *settings_, settings::Roots{}, "system.power",
         [](const settings::Diagnostic &error) {
@@ -744,6 +750,53 @@ private:
         idleTimer_.cancel();
       }
     }
+  }
+
+  // Tells the kernel how the processors trade speed for power (kernel/performance.md): as
+  // `system.power.performance` says, with balanced favoring speed plugged in and battery life on
+  // battery, which counts as only when an adapter says it is offline, as for the idle timeouts.
+  // Runs again for every firmware event, since the adapter may be what changed, and for a change
+  // to the setting. One at a time: a request made meanwhile runs once the current one ends, so the
+  // last word is the latest reading.
+  base::Task choosePerformance() {
+    if (choosingPerformance_) {
+      chooseAgain_ = true;
+      co_return;
+    }
+    choosingPerformance_ = true;
+    do {
+      chooseAgain_ = false;
+      auto *firmware = co_await reachFirmware();
+      if (!firmware) {
+        break;
+      }
+      auto adapter = co_await firmware->acAdapterRequest().send();
+      auto onBattery =
+          adapter.ok() && adapter.results().getPresent() && !adapter.results().getOnline();
+
+      auto *store = powerSettings();
+      auto *value = store ? store->get("performance") : nullptr;
+      auto chosen = (value && value->isString()) ? value->asString() : std::string_view("balanced");
+      auto preference = (chosen == "performance")  ? PerformancePreference::kPerformance
+                        : (chosen == "efficiency") ? PerformancePreference::kEfficiency
+                        : onBattery                ? PerformancePreference::kBalancedEfficiency
+                                                   : PerformancePreference::kBalancedPerformance;
+      if (preference == performancePreference_) {
+        continue;
+      }
+
+      auto error = base::systemPerformancePreference(base::systemHandle(), preference);
+      if (error == SystemCallError::kSuccess) {
+        static constexpr const char *kNames[] = {"speed", "speed with balance",
+                                                 "battery life with balance", "battery life"};
+        base::logInfo("The processors now favor %s.", kNames[static_cast<uint32_t>(preference)]);
+        performancePreference_ = preference;
+      } else if (error != SystemCallError::kNoCall) {
+        base::logWarning("Setting the processors' performance preference failed: %ld.",
+                         static_cast<long>(error));
+      }
+    } while (chooseAgain_);
+    choosingPerformance_ = false;
   }
 
   // Has sleepWhenIdle decide again at once, because the timeout or what it is counted from may
@@ -1199,6 +1252,12 @@ private:
   bool lidClosedWhileBusy_ = false;
   bool settingsOpened_ = false;
   std::unique_ptr<settings::Store> settings_;
+
+  // What choosePerformance last gave the kernel, or nothing before it has, and whether it is
+  // running or should run again when it ends.
+  std::optional<PerformancePreference> performancePreference_;
+  bool choosingPerformance_ = false;
+  bool chooseAgain_ = false;
   std::unique_ptr<settings::Watcher> settingsWatcher_;
   SystemCallError failure_ = SystemCallError::kUnexpected;
 
