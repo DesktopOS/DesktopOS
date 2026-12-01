@@ -61,8 +61,9 @@ uint32_t Look::lines(const std::string &text) {
   if (text.empty()) {
     return 0;
   }
-  // Measured at one scale, though the sheet may be shown at another, where hinting can widen text
-  // a little; measuring a few units narrower than the sheet errs toward a line too many.
+  // Measured at one scale, though the sheet may be shown at another, where a line's width rounds to
+  // a different whole pixel; measuring a few units narrower than the sheet errs toward a line too
+  // many.
   constexpr float kText = kWidth - 2 * kPadding - 8;
   auto *faces = fonts.current() ? fonts.current() : fonts.at(120);
   if (!faces) {
