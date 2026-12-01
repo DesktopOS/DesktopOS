@@ -305,14 +305,18 @@ Each x86-64 processor reads its own kind as it starts
 ([performance.cpp](arch/x86_64/performance.cpp)): CPUID leaf 7 sets EDX bit 15 on a
 hybrid processor, and leaf `0x1A` gives the core type, Intel Core for a big processor
 and Intel Atom for a little one. Its capacity is its highest performance from
-`IA32_HWP_CAPABILITIES`, read with `readMsrSafe` whether or not HWP is on, since Intel
-scales the levels to compare across the kinds. On the XPS 13 DX13260 the performance
-cores read 50 and 52, the second being the favored core, and the efficient cores 34.
+`IA32_HWP_CAPABILITIES`, since Intel scales the levels to compare across the kinds,
+read once the processor has turned HWP on: Intel allows reading that register only
+then, so with `hwp=0` no processor has a capacity and placement stays off. On the XPS
+13 DX13260 the performance cores read 50 and 52, the second being the favored core,
+and the efficient cores 34.
 
 Once every processor has started, the machine is taken as hybrid if both kinds are
 present and every processor's kind and capacity are known. The kernel then logs
 `Placement: threads are placed by class across processors P50 P52 E34 E34 E34 E34.`
-`hybrid=0` on the boot command line leaves placement off, for measuring against.
+Where a processor gave its kind but the machine is not taken as hybrid, the kernel
+logs the first processor whose kind or capacity is unknown instead. `hybrid=0` on the
+boot command line leaves placement off, for measuring against.
 aarch64 reads no kinds; no board here has two. `sysctl` reports each processor's
 `cpu.N.kind` and `cpu.N.capacity` ([services/stats.md](../services/stats.md)).
 

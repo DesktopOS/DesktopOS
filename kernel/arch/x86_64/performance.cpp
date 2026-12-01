@@ -260,34 +260,27 @@ void install(void *context) {
 }
 } // namespace
 
-// Gives placement this processor's kind and capacity on a hybrid Intel processor: its core type,
-// and its highest HWP performance, which Intel scales alike across the two kinds. Read whether or
-// not HWP is turned on, since hwp=0 changes neither. See kernel/scheduling.md#placement.
-static void initializePlacementKind(const CpuidRegisters &power) {
-  auto &placement = currentPcb()->placement;
+// Gives placement this processor's kind on a hybrid Intel processor, from its core type. Its
+// capacity comes later, once HWP is on (initializePerformance). See
+// kernel/scheduling.md#placement.
+static void initializePlacementKind() {
   auto vendor = cpuid(0);
   if ((vendor.ebx != kIntel) || (vendor.eax < kCpuidCoreTypeLeaf) ||
-      !(cpuid(7).edx & kCpuidHybrid) || !(power.eax & kCpuidHwp)) {
-    return;
-  }
-
-  uint64_t capabilities = 0;
-  if (!readMsrSafe(kHwpCapabilities, capabilities)) {
+      !(cpuid(7).edx & kCpuidHybrid)) {
     return;
   }
 
   auto type = cpuid(kCpuidCoreTypeLeaf).eax >> 24;
-  placement.kind = (type == kCoreTypeCore)   ? CoreKind::kBig
-                   : (type == kCoreTypeAtom) ? CoreKind::kLittle
-                                             : CoreKind::kUnknown;
-  placement.capacity = static_cast<uint8_t>(capabilities);
+  currentPcb()->placement.kind = (type == kCoreTypeCore)   ? CoreKind::kBig
+                                 : (type == kCoreTypeAtom) ? CoreKind::kLittle
+                                                           : CoreKind::kUnknown;
 }
 
 void initializePerformance() {
   auto &pcb = *currentPcb();
   auto &performance = pcb.performance;
   auto power = cpuid(6);
-  initializePlacementKind(power);
+  initializePlacementKind();
   if (power.ecx & kCpuidCycleCounters) {
     performance.countsCycles = true;
     performance.lastActive = readMsr(kActiveCycles);
@@ -310,6 +303,12 @@ void initializePerformance() {
   performance.highest = static_cast<uint8_t>(capabilities);
   performance.guaranteed = static_cast<uint8_t>(capabilities >> 8);
   performance.lowest = static_cast<uint8_t>(capabilities >> 24);
+
+  // Placement's capacity is the highest performance, which Intel scales to compare across the
+  // kinds. Only here: Intel allows reading HWP's other registers only once HWP is on (the SDM's
+  // "Enabling HWP"), so the boot processor cannot read this before turning it on, and with hwp=0 no
+  // processor can.
+  pcb.placement.capacity = performance.highest;
   performance.hardware = true;
   performance.request = ~uint64_t{0};
   applyHardware(performance);

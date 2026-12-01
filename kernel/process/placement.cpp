@@ -182,6 +182,17 @@ void initializePlacement() {
     capacities[i] = pcb(static_cast<int>(i))->placement.capacity;
   }
   if (!buildPlacementTopology(kinds, capacities, count, Machine)) {
+    // Said only where a processor gave its kind, which none does on a machine with one kind.
+    auto kindsGiven =
+        std::any_of(kinds, kinds + count, [](CoreKind kind) { return kind != CoreKind::kUnknown; });
+    for (unsigned i = 0; kindsGiven && (i < count); ++i) {
+      if ((kinds[i] == CoreKind::kUnknown) || !capacities[i]) {
+        printf("Placement: threads are placed without regard to the processors' kinds: processor "
+               "%u's %s is unknown.\n",
+               i, (kinds[i] == CoreKind::kUnknown) ? "kind" : "capacity");
+        break;
+      }
+    }
     return;
   }
 
