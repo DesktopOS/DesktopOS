@@ -468,9 +468,10 @@ void checkEnumeration() {
   size_t underProcessor = 0;
   text::eachNamedValue(from, "cpu",
                        [&](const std::string &, const std::string &) { ++underProcessor; });
-  // Five names each, processor 1's two idle states add two more each, and processor 0's performance
-  // states add its current state and a time for each of two.
-  check("both processors are enumerated", underProcessor == 2 * 5 + 2 * 2 + 3, true);
+  // Five names each. Processor 0's performance states add its current state and a time for each of
+  // two; processor 1's two idle states add two more each, its kind and capacity two, its HWP
+  // request three and its cycle counts three.
+  check("both processors are enumerated", underProcessor == 2 * 5 + 3 + 2 * 2 + 2 + 3 + 3, true);
 
   // "process" must not match "processors", a component under "machine": a substring match would get
   // this wrong.

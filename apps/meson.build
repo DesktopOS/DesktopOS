@@ -755,12 +755,13 @@ endforeach
 # service or makes a system call, so it runs on the build machine, like mount point naming.
 stats_text_test = executable(
   'stats-text-test',
-  files('stats/text_test.cpp') + stats_text_source,
+  files('stats/text_test.cpp') + stats_text_source + system_call_generated_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
   ] + stats_include_flags + first_party_warning_flags,
 )
 test('statistics rendering', stats_text_test)
@@ -1331,12 +1332,13 @@ package_manifests += files('activity/activity.json')
 # The shares, rates and histories Activity works out from its readings.
 activity_model_test = executable(
   'activity-model-test',
-  files('activity/model_test.cpp', 'activity/model.cpp') + stats_text_source,
+  files('activity/model_test.cpp', 'activity/model.cpp') + stats_text_source + system_call_generated_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
   ] + stats_include_flags + first_party_warning_flags,
 )
 test('activity model', activity_model_test)

@@ -500,11 +500,12 @@ package_manifests += files('media/media.json')
 
 meters_item_test = executable(
   'meters-item-test',
-  files('meters/item_test.cpp', 'meters/item.cpp') + meters_shared_sources,
+  files('meters/item_test.cpp', 'meters/item.cpp') + meters_shared_sources + system_call_generated_headers,
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + src_root / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
     '-I' + src_root / 'user-include',
   ] + meters_include_flags + first_party_warning_flags,
 )
