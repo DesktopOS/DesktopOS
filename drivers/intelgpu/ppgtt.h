@@ -15,9 +15,10 @@
 #include <span>
 #include <vector>
 
-// A VM's page tables (PPGTT), as xe_pt builds them for graphics 30.03 and media 30.02: four levels
-// of 512 entries over a 48-bit address space, each table a page of system memory the GPU reads by
-// its device address. Kept pure, so gt_test.cpp can walk them.
+// A VM's page tables (PPGTT), as xe_pt builds them for Panther Lake: five levels of 512 entries
+// (xe's vm_max_level of 4) over a 48-bit address space (va_bits), so the root uses its first entry
+// only, each table a page of system memory the GPU reads by its device address. Kept pure, so
+// gt_test.cpp can walk them.
 //
 // Panther Lake's GPU does not snoop the processor's caches when it walks page tables (xe's
 // has_cached_pt is false there), so xe maps them write-combining and names them uncached. The
@@ -26,11 +27,14 @@
 // the uncached PAT index.
 //
 // A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing is
-// bound: its empty entries are NULL entries (XE_PTE_NULL) of their level, and the root's empty
-// entries point at one shared table of NULL 1 GiB entries, as xe_vm_create_scratch makes it.
+// bound: its empty entries are NULL entries (XE_PTE_NULL) up to the 1 GiB level, and above it they
+// point at shared tables, one a level, whose leaves are NULL 1 GiB entries, as
+// xe_vm_create_scratch makes them.
 namespace desktop::intel_gpu::ppgtt {
 
-inline constexpr unsigned kLevels = 4;
+inline constexpr unsigned kLevels = 5;
+// The levels whose entries may be leaves: 4 KiB, 2 MiB and 1 GiB (MAX_HUGEPTE_LEVEL is 2).
+inline constexpr unsigned kHugeLevels = 2;
 inline constexpr unsigned kEntries = 512;
 inline constexpr uint64_t kPage = 4096;
 inline constexpr unsigned kAddressBits = 48;
@@ -53,7 +57,8 @@ uint64_t pde(uint64_t address);
 // A leaf entry at `level` (0 for 4 KiB, 1 for 2 MiB, 2 for 1 GiB) mapping `address` with PAT
 // index `pat`, writable unless `readOnly` (xelp_pte_encode_addr).
 uint64_t pte(uint64_t address, unsigned pat, unsigned level, bool readOnly = false);
-// What an empty entry at `level` holds: a NULL leaf with scratch pages, nothing without.
+// What an empty entry at `level`, 0 to kHugeLevels, holds: a NULL leaf with scratch pages, nothing
+// without.
 uint64_t empty(unsigned level, bool scratch);
 
 // The xe3_lpg PAT table's coherence and compression, for what clients may map with.
@@ -122,13 +127,14 @@ private:
   Table *table(Table &parent, unsigned index, unsigned level);
   template <typename Write> bool walk(uint64_t address, uint64_t size, Write write);
   void release(Table &table);
+  uint64_t emptyEntry(unsigned level) const;
   // Writes back each table an operation changed, once.
   void flushTouched();
 
   Pages &pages_;
   bool scratch_;
   std::unique_ptr<Table> root_;
-  std::unique_ptr<Table> scratchTable_;
+  std::array<std::unique_ptr<Table>, kLevels> scratchTables_;
   size_t tables_ = 0;
   std::vector<Table *> touched_;
 };

@@ -668,28 +668,37 @@ void testPageTables() {
     ppgtt::Tree tree(pages, true);
     check(tree.valid(), "a tree with scratch pages");
     equal(tree.descriptor(), uint64_t{0x1000001b}, "the root's entry");
-    // The scratch table, then the root that points at it, written back.
-    check(pages.flushed == std::vector<uint64_t>{0x10001000, 0x10000000},
-          "a new tree's tables are written back, the scratch table first");
+    // The scratch tables, the 1 GiB one first, then the root that points at them, written back,
+    // and each level's empty entries as xe's: the root's and the level-3 scratch table's pointing
+    // a level down, the level-2 one's NULL 1 GiB leaves.
+    check(pages.flushed == std::vector<uint64_t>{0x10001000, 0x10002000, 0x10000000},
+          "a new tree's tables are written back, the scratch tables first");
+    equal(pages.tables[0x10000000][0], ppgtt::pde(0x10002000), "the root's empty entry");
+    equal(pages.tables[0x10002000][511], ppgtt::pde(0x10001000),
+          "the level-3 scratch table's entry");
+    equal(pages.tables[0x10001000][0], ppgtt::empty(2, true), "the level-2 scratch table's entry");
     pages.flushed.clear();
-    equal(tree.tables(), size_t{2}, "the root and the scratch table");
+    equal(tree.tables(), size_t{3}, "the root and two scratch tables");
     constexpr uint64_t kHigh = 0x0000'0008'0000'0000;
     equal(*tree.leaf(kHigh), ppgtt::empty(2, true), "unmapped space reads scratch");
     uint64_t addresses[] = {0xa000, 0xb000};
     check(tree.map(kHigh, addresses, 1, false), "a mapping");
-    equal(tree.tables(), size_t{5}, "a mapping's three tables");
-    // Each new table before its parent's entry, then the root and the level-2 and level-1 tables
+    equal(tree.tables(), size_t{7}, "a mapping's four tables");
+    // Each new table before its parent's entry, then the root and the level-3, -2 and -1 tables
     // that gained entries, and the leaf table with the mapping, once each.
-    equal(pages.flushed.size(), size_t{7}, "a mapping's write-backs");
-    if (pages.flushed.size() == 7) {
-      check((pages.flushed[0] == 0x10002000) && (pages.flushed[1] == 0x10003000) &&
-                (pages.flushed[2] == 0x10004000),
+    equal(pages.flushed.size(), size_t{9}, "a mapping's write-backs");
+    if (pages.flushed.size() == 9) {
+      check((pages.flushed[0] == 0x10003000) && (pages.flushed[1] == 0x10004000) &&
+                (pages.flushed[2] == 0x10005000) && (pages.flushed[3] == 0x10006000),
             "new tables are written back before their parents");
-      std::vector<uint64_t> after(pages.flushed.begin() + 3, pages.flushed.end());
+      std::vector<uint64_t> after(pages.flushed.begin() + 4, pages.flushed.end());
       std::sort(after.begin(), after.end());
-      check(after == std::vector<uint64_t>{0x10000000, 0x10002000, 0x10003000, 0x10004000},
+      check(after ==
+                std::vector<uint64_t>{0x10000000, 0x10003000, 0x10004000, 0x10005000, 0x10006000},
             "the changed tables are written back once each");
     }
+    // A new level-3 table's empty entries point at the shared 1 GiB scratch table.
+    equal(pages.tables[0x10003000][1], ppgtt::pde(0x10001000), "a new level-3 table's entry");
     pages.flushed.clear();
     equal(*tree.leaf(kHigh), uint64_t{0xa00b}, "the first page's entry");
     equal(*tree.leaf(kHigh + 0x1000), uint64_t{0xb00b}, "the second page's entry");
@@ -700,9 +709,9 @@ void testPageTables() {
     pages.flushed.clear();
     tree.unmap(kHigh, 0x2000);
     equal(*tree.leaf(kHigh), ppgtt::empty(0, true), "an unmapped page reads scratch");
-    check(pages.flushed == std::vector<uint64_t>{0x10004000},
+    check(pages.flushed == std::vector<uint64_t>{0x10006000},
           "unmapping writes back the leaf table once");
-    equal(tree.tables(), size_t{5}, "unmapping keeps the tables");
+    equal(tree.tables(), size_t{7}, "unmapping keeps the tables");
     check(!tree.map(kHigh + 0x800, addresses, 1, false), "an unaligned mapping is refused");
     check(!tree.map(ppgtt::kAddressLimit - 0x1000, addresses, 1, false),
           "a mapping past 48 bits is refused");
@@ -720,10 +729,10 @@ void testPageTables() {
   }
   {
     FakePages pages;
-    pages.limit = 1;
+    pages.limit = 2;
     ppgtt::Tree tree(pages, true);
-    check(!tree.valid(), "a tree without room for its scratch table");
-    equal(pages.live, size_t{0}, "a failed tree frees its root");
+    check(!tree.valid(), "a tree without room for its scratch tables");
+    equal(pages.live, size_t{0}, "a failed tree frees what it had");
   }
 
   std::vector<uint32_t> store;

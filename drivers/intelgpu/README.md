@@ -323,8 +323,10 @@ VM runs them through the VM's page tables.
 ### Page tables
 
 [vm.cpp](vm.cpp) gives each VM its own page tables, which [ppgtt.cpp](ppgtt.cpp) builds as xe_pt
-does for these IP versions: four levels of 512 entries over 48 bits, each table a page of system
-memory the GPU walks by its device address, so VMs take no GGTT space. A context in a VM names
+does for Panther Lake: five levels of 512 entries (xe's `vm_max_level` of 4) over 48 bits
+(`va_bits`), so the root uses only its first entry, each table a page of system memory the GPU
+walks by its device address, so VMs take no GGTT space. With four, the GPU took the root for the
+fifth level and faulted a level down. A context in a VM names
 its root in its register state, with the VM's address space ID (ASID), and its descriptor
 selects PPGTT mode.
 
@@ -337,8 +339,9 @@ selects PPGTT mode.
   faulted.
 
 - A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing
-  is mapped: empty entries are NULL entries of their level, and the root's point at one shared
-  table of NULL 1 GiB entries, as `xe_vm_create_scratch` makes it. Mapping to nothing
+  is mapped: empty entries are NULL entries of their level up to the 1 GiB one, and above it point
+  at shared scratch tables, one a level, ending in NULL 1 GiB entries, as `xe_vm_create_scratch`
+  makes them. Mapping to nothing
   (`DRM_XE_VM_BIND_FLAG_NULL`) writes NULL 4 KiB entries.
 - Mappings are 4 KiB pages with the PAT index the mapping gives. Indices the hardware reserves,
   ones the GPU does not snoop through (the processor caches every page it maps write-back, so

@@ -137,27 +137,35 @@ Tree::Tree(Pages &pages, bool scratch) : pages_(pages), scratch_(scratch) {
   root->page = *rootPage;
   root->level = kLevels - 1;
   root->children = std::make_unique<std::array<std::unique_ptr<Table>, kEntries>>();
-  uint64_t rootEmpty = 0;
   if (scratch_) {
-    // xe_vm_create_scratch: one table of NULL 1 GiB entries every empty root entry points at.
-    auto scratchPage = pages_.allocate();
-    if (!scratchPage) {
-      pages_.free(*rootPage);
-      --tables_;
-      return;
+    // xe_vm_create_scratch: a shared table for each level from the 1 GiB one up to below the
+    // root, the lowest of NULL 1 GiB entries and each above pointing at the one below.
+    for (unsigned level = kHugeLevels; level < kLevels - 1; ++level) {
+      auto page = pages_.allocate();
+      if (!page) {
+        for (auto &table : scratchTables_) {
+          if (table) {
+            pages_.free(table->page);
+            table.reset();
+          }
+        }
+        pages_.free(*rootPage);
+        tables_ = 0;
+        return;
+      }
+      ++tables_;
+      auto &table = scratchTables_[level];
+      table = std::make_unique<Table>();
+      table->page = *page;
+      table->level = level;
+      for (unsigned entry = 0; entry < kEntries; ++entry) {
+        page->entries[entry] = emptyEntry(level);
+      }
+      pages_.flush(*page);
     }
-    ++tables_;
-    scratchTable_ = std::make_unique<Table>();
-    scratchTable_->page = *scratchPage;
-    scratchTable_->level = kLevels - 2;
-    for (unsigned entry = 0; entry < kEntries; ++entry) {
-      scratchPage->entries[entry] = empty(kLevels - 2, true);
-    }
-    pages_.flush(*scratchPage);
-    rootEmpty = pde(scratchPage->address);
   }
   for (unsigned entry = 0; entry < kEntries; ++entry) {
-    rootPage->entries[entry] = rootEmpty;
+    rootPage->entries[entry] = emptyEntry(kLevels - 1);
   }
   pages_.flush(*rootPage);
   root_ = std::move(root);
@@ -167,9 +175,20 @@ Tree::~Tree() {
   if (root_) {
     release(*root_);
   }
-  if (scratchTable_) {
-    pages_.free(scratchTable_->page);
+  for (auto &table : scratchTables_) {
+    if (table) {
+      pages_.free(table->page);
+    }
   }
+}
+
+// __xe_pt_empty_pte: nothing without scratch pages; with them, a NULL leaf up to the 1 GiB level
+// and above it the next level's shared scratch table.
+uint64_t Tree::emptyEntry(unsigned level) const {
+  if (!scratch_ || (level < kHugeLevels + 1)) {
+    return empty(level, scratch_);
+  }
+  return pde(scratchTables_[level - 1]->page.address);
 }
 
 void Tree::release(Table &table) {
@@ -203,7 +222,7 @@ Tree::Table *Tree::table(Table &parent, unsigned index, unsigned level) {
     child->children = std::make_unique<std::array<std::unique_ptr<Table>, kEntries>>();
   }
   for (unsigned entry = 0; entry < kEntries; ++entry) {
-    page->entries[entry] = empty(level, scratch_);
+    page->entries[entry] = emptyEntry(level);
   }
   // The new table in memory before the entry pointing at it.
   pages_.flush(*page);
@@ -287,10 +306,9 @@ std::optional<uint64_t> Tree::leaf(uint64_t address) const {
     }
     const Table *child = (*table->children)[index(address, level)].get();
     if (!child) {
-      if ((level == kLevels - 1) && scratchTable_) {
-        return scratchTable_->page.entries[index(address, level - 1)];
-      }
-      return entry;
+      // Above the 1 GiB level an empty entry points at the scratch tables, whose leaves are all
+      // the NULL 1 GiB entry.
+      return (scratch_ && (level > kHugeLevels)) ? empty(kHugeLevels, true) : entry;
     }
     table = child;
   }
