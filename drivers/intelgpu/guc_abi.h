@@ -98,9 +98,51 @@ constexpr uint32_t request(uint32_t action, uint32_t data0 = 0) {
 
 // Actions.
 inline constexpr uint32_t kActionSelfConfig = 0x0508;
+inline constexpr uint32_t kActionUpdateSchedulingPolicies = 0x0509;
+inline constexpr uint32_t kActionSlpcRequest = 0x3003;
+inline constexpr uint32_t kActionSetupGucRc = 0x3004;
 inline constexpr uint32_t kActionGetHwconfig = 0x4100;
 inline constexpr uint32_t kActionControlCtb = 0x4509;
+inline constexpr uint32_t kActionOptInFeatures = 0x550e;
 inline constexpr uint32_t kCtbEnable = 1;
+inline constexpr uint32_t kGucRcFirmwareControl = 1;
+
+// KLVs, each a dword of key and length in dwords, then the value.
+inline constexpr uint16_t kKlvOptInExtendedCatErrors = 0x4001;
+inline constexpr uint16_t kKlvOptInDynamicInhibitContextSwitch = 0x4003;
+inline constexpr uint16_t kKlvRenderComputeYield = 0x1001;
+inline constexpr uint32_t kRenderComputeYieldMilliseconds = 80;
+inline constexpr uint32_t kRenderComputeYieldPercent = 20;
+// Workaround and feature KLVs in the ADS.
+inline constexpr uint16_t kKlvDisableMultiQueue = 0x5001;
+inline constexpr uint16_t kKlvClearRcsmAtCgpLateRestore = 0x9008;
+inline constexpr uint16_t kKlvBackToBackRcsEngineReset = 0x9009;
+inline constexpr uint16_t kKlvResetBbStackPointerOnVfSwitch = 0x900b;
+inline constexpr uint16_t kKlvClearIndirectRingStateIfIdle = 0x900e;
+
+// SLPC: its events, parameters and states, and its shared data's layout (two pages: a header with
+// the global state, platform information, then the task state with the frequency limits).
+constexpr uint32_t slpcEvent(uint32_t id, uint32_t arguments) { return (id << 8) | arguments; }
+inline constexpr uint32_t kSlpcEventReset = 0;
+inline constexpr uint32_t kSlpcEventQueryTaskState = 5;
+inline constexpr uint32_t kSlpcEventParameterSet = 6;
+inline constexpr uint32_t kSlpcParameterTaskEnableDcc = 4;
+inline constexpr uint32_t kSlpcParameterTaskDisableDcc = 5;
+inline constexpr uint32_t kSlpcParameterMinUnsliceMhz = 6;
+inline constexpr uint32_t kSlpcParameterMaxUnsliceMhz = 7;
+inline constexpr uint32_t kSlpcParameterStrategies = 26;
+inline constexpr uint32_t kSlpcParameterPowerProfile = 27;
+inline constexpr uint32_t kSlpcParameterIbcVersion = 29;
+inline constexpr uint32_t kSlpcStrategyCompute = 1u << 0;
+inline constexpr uint32_t kSlpcPowerProfileBase = 0;
+inline constexpr uint32_t kSlpcStateRunning = 3;
+inline constexpr size_t kSlpcSharedDataSize = 8192;
+inline constexpr size_t kSlpcHeaderSize = 0;
+inline constexpr size_t kSlpcGlobalState = 4;
+inline constexpr size_t kSlpcTaskStatus = 128;
+inline constexpr size_t kSlpcTaskFrequencies = 132;
+constexpr uint32_t slpcMaxUnslice(uint32_t frequencies) { return frequencies & 0xff; }
+constexpr uint32_t slpcMinUnslice(uint32_t frequencies) { return (frequencies >> 8) & 0xff; }
 
 // Self-configuration keys, each sent as a key-length-value.
 inline constexpr uint16_t kKeyH2gCtbAddress = 0x0902;
@@ -227,4 +269,5 @@ struct MmioRegister {
 };
 static_assert(sizeof(MmioRegister) == 16);
 inline constexpr uint32_t kRegisterMasked = 1u << 0;
+inline constexpr uint32_t kRegisterSteeringNeeded = 1u << 1;
 } // namespace desktop::intel_gpu::guc

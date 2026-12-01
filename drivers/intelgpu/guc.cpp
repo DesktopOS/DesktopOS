@@ -8,11 +8,15 @@
  **********************************************************/
 #include "guc.h"
 
+#include "gt_setup.h"
+
 #include <atomic>
 #include <base/clock.h>
 #include <base/log.h>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
+#include <string>
 
 namespace desktop::intel_gpu {
 namespace {
@@ -95,8 +99,15 @@ bool Guc::allocate() {
   AdsLayout layout(firmware_.privateDataSize);
   log_ = memory_.allocate(guc::kLogSize, "GuC log");
   ads_ = memory_.allocate(layout.size, "GuC ADS");
-  ctb_ = memory_.allocate(kCtbSize, "GuC command transport buffers");
-  return log_ && ads_ && ctb_;
+  ctb_ = memory_.allocate(CommandTransport::kSize, "GuC command transport buffers");
+  slpc_ = memory_.allocate(guc::kSlpcSharedDataSize, "SLPC shared data");
+  scratch_ = memory_.allocate(4096, "GuC request data");
+  if (!log_ || !ads_ || !ctb_ || !slpc_ || !scratch_) {
+    return false;
+  }
+  transport_ = std::make_unique<CommandTransport>(executor_, gt_, *ctb_);
+  transport_->onMessage = [this](std::span<const uint32_t> message) { handleMessage(message); };
+  return true;
 }
 
 // xe_wopcm_init on a machine whose firmware locked the GuC's part of the WOPCM, as the XPS 13's
@@ -136,6 +147,103 @@ void Guc::populateMinimalAds() {
   blob->systemInfo.genericGtSysinfo[guc::kSysinfoDoorbellsPerSqidi] =
       gt::doorbellsPerSqidi(gt_.read(gt::kDistDoorbellsPopulated)) + 1;
   auto base = ads_->ggtt();
+  blob->ads.schedulerPolicies = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, policies));
+  blob->ads.gtSystemInfo = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, systemInfo));
+  blob->ads.privateData = base + static_cast<uint32_t>(layout.privateData);
+}
+
+// xe_guc_ads_populate for this GT's engines: the policies, which engines there are and their GuC
+// numbering, each engine's register list for the GuC to restore after resetting it, the places of
+// the golden contexts (recorded once submission works; until then an engine reset restores
+// zeros), the capture lists (empty: the GuC captures nothing at a hang), the doorbells, the
+// workaround KLVs and the private data.
+void Guc::populateAds() {
+  AdsLayout layout(firmware_.privateDataSize);
+  std::memset(ads_->bytes(), 0, ads_->size());
+  auto *blob = ads_->at<guc::AdsBlob>(0);
+  auto base = ads_->ggtt();
+  blob->policies.dpcPromoteTime = guc::kPolicyDpcPromoteMicroseconds;
+  blob->policies.maxWorkItems = guc::kPolicyMaxWorkItems;
+  blob->policies.globalFlags = 0;
+  blob->policies.isValid = 1;
+  std::memset(blob->systemInfo.mappingTable, guc::kInstancesPerClass,
+              sizeof(blob->systemInfo.mappingTable));
+  auto engines = gt::engines(gt_.media());
+  for (const auto &engine : engines) {
+    blob->systemInfo.engineEnabledMasks[engine.gucClass] |= 1u << engine.instance;
+    blob->systemInfo.mappingTable[engine.gucClass][engine.logicalInstance] =
+        static_cast<uint8_t>(engine.instance);
+  }
+
+  // guc_mmio_reg_state_init: each engine's save-restore list, then RING_HWS_PGA, RING_IMR and,
+  // for Wa_16023105232 and Wa_14025941587, RING_IDLEDLY. Multicast registers are steered to
+  // group 0, instance 0, which is every steering target on the XPS 13's GTs.
+  auto *registers = ads_->at<guc::MmioRegister>(layout.registerLists);
+  size_t used = 0;
+  for (const auto &engine : engines) {
+    size_t first = used;
+    auto add = [&](uint32_t reg, bool masked, bool mcr) {
+      registers[used++] = {.offset = reg,
+                           .value = 0,
+                           .flags = (masked ? guc::kRegisterMasked : 0) |
+                                    (mcr ? guc::kRegisterSteeringNeeded : 0),
+                           .mask = 0};
+    };
+    for (const auto &setting : engine.settings) {
+      add(setting.reg, setting.masked, setting.mcr);
+    }
+    add(gt::ringHwsPga(engine.base), false, false);
+    add(gt::ringImr(engine.base), false, false);
+    add(gt::ringIdleDelay(engine.base), false, false);
+    blob->ads.registerStateList[engine.gucClass][engine.instance] = {
+        .address =
+            base + static_cast<uint32_t>(layout.registerLists + first * sizeof(guc::MmioRegister)),
+        .count = static_cast<uint16_t>(used - first),
+        .reserved = 0};
+  }
+
+  // guc_golden_lrc_init: a page-aligned context per engine class, in the GuC's class order.
+  static constexpr unsigned kEngineClassOf[] = {gt::kClassRender,       gt::kClassVideoDecode,
+                                                gt::kClassVideoEnhance, gt::kClassCopy,
+                                                gt::kClassCompute,      gt::kClassOther};
+  auto golden = base + static_cast<uint32_t>(layout.goldenContexts);
+  for (unsigned gucClass = 0; gucClass < std::size(kEngineClassOf); ++gucClass) {
+    if (!blob->systemInfo.engineEnabledMasks[gucClass]) {
+      continue;
+    }
+    auto engineClass = kEngineClassOf[gucClass];
+    blob->ads.engineStateSize[gucClass] = static_cast<uint32_t>(gt::engineStateSize(engineClass));
+    blob->ads.goldenContextLrca[gucClass] = golden;
+    golden += static_cast<uint32_t>(gt::contextSize(engineClass));
+  }
+
+  // guc_capture_prep_lists with every list the empty one at the capture area's start.
+  auto none = base + static_cast<uint32_t>(layout.captureLists);
+  for (unsigned index = 0; index < guc::kCaptureListIndexes; ++index) {
+    for (unsigned klass = 0; klass < guc::kEngineClasses; ++klass) {
+      blob->ads.captureClass[index][klass] = none;
+      blob->ads.captureInstance[index][klass] = none;
+    }
+    blob->ads.captureGlobal[index] = none;
+  }
+
+  blob->systemInfo.genericGtSysinfo[guc::kSysinfoDoorbellsPerSqidi] =
+      gt::doorbellsPerSqidi(gt_.read(gt::kDistDoorbellsPopulated)) + 1;
+
+  // guc_waklv_init for graphics 30.03 and media 30.02 on GuC 70.83, and multiple queues off.
+  std::vector<uint32_t> klvs;
+  if (!gt_.media()) {
+    klvs.insert(klvs.end(), {guc::klv(guc::kKlvClearRcsmAtCgpLateRestore, 1), 0xc40});
+    klvs.push_back(guc::klv(guc::kKlvBackToBackRcsEngineReset, 0));
+  }
+  klvs.push_back(guc::klv(guc::kKlvResetBbStackPointerOnVfSwitch, 0));
+  klvs.push_back(guc::klv(guc::kKlvClearIndirectRingStateIfIdle, 0));
+  klvs.insert(klvs.end(), {guc::klv(guc::kKlvDisableMultiQueue, 1), 1});
+  std::memcpy(ads_->bytes() + layout.workaroundKlvs, klvs.data(), klvs.size() * 4);
+  blob->ads.workaroundKlvLow = base + static_cast<uint32_t>(layout.workaroundKlvs);
+  blob->ads.workaroundKlvHigh = 0;
+  blob->ads.workaroundKlvSize = static_cast<uint32_t>(klvs.size() * 4);
+
   blob->ads.schedulerPolicies = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, policies));
   blob->ads.gtSystemInfo = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, systemInfo));
   blob->ads.privateData = base + static_cast<uint32_t>(layout.privateData);
@@ -238,36 +346,79 @@ base::Async<bool> Guc::waitForReady() {
   co_return true;
 }
 
-base::Async<bool> Guc::loadMinimal() {
-  if (!checkWopcm()) {
-    co_return false;
-  }
+// xe_guc_reset, with Wa_14025883347's wait for a running GuC's SRAM handling first, so the reset
+// does not cut a DMA short.
+base::Async<bool> Guc::reset() {
   auto status = gt_.read(gt::kGucStatus);
-  if (!(status & gt::kGucMiaInReset)) {
-    // Something started the GuC already: this driver before it restarted. Reset it, as
-    // xe_guc_reset does before every load but the first.
-    base::logInfo("%s: the GuC is running (status %08x); resetting it.", gt_.name(), status);
-    gt_.write(gt::kGdrst, gt::kGdrstGuc);
-    uint32_t gdrst = 0;
-    if (!(co_await gt_.poll(gt::kGdrst, gt::kGdrstGuc, 0, 5ms, 1ms, &gdrst)) ||
-        !(gt_.read(gt::kGucStatus) & gt::kGucMiaInReset)) {
-      base::logError("%s: the GuC did not reset (GDRST %08x, status %08x).", gt_.name(), gdrst,
-                     gt_.read(gt::kGucStatus));
-      co_return false;
+  if (!(status & gt::kGucMiaInReset) && (gt_.read(gt::kBootHashCheck) & gt::kGucBootUkernelValid)) {
+    gt_.modify(gt::kGucMaxIdleCount, 0, gt::kGucIdleFlowDisable);
+    uint32_t last = 0;
+    if (!(co_await gt_.poll(gt::kGucStatus, 0xff00, guc::kLoadReady << 8, 100ms, 1ms, &last))) {
+      base::logWarning("%s: the GuC was not ready with its idle flow off (status %08x).",
+                       gt_.name(), last);
+    }
+    if (!(co_await gt_.poll(gt::kGucSramStatus, gt::kGucSramHandling, 0, 5ms, 1ms, &last))) {
+      base::logWarning("%s: the GuC's SRAM handling did not finish (status %08x).", gt_.name(),
+                       last);
     }
   }
-  populateMinimalAds();
+  gt_.write(gt::kGdrst, gt::kGdrstGuc);
+  uint32_t gdrst = 0;
+  if (!(co_await gt_.poll(gt::kGdrst, gt::kGdrstGuc, 0, 5ms, 1ms, &gdrst)) ||
+      !(gt_.read(gt::kGucStatus) & gt::kGucMiaInReset)) {
+    base::logError("%s: the GuC did not reset (GDRST %08x, status %08x).", gt_.name(), gdrst,
+                   gt_.read(gt::kGucStatus));
+    co_return false;
+  }
+  if (transport_) {
+    transport_->reset();
+  }
+  co_return true;
+}
+
+base::Async<bool> Guc::upload(bool full) {
   co_await raiseFrequency();
   GucParameters parameters{.logAddress = log_->ggtt(),
                            .adsAddress = ads_->ggtt(),
                            .deviceId = deviceId_,
-                           .revision = revision_};
+                           .revision = revision_,
+                           .full = full,
+                           .compute = !gt_.media()};
   writeParameters(parameters);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (!(co_await transfer())) {
     co_return false;
   }
   co_return co_await waitForReady();
+}
+
+base::Async<bool> Guc::loadMinimal() {
+  if (!checkWopcm()) {
+    co_return false;
+  }
+  auto status = gt_.read(gt::kGucStatus);
+  if (!(status & gt::kGucMiaInReset)) {
+    // Something started the GuC already: this driver before it restarted.
+    base::logInfo("%s: the GuC is running (status %08x); resetting it.", gt_.name(), status);
+    if (!(co_await reset())) {
+      co_return false;
+    }
+  }
+  populateMinimalAds();
+  co_return co_await upload(false);
+}
+
+base::Async<bool> Guc::loadFull() {
+  if (!(co_await reset())) {
+    co_return false;
+  }
+  populateAds();
+  if (!(co_await upload(true))) {
+    co_return false;
+  }
+  base::logInfo("%s: the GuC's full load runs, with %zu engines.", gt_.name(),
+                gt::engines(gt_.media()).size());
+  co_return true;
 }
 
 base::Async<std::optional<uint32_t>> Guc::send(std::span<const uint32_t> request,
@@ -374,23 +525,198 @@ base::Async<bool> Guc::selfConfig(uint16_t key, uint16_t length, uint64_t value)
 }
 
 base::Async<bool> Guc::enableCommunication() {
-  std::memset(ctb_->bytes(), 0, kCtbSize);
-  std::atomic_thread_fence(std::memory_order_seq_cst);
+  // guc_enable_irq: both GuCs share the enable, each has its own mask bit.
+  gt_.write(gt::kGucInterruptEnable, gt::engine1(gt::kGucToHost));
+  gt_.modify(gt::kGucInterruptMask,
+             gt_.media() ? gt::engine0(gt::kGucToHost) : gt::engine1(gt::kGucToHost), 0);
+
+  transport_->reset();
+  using CT = CommandTransport;
   auto base = ctb_->ggtt();
-  if (!(co_await selfConfig(guc::kKeyH2gCtbDescriptor, 2, base + kH2gDescriptor)) ||
-      !(co_await selfConfig(guc::kKeyH2gCtbAddress, 2, base + kH2gRing)) ||
-      !(co_await selfConfig(guc::kKeyH2gCtbSize, 1, kH2gRingSize)) ||
-      !(co_await selfConfig(guc::kKeyG2hCtbDescriptor, 2, base + kG2hDescriptor)) ||
-      !(co_await selfConfig(guc::kKeyG2hCtbAddress, 2, base + kG2hRing)) ||
-      !(co_await selfConfig(guc::kKeyG2hCtbSize, 1, kG2hRingSize))) {
+  if (!(co_await selfConfig(guc::kKeyH2gCtbDescriptor, 2, base + CT::kH2gDescriptor)) ||
+      !(co_await selfConfig(guc::kKeyH2gCtbAddress, 2, base + CT::kH2gRing)) ||
+      !(co_await selfConfig(guc::kKeyH2gCtbSize, 1, CT::kH2gRingSize)) ||
+      !(co_await selfConfig(guc::kKeyG2hCtbDescriptor, 2, base + CT::kG2hDescriptor)) ||
+      !(co_await selfConfig(guc::kKeyG2hCtbAddress, 2, base + CT::kG2hRing)) ||
+      !(co_await selfConfig(guc::kKeyG2hCtbSize, 1, CT::kG2hRingSize))) {
     co_return false;
   }
   uint32_t enable[] = {guc::request(guc::kActionControlCtb), guc::kCtbEnable};
   if (!(co_await send(enable))) {
     co_return false;
   }
+  transport_->setEnabled(true);
+  handleScratchMessage();
   base::logInfo("%s: the GuC's command transport buffers are enabled at GGTT %08x.", gt_.name(),
                 base);
+  co_return true;
+}
+
+// guc_handle_mmio_msg: what the GuC left in SOFT_SCRATCH(15) before messages could flow.
+void Guc::handleScratchMessage() {
+  constexpr uint32_t kCrashDumpPosted = 1u << 1;
+  constexpr uint32_t kException = 1u << 30;
+  auto message = gt_.read(gt::softScratch(15)) & (kCrashDumpPosted | kException);
+  gt_.write(gt::softScratch(15), 0);
+  if (message & kCrashDumpPosted) {
+    base::logError("%s: the GuC posted a crash dump.", gt_.name());
+  }
+  if (message & kException) {
+    base::logError("%s: the GuC took an exception.", gt_.name());
+  }
+}
+
+void Guc::interrupt(uint16_t bits) {
+  if (bits & gt::kGucToHost) {
+    transport_->countInterrupt();
+    transport_->receive();
+  }
+  if ((bits & gt::kGucSoftware0) && gt_.wake(Gt::kDomainGt)) {
+    handleScratchMessage();
+    gt_.release(Gt::kDomainGt);
+  }
+}
+
+// The GuC's own requests and events. None is acted on yet; each is logged, the first few at
+// least, and the ones that report a fault as errors.
+void Guc::handleMessage(std::span<const uint32_t> message) {
+  constexpr unsigned kLogged = 32;
+  auto action = guc::hxgAction(message[0]);
+  switch (action) {
+  case 0x8004:
+    base::logError("%s: the GuC posted a crash dump.", gt_.name());
+    return;
+  case 0x8005:
+    base::logError("%s: the GuC took an exception.", gt_.name());
+    return;
+  default:
+    break;
+  }
+  if (loggedMessages_++ < kLogged) {
+    std::string data;
+    for (size_t index = 1; index < message.size() && index < 8; ++index) {
+      data += " " + std::to_string(message[index]);
+    }
+    base::logInfo("%s: the GuC sent action %04x (%zu dwords)%s.", gt_.name(), action,
+                  message.size(), data.c_str());
+  }
+}
+
+// xe_guc_post_load_init's requests, less the golden contexts, which need submission: the opt-in
+// features xe asks for on GuC 70.83 (extended CAT error types, and on the primary GT dynamic
+// context switch inhibition), and the primary GT's render and compute yield.
+base::Async<bool> Guc::configure() {
+  std::vector<uint32_t> features = {guc::klv(guc::kKlvOptInExtendedCatErrors, 0)};
+  if (!gt_.media()) {
+    features.push_back(guc::klv(guc::kKlvOptInDynamicInhibitContextSwitch, 0));
+  }
+  std::memcpy(scratch_->bytes(), features.data(), features.size() * 4);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  uint32_t optIn[] = {guc::kActionOptInFeatures, scratch_->ggtt(), 0,
+                      static_cast<uint32_t>(features.size())};
+  if (!(co_await transport_->request(optIn))) {
+    co_return false;
+  }
+  if (!gt_.media()) {
+    uint32_t policies[] = {guc::kActionUpdateSchedulingPolicies,
+                           guc::klv(guc::kKlvRenderComputeYield, 2),
+                           guc::kRenderComputeYieldMilliseconds, guc::kRenderComputeYieldPercent};
+    if (!(co_await transport_->request(policies))) {
+      co_return false;
+    }
+  }
+  base::logInfo("%s: the GuC took its features and policies over the command transport (%llu "
+                "messages, %llu interrupts).",
+                gt_.name(), static_cast<unsigned long long>(transport_->received()),
+                static_cast<unsigned long long>(transport_->interruptsSeen()));
+  co_return true;
+}
+
+bool Guc::slpcParameter(uint32_t id, uint32_t value) {
+  uint32_t action[] = {guc::kActionSlpcRequest, guc::slpcEvent(guc::kSlpcEventParameterSet, 2), id,
+                       value};
+  if (!transport_->post(action)) {
+    base::logError("%s: SLPC parameter %u could not be sent.", gt_.name(), id);
+    return false;
+  }
+  return true;
+}
+
+base::Async<bool> Guc::slpcState(uint32_t state, std::chrono::milliseconds limit) {
+  auto deadline = base::MonotonicClock::now() + limit;
+  while (slpc_->read32(guc::kSlpcGlobalState) != state) {
+    if (base::MonotonicClock::now() >= deadline) {
+      co_return false;
+    }
+    co_await gt_.sleep(100us);
+  }
+  co_return true;
+}
+
+base::Async<bool> Guc::startPowerManagement() {
+  auto cap = gt_.read(gt_.media() ? gt::kMediaRpStateCap : gt::kRpStateCap);
+  rp0_ = gt::rp0(cap);
+  rpn_ = gt::rpn(cap);
+  std::memset(slpc_->bytes(), 0, slpc_->size());
+  slpc_->write32(guc::kSlpcHeaderSize, guc::kSlpcSharedDataSize);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+
+  uint32_t reset[] = {guc::kActionSlpcRequest, guc::slpcEvent(guc::kSlpcEventReset, 2),
+                      slpc_->ggtt(), 0};
+  auto start = base::MonotonicClock::now();
+  if (!transport_->post(reset)) {
+    base::logError("%s: SLPC's reset could not be sent.", gt_.name());
+    co_return false;
+  }
+  if (!(co_await slpcState(guc::kSlpcStateRunning, 1000ms))) {
+    base::logError("%s: SLPC did not start (global state %u).", gt_.name(),
+                   slpc_->read32(guc::kSlpcGlobalState));
+    co_return false;
+  }
+  auto took =
+      std::chrono::duration_cast<std::chrono::microseconds>(base::MonotonicClock::now() - start);
+
+  // pc_modify_defaults on Panther Lake's platforms, which include Wildcat Lake.
+  if (!slpcParameter(guc::kSlpcParameterTaskEnableDcc, 0) ||
+      !slpcParameter(guc::kSlpcParameterTaskDisableDcc, 1) ||
+      (!gt_.media() && !slpcParameter(guc::kSlpcParameterIbcVersion, 3))) {
+    co_return false;
+  }
+
+  // pc_adjust_freq_bounds: the GuC's own maximum can be past RP0, which needs overclocking.
+  uint32_t query[] = {guc::kActionSlpcRequest, guc::slpcEvent(guc::kSlpcEventQueryTaskState, 2),
+                      slpc_->ggtt(), 0};
+  if (!(co_await transport_->request(query))) {
+    co_return false;
+  }
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  auto frequencies = slpc_->read32(guc::kSlpcTaskFrequencies);
+  auto maximum = gt::ratioMhz(guc::slpcMaxUnslice(frequencies));
+  auto minimum = gt::ratioMhz(guc::slpcMinUnslice(frequencies));
+  if ((maximum > gt::ratioMhz(rp0_)) &&
+      !slpcParameter(guc::kSlpcParameterMaxUnsliceMhz, gt::ratioMhz(rp0_))) {
+    co_return false;
+  }
+  if ((minimum > gt::ratioMhz(rp0_)) &&
+      !slpcParameter(guc::kSlpcParameterMinUnsliceMhz, gt::ratioMhz(rp0_))) {
+    co_return false;
+  }
+  if (!slpcParameter(guc::kSlpcParameterStrategies, guc::kSlpcStrategyCompute) ||
+      !slpcParameter(guc::kSlpcParameterPowerProfile, guc::kSlpcPowerProfileBase)) {
+    co_return false;
+  }
+
+  // xe_guc_rc_enable: RC6 under the GuC's control.
+  uint32_t rc[] = {guc::kActionSetupGucRc, guc::kGucRcFirmwareControl};
+  if (!transport_->post(rc)) {
+    base::logError("%s: GuC RC could not be set up.", gt_.name());
+    co_return false;
+  }
+  base::logInfo("%s: SLPC runs (started in %lld us; task status %08x, its range %u to %u MHz, "
+                "fused %u to %u MHz), and RC6 is the GuC's.",
+                gt_.name(), static_cast<long long>(took.count()),
+                slpc_->read32(guc::kSlpcTaskStatus), minimum, std::min(maximum, gt::ratioMhz(rp0_)),
+                gt::ratioMhz(rpn_), gt::ratioMhz(rp0_));
   co_return true;
 }
 

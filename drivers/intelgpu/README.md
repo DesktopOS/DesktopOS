@@ -3,8 +3,8 @@
 `IntelGpu` drives the Xe3 graphics of the Dell XPS 13 DX13260's Wildcat Lake processor
 (`8086:fd80`, display version 30.02): its display, the built-in eDP panel, which the driver
 lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)) with variable
-refresh (G4), its backlight and blanking; and the start of its GTs (G5), whose GuCs it loads
-([The GT](#the-gt)). It runs nothing on the GPU's engines yet.
+refresh (G4), its backlight and blanking; and its GTs (G5), set up with their GuCs scheduling and
+managing their power ([The GT](#the-gt)). It runs nothing on the GPU's engines yet.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
@@ -207,7 +207,8 @@ and the GSC), each with its own copy of the GT registers, the media GT's 0x38000
 BAR 0, its own forcewake and its own GuC, the microcontroller that schedules its engines and
 manages its power. [gpu.cpp](gpu.cpp) brings them up once the panel is lit, so the screen never
 waits for them, in the order of xe's probe on the laptop, whose register writes the host test
-`gt_test.cpp` checks the arithmetic against. Booting with `intelgpu.gt=0` leaves them alone.
+`gt_test.cpp` checks the arithmetic and tables against. Booting with `intelgpu.gt=0` leaves them
+alone.
 
 1. It reads each GT's `GMD_ID` and goes no further unless they are 30.03 and 30.02.
 2. It reads the GuC firmware, `/Desktop/Firmware/xe/ptl_guc_70.bin`
@@ -223,7 +224,13 @@ waits for them, in the order of xe's probe on the laptop, whose register writes 
    the WOPCM's 8 MiB the GuC cannot see through the GGTT, and stay below 0xfee00000, above which
    the GuC cannot reach. Each update empties the GGTT's write buffer and invalidates each GT's
    GuC TLB through its descriptors.
-5. For each GT in turn, the GuC's first load, as `xe_guc_min_load_for_hwconfig` makes it
+5. It takes the GPU's one MSI ([interrupts.cpp](interrupts.cpp)), first resetting the interrupt
+   tree as `xe_irq_reset` does: every GT source disabled and masked, the PCU's and GU_MISC's
+   blocks too, and the display's master enable off, since the display engine is polled. Each
+   interrupt is walked as `dg1_irq_handler` walks it: the master tile register off, the graphics
+   master, each bank's bits and the identity of each, then the master on again. The GuCs report
+   as class "other", instances 0 and 16.
+6. For each GT in turn, the GuC's first load, as `xe_guc_min_load_for_hwconfig` makes it
    ([guc.cpp](guc.cpp)):
    - The WOPCM's GuC part must be locked, as the XPS 13's firmware leaves it (6 MiB for the
      primary GT's, 5,136 KiB for the media GT's, 832 KiB each, under Linux); the driver does not
@@ -237,34 +244,60 @@ waits for them, in the order of xe's probe on the laptop, whose register writes 
    - `GUC_STATUS` every 10 ms until the microkernel says it is ready, up to 3 s, or either it or
      the boot ROM reaches a state it does not leave, which is logged with what it means. Under
      Linux the GuC took 10 and 19 ms.
-6. The primary GT's GuC is asked for its hardware configuration table (`GET_HWCONFIG`, twice: its
-   size, then its copy), which is logged entry by entry as xe's debugfs prints it.
-7. Each GuC's command transport buffers are registered with six self-configuration KLVs and
-   enabled (`CONTROL_CTB`): a descriptor for each direction, 16 KiB of messages to the GuC and
-   128 KiB from it. Nothing is sent over them yet.
+   - On the primary GT, the hardware configuration table (`GET_HWCONFIG`, twice: its size, then
+     its copy), logged entry by entry as xe's debugfs prints it.
+   - The GuC's interrupt unmasked and its command transport ([ct.cpp](ct.cpp)) registered with six
+     self-configuration KLVs and enabled (`CONTROL_CTB`): a descriptor for each direction, 16 KiB
+     of requests to the GuC and 128 KiB from it.
+7. Then the GT's setup, in the order of xe's probe trace ([gt_setup.cpp](gt_setup.cpp)): the fuses
+   logged and checked against the engines the driver knows (rcs0, bcs0, bcs8 and ccs0; vcs0, vecs0
+   and gsccs0), compression's one-way coherence, the engines' user and flush interrupts, power
+   gating (render; media and VDBOX0's), and with every domain awake the GT's save-restore list, the
+   global MOCS, and each engine's list, a hardware status page and its idle delay (5 us, for
+   Wa_14025941587 and Wa_16023105232). The save-restore lists are the ones xe's debugfs printed on
+   the laptop, the outcome of its workaround, tuning and whitelist rules for these steppings, kept
+   as data rather than ported as rules.
+8. The GuC's full load: reset (waiting first for a running GuC's SRAM handling, Wa_14025883347),
+   then the full ADS: the engines and their GuC numbering, each engine's register list for the GuC
+   to restore after resetting it, the golden contexts' places, empty capture lists, the doorbells,
+   and the workaround KLVs xe sends on GuC 70.83 for these steppings with multiple queues off; and
+   the parameters with SLPC, lite restore and, on the primary GT, the dual queue workaround.
+9. Its communication again, then over the command transport the opt-in features (extended CAT
+   error types, and on the primary GT dynamic context switch inhibition) and the primary GT's render
+   and compute yield, each answered.
+10. SLPC: reset with its shared data until its state is running, DCC off, IBC version 3 on the
+    primary GT, its frequency range kept within the fused one (RPn to RP0), the compute strategy and
+    the base power profile; then RC6 handed to the GuC (`SETUP_PC_GUCRC`). The domains are let go,
+    so the GT can sleep.
 
-Messages so far go over the four message registers each GT has (`VF_SW_FLAG` and the media GT's
-`MED_VF_SW_FLAG`) and the GuC's doorbell, waiting for the answer as `xe_guc_mmio_send_recv` does,
-including the GuC's busy and retry answers.
+Messages over the registers wait for the answer as `xe_guc_mmio_send_recv` does, including the
+GuC's busy and retry answers. Requests over the command transport carry a fence their answer
+repeats; the GuC's interrupt has its messages read, and a request whose answer is overdue (a
+second) has them read anyway, logging whether the answer had arrived without an interrupt.
 
 ### On the laptop
 
 After the display's lines the log should show: "GPU: graphics 30.03 revision 1, media 30.02
-revision 0; device fd80 revision 1"; the GuC firmware 70.83.0; for GT0 the WOPCM locked at
-[6144K, 832K), "the GuC started in N ms at 2500 MHz", the hardware configuration's attributes
-(under Linux, 49 of them: `[1]=1 [70]=2 [71]=8 ...`, in
-`intel-gpu-capture-20261130-085052/session/debugfs-gt0-hwconfig.txt`), and the command transport
-buffers enabled; the same for GT1 at [5136K, 832K) and 1200 MHz without the table; and "GPU:
-both GuCs run and communicate". A failure names the step and, for the GuC's start, its status
-decoded.
+revision 0; device fd80 revision 1"; the GuC firmware 70.83.0; "GPU: interrupts by MSI"; for GT0
+the WOPCM locked at [6144K, 832K), "the GuC started in N ms at 2500 MHz", the hardware
+configuration's attributes (under Linux, 49 of them: `[1]=1 [70]=2 [71]=8 ...`, in
+`intel-gpu-capture-20261130-085052/session/debugfs-gt0-hwconfig.txt`), the command transport
+enabled, the fuses (DSS 3, EUs ff, L3 banks 3, compute engines 1), "set up with 4 engines" and the
+idle delays, the full load, "took its features and policies over the command transport" with a
+count of interrupts above zero, and "SLPC runs" with its range; the same for GT1 at
+[5136K, 832K) and 1200 MHz without the table; and "GPU: both GTs are set up and their GuCs manage
+their power". A failure names the step and, for the GuC's start, its status decoded. With the GuC
+managing RC6, `battery --package` should show the graphics energy counter move and idle power not
+rise.
 
 ## Limitations
 
 - **All of G2, G4 and G5's start is untried on the laptop.** QEMU has no Intel GPU; the host tests
   check the arithmetic against xe's values, and the sequences follow its trace.
-- The GuCs run their minimal load, which schedules nothing and manages no power: SLPC, RC6, the
-  GT's workarounds, its engines and submission are the rest of G5. Nothing takes the GT's
-  interrupts yet.
+- Nothing is submitted to the engines yet (G5c), so the golden contexts the GuC restores after
+  an engine reset are zeros, and the LRC workaround settings xe records into them (four on
+  rcs0) are not applied. The GuC captures no registers at a hang, and its log is off.
+- The HuC, the GSC and their interrupts are G8's.
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13
   never suspends that way.

@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "gt_registers.h"
+#include "gt_setup.h"
 #include "registers.h"
 
 #include <array>
@@ -29,11 +30,11 @@ public:
 
   // Forcewake domains, as bits.
   enum Domain : uint32_t {
-    kDomainGt = 1u << 0,
-    kDomainRender = 1u << 1,
-    kDomainVdbox0 = 1u << 2,
-    kDomainVebox0 = 1u << 3,
-    kDomainGsc = 1u << 4,
+    kDomainGt = gt::kDomainGt,
+    kDomainRender = gt::kDomainRender,
+    kDomainVdbox0 = gt::kDomainVdbox0,
+    kDomainVebox0 = gt::kDomainVebox0,
+    kDomainGsc = gt::kDomainGsc,
   };
 
   Gt(base::Executor &executor, const Mmio &mmio, Kind kind)
@@ -77,6 +78,12 @@ public:
   // Writes a multicast/replicated register's every instance, under the steering semaphore the GT's
   // firmware shares (xe_gt_mcr_multicast_write). The primary GT's PAT is one.
   void multicastWrite(uint32_t reg, uint32_t value);
+  // Reads a multicast/replicated register's instance in group 0, instance 0, which every steering
+  // range targets on the XPS 13's GTs (xe_gt_mcr_unicast_read_any).
+  uint32_t unicastReadAny(uint32_t reg);
+  // One save-restore setting, as xe's apply_one_mmio writes it: a masked register's selection,
+  // a whole value, or a read-modify-write, multicast where the register is.
+  void apply(const gt::Setting &setting);
 
   // The PAT, as xe_pat_init programs Xe3's: the 32 entries of xe3_lpg_pat_table, multicast on the
   // primary GT, and the ATS entry. Needs the GT domain awake.

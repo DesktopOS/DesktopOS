@@ -749,13 +749,16 @@ public:
     server_->start();
   }
 
-  // Starts bringing up the GTs, once the panel is lit, unless `intelgpu.gt=0` asks not to.
-  void startGpu(base::Device access, uint16_t deviceId, uint8_t revision) {
+  // Starts bringing up the GTs, once the panel is lit, unless `intelgpu.gt=0` asks not to. The
+  // configuration space, mapped writable, is for the GPU's message interrupt.
+  void startGpu(base::Device access, base::Pageset configPages, base::Vmar configMapping,
+                volatile uint8_t *configuration, uint16_t deviceId, uint8_t revision) {
     if (base::commandLineOption(kGtOption) == "0") {
       base::logInfo("GPU: intelgpu.gt=0 leaves the GTs as firmware left them.");
       return;
     }
-    gpu_ = std::make_unique<Gpu>(executor_, *mmio_, std::move(access), deviceId, revision);
+    gpu_ = std::make_unique<Gpu>(executor_, *mmio_, std::move(access), std::move(configPages),
+                                 std::move(configMapping), configuration, deviceId, revision);
     executor_.spawn(runGpu());
   }
 
@@ -1093,7 +1096,7 @@ private:
     auto configurationSpan = (configurationExtent + kPageSize - 1) & ~(kPageSize - 1);
     auto configurationMapping = base::Vmar::reserve(kCurrentAddressSpace, configurationSpan);
     auto *configuration = reinterpret_cast<volatile uint8_t *>(configurationMapping.map(
-                              configurationPages, configurationSpan, MemoryPermissions::kRead,
+                              configurationPages, configurationSpan, MemoryPermissions::kReadWrite,
                               MemoryCache::kStrongUncacheable, 0, configurationMapping.start())) +
                           description.getRegisterOffset();
     auto bar2 = (uint64_t{*reinterpret_cast<volatile uint32_t *>(configuration + kBar2 + 4)} << 32 |
@@ -1165,7 +1168,8 @@ private:
       auto *reason = adopt(name, why, firmwareProblem, std::move(registers), std::move(mapping),
                            std::move(mmio), std::move(engine), plane, entry, panel, edid, parsed);
       if (!reason) {
-        device_->startGpu(std::move(access), deviceId, revision);
+        device_->startGpu(std::move(access), std::move(configurationPages),
+                          std::move(configurationMapping), configuration, deviceId, revision);
       }
       co_return reason;
     }
@@ -1245,7 +1249,8 @@ private:
     } else {
       base::logError("Took %s, but the panel did not light; see above.", name.c_str());
     }
-    device_->startGpu(std::move(access), deviceId, revision);
+    device_->startGpu(std::move(access), std::move(configurationPages),
+                      std::move(configurationMapping), configuration, deviceId, revision);
     co_return nullptr;
   }
 

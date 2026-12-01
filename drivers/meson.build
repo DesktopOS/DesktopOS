@@ -135,17 +135,21 @@ if arch == 'x86_64'
       'intelgpu/intelgpu.cpp',
       'intelgpu/aux.cpp',
       'intelgpu/dmc.cpp',
+      'intelgpu/ct.cpp',
       'intelgpu/engine.cpp',
       'intelgpu/gpu.cpp',
       'intelgpu/gt.cpp',
+      'intelgpu/gt_setup.cpp',
       'intelgpu/guc.cpp',
       'intelgpu/guc_firmware.cpp',
+      'intelgpu/interrupts.cpp',
       'intelgpu/memory.cpp',
       'intelgpu/phy.cpp',
       'intelgpu/vbt.cpp',
     ),
   }
   program_schemas += {'IntelGpu': ['device', 'display', 'service_registry', 'logger']}
+  program_libraries += {'IntelGpu': ['pci']}
   service_programs += ['IntelGpu']
   package_manifests += files('intelgpu/intelgpu.json')
 endif
@@ -507,7 +511,7 @@ test('Intel display arithmetic', intelgpu_display_test)
 # GuC's parameters and messages, and the vendored GuC firmware's header.
 intelgpu_gt_test = executable(
   'intelgpu-gt-test',
-  files('intelgpu/gt_test.cpp', 'intelgpu/guc_firmware.cpp'),
+  files('intelgpu/gt_test.cpp', 'intelgpu/gt_setup.cpp', 'intelgpu/guc_firmware.cpp'),
   native: true,
   cpp_args: [
     '-std=gnu++23',

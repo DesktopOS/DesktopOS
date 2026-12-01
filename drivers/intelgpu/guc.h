@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "ct.h"
 #include "gt.h"
 #include "guc_abi.h"
 #include "guc_firmware.h"
@@ -14,6 +15,8 @@
 
 #include <array>
 #include <base/async.h>
+#include <base/executor.h>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -27,18 +30,24 @@ namespace desktop::intel_gpu {
 // xe_guc_ads, xe_guc_hwconfig and xe_guc_ct this phase uses.
 class Guc {
 public:
-  Guc(Gt &gt, Memory &memory, const GucFirmware &firmware, const Buffer &image, uint16_t deviceId,
-      uint8_t revision)
-      : gt_(gt), memory_(memory), firmware_(firmware), image_(image), deviceId_(deviceId),
-        revision_(revision) {}
+  Guc(base::Executor &executor, Gt &gt, Memory &memory, const GucFirmware &firmware,
+      const Buffer &image, uint16_t deviceId, uint8_t revision)
+      : executor_(executor), gt_(gt), memory_(memory), firmware_(firmware), image_(image),
+        deviceId_(deviceId), revision_(revision) {}
 
-  // The GuC's own memory: its log, ADS and command transport buffers. False after logging.
+  // The GuC's own memory: its log, ADS, command transport, SLPC and scratch buffers. False after
+  // logging.
   bool allocate();
 
   // Uploads the firmware with a minimal ADS, which lets it start and answer messages but not
   // schedule, as xe_guc_min_load_for_hwconfig does, and waits for it to say it is ready. The GT
   // domain must be awake. False after logging the GuC's status.
   base::Async<bool> loadMinimal();
+
+  // The full load, as xe_uc_load_hw makes it after the GT is set up: the GuC reset, the full ADS
+  // (the engines, their register lists, the golden contexts' places, the workaround KLVs), the
+  // parameters with SLPC and the scheduler, and the upload. Every domain must be awake.
+  base::Async<bool> loadFull();
 
   // Sends a request over the message registers and waits for its answer, as
   // xe_guc_mmio_send_recv does, retrying while the GuC asks. The answer's DATA0 on success,
@@ -50,32 +59,46 @@ public:
   // it as xe's debugfs prints it. False after logging.
   base::Async<bool> readHwconfig();
 
-  // Registers the command transport buffers with self-configuration KLVs and enables them
-  // (CONTROL_CTB), as guc_ct_enable does. False after logging.
+  // xe_guc_enable_communication: the GuC's interrupt unmasked, the command transport buffers
+  // registered with self-configuration KLVs and enabled (CONTROL_CTB), and any message it left in
+  // SOFT_SCRATCH(15) read. False after logging.
   base::Async<bool> enableCommunication();
 
-  const std::vector<uint32_t> &hwconfig() const { return hwconfig_; }
+  // xe_guc_post_load_init less the golden contexts: the opt-in features and, on the primary GT,
+  // the render and compute yield policy, each a request the GuC answers.
+  base::Async<bool> configure();
 
-  // The CT buffer's layout: both descriptors, then each direction's ring.
-  static constexpr size_t kH2gDescriptor = 0;
-  static constexpr size_t kG2hDescriptor = 0x800;
-  static constexpr size_t kH2gRing = 0x1000;
-  static constexpr size_t kH2gRingSize = 16 * 1024;
-  static constexpr size_t kG2hRing = kH2gRing + kH2gRingSize;
-  static constexpr size_t kG2hRingSize = 128 * 1024;
-  static constexpr size_t kCtbSize = kG2hRing + kG2hRingSize;
+  // xe_guc_pc_start: SLPC reset with its shared data, then running between the GT's fused
+  // minimum and maximum with DCC off, IBC version 3 on the primary GT, the compute strategy and
+  // the base power profile. Then xe_guc_rc_enable: RC6 under the GuC's control. False after
+  // logging.
+  base::Async<bool> startPowerManagement();
+
+  // The GuC's interrupt bits: its messages, and its first software interrupt.
+  void interrupt(uint16_t bits);
+
+  const std::vector<uint32_t> &hwconfig() const { return hwconfig_; }
+  CommandTransport &transport() { return *transport_; }
 
 private:
   // The steps of an upload, in __xe_guc_upload's order.
   bool checkWopcm();
+  base::Async<bool> reset();
   void populateMinimalAds();
+  void populateAds();
   base::Async<bool> raiseFrequency();
   void writeParameters(const GucParameters &parameters);
+  base::Async<bool> upload(bool full);
   base::Async<bool> transfer();
   base::Async<bool> waitForReady();
   void logLoadFailure(uint32_t status);
   base::Async<bool> selfConfig(uint16_t key, uint16_t length, uint64_t value);
+  void handleScratchMessage();
+  void handleMessage(std::span<const uint32_t> message);
+  base::Async<bool> slpcState(uint32_t state, std::chrono::milliseconds limit);
+  bool slpcParameter(uint32_t id, uint32_t value);
 
+  base::Executor &executor_;
   Gt &gt_;
   Memory &memory_;
   const GucFirmware &firmware_;
@@ -85,9 +108,14 @@ private:
   std::unique_ptr<Buffer> log_;
   std::unique_ptr<Buffer> ads_;
   std::unique_ptr<Buffer> ctb_;
+  std::unique_ptr<Buffer> slpc_;
+  std::unique_ptr<Buffer> scratch_;
   std::unique_ptr<Buffer> hwconfigBuffer_;
+  std::unique_ptr<CommandTransport> transport_;
   std::vector<uint32_t> hwconfig_;
   unsigned rp0_ = 0;
+  unsigned rpn_ = 0;
+  unsigned loggedMessages_ = 0;
 };
 
 } // namespace desktop::intel_gpu

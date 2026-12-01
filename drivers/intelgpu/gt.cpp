@@ -90,6 +90,31 @@ void Gt::multicastWrite(uint32_t reg, uint32_t value) {
   write(gt::kSteerSemaphore, 1);
 }
 
+uint32_t Gt::unicastReadAny(uint32_t reg) {
+  if (!spin(gt::kSteerSemaphore, 1, 1, kSemaphoreTimeout)) {
+    base::logWarning("%s: the steering semaphore was not free; reading %05x without it.", name(),
+                     reg);
+  }
+  // rw_with_mcr_steering leaves the selector multicast for reads.
+  write(gt::kMcrSelector, gt::mcrSteer(0, 0) | gt::kMcrMulticast);
+  auto value = read(reg);
+  write(gt::kSteerSemaphore, 1);
+  return value;
+}
+
+void Gt::apply(const gt::Setting &setting) {
+  uint32_t current = 0;
+  if (setting.needsRead()) {
+    current = setting.mcr ? unicastReadAny(setting.reg) : read(setting.reg);
+  }
+  auto value = setting.value(current);
+  if (setting.mcr) {
+    multicastWrite(setting.reg, value);
+  } else {
+    write(setting.reg, value);
+  }
+}
+
 void Gt::programPat() {
   for (unsigned index = 0; index < gt::kPat.size(); ++index) {
     if (media()) {

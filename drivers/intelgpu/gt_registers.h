@@ -41,6 +41,12 @@ constexpr uint32_t forcewakeAckVebox(unsigned n) { return 0xd70 + n * 4; }
 inline constexpr uint32_t kForcewakeGsc = 0xa618;
 inline constexpr uint32_t kForcewakeAckGsc = 0xdf8;
 inline constexpr uint32_t kForcewakeKernel = 1u << 0;
+// The domains, as bits of a set.
+inline constexpr uint32_t kDomainGt = 1u << 0;
+inline constexpr uint32_t kDomainRender = 1u << 1;
+inline constexpr uint32_t kDomainVdbox0 = 1u << 2;
+inline constexpr uint32_t kDomainVebox0 = 1u << 3;
+inline constexpr uint32_t kDomainGsc = 1u << 4;
 
 // Multicast/replicated registers: the semaphore shared with firmware, taken by a read returning 1
 // and given back by writing 1, and the selector that steers a unicast access.
