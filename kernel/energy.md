@@ -113,9 +113,19 @@ tools/run.py production x86_64 --trace=power,sched
   Intel's probe through the fault it recovers from. On the HP laptop they are
   read with `battery --package`, as the
   [video engine's measurements](../drivers/amdgpu/README.md#the-video-engine) were
-  on 2026-11-09. Intel's have not run on hardware: Linux on the XPS 13 read the
-  package, cores, graphics and platform registers, and its `turbostat` reported
-  memory power too.
+  on 2026-11-09. Intel's were read on the XPS 13 DX13260 with an x86_64
+  production build on battery (2026-12-01): `battery --package --sample 60` at
+  idle gave the package 0.57 W, the cores under 0.01 W, the memory 0.02 W and the
+  platform 0.29 W, against Linux's 0.46 W package, 0.07 W memory and 1.75 W
+  platform ([drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)).
+  With six threads busy, the package drew 14.1 W, the cores 12.1 W, the memory
+  0.34 W and the platform 18.6 W.
+- On the XPS 13 the platform read below the package at idle, which it includes,
+  and above it under load. Why has not been found.
+- The graphics register is not counted on the XPS 13: it had not moved from zero
+  when the kernel looked at boot. Nothing runs that GPU's engines yet, and once
+  something does, a domain looked for only at boot would still be missed. Linux
+  counted it, its driver loading after the GPU's.
 
 ## Proposal: an energy view
 

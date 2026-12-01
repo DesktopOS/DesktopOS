@@ -117,8 +117,9 @@ on battery, as Linux's power-profiles-daemon chose on the XPS 13 DX13260
 While an [interactive thread](#interactive-threads) runs, its processor asks for
 nothing below its guaranteed performance, the base frequency, with preference 0,
 and goes back to the shared request when another thread runs. Leaving that state
-waits for the next thread, as with the governor. A wake from suspend writes each
-processor's request again.
+waits for the next thread, as with the governor, so an idle processor can still report
+an interactive thread's request. A wake from suspend writes each processor's request
+again.
 
 Where the kernel chooses from `_PSS` instead, `kPerformance` keeps every processor
 at its fastest allowed state and the other preferences leave the choice to the
@@ -156,9 +157,13 @@ without a switch reports its counts as of its last one.
 ## Limitations
 
 - x86-64 only. Neither aarch64 board's devicetree describes operating points.
-- HWP has not run on hardware yet: the XPS 13 DX13260 is the first machine with
-  it. Its guaranteed performance can change at run time, which the processor
-  reports by an interrupt the kernel does not take (P5 in
+- HWP has run on one machine, the XPS 13 DX13260, with an x86_64 production build
+  on battery (2026-12-01). `sysctl cpu` read each request as described: minimum 1,
+  maximum 50 and 52 on the performance cores and 34 on the efficient ones,
+  preference 192. Under load from busy threads `top` showed the performance cores
+  at about 4450 MHz and the efficient cores at about 3394 MHz, their highest.
+- The guaranteed performance can change at run time, which the processor reports by
+  an interrupt the kernel does not take (P5 in
   [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)), so
   an interactive thread's floor is the guaranteed level read at boot.
 - HWP is not offered without its energy/performance preference, which every

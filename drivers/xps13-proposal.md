@@ -104,7 +104,10 @@ What the captures show:
   14 on the E-cores, their 1.5 and 1.4 GHz base; `PLATFORM_INFO`'s ratio of 25 is the
   time stamp counter's 2.5 GHz, not a base frequency.
 - **Energy.** RAPL counts the package, the cores, the GPU, DRAM and the platform
-  (`RAPL_POWER_UNIT` 0x0a0e03: 61 µJ), which P2 reads.
+  (`RAPL_POWER_UNIT` 0x0a0e03: 61 µJ), which P2 reads. Our idle (2026-12-01, on
+  battery, `battery --package --sample 60`) drew 0.57 W in the package, against the
+  0.46 W of Linux's idle below; [energy.md](../kernel/energy.md#limitations) has the
+  rest.
 - **Linux's idle**, the baseline to measure against (`turbostat --quiet --interval 30
   --num_iterations 1`, 2026-11-29, on battery, screen on at 40%, Wi-Fi associated,
   Bluetooth's driver blacklisted): every core 93-96% in the 0x60 state, the P-cores in
@@ -121,8 +124,8 @@ Proposed phases:
 | Phase | Work | Size |
 |---|---|---|
 | P1 | Built, untried on the laptop: the Acpi service declares Linux's capability bits through each processor's `_OSC` before reading `_CST`, and keeps Intel's C3-type `MWAIT` states that need no bus master avoidance ([acpi.md](../services/acpi/acpi.md#processor-idle-states)). The platform `\_SB._OSC` waits for P3 | S |
-| P2 | Built, untried on the laptop: RAPL's package, cores, graphics, memory and platform counters, found by reading each register with a fault-safe read rather than from a model list, through the energy fold, Stats, `sysctl energy` and `battery --package` ([energy.md](../kernel/energy.md#intel)) | S-M |
-| P3 | Built, untried on the laptop: HWP turned on at boot (`hwp=0` opts out), each processor's request spanning its lowest to highest performance with the preference the Power service derives from `system.power.performance` and the adapter; interactive threads raise the floor to the guaranteed level (base, 1.5 GHz on the P-cores) with preference 0 while they run; frequency from APERF/MPERF in `top` ([performance.md](../kernel/performance.md#hardware-controlled-performance)). With `hwp=0`, `_PCT`'s functional fixed hardware is read as `PERF_CTL` | M |
+| P2 | Works on the laptop (2026-12-01), but for the graphics counter, which had not moved from zero at boot, and the platform's, which reads below the package at idle: RAPL's package, cores, graphics, memory and platform counters, found by reading each register with a fault-safe read rather than from a model list, through the energy fold, Stats, `sysctl energy` and `battery --package` ([energy.md](../kernel/energy.md#intel)) | S-M |
+| P3 | Works on the laptop (2026-12-01): HWP turned on at boot (`hwp=0` opts out), each processor's request spanning its lowest to highest performance with the preference the Power service derives from `system.power.performance` and the adapter; interactive threads raise the floor to the guaranteed level (base, 1.5 GHz on the P-cores) with preference 0 while they run; frequency from APERF/MPERF in `top` ([performance.md](../kernel/performance.md#hardware-controlled-performance)). With `hwp=0`, `_PCT`'s functional fixed hardware is read as `PERF_CTL` | M |
 | P4 | Topology from CPUID 0x1F, 0x4 and 0x1A with HWP capacities; idle wakes ordered by class (interactive threads to P-cores, background threads to E-cores) | M-L |
 | P5 | The thermal interrupt: capacity changes, temperature and limit reasons into Stats; HFI as a later input | M |
 
