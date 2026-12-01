@@ -151,6 +151,10 @@ inline constexpr uint64_t kIdleProcessor = ~uint64_t{0};
 // staged in. No machine here comes close.
 inline constexpr size_t kMaxProcessorInfoCount = 64;
 
+// A processor's kind on a machine with two: big (Intel's performance cores) or little (its
+// efficient cores). See kernel/scheduling.md#placement.
+enum class SystemCoreKind : uint8_t { kUnknown = 0, kBig = 1, kLittle = 2 };
+
 // One processor's time since boot.
 struct SystemProcessorInfo {
   // The kernel's processor number, as used by the boot log and pcb().
@@ -204,6 +208,12 @@ struct SystemProcessorInfo {
   uint32_t referenceMegahertz;
   uint64_t activeCycles;
   uint64_t referenceCycles;
+
+  // On a hybrid machine, the processor's kind and capacity: how fast it runs in the processor's own
+  // units, comparable across its kinds (Intel's highest HWP performance), which the scheduler
+  // places threads by. kUnknown and zero elsewhere. See kernel/scheduling.md#placement.
+  SystemCoreKind coreKind;
+  uint32_t capacity;
 };
 
 // One core's energy since boot, from the processor's own counter. Processors sharing a core share

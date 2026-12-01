@@ -194,12 +194,17 @@ constexpr NamedProcessor kProcessorNames[] = {
     {"ipis", [](const Processor &of, uint64_t) { return decimal(of.ipiCalls); }},
 };
 
-// A processor's idle-state figures, as many as it used: stateN.entries and stateN.time; then, if it
-// was given performance states, pstate and pstateN.time; if it chooses its own frequency,
-// hwp.minimum, hwp.maximum and hwp.preference; and if it counts its cycles, cycles.active,
-// cycles.reference and cycles.megahertz, the reference cycles' rate.
+// A processor's kind and power-state figures: on a hybrid machine, kind (big or little) and
+// capacity; if it chooses its own frequency, hwp.minimum, hwp.maximum and hwp.preference; if it
+// counts its cycles, cycles.active, cycles.reference and cycles.megahertz, the reference cycles'
+// rate; if it was given performance states, pstate and pstateN.time; and its idle states, as many
+// as it used: stateN.entries and stateN.time.
 std::vector<std::pair<std::string, std::string>> powerStateValues(const Processor &of) {
   std::vector<std::pair<std::string, std::string>> values;
+  if (of.coreKind != SystemCoreKind::kUnknown) {
+    values.emplace_back("kind", (of.coreKind == SystemCoreKind::kBig) ? "big" : "little");
+    values.emplace_back("capacity", decimal(of.capacity));
+  }
   if (of.hardwareRequest) {
     values.emplace_back("hwp.minimum", decimal(of.hardwareRequest & 0xff));
     values.emplace_back("hwp.maximum", decimal((of.hardwareRequest >> 8) & 0xff));

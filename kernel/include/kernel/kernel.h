@@ -15,6 +15,7 @@
 #include <kernel/lockup.h>
 #include <kernel/memory.h>
 #include <kernel/performance.h>
+#include <kernel/placement.h>
 #include <kernel/process.h>
 #include <kernel/spinlock.h>
 #include <kernel/timer.h>
@@ -161,6 +162,10 @@ struct ProcessorControlBlock {
 
   // The lockup watchdog's checks. See kernel/watchdog.md.
   ProcessorLockup lockup;
+
+  // This processor's kind and capacity, and its part in placing threads on a hybrid machine. See
+  // kernel/scheduling.md#placement.
+  ProcessorPlacement placement;
 
   // ID of the process this processor is running, or kIdleProcessor when idle.
   //

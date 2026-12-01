@@ -13,6 +13,8 @@ the log and trace settings to child environments.
 | `x2apic=0` | none | Keep the local APICs in xAPIC mode on an x86 processor that offers x2APIC, unless firmware already switched them; see [arch/apic.h](../kernel/arch/x86_64/include/arch/apic.h) |
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |
+| `hwp=0` | none | Leave Intel's hardware-controlled performance off, so the kernel chooses each processor's frequency from its `_PSS`; see [kernel/performance.md](../kernel/performance.md#hardware-controlled-performance) |
+| `hybrid=0` | none | On a machine with two kinds of processor, place threads without regard to kind, as on any other machine; see [kernel/scheduling.md](../kernel/scheduling.md#placement) |
 | `watchdog=0` | none | Seconds the hardware watchdog waits for the kernel's next sign of life before resetting the machine, at least 45; `0` leaves it off. Absent is 60. See [kernel/watchdog.md](../kernel/watchdog.md#the-hardware-watchdog) |
 | `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
 | `user=desktopfs:<uuid>` | none | The volume `/User` links to, in place of the build's `userVolume`; `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |

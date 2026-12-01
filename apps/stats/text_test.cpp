@@ -74,7 +74,9 @@ Snapshot sample() {
        .hardwareRequest = 0xc0003201,
        .referenceMegahertz = 2496,
        .activeCycles = 3000000,
-       .referenceCycles = 2000000},
+       .referenceCycles = 2000000,
+       .coreKind = desktop::SystemCoreKind::kLittle,
+       .capacity = 34},
   };
   from.mounts = {
       {.target = "/Desktop",
@@ -345,6 +347,11 @@ void checkNames() {
   check("its value", value, "192");
   check("no HWP request where the processor has none",
         text::namedValue(from, "cpu.0.hwp.minimum", value), false);
+  check("a hybrid processor's kind", text::namedValue(from, "cpu.1.kind", value), true);
+  check("its value", value, "little");
+  check("its capacity", text::namedValue(from, "cpu.1.capacity", value), true);
+  check("its value", value, "34");
+  check("no kind where the machine has one", text::namedValue(from, "cpu.0.kind", value), false);
   check("active cycles", text::namedValue(from, "cpu.1.cycles.active", value), true);
   check("their count", value, "3000000");
   check("no cycles without the counters", text::namedValue(from, "cpu.0.cycles.active", value),

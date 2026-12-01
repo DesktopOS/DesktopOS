@@ -126,6 +126,8 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
         .referenceMegahertz = entry.block->performance.countsCycles ? referenceCycleMegahertz() : 0,
         .activeCycles = entry.block->performance.activeCycles.load(std::memory_order_relaxed),
         .referenceCycles = entry.block->performance.referenceCycles.load(std::memory_order_relaxed),
+        .coreKind = static_cast<desktop::SystemCoreKind>(entry.block->placement.kind),
+        .capacity = entry.block->placement.capacity,
     };
     for (size_t state = 0; state < desktop::kMaxPerformanceStates; ++state) {
       answer.performanceStateMicroseconds[state] =

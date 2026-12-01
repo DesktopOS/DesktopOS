@@ -290,6 +290,131 @@ leaves its replies and its calls without handles for its next wait, so they go o
 `channelWriteWait` ([replying and waiting](../library/executor.md#replying-and-waiting)).
 The [RPC benchmark](../library/executor.md#rpc-cost) measures the result.
 
+# Placement
+
+On a machine with two kinds of processor, such as Intel's hybrid processors with
+performance and efficient cores, `schedule()` chooses which idle processor a queued
+thread wakes by the thread's class. Elsewhere it wakes its own processor if that one is
+idle, then the lowest-numbered idle ones, one per queued thread. The code is in
+[placement.cpp](process/placement.cpp), and in `schedule()` and `selectThread()` in
+[thread.cpp](process/thread.cpp).
+
+## Kinds and capacities
+
+Each x86-64 processor reads its own kind as it starts
+([performance.cpp](arch/x86_64/performance.cpp)): CPUID leaf 7 sets EDX bit 15 on a
+hybrid processor, and leaf `0x1A` gives the core type, Intel Core for a big processor
+and Intel Atom for a little one. Its capacity is its highest performance from
+`IA32_HWP_CAPABILITIES`, read with `readMsrSafe` whether or not HWP is on, since Intel
+scales the levels to compare across the kinds. On the XPS 13 DX13260 the performance
+cores read 50 and 52, the second being the favored core, and the efficient cores 34.
+
+Once every processor has started, the machine is taken as hybrid if both kinds are
+present and every processor's kind and capacity are known. The kernel then logs
+`Placement: threads are placed by class across processors P50 P52 E34 E34 E34 E34.`
+`hybrid=0` on the boot command line leaves placement off, for measuring against.
+aarch64 reads no kinds; no board here has two. `sysctl` reports each processor's
+`cpu.N.kind` and `cpu.N.capacity` ([services/stats.md](../services/stats.md)).
+
+Capacity alone could not tell the kinds apart: an Intel processor of one kind can have
+favored cores a level or two above the rest.
+
+## Classes
+
+| Placement | Threads | Wakes |
+|---|---|---|
+| big | Interactive latency class, and normal threads that are [busy](#busy-threads) | An idle big processor, largest capacity first, or an idle little one if no big one is idle |
+| normal | Normal latency class, at the normal level or above | An idle little processor, or an idle big one if no little one is idle |
+| little | Background latency class, and every thread below the normal level | Only an idle little processor |
+
+Within a kind, the processor running `schedule()` comes first when it is idle, since it
+is awake already. A little thread finds no processor while only big ones are idle, so
+it waits: for a little processor to finish what it runs, or for its turn on a running
+processor by the [preemption](#fair-scheduling) any queued thread gets. That can be a
+big one, as can a big processor that is already awake and selects it while no little
+processor is idle, but a little thread never wakes one.
+
+Raised levels, such as the input drivers and the Compositor, are placed by latency class
+like everything else. Their work comes in short bursts, and the Compositor and every
+window's thread ask for the interactive class themselves (`threadSetLatency`).
+
+## Waking
+
+`schedule()` goes through the queued threads from the highest level down and gives each
+the idle processor its placement prefers, recording on that processor what it was woken
+for (`ProcessorPlacement::wokenFor`).
+
+Selection (`pickPlaced`) then looks, at the highest level with a thread queued, only at
+the threads that suit the selecting processor: those that prefer its kind, and those
+that prefer the other kind while no processor of that kind is idle. Among them it takes
+the eligible thread placed as the processor was woken for with the earliest deadline,
+or else what EEVDF would choose. If none suits, it takes nothing, and keeps running what
+it ran or goes idle, leaving the level's threads to the idle processors woken for them.
+
+- Without that, a thread that wakes another and then blocks, as one starting a worker
+  does, gives its own processor the woken thread before the processor woken for it gets
+  there.
+- Without the preference for what the processor was woken for, processors woken
+  together race for the queue: an efficient core woken for a normal thread could take
+  the interactive thread queued beside it, whose short slice gives it the earlier
+  deadline.
+- Selection never looks below the highest level with a thread queued, so strict
+  priority holds.
+
+A thread [handing off](#handing-a-processor-over) gives its processor the best thread
+queued, as `schedule()` planned when it woke no other processor for it: the woken thread
+runs where its caller ran, whatever its placement.
+
+## Busy threads
+
+A normal thread that keeps a little processor busy moves to a big one. Its utilization
+is a decaying average of the time it spends running, with a half life of 32 ms, each
+microsecond weighted by the capacity of the processor it ran on over the largest. So a
+thread running without a break on one of the XPS 13's efficient cores tends to 34/52 of
+the most it could have. It becomes busy once its utilization passes four fifths of the
+largest little processor's weight, and stays busy until it falls below three fifths, so
+a thread near the line does not move at every wake.
+
+- Utilization is brought up to date when a thread is switched off a processor, and
+  decayed to the moment when a queued thread is placed.
+- A little processor running a normal thread looks at it every 10 ms
+  (`kPlacementLook`). Its timer interrupt asks for the scheduler, since it cannot take
+  the scheduler's lock, and the selection works out the thread's utilization through
+  the quantum it is in. If the thread is busy and a big processor is idle, the
+  processor gives the thread up: it takes another queued thread or goes idle, and
+  `completeSwitch` queues the thread again and places it, on the idle big processor.
+- From nothing, a thread running without a break on a little processor becomes busy
+  after about 75 ms, and moves within the next look.
+- A busy thread does not move back while it runs. It is placed normally at a later
+  wake once its utilization has fallen below the lower line.
+
+On a machine with one kind none of this is kept: utilization is not updated and no
+processor looks.
+
+## Testing placement
+
+Every virtual machine here has one kind. The debug boot self-test
+[placement_test.cpp](process/placement_test.cpp) checks the decay, the threshold, the
+topology and each choice with the XPS 13's processors. It then has the scheduler place
+threads on the machine's own processors by a made-up topology, the lower-numbered half
+big and the rest little, and checks that a background spinner ran on the little half,
+that a normal spinner ran on the big half once it had run for 150 ms, and that an
+interactive thread woke on the big half, each at least nine times in ten.
+
+## Placement's limits
+
+- Kind and capacity decide, not energy. Nothing estimates what running a thread on
+  either kind costs, and how much placement saves has not been measured.
+- Utilization is weighted by capacity, not by the frequency a processor ran at, so a
+  thread on a processor HWP has slowed counts as busy as one at full speed.
+- Device interrupts go where their drivers asked, as before, so one can still wake a
+  big processor.
+- Cache topology (CPUID leaves 4 and `0x1F`) is not read. Processors with two kinds of
+  efficient core, such as Meteor Lake's, which tell them apart only by their caches,
+  have both taken as little.
+- Thread Director's hardware classification is not used; see
+  [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power).
+
 # Timers and preemption
 
 Both architectures arm their timers in microseconds:

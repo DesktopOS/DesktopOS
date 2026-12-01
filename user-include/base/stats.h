@@ -7,6 +7,7 @@
  *   Desktop C++ Base Library
  **********************************************************/
 #pragma once
+#include <base/system/system.h>
 #include <desktop/export.h>
 #include <optional>
 #include <stdint.h>
@@ -96,6 +97,11 @@ struct Processor {
   uint32_t referenceMegahertz = 0;
   uint64_t activeCycles = 0;
   uint64_t referenceCycles = 0;
+
+  // On a hybrid machine, the processor's kind and its capacity, comparable across its kinds;
+  // kUnknown and zero elsewhere. See kernel/scheduling.md#placement.
+  SystemCoreKind coreKind = SystemCoreKind::kUnknown;
+  uint32_t capacity = 0;
 };
 
 // One core's energy since boot, listed by the lowest-numbered processor on it.

@@ -120,6 +120,12 @@ bool timerIsr(void *) {
     deadline.store(check);
   }
 
+  // And placement, which looks at whether a little processor's thread keeps it busy.
+  auto look = placementTimer(now);
+  if (look < deadline.load()) {
+    deadline.store(look);
+  }
+
   // Likewise for the timer queue: a promise that has come due is taken over by the look this
   // queues, and one still in the future means the comparator fired early and arming requests the
   // remainder.

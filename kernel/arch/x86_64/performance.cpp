@@ -53,6 +53,14 @@ constexpr uint32_t kCpuidHwp = 1u << 7;
 constexpr uint32_t kCpuidHwpPreference = 1u << 10;
 constexpr uint32_t kCpuidCycleCounters = 1u << 0;
 
+// A hybrid processor, with Intel's performance and efficient cores, sets CPUID leaf 7's EDX bit 15,
+// and leaf 0x1A gives each processor's core type in EAX bits 31:24: Intel Atom for an efficient
+// core, Intel Core for a performance core.
+constexpr uint32_t kCpuidHybrid = 1u << 15;
+constexpr uint32_t kCpuidCoreTypeLeaf = 0x1a;
+constexpr uint32_t kCoreTypeAtom = 0x20;
+constexpr uint32_t kCoreTypeCore = 0x40;
+
 // MPERF counts at a fixed reference frequency and APERF at the frequency the processor runs, both
 // only while it runs (C0).
 constexpr uint32_t kReferenceCycles = 0xe7;
@@ -252,10 +260,34 @@ void install(void *context) {
 }
 } // namespace
 
+// Gives placement this processor's kind and capacity on a hybrid Intel processor: its core type,
+// and its highest HWP performance, which Intel scales alike across the two kinds. Read whether or
+// not HWP is turned on, since hwp=0 changes neither. See kernel/scheduling.md#placement.
+static void initializePlacementKind(const CpuidRegisters &power) {
+  auto &placement = currentPcb()->placement;
+  auto vendor = cpuid(0);
+  if ((vendor.ebx != kIntel) || (vendor.eax < kCpuidCoreTypeLeaf) ||
+      !(cpuid(7).edx & kCpuidHybrid) || !(power.eax & kCpuidHwp)) {
+    return;
+  }
+
+  uint64_t capabilities = 0;
+  if (!readMsrSafe(kHwpCapabilities, capabilities)) {
+    return;
+  }
+
+  auto type = cpuid(kCpuidCoreTypeLeaf).eax >> 24;
+  placement.kind = (type == kCoreTypeCore)   ? CoreKind::kBig
+                   : (type == kCoreTypeAtom) ? CoreKind::kLittle
+                                             : CoreKind::kUnknown;
+  placement.capacity = static_cast<uint8_t>(capabilities);
+}
+
 void initializePerformance() {
   auto &pcb = *currentPcb();
   auto &performance = pcb.performance;
   auto power = cpuid(6);
+  initializePlacementKind(power);
   if (power.ecx & kCpuidCycleCounters) {
     performance.countsCycles = true;
     performance.lastActive = readMsr(kActiveCycles);

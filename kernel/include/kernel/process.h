@@ -17,6 +17,7 @@
 #include <kernel/attention.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
+#include <kernel/placement.h>
 #include <kernel/semaphore.h>
 #include <kernel/timer.h>
 #include <list>
@@ -647,6 +648,21 @@ private:
   static void chargeFair(Thread &thread, uint64_t elapsed);
   static void schedule();
 
+  // Placement on a hybrid machine (kernel/scheduling.md#placement), under the scheduler lock.
+  //
+  // placementAt() is where a thread goes now, from its latency class, its level and, for a normal
+  // thread, whether its utilization at `now` says it keeps a little processor busy, which it
+  // records. A thread running since `runningSince` (zero if it is not running) on a processor whose
+  // share is `share` counts that time as well. pickPlaced() is pickFair() for processor `self`
+  // among the level's threads that suit it, preferring an eligible one placed `wanted`, or null if
+  // none suits it. chargeUtilization() adds a quantum that ran from `start` to `now` on a
+  // processor whose share is `share`.
+  Placement placementAt(const PlacementTopology &topology, uint64_t now, uint64_t runningSince,
+                        uint32_t share);
+  static Thread *pickPlaced(const PlacementTopology &topology, int level, Placement wanted,
+                            unsigned self, uint64_t now);
+  static void chargeUtilization(Thread &thread, uint64_t start, uint64_t now, uint32_t share);
+
   // Moves a competing thread whose priority no longer gives the level it is counted against.
   // relevel() returns whether it moved; setProcessPriority() is Process::setPriority, here because
   // the store has to be ordered by the scheduler lock against threads joining a level.
@@ -799,6 +815,13 @@ private:
   uint64_t waker_ = 0;
   uint64_t wakeSource_ = 0;
   uint32_t wokenSignalled_ = 0;
+
+  // Placement's view of this thread, under the scheduler lock and kept only on a hybrid machine:
+  // its utilization as of `utilizationAt_`, when it last stopped running, and whether it keeps a
+  // little processor busy. See kernel/scheduling.md#placement.
+  uint32_t utilization_ = 0;
+  uint64_t utilizationAt_ = 0;
+  bool busy_ = false;
 
   // Under nameLock_, a leaf lock, so threadList and objectInfo can copy it from any other thread.
   // Always terminated.

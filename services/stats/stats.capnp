@@ -261,6 +261,18 @@ struct ProcessorInfo {
   referenceMegahertz @10 :UInt32;
   activeCycles @11 :UInt64;
   referenceCycles @12 :UInt64;
+
+  # On a hybrid machine, the processor's kind and capacity: how fast it runs in the processor's own
+  # units, comparable across its kinds (Intel's highest HWP performance). `unknown` and zero
+  # elsewhere. See kernel/scheduling.md#placement.
+  coreKind @13 :CoreKind;
+  capacity @14 :UInt32;
+
+  enum CoreKind {
+    unknown @0;
+    big @1;
+    little @2;
+  }
 }
 
 # One mount, as services/vfs/vfs.capnp reports it. Redefined rather than shared, so callers need not

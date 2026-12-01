@@ -132,6 +132,8 @@ base::Task readProcessorsFrom(base::Executor &executor, rpc::Stats::Client &stat
     processor.referenceMegahertz = entry.getReferenceMegahertz();
     processor.activeCycles = entry.getActiveCycles();
     processor.referenceCycles = entry.getReferenceCycles();
+    processor.coreKind = static_cast<SystemCoreKind>(entry.getCoreKind());
+    processor.capacity = entry.getCapacity();
     for (auto spent : entry.getPerformanceStateMicroseconds()) {
       processor.performanceStateMicroseconds.push_back(spent);
     }

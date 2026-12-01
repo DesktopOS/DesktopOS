@@ -137,10 +137,11 @@ void timerHandler(TrapFrame *frame) {
 
   // The frequency governor looks again while the processor stays busy, and the energy counters are
   // read again, which a processor that never goes idle would otherwise not do. So does the sampling
-  // profiler, which records what this interrupted, and the lockup watchdog, which checks the level
-  // it ran at.
+  // profiler, which records what this interrupted, the lockup watchdog, which checks the level it
+  // ran at, and placement, which looks at whether a little processor's thread keeps it busy.
   auto governor = std::min({performanceTimer(now), energyTimer(now), samplingTimer(*frame, now),
-                            lockupTimer(static_cast<Irql>(frame->previousIrql), frame, now)});
+                            lockupTimer(static_cast<Irql>(frame->previousIrql), frame, now),
+                            placementTimer(now)});
   if (governor < deadline.load()) {
     deadline.store(governor);
   }

@@ -42,7 +42,10 @@ each of which wakes an idle processor. See
 [kernel/idle.md](../kernel/idle.md#seeing-what-happened). A processor given
 performance states also reports `cpu.N.pstate`, the state it last asked for (0
 fastest), and `cpu.N.pstateK.time`, the microseconds it was busy at each; see
-[kernel/performance.md](../kernel/performance.md#seeing-what-happened).
+[kernel/performance.md](../kernel/performance.md#seeing-what-happened). On a
+machine with two kinds of processor, each reports `cpu.N.kind`, `big` or
+`little`, and `cpu.N.capacity`, which the scheduler places threads by; see
+[kernel/scheduling.md](../kernel/scheduling.md#placement).
 
 `Stats.energy` relays `systemEnergyInfo`: the microjoules used since boot by
 the processor package and, where the processor counts them, its cores together,

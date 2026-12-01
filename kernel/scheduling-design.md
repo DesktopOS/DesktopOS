@@ -21,10 +21,10 @@ The properties the design below either keeps or replaces:
 | Tick | None; the timer is one-shot |
 | Timer arming granularity | 1 µs on both |
 | Timer queue | One for the machine, served by whichever processors are awake; slack by default, by latency tier ([time.md](time.md#timers)) |
-| Topology | None beyond a local APIC or affinity number |
-| Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, performance states from `_PSS` ([performance.md](performance.md)) |
+| Topology | A local APIC or affinity number, and on a hybrid Intel processor each processor's kind and capacity, which choose the idle processor a thread wakes ([scheduling.md](scheduling.md#placement)) |
+| Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, Intel's HWP or performance states from `_PSS` ([performance.md](performance.md)) |
 | Priority from user space | `processSetPriority`, needing `SystemRights::kRaisePriority` above normal; `threadSetPriority` within the process's level and below ([scheduling.md](scheduling.md#priority)) |
-| Latency class from user space | `threadSetLatency`, for the calling thread; interactive also runs at the fastest performance state |
+| Latency class from user space | `threadSetLatency`, for the calling thread; interactive also runs at the fastest performance state, or under HWP at least the guaranteed one, and on a hybrid machine wakes a big processor |
 | Yield | `threadYield` moves the caller's deadline a slice later and reschedules if a thread at its level or above is queued; lower levels never run because of it |
 | Scheduling groups | None; processes are a flat set |
 
@@ -206,7 +206,9 @@ is not enough.
 
 When a thread becomes runnable the scheduler should choose a CPU rather than a global
 queue, weighing predicted queue delay against migration cost, idle exit cost,
-incremental energy, and a bonus for the previous CPU. Energy-aware placement does not
+incremental energy, and a bonus for the previous CPU. [Placement](scheduling.md#placement)
+is a first, narrower step: on a hybrid machine the thread's class chooses which idle
+processor it wakes, but the queue is still global and nothing weighs energy. Energy-aware placement does not
 mean always packing: it means paying to wake hardware when the latency benefit
 justifies it. A background task stays on a busy CPU; an interactive task may be worth
 waking a deeply idle one for.
@@ -217,19 +219,22 @@ bursty desktop work does not power cores up and down repeatedly.
 
 All of this needs two things the kernel does not have.
 
-**A topology model.** The processor control block has an APIC or affinity number and
-nothing else — no core, SMT sibling, shared cache, cluster, frequency domain,
-package, or NUMA node. Capacity-normalized utilization, topology-ordered stealing,
-and package idle states all need this first. In a microkernel it raises a boundary
-question this design does not settle: ACPI runs as a **user-space service**, so
-either the kernel gains its own MADT, SRAT and CPPC parsing, or the ACPI service
-pushes topology in at boot. That decision should be made explicitly.
+**A topology model.** The processor control block has an APIC or affinity number
+and, on a hybrid Intel processor, its kind and capacity, which the kernel reads from
+CPUID and HWP itself ([placement](scheduling.md#placement)). It has no core, SMT
+sibling, shared cache, cluster, frequency domain, package, or NUMA node.
+Topology-ordered stealing and package idle states need those first. In a microkernel
+the rest raises a boundary question this design does not settle: ACPI runs as a
+**user-space service**, so either the kernel gains its own MADT, SRAT and CPPC
+parsing, or the ACPI service pushes topology in at boot. That decision should be made
+explicitly.
 
 **A platform power layer.** A first one exists: the Acpi service gives the kernel each
 processor's idle states ([idle.md](idle.md)) and, on x86-64, its performance states
 ([performance.md](performance.md)), and the kernel chooses among them per processor
-from residency and busy time. There is no CPPC or HWP, no package-level policy and no
-power modes. Coming back from a halted processor costs about a millisecond of a
+from residency and busy time, or has an Intel processor choose its own frequency (HWP)
+with a preference the Power service sets. There is no CPPC and no package-level
+policy. Coming back from a halted processor costs about a millisecond of a
 wakeup under QEMU against 8 µs of scheduling, so idle exit is the term worth measuring
 first; see [wakeup latency](scheduling.md#wakeup-latency).
 
@@ -239,7 +244,9 @@ that sleeps 200 ms and then computes for 3 ms has low average utilization and sh
 not be assumed to need a few percent of a CPU immediately after waking. Power policy
 consumes that. Note that any per-entity estimate updated on every scheduling event
 adds work to `selectThread`, whose accounting is deliberately cheap today; it should
-be measured against the existing cost.
+be measured against the existing cost. Placement keeps the decaying average alone,
+only on a hybrid machine, and only for its own use; its cost per switch, a few
+multiplications, has not been measured.
 
 ## Timers
 

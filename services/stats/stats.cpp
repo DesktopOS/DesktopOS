@@ -194,6 +194,8 @@ public:
       listed[index].setReferenceMegahertz(entry.referenceMegahertz);
       listed[index].setActiveCycles(entry.activeCycles);
       listed[index].setReferenceCycles(entry.referenceCycles);
+      listed[index].setCoreKind(static_cast<::ProcessorInfo::CoreKind>(entry.coreKind));
+      listed[index].setCapacity(entry.capacity);
 
       unsigned performed = 0;
       for (unsigned state = 0; state < desktop::kMaxPerformanceStates; ++state) {

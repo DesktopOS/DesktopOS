@@ -13,6 +13,7 @@
 #include <arch/time.h>
 #include <kernel/interrupt.h>
 #include <kernel/layout.h>
+#include <kernel/placement.h>
 #include <kernel/processor.h>
 #include <kernel/random.h>
 
@@ -291,6 +292,7 @@ bool bootSource(desktop::SystemBootSource &) { return false; }
 int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();
+  initializePlacement();
   startIommus();
   buildDeviceTable();
 
@@ -300,6 +302,7 @@ int initializationThread(void *context) {
   wakeupPreemptionSelfTest();
   fairSchedulingSelfTest();
   prioritySelfTest();
+  placementSelfTest();
 #endif
 
   startLockupWatchdog();

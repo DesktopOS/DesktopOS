@@ -139,6 +139,80 @@ static bool isIdle(ProcessorControlBlock *pcb) {
   return pcb->currentThread && (pcb->currentThread == pcb->idleThread.get());
 }
 
+// The processors in `mask` running their idle threads, one bit each.
+//
+// The scheduler lock must be held.
+static uint64_t idleProcessorsIn(uint64_t mask) {
+  uint64_t idle = 0;
+  for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+    if ((mask & (uint64_t{1} << i)) && isIdle(pcb(static_cast<int>(i)))) {
+      idle |= uint64_t{1} << i;
+    }
+  }
+  return idle;
+}
+
+Placement Thread::placementAt(const PlacementTopology &topology, uint64_t now,
+                              uint64_t runningSince, uint32_t share) {
+  if (latency_ == Latency::kInteractive) {
+    return Placement::kBig;
+  }
+
+  constexpr auto kNormalLevel = static_cast<int>(Process::Priority::kNormal);
+  if ((latency_ == Latency::kBackground) || (levelOf(*this) < kNormalLevel)) {
+    return Placement::kLittle;
+  }
+
+  // Its utilization up to now: the time since it last stopped running decays it, and a quantum it
+  // is in the middle of adds to it.
+  auto stopped = runningSince ? std::min(runningSince, now) : now;
+  auto idle = (stopped > utilizationAt_) ? (stopped - utilizationAt_) : 0;
+  auto running = now - stopped;
+  auto utilization = accumulateUtilization(utilization_, idle, running, share);
+  busy_ = busyUtilization(topology, busy_, utilization);
+  return busy_ ? Placement::kBig : Placement::kNormal;
+}
+
+Thread *Thread::pickPlaced(const PlacementTopology &topology, int level, Placement wanted,
+                           unsigned self, uint64_t now) {
+  // A thread suits this processor unless it prefers the other kind and a processor of that kind is
+  // idle, which schedule() has woken or will wake for it.
+  auto big = (topology.big & (uint64_t{1} << self)) != 0;
+  auto otherIdle = idleProcessorsIn(big ? topology.little : topology.big) != 0;
+
+  Thread *best = nullptr;
+  Thread *bestWanted = nullptr;
+  bool bestEligible = false;
+  for (auto &thread : *RunQueue[level]) {
+    auto placement = thread.placementAt(topology, now, 0, 0);
+    auto prefersBig = placement == Placement::kBig;
+    if (otherIdle && (prefersBig != big)) {
+      continue;
+    }
+
+    // As pickFair chooses, among the threads that suit, and separately the eligible thread placed
+    // as this processor was woken for with the earliest deadline.
+    auto owed = eligible(thread);
+    if (!best || (owed && !bestEligible) ||
+        ((owed == bestEligible) && (thread.virtualDeadline_ < best->virtualDeadline_))) {
+      best = &thread;
+      bestEligible = owed;
+    }
+    if (owed && (placement == wanted) &&
+        (!bestWanted || (thread.virtualDeadline_ < bestWanted->virtualDeadline_))) {
+      bestWanted = &thread;
+    }
+  }
+
+  return bestWanted ? bestWanted : best;
+}
+
+void Thread::chargeUtilization(Thread &thread, uint64_t start, uint64_t now, uint32_t share) {
+  auto idle = (start > thread.utilizationAt_) ? (start - thread.utilizationAt_) : 0;
+  thread.utilization_ = accumulateUtilization(thread.utilization_, idle, now - start, share);
+  thread.utilizationAt_ = now;
+}
+
 void Thread::schedule() {
   int lowestPriority = INT_MAX;
   size_t queued = 0;
@@ -162,10 +236,14 @@ void Thread::schedule() {
   // The highest priority with a thread to place. A lower queue is never a reason to interrupt a
   // thread.
   int waiting = -1;
+  int top = -1;
   for (auto priority = kMaxPriority; priority >= 0; --priority) {
     auto here = RunQueue[priority]->size();
     queued += here;
 
+    if ((top == -1) && here) {
+      top = priority;
+    }
     if ((waiting == -1) && (here > handingOver)) {
       waiting = priority;
     }
@@ -186,17 +264,46 @@ void Thread::schedule() {
   // idle, as when a timer it expired or an interrupt it took woke the thread: it is awake already,
   // and any other would have to be woken.
   uint_fast64_t idleProcessors = 0;
-  size_t woken = 0;
   auto self = currentPcb()->number;
-  if (isIdle(currentPcb())) {
-    idleProcessors |= uint_fast64_t{1} << self;
-    ++woken;
-  }
+  if (auto *topology = placementTopology()) {
+    // On a hybrid machine each thread wakes the idle processor its placement prefers, and a thread
+    // placed on little processors leaves the big ones asleep. The thread a handoff will give this
+    // processor needs none.
+    auto idle = idleProcessorsIn(~uint64_t{0});
+    auto *kept = (handedOver && (top >= 0)) ? pickFair(top) : nullptr;
+    auto now = getMonotonicTicks();
+    for (auto priority = kMaxPriority; (priority >= 0) && idle; --priority) {
+      for (auto &thread : *RunQueue[priority]) {
+        if (&thread == kept) {
+          continue;
+        }
 
-  for (uint_fast32_t i = 0; (i < processorCount()) && (woken < queued); ++i) {
-    if ((i != self) && isIdle(pcb(i))) {
-      idleProcessors |= uint_fast64_t{1} << i;
+        auto wanted = thread.placementAt(*topology, now, 0, 0);
+        auto chosen = choosePlacement(*topology, idle, self, wanted);
+        if (chosen < 0) {
+          continue;
+        }
+
+        idle &= ~(uint64_t{1} << chosen);
+        idleProcessors |= uint_fast64_t{1} << chosen;
+        pcb(chosen)->placement.wokenFor = wanted;
+        if (!idle) {
+          break;
+        }
+      }
+    }
+  } else {
+    size_t woken = 0;
+    if (isIdle(currentPcb())) {
+      idleProcessors |= uint_fast64_t{1} << self;
       ++woken;
+    }
+
+    for (uint_fast32_t i = 0; (i < processorCount()) && (woken < queued); ++i) {
+      if ((i != self) && isIdle(pcb(i))) {
+        idleProcessors |= uint_fast64_t{1} << i;
+        ++woken;
+      }
     }
   }
 
@@ -211,12 +318,13 @@ void Thread::schedule() {
   }
 
   // Find the lowest level running on any processor. Processors are counted from allocation, before
-  // they are started, so skip any that have not made their first switch.
+  // they are started, so skip any that have not made their first switch. An idle processor is left
+  // here only on a hybrid machine, where it is a big one placement chose not to wake.
   //
   // By the level each thread is counted against, which is the queue completeSwitch returns it to,
   // rather than its priority, which a concurrent change may have moved ahead of that level.
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
-    if (!pcb(i)->currentThread) {
+    if (!pcb(i)->currentThread || isIdle(pcb(i))) {
       continue;
     }
 
@@ -240,7 +348,7 @@ void Thread::schedule() {
   uint64_t victimRemaining = 0;
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     auto *running = pcb(i)->currentThread;
-    if (!running || (levelOf(*running) != lowestPriority)) {
+    if (!running || isIdle(pcb(i)) || (levelOf(*running) != lowestPriority)) {
       continue;
     }
 
@@ -738,21 +846,71 @@ int Thread::processWaitBlocks(bool abandonAll) {
 void Thread::selectThread() {
   Thread *current = currentPcb()->currentThread;
   Thread *selected = nullptr;
+  auto &placement = currentPcb()->placement;
+  auto self = currentPcb()->number;
 
   Spinlock::Region lock(SchedulerLock);
 
-  // Strict priority between levels, fair scheduling within the highest non-empty one.
+  // Read before selecting, for placement, and used below for the quanta.
+  auto now = getMonotonicTicks();
+
+  // On a hybrid machine: what schedule() woke this processor for, which it takes ahead of others at
+  // the same level, and whether a look at the thread it runs finds that thread keeping a little
+  // processor busy while a big one is idle, which gives the thread up to be placed again.
+  auto *topology = placementTopology();
+  auto wokenFor = std::exchange(placement.wokenFor, Placement::kNone);
+  auto look = placement.lookNow.load(std::memory_order_relaxed);
+  if (look) {
+    placement.lookNow.store(false, std::memory_order_relaxed);
+  }
+  auto keeps = current && (current->state_ == State::kRunning);
+  auto running = keeps && (current != currentPcb()->idleThread.get());
+  auto moving = false;
+  if (topology && look && running && (topology->little & (uint64_t{1} << self))) {
+    auto wanted = current->placementAt(*topology, now, currentPcb()->quantumStart.load(),
+                                       topology->share[self]);
+    moving = (wanted == Placement::kBig) && idleProcessorsIn(topology->big);
+  }
+
+  // A little processor looks again, every kPlacementLook, at a thread that might come to keep it
+  // busy: one placed normally, or a busy one no big processor was idle for.
+  auto planLook = [&](Thread *thread) {
+    constexpr auto kNormalLevel = static_cast<int>(Process::Priority::kNormal);
+    uint64_t at = 0;
+    if (topology && thread && (topology->little & (uint64_t{1} << self)) &&
+        (thread->latency_ == Latency::kNormal) && (levelOf(*thread) >= kNormalLevel)) {
+      at = now + kPlacementLook;
+    }
+
+    auto previous = placement.lookAt.exchange(at, std::memory_order_relaxed);
+    if (at) {
+      requestPreemption(at);
+    } else if (previous) {
+      withdrawPreemption(previous);
+    }
+  };
+
+  // Strict priority between levels, fair scheduling within the highest non-empty one. On a hybrid
+  // machine, only among the threads there that suit this processor, leaving the rest to the idle
+  // processors woken for them; but a thread handing off gives its processor to the best thread
+  // queued, wherever that thread would be placed, as schedule() planned.
+  auto handing = current && current->handingOff_.load(std::memory_order_relaxed);
   for (int i = kMaxPriority; i >= 0; --i) {
     if (RunQueue[i]->empty()) {
       continue;
     }
 
-    selected = pickFair(i);
-    RunQueue[i]->erase(ThreadQueue::s_iterator_to(*selected));
+    selected = (topology && !handing) ? pickPlaced(*topology, i, wokenFor, self, now) : pickFair(i);
+    if (selected) {
+      RunQueue[i]->erase(ThreadQueue::s_iterator_to(*selected));
+    }
     break;
   }
 
-  if (!selected && current && (current->state_ == State::kRunning)) {
+  if (!selected && keeps && !moving) {
+    if (look) {
+      planLook(running ? current : nullptr);
+    }
     return;
   } else if (selected) {
     // A thread on a run queue in any other state means the scheduler lost track of it. Panic with
@@ -775,7 +933,6 @@ void Thread::selectThread() {
   // the start of the previous quantum and the current time; by completeSwitch the start has been
   // overwritten. The cost is an exchange instead of a store and two relaxed adds; the clock is read
   // anyway.
-  auto now = getMonotonicTicks();
   auto start = currentPcb()->quantumStart.exchange(now);
 
   // A processor making its first switch has no previous quantum. Charging from zero would bill all
@@ -790,7 +947,16 @@ void Thread::selectThread() {
     } else {
       current->charge(elapsed);
       chargeFair(*current, elapsed);
+      if (topology) {
+        chargeUtilization(*current, start, now, topology->share[self]);
+      }
     }
+  }
+
+  // The thread given up goes back on the queue in completeSwitch, which then places it.
+  placement.moving = moving;
+  if (topology || placement.lookAt.load(std::memory_order_relaxed)) {
+    planLook((selected == currentPcb()->idleThread.get()) ? nullptr : selected);
   }
 
   // The frequency governor judges by how long the processor was busy, which changes only here, and
@@ -987,8 +1153,10 @@ void Thread::completeSwitch() {
     requestPreemption(getMonotonicTicks() + remainingSlice);
   }
 
-  // Reschedule now instead of halting for a slice with a runnable thread queued.
-  if (idleWithWork) {
+  // Reschedule now instead of halting for a slice with a runnable thread queued, and place a thread
+  // given up for a big processor.
+  auto moved = std::exchange(currentPcb()->placement.moving, false);
+  if (idleWithWork || moved) {
     schedule();
   }
 }

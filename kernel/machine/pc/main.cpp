@@ -13,6 +13,7 @@
 #include "panic_variables.h"
 #include <kernel/interrupt.h>
 #include <kernel/layout.h>
+#include <kernel/placement.h>
 #include <kernel/processor.h>
 #include <kernel/random.h>
 #include <machine/firmware_tables.h>
@@ -344,6 +345,9 @@ int initializationThread(void *context) {
   // the firmware's event interrupt.
   initializeProcessors();
 
+  // Once every processor has given its kind and capacity.
+  initializePlacement();
+
   // Before the first user process, so no device a program drives reaches memory untranslated. See
   // kernel/iommu.md.
   amdvi::start();
@@ -357,6 +361,7 @@ int initializationThread(void *context) {
   wakeupPreemptionSelfTest();
   fairSchedulingSelfTest();
   prioritySelfTest();
+  placementSelfTest();
 #endif
 
   // Before the watchdog, whose reset this reports among the others, and before user space, which
