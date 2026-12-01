@@ -373,6 +373,13 @@ struct ThreadReapTag;
 using ThreadQueueHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadQueueTag>>;
 using ThreadReapHook = boost::intrusive::list_base_hook<boost::intrusive::tag<ThreadReapTag>>;
 
+// The C++ runtime's exception globals, kept per kernel thread: the calling thread's slot for them,
+// or null before the first thread runs, and the freeing of what a slot holds, for the thread's
+// destructor. Not inline, since runtime/cxa_exception_storage.cpp, which uses them and declares
+// them again, is compiled once for both build modes and must not depend on Thread's layout.
+void **currentExceptionGlobals();
+void freeExceptionGlobals(void *globals);
+
 class Thread : public Object,
                public ThreadProcessHook,
                public ThreadQueueHook,
@@ -735,6 +742,12 @@ private:
   uint32_t frameWrites_ = 0;
 
   bool singleStep_ = false;
+
+  // The C++ runtime's exception globals for code running on this thread (the exceptions it has
+  // caught and not finished with, and how many are in flight), or null before its first throw. See
+  // currentExceptionGlobals.
+  void *exceptionGlobals_ = nullptr;
+  friend void **currentExceptionGlobals();
 
   // Released to wake a thread waiting in stopAtReturn.
   SemaphoreRef resume_;

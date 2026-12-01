@@ -239,12 +239,11 @@ int pthread_getunique_np(const pthread_t *__restrict thread, pthread_id_np_t *__
 
 // Thread-specific storage
 //
-// The kernel has no TLS runtime (no PT_TLS segment, no FS_BASE setup), which is also why
-// kernel/runtime/cxa_exception_storage.cpp exists. So thread-specific data is process-wide here.
-// libc++ uses a key for one thing, the thread_local destructor list behind __cxa_thread_atexit, and
-// a single kernel-wide value behaves as a single-threaded program expects.
-//
-// If kernel TLS is ever implemented, this file and cxa_exception_storage.cpp must change together.
+// The kernel has no TLS runtime (no PT_TLS segment, no FS_BASE setup), so thread-specific data is
+// kernel-wide here. libc++ uses a key for one thing, the thread_local destructor list behind
+// __cxa_thread_atexit, which nothing in the kernel registers. Anything that needs a value per
+// thread keeps it in the kernel's Thread instead, as runtime/cxa_exception_storage.cpp does for
+// the exception globals.
 
 namespace {
 

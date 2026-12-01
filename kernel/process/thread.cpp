@@ -447,6 +447,15 @@ Thread::~Thread() {
   if (kernelStackBase_) {
     freeReservation(kernelStackBase_);
   }
+
+  if (exceptionGlobals_) {
+    freeExceptionGlobals(exceptionGlobals_);
+  }
+}
+
+void **currentExceptionGlobals() {
+  auto *thread = currentThread();
+  return thread ? &thread->exceptionGlobals_ : nullptr;
 }
 
 Semaphore &Thread::parking() { return *parking_; }
