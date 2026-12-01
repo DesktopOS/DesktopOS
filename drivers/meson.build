@@ -128,13 +128,19 @@ if arch == 'x86_64'
     'i2chid/i2chid.json',
   )
 
-  # The Intel GPU driver: the eDP panel, its backlight and blanking. See drivers/intelgpu/README.md.
+  # The Intel GPU driver: the eDP panel, its backlight and blanking, and the GTs. See
+  # drivers/intelgpu/README.md.
   program_sources += {
     'IntelGpu': files(
       'intelgpu/intelgpu.cpp',
       'intelgpu/aux.cpp',
       'intelgpu/dmc.cpp',
       'intelgpu/engine.cpp',
+      'intelgpu/gpu.cpp',
+      'intelgpu/gt.cpp',
+      'intelgpu/guc.cpp',
+      'intelgpu/guc_firmware.cpp',
+      'intelgpu/memory.cpp',
       'intelgpu/phy.cpp',
       'intelgpu/vbt.cpp',
     ),
@@ -496,6 +502,19 @@ intelgpu_display_test = executable(
   ] + first_party_warning_flags,
 )
 test('Intel display arithmetic', intelgpu_display_test)
+
+# The Intel GPU driver's GT arithmetic, checked against what xe wrote on the XPS 13: the PAT, the
+# GuC's parameters and messages, and the vendored GuC firmware's header.
+intelgpu_gt_test = executable(
+  'intelgpu-gt-test',
+  files('intelgpu/gt_test.cpp', 'intelgpu/guc_firmware.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-DGUC_FIRMWARE="' + (meson.project_source_root() / 'firmware' / 'xe' / 'ptl_guc_70.bin') + '"',
+  ] + first_party_warning_flags,
+)
+test('Intel GT arithmetic', intelgpu_gt_test)
 
 # EDIDs, read by display drivers and the compositor: a real monitor's and edited copies of it.
 edid_test = executable(

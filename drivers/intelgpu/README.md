@@ -1,9 +1,10 @@
 # Intel GPU driver
 
 `IntelGpu` drives the Xe3 graphics of the Dell XPS 13 DX13260's Wildcat Lake processor
-(`8086:fd80`, display version 30.02), so far its display: the built-in eDP panel, which the driver
+(`8086:fd80`, display version 30.02): its display, the built-in eDP panel, which the driver
 lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)) with variable
-refresh (G4), its backlight and blanking. It runs nothing on the GPU.
+refresh (G4), its backlight and blanking; and the start of its GTs (G5), whose GuCs it loads
+([The GT](#the-gt)). It runs nothing on the GPU's engines yet.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
@@ -198,10 +199,72 @@ sent; a still screen should refresh at 30 Hz, which a camera or the frame counte
 If the panel stays dark, the error before the last line says which step failed. Booting with
 `intelgpu.modeset=0` keeps firmware's lighting instead.
 
+## The GT
+
+Beside the display, Wildcat Lake has two GTs, as xe names them: the primary GT (graphics 30.03:
+the render, copy and compute engines) and the media GT (media 30.02: video decode and enhancement,
+and the GSC), each with its own copy of the GT registers, the media GT's 0x380000 further into
+BAR 0, its own forcewake and its own GuC, the microcontroller that schedules its engines and
+manages its power. [gpu.cpp](gpu.cpp) brings them up once the panel is lit, so the screen never
+waits for them, in the order of xe's probe on the laptop, whose register writes the host test
+`gt_test.cpp` checks the arithmetic against. Booting with `intelgpu.gt=0` leaves them alone.
+
+1. It reads each GT's `GMD_ID` and goes no further unless they are 30.03 and 30.02.
+2. It reads the GuC firmware, `/Desktop/Firmware/xe/ptl_guc_70.bin`
+   ([firmware/README.md](../../firmware/README.md#xe)), checking its CSS header as xe's
+   `parse_css_header` does: 70.83.0 with a 384-byte signature, which the boot ROM reads from
+   memory, and 9 MiB of private data the GuC asks for in its ADS.
+3. With each GT's forcewake domain awake ([gt.cpp](gt.cpp)), it programs the GT's PAT, the 32
+   memory types the GGTT's and page tables' entries name, as `xe3_lpg_pat_table`: multicast under
+   the steering semaphore on the primary GT, plainly on the media GT.
+4. Its own memory is system memory the device handle allocates, mapped write-back into the driver
+   and into the GGTT at PAT index 2, write-back and coherent both ways, as xe maps its own buffers
+   ([memory.cpp](memory.cpp)). Its GGTT addresses start at 48 MiB, above the display's surfaces and
+   the WOPCM's 8 MiB the GuC cannot see through the GGTT, and stay below 0xfee00000, above which
+   the GuC cannot reach. Each update empties the GGTT's write buffer and invalidates each GT's
+   GuC TLB through its descriptors.
+5. For each GT in turn, the GuC's first load, as `xe_guc_min_load_for_hwconfig` makes it
+   ([guc.cpp](guc.cpp)):
+   - The WOPCM's GuC part must be locked, as the XPS 13's firmware leaves it (6 MiB for the
+     primary GT's, 5,136 KiB for the media GT's, 832 KiB each, under Linux); the driver does not
+     partition it.
+   - A GuC already running, as one this driver loaded before it restarted would be, is reset first.
+   - The minimal ADS: the scheduling policies, no engines, the doorbells, and the private data.
+   - The GT raised to its fused maximum (2,500 MHz and 1,200 MHz), the parameters (the log's and
+     ADS's addresses, no workarounds or features, the log off, the device ID), the shim, the
+     doorbells, the ARAT interrupt, the signature's address, and the DMA of the header and code into
+     the WOPCM at 8 KiB.
+   - `GUC_STATUS` every 10 ms until the microkernel says it is ready, up to 3 s, or either it or
+     the boot ROM reaches a state it does not leave, which is logged with what it means. Under
+     Linux the GuC took 10 and 19 ms.
+6. The primary GT's GuC is asked for its hardware configuration table (`GET_HWCONFIG`, twice: its
+   size, then its copy), which is logged entry by entry as xe's debugfs prints it.
+7. Each GuC's command transport buffers are registered with six self-configuration KLVs and
+   enabled (`CONTROL_CTB`): a descriptor for each direction, 16 KiB of messages to the GuC and
+   128 KiB from it. Nothing is sent over them yet.
+
+Messages so far go over the four message registers each GT has (`VF_SW_FLAG` and the media GT's
+`MED_VF_SW_FLAG`) and the GuC's doorbell, waiting for the answer as `xe_guc_mmio_send_recv` does,
+including the GuC's busy and retry answers.
+
+### On the laptop
+
+After the display's lines the log should show: "GPU: graphics 30.03 revision 1, media 30.02
+revision 0; device fd80 revision 1"; the GuC firmware 70.83.0; for GT0 the WOPCM locked at
+[6144K, 832K), "the GuC started in N ms at 2500 MHz", the hardware configuration's attributes
+(under Linux, 49 of them: `[1]=1 [70]=2 [71]=8 ...`, in
+`intel-gpu-capture-20261130-085052/session/debugfs-gt0-hwconfig.txt`), and the command transport
+buffers enabled; the same for GT1 at [5136K, 832K) and 1200 MHz without the table; and "GPU:
+both GuCs run and communicate". A failure names the step and, for the GuC's start, its status
+decoded.
+
 ## Limitations
 
-- **All of G2 and G4 is untried on the laptop.** QEMU has no Intel GPU; the host tests check the
-  arithmetic against xe's values, and the sequences follow its trace.
+- **All of G2, G4 and G5's start is untried on the laptop.** QEMU has no Intel GPU; the host tests
+  check the arithmetic against xe's values, and the sequences follow its trace.
+- The GuCs run their minimal load, which schedules nothing and manages no power: SLPC, RC6, the
+  GT's workarounds, its engines and submission are the rest of G5. Nothing takes the GT's
+  interrupts yet.
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13
   never suspends that way.

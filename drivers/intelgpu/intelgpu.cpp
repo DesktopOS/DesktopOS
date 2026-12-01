@@ -10,6 +10,7 @@
 #include "aux.h"
 #include "dmc.h"
 #include "engine.h"
+#include "gpu.h"
 #include "mode.h"
 #include "phy.h"
 #include "registers.h"
@@ -45,12 +46,13 @@
 #include <string>
 #include <vector>
 
-// A driver for Intel's Xe3 graphics (the XPS 13's Wildcat Lake, 8086:fd80), so far its display:
-// the built-in eDP panel, lit by the driver's own modeset (Engine) at the mode its EDID prefers,
-// with pixels the processor copies into one of two surfaces in stolen memory and flips to at a
-// vertical blank, the backlight, and blanking by panel power. Where the driver cannot light the
-// panel itself, or `intelgpu.modeset=0` asks it not to, it keeps the plane firmware lit, as its
-// first step did. See drivers/intelgpu/README.md.
+// A driver for Intel's Xe3 graphics (the XPS 13's Wildcat Lake, 8086:fd80): its display, the
+// built-in eDP panel, lit by the driver's own modeset (Engine) at the mode its EDID prefers, with
+// pixels the processor copies into one of two surfaces in stolen memory and flips to at a vertical
+// blank, the backlight, and blanking by panel power; and once the panel is lit, the GTs beside it
+// (Gpu), as far as their GuCs. Where the driver cannot light the panel itself, or
+// `intelgpu.modeset=0` asks it not to, it keeps the plane firmware lit, as its first step did. See
+// drivers/intelgpu/README.md.
 //
 // Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 // checked against traces of xe on the laptop.
@@ -77,6 +79,12 @@ constexpr uint32_t kFloorLimit = 64;
 
 // The command-line option that keeps firmware's lighting rather than the driver's own.
 constexpr const char *kModesetOption = "intelgpu.modeset";
+// The command-line option that leaves the GTs as firmware left them.
+constexpr const char *kGtOption = "intelgpu.gt";
+
+// Configuration space: the device ID and the revision, which the GuC is told.
+constexpr size_t kDeviceId = 0x02;
+constexpr size_t kRevision = 0x08;
 
 // The DMC firmware for display 30.02, under the name linux-firmware gives it.
 constexpr const char *kDmcPath = "/Desktop/Firmware/i915/xe3lpd_3002_dmc.bin";
@@ -741,7 +749,19 @@ public:
     server_->start();
   }
 
+  // Starts bringing up the GTs, once the panel is lit, unless `intelgpu.gt=0` asks not to.
+  void startGpu(base::Device access, uint16_t deviceId, uint8_t revision) {
+    if (base::commandLineOption(kGtOption) == "0") {
+      base::logInfo("GPU: intelgpu.gt=0 leaves the GTs as firmware left them.");
+      return;
+    }
+    gpu_ = std::make_unique<Gpu>(executor_, *mmio_, std::move(access), deviceId, revision);
+    executor_.spawn(runGpu());
+  }
+
 private:
+  base::Task runGpu() { (void)co_await gpu_->start(); }
+
   base::Executor &executor_;
   base::Pageset registers_;
   base::Vmar mapping_;
@@ -752,6 +772,7 @@ private:
   display::SingleOutput display_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
+  std::unique_ptr<Gpu> gpu_;
 };
 
 class Driver final : public rpc::DriverProvider::Service, public rpc::Provider::Service {
@@ -1078,6 +1099,9 @@ private:
     auto bar2 = (uint64_t{*reinterpret_cast<volatile uint32_t *>(configuration + kBar2 + 4)} << 32 |
                  *reinterpret_cast<volatile uint32_t *>(configuration + kBar2)) &
                 kBarAddressMask;
+    auto deviceId = *reinterpret_cast<volatile uint16_t *>(configuration + kDeviceId);
+    auto revision = *reinterpret_cast<volatile uint8_t *>(configuration + kRevision);
+    base::Device access = context.paramHandles.access.take();
 
     base::Channel told = context.paramHandles.manager.take();
     base::rpc::Client transport(executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
@@ -1138,8 +1162,12 @@ private:
       chosen = plan(name, *engine, edid, panel, stolenSize, why);
     }
     if (!chosen) {
-      co_return adopt(name, why, firmwareProblem, std::move(registers), std::move(mapping),
-                      std::move(mmio), std::move(engine), plane, entry, panel, edid, parsed);
+      auto *reason = adopt(name, why, firmwareProblem, std::move(registers), std::move(mapping),
+                           std::move(mmio), std::move(engine), plane, entry, panel, edid, parsed);
+      if (!reason) {
+        device_->startGpu(std::move(access), deviceId, revision);
+      }
+      co_return reason;
     }
 
     // The surfaces: the first where firmware's plane was if it was at stolen memory's start with
@@ -1217,6 +1245,7 @@ private:
     } else {
       base::logError("Took %s, but the panel did not light; see above.", name.c_str());
     }
+    device_->startGpu(std::move(access), deviceId, revision);
     co_return nullptr;
   }
 

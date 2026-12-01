@@ -55,6 +55,22 @@ the same commit. Its SHA-256 is the one Linux 7.2.15's xe logged loading it on t
 
     dbc2923b62a6fc9663b928719dd0504df6adba85a0f5b49e1482b7afbc4b36b7  xe3lpd_3002_dmc.bin
 
+## xe
+
+The GuC firmware for Panther Lake, which the Dell XPS 13 DX13260's Wildcat Lake GTs run (Linux's
+xe loads the same file for both), and which the [Intel GPU driver](../drivers/intelgpu/README.md#the-gt)
+uploads into each GT's GuC: the microcontroller that schedules the GT's engines and manages its
+power. Version 70.83.0, submission interface 1.46.0.
+
+From <https://gitlab.com/kernel-firmware/linux-firmware>, tag `20261124` (commit
+`c46910a4cbd8332ac45205424c5383dfbcb99ac5`, blob `cbffbc5d406021fceb7cd59293e4d610309065d8`),
+directory `xe/`, added by commit `f51d6d83dbad` ("Update GUC to v70.83.0"). It is the newest for
+this platform there and on the main branch as of 2026-12-01; Linux 7.2.15 ran 70.72.1 on the
+laptop. Redistributable under `LICENSE.xe`, from `LICENSES/` in the same commit, which also forbids
+reverse engineering it. Its SHA-256 matched GitLab's for that tag's copy on 2026-12-01.
+
+    b16050e2e2cab6de907f4bbfbb3b96481786e429486a77b7c38d9d54fab2d6af  ptl_guc_70.bin
+
 ## iwlwifi
 
 Microcode for Intel's Wireless-AC 9260, which the [iwm driver](../drivers/wireless.md)

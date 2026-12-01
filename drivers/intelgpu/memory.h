@@ -1,0 +1,107 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   GPU memory and the GGTT
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "registers.h"
+
+#include <base/device.h>
+#include <base/pageset.h>
+#include <base/vmar.h>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace desktop::intel_gpu {
+
+// System memory the GPU reaches through the GGTT, which the processor maps write-back: the GGTT's
+// entries name PAT index 2, which xe gives its own buffers (write-back, coherent both ways), so
+// the GPU snoops the processor's caches. The pages need not be contiguous; the GGTT makes them so.
+class Buffer {
+public:
+  uint32_t ggtt() const { return ggtt_; }
+  size_t size() const { return size_; }
+  uint8_t *bytes() const { return bytes_; }
+  template <typename T> T *at(size_t offset) const {
+    return reinterpret_cast<T *>(bytes_ + offset);
+  }
+  uint32_t read32(size_t offset) const {
+    return *reinterpret_cast<volatile const uint32_t *>(bytes_ + offset);
+  }
+  void write32(size_t offset, uint32_t value) const {
+    *reinterpret_cast<volatile uint32_t *>(bytes_ + offset) = value;
+  }
+  // The device address of the page at `offset`.
+  uint64_t deviceAddress(size_t offset) const {
+    return addresses_[offset / 0x1000] + (offset & 0xfff);
+  }
+
+private:
+  friend class Memory;
+  base::Pageset pages_;
+  base::Vmar mapping_;
+  uint8_t *bytes_ = nullptr;
+  size_t size_ = 0;
+  uint32_t ggtt_ = 0;
+  std::vector<uint64_t> addresses_;
+};
+
+// The driver's half of the global GTT, the address space the GuC, the display and the engines
+// share outside any context's own: entries eight megabytes into BAR 0, one a page. The display's
+// surfaces keep the places intelgpu.cpp gives them below kFirst; buffers come from kFirst up, away
+// from the WOPCM's addresses the GuC cannot see through the GGTT (below 8 MiB) and below
+// GUC_GGTT_TOP, above which the GuC cannot reach.
+class Ggtt {
+public:
+  static constexpr uint32_t kFirst = 48u << 20;
+  static constexpr uint32_t kTop = 0xfee00000; // GUC_GGTT_TOP
+
+  explicit Ggtt(const Mmio &mmio) : mmio_(mmio) {}
+
+  // A range of `size` bytes, a page multiple, or nothing when the space is spent.
+  std::optional<uint32_t> reserve(size_t size);
+  void release(uint32_t address, size_t size);
+
+  // Points the pages at `address` on `pages`, with the flags of system memory at PAT index 2, and
+  // makes the update visible: the write buffer emptied and every GT's TLB invalidated.
+  void map(uint32_t address, const std::vector<uint64_t> &pages);
+  void unmap(uint32_t address, size_t size);
+
+  // What invalidates a GT's GGTT translations, one per GT, run after each update.
+  void addInvalidator(std::function<void()> invalidate) {
+    invalidators_.push_back(std::move(invalidate));
+  }
+
+private:
+  void flush();
+
+  const Mmio &mmio_;
+  // Free ranges by address, merged as they are released.
+  std::map<uint32_t, uint32_t> free_{{kFirst, kTop - kFirst}};
+  std::vector<std::function<void()>> invalidators_;
+};
+
+// The driver's own GPU memory: buffers of system memory the device handle allocates, mapped into
+// the GGTT and the driver. Kernel-zeroed when allocated.
+class Memory {
+public:
+  Memory(base::DeviceRef device, Ggtt &ggtt) : device_(device), ggtt_(ggtt) {}
+
+  // Null after logging why, naming the buffer `name`.
+  std::unique_ptr<Buffer> allocate(size_t size, const char *name);
+
+  Ggtt &ggtt() { return ggtt_; }
+
+private:
+  base::DeviceRef device_;
+  Ggtt &ggtt_;
+};
+} // namespace desktop::intel_gpu

@@ -2361,6 +2361,13 @@ if arch == 'x86_64'
     desktop_inputs += files('firmware/i915' / name)
   endforeach
 
+  # The GuC firmware drivers/intelgpu loads into both of the XPS 13's GTs, under the name
+  # linux-firmware gives it, with its license beside it.
+  foreach name : ['ptl_guc_70.bin', 'LICENSE.xe']
+    desktop_command += ['--entry', '/Firmware/xe/' + name, files('firmware/xe' / name)[0]]
+    desktop_inputs += files('firmware/xe' / name)
+  endforeach
+
   # libdrm's table of AMD product names, where libdrm's own build installs it under its data
   # directory. drivers/amdgpu names the device from it, as libdrm's amdgpu_get_marketing_name does.
   desktop_command += [

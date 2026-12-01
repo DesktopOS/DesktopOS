@@ -4,9 +4,10 @@ This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the
 EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
-laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, USB Ethernet and
-Wi-Fi. G2 and G4, the display driver's own modeset and variable refresh, are built and
-untried there; the rest is a plan.
+laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, USB Ethernet,
+Wi-Fi, and RAPL, HWP and hybrid placement (P2-P4). G2 and G4, the display driver's own
+modeset and variable refresh, S1's suspend to idle, and G5a, the GuCs' first load, are
+built and untried there; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -223,8 +224,10 @@ xe and its display code are MIT-licensed, so the driver can follow them closely;
 probe trace (25,370 register accesses, none lost) records the whole eDP bring-up:
 backlight and panel off, a 500 ms power cycle, link training at 5.4 Gbps on 4 lanes,
 the pipe and backlight on. Brightness is one write per step to the PWM duty register
-(period 192000, 200 Hz, from the VBT). The GT half of the trace is thin: GuC loading,
-its message channels and page tables live in memory, which the trace cannot show.
+(period 192000, 200 Hz, from the VBT). The GT half of the trace records what xe does
+with registers: forcewake, the PAT, the GuC's upload and its messages over the message
+registers. The GuC's command transport messages, the ADS and page tables live in memory,
+which the trace cannot show.
 
 Mesa's Intel native context speaks only i915's interface, which never supported Xe3,
 so ANV and iris need a new xe-shaped protocol, as the AMD driver's `amdgpuNative` is
@@ -236,7 +239,9 @@ amdgpu-shaped.
 | G2 | Built 2026-11-30, untried on the laptop: [IntelGpu](intelgpu/README.md) lights the panel itself at its EDID's preferred mode, 30 bits a pixel over four lanes at 5.4 Gbps as xe did: the VBT through the OpRegion (panel power sequence, backlight, the eDP child), power wells, DBUF, MBUS and watermarks, the C10 PHY's PLL and drive, DDI, link training, transcoder and pipe, two surfaces in stolen memory flipped at vertical blanks, the panel power sequencer, and DMC 2.31 with DC6 while dark. It reports the EDID and refresh rate. Blanking is panel power off. The CD clock stays firmware's; LOBF, ALPM and FBC are not built. Where it cannot plan the lighting, or with `intelgpu.modeset=0`, it keeps G1's | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Built 2026-11-30, untried on the laptop: the timing generator's VMAX stretched to the EDID's 30 Hz and a push per flip ([Variable refresh](intelgpu/README.md#variable-refresh)), `OutputMode`'s minimum refresh rate in the Display protocol, which the compositor asks for wherever a mode offers it, and pacing at each output's own refresh rate, or none with variable refresh ([displays.md](../services/displays.md)) | M |
-| G5 | The GT: forcewake, steering, workarounds for these steppings, PAT and MOCS, the GGTT, interrupts, GuC loading and submission, SLPC frequency control, both GTs | XL |
+| G5a | Built 2026-12-01, untried on the laptop: each GT's identity, forcewake and PAT, the driver's GGTT and system memory, GuC 70.83.0 loaded minimally into both GTs as xe's first load does, the hardware configuration table read, and the command transport buffers enabled ([The GT](intelgpu/README.md#the-gt)) | M |
+| G5b | Interrupts (MSI, the GT's and the GuC's), command transport messages, the GT's workarounds, tunings and save-restore lists, MOCS, steering, the engines, the full ADS and second load, SLPC between the fused minimum and maximum, and RC6 | L |
+| G5c | Submission: logical ring contexts, registering and scheduling them through the GuC, the golden contexts recorded on each engine class, a fence per job, engine and GT resets | L |
 | G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression after, since flat CCS needs its metadata cleared by the copy engine | L |
 | G7 | The xe native context (about 15 commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV and iris | L |
 | G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
@@ -341,7 +346,7 @@ USB-C adapter on both laptops in the meantime.
    most USB-C adapters, on either laptop. An adapter with no CDC configuration, such as
    ASIX's AX88179, needs a driver of its own.
 4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
-5. **GPU acceleration** (G5-G7), the longest piece; G5 can start beside G2.
+5. **GPU acceleration** (G5-G7), the longest piece; G5a is built.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5), starting with an A1 spike since the DSP boot gates everything
    after it.
