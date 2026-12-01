@@ -400,6 +400,7 @@ program_schemas += {
     'wirelessnetworks',
     'bluetooth',
     'bluetoothdevices',
+    'bluetoothpasskeys',
     'network',
     'block',
     'volume',

@@ -13,7 +13,8 @@ GATT are implemented, with the bluetooth service that keeps bonds across boots, 
 through: under QEMU the driver brings up a virtual controller, pairs with a simulated mouse from
 the bar, publishes its HID device and connects to it again when it wakes, and the service keeps
 the bond and hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
-([Pairing](#pairing)). On the laptop, the driver loads the Intel controller's firmware and the
+([Pairing](#pairing)); and a simulated phone's broadcasts reach programs as
+[passkeys from a phone](#passkeys-from-a-phone) do. On the laptop, the driver loads the Intel controller's firmware and the
 MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). What is
 still to try there is in the [phases](#phases), and the rest is under [Later](#later) or marked
 proposed.
@@ -358,6 +359,8 @@ it publishes `bluetooth/<n>`, whose interface in [bluetooth.capnp](bluetooth.cap
   published when it first connects.
 - **Forgets** a peer: disconnects it, withdraws its device and drops its bond.
 - **Turns the controller off and on.**
+- **Hears service data** that peers advertise for the 16-bit UUIDs a caller names, with a scan of
+  its own ([Passkeys from a phone](#passkeys-from-a-phone)).
 
 The proposal adds:
 
@@ -438,7 +441,8 @@ listens only while there is something to hear.
 
 The scan costs the processor nothing until a bonded device advertises. It reports only the bonded
 peers, through the controller's Filter Accept List, as Linux's does, so advertisers nearby, such
-as phones, watches and earbuds, never reach the driver. `accept-list.patch` adds the filter to
+as phones, watches and earbuds, never reach the driver, except while a program listens for
+[passkeys from a phone](#passkeys-from-a-phone). `accept-list.patch` adds the filter to
 Sapphire, whose passive scan reported every advertiser and dropped all but known peers in the host
 (a TODO in its source):
 
@@ -471,6 +475,43 @@ every 1.28 s, where Linux listens for 30 ms in every 60 ms. A woken mouse may th
 about 1.3 s, or longer if its first burst of directed advertising falls between windows.
 [On the laptop](#on-the-laptop) says what measures the wait, and a longer window is the remedy if
 it is noticeable.
+
+### Passkeys from a phone
+
+A browser signs in with a passkey a phone keeps through FIDO's hybrid transport (CTAP 2.2): it
+shows a QR code, the phone scans it, and the phone then broadcasts LE advertisements carrying 20
+bytes of service data for FIDO's 16-bit service UUID `0xfff9`, or Google's `0xfde2`, which some
+phones use instead, encrypted with a key the QR code carried. Hearing one shows the browser that
+the phone is near; the rest of the exchange goes through a tunnel server on the internet, not over
+Bluetooth. So a browser needs nothing from Bluetooth but those broadcasts, and that is all the
+system gives it:
+
+- **The driver hears service data** through `Bluetooth.serviceData`
+  ([bluetooth.capnp](bluetooth.capnp)): for the UUIDs a call names, each peer's latest data, from
+  an active scan, unfiltered unlike the [background scan](#reconnection), at Sapphire's 30 ms in
+  every 60 ms. The scan runs while a call waits and for five seconds after each reply, so a
+  caller asking again keeps it running and one that stops, or ends, lets it end within its call's
+  limit, a minute at most, and five seconds. What it heard, at most 32 peers' and UUIDs' data, is
+  forgotten when it ends. While it runs, Sapphire scans actively for the background scan's
+  sessions too, so a bonded peer that advertises still connects.
+- **The service gives programs only the hybrid transport's broadcasts** as `bluetooth.passkeys`
+  ([bluetoothpasskeys.capnp](../services/bluetooth/bluetoothpasskeys.capnp)): whether a
+  controller is here and Bluetooth is on, and the data for `0xfff9` and `0xfde2` that the first
+  controller that is up hears, with each advertisement's signal strength but not the phone's
+  address. It cannot turn Bluetooth on, pair, connect, or hear anything else.
+- **Every bundle may use it** ([what a bundle may use](../library/loader.md#what-a-bundle-may-use)),
+  without asking. The data means nothing without the QR code's key, so what a program learns is
+  that a phone nearby is answering somebody's QR code. What it costs is the radio scanning
+  actively while the program asks, which keeps a USB controller from
+  [suspending](#power) meanwhile.
+
+Chromium hears phones this way (`BluetoothAdapterDesktopOS` in the Chromium port in
+DesktopOS-Ports). The suite's `useBluetooth` checks the path under QEMU with
+[tools/bluetooth/phone.py](../tools/bluetooth/phone.py), a phone that broadcasts what it is told
+to: `bluetooth.passkeys` says Bluetooth is on, gives its data under each UUID as it changes, and
+leaves out the service data it broadcasts for another UUID beside it, and the driver's scan has
+forgotten it once nothing has asked for longer than five seconds. No real phone has been tried,
+nor the laptop's controller.
 
 ### Power
 
@@ -600,6 +641,9 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   [tools/bluetooth/gamepad.py](../tools/bluetooth/gamepad.py) is a plain gamepad, which the suite
   leaves alone and `tools/drive.py start --bluetooth` adds, for checking a program that reads game
   controllers, such as Chromium's Gamepad API ([Programs](i2c.md#programs)).
+  [tools/bluetooth/phone.py](../tools/bluetooth/phone.py) is a phone as far as
+  [passkeys from a phone](#passkeys-from-a-phone) need one: it never connects, and broadcasts the
+  service data it is told to.
 - **Independent implementations.** Because the controller and the peripherals aren't ours, a misreading
   of the specification in our host shows up as a failure. A simulator we wrote, as `WirelessSim`
   is, would share our misreadings.
@@ -611,13 +655,15 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   `virt` board has one since 9.1, and q35 has COM2. That needs a PL011 driver and a 16550 driver,
   and the port's name would still have to come from somewhere.
 - **run.py starts them in test mode** with a network, as it starts the echo and DNS servers, on
-  ports it chooses, logging to `rootcanal.log`, `mouse.log` and `keyboard.log` beside `run.log`. They are pinned
-  by [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt) in
+  ports it chooses, logging to `rootcanal.log`, `mouse.log`, `keyboard.log` and `phone.log` beside
+  `run.log`. They are pinned by
+  [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt) in
   `build/bluetooth-venv`, which run.py makes on first use and again when the file changes; without
   it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
   mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
   its battery, sleep and wake; and the keyboard's, passed as `btkeyboard=`, which types the
-  passkey the suite gives it.
+  passkey the suite gives it; and the phone's, passed as `btphone=`, which broadcasts what the
+  suite tells it to.
 
 What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
 the bluetooth service and the driver beneath it:
@@ -657,6 +703,11 @@ the bluetooth service and the driver beneath it:
   out. Forgotten
   and given a display, it pairs by comparison: the driver's passkey is the number the keyboard
   shows, and confirming it pairs it, authenticated.
+- Where run.py passed `btphone=`, `bluetooth.passkeys` says Bluetooth is on, and gives the 20
+  bytes the phone broadcasts for FIDO's UUID, then those it broadcasts for Google's instead, but
+  never the data for the Eddystone UUID the phone broadcasts beside the first. The driver refuses
+  a call for service data naming no UUIDs, and seven seconds after the last call its scan has
+  ended: a new one holds nothing of the phone's.
 
 A mouse or keyboard an earlier run left in the service, since the test media's data volume outlasts
 a run, is forgotten first. The suite reads the passkey from the driver, as the service does, and the

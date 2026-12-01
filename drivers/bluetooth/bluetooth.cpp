@@ -63,6 +63,13 @@ namespace {
 // Scans are bounded, so a caller cannot leave the radio scanning.
 constexpr uint32_t kLongestScan = 60 * 1000;
 
+// How long `serviceData`'s scan runs after a call replies, for the caller to ask again, and how
+// much it keeps: service data from at most this many peers and UUIDs, asked for by at most this
+// many UUIDs a call.
+constexpr auto kListenLinger = std::chrono::seconds(5);
+constexpr size_t kMostHeard = 32;
+constexpr unsigned kMostListenedUuids = 8;
+
 // How long turning a controller off waits for it to answer its reset.
 constexpr auto kResetWait = std::chrono::seconds(2);
 
@@ -240,10 +247,40 @@ struct Pairing {
   bool refused = false;
 };
 
+// Service data `serviceData`'s scan heard one peer advertise for one UUID.
+struct HeardData {
+  bt::DeviceAddress address;
+  std::vector<uint8_t> data;
+  int8_t rssi = 0;
+
+  // The generation at which the data last changed, which orders the list.
+  uint64_t changed = 0;
+};
+
+// The active scan `serviceData` runs, while a call waits and for kListenLinger after one replies,
+// and what it heard for the UUIDs asked for since it started, by peer identifier and UUID.
+struct Listening {
+  bt::gap::LowEnergyDiscoverySessionPtr session;
+  bool starting = false;
+
+  // Calls waiting now, and replies given, so an ending scan knows whether a call came since.
+  unsigned waiting = 0;
+  uint64_t replies = 0;
+
+  std::set<uint16_t> uuids;
+  std::map<std::pair<uint64_t, uint16_t>, HeardData> heard;
+
+  void stop() {
+    session.reset();
+    uuids.clear();
+    heard.clear();
+  }
+};
+
 struct Controller {
   Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
       : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
-        changes(executor), agent(*this), prompts(executor) {}
+        changes(executor), agent(*this), prompts(executor), hearing(executor) {}
 
   base::Executor &executor;
   Dispatcher &dispatcher;
@@ -298,6 +335,12 @@ struct Controller {
   // to connect to it again. The controller reports only bonded peers to it.
   bt::gap::LowEnergyDiscoverySessionPtr background;
   bool backgroundStarting = false;
+
+  // `serviceData`'s scan. `heard` counts changes to what it heard, across scans, and `hearing`
+  // hears each, the scan starting or failing, and the controller going off.
+  Listening listening;
+  uint64_t heard = 1;
+  base::Waiters hearing;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Bluetooth::Server>> callers;
@@ -602,6 +645,96 @@ base::Task keepBackgroundScan(Controller &controller) {
   }
 }
 
+// Notes the service data a peer `serviceData`'s scan heard advertises for the UUIDs asked for.
+void hear(Controller &controller, const bt::gap::Peer &peer) {
+  if (!peer.le() || !peer.le()->parsed_advertising_data()) {
+    return;
+  }
+  const auto &advertised = peer.le()->parsed_advertising_data()->get();
+  auto carried = advertised.service_data_uuids();
+  auto &listening = controller.listening;
+  bool changed = false;
+  for (auto uuid : listening.uuids) {
+    bt::UUID full(uuid);
+    if (!carried.contains(full)) {
+      continue;
+    }
+    auto data = advertised.service_data(full).ToVector();
+    auto &entry = listening.heard[{peer.identifier().value(), uuid}];
+    entry.address = peer.address();
+    entry.rssi = peer.rssi();
+    if (entry.changed && (entry.data == data)) {
+      continue;
+    }
+    entry.data = std::move(data);
+    entry.changed = ++controller.heard;
+    changed = true;
+  }
+  if (!changed) {
+    return;
+  }
+  while (listening.heard.size() > kMostHeard) {
+    listening.heard.erase(std::ranges::min_element(
+        listening.heard, {}, [](const auto &entry) { return entry.second.changed; }));
+  }
+  controller.hearing.notify();
+}
+
+// Starts `serviceData`'s scan unless it runs, answering whether it does. Unlike the background
+// scan, it is active and unfiltered, so it hears every advertiser.
+base::Async<bool> listen(Controller &controller) {
+  auto &listening = controller.listening;
+  while (listening.starting) {
+    co_await controller.hearing;
+  }
+  if (listening.session && listening.session->alive()) {
+    co_return true;
+  }
+  if (!controller.initialized) {
+    co_return false;
+  }
+  Busy busy(controller);
+  listening.stop();
+  listening.starting = true;
+  auto started =
+      std::make_shared<Answer<bt::gap::LowEnergyDiscoverySessionPtr>>(controller.executor);
+  controller.adapter->le()->StartDiscovery(
+      /*active=*/true, {}, [started](bt::gap::LowEnergyDiscoverySessionPtr session) {
+        started->set(std::move(session));
+      });
+  auto session = co_await started->wait();
+  listening.starting = false;
+  controller.hearing.notify();
+  if (!session || !controller.initialized) {
+    co_return false;
+  }
+  session->SetResultCallback([&controller](const bt::gap::Peer &peer) { hear(controller, peer); });
+  session->set_error_callback([&controller] { controller.hearing.notify(); });
+  listening.session = std::move(session);
+  co_return true;
+}
+
+// Ends `serviceData`'s scan once it has run kListenLinger past a reply, unless a call came since.
+base::Task linger(Controller &controller, uint64_t replies) {
+  auto timer = base::Timer::create();
+  timer.setAfter(kListenLinger);
+  (void)co_await base::Awaitable(controller.executor, timer.handle());
+  auto &listening = controller.listening;
+  if (!listening.waiting && (listening.replies == replies) && !listening.starting) {
+    listening.stop();
+  }
+}
+
+// Marks `expired` and wakes the calls waiting on `serviceData` once `wait` passes.
+base::Task expire(Controller &controller, std::shared_ptr<bool> expired,
+                  std::chrono::milliseconds wait) {
+  auto timer = base::Timer::create();
+  timer.setAfter(wait);
+  (void)co_await base::Awaitable(controller.executor, timer.handle());
+  *expired = true;
+  controller.hearing.notify();
+}
+
 enum class Served { kServed, kInsecure, kNoHid };
 
 // Takes a link to a peer: encrypts it, pairing at `level` if `pair` asked for that or else with the
@@ -813,6 +946,8 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
     controller.promptsChanged();
   }
   controller.background.reset();
+  controller.listening.stop();
+  controller.hearing.notify();
 
   if (reset && controller.hci && controller.hci->command_channel()) {
     auto reset = std::make_shared<Answer<bool>>(controller.executor);
@@ -1250,6 +1385,73 @@ public:
       // A passkey typed on the peer has no answer here, so the pairing ends with the link, which
       // fails the pairing and drops any bond it made.
       controller_.adapter->le()->Disconnect(id);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled serviceData(ServiceDataContext context) override {
+    auto uuids = context.params().getUuids();
+    if (!uuids.size() || (uuids.size() > kMostListenedUuids)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!controller_.initialized) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+
+    // Counted while it waits; each reply, or failure, lets the scan linger for the next call.
+    struct Waiting {
+      explicit Waiting(Controller &controller) : controller(controller) {
+        ++controller.listening.waiting;
+      }
+      ~Waiting() {
+        --controller.listening.waiting;
+        controller.executor.spawn(linger(controller, ++controller.listening.replies));
+      }
+      Controller &controller;
+    } waiting(controller_);
+
+    std::set<uint16_t> asked(uuids.begin(), uuids.end());
+    controller_.listening.uuids.insert(asked.begin(), asked.end());
+    if (!co_await listen(controller_)) {
+      context.fail(controller_.initialized ? SystemCallError::kUnexpected
+                                           : SystemCallError::kNotReady);
+      co_return;
+    }
+
+    auto since = context.params().getSince();
+    if (since && (since == controller_.heard)) {
+      auto expired = std::make_shared<bool>(false);
+      controller_.executor.spawn(expire(
+          controller_, expired,
+          std::chrono::milliseconds(std::min(context.params().getMilliseconds(), kLongestScan))));
+      while ((since == controller_.heard) && !*expired && controller_.initialized &&
+             controller_.listening.session && controller_.listening.session->alive()) {
+        co_await controller_.hearing;
+      }
+    }
+    if (!controller_.initialized) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+
+    std::vector<std::pair<const HeardData *, uint16_t>> heard;
+    for (const auto &[key, entry] : controller_.listening.heard) {
+      if (asked.contains(key.second)) {
+        heard.emplace_back(&entry, key.second);
+      }
+    }
+    std::ranges::sort(heard, {}, [](const auto &entry) { return entry.first->changed; });
+    context.results().setGeneration(controller_.heard);
+    auto list = context.results().initHeard(static_cast<unsigned>(heard.size()));
+    for (unsigned i = 0; i < heard.size(); ++i) {
+      const auto &[entry, uuid] = heard[i];
+      fillAddress(list[i].initAddress(), entry->address);
+      list[i].setUuid(uuid);
+      list[i].setData(kj::arrayPtr(entry->data.data(), entry->data.size()));
+      list[i].setRssi(entry->rssi);
     }
     context.reply();
     co_return;

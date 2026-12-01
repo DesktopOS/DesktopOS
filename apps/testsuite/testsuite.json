@@ -28,6 +28,7 @@
     "wireless",
     "wirelesssim",
     "bluetooth",
+    "bluetooth.passkeys",
     "iommutest",
     "open:command",
     "open:give",

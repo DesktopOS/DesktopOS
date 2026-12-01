@@ -922,6 +922,10 @@ BundleUse bundleUse(std::string_view entry) {
       // each client to its own memory and its share of contexts and stops serving a program whose
       // work keeps hanging it (drivers/gpu.md#client-isolation).
       {"devices:gpu", BundleUse::kGiven},
+      // Hearing a phone nearby that offers a passkey: the bluetooth service gives only the hybrid
+      // transport's advertisements, whose data only the program that made the phone's QR code can
+      // read, and nothing to pair, connect or turn on (drivers/bluetooth.md#passkeys-from-a-phone).
+      {"bluetooth.passkeys", BundleUse::kGiven},
       // Beyond the application and the computer's own programs.
       {"network:internet", BundleUse::kAsked},
       {"network:local", BundleUse::kAsked},

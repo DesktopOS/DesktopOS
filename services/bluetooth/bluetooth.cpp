@@ -23,6 +23,8 @@
 #include <bluetooth.rpc.h>
 #include <bluetoothdevices.capnp.h>
 #include <bluetoothdevices.rpc.h>
+#include <bluetoothpasskeys.capnp.h>
+#include <bluetoothpasskeys.rpc.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
 #include <charconv>
@@ -51,7 +53,8 @@
 // controllers' Bluetooth interfaces. Controllers are found by following the bluetooth class. A
 // bond's keys are the key agent's, under keys:bluetooth, and the devices, and whether Bluetooth is
 // off, the system.bluetooth settings. A pairing's passkey is shown on the Policy service's pairing
-// sheet, under policy:bluetooth. It publishes Bluetooth on the bar as `bar.bluetooth` (item.h).
+// sheet, under policy:bluetooth. It publishes Bluetooth on the bar as `bar.bluetooth` (item.h), and
+// the advertisements of phones offering passkeys as `bluetooth.passkeys`.
 // See drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
 namespace desktop::bluetooth_service {
 namespace {
@@ -60,6 +63,11 @@ constexpr uint32_t kLongestScan = 60 * 1000;
 
 // The HID service's UUID, which HID devices advertise.
 constexpr uint16_t kHidService = 0x1812;
+
+// The service UUIDs a phone advertises its hybrid transport's data for: FIDO's, and Google's, which
+// some phones use (drivers/bluetooth.md#passkeys-from-a-phone).
+constexpr uint16_t kFidoHybrid = 0xfff9;
+constexpr uint16_t kGoogleHybrid = 0xfde2;
 
 using Bytes = std::vector<uint8_t>;
 using ControllerAddress = std::array<uint8_t, 6>;
@@ -1063,6 +1071,67 @@ private:
   Manager &manager_;
 };
 
+// One caller's connection to `bluetooth.passkeys`: whether Bluetooth is on, and the hybrid
+// transport's advertisements, which is all it hears.
+class PasskeysService : public rpc::BluetoothPasskeys::Service {
+public:
+  explicit PasskeysService(Manager &manager) : manager_(manager) {}
+
+  base::rpc::Handled state(StateContext context) override {
+    auto since = context.params().getSince();
+    while (since && (since == manager_.generation())) {
+      co_await manager_.changes();
+    }
+    auto adapters = manager_.adapters();
+    auto results = context.results();
+    results.setGeneration(manager_.generation());
+    results.setPresent(!adapters.empty());
+    results.setOn(!manager_.off() &&
+                  std::ranges::any_of(adapters, [](const auto &adapter) { return adapter->up(); }));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled advertisements(AdvertisementsContext context) override {
+    std::shared_ptr<Adapter> adapter;
+    for (const auto &found : manager_.adapters()) {
+      if (found->up()) {
+        adapter = found;
+        break;
+      }
+    }
+    if (manager_.off() || !adapter) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto request = adapter->client().serviceDataRequest();
+    auto uuids = request.initUuids(2);
+    uuids.set(0, kFidoHybrid);
+    uuids.set(1, kGoogleHybrid);
+    request.setSince(context.params().getSince());
+    request.setMilliseconds(std::min(context.params().getMilliseconds(), kLongestScan));
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      context.fail(answered.status());
+      co_return;
+    }
+    auto heard = answered.results().getHeard();
+    auto results = context.results();
+    results.setGeneration(answered.results().getGeneration());
+    auto list = results.initAdvertisements(heard.size());
+    for (unsigned i = 0; i < heard.size(); ++i) {
+      list[i].setUuid(heard[i].getUuid());
+      list[i].setData(heard[i].getData());
+      list[i].setRssi(heard[i].getRssi());
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Manager &manager_;
+};
+
 // What the bar says for a pairing that failed.
 std::string pairFailure(SystemCallError error, const std::string &name) {
   switch (error) {
@@ -1289,6 +1358,19 @@ public:
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && caller->server->idle();
     });
+    std::erase_if(passkeyCallers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    if (context.params().getService() == "bluetooth.passkeys") {
+      auto caller = std::make_unique<PasskeyCaller>(manager_);
+      caller->server = std::make_unique<rpc::BluetoothPasskeys::Server>(
+          manager_.executor(), context.paramHandles.client.take(), caller->service);
+      caller->server->start();
+      passkeyCallers_.push_back(std::move(caller));
+      context.reply();
+      co_return;
+    }
 
     auto caller = std::make_unique<Caller>(manager_);
     caller->server = std::make_unique<rpc::BluetoothDevices::Server>(
@@ -1306,10 +1388,16 @@ private:
     DevicesService service;
     std::unique_ptr<rpc::BluetoothDevices::Server> server;
   };
+  struct PasskeyCaller {
+    explicit PasskeyCaller(Manager &manager) : service(manager) {}
+    PasskeysService service;
+    std::unique_ptr<rpc::BluetoothPasskeys::Server> server;
+  };
 
   Manager &manager_;
   BluetoothItem &item_;
   std::vector<std::unique_ptr<Caller>> callers_;
+  std::vector<std::unique_ptr<PasskeyCaller>> passkeyCallers_;
 };
 } // namespace
 } // namespace desktop::bluetooth_service

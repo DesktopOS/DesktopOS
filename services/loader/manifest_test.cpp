@@ -995,6 +995,8 @@ int run() {
              std::pair{"devices:gpu", BundleUse::kGiven},
              std::pair{"devices:hid", BundleUse::kAsked},
              std::pair{"devices:keyboard", BundleUse::kRefused},
+             std::pair{"bluetooth.passkeys", BundleUse::kGiven},
+             std::pair{"bluetooth", BundleUse::kRefused},
              std::pair{"wireless", BundleUse::kAsked},
              std::pair{"keys:manage", BundleUse::kRefused},
              std::pair{"loader:signal", BundleUse::kRefused},

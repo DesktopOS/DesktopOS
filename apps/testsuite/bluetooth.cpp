@@ -21,6 +21,8 @@
 #include <bluetooth.rpc.h>
 #include <bluetoothdevices.capnp.h>
 #include <bluetoothdevices.rpc.h>
+#include <bluetoothpasskeys.capnp.h>
+#include <bluetoothpasskeys.rpc.h>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -52,8 +54,10 @@
 // the mouse connects again without pairing; `bt` lists it, and `bt forget` drops it. Then the
 // simulated keyboard (tools/bluetooth/keyboard.py) pairs by passkey entry, which the person
 // refusing cancels, and by numeric comparison, with the passkey read from the driver as the
-// service's pairing sheet shows it. Runs where tools/run.py started them and named their control
-// ports with btmouse= and btkeyboard=. See drivers/bluetooth.md.
+// service's pairing sheet shows it. Then the simulated phone (tools/bluetooth/phone.py) broadcasts
+// service data, which `bluetooth.passkeys` gives for the hybrid transport's UUIDs alone. Runs where
+// tools/run.py started them and named their control ports with btmouse=, btkeyboard= and btphone=.
+// See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
 namespace {
@@ -716,6 +720,118 @@ base::Async<bool> pairKeyboard(base::Executor &executor, rpc::Bluetooth::Client 
   co_return true;
 }
 
+// What `bluetooth.passkeys` gives as an advertisement.
+struct Advertised {
+  uint16_t uuid = 0;
+  std::string data;
+};
+
+std::string hex(capnp::Data::Reader data) {
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string written;
+  for (auto byte : data) {
+    written += kDigits[byte >> 4];
+    written += kDigits[byte & 15];
+  }
+  return written;
+}
+
+// Asks `bluetooth.passkeys` for advertisements until one for `uuid` carries `data`, for 20 s at
+// most, answering whether it came, and noting in `others` any UUID but the hybrid transport's.
+base::Async<bool> hearAdvertised(rpc::BluetoothPasskeys::Client &passkeys, uint16_t uuid,
+                                 const std::string &data, bool &others) {
+  uint64_t since = 0;
+  for (int attempt = 0; attempt < 10; ++attempt) {
+    auto request = passkeys.advertisementsRequest();
+    request.setSince(since);
+    request.setMilliseconds(2000);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      co_return false;
+    }
+    since = answered.results().getGeneration();
+    for (auto advertisement : answered.results().getAdvertisements()) {
+      auto heard = advertisement.getUuid();
+      if ((heard != 0xfff9) && (heard != 0xfde2)) {
+        others = true;
+      }
+      if ((heard == uuid) && (hex(advertisement.getData()) == data)) {
+        co_return true;
+      }
+    }
+  }
+  co_return false;
+}
+
+// The simulated phone broadcasts what a phone offering a passkey does, with service data for
+// another UUID beside it: `bluetooth.passkeys` says Bluetooth is on and gives the hybrid
+// transport's data alone, under FIDO's UUID and then Google's, and once nothing has asked for a
+// while the driver's scan has ended and forgotten it (drivers/bluetooth.md#passkeys-from-a-phone).
+base::Async<bool> hearPhone(base::Executor &executor, rpc::Bluetooth::Client &controller,
+                            const std::function<void(const char *)> &fail) {
+  auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btphone")->c_str()));
+  Peripheral phone(port);
+  if (!phone.valid()) {
+    fail("the simulated phone's control port would not connect");
+    co_return false;
+  }
+  auto opened = co_await base::openService(executor, "bluetooth.passkeys");
+  if (!opened.ok()) {
+    fail("bluetooth.passkeys would not open");
+    co_return false;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(),
+                              rpc::BluetoothPasskeys::kInterfaceId);
+  rpc::BluetoothPasskeys::Client passkeys(transport);
+  transport.start();
+
+  auto state = co_await passkeys.stateRequest().send();
+  if (!state.ok() || !state.results().getPresent() || !state.results().getOn()) {
+    fail("bluetooth.passkeys did not say Bluetooth is on");
+  }
+
+  // Twenty bytes, as a hybrid advertisement carries, and the Eddystone UUID's data beside them.
+  const std::string fido = "00112233445566778899aabbccddeeff01234567";
+  const std::string google = "ffeeddccbbaa99887766554433221100fedcba98";
+  bool others = false;
+  if (phone.ask("advertise fff9 " + fido + " feaa 10e7") != "ok") {
+    fail("the simulated phone would not advertise");
+  } else if (!co_await hearAdvertised(passkeys, 0xfff9, fido, others)) {
+    fail("bluetooth.passkeys did not give the phone's advertisement under FIDO's UUID");
+  } else if (phone.ask("advertise fde2 " + google) != "ok") {
+    fail("the simulated phone would not advertise again");
+  } else if (!co_await hearAdvertised(passkeys, 0xfde2, google, others)) {
+    fail("bluetooth.passkeys did not give the phone's changed advertisement under Google's UUID");
+  } else {
+    printf(
+        "  bluetooth.passkeys heard the phone's advertisements, under FIDO's UUID and Google's.\n");
+  }
+  if (others) {
+    fail("bluetooth.passkeys gave service data for a UUID but the hybrid transport's");
+  }
+  (void)phone.ask("quiet");
+  transport.stop();
+
+  // Asked for nothing, as the call is refused; then, past the five seconds the scan outlasts its
+  // last caller, a scan started afresh holds nothing of the phone's.
+  auto none = co_await controller.serviceDataRequest().send();
+  if (none.ok() || (none.status() != SystemCallError::kInvalid)) {
+    fail("the driver did not refuse a call for service data naming no UUIDs");
+  }
+  auto timer = base::Timer::create();
+  timer.setAfter(std::chrono::seconds(7));
+  (void)co_await base::Awaitable(executor, timer.handle());
+  auto request = controller.serviceDataRequest();
+  auto uuids = request.initUuids(2);
+  uuids.set(0, 0xfff9);
+  uuids.set(1, 0xfde2);
+  auto fresh = co_await request.send();
+  if (!fresh.ok() || fresh.results().getHeard().size()) {
+    fail("the driver's scan for service data did not end and forget what it heard");
+  }
+  co_return true;
+}
+
 base::Task exercise(base::Executor &executor, int &failures) {
   auto fail = [&](const char *what) {
     base::logError("Bluetooth check failed: %s.", what);
@@ -1106,6 +1222,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
 
   if (desktop::base::commandLineOption("btkeyboard")) {
     (void)co_await pairKeyboard(executor, controller, bluetooth, name, fail);
+  }
+  if (desktop::base::commandLineOption("btphone")) {
+    (void)co_await hearPhone(executor, controller, fail);
   }
 
   stop();

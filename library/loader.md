@@ -761,6 +761,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `keys:secret` and the scopes below it | Given: its own [secrets](../services/keys.md#secrets), which no other application is given |
 | `power.hold` | Given: keeping the machine awake, or the screen while it shows a window, which the [lists of holders](../services/power.md#holding-the-machine-awake) name it for |
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
+| `bluetooth.passkeys` | Given: the advertisements of phones offering passkeys, which only the program that showed the phone a QR code can read, and nothing else Bluetooth carries ([passkeys from a phone](../drivers/bluetooth.md#passkeys-from-a-phone)) |
 | `network:internet`, `network:local` | Asked |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |

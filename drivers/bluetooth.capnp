@@ -37,6 +37,18 @@ struct BluetoothPeer {
   services @5 :List(UInt16);
 }
 
+# Service data an LE peer advertised for a 16-bit service UUID, as `serviceData` hears it.
+struct BluetoothServiceData {
+  address @0 :BluetoothAddress;
+  uuid @1 :UInt16;
+
+  # The data after the UUID, as the peer last advertised it.
+  data @2 :Data;
+
+  # The signal strength of the advertisement that last carried it, in dBm.
+  rssi @3 :Int8;
+}
+
 # A key a bond holds, and how the pairing that made it protected it.
 struct BluetoothKey {
   # 16 bytes, least significant first, as the security manager carries them.
@@ -174,6 +186,19 @@ interface Bluetooth {
   # comparison match, or, with false, that the person refused the pairing, which then fails.
   # kNotFound when no prompt waits for that address.
   answer @10 (address :BluetoothAddress, accept :Bool) -> ();
+
+  # The service data LE peers advertise for the 16-bit service UUIDs `uuids`, from one to eight,
+  # heard by an active scan that runs while a call waits and for five seconds after each replies,
+  # so a caller asking again keeps it running: each peer's latest data for each UUID asked for
+  # during the scan, the most recently changed last, up to 32. What the scan heard is forgotten
+  # when it ends, as it does when the controller is turned off. The generation counts data heard
+  # that differs from what that peer last advertised for that UUID, and goes on from one scan to
+  # the next. 0 reads now, which starts the scan, and a matching generation waits for new data or
+  # for `milliseconds`, at most a minute, then replies with what the scan holds. kInvalid for no
+  # UUIDs or more than eight, kNotReady while the controller is off. See
+  # drivers/bluetooth.md#service-data.
+  serviceData @11 (uuids :List(UInt16), since :UInt64, milliseconds :UInt32)
+      -> (generation :UInt64, heard :List(BluetoothServiceData));
 
   enum Suspend {
     # While the controller has no connection and nothing has crossed the bus for two seconds, as

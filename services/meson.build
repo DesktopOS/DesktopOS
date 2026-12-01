@@ -1311,14 +1311,17 @@ service_programs += ['Wireless']
 package_manifests += files('wireless/wireless.json')
 
 # The devices each Bluetooth controller pairs with, kept across boots: policy over the controllers'
-# Bluetooth interfaces, with paired devices in system.bluetooth and their keys in the key agent.
-# See drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
+# Bluetooth interfaces, with paired devices in system.bluetooth and their keys in the key agent,
+# and the advertisements of phones offering passkeys (bluetoothpasskeys.capnp). See
+# drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
 capnp_schemas += {'bluetoothdevices': 'services/bluetooth/bluetoothdevices.capnp'}
+capnp_schemas += {'bluetoothpasskeys': 'services/bluetooth/bluetoothpasskeys.capnp'}
 program_sources += {'BluetoothDevices': files('bluetooth/bluetooth.cpp')}
 program_libraries += {'BluetoothDevices': ['settings', 'bar']}
 program_schemas += {
   'BluetoothDevices': [
     'bluetoothdevices',
+    'bluetoothpasskeys',
     'baritem',
     'bluetooth',
     'keys',
