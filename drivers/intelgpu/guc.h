@@ -17,6 +17,7 @@
 #include <array>
 #include <base/async.h>
 #include <base/executor.h>
+#include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -35,7 +36,7 @@ public:
   Guc(base::Executor &executor, Gt &gt, Memory &memory, const GucFirmware &firmware,
       const Buffer &image, uint16_t deviceId, uint8_t revision)
       : executor_(executor), gt_(gt), memory_(memory), firmware_(firmware), image_(image),
-        deviceId_(deviceId), revision_(revision) {}
+        deviceId_(deviceId), revision_(revision), invalidated_(executor) {}
 
   // The GuC's own memory: its log, ADS, command transport, SLPC and scratch buffers. False after
   // logging.
@@ -85,6 +86,11 @@ public:
   // before then, or where the request could not be sent, for the GT's registers to do it instead.
   bool invalidateGgtt();
 
+  // send_tlb_inval_asid_ppgtt: the GuC asked to invalidate the engines' translations of
+  // [start, end) in the VM with `asid`, rounded out as xe rounds a selective invalidation, and
+  // waited for until it answers. False after logging.
+  base::Async<bool> invalidateVm(uint32_t asid, uint64_t start, uint64_t end);
+
   // guc_golden_lrc_populate for one engine class: its default context image, from its status page,
   // copied to the place the ADS gives the GuC, which restores it after resetting an engine. False
   // after logging where the class has no place or the image does not fit it.
@@ -114,6 +120,8 @@ private:
   void handleMessage(std::span<const uint32_t> message);
   base::Async<bool> slpcState(uint32_t state, std::chrono::milliseconds limit);
   bool slpcParameter(uint32_t id, uint32_t value);
+  uint32_t nextInvalidation();
+  base::Task wakeAt(base::MonotonicClock::time_point when);
 
   base::Executor &executor_;
   Gt &gt_;
@@ -141,6 +149,7 @@ private:
   bool submissionEnabled_ = false;
   uint32_t invalidationsSent_ = 0;
   uint32_t invalidationsDone_ = 0;
+  base::Waiters invalidated_;
 };
 
 } // namespace desktop::intel_gpu

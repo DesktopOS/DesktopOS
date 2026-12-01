@@ -263,10 +263,17 @@ void initRegisters(std::span<uint32_t> registers, uint32_t ringAddress, uint32_t
   registers[kBatchPerContextPointer] = workaroundBatch | 1;
 }
 
-uint64_t descriptor(uint32_t address) {
+uint64_t descriptor(uint32_t address, bool ppgtt) {
   constexpr uint64_t kValid = 1u << 0;
   constexpr uint64_t kLegacy64BitContext = 3u << 3;
-  return kValid | kLegacy64BitContext | address;
+  constexpr uint64_t kPrivilege = 1u << 8;
+  return kValid | kLegacy64BitContext | (ppgtt ? kPrivilege : 0) | address;
+}
+
+void setVm(std::span<uint32_t> registers, uint64_t rootEntry, uint32_t asid) {
+  registers[kPdp0Upper] = static_cast<uint32_t>(rootEntry >> 32);
+  registers[kPdp0Lower] = static_cast<uint32_t>(rootEntry);
+  registers[kAsid] = asid;
 }
 
 std::vector<uint32_t> workaroundBatch(uint32_t engineIdAddress, uint32_t timestampAddress,
@@ -386,6 +393,11 @@ std::vector<uint32_t> storeBatch(uint32_t address, uint32_t value) {
   storeImmediate(out, address, value);
   out.push_back(kBatchBufferEnd);
   return out;
+}
+
+void storeThroughVm(std::vector<uint32_t> &out, uint64_t address, uint32_t value) {
+  append(out, {kStoreDataImm | sdiDwords(1), static_cast<uint32_t>(address),
+               static_cast<uint32_t>(address >> 32), value});
 }
 
 std::vector<uint32_t> nopBatch() { return {kBatchBufferEnd}; }

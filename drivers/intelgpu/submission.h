@@ -12,6 +12,7 @@
 #include "guc.h"
 #include "lrc.h"
 #include "memory.h"
+#include "vm.h"
 
 #include <array>
 #include <base/async.h>
@@ -29,18 +30,19 @@ namespace desktop::intel_gpu {
 
 class Submission;
 
-// One context on one engine, which the GuC schedules: xe's exec queue of width one. The driver's
-// own queues have no page tables, so their batches are GGTT addresses. Jobs finish in order, each
-// recording its sequence number in the queue's sequence page and raising the engine's user
-// interrupt.
+// One context on one engine, which the GuC schedules: xe's exec queue of width one. A queue in a
+// VM runs its batches through the VM's page tables; one without (the driver's kernel queues) runs
+// them from the GGTT. Jobs finish in order, each recording its sequence number in the queue's
+// sequence page and raising the engine's user interrupt.
 class Queue {
 public:
   ~Queue();
 
-  // Writes a job starting `batch` into the ring and has the GuC schedule it, registering the
-  // context with it first (register_exec_queue, then submit_exec_queue). The job's sequence number,
-  // or nothing after logging where the queue is lost or its ring is full.
-  std::optional<uint32_t> submit(uint32_t batch);
+  // Writes a job starting `batch` (an address in the queue's VM, or the GGTT without one) into the
+  // ring and has the GuC schedule it, registering the context with it first (register_exec_queue,
+  // then submit_exec_queue). The job's sequence number, or nothing after logging where the queue is
+  // lost or its ring is full.
+  std::optional<uint32_t> submit(uint64_t batch);
 
   // Waits up to `limit` for job `seqno` to finish. False after logging, as for a lost queue.
   base::Async<bool> wait(uint32_t seqno, std::chrono::milliseconds limit);
@@ -50,19 +52,21 @@ public:
   // queue destroyed while the GuC may still hold its context keeps its memory, which is leaked.
   base::Async<bool> retire();
 
-  // The last job finished.
+  // The last job finished, and the last submitted.
   uint32_t completed() const;
+  uint32_t submitted() const { return seqno_; }
   bool finished(uint32_t seqno) const;
   bool lost() const { return lost_; }
 
   const gt::Engine &engine() const { return engine_; }
   uint16_t gucId() const { return gucId_; }
+  Vm *vm() const { return vm_; }
   // The context image, from its status page, as the hardware last saved it.
   std::span<const uint8_t> image() const;
 
 private:
   friend class Submission;
-  Queue(Submission &submission, const gt::Engine &engine, std::unique_ptr<Buffer> context,
+  Queue(Submission &submission, const gt::Engine &engine, Vm *vm, std::unique_ptr<Buffer> context,
         std::unique_ptr<Buffer> seqnos, uint16_t gucId);
   void writeRing(std::span<const uint32_t> dwords);
   uint32_t statusPage() const;
@@ -70,6 +74,9 @@ private:
 
   Submission &submission_;
   const gt::Engine &engine_;
+  Vm *vm_;
+  // The VM's mapping count when this context's last job was written.
+  uint32_t flushes_ = 0;
   lrc::Layout layout_;
   std::unique_ptr<Buffer> context_;
   std::unique_ptr<Buffer> seqnos_;
@@ -94,7 +101,12 @@ public:
 
   // A queue on `engine` (one of the setup's), its context made from the class's default image, or
   // from an empty one before the default is recorded. Null after logging.
-  std::unique_ptr<Queue> createQueue(const gt::Engine &engine);
+  std::unique_ptr<Queue> createQueue(const gt::Engine &engine, Vm *vm = nullptr);
+
+  // Runs `dwords` once on `engine` in `vm`: copied into pages mapped read-only at `address`, run by
+  // a queue made for it, and unmapped once it finished. False after logging.
+  base::Async<bool> runInVm(Vm &vm, const gt::Engine &engine, std::span<const uint32_t> dwords,
+                            uint64_t address);
 
   // xe_gt_record_default_lrcs, then guc_golden_lrc_populate: for the first engine of each class,
   // the engine's context settings run in a new context, a second context run so the hardware saves
@@ -118,7 +130,7 @@ private:
   base::Task wakeAt(base::MonotonicClock::time_point when);
   // Copies `bytes` into a new GGTT buffer for a batch. Null after logging.
   std::unique_ptr<Buffer> batch(std::span<const uint32_t> dwords, const char *name);
-  base::Async<bool> run(Queue &queue, uint32_t batch, const char *what);
+  base::Async<bool> run(Queue &queue, uint64_t batch, const char *what);
   // Keeps a buffer a job that did not finish may still read, for as long as the driver runs.
   void keep(std::unique_ptr<Buffer> buffer);
 

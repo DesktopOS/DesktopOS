@@ -13,6 +13,7 @@
 #include "interrupts.h"
 #include "memory.h"
 #include "submission.h"
+#include "vm.h"
 
 #include <array>
 #include <base/device.h>
@@ -46,6 +47,7 @@ private:
   bool setUp(Gt &gt);
   bool readFacts(Gt &gt);
   void enableEngineInterrupts(Gt &gt);
+  base::Async<bool> checkVm();
   void onInterrupt(const Interrupts::Source &source);
 
   base::Executor &executor_;
@@ -71,6 +73,8 @@ private:
   std::array<gt::Setup, 2> setups_;
   // Each GT's submission through its GuC, once its GuC runs fully.
   std::array<std::unique_ptr<Submission>, 2> submissions_;
+  // The next VM's address space ID; xe hands them out from 1.
+  uint32_t nextAsid_ = 1;
   // Each engine's hardware status page, which RING_HWS_PGA names.
   std::vector<std::unique_ptr<Buffer>> statusPages_;
   unsigned loggedEngineInterrupts_ = 0;

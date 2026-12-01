@@ -71,8 +71,13 @@ void emptyRegisters(unsigned engineClass, uint32_t base, std::span<uint32_t> reg
 // `workaroundBatch`. Kernel contexts have no page tables.
 void initRegisters(std::span<uint32_t> registers, uint32_t ringAddress, uint32_t workaroundBatch);
 
-// xe_lrc_descriptor for a context at `address` (its status page), without page tables.
-uint64_t descriptor(uint32_t address);
+// xe_lrc_descriptor for a context at `address` (its status page): with `ppgtt` its addresses go
+// through the page tables its register state names (LRC_PRIVILEGE, which means PPGTT mode).
+uint64_t descriptor(uint32_t address, bool ppgtt = false);
+
+// A context's page tables, as xe_lrc_set_ppgtt and xe_lrc_ctx_init name them in its register
+// state: the root's entry and the VM's address space ID.
+void setVm(std::span<uint32_t> registers, uint64_t rootEntry, uint32_t asid);
 
 // The workaround batch xe_lrc_setup_wa_bb_with_scratch writes for graphics 30.03 and media 30.02:
 // setup_utilization_wa's record of which engine runs the context and that it is active, then the
@@ -112,6 +117,9 @@ std::vector<uint32_t> contextWorkaroundBatch(const gt::Engine &engine);
 // A batch that writes `value` to the GGTT address `address` and ends: what the driver runs on each
 // engine to check it executes.
 std::vector<uint32_t> storeBatch(uint32_t address, uint32_t value);
+
+// The MI_STORE_DATA_IMM writing `value` to `address` in the context's page tables.
+void storeThroughVm(std::vector<uint32_t> &out, uint64_t address, uint32_t value);
 
 // A batch that only ends (emit_nop_job's).
 std::vector<uint32_t> nopBatch();

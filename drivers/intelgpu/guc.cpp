@@ -9,10 +9,12 @@
 #include "guc.h"
 
 #include "gt_setup.h"
+#include "ppgtt.h"
 
 #include <atomic>
 #include <base/clock.h>
 #include <base/log.h>
+#include <base/timer.h>
 #include <bit>
 #include <cstddef>
 #include <cstring>
@@ -35,9 +37,14 @@ constexpr auto kBusyTimeout = 2s;
 // How many times a message the GuC asks to be sent again is sent before giving up.
 constexpr unsigned kRetries = 8;
 
-// GGTT translations invalidated through the GuC, and its answer.
+// Translations invalidated through the GuC, and its answer: the type (all, a range of a VM's by
+// ASID, or the GGTT's) in the low byte, heavy mode (0) in the next, and whether caches are
+// flushed with them.
 constexpr uint32_t kActionTlbInvalidation = 0x7000;
 constexpr uint32_t kNoticeTlbInvalidationDone = 0x7001;
+constexpr uint32_t kInvalidateTypePageSelective = 0x1;
+constexpr uint32_t kInvalidateTypeGuc = 0x3;
+constexpr uint32_t kInvalidateFlushCaches = 1u << 31;
 
 // The engine class of each GuC class, in the GuC's order.
 constexpr unsigned kEngineClassOf[] = {gt::kClassRender,       gt::kClassVideoDecode,
@@ -611,18 +618,67 @@ void Guc::interrupt(uint16_t bits) {
   }
 }
 
+// The GuC answers invalidations in order, each with its sequence number, which is never 0.
+uint32_t Guc::nextInvalidation() {
+  auto seqno = ++invalidationsSent_;
+  if (!seqno) {
+    seqno = ++invalidationsSent_;
+  }
+  return seqno;
+}
+
+base::Task Guc::wakeAt(base::MonotonicClock::time_point when) {
+  auto timer = base::Timer::create();
+  timer.set(when);
+  (void)co_await base::Awaitable(executor_, timer.handle());
+  invalidated_.notify();
+}
+
 bool Guc::invalidateGgtt() {
   if (!submissionEnabled_) {
     return false;
   }
   // Type GuC (the GGTT), heavy mode, flushing the caches with the translations.
-  constexpr uint32_t kInvalidateGgtt = 0x3 | (1u << 31);
-  auto seqno = ++invalidationsSent_;
-  if (!seqno) {
-    seqno = ++invalidationsSent_;
-  }
-  uint32_t action[] = {kActionTlbInvalidation, seqno, kInvalidateGgtt};
+  constexpr uint32_t kInvalidateGgtt = kInvalidateTypeGuc | kInvalidateFlushCaches;
+  uint32_t action[] = {kActionTlbInvalidation, nextInvalidation(), kInvalidateGgtt};
   return transport_->post(action);
+}
+
+base::Async<bool> Guc::invalidateVm(uint32_t asid, uint64_t start, uint64_t end) {
+  if (!submissionEnabled_) {
+    base::logError("%s: no VM's translations can be invalidated before the GuC schedules.",
+                   gt_.name());
+    co_return false;
+  }
+  auto range = ppgtt::invalidationRange(start, end);
+  auto seqno = nextInvalidation();
+  uint32_t action[] = {kActionTlbInvalidation,
+                       seqno,
+                       kInvalidateTypePageSelective | kInvalidateFlushCaches,
+                       asid,
+                       static_cast<uint32_t>(range.start),
+                       static_cast<uint32_t>(range.start >> 32),
+                       static_cast<uint32_t>(std::countr_zero(range.length) - 12)};
+  if (!transport_->post(action)) {
+    base::logError("%s: could not ask the GuC to invalidate VM %u's translations.", gt_.name(),
+                   asid);
+    co_return false;
+  }
+  auto deadline = base::MonotonicClock::now() + std::chrono::milliseconds(1000);
+  auto done = [&] { return static_cast<int32_t>(invalidationsDone_ - seqno) >= 0; };
+  executor_.spawn(wakeAt(deadline));
+  while (!done() && (base::MonotonicClock::now() < deadline)) {
+    co_await invalidated_;
+  }
+  if (!done()) {
+    base::logError(
+        "%s: the GuC did not finish invalidating VM %u's translations of %llx (%llu KiB) "
+        "in time (%u sent, %u done).",
+        gt_.name(), asid, static_cast<unsigned long long>(range.start),
+        static_cast<unsigned long long>(range.length >> 10), seqno, invalidationsDone_);
+    co_return false;
+  }
+  co_return true;
 }
 
 bool Guc::writeGoldenContext(unsigned engineClass, std::span<const uint8_t> image) {
@@ -655,6 +711,7 @@ void Guc::handleMessage(std::span<const uint32_t> message) {
   if (action == kNoticeTlbInvalidationDone) {
     if (message.size() >= 2) {
       invalidationsDone_ = message[1];
+      invalidated_.notify();
     }
     return;
   }

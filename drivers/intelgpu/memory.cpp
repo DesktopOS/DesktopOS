@@ -135,10 +135,25 @@ std::unique_ptr<Buffer> Memory::allocateContiguous(size_t size, const char *name
   return place(std::move(buffer), name, uncached);
 }
 
+std::unique_ptr<Buffer> Memory::allocatePages(size_t size, const char *name) {
+  size = (size + kPage - 1) & ~(kPage - 1);
+  auto buffer = std::make_unique<Buffer>();
+  buffer->size_ = size;
+  buffer->addresses_.resize(size / kPage);
+  try {
+    buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
+  } catch (const std::exception &thrown) {
+    base::logError("Could not allocate %zu KiB for the GPU's %s: %s.", size >> 10, name,
+                   thrown.what());
+    return nullptr;
+  }
+  return place(std::move(buffer), name, false, false);
+}
+
 // Maps a buffer's pages into the driver, write-back (the kernel maps the machine's memory no other
-// way), and into the GGTT.
+// way), and into the GGTT unless `ggtt` is false.
 std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char *name,
-                                      bool uncached) {
+                                      bool uncached, bool ggtt) {
   try {
     buffer->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, buffer->size_);
     buffer->bytes_ = reinterpret_cast<uint8_t *>(
@@ -148,14 +163,17 @@ std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char
     base::logError("Could not map the GPU's %s: %s.", name, thrown.what());
     return nullptr;
   }
-  auto ggtt = ggtt_.reserve(buffer->size_);
   if (!ggtt) {
+    return buffer;
+  }
+  auto address = ggtt_.reserve(buffer->size_);
+  if (!address) {
     base::logError("The GGTT has no room for the GPU's %s (%zu KiB).", name, buffer->size_ >> 10);
     return nullptr;
   }
-  buffer->ggtt_ = *ggtt;
+  buffer->ggtt_ = *address;
   buffer->owner_ = &ggtt_;
-  ggtt_.map(*ggtt, buffer->addresses_, uncached);
+  ggtt_.map(*address, buffer->addresses_, uncached);
   return buffer;
 }
 } // namespace desktop::intel_gpu

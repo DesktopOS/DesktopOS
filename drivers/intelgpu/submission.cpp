@@ -54,6 +54,10 @@ constexpr auto kNoticeLimit = 5000ms;
 
 constexpr uint32_t kGtUserInterrupt = 1u << 0;
 
+// What the driver's batches in a VM are mapped with: write-back, coherent one way, as Mesa maps
+// what it caches (its cached_coherent).
+constexpr unsigned kBatchPat = 1;
+
 const char *className(unsigned engineClass) {
   switch (engineClass) {
   case gt::kClassRender:
@@ -72,12 +76,19 @@ const char *className(unsigned engineClass) {
 }
 } // namespace
 
-Queue::Queue(Submission &submission, const gt::Engine &engine, std::unique_ptr<Buffer> context,
-             std::unique_ptr<Buffer> seqnos, uint16_t gucId)
-    : submission_(submission), engine_(engine), layout_(lrc::layout(engine.engineClass)),
-      context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId) {}
+Queue::Queue(Submission &submission, const gt::Engine &engine, Vm *vm,
+             std::unique_ptr<Buffer> context, std::unique_ptr<Buffer> seqnos, uint16_t gucId)
+    : submission_(submission), engine_(engine), vm_(vm), layout_(lrc::layout(engine.engineClass)),
+      context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId) {
+  if (vm_) {
+    vm_->queues_.push_back(this);
+  }
+}
 
 Queue::~Queue() {
+  if (vm_) {
+    std::erase(vm_->queues_, this);
+  }
   if (registered_ && !deregistered_) {
     base::logWarning("%s: keeping %s's context %u, which the GuC may still hold.",
                      submission_.gt_.name(), engine_.name, gucId_);
@@ -123,7 +134,7 @@ void Queue::writeRing(std::span<const uint32_t> dwords) {
   static_assert((kDwords & (kDwords - 1)) == 0);
 }
 
-std::optional<uint32_t> Queue::submit(uint32_t batch) {
+std::optional<uint32_t> Queue::submit(uint64_t batch) {
   if (lost_ || deregistered_) {
     base::logError("%s: %s's context %u is lost; not submitting.", submission_.gt_.name(),
                    engine_.name, gucId_);
@@ -136,12 +147,20 @@ std::optional<uint32_t> Queue::submit(uint32_t batch) {
   }
   auto seqno = ++seqno_;
   auto status = statusPage();
+  // xe_sched_job_arm: a job in a VM invalidates the engine's translations first where the VM has
+  // scratch pages or was mapped since this context's last job.
+  bool flushTlb = vm_ && (vm_->scratch() || (vm_->flushes() != flushes_));
+  if (vm_) {
+    flushes_ = vm_->flushes();
+  }
   auto commands =
       lrc::emitJob(engine_.engineClass, {.batch = batch,
+                                         .ppgtt = vm_ != nullptr,
                                          .seqno = seqno,
                                          .seqnoAddress = seqnos_->ggtt() + lrc::kSeqno,
                                          .startSeqnoAddress = seqnos_->ggtt() + lrc::kStartSeqno,
-                                         .jobTimestampAddress = status + lrc::kJobTimestamp});
+                                         .jobTimestampAddress = status + lrc::kJobTimestamp,
+                                         .flushTlb = flushTlb});
   writeRing(commands);
   // The ring's commands before the tail that publishes them, and the tail before the GuC hears.
   std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -150,7 +169,7 @@ std::optional<uint32_t> Queue::submit(uint32_t batch) {
 
   auto &submission = submission_;
   if (!registered_) {
-    auto desc = lrc::descriptor(status);
+    auto desc = lrc::descriptor(status, vm_ != nullptr);
     uint32_t registration[] = {kActionRegisterContext,
                                kRegistrationKmd,
                                gucId_,
@@ -287,7 +306,7 @@ void Submission::release(Queue &queue) {
   }
 }
 
-std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine) {
+std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm) {
   auto engineClass = engine.engineClass;
   auto layout = lrc::layout(engineClass);
   auto context = memory_.allocate(layout.size, "context");
@@ -318,6 +337,9 @@ std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine) {
       registerAddress + lrc::kTimestamp * 4, registerAddress + lrc::kTimestampUpper * 4);
   std::memcpy(context->bytes() + layout.workaroundBatch, workarounds.data(),
               workarounds.size() * 4);
+  if (vm) {
+    lrc::setVm(registers, vm->rootEntry(), vm->asid());
+  }
 
   uint16_t id = 0;
   if (!freeIds_.empty()) {
@@ -326,8 +348,8 @@ std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine) {
   } else {
     id = nextId_++;
   }
-  auto queue =
-      std::unique_ptr<Queue>(new Queue(*this, engine, std::move(context), std::move(seqnos), id));
+  auto queue = std::unique_ptr<Queue>(
+      new Queue(*this, engine, vm, std::move(context), std::move(seqnos), id));
   // A new context's ring starts by allowing arbitration.
   uint32_t start[] = {lrc::arbitrationEnable()};
   queue->writeRing(start);
@@ -351,7 +373,33 @@ std::unique_ptr<Buffer> Submission::batch(std::span<const uint32_t> dwords, cons
   return buffer;
 }
 
-base::Async<bool> Submission::run(Queue &queue, uint32_t batch, const char *what) {
+base::Async<bool> Submission::runInVm(Vm &vm, const gt::Engine &engine,
+                                      std::span<const uint32_t> dwords, uint64_t address) {
+  auto pages = memory_.allocatePages(dwords.size_bytes(), "batch");
+  if (!pages) {
+    co_return false;
+  }
+  std::memset(pages->bytes(), 0, pages->size());
+  std::memcpy(pages->bytes(), dwords.data(), dwords.size_bytes());
+  if (!vm.map(address, *pages, 0, pages->size(), kBatchPat, true)) {
+    co_return false;
+  }
+  auto queue = createQueue(engine, &vm);
+  if (!queue) {
+    keep(std::move(pages));
+    co_return false;
+  }
+  bool ran = co_await run(*queue, address, "VM");
+  (void)co_await queue->retire();
+  queue.reset();
+  if (!ran || !(co_await vm.unmap(address, pages->size()))) {
+    keep(std::move(pages));
+    co_return false;
+  }
+  co_return true;
+}
+
+base::Async<bool> Submission::run(Queue &queue, uint64_t batch, const char *what) {
   auto seqno = queue.submit(batch);
   if (!seqno) {
     co_return false;

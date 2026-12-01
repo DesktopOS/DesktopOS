@@ -11,6 +11,7 @@
 #include "guc_abi.h"
 #include "guc_firmware.h"
 #include "lrc.h"
+#include "ppgtt.h"
 
 #include <algorithm>
 #include <array>
@@ -18,6 +19,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -604,6 +607,110 @@ void testContexts() {
   }
 }
 
+// Page table pages from the heap, with made-up device addresses.
+class FakePages : public ppgtt::Pages {
+public:
+  std::optional<ppgtt::Page> allocate() override {
+    if (limit && (live == limit)) {
+      return std::nullopt;
+    }
+    auto &entries = tables[next];
+    entries = std::make_unique<uint64_t[]>(ppgtt::kEntries);
+    std::fill_n(entries.get(), ppgtt::kEntries, uint64_t{0xbad});
+    ++live;
+    auto page = ppgtt::Page{.entries = entries.get(), .address = next};
+    next += ppgtt::kPage;
+    return page;
+  }
+  void free(const ppgtt::Page &page) override {
+    tables.erase(page.address);
+    --live;
+  }
+  std::map<uint64_t, std::unique_ptr<uint64_t[]>> tables;
+  uint64_t next = 0x10000000;
+  size_t live = 0;
+  size_t limit = 0;
+};
+
+// The page tables' entries as xe encodes them (xelp_pte_encode_addr, xelp_pde_encode_bo,
+// __xe_pt_empty_pte), the PAT indices a mapping may use, and selective invalidations' ranges.
+void testPageTables() {
+  equal(ppgtt::pde(0x12345000), uint64_t{0x12345013}, "a table entry");
+  equal(ppgtt::pte(0x5000, 1, 0), uint64_t{0x500b}, "a cached coherent 4 KiB entry");
+  equal(ppgtt::pte(0x5000, 31, 0, true),
+        uint64_t{0x5000 | 0x1 | 0x8 | 0x10 | 0x80} | (uint64_t{1} << 62) | (uint64_t{1} << 61),
+        "PAT index 31, read-only");
+  equal(ppgtt::pte(0x200000, 4, 1), uint64_t{0x200000 | 0x3 | 0x1000 | 0x80},
+        "a 2 MiB entry with PAT bit 2");
+  equal(ppgtt::empty(0, true), uint64_t{0x213}, "an empty 4 KiB entry with scratch pages");
+  equal(ppgtt::empty(2, true), uint64_t{0x293}, "an empty 1 GiB entry with scratch pages");
+  equal(ppgtt::empty(0, false), uint64_t{0}, "an empty entry without scratch pages");
+
+  check(!ppgtt::patProblem(1) && !ppgtt::patProblem(2) && !ppgtt::patProblem(22),
+        "coherent PAT indices map");
+  check(ppgtt::patProblem(0) && ppgtt::patProblem(3) && ppgtt::patProblem(6),
+        "non-coherent PAT indices are refused");
+  check(ppgtt::patProblem(9) && ppgtt::patProblem(16), "compressed PAT indices are refused");
+  check(ppgtt::patProblem(17) && ppgtt::patProblem(32), "reserved PAT indices are refused");
+  check(ppgtt::coherence(7) == ppgtt::Coherence::kTwoWay, "PAT index 7 is coherent both ways");
+
+  auto range = ppgtt::invalidationRange(0x1000, 0x2000);
+  check((range.start == 0x1000) && (range.length == 0x1000), "one page's invalidation");
+  range = ppgtt::invalidationRange(0x1000, 0x3000);
+  check((range.start == 0) && (range.length == 0x4000), "two straddling pages' invalidation");
+  range = ppgtt::invalidationRange(0x200000, 0x400000);
+  check((range.start == 0) && (range.length == (16u << 20)), "2 MiB rounds to 16 MiB");
+
+  {
+    FakePages pages;
+    ppgtt::Tree tree(pages, true);
+    check(tree.valid(), "a tree with scratch pages");
+    equal(tree.descriptor(), uint64_t{0x10000013}, "the root's entry");
+    equal(tree.tables(), size_t{2}, "the root and the scratch table");
+    constexpr uint64_t kHigh = 0x0000'0008'0000'0000;
+    equal(*tree.leaf(kHigh), ppgtt::empty(2, true), "unmapped space reads scratch");
+    uint64_t addresses[] = {0xa000, 0xb000};
+    check(tree.map(kHigh, addresses, 1, false), "a mapping");
+    equal(tree.tables(), size_t{5}, "a mapping's three tables");
+    equal(*tree.leaf(kHigh), uint64_t{0xa00b}, "the first page's entry");
+    equal(*tree.leaf(kHigh + 0x1000), uint64_t{0xb00b}, "the second page's entry");
+    equal(*tree.leaf(kHigh + 0x2000), ppgtt::empty(0, true), "its neighbor reads scratch");
+    equal(*tree.leaf(kHigh + 0x200000), ppgtt::empty(1, true), "the next 2 MiB reads scratch");
+    check(tree.mapNull(kHigh + 0x2000, 0x1000), "a NULL mapping");
+    equal(*tree.leaf(kHigh + 0x2000), ppgtt::empty(0, true), "a NULL entry");
+    tree.unmap(kHigh, 0x2000);
+    equal(*tree.leaf(kHigh), ppgtt::empty(0, true), "an unmapped page reads scratch");
+    equal(tree.tables(), size_t{5}, "unmapping keeps the tables");
+    check(!tree.map(kHigh + 0x800, addresses, 1, false), "an unaligned mapping is refused");
+    check(!tree.map(ppgtt::kAddressLimit - 0x1000, addresses, 1, false),
+          "a mapping past 48 bits is refused");
+  }
+  {
+    FakePages pages;
+    {
+      ppgtt::Tree tree(pages, false);
+      equal(*tree.leaf(0x1000), uint64_t{0}, "unmapped space without scratch pages");
+      uint64_t address[] = {0xc000};
+      check(tree.map(0x1000, address, 2, false), "a mapping without scratch pages");
+      equal(*tree.leaf(0x2000), uint64_t{0}, "its neighbor without scratch pages");
+    }
+    equal(pages.live, size_t{0}, "a tree frees its tables");
+  }
+  {
+    FakePages pages;
+    pages.limit = 1;
+    ppgtt::Tree tree(pages, true);
+    check(!tree.valid(), "a tree without room for its scratch table");
+    equal(pages.live, size_t{0}, "a failed tree frees its root");
+  }
+
+  std::vector<uint32_t> store;
+  lrc::storeThroughVm(store, 0x0000'7fff'f000'1000, 0x600d0000);
+  check(store == std::vector<uint32_t>{0x10000002, 0xf0001000, 0x7fff, 0x600d0000},
+        "a store through the page tables");
+  equal(lrc::descriptor(0x01dbd000, true), uint64_t{0x01dbd119}, "a context descriptor in a VM");
+}
+
 void testHwconfig() {
   // Two of the table's entries from the laptop's, and one of two dwords.
   std::vector<uint32_t> table = {1, 1, 1, 70, 1, 2, 99, 2, 5, 6};
@@ -635,6 +742,7 @@ int main() {
   testRules();
   testEngines();
   testContexts();
+  testPageTables();
   if (failures) {
     std::fprintf(stderr, "%d failures\n", failures);
     return EXIT_FAILURE;

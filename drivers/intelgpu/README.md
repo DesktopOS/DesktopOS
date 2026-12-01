@@ -287,6 +287,8 @@ alone.
     so the GT can sleep.
 12. A batch storing a value runs on every engine, with the domains let go, and the value is
     checked, logging how long each took.
+13. Once both GTs are up, a VM with page tables of its own is checked on every engine (see
+    [Page tables](#page-tables)).
 
 ### Submission
 
@@ -315,8 +317,37 @@ laptop.
   read, modified and written through the command streamer's GPRs, steered where multicast), saved
   by switching to a second context.
 
-The driver's queues have no page tables, so their batches are GGTT addresses; programs' contexts,
-with their own page tables, are G6 and G7.
+A queue without a VM (the driver's kernel queues) runs its batches from GGTT addresses; one in a
+VM runs them through the VM's page tables.
+
+### Page tables
+
+[vm.cpp](vm.cpp) gives each VM its own page tables, which [ppgtt.cpp](ppgtt.cpp) builds as xe_pt
+does for these IP versions: four levels of 512 entries over 48 bits, each table a page of system
+memory the GPU walks by its device address, so VMs take no GGTT space. A context in a VM names
+its root in its register state, with the VM's address space ID (ASID), and its descriptor
+selects PPGTT mode.
+
+- A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing
+  is mapped: empty entries are NULL entries of their level, and the root's point at one shared
+  table of NULL 1 GiB entries, as `xe_vm_create_scratch` makes it. Mapping to nothing
+  (`DRM_XE_VM_BIND_FLAG_NULL`) writes NULL 4 KiB entries.
+- Mappings are 4 KiB pages with the PAT index the mapping gives. Indices the hardware reserves,
+  ones the GPU does not snoop through (the processor caches every page it maps write-back, so
+  these would read stale data), and compressed ones are refused.
+- Mapping needs no invalidation: a job in a VM with scratch pages invalidates the engine's
+  translations in its ring commands first, as xe does for such VMs, and one in another VM does so
+  after the VM was mapped since that context's last job.
+- Unmapping waits for the jobs the VM's contexts had queued, empties the entries, and has both
+  GuCs invalidate that range of the VM's translations (`TLB_INVALIDATION`, page-selective by
+  ASID, rounded out as xe rounds it), waiting for their answers; only then may the memory go.
+- Tables stay until their VM goes, and ASIDs are not reused.
+
+After both GTs, the log should show "GPU: VM 1's page tables took writes from rcs0, bcs0, bcs8,
+ccs0, vcs0, vecs0, dropped those to nothing, and followed its buffer's move": every engine wrote
+through the page tables to a buffer at 32 GiB, and to a range mapped to nothing and an unmapped
+one without faulting, then the buffer was unmapped and mapped near the top of the space, and a
+write to its old address did not reach it.
 
 Messages over the registers wait for the answer as `xe_guc_mmio_send_recv` does, including the
 GuC's busy and retry answers. Requests over the command transport carry a fence their answer
@@ -348,7 +379,8 @@ batch through the GuC: rcs0 in 141 us, bcs0 in 85 us, ..." after SLPC (vcs0 and 
 
 - **G2 and G4 are untried on the laptop.** QEMU has no Intel GPU; the host tests
   check the arithmetic against xe's values, and the sequences follow its trace.
-- Only the driver's own queues run, without page tables (G6 and G7 add programs'). A hung context
+- Only the driver's own queues run (G7 adds programs'). Mappings are 4 KiB pages, without 64 KiB
+  or huge pages, and without compression. A hung context
   is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
   GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
   registers at a hang, and its log is off.

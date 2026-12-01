@@ -142,6 +142,82 @@ base::Async<bool> Gpu::start() {
   }
   base::logInfo("GPU: both GTs are set up and their GuCs manage their power (%llu interrupts).",
                 static_cast<unsigned long long>(interrupts_.interrupts()));
+  co_return co_await checkVm();
+}
+
+// One VM with scratch pages, as Mesa makes them, used by every engine of both GTs: each writes
+// through its page tables to a buffer mapped high in the 48-bit space, to a range mapped to
+// nothing and to an unmapped one (both of which drop the write rather than fault), and the buffer
+// is read back. The buffer is then unmapped, which invalidates both GTs' translations, and mapped
+// elsewhere, and a write to its old address must not reach it.
+base::Async<bool> Gpu::checkVm() {
+  constexpr uint64_t kTarget = 0x0000'0008'0000'0000;
+  constexpr uint64_t kMoved = 0x0000'7fff'f000'0000;
+  constexpr uint64_t kNothing = 0x0000'0010'0000'0000;
+  constexpr uint64_t kUnmapped = 0x0000'4000'0000'0000;
+  constexpr uint64_t kBatches = 0x0000'0001'0000'0000;
+  constexpr size_t kTargetSize = 0x2000;
+  constexpr unsigned kCachedCoherent = 1;
+  auto vm = Vm::create(memory_, {primaryGuc_.get(), mediaGuc_.get()}, nextAsid_++, true);
+  auto target = memory_.allocatePages(kTargetSize, "VM check");
+  if (!vm || !target) {
+    co_return false;
+  }
+  std::memset(target->bytes(), 0, kTargetSize);
+  if (!vm->map(kTarget, *target, 0, kTargetSize, kCachedCoherent, false) ||
+      !vm->mapNull(kNothing, ppgtt::kPage)) {
+    co_return false;
+  }
+  std::string report;
+  bool passed = true;
+  unsigned index = 0;
+  for (unsigned gt = 0; gt < 2; ++gt) {
+    for (const auto &engine : setups_[gt].engines) {
+      uint32_t value = 0x7e570000 | index;
+      std::vector<uint32_t> batch;
+      lrc::storeThroughVm(batch, kTarget + index * 8, value);
+      lrc::storeThroughVm(batch, kNothing + index * 8, value);
+      lrc::storeThroughVm(batch, kUnmapped + index * 8, value);
+      batch.push_back(lrc::kBatchBufferEnd);
+      bool ran = co_await submissions_[gt]->runInVm(*vm, engine, batch, kBatches + index * 0x10000);
+      auto found = target->read32(index * 8);
+      if (!ran || (found != value)) {
+        base::logError("GPU: %s did not write through VM %u's page tables (found %08x, not %08x).",
+                       engine.name, vm->asid(), found, value);
+        passed = false;
+      } else {
+        report += std::string(report.empty() ? "" : ", ") + engine.name;
+      }
+      ++index;
+    }
+  }
+  if (!passed) {
+    co_return false;
+  }
+  // Moved: the old address now reads and writes nothing, the new one reaches the buffer.
+  auto before = target->read32(0);
+  if (!(co_await vm->unmap(kTarget, kTargetSize)) ||
+      !vm->map(kMoved, *target, 0, kTargetSize, kCachedCoherent, false)) {
+    co_return false;
+  }
+  std::vector<uint32_t> batch;
+  lrc::storeThroughVm(batch, kTarget, 0xdead0000);
+  lrc::storeThroughVm(batch, kMoved + 0x1000, 0x600d0000);
+  batch.push_back(lrc::kBatchBufferEnd);
+  const auto &rcs0 = setups_[0].engines.front();
+  bool ran = co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index * 0x10000);
+  if (!ran || (target->read32(0) != before) || (target->read32(0x1000) != 0x600d0000)) {
+    base::logError("GPU: after VM %u's buffer moved, its old address wrote %08x (was %08x) and "
+                   "its new one %08x.",
+                   vm->asid(), target->read32(0), before, target->read32(0x1000));
+    co_return false;
+  }
+  if (!(co_await vm->unmap(kMoved, kTargetSize))) {
+    co_return false;
+  }
+  base::logInfo("GPU: VM %u's page tables took writes from %s, dropped those to nothing, and "
+                "followed its buffer's move.",
+                vm->asid(), report.c_str());
   co_return true;
 }
 

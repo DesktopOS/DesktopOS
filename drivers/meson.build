@@ -146,8 +146,10 @@ if arch == 'x86_64'
       'intelgpu/lrc.cpp',
       'intelgpu/memory.cpp',
       'intelgpu/phy.cpp',
+      'intelgpu/ppgtt.cpp',
       'intelgpu/submission.cpp',
       'intelgpu/vbt.cpp',
+      'intelgpu/vm.cpp',
     ),
   }
   program_schemas += {'IntelGpu': ['device', 'display', 'service_registry', 'logger']}
@@ -514,7 +516,13 @@ test('Intel display arithmetic', intelgpu_display_test)
 # GuC firmware's header.
 intelgpu_gt_test = executable(
   'intelgpu-gt-test',
-  files('intelgpu/gt_test.cpp', 'intelgpu/gt_setup.cpp', 'intelgpu/guc_firmware.cpp', 'intelgpu/lrc.cpp'),
+  files(
+    'intelgpu/gt_test.cpp',
+    'intelgpu/gt_setup.cpp',
+    'intelgpu/guc_firmware.cpp',
+    'intelgpu/lrc.cpp',
+    'intelgpu/ppgtt.cpp',
+  ),
   native: true,
   cpp_args: [
     '-std=gnu++23',

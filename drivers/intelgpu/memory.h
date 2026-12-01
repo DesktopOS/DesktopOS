@@ -110,11 +110,16 @@ public:
   // The same as one run of device addresses, which the GPU reaches uncached where `uncached` says
   // so, as XE_BO_FLAG_NEEDS_UC buffers are.
   std::unique_ptr<Buffer> allocateContiguous(size_t size, const char *name, bool uncached);
+  // Pages the GPU reaches only by their device addresses, through a VM's page tables or as page
+  // tables themselves, and so not in the GGTT (ggtt() is 0).
+  std::unique_ptr<Buffer> allocatePages(size_t size, const char *name);
 
   Ggtt &ggtt() { return ggtt_; }
 
 private:
-  std::unique_ptr<Buffer> place(std::unique_ptr<Buffer> buffer, const char *name, bool uncached);
+  // Maps a buffer into the driver and, unless `ggtt` is false, into the GGTT.
+  std::unique_ptr<Buffer> place(std::unique_ptr<Buffer> buffer, const char *name, bool uncached,
+                                bool ggtt = true);
 
   base::DeviceRef device_;
   Ggtt &ggtt_;
