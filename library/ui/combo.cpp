@@ -380,7 +380,6 @@ public:
     const auto &colors = p.colors;
     const auto &choices = of(node).choices_;
     p.box(shown.list, colors.window);
-    p.ring(shown.list, colors.text, colors.text);
     for (size_t row = 0; row < shown.count; ++row) {
       auto where = shown.row(row);
       auto index = shown.first + row;
@@ -394,6 +393,8 @@ public:
              lit ? colors.selectionText : colors.text);
     }
     p.scrollBar(shown.bar, state.pointed, state.part, state.sunk);
+    // Over the rows, as a table's rule is, so a highlighted one cannot cover part of it.
+    p.ring(shown.list, colors.text, colors.text);
   }
 
   static size_t choices(const Node &node) { return of(node).choices_.size(); }

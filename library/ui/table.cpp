@@ -251,13 +251,16 @@ public:
     const auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
     p.box(node.bounds, colors.window);
-    p.ring(node.bounds, colors.shadow, colors.shadow);
     auto pointed = shown.pointed ? at(geometry, tree.pointerX(), tree.pointerY()) : kNothing;
     if (table_.header) {
       paintHeader(p, state, geometry, shown, pointed);
     }
     paintRows(p, state, geometry, shown);
     p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
+    // The rule goes over what is inside it, which starts a unit in: at a fractional scale that
+    // unit and the rule's whole device pixels round differently, and a selected row would cover
+    // part of a rule drawn first.
+    p.ring(node.bounds, colors.shadow, colors.shadow);
   }
 
   // A press on a row selects it, and a second press on the selected row in quick succession opens
