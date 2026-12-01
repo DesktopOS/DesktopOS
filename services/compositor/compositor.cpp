@@ -2487,6 +2487,9 @@ private:
     uint32_t refreshMillihertz;
     std::vector<desktop::compositor::DisplayMode> modes;
     desktop::display::color::Characterization color;
+    uint32_t widthMillimeters;
+    uint32_t heightMillimeters;
+    std::vector<uint32_t> scales;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -2731,9 +2734,11 @@ private:
     std::optional<std::pair<desktop::display::color::Characterization, double>> colorSent;
     // The space the CPU surface composes in (compositionSpaceOf).
     sk_sp<SkColorSpace> composing;
-    // The scale its EDID's size gives (scaleFor), the modes it offers, preferred first, and the
-    // one it is lit at, as Display.outputs last listed them.
-    std::optional<uint32_t> sizeScale;
+    // The picture's size its EDID gives, zero where it gives none, which gives its scale with the
+    // mode (scaleFor); the modes it offers, preferred first, and the one it is lit at, as
+    // Display.outputs last listed them.
+    uint32_t widthMillimeters = 0;
+    uint32_t heightMillimeters = 0;
     std::vector<desktop::compositor::DisplayMode> modes;
     desktop::compositor::DisplayMode mode;
     // A mode chosen for its display that the display engine would not light it at, which is not
@@ -5772,6 +5777,12 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
         modes[at].setSubsampled(use.modes[at].subsampled);
       }
       reportColor(list[index].initColor(), use.color);
+      list[index].setWidthMillimeters(use.widthMillimeters);
+      list[index].setHeightMillimeters(use.heightMillimeters);
+      auto scales = list[index].initScales(static_cast<unsigned>(use.scales.size()));
+      for (unsigned at = 0; at < scales.size(); ++at) {
+        scales.set(at, use.scales[at]);
+      }
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -5840,7 +5851,10 @@ void Screen::noticeOutputs() {
     uses.push_back({output.identifier, output.connector, output.identity, output.name,
                     output.builtIn, used, used ? logicalArea(key) : Rectangle{}, output.scale,
                     used ? size.width : 0, used ? size.height : 0,
-                    used ? output.mode.refreshMillihertz : 0, output.modes, output.color});
+                    used ? output.mode.refreshMillihertz : 0, output.modes, output.color,
+                    output.widthMillimeters, output.heightMillimeters,
+                    used ? desktop::compositor::offeredScales(size.width, size.height)
+                         : std::vector<uint32_t>{}});
   }
   if (uses == outputUses_) {
     return;
@@ -7869,7 +7883,9 @@ bool Screen::rescale(uint32_t scale) {
 
 uint32_t Screen::scaleFor(const Output &output) const {
   desktop::compositor::DisplayFacts facts;
-  facts.fromSize = output.sizeScale;
+  facts.fromSize = desktop::compositor::scaleFromSize(output.mode.width, output.mode.height,
+                                                      output.widthMillimeters,
+                                                      output.heightMillimeters, output.builtIn);
   if (chosenScale_ && !output.identity.empty()) {
     facts.chosen = chosenScale_(output.identity);
   }
@@ -11090,16 +11106,11 @@ std::optional<desktop::display::EdidColor> edidColorOf(::OutputInfo::Reader desc
   return edid ? std::optional(edid->color) : std::nullopt;
 }
 
-// What a display's EDID says of its size gives its scale, at the mode it is lit at (scaleFromSize).
-std::optional<uint32_t> sizeScaleOf(::OutputInfo::Reader described) {
+// The picture's size a display's EDID gives, in millimeters, zero where it gives none.
+std::pair<uint32_t, uint32_t> sizeOf(::OutputInfo::Reader described) {
   auto bytes = described.getEdid();
   auto edid = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
-  if (!edid) {
-    return std::nullopt;
-  }
-  auto mode = described.getMode();
-  return desktop::compositor::scaleFromSize(mode.getWidth(), mode.getHeight(),
-                                            edid->widthMillimeters, edid->heightMillimeters);
+  return edid ? std::pair(edid->widthMillimeters, edid->heightMillimeters) : std::pair(0u, 0u);
 }
 
 void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
@@ -11143,7 +11154,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         // Another display on a lit output is another set of displays.
         known->connector = described.getConnector().cStr();
         known->name = nameOf(described);
-        known->sizeScale = sizeScaleOf(described);
+        std::tie(known->widthMillimeters, known->heightMillimeters) = sizeOf(described);
         known->edidColor = edidColorOf(described);
         known->emulated = described.getEmulated();
         known->colorTransform = described.getColorTransform();
@@ -11183,7 +11194,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.connector = described.getConnector().cStr();
       output.name = nameOf(described);
       output.builtIn = described.getBuiltIn();
-      output.sizeScale = sizeScaleOf(described);
+      std::tie(output.widthMillimeters, output.heightMillimeters) = sizeOf(described);
       output.edidColor = edidColorOf(described);
       output.emulated = described.getEmulated();
       output.colorTransform = described.getColorTransform();

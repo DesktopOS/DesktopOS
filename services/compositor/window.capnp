@@ -608,6 +608,13 @@ struct OutputUse {
 
   # How its display shows color, as the compositor takes it.
   color @15 :DisplayColor;
+
+  # The picture's size its EDID gives, in millimeters, zero where it gives none, as a projector's
+  # does not; and while it is in use, the scales offered it at its mode, smallest first, in 120ths.
+  # See services/windows.md, Coordinates and scaling.
+  widthMillimeters @16 :UInt32;
+  heightMillimeters @17 :UInt32;
+  scales @18 :List(UInt32);
 }
 
 # What a display is taken to show: where that came from, the standard space it is or its own

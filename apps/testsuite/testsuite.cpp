@@ -19939,6 +19939,24 @@ static int useOutputs() {
         if (!outputs[0].getModes().size()) {
           fail("the first output lists no modes");
         }
+        // Its EDID's size, and the scales offered it: 100% among them, and each making its
+        // pixels whole logical units.
+        if (!outputs[0].getWidthMillimeters() || !outputs[0].getHeightMillimeters()) {
+          fail("the first output reports no size from its EDID");
+        }
+        auto scales = outputs[0].getScales();
+        if (!scales.size() || scales[0] != 120) {
+          fail("the first output is not offered 100%");
+        }
+        for (auto scale : scales) {
+          auto pixels = uint64_t{outputs[0].getPixelWidth()} * 120;
+          auto lines = uint64_t{outputs[0].getPixelHeight()} * 120;
+          if (!scale || (pixels % scale) || (lines % scale)) {
+            debugf("  %ux%u is offered %u/120.\n", outputs[0].getPixelWidth(),
+                   outputs[0].getPixelHeight(), scale);
+            fail("the first output is offered a scale that does not divide it");
+          }
+        }
         if (outputs[1].getX() != outputs[0].getWidth()) {
           fail("the second output is not beside the first in logical units");
         }

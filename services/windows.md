@@ -351,7 +351,8 @@ Window dimensions and input coordinates use logical units. Scale is an integer i
 120ths: 120 means 1.0, 180 means 1.5 and 240 means 2.0. Buffer dimensions and damage
 use pixels. Use the shared conversion helpers so allocation and rendering agree
 on rounding. Placement uses whole logical units, and an output's logical size is
-rounded down, so at a fractional scale the output can have up to a unit of pixels
+rounded down, so at a scale that does not divide it, as the system scale or one set by
+hand may not (see the scales offered, below), the output can have up to a unit of pixels
 past it on the right and bottom. Tiles on those edges, and fullscreen windows,
 reach the output's last pixel; the panel is as many whole units wide as
 reach it (`window::logicalCovering`), and the output crops the fraction of a unit
@@ -370,14 +371,23 @@ compositor converts to the 120ths everything below it counts in
 
 - its own scale in `system.display.displays`, by the identity `Compositor.outputs`
   reports, which Settings' Display page sets;
-- otherwise the one its EDID's size gives: its pixels per inch along the diagonal over
-  110, rounded to the nearest scale Settings offers and never below 100%. The laptop's
+- otherwise the one its EDID's size gives: of the scales offered it (below), the one
+  whose logical units per inch, along the diagonal, are nearest 127 for a built-in
+  panel, which is seen from nearer, and 109 for any other display. The laptop's
   25-inch 2560x1440 monitor comes out at 100%, and so do QEMU's displays, whose EDIDs
-  say 100 pixels per inch;
+  say 100 pixels per inch; the XPS 13's 2560x1600 panel, 226 per inch, at 166⅔%;
 - otherwise, for a display whose EDID gives no size or that has none, as the laptop's
   panel would where its EDID could not be read over AUX, `system.display.scale`, whose
   schema declares a default of 2.0. The key is not on Settings' Display page;
   `Settings set system.display.scale 1.5` changes it.
+
+The scales offered a display, which Settings' Display page lists and a size picks from,
+depend on its mode (`offeredScales` in [display-scale.h](compositor/display-scale.h)):
+from 100% to 400%, those that make its logical size whole units both ways, and whose
+units meet whole pixels at least every 5 units, which a scale of p/q in lowest terms does
+every q. A 2560x1600 panel is offered 160% and 166⅔% but not 150% or 175%, and a
+3456x2234 one only 100% and 200%. A scale set by hand or saved at another mode is still
+drawn at; `Compositor.outputs` reports the scales offered with the size the EDID gives.
 
 Each entry in `system.display.displays` may also name a mode, its width, height and
 refresh rate, which the display is lit at when it offers it: of that size, at the

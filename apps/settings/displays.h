@@ -40,9 +40,9 @@ public:
   Form::Page page();
   void attach(ui::WindowHost &host) { host_ = &host; }
 
-  // The scales the page offers, in 120ths, and how it names them: the presets system.display's
-  // schema gives its scales.
-  static const std::vector<std::pair<uint32_t, std::string>> &scales();
+  // How the page names a scale for `display`: its percentage, and where the display's EDID gives
+  // its size, how many logical units an inch of it holds at that scale, as "160% (142 ppi)".
+  static std::string scaleName(const ShownDisplay &display, uint32_t scale);
 
   // How the page names a mode, such as "2560 × 1440, 59.95 Hz", with " (subsampled color)" after it
   // where its color is sent with less detail than its brightness.

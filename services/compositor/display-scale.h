@@ -10,37 +10,83 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <numeric>
 #include <optional>
 #include <span>
+#include <vector>
+#include <window/geometry.h>
 
 // Which scale each display is drawn at, in 120ths of a logical unit, and which of its modes it is
 // lit at. Pure, so it is tested on the build machine. See services/windows.md, Coordinates and
 // scaling, and Displays.
 namespace desktop::compositor {
 
-// The scales Settings offers for a display's scale (system.display.displays), from 100% to 400%,
-// as display.json's presets list them.
-inline constexpr uint32_t kOfferedScales[] = {120, 150, 180, 210, 240, 300, 360, 480};
+// The scales offered for a display, in 120ths: from 100% to 400%, and of those, the ones whose
+// logical units meet whole pixels at least every kAlignedEvery units. A scale of p/q in lowest
+// terms meets them every q units, and between those points edges a unit apart round differently,
+// so 150% (3/2) and 160% (8/5) are offered and 106 2/3% (16/15) is not.
+inline constexpr uint32_t kFewestScale = 120;
+inline constexpr uint32_t kMostScale = 480;
+inline constexpr uint32_t kAlignedEvery = 5;
 
-// The pixel density a desktop monitor is drawn at 100% at: about 110 pixels per inch.
-inline constexpr double kUnitDensity = 110.0;
+// The scales worth offering a display of `width` x `height` pixels, in 120ths, smallest first:
+// those above that also make its logical size whole units both ways, so no pixels are left past
+// its last unit. 100% always is, and only 100% and 200% may be, as for 1366x768; none for a
+// display with no size. See services/windows.md, Coordinates and scaling.
+inline std::vector<uint32_t> offeredScales(uint32_t width, uint32_t height) {
+  std::vector<uint32_t> offered;
+  if (!width || !height) {
+    return offered;
+  }
+  for (auto scale = kFewestScale; scale <= kMostScale; ++scale) {
+    auto every = window::kUnitScale / std::gcd(scale, window::kUnitScale);
+    auto whole = [scale](uint32_t pixels) {
+      return (static_cast<uint64_t>(pixels) * window::kUnitScale) % scale == 0;
+    };
+    if (every <= kAlignedEvery && whole(width) && whole(height)) {
+      offered.push_back(scale);
+    }
+  }
+  return offered;
+}
 
-// The scale a display's size gives: its pixels per inch along the diagonal over kUnitDensity,
-// rounded to the nearest offered scale and never below 100%. A 27-inch 2560x1440 monitor (109 per
-// inch) comes out at 100%, a 27-inch 3840x2160 one (163) at 150%. None when the EDID gives no
-// size, as a projector's does not.
-inline std::optional<uint32_t> scaleFromSize(uint32_t widthPixels, uint32_t heightPixels,
-                                             uint32_t widthMillimeters,
-                                             uint32_t heightMillimeters) {
+// The density, in logical units per inch, a display's size aims its scale for: a monitor's at
+// about a 27-inch 2560x1440 one's at 100%, and a built-in panel's finer, since it is seen from
+// nearer.
+inline constexpr double kExternalDensity = 109.0;
+inline constexpr double kBuiltInDensity = 127.0;
+
+// A display's pixels per inch along its diagonal, from its size in pixels and in millimeters as its
+// EDID gives them. None where it gives no size, as a projector's does not.
+inline std::optional<double> pixelsPerInch(uint32_t widthPixels, uint32_t heightPixels,
+                                           uint32_t widthMillimeters, uint32_t heightMillimeters) {
   if (!widthPixels || !heightPixels || !widthMillimeters || !heightMillimeters) {
     return std::nullopt;
   }
   auto pixels = std::hypot(double(widthPixels), double(heightPixels));
   auto inches = std::hypot(double(widthMillimeters), double(heightMillimeters)) / 25.4;
-  auto wanted = pixels / inches / kUnitDensity * 120.0;
-  auto best = kOfferedScales[0];
-  for (auto offered : kOfferedScales) {
-    if (std::fabs(offered - wanted) < std::fabs(best - wanted)) {
+  return pixels / inches;
+}
+
+// The scale a display's size gives: of the scales offered it, the one that brings its logical
+// units per inch nearest kBuiltInDensity for a built-in panel and kExternalDensity for any other,
+// the smaller where two are as near. A 27-inch 2560x1440 monitor (109 pixels per inch) comes out
+// at 100%, a 27-inch 3840x2160 one (163) at 150%, and a 16-inch 3456x2234 panel (254) at 200%.
+// None when the EDID gives no size.
+inline std::optional<uint32_t> scaleFromSize(uint32_t widthPixels, uint32_t heightPixels,
+                                             uint32_t widthMillimeters, uint32_t heightMillimeters,
+                                             bool builtIn) {
+  auto density = pixelsPerInch(widthPixels, heightPixels, widthMillimeters, heightMillimeters);
+  if (!density) {
+    return std::nullopt;
+  }
+  auto wanted = builtIn ? kBuiltInDensity : kExternalDensity;
+  auto away = [&](uint32_t scale) {
+    return std::fabs(*density * window::kUnitScale / scale - wanted);
+  };
+  auto best = kFewestScale;
+  for (auto offered : offeredScales(widthPixels, heightPixels)) {
+    if (away(offered) < away(best)) {
       best = offered;
     }
   }

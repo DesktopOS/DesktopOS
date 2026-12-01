@@ -154,6 +154,11 @@ readDisplays(rpc::Compositor::Client &client) {
     display.colorShown = shownColor(output.getColor());
     display.srgbCoverage = output.getColor().getSrgbCoverage();
     display.displayP3Coverage = output.getColor().getDisplayP3Coverage();
+    display.widthMillimeters = output.getWidthMillimeters();
+    display.heightMillimeters = output.getHeightMillimeters();
+    for (auto scale : output.getScales()) {
+      display.scales.push_back(scale);
+    }
     for (auto mode : output.getModes()) {
       display.modes.push_back(
           {mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(), mode.getSubsampled()});
@@ -165,15 +170,17 @@ readDisplays(rpc::Compositor::Client &client) {
 }
 } // namespace
 
-const std::vector<std::pair<uint32_t, std::string>> &DisplaysPage::scales() {
-  static const std::vector<std::pair<uint32_t, std::string>> offered = [] {
-    std::vector<std::pair<uint32_t, std::string>> scales;
-    for (uint32_t scale : {120u, 150u, 180u, 210u, 240u, 300u, 360u, 480u}) {
-      scales.emplace_back(scale, percent(scale));
-    }
-    return scales;
-  }();
-  return offered;
+std::string DisplaysPage::scaleName(const ShownDisplay &display, uint32_t scale) {
+  auto name = percent(scale);
+  if (!scale || !display.pixelWidth || !display.pixelHeight || !display.widthMillimeters ||
+      !display.heightMillimeters) {
+    return name;
+  }
+  auto pixels = std::hypot(double(display.pixelWidth), double(display.pixelHeight));
+  auto inches =
+      std::hypot(double(display.widthMillimeters), double(display.heightMillimeters)) / 25.4;
+  auto units = pixels / inches * 120.0 / static_cast<double>(scale);
+  return name + " (" + std::to_string(std::lround(units)) + " ppi)";
 }
 
 ShownMode DisplaysPage::shownMode(const ShownDisplay &display) {
@@ -239,10 +246,6 @@ std::vector<ui::Element> DisplaysPage::view() {
   }
   sections.push_back(column("displays-arranged", std::move(top)));
 
-  std::vector<std::string> names;
-  for (const auto &[scale, name] : scales()) {
-    names.push_back(name);
-  }
   for (size_t index = 0; index < displays_.size(); ++index) {
     const auto &display = displays_[index];
     auto key = "display-" + std::to_string(display.identifier);
@@ -308,19 +311,27 @@ std::vector<ui::Element> DisplaysPage::view() {
                                           100, 1, 10, {lifetime_.token(), changed})}));
     }
     if (display.inUse) {
-      auto &chosen = chosen_.try_emplace(display.identity, percent(display.scale)).first->second;
-      // A scale between the presets is shown as it is.
-      auto choices = names;
+      auto &chosen =
+          chosen_.try_emplace(display.identity, scaleName(display, display.scale)).first->second;
+      // The scales offered it, and one that is not, as one saved at another mode or written by
+      // hand, as it is.
+      std::vector<std::pair<uint32_t, std::string>> offered;
+      std::vector<std::string> choices;
+      for (auto scale : display.scales) {
+        offered.emplace_back(scale, scaleName(display, scale));
+        choices.push_back(offered.back().second);
+      }
       if (std::ranges::find(choices, chosen.get()) == choices.end()) {
         choices.push_back(chosen.get());
       }
-      auto changed = [token = lifetime_.token(), this, identity = display.identity] {
+      auto changed = [token = lifetime_.token(), this, identity = display.identity,
+                      offered = std::move(offered)] {
         auto alive = token.lock();
         auto found = chosen_.find(identity);
         if (!alive || !*alive || found == chosen_.end()) {
           return;
         }
-        for (const auto &[scale, name] : scales()) {
+        for (const auto &[scale, name] : offered) {
           if (name == found->second.get()) {
             perform({.scaled = identity, .scale = scale});
           }
@@ -328,10 +339,11 @@ std::vector<ui::Element> DisplaysPage::view() {
       };
       auto caption = label(key + "-scale-label", "Scale");
       caption.width = fixed(kCaptionWidth);
-      parts.push_back(
-          row(key + "-scaling",
-              {std::move(caption), comboBox(key + "-scale", std::move(choices), chosen.bind(),
-                                            {lifetime_.token(), changed})}));
+      auto scaling =
+          comboBox(key + "-scale", std::move(choices), chosen.bind(), {lifetime_.token(), changed});
+      scaling.tooltip = "Only scales that divide this resolution evenly are offered. Fewer ppi "
+                        "draws everything larger.";
+      parts.push_back(row(key + "-scaling", {std::move(caption), std::move(scaling)}));
     }
     if (display.inUse) {
       auto shown = display.colorChosen.empty() || (display.colorChosen == "automatic")
@@ -628,7 +640,7 @@ base::Async<bool> DisplaysPage::run(Request request) {
   }
   for (const auto &display : displays_) {
     if (auto found = chosen_.find(display.identity); found != chosen_.end()) {
-      found->second.set(percent(display.scale));
+      found->second.set(scaleName(display, display.scale));
     }
     if (auto found = chosenMode_.find(display.identity); found != chosenMode_.end()) {
       found->second.set(modeName(shownMode(display)));

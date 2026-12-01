@@ -8,7 +8,9 @@
  **********************************************************/
 #include "display-scale.h"
 
+#include <cmath>
 #include <cstdio>
+#include <vector>
 
 using namespace desktop::compositor;
 
@@ -24,16 +26,43 @@ void check(const char *what, bool held) {
 } // namespace
 
 int main() {
-  // The Dell U2515H on the laptop's HDMI port: 25 inches of 2560x1440, 118 per inch.
-  check("the laptop's monitor is drawn at 100%", scaleFromSize(2560, 1440, 553, 311) == 120);
-  // The proposal's examples.
-  check("a 27-inch 2560x1440 monitor is drawn at 100%", scaleFromSize(2560, 1440, 597, 336) == 120);
-  check("a 27-inch 3840x2160 monitor is drawn at 150%", scaleFromSize(3840, 2160, 597, 336) == 180);
-  // A 13-inch 2560x1600 panel (227 per inch) at 200%, and QEMU's displays, which say 100 per inch.
-  check("a 13-inch 2560x1600 panel is drawn at 200%", scaleFromSize(2560, 1600, 286, 179) == 240);
-  check("QEMU's 2560x1920 display is drawn at 100%", scaleFromSize(2560, 1920, 650, 488) == 120);
-  check("a coarse display is never drawn below 100%", scaleFromSize(1024, 768, 400, 300) == 120);
-  check("a display without a size gives none", !scaleFromSize(1920, 1080, 0, 0));
+  // Monitors aim for 109 units per inch. The Dell U2515H on the laptop's HDMI port: 25 inches of
+  // 2560x1440, 118 per inch.
+  check("the laptop's monitor is drawn at 100%", scaleFromSize(2560, 1440, 553, 311, false) == 120);
+  check("a 27-inch 2560x1440 monitor is drawn at 100%",
+        scaleFromSize(2560, 1440, 597, 336, false) == 120);
+  check("a 27-inch 3840x2160 monitor is drawn at 150%",
+        scaleFromSize(3840, 2160, 597, 336, false) == 180);
+  // QEMU's displays say 100 per inch.
+  check("QEMU's 2560x1920 display is drawn at 100%",
+        scaleFromSize(2560, 1920, 650, 488, false) == 120);
+  check("a coarse display is never drawn below 100%",
+        scaleFromSize(1024, 768, 400, 300, false) == 120);
+  check("a display without a size gives none", !scaleFromSize(1920, 1080, 0, 0, false));
+
+  // Built-in panels aim for 127. The XPS 13's, 288x180 mm of 2560x1600 (226 per inch), is 135 at
+  // 166 2/3% and 113 at 200%; 175% is not offered it.
+  check("the XPS 13's panel is drawn at 166 2/3%",
+        scaleFromSize(2560, 1600, 288, 180, true) == 200);
+  check("the same density as a monitor is drawn at 200%",
+        scaleFromSize(2560, 1600, 288, 180, false) == 240);
+  check("a 16-inch 3456x2234 panel (254 per inch), which divides only at 100% and 200%, is drawn "
+        "at 200%",
+        scaleFromSize(3456, 2234, 345, 223, true) == 240);
+
+  // The scales offered divide the display into whole units and meet whole pixels at least every
+  // five units.
+  using Scales = std::vector<uint32_t>;
+  check("1920x1080 is offered 100% to 400% in the steps that divide it",
+        offeredScales(1920, 1080) ==
+            Scales{120, 144, 150, 160, 180, 192, 200, 240, 288, 300, 320, 360, 400, 450, 480});
+  check("2560x1600 is offered 160% and 166 2/3% but not 150% or 175%",
+        offeredScales(2560, 1600) == Scales{120, 150, 160, 192, 200, 240, 300, 320, 384, 400, 480});
+  check("3456x2234 divides only at 100% and 200%", offeredScales(3456, 2234) == Scales{120, 240});
+  check("1366x768 too", offeredScales(1366, 768) == Scales{120, 240});
+  check("a display with no size is offered nothing", offeredScales(0, 0).empty());
+  check("a display's density comes from its diagonal",
+        std::lround(*pixelsPerInch(3840, 2160, 597, 336)) == 163);
 
   constexpr uint32_t kSystem = 150;
   check("a display takes its own setting",

@@ -213,8 +213,9 @@ compositor keeps that for the set of displays connected. Below the picture each 
 connector, whether it is built in or in use, a Resolution drop-down of the modes it
 offers, each that the display's driver says it sends with its color subsampled marked "(subsampled
 color)" (`subsampled` in `OutputMode`, [display.capnp](../../drivers/display.capnp)), and a Scale
-drop-down of the scales `system.display`'s schema presets, which write its entry
-in `system.display.displays`, by identity
+drop-down of the scales the compositor offers it at its mode (`scales` in `OutputUse`), each named
+with how many logical units an inch of the display holds at it where its EDID gives its size, as
+"160% (142 ppi)", which write its entry in `system.display.displays`, by identity
 ([windows.md](../../services/windows.md#coordinates-and-scaling)), and a Color drop-down:
 Automatic, which is what its EDID says, sRGB, Display P3, Adobe RGB, and the ICC profiles found in
 `/User/Color` and `/Desktop/Color`, which writes its `color` there; below it, what the compositor

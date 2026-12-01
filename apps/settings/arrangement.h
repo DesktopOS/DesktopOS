@@ -57,6 +57,11 @@ struct ShownDisplay {
   uint16_t srgbCoverage = 0;
   uint16_t displayP3Coverage = 0;
   std::string colorChosen;
+  // The picture's size its EDID gives, zero where it gives none, and the scales offered it at its
+  // mode, in 120ths, as Compositor.outputs reports them.
+  uint32_t widthMillimeters = 0;
+  uint32_t heightMillimeters = 0;
+  std::vector<uint32_t> scales;
 
   // What the page calls it: its EDID's name, "Built-in display" for one without, and otherwise
   // its connector's name.
@@ -69,7 +74,7 @@ struct ShownDisplay {
 };
 
 // How the displays in use are drawn in a control's bounds: scaled by `factor` to fit inside its
-// margin, their extent centred, so that (x, y) in logical units is at (originX + x * factor,
+// margin, their extent centered, so that (x, y) in logical units is at (originX + x * factor,
 // originY + y * factor).
 struct ArrangementFit {
   float factor = 0;
