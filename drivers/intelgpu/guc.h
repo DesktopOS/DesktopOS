@@ -9,6 +9,7 @@
 #pragma once
 #include "ct.h"
 #include "gt.h"
+#include "gt_setup.h"
 #include "guc_abi.h"
 #include "guc_firmware.h"
 #include "memory.h"
@@ -45,9 +46,10 @@ public:
   base::Async<bool> loadMinimal();
 
   // The full load, as xe_uc_load_hw makes it after the GT is set up: the GuC reset, the full ADS
-  // (the engines, their register lists, the golden contexts' places, the workaround KLVs), the
-  // parameters with SLPC and the scheduler, and the upload. Every domain must be awake.
-  base::Async<bool> loadFull();
+  // (the engines, their register lists, the golden contexts' places, the page fault queues, the
+  // workaround KLVs), the parameters with SLPC and the scheduler, and the upload, for the GT
+  // `facts` describe and `setup` sets up, which must outlive the GuC. Every domain must be awake.
+  base::Async<bool> loadFull(const gt::Facts &facts, const gt::Setup &setup);
 
   // Sends a request over the message registers and waits for its answer, as
   // xe_guc_mmio_send_recv does, retrying while the GuC asks. The answer's DATA0 on success,
@@ -110,6 +112,9 @@ private:
   std::unique_ptr<Buffer> ctb_;
   std::unique_ptr<Buffer> slpc_;
   std::unique_ptr<Buffer> scratch_;
+  std::unique_ptr<Buffer> faultQueues_;
+  const gt::Facts *facts_ = nullptr;
+  const gt::Setup *setup_ = nullptr;
   std::unique_ptr<Buffer> hwconfigBuffer_;
   std::unique_ptr<CommandTransport> transport_;
   std::vector<uint32_t> hwconfig_;

@@ -16,11 +16,15 @@ namespace desktop::intel_gpu {
 namespace {
 constexpr size_t kPage = 0x1000;
 
-// GGTT entries for system memory: present, and PAT index 2 in the two PAT bits a GGTT entry has
-// from graphics 12.70 (xelpg_ggtt_pte_flags).
+// GGTT entries for system memory: present, and PAT index 2 (or 3, uncached) in the two PAT bits a
+// GGTT entry has from graphics 12.70 (xelpg_ggtt_pte_flags). The GPU does not snoop the processor's
+// caches for uncached pages, so the processor writes such a buffer back, or invalidates it, around
+// the GPU's use.
 constexpr uint64_t kPresent = 1u << 0;
+constexpr uint64_t kPat0 = uint64_t{1} << 52;
 constexpr uint64_t kPat1 = uint64_t{1} << 53;
 constexpr uint64_t kSystemFlags = kPresent | kPat1;
+constexpr uint64_t kUncachedFlags = kPresent | kPat1 | kPat0;
 
 // GFX_FLSH_CNTL, which empties the write buffer GGTT updates pass through.
 constexpr uint32_t kGfxFlush = 0x101008;
@@ -64,12 +68,12 @@ void Ggtt::release(uint32_t address, size_t size) {
   }
 }
 
-void Ggtt::map(uint32_t address, const std::vector<uint64_t> &pages) {
+void Ggtt::map(uint32_t address, const std::vector<uint64_t> &pages, bool uncached) {
   // The processor's writes to the buffer before the entries that let the GPU see it.
   std::atomic_thread_fence(std::memory_order_seq_cst);
   for (size_t page = 0; page < pages.size(); ++page) {
     mmio_.write64(reg::kGgtt + static_cast<uint32_t>((address / kPage + page) * 8),
-                  pages[page] | kSystemFlags);
+                  pages[page] | (uncached ? kUncachedFlags : kSystemFlags));
   }
   flush();
 }
@@ -97,22 +101,53 @@ std::unique_ptr<Buffer> Memory::allocate(size_t size, const char *name) {
   buffer->addresses_.resize(size / kPage);
   try {
     buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
-    buffer->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
-    buffer->bytes_ = reinterpret_cast<uint8_t *>(
-        buffer->mapping_.map(buffer->pages_, size, MemoryPermissions::kReadWrite,
-                             MemoryCache::kWriteBack, 0, buffer->mapping_.start()));
   } catch (const std::exception &thrown) {
     base::logError("Could not allocate %zu KiB for the GPU's %s: %s.", size >> 10, name,
                    thrown.what());
     return nullptr;
   }
-  auto ggtt = ggtt_.reserve(size);
+  return place(std::move(buffer), name, false);
+}
+
+std::unique_ptr<Buffer> Memory::allocateContiguous(size_t size, const char *name, bool uncached) {
+  size = (size + kPage - 1) & ~(kPage - 1);
+  auto buffer = std::make_unique<Buffer>();
+  buffer->size_ = size;
+  buffer->addresses_.resize(size / kPage);
+  try {
+    uint64_t address = 0;
+    buffer->pages_ = device_.allocateContiguous(size, 0, address);
+    for (size_t page = 0; page < buffer->addresses_.size(); ++page) {
+      buffer->addresses_[page] = address + page * kPage;
+    }
+  } catch (const std::exception &thrown) {
+    base::logError("Could not allocate %zu KiB of contiguous memory for the GPU's %s: %s.",
+                   size >> 10, name, thrown.what());
+    return nullptr;
+  }
+  return place(std::move(buffer), name, uncached);
+}
+
+// Maps a buffer's pages into the driver, write-back (the kernel maps the machine's memory no other
+// way), and into the GGTT.
+std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char *name,
+                                      bool uncached) {
+  try {
+    buffer->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, buffer->size_);
+    buffer->bytes_ = reinterpret_cast<uint8_t *>(
+        buffer->mapping_.map(buffer->pages_, buffer->size_, MemoryPermissions::kReadWrite,
+                             MemoryCache::kWriteBack, 0, buffer->mapping_.start()));
+  } catch (const std::exception &thrown) {
+    base::logError("Could not map the GPU's %s: %s.", name, thrown.what());
+    return nullptr;
+  }
+  auto ggtt = ggtt_.reserve(buffer->size_);
   if (!ggtt) {
-    base::logError("The GGTT has no room for the GPU's %s (%zu KiB).", name, size >> 10);
+    base::logError("The GGTT has no room for the GPU's %s (%zu KiB).", name, buffer->size_ >> 10);
     return nullptr;
   }
   buffer->ggtt_ = *ggtt;
-  ggtt_.map(*ggtt, buffer->addresses_);
+  ggtt_.map(*ggtt, buffer->addresses_, uncached);
   return buffer;
 }
 } // namespace desktop::intel_gpu

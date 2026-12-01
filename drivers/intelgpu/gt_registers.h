@@ -41,12 +41,14 @@ constexpr uint32_t forcewakeAckVebox(unsigned n) { return 0xd70 + n * 4; }
 inline constexpr uint32_t kForcewakeGsc = 0xa618;
 inline constexpr uint32_t kForcewakeAckGsc = 0xdf8;
 inline constexpr uint32_t kForcewakeKernel = 1u << 0;
-// The domains, as bits of a set.
+// The domains, as bits of a set: the GT's, render's, each decode and enhancement engine's, and
+// the GSC's.
 inline constexpr uint32_t kDomainGt = 1u << 0;
 inline constexpr uint32_t kDomainRender = 1u << 1;
-inline constexpr uint32_t kDomainVdbox0 = 1u << 2;
-inline constexpr uint32_t kDomainVebox0 = 1u << 3;
-inline constexpr uint32_t kDomainGsc = 1u << 4;
+constexpr uint32_t domainVdbox(unsigned n) { return 1u << (2 + n); }
+constexpr uint32_t domainVebox(unsigned n) { return 1u << (10 + n); }
+inline constexpr uint32_t kDomainGsc = 1u << 14;
+inline constexpr unsigned kDomains = 15;
 
 // Multicast/replicated registers: the semaphore shared with firmware, taken by a read returning 1
 // and given back by writing 1, and the selector that steers a unicast access.
@@ -171,6 +173,7 @@ inline constexpr uint32_t kGucIdleFlowDisable = 1u << 31;
 inline constexpr uint32_t kGdrst = 0x941c;
 inline constexpr uint32_t kGdrstGuc = 1u << 3;
 inline constexpr uint32_t kGucMiaInReset = 1u << 0;
+inline constexpr uint32_t kCcsMode = 0x14804;
 inline constexpr uint32_t kDistDoorbellsPopulated = 0xd08; // DIST_DBS_POPULATED
 constexpr unsigned doorbellsPerSqidi(uint32_t value) { return (value >> 16) & 0xff; }
 
@@ -207,7 +210,10 @@ inline constexpr uint32_t kRcs0InterruptMask = 0x190090;
 inline constexpr uint32_t kBcsInterruptMask = 0x1900a0;
 inline constexpr uint32_t kVcs01InterruptMask = 0x1900a8;
 inline constexpr uint32_t kVcs23InterruptMask = 0x1900ac;
+inline constexpr uint32_t kVcs45InterruptMask = 0x1900b0;
+inline constexpr uint32_t kVcs67InterruptMask = 0x1900b4;
 inline constexpr uint32_t kVecs01InterruptMask = 0x1900d0;
+inline constexpr uint32_t kVecs23InterruptMask = 0x1900d4;
 inline constexpr uint32_t kHeci2InterruptMask = 0x1900e4;
 inline constexpr uint32_t kGucInterruptMask = 0x1900e8; // GUC_SG_INTR_MASK
 inline constexpr uint32_t kGpmInterruptMask = 0x1900ec;
@@ -215,6 +221,9 @@ inline constexpr uint32_t kCryptoInterruptMask = 0x1900f0;
 inline constexpr uint32_t kGscInterruptMask = 0x1900f4;
 inline constexpr uint32_t kCcs01InterruptMask = 0x190100;
 inline constexpr uint32_t kCcs23InterruptMask = 0x190104;
+inline constexpr uint32_t kBcs12InterruptMask = 0x190110;
+inline constexpr uint32_t kBcs34InterruptMask = 0x190114;
+inline constexpr uint32_t kBcs56InterruptMask = 0x190118;
 inline constexpr uint32_t kBcs78InterruptMask = 0x19011c;
 // The two engines' halves of an enable or mask register, and what an engine raises.
 constexpr uint32_t engine1(uint32_t bits) { return bits << 16; }

@@ -23,18 +23,22 @@ constexpr auto kSemaphoreTimeout = 10us;
 } // namespace
 
 Gt::Forcewake Gt::domain(unsigned bit) {
-  switch (bit) {
-  case 0:
+  static constexpr const char *kVdbox[] = {"VDBOX0", "VDBOX1", "VDBOX2", "VDBOX3",
+                                           "VDBOX4", "VDBOX5", "VDBOX6", "VDBOX7"};
+  static constexpr const char *kVebox[] = {"VEBOX0", "VEBOX1", "VEBOX2", "VEBOX3"};
+  if (bit == 0) {
     return {gt::kForcewakeGt, gt::kForcewakeAckGt, "GT"};
-  case 1:
-    return {gt::kForcewakeRender, gt::kForcewakeAckRender, "render"};
-  case 2:
-    return {gt::forcewakeVdbox(0), gt::forcewakeAckVdbox(0), "VDBOX0"};
-  case 3:
-    return {gt::forcewakeVebox(0), gt::forcewakeAckVebox(0), "VEBOX0"};
-  default:
-    return {gt::kForcewakeGsc, gt::kForcewakeAckGsc, "GSC"};
   }
+  if (bit == 1) {
+    return {gt::kForcewakeRender, gt::kForcewakeAckRender, "render"};
+  }
+  if (bit < 10) {
+    return {gt::forcewakeVdbox(bit - 2), gt::forcewakeAckVdbox(bit - 2), kVdbox[bit - 2]};
+  }
+  if (bit < 14) {
+    return {gt::forcewakeVebox(bit - 10), gt::forcewakeAckVebox(bit - 10), kVebox[bit - 10]};
+  }
+  return {gt::kForcewakeGsc, gt::kForcewakeAckGsc, "GSC"};
 }
 
 bool Gt::wake(uint32_t domains) {
@@ -90,13 +94,13 @@ void Gt::multicastWrite(uint32_t reg, uint32_t value) {
   write(gt::kSteerSemaphore, 1);
 }
 
-uint32_t Gt::unicastReadAny(uint32_t reg) {
+uint32_t Gt::unicastRead(uint32_t reg, uint8_t group, uint8_t instance) {
   if (!spin(gt::kSteerSemaphore, 1, 1, kSemaphoreTimeout)) {
     base::logWarning("%s: the steering semaphore was not free; reading %05x without it.", name(),
                      reg);
   }
   // rw_with_mcr_steering leaves the selector multicast for reads.
-  write(gt::kMcrSelector, gt::mcrSteer(0, 0) | gt::kMcrMulticast);
+  write(gt::kMcrSelector, gt::mcrSteer(group, instance) | gt::kMcrMulticast);
   auto value = read(reg);
   write(gt::kSteerSemaphore, 1);
   return value;
@@ -105,7 +109,8 @@ uint32_t Gt::unicastReadAny(uint32_t reg) {
 void Gt::apply(const gt::Setting &setting) {
   uint32_t current = 0;
   if (setting.needsRead()) {
-    current = setting.mcr ? unicastReadAny(setting.reg) : read(setting.reg);
+    current =
+        setting.mcr ? unicastRead(setting.reg, setting.group, setting.instance) : read(setting.reg);
   }
   auto value = setting.value(current);
   if (setting.mcr) {

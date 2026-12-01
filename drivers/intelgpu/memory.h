@@ -70,9 +70,10 @@ public:
   std::optional<uint32_t> reserve(size_t size);
   void release(uint32_t address, size_t size);
 
-  // Points the pages at `address` on `pages`, with the flags of system memory at PAT index 2, and
-  // makes the update visible: the write buffer emptied and every GT's TLB invalidated.
-  void map(uint32_t address, const std::vector<uint64_t> &pages);
+  // Points the pages at `address` on `pages`, with the flags of system memory at PAT index 2, or 3
+  // (uncached) where `uncached` says so, and makes the update visible: the write buffer emptied and
+  // every GT's TLB invalidated.
+  void map(uint32_t address, const std::vector<uint64_t> &pages, bool uncached = false);
   void unmap(uint32_t address, size_t size);
 
   // What invalidates a GT's GGTT translations, one per GT, run after each update.
@@ -97,10 +98,15 @@ public:
 
   // Null after logging why, naming the buffer `name`.
   std::unique_ptr<Buffer> allocate(size_t size, const char *name);
+  // The same as one run of device addresses, which the GPU reaches uncached where `uncached` says
+  // so, as XE_BO_FLAG_NEEDS_UC buffers are.
+  std::unique_ptr<Buffer> allocateContiguous(size_t size, const char *name, bool uncached);
 
   Ggtt &ggtt() { return ggtt_; }
 
 private:
+  std::unique_ptr<Buffer> place(std::unique_ptr<Buffer> buffer, const char *name, bool uncached);
+
   base::DeviceRef device_;
   Ggtt &ggtt_;
 };

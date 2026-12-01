@@ -68,7 +68,7 @@ std::array<uint32_t, guc::kParameterCount> GucParameters::values() const {
                                guc::logCrashDump(guc::kLogCrashDump / kPage - 1) |
                                guc::logEventData(guc::kLogEventData / kPage - 1) |
                                guc::logStateCapture(guc::kLogStateCapture / (1024 * 1024) - 1);
-  values[guc::kParameterWorkarounds] = (full && compute) ? guc::kWorkaroundDualQueue : 0;
+  values[guc::kParameterWorkarounds] = full ? workarounds : 0;
   values[guc::kParameterFeatures] = full ? guc::kFeatureSlpc | guc::kFeatureLiteRestore : 0;
   values[guc::kParameterDebug] = guc::kDebugLogDisabled;
   values[guc::kParameterAds] = guc::adsParameter(adsAddress);

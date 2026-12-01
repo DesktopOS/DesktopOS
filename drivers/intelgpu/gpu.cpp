@@ -32,12 +32,17 @@ constexpr unsigned kLoggedEngineInterrupts = 16;
 unsigned version(uint32_t id) { return gt::gmdArch(id) * 100 + gt::gmdRelease(id); }
 
 // Every domain a GT has: the GT's own and its engines'.
-uint32_t allDomains(const Gt &gt) {
+uint32_t allDomains(const gt::Setup &setup) {
   uint32_t domains = gt::kDomainGt;
-  for (const auto &engine : gt::engines(gt.media())) {
+  for (const auto &engine : setup.engines) {
     domains |= engine.domain;
   }
   return domains;
+}
+
+// xe's stepping names, from GMD_ID's revision: A0 is 0, majors four apart.
+std::string stepping(unsigned revision) {
+  return std::string(1, static_cast<char>('A' + revision / 4)) + std::to_string(revision % 4);
 }
 } // namespace
 
@@ -161,13 +166,15 @@ base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
   if (!gt.wake(Gt::kDomainGt)) {
     co_return false;
   }
-  bool done = setUp(gt);
-  auto domains = allDomains(gt);
+  bool done = readFacts(gt) && setUp(gt);
+  auto index = gt.media() ? 1 : 0;
+  auto domains = allDomains(setups_[index]);
   if (done) {
     done = gt.wake(domains);
     if (done) {
-      done = (co_await guc.loadFull()) && (co_await guc.enableCommunication()) &&
-             (co_await guc.configure()) && (co_await guc.startPowerManagement());
+      done = (co_await guc.loadFull(facts_[index], setups_[index])) &&
+             (co_await guc.enableCommunication()) && (co_await guc.configure()) &&
+             (co_await guc.startPowerManagement());
       gt.release(domains);
     }
   }
@@ -175,80 +182,150 @@ base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
   co_return done;
 }
 
-// What xe reads of a GT's fuses (xe_gt_topology_init, read_compute_fuses and read_media_fuses),
-// logged, with its engines checked against the ones this driver sets up.
-void Gpu::readTopology(Gt &gt) {
+// What xe reads of a GT to decide its engines and settings (xe_gt_topology_init, the hw engines'
+// fuses, its IP version and stepping), and what xe's rules make of it, logged. False after
+// logging where the rules have nothing for this GT.
+bool Gpu::readFacts(Gt &gt) {
+  auto index = gt.media() ? 1 : 0;
+  auto &facts = facts_[index];
+  auto id = gt.gmdId();
+  facts.media = gt.media();
+  facts.version = version(id);
+  facts.revision = gt::gmdRevision(id);
+  // The GSC's firmware is not loaded yet (G8 in drivers/xps13-proposal.md).
+  facts.gscFirmware = false;
   if (!gt.media()) {
-    auto geometry = gt.read(gt::kGeometryDssEnable);
-    auto compute = gt.read(gt::kComputeDssEnable);
-    auto eus = gt.read(gt::kEuEnable);
-    auto l3 = gt.read(gt::kL3BankEnable);
-    auto engines = gt::computeEngines(gt.read(gt::kFuse4));
-    base::logInfo("%s: DSS %x geometry, %x compute; EUs %x per DSS; L3 banks %x; compute engines "
-                  "%x (fuse3 %08x).",
-                  gt.name(), geometry, compute, eus, l3, engines, gt.read(gt::kMirrorFuse3));
-    if (engines != 1) {
-      base::logWarning("%s: the fuses give compute engines %x where the driver sets up ccs0 only.",
-                       gt.name(), engines);
+    for (unsigned n = 0; n < 3; ++n) {
+      facts.geometryDss[n] = gt.read(gt::geometryDssEnable(n));
+      facts.computeDss[n] = gt.read(gt::computeDssEnable(n));
     }
-    return;
+    facts.fuse3 = gt.read(gt::kMirrorFuse3);
+    facts.fuse4 = gt.read(gt::kFuse4);
+    facts.l3BankEnable = gt.read(gt::kL3BankEnable);
+    // dss_per_group: the hardware configuration's maximum subslices over its maximum slices, or
+    // xe's fallback where either is missing.
+    uint32_t slices = 0;
+    uint32_t subslices = 0;
+    if (auto entries = parseHwconfig(primaryGuc_->hwconfig())) {
+      for (const auto &entry : *entries) {
+        if ((entry.key == 1) && !entry.values.empty()) {
+          slices = entry.values[0];
+        } else if ((entry.key == 70) && !entry.values.empty()) {
+          subslices = entry.values[0];
+        }
+      }
+    }
+    facts.dssPerGroup = (slices && subslices) ? (subslices + slices - 1) / slices : 0;
+    if (!facts.dssPerGroup) {
+      base::logError("%s: the hardware configuration lacks its slice and subslice counts; steering "
+                     "by xe's fallback.",
+                     gt.name());
+    }
+  } else {
+    facts.mediaFuse = gt.read(gt::kMediaEngineFuses);
   }
-  auto fuse = gt.read(gt::kMediaEngineFuses);
-  base::logInfo("%s: video decode engines %x, enhancement engines %x.", gt.name(),
-                gt::decodeEngines(fuse), gt::enhanceEngines(fuse));
-  if ((gt::decodeEngines(fuse) != 1) || (gt::enhanceEngines(fuse) != 1)) {
-    base::logWarning("%s: the fuses differ from the vcs0 and vecs0 the driver sets up.", gt.name());
+
+  auto &setup = setups_[index] = gt::setUp(facts);
+  std::string engines;
+  for (const auto &engine : setup.engines) {
+    engines += std::string(engines.empty() ? "" : ", ") + engine.name;
   }
+  if (!gt.media()) {
+    base::logInfo("%s: graphics %u.%02u stepping %s; DSS %x geometry, %x compute, %u to a group; "
+                  "L3 banks %x on nodes %x; fuse4 %08x; engines %s.",
+                  gt.name(), facts.version / 100, facts.version % 100,
+                  stepping(facts.revision).c_str(), facts.geometryDss[0], facts.computeDss[0],
+                  facts.dssPerGroup, facts.l3BankEnable, facts.fuse3 >> 16, facts.fuse4,
+                  engines.c_str());
+  } else {
+    base::logInfo("%s: media %u.%02u stepping %s; engine fuses %08x; engines %s.", gt.name(),
+                  facts.version / 100, facts.version % 100, stepping(facts.revision).c_str(),
+                  facts.mediaFuse, engines.c_str());
+  }
+  if (!setup.problem.empty()) {
+    base::logError("%s: not set up: %s.", gt.name(), setup.problem.c_str());
+    return false;
+  }
+  return true;
 }
 
-// xe_irq_enable_hwe for the engines the driver sets up: user and flush interrupts enabled and
-// unmasked per engine. The GSC's and PXP's are left masked.
+// xe_irq_enable_hwe for the engines present: user and flush interrupts enabled and unmasked per
+// engine, a mask register serving a pair of instances. The GSC's and PXP's stay masked.
 void Gpu::enableEngineInterrupts(Gt &gt) {
   constexpr uint32_t kCommon = gt::kUserInterrupt | gt::kFlushComplete;
+  constexpr uint32_t kPair = ~(gt::engine1(kCommon) | gt::engine0(kCommon));
+  const auto &setup = setups_[gt.media() ? 1 : 0];
+  auto pairs = [this](uint32_t mask, std::initializer_list<uint32_t> registers, unsigned first) {
+    unsigned pair = 0;
+    for (auto reg : registers) {
+      if (mask & (3u << (first + 2 * pair))) {
+        mmio_.write(reg, kPair);
+      }
+      ++pair;
+    }
+  };
   if (!gt.media()) {
     mmio_.write(gt::kRenderCopyInterruptEnable, gt::engine1(kCommon) | gt::engine0(kCommon));
-    mmio_.write(gt::kCcsInterruptEnable, gt::engine1(kCommon));
+    auto compute = setup.mask(gt::kClassCompute);
+    if (compute) {
+      mmio_.write(gt::kCcsInterruptEnable, gt::engine1(kCommon));
+    }
     mmio_.write(gt::kRcs0InterruptMask, ~gt::engine1(kCommon));
     mmio_.write(gt::kBcsInterruptMask, ~gt::engine1(kCommon));
-    mmio_.write(gt::kBcs78InterruptMask, ~(gt::engine1(kCommon) | gt::engine0(kCommon)));
-    mmio_.write(gt::kCcs01InterruptMask, ~(gt::engine1(kCommon) | gt::engine0(kCommon)));
+    // BCS1 and up pair from 1 (BCS1_BCS2 ... BCS7_BCS8); the XPS 13 has BCS8.
+    pairs(setup.mask(gt::kClassCopy),
+          {gt::kBcs12InterruptMask, gt::kBcs34InterruptMask, gt::kBcs56InterruptMask,
+           gt::kBcs78InterruptMask},
+          1);
+    pairs(compute, {gt::kCcs01InterruptMask, gt::kCcs23InterruptMask}, 0);
     return;
   }
   mmio_.write(gt::kVcsVecsInterruptEnable, gt::engine1(kCommon) | gt::engine0(kCommon));
-  mmio_.write(gt::kVcs01InterruptMask, ~(gt::engine1(kCommon) | gt::engine0(kCommon)));
-  mmio_.write(gt::kVecs01InterruptMask, ~(gt::engine1(kCommon) | gt::engine0(kCommon)));
+  pairs(setup.mask(gt::kClassVideoDecode),
+        {gt::kVcs01InterruptMask, gt::kVcs23InterruptMask, gt::kVcs45InterruptMask,
+         gt::kVcs67InterruptMask},
+        0);
+  pairs(setup.mask(gt::kClassVideoEnhance), {gt::kVecs01InterruptMask, gt::kVecs23InterruptMask},
+        0);
 }
 
 // The part of xe_gt_init that programs the hardware before the GuC's full load, in the order of
-// xe's probe trace: the fuses, compression's coherence, the engines' interrupts, power gating,
-// then with every domain awake the GT's save-restore list, the MOCS, and each engine's list, status
-// page and idle delay. The GT domain is awake.
+// xe's probe trace: compression's coherence, the engines' interrupts, power gating, then with every
+// domain awake the GT's save-restore list, the MOCS, and each engine's list, status page and idle
+// delay. The GT domain is awake.
 bool Gpu::setUp(Gt &gt) {
-  readTopology(gt);
+  auto index = gt.media() ? 1 : 0;
+  const auto &facts = facts_[index];
+  const auto &setup = setups_[index];
+  auto coherence = gt::steering(facts, gt::kGamReqStreamControl);
   gt.multicastWrite(gt::kGamReqStreamControl,
-                    gt.unicastReadAny(gt::kGamReqStreamControl) | gt::kCompressionOneWayCoherent);
+                    gt.unicastRead(gt::kGamReqStreamControl, coherence.group, coherence.instance) |
+                        gt::kCompressionOneWayCoherent);
   if (gt.media()) {
     gt.modify(gt::kGamWalkControl, 0, gt::kCompressionOneWayCoherentWalk);
   } else {
+    auto walk = gt::steering(facts, gt::kGamWalkControl);
     gt.multicastWrite(gt::kGamWalkControl,
-                      gt.unicastReadAny(gt::kGamWalkControl) | gt::kCompressionOneWayCoherentWalk);
+                      gt.unicastRead(gt::kGamWalkControl, walk.group, walk.instance) |
+                          gt::kCompressionOneWayCoherentWalk);
   }
   enableEngineInterrupts(gt);
-  gt.write(gt::kPowergateEnable, gt.media() ? gt::kMediaPowergates : gt::kPrimaryPowergates);
+  gt.write(gt::kPowergateEnable, setup.powergates);
 
-  auto domains = allDomains(gt);
+  auto domains = allDomains(setup);
   if (!gt.wake(domains)) {
     return false;
   }
-  for (const auto &setting : gt::gtSettings(gt.media())) {
+  for (const auto &setting : setup.settings) {
     gt.apply(setting);
   }
   auto timestamp = gt::timestampPicoseconds(gt.read(gt::kRpmConfig0));
-  for (unsigned index = 0; index < gt::kMocs.size(); ++index) {
-    gt.write(gt::kGlobalMocs + index * 4, gt::kMocs[index]);
+  for (unsigned entry = 0; entry < gt::kMocs.size(); ++entry) {
+    gt.write(gt::kGlobalMocs + entry * 4, gt::kMocs[entry]);
   }
+  bool idleDelays = gt::workaround(facts, 16023105232) || gt::workaround(facts, 14025941587);
   bool done = true;
-  for (const auto &engine : gt::engines(gt.media())) {
+  for (const auto &engine : setup.engines) {
     for (const auto &setting : engine.settings) {
       gt.apply(setting);
     }
@@ -260,7 +337,8 @@ bool Gpu::setUp(Gt &gt) {
     gt.write(gt::ringHwsPga(engine.base), page->ggtt());
     statusPages_.push_back(std::move(page));
     gt::IdleDelay delay{};
-    if (gt::idleDelay(gt.read(gt::ringIdleDelay(engine.base)),
+    if (idleDelays &&
+        gt::idleDelay(gt.read(gt::ringIdleDelay(engine.base)),
                       gt.read(gt::ringPowerContextMaxCount(engine.base)), timestamp, delay)) {
       gt.write(gt::ringIdleDelay(engine.base), delay.value);
       base::logInfo("%s: %s's idle delay set to %u ns (below %u ns).", gt.name(), engine.name,
@@ -269,7 +347,12 @@ bool Gpu::setUp(Gt &gt) {
   }
   gt.release(domains);
   if (done) {
-    base::logInfo("%s: set up with %zu engines.", gt.name(), gt::engines(gt.media()).size());
+    size_t settings = setup.settings.size();
+    for (const auto &engine : setup.engines) {
+      settings += engine.settings.size();
+    }
+    base::logInfo("%s: set up with %zu engines and %zu register settings.", gt.name(),
+                  setup.engines.size(), settings);
   }
   return done;
 }

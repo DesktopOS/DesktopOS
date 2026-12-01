@@ -13,6 +13,7 @@
 #include <atomic>
 #include <base/clock.h>
 #include <base/log.h>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <iterator>
@@ -33,8 +34,6 @@ constexpr auto kReplyTimeout = 50ms;
 constexpr auto kBusyTimeout = 2s;
 // How many times a message the GuC asks to be sent again is sent before giving up.
 constexpr unsigned kRetries = 8;
-// The MOCS index the GuC's own accesses use on Xe2 and later (gt->mocs.uc_index).
-constexpr unsigned kUcMocsIndex = 3;
 
 const char *bootromProblem(unsigned bootrom) {
   switch (bootrom) {
@@ -102,7 +101,10 @@ bool Guc::allocate() {
   ctb_ = memory_.allocate(CommandTransport::kSize, "GuC command transport buffers");
   slpc_ = memory_.allocate(guc::kSlpcSharedDataSize, "SLPC shared data");
   scratch_ = memory_.allocate(4096, "GuC request data");
-  if (!log_ || !ads_ || !ctb_ || !slpc_ || !scratch_) {
+  // xe rounds the three queues up to a power of two, contiguous, uncached for the GPU.
+  faultQueues_ = memory_.allocateContiguous(std::bit_ceil(guc::kUmQueues * guc::kUmQueueSize),
+                                            "GuC page fault queues", true);
+  if (!log_ || !ads_ || !ctb_ || !slpc_ || !scratch_ || !faultQueues_) {
     return false;
   }
   transport_ = std::make_unique<CommandTransport>(executor_, gt_, *ctb_);
@@ -155,8 +157,8 @@ void Guc::populateMinimalAds() {
 // xe_guc_ads_populate for this GT's engines: the policies, which engines there are and their GuC
 // numbering, each engine's register list for the GuC to restore after resetting it, the places of
 // the golden contexts (recorded once submission works; until then an engine reset restores
-// zeros), the capture lists (empty: the GuC captures nothing at a hang), the doorbells, the
-// workaround KLVs and the private data.
+// zeros), the capture lists (empty: the GuC captures nothing at a hang), the page fault queues,
+// the doorbells, the workaround KLVs and the private data.
 void Guc::populateAds() {
   AdsLayout layout(firmware_.privateDataSize);
   std::memset(ads_->bytes(), 0, ads_->size());
@@ -168,33 +170,47 @@ void Guc::populateAds() {
   blob->policies.isValid = 1;
   std::memset(blob->systemInfo.mappingTable, guc::kInstancesPerClass,
               sizeof(blob->systemInfo.mappingTable));
-  auto engines = gt::engines(gt_.media());
-  for (const auto &engine : engines) {
+  for (const auto &engine : setup_->engines) {
     blob->systemInfo.engineEnabledMasks[engine.gucClass] |= 1u << engine.instance;
     blob->systemInfo.mappingTable[engine.gucClass][engine.logicalInstance] =
         static_cast<uint8_t>(engine.instance);
   }
 
-  // guc_mmio_reg_state_init: each engine's save-restore list, then RING_HWS_PGA, RING_IMR and,
-  // for Wa_16023105232 and Wa_14025941587, RING_IDLEDLY. Multicast registers are steered to
-  // group 0, instance 0, which is every steering target on the XPS 13's GTs.
+  // guc_mmio_reg_state_init: each engine's save-restore list, then RING_HWS_PGA, RING_IMR,
+  // CCS_MODE where several compute engines share the render reset domain, and, for
+  // Wa_16023105232 and Wa_14025941587, RING_IDLEDLY. Multicast registers name their steering.
+  bool idleDelay = gt::workaround(*facts_, 16023105232) || gt::workaround(*facts_, 14025941587);
+  bool ccsMode = std::popcount(setup_->mask(gt::kClassCompute)) > 1;
+  const gt::Engine *renderDomain = nullptr;
+  for (const auto &engine : setup_->engines) {
+    if ((engine.engineClass == gt::kClassRender) || (engine.engineClass == gt::kClassCompute)) {
+      renderDomain = &engine;
+      break;
+    }
+  }
   auto *registers = ads_->at<guc::MmioRegister>(layout.registerLists);
   size_t used = 0;
-  for (const auto &engine : engines) {
+  for (const auto &engine : setup_->engines) {
     size_t first = used;
-    auto add = [&](uint32_t reg, bool masked, bool mcr) {
-      registers[used++] = {.offset = reg,
-                           .value = 0,
-                           .flags = (masked ? guc::kRegisterMasked : 0) |
-                                    (mcr ? guc::kRegisterSteeringNeeded : 0),
-                           .mask = 0};
+    auto add = [&](uint32_t reg, uint32_t flags) {
+      registers[used++] = {.offset = reg, .value = 0, .flags = flags, .mask = 0};
     };
     for (const auto &setting : engine.settings) {
-      add(setting.reg, setting.masked, setting.mcr);
+      uint32_t flags = setting.masked ? guc::kRegisterMasked : 0;
+      if (setting.mcr) {
+        flags |= guc::kRegisterSteeringNeeded | guc::registerSteeringGroup(setting.group) |
+                 guc::registerSteeringInstance(setting.instance);
+      }
+      add(setting.reg, flags);
     }
-    add(gt::ringHwsPga(engine.base), false, false);
-    add(gt::ringImr(engine.base), false, false);
-    add(gt::ringIdleDelay(engine.base), false, false);
+    add(gt::ringHwsPga(engine.base), 0);
+    add(gt::ringImr(engine.base), 0);
+    if (ccsMode && (&engine == renderDomain)) {
+      add(gt::kCcsMode, 0);
+    }
+    if (idleDelay) {
+      add(gt::ringIdleDelay(engine.base), 0);
+    }
     blob->ads.registerStateList[engine.gucClass][engine.instance] = {
         .address =
             base + static_cast<uint32_t>(layout.registerLists + first * sizeof(guc::MmioRegister)),
@@ -227,22 +243,29 @@ void Guc::populateAds() {
     blob->ads.captureGlobal[index] = none;
   }
 
+  // guc_um_init_params: Xe2's graphics IP can take page faults, so xe gives each GuC its page
+  // fault, fault response and access counter queues, by physical and GGTT address.
+  for (unsigned queue = 0; queue < guc::kUmQueues; ++queue) {
+    auto offset = queue * guc::kUmQueueSize;
+    blob->umInitParams.queues[queue].baseDpa = faultQueues_->deviceAddress(offset);
+    blob->umInitParams.queues[queue].baseGgtt =
+        faultQueues_->ggtt() + static_cast<uint32_t>(offset);
+    blob->umInitParams.queues[queue].size = guc::kUmQueueSize;
+  }
+  blob->umInitParams.pageResponseTimeout = ~uint64_t{0};
+  blob->ads.umInitData = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, umInitParams));
+
   blob->systemInfo.genericGtSysinfo[guc::kSysinfoDoorbellsPerSqidi] =
       gt::doorbellsPerSqidi(gt_.read(gt::kDistDoorbellsPopulated)) + 1;
 
-  // guc_waklv_init for graphics 30.03 and media 30.02 on GuC 70.83, and multiple queues off.
-  std::vector<uint32_t> klvs;
-  if (!gt_.media()) {
-    klvs.insert(klvs.end(), {guc::klv(guc::kKlvClearRcsmAtCgpLateRestore, 1), 0xc40});
-    klvs.push_back(guc::klv(guc::kKlvBackToBackRcsEngineReset, 0));
+  // guc_waklv_init's KLVs, as xe's rules choose them for this GT and firmware.
+  auto klvs = gt::workaroundKlvs(*facts_, firmware_.version);
+  if (!klvs.empty()) {
+    std::memcpy(ads_->bytes() + layout.workaroundKlvs, klvs.data(), klvs.size() * 4);
+    blob->ads.workaroundKlvLow = base + static_cast<uint32_t>(layout.workaroundKlvs);
+    blob->ads.workaroundKlvHigh = 0;
+    blob->ads.workaroundKlvSize = static_cast<uint32_t>(klvs.size() * 4);
   }
-  klvs.push_back(guc::klv(guc::kKlvResetBbStackPointerOnVfSwitch, 0));
-  klvs.push_back(guc::klv(guc::kKlvClearIndirectRingStateIfIdle, 0));
-  klvs.insert(klvs.end(), {guc::klv(guc::kKlvDisableMultiQueue, 1), 1});
-  std::memcpy(ads_->bytes() + layout.workaroundKlvs, klvs.data(), klvs.size() * 4);
-  blob->ads.workaroundKlvLow = base + static_cast<uint32_t>(layout.workaroundKlvs);
-  blob->ads.workaroundKlvHigh = 0;
-  blob->ads.workaroundKlvSize = static_cast<uint32_t>(klvs.size() * 4);
 
   blob->ads.schedulerPolicies = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, policies));
   blob->ads.gtSystemInfo = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, systemInfo));
@@ -274,7 +297,8 @@ void Guc::writeParameters(const GucParameters &parameters) {
 base::Async<bool> Guc::transfer() {
   gt_.write(gt::kGucShimControl, gt::kGucEnableReadCacheLogic | gt::kGucEnableReadCacheForSram |
                                      gt::kGucEnableReadCacheForWopcm |
-                                     gt::kGucEnableMiaClockGating | gt::gucMocsIndex(kUcMocsIndex));
+                                     gt::kGucEnableMiaClockGating |
+                                     gt::gucMocsIndex(gt::kMocsUncached));
   gt_.write(gt::kGtPmConfig, gt::kGtDoorbellEnable);
   gt_.modify(gt::kPmInterruptMask, gt::kAratExpiredMask, 0);
   gt_.write(gt::uosRsaScratch(0), image_.ggtt() + firmware_.signatureOffset());
@@ -346,11 +370,12 @@ base::Async<bool> Guc::waitForReady() {
   co_return true;
 }
 
-// xe_guc_reset, with Wa_14025883347's wait for a running GuC's SRAM handling first, so the reset
-// does not cut a DMA short.
+// xe_guc_reset, with Wa_14025883347's wait for a running GuC's SRAM handling first where xe's rules
+// ask for it, so the reset does not cut a DMA short.
 base::Async<bool> Guc::reset() {
   auto status = gt_.read(gt::kGucStatus);
-  if (!(status & gt::kGucMiaInReset) && (gt_.read(gt::kBootHashCheck) & gt::kGucBootUkernelValid)) {
+  if (facts_ && gt::workaround(*facts_, 14025883347) && !(status & gt::kGucMiaInReset) &&
+      (gt_.read(gt::kBootHashCheck) & gt::kGucBootUkernelValid)) {
     gt_.modify(gt::kGucMaxIdleCount, 0, gt::kGucIdleFlowDisable);
     uint32_t last = 0;
     if (!(co_await gt_.poll(gt::kGucStatus, 0xff00, guc::kLoadReady << 8, 100ms, 1ms, &last))) {
@@ -383,7 +408,7 @@ base::Async<bool> Guc::upload(bool full) {
                            .deviceId = deviceId_,
                            .revision = revision_,
                            .full = full,
-                           .compute = !gt_.media()};
+                           .workarounds = full ? gt::gucWorkarounds(*facts_, *setup_) : 0};
   writeParameters(parameters);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (!(co_await transfer())) {
@@ -408,7 +433,9 @@ base::Async<bool> Guc::loadMinimal() {
   co_return co_await upload(false);
 }
 
-base::Async<bool> Guc::loadFull() {
+base::Async<bool> Guc::loadFull(const gt::Facts &facts, const gt::Setup &setup) {
+  facts_ = &facts;
+  setup_ = &setup;
   if (!(co_await reset())) {
     co_return false;
   }
@@ -417,7 +444,7 @@ base::Async<bool> Guc::loadFull() {
     co_return false;
   }
   base::logInfo("%s: the GuC's full load runs, with %zu engines.", gt_.name(),
-                gt::engines(gt_.media()).size());
+                setup.engines.size());
   co_return true;
 }
 

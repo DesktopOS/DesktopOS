@@ -240,15 +240,15 @@ amdgpu-shaped.
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Built 2026-11-30, untried on the laptop: the timing generator's VMAX stretched to the EDID's 30 Hz and a push per flip ([Variable refresh](intelgpu/README.md#variable-refresh)), `OutputMode`'s minimum refresh rate in the Display protocol, which the compositor asks for wherever a mode offers it, and pacing at each output's own refresh rate, or none with variable refresh ([displays.md](../services/displays.md)) | M |
 | G5a | Built 2026-12-01, untried on the laptop: each GT's identity, forcewake and PAT, the driver's GGTT and system memory, GuC 70.83.0 loaded minimally into both GTs as xe's first load does, the hardware configuration table read, and the command transport buffers enabled ([The GT](intelgpu/README.md#the-gt)) | M |
-| G5b | Built 2026-12-01, untried on the laptop: the MSI and the GT's interrupt tree, the command transport's requests and the GuC's messages, the fuses, the GT's and engines' save-restore lists as xe printed them on the laptop, MOCS, power gating, status pages and idle delays, the GuC's full load with the engines' register lists and workaround KLVs, its opt-in features and yield policy, SLPC within the fused range, and RC6 under the GuC ([The GT](intelgpu/README.md#the-gt)) | L |
+| G5b | Built 2026-12-01, untried on the laptop: the MSI and the GT's interrupt tree, the command transport's requests and the GuC's messages, the engines from the fuses and xe 7.4's rule tables for graphics 30.03 and media 30.02 (save-restore and context lists, steering, workarounds), MOCS, power gating, status pages and idle delays, the GuC's full load with the engines' register lists and workaround KLVs, its opt-in features and yield policy, SLPC within the fused range, and RC6 under the GuC ([The GT](intelgpu/README.md#the-gt)) | L |
 | G5c | Submission: logical ring contexts, registering and scheduling them through the GuC, the golden contexts recorded on each engine class, a fence per job, engine and GT resets | L |
 | G6 | Memory: per-context page tables, VM_BIND, PAT per mapping; compression after, since flat CCS needs its metadata cleared by the copy engine | L |
 | G7 | The xe native context (about 15 commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV and iris | L |
 | G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
 
 xe's reports for G5 and G6: about 74 registers in the save-and-restore lists of the
-two GTs and 22 workarounds applied in code rather than registers, which are ported from
-xe; default contexts complete for the copy, decode and enhancement engines, while the
+two GTs and 22 workarounds applied in code rather than registers, which come from xe's
+rule tables, ported and evaluated against each GT's fuses and stepping; default contexts complete for the copy, decode and enhancement engines, while the
 render and compute ones are recorded by running a fresh context once and saving it, as
 xe does; PAT index 2 write-back coherent, 3 uncached and 15 the display's compressed
 write-through; and SLPC running the render GT between 1000 and 2500 MHz and media between

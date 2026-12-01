@@ -223,7 +223,8 @@ alone.
    ([memory.cpp](memory.cpp)). Its GGTT addresses start at 48 MiB, above the display's surfaces and
    the WOPCM's 8 MiB the GuC cannot see through the GGTT, and stay below 0xfee00000, above which
    the GuC cannot reach. Each update empties the GGTT's write buffer and invalidates each GT's
-   GuC TLB through its descriptors.
+   GuC TLB through its descriptors. The GuCs' page fault queues are physically contiguous and
+   mapped at PAT index 3, uncached, as xe maps them.
 5. It takes the GPU's one MSI ([interrupts.cpp](interrupts.cpp)), first resetting the interrupt
    tree as `xe_irq_reset` does: every GT source disabled and masked, the PCU's and GU_MISC's
    blocks too, and the display's master enable off, since the display engine is polled. Each
@@ -249,19 +250,29 @@ alone.
    - The GuC's interrupt unmasked and its command transport ([ct.cpp](ct.cpp)) registered with six
      self-configuration KLVs and enabled (`CONTROL_CTB`): a descriptor for each direction, 16 KiB
      of requests to the GuC and 128 KiB from it.
-7. Then the GT's setup, in the order of xe's probe trace ([gt_setup.cpp](gt_setup.cpp)): the fuses
-   logged and checked against the engines the driver knows (rcs0, bcs0, bcs8 and ccs0; vcs0, vecs0
-   and gsccs0), compression's one-way coherence, the engines' user and flush interrupts, power
-   gating (render; media and VDBOX0's), and with every domain awake the GT's save-restore list, the
-   global MOCS, and each engine's list, a hardware status page and its idle delay (5 us, for
-   Wa_14025941587 and Wa_16023105232). The save-restore lists are the ones xe's debugfs printed on
-   the laptop, the outcome of its workaround, tuning and whitelist rules for these steppings, kept
-   as data rather than ported as rules.
-8. The GuC's full load: reset (waiting first for a running GuC's SRAM handling, Wa_14025883347),
-   then the full ADS: the engines and their GuC numbering, each engine's register list for the GuC
-   to restore after resetting it, the golden contexts' places, empty capture lists, the doorbells,
-   and the workaround KLVs xe sends on GuC 70.83 for these steppings with multiple queues off; and
-   the parameters with SLPC, lite restore and, on the primary GT, the dual queue workaround.
+7. Then the GT's setup ([gt_setup.cpp](gt_setup.cpp)), from what the GT reports of itself: its IP
+   version and stepping, and its fuses (the DSS, the L3 nodes and banks and the compute engines on
+   the primary GT; the decode and enhancement engines on the media GT), logged with the engines
+   they leave. The part of xe's rule tables (Linux 7.4-rc5) that can apply to graphics 30.03 and
+   media 30.02 is evaluated against them entry by entry, under xe's names: the engines present
+   (the GSC's only with its firmware, which the driver does not load), the GT's and each engine's
+   save-restore lists (workarounds, tunings, engine defaults and register whitelists), each
+   engine's context list, the steering of multicast registers, and the out-of-band workarounds the
+   code consults. Entries for other IP versions are not ported, and other versions are refused.
+   Then, in the order of xe's probe trace: compression's one-way coherence, the engines' user and
+   flush interrupts, power gating (render on the primary GT; media and each decode engine's on the
+   media GT), and with every domain awake the GT's list, the global MOCS, and each engine's list, a
+   hardware status page and its idle delay (5 us, for Wa_14025941587 and Wa_16023105232). The
+   host test checks the result for the laptop's fuses against the lists xe 7.2.15's debugfs printed
+   there, with what 7.4's rules add (`RING_PSMI_CTL` on every engine, `FF_SLICE_CS_CHICKEN1` on
+   rcs0).
+8. The GuC's full load: reset (waiting first for a running GuC's SRAM handling, where
+   Wa_14025883347 applies), then the full ADS: the engines and their GuC numbering, each engine's
+   register list for the GuC to restore after resetting it (multicast registers with their
+   steering), the golden contexts' places, empty capture lists, the page fault, fault response and
+   access counter queues (64 KiB each), the doorbells, and the workaround KLVs xe's rules give for
+   the GT and the firmware's version; and the parameters with SLPC, lite restore and the
+   workaround bits xe's rules give (the dual queue, on the GT with compute engines).
 9. Its communication again, then over the command transport the opt-in features (extended CAT
    error types, and on the primary GT dynamic context switch inhibition) and the primary GT's render
    and compute yield, each answered.
@@ -282,10 +293,11 @@ revision 0; device fd80 revision 1"; the GuC firmware 70.83.0; "GPU: interrupts 
 the WOPCM locked at [6144K, 832K), "the GuC started in N ms at 2500 MHz", the hardware
 configuration's attributes (under Linux, 49 of them: `[1]=1 [70]=2 [71]=8 ...`, in
 `intel-gpu-capture-20261130-085052/session/debugfs-gt0-hwconfig.txt`), the command transport
-enabled, the fuses (DSS 3, EUs ff, L3 banks 3, compute engines 1), "set up with 4 engines" and the
-idle delays, the full load, "took its features and policies over the command transport" with a
+enabled, what it read of the GT ("graphics 30.03 stepping A1; DSS 3 geometry, 3 compute, 2 to a
+group; L3 banks 3 on nodes 1; fuse4 00011231; engines rcs0, bcs0, bcs8, ccs0"), "set up with 4
+engines" and the idle delays, the full load, "took its features and policies over the command transport" with a
 count of interrupts above zero, and "SLPC runs" with its range; the same for GT1 at
-[5136K, 832K) and 1200 MHz without the table; and "GPU: both GTs are set up and their GuCs manage
+[5136K, 832K) and 1200 MHz without the table, with "engine fuses 00010001; engines vcs0, vecs0"; and "GPU: both GTs are set up and their GuCs manage
 their power". A failure names the step and, for the GuC's start, its status decoded. With the GuC
 managing RC6, `battery --package` should show the graphics energy counter move and idle power not
 rise.

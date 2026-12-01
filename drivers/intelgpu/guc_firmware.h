@@ -52,8 +52,8 @@ struct GucParameters {
   uint8_t revision = 0;
   // The full load's, with the scheduler and SLPC; the minimal one's otherwise.
   bool full = false;
-  // The primary GT has compute engines, which want the dual queue workaround.
-  bool compute = false;
+  // The workaround parameter's bits, for the full load (guc_ctl_wa_flags).
+  uint32_t workarounds = 0;
 
   std::array<uint32_t, guc::kParameterCount> values() const;
 };

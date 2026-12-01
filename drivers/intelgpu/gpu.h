@@ -8,10 +8,12 @@
  **********************************************************/
 #pragma once
 #include "gt.h"
+#include "gt_setup.h"
 #include "guc.h"
 #include "interrupts.h"
 #include "memory.h"
 
+#include <array>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/pageset.h>
@@ -41,7 +43,7 @@ private:
   base::Async<bool> loadMinimal(Gt &gt, Guc &guc);
   base::Async<bool> loadFull(Gt &gt, Guc &guc);
   bool setUp(Gt &gt);
-  void readTopology(Gt &gt);
+  bool readFacts(Gt &gt);
   void enableEngineInterrupts(Gt &gt);
   void onInterrupt(const Interrupts::Source &source);
 
@@ -63,6 +65,9 @@ private:
   std::unique_ptr<Buffer> image_;
   std::unique_ptr<Guc> primaryGuc_;
   std::unique_ptr<Guc> mediaGuc_;
+  // What each GT reports of itself and what xe's rules set up from it: the primary GT's first.
+  std::array<gt::Facts, 2> facts_;
+  std::array<gt::Setup, 2> setups_;
   // Each engine's hardware status page, which RING_HWS_PGA names.
   std::vector<std::unique_ptr<Buffer>> statusPages_;
   unsigned loggedEngineInterrupts_ = 0;

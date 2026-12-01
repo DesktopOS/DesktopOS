@@ -59,6 +59,12 @@ constexpr uint32_t logEventData(uint32_t units) { return (units & 0xf) << 6; }
 constexpr uint32_t logStateCapture(uint32_t units) { return (units & 0x3) << 10; }
 
 inline constexpr uint32_t kWorkaroundDualQueue = 1u << 11;
+inline constexpr uint32_t kWorkaroundContextIsolation = 1u << 15;
+inline constexpr uint32_t kWorkaroundHoldCcsSwitchout = 1u << 17;
+inline constexpr uint32_t kWorkaroundPollCs = 1u << 18;
+inline constexpr uint32_t kWorkaroundRcsRegistersInCcsList = 1u << 21;
+inline constexpr uint32_t kWorkaroundTscCheckOnRc6 = 1u << 22;
+inline constexpr uint32_t kWorkaroundSaveRestoreMcfgAtMc6 = 1u << 25;
 inline constexpr uint32_t kFeatureSlpc = 1u << 2;
 inline constexpr uint32_t kFeatureLiteRestore = 1u << 4;
 inline constexpr uint32_t kDebugLogDisabled = 1u << 6;
@@ -113,12 +119,6 @@ inline constexpr uint16_t kKlvOptInDynamicInhibitContextSwitch = 0x4003;
 inline constexpr uint16_t kKlvRenderComputeYield = 0x1001;
 inline constexpr uint32_t kRenderComputeYieldMilliseconds = 80;
 inline constexpr uint32_t kRenderComputeYieldPercent = 20;
-// Workaround and feature KLVs in the ADS.
-inline constexpr uint16_t kKlvDisableMultiQueue = 0x5001;
-inline constexpr uint16_t kKlvClearRcsmAtCgpLateRestore = 0x9008;
-inline constexpr uint16_t kKlvBackToBackRcsEngineReset = 0x9009;
-inline constexpr uint16_t kKlvResetBbStackPointerOnVfSwitch = 0x900b;
-inline constexpr uint16_t kKlvClearIndirectRingStateIfIdle = 0x900e;
 
 // SLPC: its events, parameters and states, and its shared data's layout (two pages: a header with
 // the global state, platform information, then the task state with the frequency limits).
@@ -270,4 +270,11 @@ struct MmioRegister {
 static_assert(sizeof(MmioRegister) == 16);
 inline constexpr uint32_t kRegisterMasked = 1u << 0;
 inline constexpr uint32_t kRegisterSteeringNeeded = 1u << 1;
+constexpr uint32_t registerSteeringGroup(uint32_t group) { return (group & 0x1f) << 12; }
+constexpr uint32_t registerSteeringInstance(uint32_t instance) { return (instance & 0xf) << 20; }
+
+// The page fault queues the UM init parameters describe: page faults, fault responses and access
+// counters, 64 KiB each.
+inline constexpr unsigned kUmQueues = 3;
+inline constexpr size_t kUmQueueSize = 64 * 1024;
 } // namespace desktop::intel_gpu::guc

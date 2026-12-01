@@ -28,14 +28,8 @@ class Gt {
 public:
   enum class Kind { kPrimary, kMedia };
 
-  // Forcewake domains, as bits.
-  enum Domain : uint32_t {
-    kDomainGt = gt::kDomainGt,
-    kDomainRender = gt::kDomainRender,
-    kDomainVdbox0 = gt::kDomainVdbox0,
-    kDomainVebox0 = gt::kDomainVebox0,
-    kDomainGsc = gt::kDomainGsc,
-  };
+  // The GT's own forcewake domain; the others are gt::kDomain* and gt::domainVdbox/Vebox.
+  static constexpr uint32_t kDomainGt = gt::kDomainGt;
 
   Gt(base::Executor &executor, const Mmio &mmio, Kind kind)
       : executor_(executor), mmio_(mmio), kind_(kind) {}
@@ -78,9 +72,9 @@ public:
   // Writes a multicast/replicated register's every instance, under the steering semaphore the GT's
   // firmware shares (xe_gt_mcr_multicast_write). The primary GT's PAT is one.
   void multicastWrite(uint32_t reg, uint32_t value);
-  // Reads a multicast/replicated register's instance in group 0, instance 0, which every steering
-  // range targets on the XPS 13's GTs (xe_gt_mcr_unicast_read_any).
-  uint32_t unicastReadAny(uint32_t reg);
+  // Reads a multicast/replicated register's instance in `group` and `instance`, which the
+  // register's steering gives (xe_gt_mcr_unicast_read_any).
+  uint32_t unicastRead(uint32_t reg, uint8_t group, uint8_t instance);
   // One save-restore setting, as xe's apply_one_mmio writes it: a masked register's selection,
   // a whole value, or a read-modify-write, multicast where the register is.
   void apply(const gt::Setting &setting);
@@ -104,6 +98,6 @@ private:
   base::Executor &executor_;
   const Mmio &mmio_;
   Kind kind_;
-  std::array<unsigned, 5> references_{};
+  std::array<unsigned, gt::kDomains> references_{};
 };
 } // namespace desktop::intel_gpu

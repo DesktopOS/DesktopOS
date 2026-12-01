@@ -17,13 +17,15 @@
 #include <fstream>
 #include <iterator>
 #include <span>
+#include <string>
 #include <vector>
 
 // The GT's arithmetic, checked against what Linux 7.2.15's xe wrote on the XPS 13 when it bound the
-// GPU on 2026-11-29 (intel-gpu-capture-20261129-200419's probe trace): the PAT, the GuC's
-// parameters for the addresses xe chose, and its messages; the save-restore lists, given what xe
-// read before each write; the engines' interrupts, idle delays and MOCS; and the vendored GuC
-// firmware's header.
+// GPU on 2026-11-29 (intel-gpu-capture-20261129-200419's probe trace and debugfs): the PAT, the
+// GuC's parameters for the addresses xe chose, and its messages; what xe's rules (as of 7.4-rc5)
+// make of the laptop's fuses: its engines, the save-restore and context lists, given what xe read
+// before each write, the steering, the GuC's workarounds and power gating; the engines'
+// interrupts, idle delays and MOCS; and the vendored GuC firmware's header.
 using namespace desktop::intel_gpu;
 
 namespace {
@@ -60,15 +62,33 @@ void testPat() {
   equal(gt::patIndex(31), uint32_t{0x48a4}, "PAT index 31's register");
 }
 
+// What the XPS 13's GTs reported: graphics 30.03 A1 with two DSS, one compute engine, one L3 node
+// of two banks; media 30.02 A0 with VCS0 and VECS0.
+gt::Facts primaryFacts() {
+  return {.version = 3003,
+          .revision = 1,
+          .geometryDss = {3, 0, 0},
+          .computeDss = {3, 0, 0},
+          .fuse3 = 0x100f0,
+          .fuse4 = 0x11231,
+          .l3BankEnable = 3,
+          .dssPerGroup = 2};
+}
+gt::Facts mediaFacts() {
+  return {.media = true, .version = 3002, .revision = 0, .mediaFuse = 0x10001};
+}
+
 // xe's SOFT_SCRATCH writes: the log at 0xa5a000 and the ADS at 0xb6f000 on GT0, the log at
 // 0x1e13000 and the ADS at 0x1f28000 on GT1, device fd80 revision 1. The minimal loads' are from
 // the probe trace; the full loads' from xe_guc_init_post_hwconfig's log in the same capture.
 void testParameters() {
+  auto primarySetup = gt::setUp(primaryFacts());
+  auto mediaSetup = gt::setUp(mediaFacts());
   GucParameters primary{.logAddress = 0xa5a000,
                         .adsAddress = 0xb6f000,
                         .deviceId = 0xfd80,
                         .revision = 1,
-                        .compute = true};
+                        .workarounds = gt::gucWorkarounds(primaryFacts(), primarySetup)};
   auto minimal = primary.values();
   constexpr std::array<uint32_t, 6> kMinimal = {0x00a5a3f7, 0, 0, 0x40, 0x16de, 0xfd800001};
   for (unsigned index = 0; index < kMinimal.size(); ++index) {
@@ -86,7 +106,8 @@ void testParameters() {
                       .adsAddress = 0x1f28000,
                       .deviceId = 0xfd80,
                       .revision = 1,
-                      .full = true};
+                      .full = true,
+                      .workarounds = gt::gucWorkarounds(mediaFacts(), mediaSetup)};
   auto values = media.values();
   equal(values[guc::kParameterLog], uint32_t{0x01e133f7}, "GT1's log parameter");
   equal(values[guc::kParameterWorkarounds], uint32_t{0}, "GT1's workarounds");
@@ -180,14 +201,50 @@ void checkSettings(std::span<const gt::Setting> settings, std::span<const Writte
   }
 }
 
+// The names of a setup's engines, in order.
+std::string names(const gt::Setup &setup) {
+  std::string names;
+  for (const auto &engine : setup.engines) {
+    names += std::string(names.empty() ? "" : " ") + engine.name;
+  }
+  return names;
+}
+
+void checkNames(const gt::Setup &setup, const char *expected, const char *what) {
+  auto actual = names(setup);
+  if (actual != expected) {
+    std::fprintf(stderr, "FAIL: %s: %s, expected %s\n", what, actual.c_str(), expected);
+    ++failures;
+  }
+}
+
+void checkEngine(const gt::Setup &setup, unsigned engineClass, unsigned instance,
+                 std::span<const Written> written, const char *what) {
+  auto *engine = setup.find(engineClass, instance);
+  check(engine, what);
+  if (engine) {
+    checkSettings(engine->settings, written, what);
+  }
+}
+
+// The lists are xe 7.2.15's debugfs dump with what 7.4's rules add to it: RING_PSMI_CTL (0x50 from
+// each engine's base) for Wa_16023105232 on every engine, and FF_SLICE_CS_CHICKEN1 (0x20e0) on
+// rcs0 for FtrPerCtxtPreemptionGranularityControl.
 void testSettings() {
+  auto primary = gt::setUp(primaryFacts());
+  auto media = gt::setUp(mediaFacts());
+  check(primary.problem.empty() && media.problem.empty(), "the laptop's GTs are set up");
+  checkNames(primary, "rcs0 bcs0 bcs8 ccs0", "GT0's engines");
+  // gsccs0 needs the GSC's firmware, which the driver does not load.
+  checkNames(media, "vcs0 vecs0", "GT1's engines");
+
   constexpr Written kPrimaryGt[] = {{0x4148, 0xf, 0x0},
                                     {0x8828, 0x800000, 0x800000},
                                     {0xb104, 0x8004440, 0x8104440},
                                     {0xb108, 0x20200000, 0x30200000},
                                     {0xb158, 0x1ff, 0x7f},
                                     {0xc50c, 0x10000, 0x10002}};
-  checkSettings(gt::gtSettings(false), kPrimaryGt, "GT0's save-restore list");
+  checkSettings(primary.settings, kPrimaryGt, "GT0's save-restore list");
   constexpr Written kMediaGt[] = {{0x4148, 0xf, 0x0},
                                   {0x82a8, 0x800000, 0x800000},
                                   {0xb604, 0x8004440, 0x8104440},
@@ -196,52 +253,165 @@ void testSettings() {
                                   {0xc50c, 0x10000, 0x10002},
                                   {0x1c3f10, 0x0, 0x400000},
                                   {0x1c3f1c, 0x0, 0x8}};
-  checkSettings(gt::gtSettings(true), kMediaGt, "GT1's save-restore list");
+  checkSettings(media.settings, kMediaGt, "GT1's save-restore list");
 
   constexpr Written kRcs0[] = {
-      {0x2098, 0, 0xffffffff}, {0x20c4, 0, 0x3f7e0306}, {0x20d4, 0, 0x800080},
-      {0x229c, 0, 0x80008},    {0x24d0, 0, 0x6210},     {0x24d4, 0, 0x62a8},
-      {0x24d8, 0, 0x5000dafc}, {0x24dc, 0, 0x5000db01}, {0x24e0, 0, 0x4000db1c},
-      {0xe194, 0, 0x400040},   {0xe4c4, 0, 0x400040},   {0xe530, 0, 0x400},
-      {0xe5f4, 0, 0x10001000}, {0x14800, 0, 0x10001}};
-  constexpr Written kBcs8[] = {{0x3ee098, 0, 0xffffffff},
+      {0x2050, 0, 0x10001000}, {0x2098, 0, 0xffffffff}, {0x20c4, 0, 0x3f7e0306},
+      {0x20d4, 0, 0x800080},   {0x20e0, 0, 0x40004000}, {0x229c, 0, 0x80008},
+      {0x24d0, 0, 0x6210},     {0x24d4, 0, 0x62a8},     {0x24d8, 0, 0x5000dafc},
+      {0x24dc, 0, 0x5000db01}, {0x24e0, 0, 0x4000db1c}, {0xe194, 0, 0x400040},
+      {0xe4c4, 0, 0x400040},   {0xe530, 0, 0x400},      {0xe5f4, 0, 0x10001000},
+      {0x14800, 0, 0x10001}};
+  constexpr Written kBcs8[] = {{0x3ee050, 0, 0x10001000},
+                               {0x3ee098, 0, 0xffffffff},
                                {0x3ee0c4, 0, 0x3f7e0306},
                                {0x3ee0d4, 0, 0x800080},
                                {0x3ee29c, 0, 0x80008}};
-  constexpr Written kCcs0[] = {{0x1a098, 0, 0xffffffff}, {0x1a0c4, 0, 0x3f7e0306},
-                               {0x1a0d4, 0, 0x800080},   {0x1a29c, 0, 0x80008},
-                               {0x1a4d0, 0, 0x5000dafc}, {0x1a4d4, 0, 0x5000db01},
-                               {0x1a4d8, 0, 0x4000db1c}};
+  constexpr Written kCcs0[] = {{0x1a050, 0, 0x10001000}, {0x1a098, 0, 0xffffffff},
+                               {0x1a0c4, 0, 0x3f7e0306}, {0x1a0d4, 0, 0x800080},
+                               {0x1a29c, 0, 0x80008},    {0x1a4d0, 0, 0x5000dafc},
+                               {0x1a4d4, 0, 0x5000db01}, {0x1a4d8, 0, 0x4000db1c}};
   constexpr Written kVcs0[] = {
-      {0x1c0098, 0, 0xffffffff}, {0x1c00c4, 0, 0x3f7e0306}, {0x1c029c, 0, 0x80008},
-      {0x1c04d0, 0, 0x5039319c}, {0x1c04d4, 0, 0x503931a1}, {0x1c04d8, 0, 0x403931d0},
-      {0x1c04dc, 0, 0x5039419c}, {0x1c04e0, 0, 0x503941a1}, {0x1c04e4, 0, 0x403941d0},
-      {0x1c04e8, 0, 0x5039499c}, {0x1c04ec, 0, 0x503949a1}, {0x1c04f0, 0, 0x403949d0}};
-  constexpr Written kGsccs0[] = {
-      {0x11a098, 0, 0xffffffff}, {0x11a0c4, 0, 0x3f7e0306}, {0x11a29c, 0, 0x80008}};
-  auto primary = gt::engines(false);
-  auto media = gt::engines(true);
-  equal(primary.size(), size_t{4}, "GT0's engines");
-  equal(media.size(), size_t{3}, "GT1's engines");
-  if ((primary.size() == 4) && (media.size() == 3)) {
-    checkSettings(primary[0].settings, kRcs0, "rcs0's list");
-    checkSettings(primary[2].settings, kBcs8, "bcs8's list");
-    checkSettings(primary[3].settings, kCcs0, "ccs0's list");
-    checkSettings(media[0].settings, kVcs0, "vcs0's list");
-    checkSettings(media[2].settings, kGsccs0, "gsccs0's list");
-    // Each list in ascending order, as the GuC's register lists are kept.
-    for (auto list : {primary, media}) {
-      for (const auto &engine : list) {
-        for (size_t index = 1; index < engine.settings.size(); ++index) {
-          check(engine.settings[index - 1].reg < engine.settings[index].reg,
-                "an engine's list ascends");
-        }
+      {0x1c0050, 0, 0x10001000}, {0x1c0098, 0, 0xffffffff}, {0x1c00c4, 0, 0x3f7e0306},
+      {0x1c029c, 0, 0x80008},    {0x1c04d0, 0, 0x5039319c}, {0x1c04d4, 0, 0x503931a1},
+      {0x1c04d8, 0, 0x403931d0}, {0x1c04dc, 0, 0x5039419c}, {0x1c04e0, 0, 0x503941a1},
+      {0x1c04e4, 0, 0x403941d0}, {0x1c04e8, 0, 0x5039499c}, {0x1c04ec, 0, 0x503949a1},
+      {0x1c04f0, 0, 0x403949d0}};
+  constexpr Written kGsccs0[] = {{0x11a050, 0, 0x10001000},
+                                 {0x11a098, 0, 0xffffffff},
+                                 {0x11a0c4, 0, 0x3f7e0306},
+                                 {0x11a29c, 0, 0x80008}};
+  checkEngine(primary, gt::kClassRender, 0, kRcs0, "rcs0's list");
+  checkEngine(primary, gt::kClassCopy, 8, kBcs8, "bcs8's list");
+  checkEngine(primary, gt::kClassCompute, 0, kCcs0, "ccs0's list");
+  checkEngine(media, gt::kClassVideoDecode, 0, kVcs0, "vcs0's list");
+  // Each list in ascending order, as the GuC's register lists are kept.
+  for (const auto *setup : {&primary, &media}) {
+    for (const auto &engine : setup->engines) {
+      for (size_t index = 1; index < engine.settings.size(); ++index) {
+        check(engine.settings[index - 1].reg < engine.settings[index].reg,
+              "an engine's list ascends");
       }
     }
-    // The status pages xe gave rcs0 and vcs0, at their engines' RING_HWS_PGA.
-    equal(gt::ringHwsPga(primary[0].base), uint32_t{0x2080}, "rcs0's RING_HWS_PGA");
-    equal(gt::ringHwsPga(media[0].base), uint32_t{0x1c0080}, "vcs0's RING_HWS_PGA");
   }
+
+  // With the GSC's firmware, xe's dump had gsccs0 as well.
+  auto withGsc = mediaFacts();
+  withGsc.gscFirmware = true;
+  auto gsc = gt::setUp(withGsc);
+  checkNames(gsc, "vcs0 vecs0 gsccs0", "GT1's engines with the GSC's firmware");
+  checkEngine(gsc, gt::kClassOther, 0, kGsccs0, "gsccs0's list");
+
+  // rcs0's context: the registers xe's debugfs listed for its LRC, with Windower HW Filtering and
+  // Wa_14024681466 merged into their registers.
+  constexpr Written kRcs0Context[] = {
+      {0x6208, 0, 0x200020}, {0x6210, 0x0, 0x10}, {0x7300, 0, 0x10201020}, {0x731c, 0, 0x20002000}};
+  if (auto *rcs0 = primary.find(gt::kClassRender, 0)) {
+    checkSettings(rcs0->contextSettings, kRcs0Context, "rcs0's context list");
+  }
+
+  // The status pages xe gave rcs0 and vcs0, at their engines' RING_HWS_PGA.
+  if (!primary.engines.empty() && !media.engines.empty()) {
+    equal(gt::ringHwsPga(primary.engines[0].base), uint32_t{0x2080}, "rcs0's RING_HWS_PGA");
+    equal(gt::ringHwsPga(media.engines[0].base), uint32_t{0x1c0080}, "vcs0's RING_HWS_PGA");
+  }
+  equal(primary.powergates, uint32_t{0x1}, "GT0's power gating");
+  equal(media.powergates, uint32_t{0x1a}, "GT1's power gating");
+  equal(primary.mask(gt::kClassCopy), uint32_t{0x101}, "GT0's copy engines");
+}
+
+// What else the rules decide from the fuses: other engine sets, steering, refusals, and the
+// GuC's workaround parameter and KLVs.
+void testRules() {
+  // GT_VEBOX_VDBOX_DISABLE names the engines present: VCS0 and VCS2, VECS1.
+  auto media = mediaFacts();
+  media.mediaFuse = 0x20005;
+  auto twoDecoders = gt::setUp(media);
+  checkNames(twoDecoders, "vcs0 vcs2 vecs1", "engines from the media fuse");
+  if (auto *vcs2 = twoDecoders.find(gt::kClassVideoDecode, 2)) {
+    equal(vcs2->logicalInstance, 1u, "vcs2's logical instance");
+  }
+  equal(twoDecoders.powergates, uint32_t{0x2 | 0x18 | 0x180}, "two decoders' power gating");
+  // Wa_16021865536 and Wa_16021867713 for each decode engine.
+  unsigned decoderSettings = 0;
+  for (const auto &setting : twoDecoders.settings) {
+    decoderSettings += (setting.reg == 0x1d3f10) || (setting.reg == 0x1d3f1c);
+  }
+  equal(decoderSettings, 2u, "vcs2's clock gating settings");
+
+  // XEHP_FUSE4's compute enables: four CCS fix the slice mode.
+  auto primary = primaryFacts();
+  primary.fuse4 = 0xf1231;
+  auto four = gt::setUp(primary);
+  checkNames(four, "rcs0 bcs0 bcs8 ccs0 ccs1 ccs2 ccs3", "four compute engines");
+  if (auto *rcs0 = four.find(gt::kClassRender, 0)) {
+    for (const auto &setting : rcs0->settings) {
+      if (setting.reg == 0x14800) {
+        equal(setting.value(0), uint32_t{0x30003}, "RCU_MODE with fixed slices");
+      }
+    }
+  }
+
+  // Steering: the laptop's targets are all group 0, instance 0; a GT whose first DSS is the third
+  // and whose L3 node is the second steers elsewhere.
+  auto laptop = primaryFacts();
+  for (uint32_t reg : {0xb158u, 0xb000u, 0xe194u, 0x1000u, 0x4194u}) {
+    auto target = gt::steering(laptop, reg);
+    check(!target.group && !target.instance, "the laptop steers to group 0, instance 0");
+  }
+  auto other = primaryFacts();
+  other.geometryDss = {0xc, 0, 0};
+  other.computeDss = {0, 0, 0};
+  other.fuse3 = 0x20000;
+  other.l3BankEnable = 0x6;
+  auto dss = gt::steering(other, 0xe194);
+  equal(dss.group, uint8_t{1}, "a DSS register's group");
+  equal(dss.instance, uint8_t{0}, "a DSS register's instance");
+  auto bank = gt::steering(other, 0xb158);
+  equal(bank.group, uint8_t{8}, "an L3 bank register's group");
+  equal(bank.instance, uint8_t{1}, "an L3 bank register's instance");
+  auto node = gt::steering(other, 0xb000);
+  equal(node.group, uint8_t{4}, "a node register's group");
+  equal(node.instance, uint8_t{0}, "a node register's instance");
+  // MCR settings carry their steering.
+  auto steered = gt::setUp(other);
+  for (const auto &setting : steered.settings) {
+    if (setting.reg == 0xb158) {
+      check(setting.mcr && (setting.group == 8) && (setting.instance == 1),
+            "XEHP_L3SQCREG5 is steered to the first L3 bank");
+    }
+  }
+
+  // Versions the rules were not ported for are refused.
+  auto unknown = primaryFacts();
+  unknown.version = 3005;
+  check(!gt::setUp(unknown).problem.empty(), "graphics 30.05 is refused");
+
+  // The GuC's workaround parameter: the dual queue where there are compute engines.
+  equal(gt::gucWorkarounds(primaryFacts(), gt::setUp(primaryFacts())), uint32_t{0x800},
+        "GT0's workaround parameter");
+  equal(gt::gucWorkarounds(mediaFacts(), gt::setUp(mediaFacts())), uint32_t{0},
+        "GT1's workaround parameter");
+  check(gt::workaround(primaryFacts(), 16023105232) && gt::workaround(mediaFacts(), 16023105232),
+        "Wa_16023105232 on both GTs");
+  check(gt::workaround(primaryFacts(), 14025883347) && gt::workaround(mediaFacts(), 14025883347),
+        "Wa_14025883347 on both GTs");
+
+  // guc_waklv_init's KLVs on firmware 70.83.
+  constexpr uint32_t kFirmware = 0x465300;
+  const std::vector<uint32_t> kPrimaryKlvs = {0x90080001, 0xc40, 0x90090000, 0x900b0000,
+                                              0x900e0000};
+  const std::vector<uint32_t> kMediaKlvs = {0x900b0000, 0x900e0000};
+  check(gt::workaroundKlvs(primaryFacts(), kFirmware) == kPrimaryKlvs, "GT0's workaround KLVs");
+  check(gt::workaroundKlvs(mediaFacts(), kFirmware) == kMediaKlvs, "GT1's workaround KLVs");
+  // Older firmware gets fewer.
+  const std::vector<uint32_t> kOlderKlvs = {0x90080001, 0xc40, 0x90090000};
+  check(gt::workaroundKlvs(primaryFacts(), 0x462b00) == kOlderKlvs, "GT0's KLVs on 70.43");
+
+  // The media fuse is not inverted: the laptop's names VCS0 and VECS0 only.
+  equal(gt::decodeEngines(mediaFacts()), uint32_t{1}, "the laptop's decode engines");
+  equal(gt::enhanceEngines(mediaFacts()), uint32_t{1}, "the laptop's enhance engines");
+  equal(gt::computeEngines(primaryFacts()), uint32_t{1}, "the laptop's compute engines");
 }
 
 void testEngines() {
@@ -260,7 +430,6 @@ void testEngines() {
                                               0x100, 0x100, 0x100, 0x100, 0x100, 0x100,
                                               0x100, 0x100, 0x100, 0x100};
   check(gt::kMocs == kMocs, "the global MOCS");
-  equal(gt::kMediaPowergates, uint32_t{0x1a}, "GT1's power gating");
 
   // xe_irq_enable_hwe's writes: user and flush interrupts per engine.
   constexpr uint32_t kCommon = gt::kUserInterrupt | gt::kFlushComplete;
@@ -306,6 +475,7 @@ int main() {
   testAds();
   testHwconfig();
   testSettings();
+  testRules();
   testEngines();
   if (failures) {
     std::fprintf(stderr, "%d failures\n", failures);
