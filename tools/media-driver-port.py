@@ -368,12 +368,34 @@ def connect_media_driver(tree: Tree) -> None:
     )
 
     # The GPU driver maps memory write-back for the processor and takes only PAT indices the GPU
-    # snoops through (drivers/intelgpu/README.md#page-tables), so every binding takes index 1, the
-    # cached, one-way coherent index on Xe2 and Xe3, whatever gmmlib chose for the surface.
+    # snoops through (drivers/intelgpu/README.md#page-tables): 1, cached and one-way coherent, and
+    # the compressed index its capset names where it offers compression. A binding at an index
+    # gmmlib compresses at, one its Xe2 table marks (GmmXe2_LPGCachePolicy.cpp) or the coherent
+    # compressed 16 it gives Panther Lake, takes the driver's compressed index; every other
+    # binding, and every binding where the driver compresses nothing, takes 1.
+    tree.replace_once(
+        bufmgr,
+        "static int __mos_vm_bind_xe(",
+        """static uint16_t desktop_pat_index(int fd, uint16_t pat_index)
+{
+    switch (pat_index)
+    {
+    case 9: case 10: case 11: case 12: case 14: case 15: case 16: case 21: case 25: case 29:
+    {
+        uint32_t compressed = intel_virtio_xe_compressed_pat(fd);
+        return compressed ? (uint16_t)compressed : 1;
+    }
+    default:
+        return 1;
+    }
+}
+
+static int __mos_vm_bind_xe(""",
+    )
     tree.replace_once(
         bufmgr,
         "    bind.bind.pat_index = pat_index;\n",
-        "    bind.bind.pat_index = 1;\n",
+        "    bind.bind.pat_index = desktop_pat_index(fd, pat_index);\n",
     )
 
     # Nothing on DesktopOS waits on a dma-buf's implicit fences (drivers/video.md), which the
@@ -386,15 +408,39 @@ def connect_media_driver(tree: Tree) -> None:
         "            if (false)\n            {\n                //external bo, need to export its syncobj everytime.\n",
     )
 
-    # Nothing is compressed, since every binding takes index 1, and Xe2 and later compress by the
-    # PAT index a surface is bound with. The media driver's features and the ones it gives gmmlib
-    # both say so, as the DISABLE_MMC setting would.
+    # Panther Lake compresses where the GPU driver offers compression, which the driver learns with
+    # the rest of its device's description. Its surfaces are then compressed by default, which
+    # upstream's Linux build leaves to the "Enable Compressible Surface Creation" setting, since a
+    # frame there may go to programs that cannot read compressed memory; here a decoded frame goes
+    # to ANV, which can (ports/mesa/README.md#anv). Where the driver compresses nothing, the
+    # features say so, in the driver and in what it gives gmmlib, as the DISABLE_MMC setting would.
+    tree.replace_once(
+        f"{os_dir}/linux_system_info.h",
+        "    uint32_t isServer : 1;\n",
+        "    uint32_t isServer : 1;\n    uint32_t hasCompression : 1;\n",
+    )
+    tree.replace_once(
+        bufmgr,
+        "    drvInfo->hasHuc = 1;\n",
+        "    drvInfo->hasHuc = 1;\n    drvInfo->hasCompression = intel_virtio_xe_compressed_pat(fd) != 0;\n",
+    )
     ptl = "media_softlet/linux/xe3_lpm/ddi"
-    tree.replace_once(f"{ptl}/media_sysinfo_ptl.cpp", "    bool disableMMC = false;\n", "    bool disableMMC = true;\n")
+    tree.replace_once(
+        f"{ptl}/media_sysinfo_ptl.cpp",
+        "    bool disableMMC = false;\n",
+        "    bool disableMMC = !drvInfo->hasCompression;\n",
+    )
     tree.replace_once(
         f"{ptl}/media_sku_wa_ptl.cpp",
         "    MEDIA_WR_SKU(skuTable, FtrE2ECompression, 1);\n    MEDIA_WR_SKU(skuTable, FtrXe2Compression , 1);\n",
-        "    MEDIA_WR_SKU(skuTable, FtrE2ECompression, 0);\n    MEDIA_WR_SKU(skuTable, FtrXe2Compression , 0);\n",
+        "    MEDIA_WR_SKU(skuTable, FtrE2ECompression, drvInfo->hasCompression);\n"
+        "    MEDIA_WR_SKU(skuTable, FtrXe2Compression , drvInfo->hasCompression);\n",
+    )
+    tree.replace_once(
+        f"{ptl}/media_sku_wa_ptl.cpp",
+        "    // Create uncompressible surface by default\n"
+        "    MEDIA_WR_SKU(skuTable, FtrCompressibleSurfaceDefault, 0);\n",
+        "    MEDIA_WR_SKU(skuTable, FtrCompressibleSurfaceDefault, drvInfo->hasCompression);\n",
     )
 
 

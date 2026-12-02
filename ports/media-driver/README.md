@@ -57,12 +57,26 @@ for the driver. The driver calls it where it would use a DRM device:
 ## Memory
 
 The GPU driver maps memory write-back for the processor and accepts only PAT indices the GPU
-snoops through ([Page tables](../../drivers/intelgpu/README.md#page-tables)), so every binding
-takes index 1, cached and one-way coherent, whatever gmmlib chose for the surface. Since Xe2
-compresses memory by the PAT index it is bound with, nothing the driver makes is compressed, and
-its feature tables for Panther Lake say so, in the driver and in what it gives gmmlib, as its
-`DISABLE_MMC` setting would. The GPU driver's compressed index
-([Compression](../../drivers/intelgpu/README.md#compression)) is not used.
+snoops through ([Page tables](../../drivers/intelgpu/README.md#page-tables)): 1, cached and
+one-way coherent, and the compressed index its capset names where it offers
+[compression](../../drivers/intelgpu/README.md#compression). A binding at an index gmmlib
+compresses at takes the compressed index, and every other binding 1, whatever caching gmmlib
+chose.
+
+Where the GPU driver offers compression, the driver's feature tables for Panther Lake say so, and
+it compresses its surfaces by default: those `vaCreateSurfaces` makes, which it decodes and
+processes into, and those it makes for itself that allow it. Of those, the ones bound compressed
+are Tile4, of a format the driver can copy, and larger than 64 pixels each way
+(`MosInterface::GetPATIndexFromGmm`). Upstream's Linux build compresses nothing unless its
+"Enable Compressible Surface Creation" setting asks; a surface there may go to programs that
+cannot read compressed memory, where here a decoded frame goes to ANV, which reads it
+([ANV](../mesa/README.md#anv)). An exported surface says it is compressed
+with the modifier `I915_FORMAT_MOD_4_TILED_LNL_CCS`, whose compression on Xe2 and later has no
+planes of its own, and which any engine reading through a compressed index decompresses. The
+driver decompresses a surface before the processor reads or writes it through VA-API
+(`vaDeriveImage`'s mapping, `vaGetImage`, `vaPutImage`). Where the GPU driver compresses nothing,
+as with `intelgpu.compression=0`, the feature tables say so, in the driver and in what it gives
+gmmlib, as its `DISABLE_MMC` setting would, and every binding takes index 1.
 
 Buffers in the program's own memory (`VA_SURFACE_ATTRIB_MEM_TYPE_USER_PTR`) are refused, since
 the protocol does not bind them.

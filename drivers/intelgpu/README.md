@@ -450,8 +450,9 @@ buffer can be shown as it is.
   write-back, so it offers 16 instead (`XE_CACHE_WB_COMPRESSION`: write-back, coherent one way,
   compressed), which graphics 30 has given the one-way coherence the GT's setup turns on. The
   capset names it (`compressed_pat`), and the Mesa port binds compressed memory there in place of
-  9 and 11 ([ANV](../../ports/mesa/README.md#anv)); where the capset names none, Mesa compresses
-  nothing.
+  9 and 11 ([ANV](../../ports/mesa/README.md#anv)), as Intel's media driver does the memory
+  gmmlib compresses ([Memory](../../ports/media-driver/README.md#memory)); where the capset
+  names none, neither compresses anything.
 - **Clearing.** Flat CCS outlives a page's owner, and the state a page's last owner left would
   decompress what its new owner wrote into something else. So a buffer's metadata is cleared
   before its first compressed mapping, or before it is first shown compressed if no mapping did

@@ -24,6 +24,8 @@ int intel_virtio_init_fd(int fd);
 void intel_virtio_unref_fd(int fd);
 bool is_intel_virtio_fd(int fd);
 bool intel_virtio_is_xe(int fd);
+/* The PAT index the GPU driver gives compressed memory, or 0 where it compresses nothing. */
+uint32_t intel_virtio_xe_compressed_pat(int fd);
 
 /* ioctl(2) for a connected descriptor, -1 with errno set on failure; any other descriptor's call
  * is passed on to ioctl. */

@@ -188,8 +188,10 @@ own for it. The [Intel GPU driver](intelgpu/README.md#the-huc) loads the HuC, wh
 driver uses for its encoders' bit-rate control and parts of some decoders. The gaps below apply as
 they do to radeonsi; the media driver's reading and setting of shared buffers' implicit fences is
 skipped, since nothing else uses them. Chromium samples the frames through ANV, whose port
-samples P010 as RADV does ([ANV](../ports/mesa/README.md#anv)). On the XPS 13, vainfo succeeds
-with the media driver, and Chromium decodes through it (2026-12-02).
+samples P010 as RADV does and reads frames the media driver compressed
+([ANV](../ports/mesa/README.md#anv), [Memory](../ports/media-driver/README.md#memory)). On the
+XPS 13, vainfo succeeds with the media driver, and Chromium decodes through it with the frames
+uncompressed (2026-12-02); with them compressed, it is untried there.
 
 ## Gaps this exposes
 
