@@ -2113,7 +2113,8 @@ private:
   // Decides from the lid and the outputs in use whether the built-in display is away: its lid
   // closed while another display is in use, when it goes as an unplugged display goes, and the
   // others go on as if no lid had closed. Without another, a closed lid blanks every output, as
-  // Idle decides. Called whenever either changes; it arranges when the answer changes.
+  // Idle decides. Called whenever either changes; it arranges when the answer changes, and moves
+  // the idle countdown, since telling Idle of the lid gives it a deadline or takes it away.
   void followLid();
 
   // An output's rectangle in the logical units of the space every output shares, which overlays are
@@ -9258,6 +9259,9 @@ void Screen::followLid() {
   arrangeOutputs();
   arrange();
   wake();
+  // A countdown the lid stopped would otherwise wait on a cancelled timer, and input moves no
+  // deadline a running countdown waits on.
+  countDown(true);
 }
 
 void Screen::blankAfter(uint64_t timeout) {
