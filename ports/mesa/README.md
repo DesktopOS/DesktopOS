@@ -146,6 +146,12 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   GPU snoops through, none of them compressed ([Page tables](../../drivers/intelgpu/README.md#page-tables)),
   so the port gives every use, write-combined, scan-out and incoherent write-back alike, the
   cached coherent index, and turns compression off as `INTEL_DEBUG=noccs` does.
+- Each of ANV's state pools keeps its table in a 1 GiB anonymous file, mapped again at each size
+  the table grows to so that entries read through an older mapping stay valid. Without
+  `memfd_create`, Mesa would make the file in `/tmp`, whose
+  [limit](../../services/files.md#temporary-files) counts a file's whole length, so a device's
+  tables would pass it. The port reserves the whole range in memory instead, whose pages are
+  allocated on demand, and the table never moves.
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
 
 ANV does not present yet: the Intel driver offers no display device for

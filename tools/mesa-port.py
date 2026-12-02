@@ -874,14 +874,64 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "   if (offset != 0)\n      munmap(ptr, offset);",
         "   if (offset != 0 && !device->physical->info.is_virtio)\n      munmap(ptr, offset);",
     )
+    allocator = vulkan / "anv_allocator.c"
     replace_once(
-        vulkan / "anv_allocator.c",
+        allocator,
         "   if (replace) {\n      map = mmap(map, map_size, PROT_NONE,",
         "   if (device->physical->info.is_virtio) {\n"
         "      intel_virtio_bo_unmap(device->fd, real->gem_handle);\n"
         "      return VK_SUCCESS;\n"
         "   }\n\n"
         "   if (replace) {\n      map = mmap(map, map_size, PROT_NONE,",
+    )
+    # Each state pool's table is a 1 GiB anonymous file mapped again at each size it grows to, so
+    # that entries read through an older mapping stay valid. Without memfd_create, Mesa makes the
+    # file in /tmp, whose limit counts a file's whole length, so a device's eleven tables pass it.
+    # Pages are allocated on demand here, so one reservation of the whole range does the same, and
+    # the table never moves.
+    replace_once(
+        allocator,
+        '   table->fd = os_create_anonymous_file(BLOCK_POOL_MEMFD_SIZE, "state table");\n'
+        "   if (table->fd == -1)\n"
+        "      return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);\n",
+        "#ifdef __managarm__\n"
+        "   table->fd = -1;\n"
+        "   table->map = mmap(NULL, BLOCK_POOL_MEMFD_SIZE, PROT_READ | PROT_WRITE,\n"
+        "                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n"
+        "   if (table->map == MAP_FAILED)\n"
+        "      return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);\n"
+        "#else\n"
+        '   table->fd = os_create_anonymous_file(BLOCK_POOL_MEMFD_SIZE, "state table");\n'
+        "   if (table->fd == -1)\n"
+        "      return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);\n"
+        "#endif\n",
+    )
+    replace_once(
+        allocator,
+        " fail_cleanups:\n   u_vector_finish(&table->cleanups);\n fail_fd:\n   close(table->fd);\n",
+        " fail_cleanups:\n   u_vector_finish(&table->cleanups);\n fail_fd:\n"
+        "#ifdef __managarm__\n   munmap(table->map, BLOCK_POOL_MEMFD_SIZE);\n#else\n"
+        "   close(table->fd);\n#endif\n",
+    )
+    replace_once(
+        allocator,
+        "   cleanup = u_vector_add(&table->cleanups);\n"
+        "   if (!cleanup)\n"
+        "      return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);\n",
+        "#ifdef __managarm__\n"
+        "   table->size = size;\n"
+        "   return VK_SUCCESS;\n"
+        "#endif\n\n"
+        "   cleanup = u_vector_add(&table->cleanups);\n"
+        "   if (!cleanup)\n"
+        "      return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);\n",
+    )
+    replace_once(
+        allocator,
+        "   u_vector_finish(&table->cleanups);\n\n   close(table->fd);\n}",
+        "   u_vector_finish(&table->cleanups);\n\n"
+        "#ifdef __managarm__\n   munmap(table->map, BLOCK_POOL_MEMFD_SIZE);\n#else\n"
+        "   close(table->fd);\n#endif\n}",
     )
     physical = vulkan / "anv_physical_device.c"
     replace_once(

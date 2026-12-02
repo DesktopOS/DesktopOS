@@ -26,6 +26,9 @@
 // submission on this device to a submission on a second device, as Chromium's GPU process hands
 // work between ANGLE's device and Dawn's (library/gpu/README.md#sync-files).
 //
+// Where the instance offers VK_EXT_debug_utils, the driver's warnings and errors are printed: Mesa
+// says why a call failed, and where, only to a messenger.
+//
 // Exits 0 when the submissions completed, 2 when there is no Vulkan device, and 1 on any failure.
 namespace {
 constexpr int kNoDevice = 2;
@@ -309,6 +312,30 @@ int exercise(VkInstance instance, VkPhysicalDevice physical) {
   }
   return handOver(first, second);
 }
+VKAPI_ATTR VkBool32 VKAPI_CALL report(VkDebugUtilsMessageSeverityFlagBitsEXT,
+                                      VkDebugUtilsMessageTypeFlagsEXT,
+                                      const VkDebugUtilsMessengerCallbackDataEXT *data, void *) {
+  fprintf(stderr, "vkinfo: the driver says: %s: %s\n",
+          data->pMessageIdName ? data->pMessageIdName : "", data->pMessage ? data->pMessage : "");
+  return VK_FALSE;
+}
+
+// Whether the instance offers VK_EXT_debug_utils.
+bool offersDebugUtils() {
+  auto extensions = VK_LOOKUP(VK_NULL_HANDLE, vkEnumerateInstanceExtensionProperties);
+  uint32_t count = 0;
+  if (!extensions || (extensions(nullptr, &count, nullptr) != VK_SUCCESS)) {
+    return false;
+  }
+  std::vector<VkExtensionProperties> offered(count);
+  extensions(nullptr, &count, offered.data());
+  for (uint32_t i = 0; i < count; i++) {
+    if (!strcmp(offered[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+      return true;
+    }
+  }
+  return false;
+}
 } // namespace
 
 int main(int, char *[], char *[]) {
@@ -330,6 +357,23 @@ int main(int, char *[], char *[]) {
                                 .apiVersion = VK_API_VERSION_1_1};
   VkInstanceCreateInfo instanceInfo{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                     .pApplicationInfo = &application};
+
+  // Chained, the messenger also hears instance creation; made, it hears the rest.
+  VkDebugUtilsMessengerCreateInfoEXT messengerInfo{
+      .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+      .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                         VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+      .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                     VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                     VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+      .pfnUserCallback = report};
+  const char *debugUtils = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+  bool messages = offersDebugUtils();
+  if (messages) {
+    instanceInfo.pNext = &messengerInfo;
+    instanceInfo.enabledExtensionCount = 1;
+    instanceInfo.ppEnabledExtensionNames = &debugUtils;
+  }
   VkInstance instance;
   if (auto result = createInstance(&instanceInfo, nullptr, &instance); result != VK_SUCCESS) {
     // What the loader answers when no ICD could create an instance, which is how the Venus ICD
@@ -341,6 +385,13 @@ int main(int, char *[], char *[]) {
     return fail("vkCreateInstance", result);
   }
   printf("Vulkan instance created.\n");
+
+  VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+  auto createMessenger = VK_LOOKUP(instance, vkCreateDebugUtilsMessengerEXT);
+  auto destroyMessenger = VK_LOOKUP(instance, vkDestroyDebugUtilsMessengerEXT);
+  if (messages && createMessenger) {
+    createMessenger(instance, &messengerInfo, nullptr, &messenger);
+  }
 
   auto enumerate = VK_LOOKUP(instance, vkEnumeratePhysicalDevices);
   auto properties = VK_LOOKUP(instance, vkGetPhysicalDeviceProperties);
@@ -360,6 +411,9 @@ int main(int, char *[], char *[]) {
   }
 
   auto status = count ? exercise(instance, devices[0]) : kNoDevice;
+  if (messenger && destroyMessenger) {
+    destroyMessenger(instance, messenger, nullptr);
+  }
   destroyInstance(instance, nullptr);
   return status;
 }
