@@ -10,12 +10,10 @@
 
 #include <algorithm>
 #include <base/process.h>
-#include <base/system/futex.h>
 #include <bit>
 #include <cstdio>
 #include <cstring>
 #include <exception>
-#include <limits>
 
 namespace desktop::amdgpu {
 namespace {
@@ -65,17 +63,7 @@ std::unique_ptr<Context> Context::create(MemoryHub &hub, MemoryHub *videoHub, Ca
     reason = "the frame buffer heap has no page for its root table";
     return nullptr;
   }
-  try {
-    constexpr size_t kPage = PageTables::kPageSize;
-    context->progressPages_ = base::PagesetRef::create(kPage);
-    context->progressPages_.alloc(0, kPage);
-    context->progressMapping_ = base::Vmar::reserve(kCurrentAddressSpace, kPage);
-    context->progress_ = reinterpret_cast<desktop_gpu_progress *>(context->progressMapping_.map(
-        context->progressPages_, kPage, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
-        context->progressMapping_.start()));
-    memset(context->progress_, 0, kPage);
-  } catch (const std::exception &) {
-    reason = "there is no memory for its progress page";
+  if (!context->allocatePage(reason)) {
     return nullptr;
   }
 
@@ -171,11 +159,7 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
       buffer->cpu_ = reinterpret_cast<volatile uint8_t *>(
           buffer->mapping_.map(buffer->pages_, size, MemoryPermissions::kReadWrite,
                                MemoryCache::kWriteBack, 0, buffer->mapping_.start()));
-      // The client pays for what it has the driver allocate, so its page limit and the
-      // out-of-memory killer count the pages against it rather than the driver.
-      if (payer_) {
-        buffer->pages_.charge(payer_->handle());
-      }
+      gpuservice::charge(buffer->pages_, payer_);
     } catch (const std::exception &) {
       return nullptr;
     }
@@ -198,33 +182,17 @@ Buffer *Context::adopt(std::shared_ptr<Buffer> buffer) {
   return adopted;
 }
 
-bool Context::finished(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const {
-  // Timeline zero is work the driver finished before answering.
-  for (size_t timeline = 1; timeline < issued.size(); ++timeline) {
-    if (static_cast<int32_t>(finished_[timeline] - issued[timeline]) < 0) {
-      return false;
-    }
-  }
-  return true;
-}
-
-void Context::finish(uint32_t timeline, uint32_t sequence) {
-  if (static_cast<int32_t>(sequence - finished_[timeline]) > 0) {
-    finished_[timeline] = sequence;
-  }
-}
-
 void Context::retire(Mapping mapping) {
   std::erase_if(mappings_, [&](const Mapping &other) {
     return (other.address == mapping.address) && (other.buffer == mapping.buffer) &&
            (other.owner == mapping.owner);
   });
-  if (finished(issued_)) {
+  if (finished(issued())) {
     tables_.unmap(mapping.address, mapping.size);
     changed();
     return;
   }
-  unmapped_.push_back({mapping.address, mapping.size, mapping.buffer, mapping.owner, issued_});
+  unmapped_.push_back({mapping.address, mapping.size, mapping.buffer, mapping.owner, issued()});
 }
 
 void Context::reuse(uint64_t address, uint64_t size) {
@@ -411,28 +379,6 @@ bool Context::read(uint64_t address, std::span<uint32_t> into) const {
   return false;
 }
 
-void Context::complete(uint32_t timeline, uint32_t sequence) {
-  finish(timeline, sequence);
-  auto *completed = &progress_->completed[timeline];
-  if (static_cast<int32_t>(sequence - __atomic_load_n(completed, __ATOMIC_RELAXED)) > 0) {
-    __atomic_store_n(completed, sequence, __ATOMIC_RELEASE);
-  }
-  __atomic_fetch_add(&progress_->generation, 1u, __ATOMIC_RELEASE);
-  base::futexWake(reinterpret_cast<int *>(&progress_->generation),
-                  std::numeric_limits<size_t>::max());
-}
-
-void Context::abandon(uint32_t timeline, uint32_t sequence) { finish(timeline, sequence); }
-
-void Context::lose() {
-  __atomic_store_n(&progress_->lost, 1u, __ATOMIC_RELEASE);
-  __atomic_fetch_add(&progress_->generation, 1u, __ATOMIC_RELEASE);
-  base::futexWake(reinterpret_cast<int *>(&progress_->generation),
-                  std::numeric_limits<size_t>::max());
-  if (whenLost_) {
-    whenLost_();
-  }
-}
 std::string Context::describe(uint64_t address) const {
   auto range = [](const char *what, uint64_t start, uint64_t size, const Buffer *buffer) {
     char text[160];

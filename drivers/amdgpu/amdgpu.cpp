@@ -7,6 +7,9 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../firmware/firmware.h"
+#include "../gpuservice/connections.h"
+#include "../gpuservice/server.h"
+#include "backend.h"
 #include "compute.h"
 #include "context.h"
 #include "dcn.h"
@@ -25,7 +28,6 @@
 #include "psp.h"
 #include "registers.h"
 #include "sdma.h"
-#include "server.h"
 #include "smu.h"
 #include "socgating.h"
 #include "submitter.h"
@@ -304,7 +306,7 @@ constexpr Context::Limits kDriverLimits{.vramReserve = 0,
 // memory (GpuResource.present refuses system memory), so no other context may take it. Two outputs
 // at 3840x2160, four bytes a pixel and three surfaces each (Mesa's display WSI keeps three), need
 // about 200 MB, and twice that while a context a reset lost still has buffers on the screen
-// (NativeServer::kVmidsKeptForDisplay); the rest is room for what the compositor draws in between.
+// (AmdBackend::kVmidsKeptForDisplay); the rest is room for what the compositor draws in between.
 // At most a quarter of the heap, so a small carve-out still leaves most of it to everyone.
 constexpr uint64_t kDisplayReserve = 512ull << 20;
 
@@ -468,100 +470,6 @@ void writeDwords(volatile uint8_t *at, std::span<const uint32_t> dwords) {
   }
 }
 
-// Whether callers get a GPU. Callers that arrive while the driver is still bringing the GPU up wait
-// for it; if that fails, every call answers kNoCall, so a client looking for a GPU moves on to the
-// next. See drivers/gpu.md.
-class Gate {
-public:
-  explicit Gate(base::Executor &executor) : waiting_(executor) {}
-
-  // Serves callers through `server`, or, if null, turns them away.
-  void open(NativeServer *server) {
-    server_ = server;
-    decided_ = true;
-    waiting_.notify();
-  }
-
-  // Returns once bring-up has decided whether callers are served. Always true.
-  base::Async<bool> untilDecided() {
-    while (!decided_) {
-      co_await waiting_;
-    }
-    co_return true;
-  }
-
-  // The server once bring-up has decided, or null if callers are turned away.
-  base::Async<NativeServer *> server() {
-    while (!decided_) {
-      co_await waiting_;
-    }
-    co_return server_;
-  }
-
-private:
-  NativeServer *server_ = nullptr;
-  bool decided_ = false;
-  base::Waiters waiting_;
-};
-
-// The GPU class interface behind the gate, as one kind of caller reaches it: through the display's
-// accelerator, whose resources may be presented, or through the gpu device, whose may not.
-class GpuFront : public rpc::Gpu::Service {
-public:
-  GpuFront(Gate &gate, bool presents, Client client)
-      : gate_(gate), presents_(presents), client_(std::move(client)) {}
-
-  base::rpc::Handled capabilities(CapabilitiesContext context) override {
-    auto *server = co_await gate_.server();
-    if (!server) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server->capabilities(std::move(context), client_.display);
-  }
-
-  base::rpc::Handled createContext(CreateContextContext context) override {
-    auto *server = co_await gate_.server();
-    if (!server) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server->createContext(std::move(context), presents_, client_);
-  }
-
-  base::rpc::Handled adopt(AdoptContext context) override {
-    auto *server = co_await gate_.server();
-    if (!server) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server->adopt(std::move(context), presents_);
-  }
-
-  base::rpc::Handled powerReport(PowerReportContext context) override {
-    auto *server = co_await gate_.server();
-    if (!server) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server->powerReport(std::move(context));
-  }
-
-  base::rpc::Handled powerSample(PowerSampleContext context) override {
-    auto *server = co_await gate_.server();
-    if (!server) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server->powerSample(std::move(context));
-  }
-
-private:
-  Gate &gate_;
-  const bool presents_;
-  const Client client_;
-};
-
 // Appends a line, formatted as by printf, to a report.
 [[gnu::format(printf, 2, 3)]] void appendLine(std::string &report, const char *format, ...) {
   char text[240];
@@ -585,14 +493,12 @@ protected:
 
 // Every bound device is reachable by its manager-assigned names, so the driver accepts callers and
 // answers them as a display, whose accelerator is the GPU behind the gate, or, for the gpu device
-// it presents, as that GPU. Each gpu connection names its caller, as the Device Manager does, so
-// the server can limit and blame each client; the display's accelerator serves only programs that
-// may open the display. Each connection's contexts are charged to the program that opened it,
-// which the Device Manager passes with the connection.
+// it presents, as that GPU, as gpuservice::Connections serves them. Each connection's contexts are
+// charged to the program that opened it, which the Device Manager passes with the connection.
 class Callers : public rpc::DeviceProvider::Service, public Accelerators {
 public:
   Callers(base::Executor &executor, Suspendable &device)
-      : executor_(executor), device_(device), gate_(executor) {}
+      : executor_(executor), device_(device), gpuCallers_(executor) {}
 
   // Refused (kNotFound) when the device cannot be brought back; see Suspend and resume in the
   // README.
@@ -614,23 +520,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (std::string_view(context.params().getClass().cStr()) == "gpu") {
-      // A GPU call can wait for bring-up, so a server goes once idle too.
-      std::erase_if(gpuServers_, [](const GpuCaller &caller) {
-        return caller.server->finished() && caller.server->idle();
-      });
-      Client client{.session = context.params().getSession(),
-                    .application = context.params().getApplication().cStr(),
-                    .payer = payerOf(context)};
-      for (auto scope : context.params().getScopes()) {
-        client.display = client.display || (std::string_view(scope.cStr()) == "display");
-      }
-      GpuCaller caller;
-      caller.front = std::make_unique<GpuFront>(gate_, false, std::move(client));
-      caller.server = std::make_unique<rpc::Gpu::Server>(
-          executor_, context.paramHandles.client.take(), *caller.front);
-      caller.server->start();
-      gpuServers_.push_back(std::move(caller));
-      context.reply();
+      gpuCallers_.connect(context);
       co_return;
     }
     if (!display_) {
@@ -648,7 +538,7 @@ public:
       return caller.server->idle();
     });
     DisplayCaller caller;
-    caller.payer = payerOf(context);
+    caller.payer = gpuservice::Connections::payerOf(context);
     caller.server = std::make_unique<rpc::Display::Server>(
         executor_, context.paramHandles.client.take(), *display_);
     caller.server->start();
@@ -663,47 +553,31 @@ public:
     auto found = std::find_if(servers_.begin(), servers_.end(), [&caller](const auto &server) {
       return &server.server->transport() == &caller;
     });
-    return std::make_unique<GpuFront>(
-        gate_, true,
-        Client{.display = true, .payer = (found == servers_.end()) ? nullptr : found->payer});
+    return gpuCallers_.accelerate((found == servers_.end()) ? nullptr : found->payer);
   }
 
   void show(AmdDisplay &display) { display_ = &display; }
 
-  Gate &gate() { return gate_; }
+  gpuservice::Gate &gate() { return gpuCallers_.gate(); }
 
 private:
-  // The process a connection's memory is charged to, null if it carries none.
-  static Payer payerOf(ConnectContext &context) {
-    base::Process payer(context.paramHandles.payer.take());
-    return payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr;
-  }
-
   // A display connection's server and the process that opened it.
   struct DisplayCaller {
     std::unique_ptr<rpc::Display::Server> server;
     Payer payer;
   };
 
-  // A gpu connection's server and the front naming its caller, destroyed server first since it
-  // refers to the front.
-  struct GpuCaller {
-    std::unique_ptr<GpuFront> front;
-    std::unique_ptr<rpc::Gpu::Server> server;
-  };
-
   base::Executor &executor_;
   Suspendable &device_;
-  Gate gate_;
+  gpuservice::Connections gpuCallers_;
   AmdDisplay *display_ = nullptr;
   std::vector<DisplayCaller> servers_;
-  std::vector<GpuCaller> gpuServers_;
 };
 
 // Turns callers away when the bring-up stage holding it ends early, so none waits for a GPU that
 // will not be served.
 struct Refusing {
-  Gate &gate;
+  gpuservice::Gate &gate;
   bool armed = true;
   ~Refusing() {
     if (armed) {
@@ -1188,7 +1062,7 @@ private:
       return;
     }
     resetAsked_ = true;
-    auto client = (culprit && server_) ? server_->clientOf(*culprit) : std::nullopt;
+    auto client = (culprit && server_) ? backend_->clientOf(*server_, *culprit) : std::nullopt;
     executor_.spawn(recover(std::move(why), std::move(client)));
   }
 
@@ -2424,7 +2298,7 @@ private:
             snprintf(why, sizeof(why), "the CP rejected a packet on ring %u (source %u)",
                      entry.ring, entry.source);
             requestReset(why, culprit);
-            server_->ringFailed(timeline);
+            backend_->ringFailed(*server_, timeline);
           }
           counted = &rejected_;
         } else if (entry.client == Vcn::kClient) {
@@ -2485,8 +2359,8 @@ private:
             auto status = hub.lastFault().status;
             hub.clearFault();
             if (entry.vmid) {
-              server_->fault(entry.vmid, lastFault_.address, status,
-                             (entry.client == kClientUtcl2) ? kGfxhubNumber : kMmhubNumber);
+              backend_->fault(*server_, entry.vmid, lastFault_.address, status,
+                              (entry.client == kClientUtcl2) ? kGfxhubNumber : kMmhubNumber);
             }
           }
         }
@@ -2841,7 +2715,7 @@ private:
           co_return outcome;
         }
         auto arrived = co_await waitForMore(counted, before);
-        auto reported = context.progress().completed[timeline];
+        auto reported = context.page().completed[timeline];
         outcome.completed = arrived && (reported == result.sequence);
         outcome.flushed = result.flushed;
         outcome.found[0] = read32(pages[0]->cpu());
@@ -3493,7 +3367,7 @@ private:
         co_return false;
       }
       auto arrived = co_await waitForMore(traps, before);
-      auto reported = context.progress().completed[timeline];
+      auto reported = context.page().completed[timeline];
       auto fault = hub_->lastFault();
       if (!arrived || (reported != result.sequence) || (faults_.count != faultsBefore)) {
         base::logError("  Sequence %u on timeline %u: its trap %s, the progress page reports %u, "
@@ -4471,9 +4345,20 @@ private:
                   static_cast<unsigned long long>((heap_->size() - limits.vramReserve) >> 20),
                   static_cast<unsigned long long>(limits.vramReserve >> 20),
                   static_cast<unsigned long long>(limits.gtt >> 20));
-    gpu_.reset(new Device{executor_, *info_, *gfxHub_, &*hub_, *heap_, gfxVmids_, limits, access_,
-                          carveOutPages_, frameBuffer().physical, rings, display_.get()});
-    server_ = std::make_unique<NativeServer>(*gpu_, name_);
+    gpu_.reset(new Device{{executor_},
+                          *info_,
+                          *gfxHub_,
+                          &*hub_,
+                          *heap_,
+                          gfxVmids_,
+                          limits,
+                          access_,
+                          carveOutPages_,
+                          frameBuffer().physical,
+                          rings,
+                          display_.get()});
+    backend_ = std::make_unique<AmdBackend>(*gpu_);
+    server_ = std::make_unique<gpuservice::Server>(*gpu_, *backend_, name_);
     server_->onPowerReport([this] { return powerReport(); });
     server_->onPowerSample(
         [this](::Gpu::PowerSampleResults::Builder results) { powerSample(results); });
@@ -4641,7 +4526,8 @@ private:
   ClockLevels clockLevels_;
   std::optional<DeviceInfo> info_;
   std::unique_ptr<Device> gpu_;
-  std::unique_ptr<NativeServer> server_;
+  std::unique_ptr<AmdBackend> backend_;
+  std::unique_ptr<gpuservice::Server> server_;
   struct {
     uint8_t client = 0;
     uint8_t vmid = 0;

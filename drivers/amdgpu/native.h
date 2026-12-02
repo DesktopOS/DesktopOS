@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../gpuservice/backend.h"
+#include "../gpuservice/vdrm.h"
 #include "context.h"
 #include "info.h"
 #include "protocol.h"
@@ -14,27 +16,25 @@
 
 #include <array>
 #include <base/async.h>
-#include <base/executor.h>
 #include <base/pageset.h>
 #include <base/process.h>
-#include <base/vmar.h>
-#include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace desktop::amdgpu {
 
 class AmdDisplay;
 
-// What every client's context shares: the device's description, the memory contexts are made from,
+// What every client's context shares: besides what the service shares with them (the executor, and
+// whether the device can be reached), the device's description, the memory contexts are made from,
 // the kernel rings that run their work, and the display they present to.
-struct Device {
-  base::Executor &executor;
+struct Device : gpuservice::Device {
   const DeviceInfo &info;
   MemoryHub &hub;
   // The MMHUB, which contexts are enabled on too, for the video engine.
@@ -57,64 +57,53 @@ struct Device {
   // What the display shows on each output. A buffer leaves every screen before its memory is
   // freed.
   AmdDisplay *display = nullptr;
-  // Woken whenever a ring retires submissions, or a context is lost.
-  base::Waiters retired{executor};
-  // Set while the device is suspended or being reset: whatever would touch it (a context made or
-  // closed, a submission, a buffer freed) waits in `awake` until it is resumed.
-  bool held = false;
-  base::Waiters awake{executor};
-  // Set once the GPU cannot be brought back: no context is made, and every one is lost.
-  bool failed = false;
-
-  base::Async<bool> untilAwake() {
-    while (held) {
-      co_await awake;
-    }
-    co_return true;
-  }
 };
 
 // One client's side of Mesa's amdgpu native-context protocol, as virglrenderer's amdgpu renderer
 // (amdgpu_renderer.c) serves it for a virtual machine: the client's commands, carried by
 // GpuContext.submit, run against its own GPU address space (a Context), and each command's answer
-// goes to the response memory the client maps, the blob with ID 0. See drivers/gpu.md.
+// goes to the response memory the client maps, the blob with ID 0, framed as VdrmContext frames
+// them. See drivers/gpu.md.
 //
 // Buffers a GEM_NEW makes wait, under the client's blob ID, for createBlob to claim them, which
 // gives each the resource ID later commands name it by. A command the protocol cannot carry out
 // stops the rest of its submission, as it does in virglrenderer; one that fails in the way the
 // amdgpu kernel interface fails reports the error in its answer.
-class NativeContext {
+class NativeContext : public gpuservice::VdrmContext {
 public:
   // A context within the device's limits, which may take the frame buffer memory kept for the
   // display's clients if `display`, charging its system memory to `payer`. Null, with `reason` set,
   // if the device has no VMID or memory for another context.
   static std::unique_ptr<NativeContext> create(Device &device, bool display, Payer payer,
                                                const char *&reason);
-  ~NativeContext();
+  ~NativeContext() override;
 
   NativeContext(const NativeContext &) = delete;
   NativeContext &operator=(const NativeContext &) = delete;
 
   Context &vm() { return *context_; }
   const Context &vm() const { return *context_; }
-  const desktop_gpu_progress &progress() const { return context_->progress(); }
+  const gpuservice::Progress &progress() const override { return *context_; }
+
+  // Where the context runs, for the log: "in VMID 3".
+  std::string describe() const override;
 
   // The response memory, `size` bytes the client maps, laid out as amdvgpu_shmem followed by the
   // space answers are written to. Null if there is already one, the size is out of range or there
   // is no memory.
-  const base::Pageset *createResponses(uint64_t size);
-  const base::Pageset *responsePages() const { return shared_ ? &responsePages_ : nullptr; }
+  const base::Pageset *createResponses(uint64_t size) override;
 
   // Runs the commands in `bytes`, submitted on `timeline`. A submission on a ring's timeline must
   // hold one CS_SUBMIT for that ring, whose sequence is returned; one on timeline zero, commands
   // the driver finishes before answering, returns that timeline's next sequence, already complete.
   // Empty if a command could not be carried out; those before it have taken effect.
-  base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes, uint32_t timeline);
+  base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes,
+                                               uint32_t timeline) override;
 
   // A buffer GEM_NEW made and createBlob has claimed, or another context's buffer attached here.
-  struct Object {
+  struct Object : gpuservice::BackendObject {
+    uint64_t size() const override { return buffer->size(); }
     uint32_t blobId = 0;
-    uint32_t resourceId = 0;
     Buffer *buffer = nullptr;
     // Attached from another context, which allocated it. The client cannot map it.
     bool attached = false;
@@ -134,28 +123,29 @@ public:
 
   // Gives the buffer GEM_NEW made under `blobId` a resource ID. Null if there is none, or it is
   // smaller than `size`.
-  Object *claim(uint64_t blobId, uint64_t size);
+  Object *claim(uint64_t blobId, uint64_t size) override;
 
   // Gives `foreign`, a buffer of `owner`'s, a resource ID in this context too, so commands here can
   // map it and name it, as amdgpu_bo_import makes a dma-buf a buffer of another process's address
   // space. It reports what the owner's GEM_NEW and SET_METADATA said. The memory lasts until both
   // contexts have released it, and counts against the owner's limits.
-  Object *attach(const NativeContext &owner, const Object &foreign);
+  Object *attach(const gpuservice::BackendContext &owner,
+                 const gpuservice::BackendObject &foreign) override;
 
   // The client's view of `object`'s memory, which it maps with `cache`: frame buffer memory
   // write-combining through a physical view, and system memory through its own pages, write-back
   // even when the client asked for write-combining (AMDGPU_GEM_CREATE_CPU_GTT_USWC). Null if there
   // is no memory for the view.
-  const base::Pageset *view(Object &object, MemoryCache &cache);
+  const base::Pageset *view(gpuservice::BackendObject &object, MemoryCache &cache) override;
 
   // Frees the resource once the GPU is done with it: its mappings go at once, then their entries
   // and the memory once every submission the context has made so far has completed. The client's
   // view is revoked.
-  void release(uint32_t resourceId);
+  void release(uint32_t resourceId) override;
 
   // Waits for every submission so far to complete, then frees every resource. Nothing may be
   // submitted after it starts. Always true.
-  base::Async<bool> close();
+  base::Async<bool> close() override;
 
   // A GPUVM fault in this context's address space, through `hub` (kGfxhubNumber or kMmhubNumber):
   // reported to AMDGPU_INFO_GPUVM_FAULT, and the context is lost, as the client learns from the
@@ -163,21 +153,19 @@ public:
   void fault(uint64_t address, uint32_t status, uint32_t hub);
 
   // Marks the context lost.
-  void lose();
+  void lose() override;
+
+protected:
+  uint32_t requestSize(uint32_t command) const override;
+  base::Async<int> runCommand(const gpuservice::VdrmRequest &header, const uint8_t *command,
+                              uint32_t timeline, std::optional<uint32_t> &submitted) override;
+  const std::string &owner() const override { return context_->owner(); }
 
 private:
   explicit NativeContext(Device &device) : device_(device) {}
 
-  // The answer to the command being run, copied to the response memory once it has run.
-  template <typename T> T &answer(const vdrm_ccmd_req &request) {
-    response_.assign(sizeof(T), 0);
-    responseOffset_ = request.rsp_off;
-    auto &header = *reinterpret_cast<vdrm_ccmd_rsp *>(response_.data());
-    header.len = sizeof(T);
-    return *reinterpret_cast<T *>(response_.data());
-  }
-  // Copies the answer to the response memory. False if it does not fit there.
-  bool writeResponse();
+  // The response memory's shared header, or null if there is none.
+  amdvgpu_shmem *shared() const { return reinterpret_cast<amdvgpu_shmem *>(sharedHeader()); }
   void reportAsyncError();
   void updateHeaps();
   // The heaps as the client is told of them: the frame buffer memory it may take and how much of
@@ -228,14 +216,6 @@ private:
 
   Device &device_;
   std::unique_ptr<Context> context_;
-
-  base::Pageset responsePages_;
-  base::Vmar responseMapping_;
-  amdvgpu_shmem *shared_ = nullptr;
-  uint8_t *responseMemory_ = nullptr;
-  uint32_t responseSize_ = 0;
-  std::vector<uint8_t> response_;
-  uint32_t responseOffset_ = 0;
 
   // GEM_NEW's buffers by blob ID until claimed, then by resource ID.
   std::map<uint32_t, std::unique_ptr<Object>> unclaimed_;

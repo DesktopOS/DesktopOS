@@ -71,6 +71,16 @@ program_libraries += {
   'VirtioConsole': ['virtio'],
 }
 
+# The native GPU service, which a GPU driver serves through a backend of its own: the Gpu interface's
+# connections, contexts, resources and timelines, and the vdrm framing both native-context protocols
+# use. See drivers/gpuservice/README.md.
+gpuservice_sources = files(
+  'gpuservice/connections.cpp',
+  'gpuservice/progress.cpp',
+  'gpuservice/server.cpp',
+  'gpuservice/vdrm.cpp',
+)
+
 # The PS/2 drivers, x86-64 only: an 8042 is reached through I/O ports, and the virt board has no I/O
 # space. Three drivers over one bus, as with the AHCI pair: the controller owns two serial ports,
 # and what is on each is a keyboard or a pointer, two device classes that are not the controller's.
@@ -193,6 +203,7 @@ if arch == 'x86_64'
       'amdgpu/amdgpu.cpp',
       'amdgpu/atom.cpp',
       'amdgpu/aux.cpp',
+      'amdgpu/backend.cpp',
       'amdgpu/backlight.cpp',
       'amdgpu/bandwidth.cpp',
       'amdgpu/compute.cpp',
@@ -213,7 +224,6 @@ if arch == 'x86_64'
       'amdgpu/pipe.cpp',
       'amdgpu/psp.cpp',
       'amdgpu/sdma.cpp',
-      'amdgpu/server.cpp',
       'amdgpu/smu.cpp',
       'amdgpu/socgating.cpp',
       'amdgpu/submitter.cpp',
@@ -221,7 +231,7 @@ if arch == 'x86_64'
       'amdgpu/vcn.cpp',
       'amdgpu/vm.cpp',
       'firmware/firmware.cpp',
-    ),
+    ) + gpuservice_sources,
   }
   # Linux's DCN 1.0 bandwidth calculation, which bandwidth.cpp drives (drivers/amdgpu/dml/README.md).
   program_upstream_sources += {'AmdGpu': amdgpu_dml_sources}

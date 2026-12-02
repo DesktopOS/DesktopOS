@@ -25,11 +25,19 @@ namespace {
 // virglrenderer's limit on a QUERY_INFO answer.
 constexpr uint32_t kMaxQuerySize = 1u << 20;
 
-// Commands and their answers are 8-byte aligned (drm_context_init's ccmd_alignment).
-constexpr uint32_t kCommandAlignment = 8;
-
-// The largest response memory a client may ask for; virglrenderer allows up to 4 GB.
-constexpr uint64_t kMaxResponseSize = 16ull << 20;
+// The service frames commands with its own copies of drm_hw.h's headers.
+static_assert(sizeof(gpuservice::VdrmRequest) == sizeof(vdrm_ccmd_req));
+static_assert(offsetof(vdrm_ccmd_req, cmd) == offsetof(gpuservice::VdrmRequest, cmd));
+static_assert(offsetof(vdrm_ccmd_req, len) == offsetof(gpuservice::VdrmRequest, len));
+static_assert(offsetof(vdrm_ccmd_req, seqno) == offsetof(gpuservice::VdrmRequest, seqno));
+static_assert(offsetof(vdrm_ccmd_req, rsp_off) == offsetof(gpuservice::VdrmRequest, rsp_off));
+static_assert(sizeof(gpuservice::VdrmResponse) == sizeof(vdrm_ccmd_rsp));
+static_assert(offsetof(amdgpu_ccmd_rsp, base) == 0);
+static_assert(sizeof(gpuservice::VdrmShared) == sizeof(vdrm_shmem));
+static_assert(offsetof(vdrm_shmem, seqno) == offsetof(gpuservice::VdrmShared, seqno));
+static_assert(offsetof(vdrm_shmem, rsp_mem_offset) ==
+              offsetof(gpuservice::VdrmShared, rsp_mem_offset));
+static_assert(offsetof(amdvgpu_shmem, base) == 0);
 
 // The GPU addresses a client names: sign-extended 48-bit addresses, of which the hardware uses the
 // low 48 bits (AMDGPU_GMC_HOLE_MASK).
@@ -131,35 +139,6 @@ uint64_t pageFlags(uint64_t vaFlags, const NativeContext::Object &object) {
   }
   return flags;
 }
-
-// The request sizes of amdgpu_renderer.c's dispatch table, by command. A shorter request is
-// zero-extended, as virglrenderer does for an older client.
-uint32_t requestSize(uint32_t command) {
-  switch (command) {
-  case AMDGPU_CCMD_QUERY_INFO:
-    return sizeof(amdgpu_ccmd_query_info_req);
-  case AMDGPU_CCMD_GEM_NEW:
-    return sizeof(amdgpu_ccmd_gem_new_req);
-  case AMDGPU_CCMD_BO_VA_OP:
-    return sizeof(amdgpu_ccmd_bo_va_op_req);
-  case AMDGPU_CCMD_CS_SUBMIT:
-    return sizeof(amdgpu_ccmd_cs_submit_req);
-  case AMDGPU_CCMD_SET_METADATA:
-    return sizeof(amdgpu_ccmd_set_metadata_req);
-  case AMDGPU_CCMD_BO_QUERY_INFO:
-    return sizeof(amdgpu_ccmd_bo_query_info_req);
-  case AMDGPU_CCMD_CREATE_CTX:
-    return sizeof(amdgpu_ccmd_create_ctx_req);
-  case AMDGPU_CCMD_RESERVE_VMID:
-    return sizeof(amdgpu_ccmd_reserve_vmid_req);
-  case AMDGPU_CCMD_SET_PSTATE:
-    return sizeof(amdgpu_ccmd_set_pstate_req);
-  case AMDGPU_CCMD_CS_QUERY_FENCE_STATUS:
-    return sizeof(amdgpu_ccmd_cs_query_fence_status_req);
-  default:
-    return 0;
-  }
-}
 } // namespace
 
 std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool display, Payer payer,
@@ -181,36 +160,20 @@ std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool displa
 
 NativeContext::~NativeContext() = default;
 
+std::string NativeContext::describe() const {
+  return "in VMID " + std::to_string(context_->vmid());
+}
+
 const base::Pageset *NativeContext::createResponses(uint64_t size) {
-  if (shared_ || (size < sizeof(amdvgpu_shmem)) || (size > kMaxResponseSize) ||
-      (size % PageTables::kPageSize)) {
-    return nullptr;
-  }
-  try {
-    responsePages_ = base::PagesetRef::create(static_cast<size_t>(size), kPagesetRevocable);
-    responsePages_.alloc(0, static_cast<size_t>(size));
-    responseMapping_ = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
-    auto *memory = reinterpret_cast<uint8_t *>(responseMapping_.map(
-        responsePages_, static_cast<size_t>(size), MemoryPermissions::kReadWrite,
-        MemoryCache::kWriteBack, 0, responseMapping_.start()));
-    memset(memory, 0, static_cast<size_t>(size));
-    shared_ = reinterpret_cast<amdvgpu_shmem *>(memory);
-    // drm_context_get_shmem_blob: answers go after the fixed part, whose size the client learns
-    // from here.
-    shared_->base.rsp_mem_offset = sizeof(amdvgpu_shmem);
-    responseMemory_ = memory + sizeof(amdvgpu_shmem);
-    responseSize_ = static_cast<uint32_t>(size - sizeof(amdvgpu_shmem));
-  } catch (const std::exception &) {
-    responsePages_ = {};
-    responseMapping_ = {};
-    shared_ = nullptr;
+  const auto *pages = mapResponses(size, sizeof(amdvgpu_shmem));
+  if (!pages) {
     return nullptr;
   }
   if (lost_) {
     reportAsyncError();
   }
   updateHeaps();
-  return &responsePages_;
+  return pages;
 }
 
 MemoryReport NativeContext::memory() const {
@@ -251,34 +214,15 @@ void NativeContext::logRefusal(uint64_t size, uint32_t domains) const {
 }
 
 void NativeContext::updateHeaps() {
-  if (shared_) {
-    device_.info.heaps(memory(), shared_->vram, shared_->vis_vram, shared_->gtt);
+  if (auto *shared = this->shared()) {
+    device_.info.heaps(memory(), shared->vram, shared->vis_vram, shared->gtt);
   }
 }
 
 void NativeContext::reportAsyncError() {
-  if (shared_) {
-    __atomic_fetch_add(&shared_->async_error, 1u, __ATOMIC_RELEASE);
+  if (auto *shared = this->shared()) {
+    __atomic_fetch_add(&shared->async_error, 1u, __ATOMIC_RELEASE);
   }
-}
-
-bool NativeContext::writeResponse() {
-  if (response_.empty()) {
-    return true;
-  }
-  // drm_context_submit_cmd_dispatch: bounds checked against the response memory, and no longer
-  // than the client said it would read, which it wrote in the answer's header.
-  uint32_t length = static_cast<uint32_t>(response_.size());
-  if (!shared_ || (responseOffset_ > responseSize_) || (length > responseSize_ - responseOffset_)) {
-    return false;
-  }
-  auto *target = responseMemory_ + responseOffset_;
-  uint32_t expected = 0;
-  memcpy(&expected, target, sizeof(expected));
-  length = std::min(length, expected);
-  memcpy(target, response_.data(), length);
-  memcpy(target, &length, sizeof(length));
-  return true;
 }
 
 base::Async<std::optional<uint32_t>> NativeContext::execute(std::span<const uint8_t> bytes,
@@ -292,86 +236,7 @@ base::Async<std::optional<uint32_t>> NativeContext::execute(std::span<const uint
   context_->clearUnmapped();
 
   std::optional<uint32_t> submitted;
-  std::vector<uint8_t> command;
-  size_t offset = 0;
-  while (bytes.size() - offset >= sizeof(vdrm_ccmd_req)) {
-    vdrm_ccmd_req header;
-    memcpy(&header, bytes.data() + offset, sizeof(header));
-    if ((header.len > bytes.size() - offset) || (header.len < sizeof(header)) ||
-        (header.len % kCommandAlignment) || (header.rsp_off % kCommandAlignment)) {
-      base::logWarning("GPU context: a command of %u bytes is malformed.", header.len);
-      co_return std::nullopt;
-    }
-    auto expected = requestSize(header.cmd);
-    if (!expected) {
-      base::logWarning("GPU context: unknown command %u.", header.cmd);
-      co_return std::nullopt;
-    }
-
-    // A copy, zero-extended to the size this driver knows, so the client cannot change it while
-    // it is read.
-    command.assign(std::max<size_t>(expected, header.len), 0);
-    memcpy(command.data(), bytes.data() + offset, header.len);
-    response_.clear();
-
-    int result = 0;
-    switch (header.cmd) {
-    case AMDGPU_CCMD_QUERY_INFO:
-      result = queryInfo(command.data());
-      break;
-    case AMDGPU_CCMD_GEM_NEW:
-      result = gemNew(command.data());
-      break;
-    case AMDGPU_CCMD_BO_VA_OP:
-      result = bufferVaOp(command.data());
-      break;
-    case AMDGPU_CCMD_CS_SUBMIT: {
-      uint32_t sequence = 0;
-      result = co_await submit(command.data(), header.len, timeline, sequence);
-      if (!result) {
-        submitted = sequence;
-      }
-      break;
-    }
-    case AMDGPU_CCMD_SET_METADATA:
-      result = setMetadata(command.data(), header.len);
-      break;
-    case AMDGPU_CCMD_BO_QUERY_INFO:
-      result = bufferQueryInfo(command.data());
-      break;
-    case AMDGPU_CCMD_CREATE_CTX:
-      result = createContext(command.data());
-      break;
-    case AMDGPU_CCMD_RESERVE_VMID:
-      result = reserveVmid(command.data());
-      break;
-    case AMDGPU_CCMD_SET_PSTATE:
-      result = setPstate(command.data());
-      break;
-    case AMDGPU_CCMD_CS_QUERY_FENCE_STATUS:
-      result = queryFenceStatus(command.data());
-      break;
-    default:
-      break;
-    }
-
-    if (result) {
-      const auto &owner = context_->owner();
-      base::logWarning("GPU context for %s: command %u failed with %d.",
-                       owner.empty() ? "a client" : owner.c_str(), header.cmd, result);
-      co_return std::nullopt;
-    }
-    if (!writeResponse()) {
-      base::logWarning("GPU context: command %u's answer does not fit the response memory.",
-                       header.cmd);
-      co_return std::nullopt;
-    }
-    if (shared_) {
-      __atomic_store_n(&shared_->base.seqno, header.seqno, __ATOMIC_RELEASE);
-    }
-    offset += header.len;
-  }
-  if (offset != bytes.size()) {
+  if (!co_await runCommands(bytes, timeline, submitted)) {
     co_return std::nullopt;
   }
 
@@ -383,18 +248,91 @@ base::Async<std::optional<uint32_t>> NativeContext::execute(std::span<const uint
   co_return submitted;
 }
 
+// The request sizes of amdgpu_renderer.c's dispatch table, by command. A shorter request is
+// zero-extended, as virglrenderer does for an older client.
+uint32_t NativeContext::requestSize(uint32_t command) const {
+  switch (command) {
+  case AMDGPU_CCMD_QUERY_INFO:
+    return sizeof(amdgpu_ccmd_query_info_req);
+  case AMDGPU_CCMD_GEM_NEW:
+    return sizeof(amdgpu_ccmd_gem_new_req);
+  case AMDGPU_CCMD_BO_VA_OP:
+    return sizeof(amdgpu_ccmd_bo_va_op_req);
+  case AMDGPU_CCMD_CS_SUBMIT:
+    return sizeof(amdgpu_ccmd_cs_submit_req);
+  case AMDGPU_CCMD_SET_METADATA:
+    return sizeof(amdgpu_ccmd_set_metadata_req);
+  case AMDGPU_CCMD_BO_QUERY_INFO:
+    return sizeof(amdgpu_ccmd_bo_query_info_req);
+  case AMDGPU_CCMD_CREATE_CTX:
+    return sizeof(amdgpu_ccmd_create_ctx_req);
+  case AMDGPU_CCMD_RESERVE_VMID:
+    return sizeof(amdgpu_ccmd_reserve_vmid_req);
+  case AMDGPU_CCMD_SET_PSTATE:
+    return sizeof(amdgpu_ccmd_set_pstate_req);
+  case AMDGPU_CCMD_CS_QUERY_FENCE_STATUS:
+    return sizeof(amdgpu_ccmd_cs_query_fence_status_req);
+  default:
+    return 0;
+  }
+}
+
+base::Async<int> NativeContext::runCommand(const gpuservice::VdrmRequest &header,
+                                           const uint8_t *command, uint32_t timeline,
+                                           std::optional<uint32_t> &submitted) {
+  int result = 0;
+  switch (header.cmd) {
+  case AMDGPU_CCMD_QUERY_INFO:
+    result = queryInfo(command);
+    break;
+  case AMDGPU_CCMD_GEM_NEW:
+    result = gemNew(command);
+    break;
+  case AMDGPU_CCMD_BO_VA_OP:
+    result = bufferVaOp(command);
+    break;
+  case AMDGPU_CCMD_CS_SUBMIT: {
+    uint32_t sequence = 0;
+    result = co_await submit(command, header.len, timeline, sequence);
+    if (!result) {
+      submitted = sequence;
+    }
+    break;
+  }
+  case AMDGPU_CCMD_SET_METADATA:
+    result = setMetadata(command, header.len);
+    break;
+  case AMDGPU_CCMD_BO_QUERY_INFO:
+    result = bufferQueryInfo(command);
+    break;
+  case AMDGPU_CCMD_CREATE_CTX:
+    result = createContext(command);
+    break;
+  case AMDGPU_CCMD_RESERVE_VMID:
+    result = reserveVmid(command);
+    break;
+  case AMDGPU_CCMD_SET_PSTATE:
+    result = setPstate(command);
+    break;
+  case AMDGPU_CCMD_CS_QUERY_FENCE_STATUS:
+    result = queryFenceStatus(command);
+    break;
+  default:
+    break;
+  }
+  co_return result;
+}
+
 int NativeContext::queryInfo(const uint8_t *command) {
   const auto &request = as<amdgpu_ccmd_query_info_req>(command);
   auto size = request.info.return_size;
   if (size > kMaxQuerySize) {
     return -EINVAL;
   }
-  response_.assign(sizeof(amdgpu_ccmd_query_info_rsp) + size, 0);
-  responseOffset_ = request.hdr.rsp_off;
-  auto &answer = *reinterpret_cast<amdgpu_ccmd_query_info_rsp *>(response_.data());
-  answer.hdr.base.len = static_cast<uint32_t>(response_.size());
-  answer.hdr.ret = device_.info.answer(
-      request.info, std::span<uint8_t>(response_.data() + sizeof(answer), size), memory(), fault_);
+  auto bytes = this->answer(sizeof(amdgpu_ccmd_query_info_rsp) + size);
+  auto &answer = *reinterpret_cast<amdgpu_ccmd_query_info_rsp *>(bytes.data());
+  answer.hdr.ret =
+      device_.info.answer(request.info, bytes.subspan(sizeof(answer), size), memory(), fault_);
   return 0;
 }
 
@@ -461,7 +399,11 @@ NativeContext::Object *NativeContext::claim(uint64_t blobId, uint64_t size) {
   return claimed;
 }
 
-NativeContext::Object *NativeContext::attach(const NativeContext &owner, const Object &foreign) {
+NativeContext::Object *NativeContext::attach(const gpuservice::BackendContext &backendOwner,
+                                             const gpuservice::BackendObject &backendForeign) {
+  // Every context of the service is one of this driver's.
+  const auto &owner = static_cast<const NativeContext &>(backendOwner);
+  const auto &foreign = static_cast<const Object &>(backendForeign);
   auto buffer = owner.context_->share(foreign.buffer);
   if (!buffer) {
     return nullptr;
@@ -497,7 +439,9 @@ volatile uint8_t *NativeContext::fenceAt(const drm_amdgpu_cs_chunk_fence &fence)
   return found->buffer->cpu() + fence.offset;
 }
 
-const base::Pageset *NativeContext::view(Object &object, MemoryCache &cache) {
+const base::Pageset *NativeContext::view(gpuservice::BackendObject &backendObject,
+                                         MemoryCache &cache) {
+  auto &object = static_cast<Object &>(backendObject);
   const auto &buffer = *object.buffer;
   if (buffer.heap() == Buffer::Heap::kGtt) {
     // Write-back even for AMDGPU_GEM_CREATE_CPU_GTT_USWC: the kernel maps RAM only write-back,
@@ -521,7 +465,7 @@ const base::Pageset *NativeContext::view(Object &object, MemoryCache &cache) {
 
 int NativeContext::bufferVaOp(const uint8_t *command) {
   const auto &request = as<amdgpu_ccmd_bo_va_op_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_rsp>();
   if (request.flags2 & ~uint64_t{AMDGPU_CCMD_BO_VA_OP_SPARSE_BO}) {
     answer.ret = -EINVAL;
     return -EINVAL;
@@ -585,7 +529,7 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
 base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, uint32_t timeline,
                                        uint32_t &sequence) {
   const auto &request = as<amdgpu_ccmd_cs_submit_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_rsp>();
   // Each refusal is logged with its reason, since the client learns only that the command failed.
   auto fail = [&](int error, const char *why) {
     base::logWarning("GPU context in VMID %u: a submission on timeline %u was refused: %s.",
@@ -708,7 +652,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
       co_return fail(-ECANCELED, "the context is lost");
     }
     bool waiting = std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &entry) {
-      return !reached(progress().completed[entry.first], entry.second);
+      return !reached(context_->page().completed[entry.first], entry.second);
     });
     if (!waiting && ring.hasRoom(buffers.size())) {
       break;
@@ -745,7 +689,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
 
 int NativeContext::setMetadata(const uint8_t *command, uint32_t length) {
   const auto &request = as<amdgpu_ccmd_set_metadata_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_rsp>();
   auto *found = object(request.res_id);
   if (!found || (request.size_metadata > sizeof(found->metadata)) ||
       (offsetof(amdgpu_ccmd_set_metadata_req, umd_metadata) + size_t{request.size_metadata} >
@@ -763,7 +707,7 @@ int NativeContext::setMetadata(const uint8_t *command, uint32_t length) {
 
 int NativeContext::bufferQueryInfo(const uint8_t *command) {
   const auto &request = as<amdgpu_ccmd_bo_query_info_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_bo_query_info_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_bo_query_info_rsp>();
   if (request.pad) {
     answer.hdr.ret = -EINVAL;
     return -EINVAL;
@@ -787,7 +731,7 @@ int NativeContext::bufferQueryInfo(const uint8_t *command) {
 
 int NativeContext::createContext(const uint8_t *command) {
   const auto &request = as<amdgpu_ccmd_create_ctx_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_create_ctx_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_create_ctx_rsp>();
   if (request.flags & ~uint32_t{AMDGPU_CCMD_CREATE_CTX_DESTROY}) {
     answer.hdr.ret = -EINVAL;
     return -EINVAL;
@@ -817,7 +761,7 @@ int NativeContext::createContext(const uint8_t *command) {
 int NativeContext::reserveVmid(const uint8_t *command) {
   // The client's context holds a VMID for its whole life already.
   const auto &request = as<amdgpu_ccmd_reserve_vmid_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_rsp>();
   if (request.flags & ~uint64_t{AMDGPU_CCMD_RESERVE_VMID_UNRESERVE}) {
     answer.ret = -EINVAL;
     return -EINVAL;
@@ -828,7 +772,7 @@ int NativeContext::reserveVmid(const uint8_t *command) {
 int NativeContext::setPstate(const uint8_t *command) {
   // The clocks stay as the SMU runs them: GET reports no stable power state, and SET is refused.
   const auto &request = as<amdgpu_ccmd_set_pstate_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_set_pstate_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_set_pstate_rsp>();
   if (request.pad ||
       (std::find(contexts_.begin(), contexts_.end(), request.ctx_id) == contexts_.end())) {
     answer.hdr.ret = -EINVAL;
@@ -842,7 +786,7 @@ int NativeContext::setPstate(const uint8_t *command) {
 int NativeContext::queryFenceStatus(const uint8_t *command) {
   // Answered at once: the timeout is not waited out, so a client waiting polls.
   const auto &request = as<amdgpu_ccmd_cs_query_fence_status_req>(command);
-  auto &answer = this->answer<amdgpu_ccmd_cs_query_fence_status_rsp>(request.hdr);
+  auto &answer = this->answer<amdgpu_ccmd_cs_query_fence_status_rsp>();
   auto timeline = timelineOf(request.ip_type, request.ring);
   if ((std::find(contexts_.begin(), contexts_.end(), request.ctx_id) == contexts_.end())) {
     answer.hdr.ret = -EINVAL;
@@ -858,7 +802,7 @@ int NativeContext::queryFenceStatus(const uint8_t *command) {
     return 0;
   }
   answer.expired =
-      reached(progress().completed[timeline], static_cast<uint32_t>(request.fence)) ? 1 : 0;
+      reached(context_->page().completed[timeline], static_cast<uint32_t>(request.fence)) ? 1 : 0;
   return 0;
 }
 
@@ -953,11 +897,7 @@ base::Async<bool> NativeContext::close() {
     }
     table->clear();
   }
-  if (responsePages_.valid()) {
-    shared_ = nullptr;
-    responseMapping_ = {};
-    responsePages_.revoke();
-  }
+  revokeResponses();
   co_return true;
 }
 

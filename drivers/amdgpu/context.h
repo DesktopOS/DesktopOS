@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../gpuservice/client.h"
+#include "../gpuservice/progress.h"
 #include "carveout.h"
 #include "heap.h"
 #include "hub.h"
@@ -19,8 +21,6 @@
 #include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <gpu/progress.h>
 #include <list>
 #include <memory>
 #include <optional>
@@ -30,9 +30,7 @@
 
 namespace desktop::amdgpu {
 
-// The process a context's system memory is charged to, shared by the contexts made through one
-// connection. Null for the driver's own, whose memory stays the driver's.
-using Payer = std::shared_ptr<const base::Process>;
+using gpuservice::Payer;
 
 // A hub's process VMIDs, 1 to 15. VMID 0 is the driver's own.
 class VmidPool {
@@ -98,20 +96,16 @@ private:
 };
 
 // One client's GPU address space: its page tables, the VMID it runs in, the buffers it has
-// allocated, within its limits, and those of other contexts it has adopted; and its progress page,
-// where the driver reports its submissions' completion by timeline. See drivers/gpu.md, The AMD
-// native context.
+// allocated, within its limits, and those of other contexts it has adopted; and, as a Progress, its
+// timelines and the progress page where the driver reports its submissions' completion. See
+// drivers/gpu.md, The AMD native context.
 //
 // Nothing here waits for the GPU. An unmapped range keeps its entries until the submissions issued
-// before it have finished, as amdgpu_vm_update_range syncs a VM's unmapping to its own command
-// submissions, because Mesa frees buffers its submissions in flight still read (RADV's preamble
-// buffers, for one). Releasing a buffer or destroying the context while the GPU may still use the
-// memory is the caller's to prevent.
-//
-// A submission has finished once it has completed, or once the ring it was on has been restarted
-// without completing it, as after a reset: the GPU will not run it, so its memory can go, though
-// the progress page never reports it complete.
-class Context {
+// before it have finished (Progress::finished), as amdgpu_vm_update_range syncs a VM's unmapping to
+// its own command submissions, because Mesa frees buffers its submissions in flight still read
+// (RADV's preamble buffers, for one). Releasing a buffer or destroying the context while the GPU
+// may still use the memory is the caller's to prevent.
+class Context : public gpuservice::Progress {
 public:
   struct Limits {
     // Frame buffer memory the heap keeps free whatever the context allocates: what is left for the
@@ -228,34 +222,6 @@ public:
   // what a stuck ring was running. False if they do not lie in one mapping.
   bool read(uint64_t address, std::span<uint32_t> into) const;
 
-  // The next sequence on `timeline`, below DESKTOP_GPU_MAX_TIMELINES. Sequences start at 1.
-  uint32_t nextSequence(uint32_t timeline) { return ++issued_[timeline]; }
-
-  // The last sequence issued on `timeline`, or zero.
-  uint32_t issued(uint32_t timeline) const { return issued_[timeline]; }
-
-  // Records that `sequence` has completed on `timeline` and wakes waiters, as <gpu/progress.h>
-  // describes. An earlier sequence than the page holds is ignored.
-  void complete(uint32_t timeline, uint32_t sequence);
-
-  // Records that `sequence` on `timeline` will never run, since its ring was restarted without
-  // completing it. It counts as finished, and the progress page is left alone.
-  void abandon(uint32_t timeline, uint32_t sequence);
-
-  // The last sequence on `timeline` that has finished: completed or abandoned.
-  uint32_t finished(uint32_t timeline) const { return finished_[timeline]; }
-
-  // Marks the context lost, as <gpu/progress.h> describes, and tells whoever onLost names.
-  void lose();
-
-  // Called by lose(), so the client's other ways of learning of it say so too, whichever part of
-  // the driver lost the context.
-  void onLost(std::function<void()> lost) { whenLost_ = std::move(lost); }
-
-  // The progress page as the driver reads it, and its pages, which the client maps read-only.
-  const desktop_gpu_progress &progress() const { return *progress_; }
-  const base::Pageset &progressPages() const { return progressPages_; }
-
 private:
   void changed();
 
@@ -273,12 +239,9 @@ private:
     uint64_t size;
     const Buffer *buffer;
     uint32_t owner;
-    std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> issued;
+    Sequences issued;
   };
 
-  // Whether every submission in `issued` has finished.
-  bool finished(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const;
-  void finish(uint32_t timeline, uint32_t sequence);
   // Moves a mapping to unmapped_, or clears it at once if nothing is in flight. A copy, since it
   // erases the mapping from mappings_.
   void retire(Mapping mapping);
@@ -311,11 +274,5 @@ private:
   uint64_t vramUsed_ = 0;
   uint64_t gttUsed_ = 0;
   uint64_t generation_ = 0;
-  std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> issued_{};
-  std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> finished_{};
-  std::function<void()> whenLost_;
-  base::Pageset progressPages_;
-  base::Vmar progressMapping_;
-  desktop_gpu_progress *progress_ = nullptr;
 };
 } // namespace desktop::amdgpu

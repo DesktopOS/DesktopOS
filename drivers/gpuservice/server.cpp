@@ -3,46 +3,29 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   AMD GPU service
+ *   Native GPU service
  *   Desktop Drivers
  **********************************************************/
 #include "server.h"
 
-#include "display.h"
-
 #include <algorithm>
 #include <base/channel.h>
-#include <base/commandline.h>
 #include <base/log.h>
 #include <base/process.h>
-#include <drm-uapi/drm_fourcc.h>
 #include <exception>
 #include <gpu.capnp.h>
+#include <gpu/progress.h>
 
-namespace desktop::amdgpu {
+namespace desktop::gpuservice {
 namespace {
 
 // Blob sizes and the CPU's view of them are in pages.
 constexpr uint32_t kBlobAlignment = 4096;
 
-// Presentation formats, as virtio-gpu numbers them (<gpu/native.h>). Both have the byte order of
-// the display engine's 32-bit ARGB, the format firmware's surface uses, which the pipe keeps.
-constexpr uint32_t kFormatB8G8R8A8 = 1;
-constexpr uint32_t kFormatB8G8R8X8 = 2;
-// And <gpu/native.h>'s 10-bit format, which virtio-gpu has no number for, the pipe's ARGB2101010.
-constexpr uint32_t kFormatA2R10G10B10 = 0x100;
-
-// Where a presented surface may start within its buffer. The display engine's own requirement is
-// not established; 256 bytes is a conservative choice, and the buffers in the laptop's Linux trace
-// were aligned far more.
-constexpr uint64_t kSurfaceAlignment = 256;
-
-// displaydcc=0 on the boot line: the display neither offers nor accepts the compressed layout, so
-// every surface it scans out is tiled or linear. See README.md#compressed-surfaces.
-bool compressedScanout() {
-  static const bool allowed = base::commandLineOption("displaydcc") != "0";
-  return allowed;
-}
+// createBlob's memory and flags, as virtio-gpu gives them (VIRTGPU_BLOB_MEM_HOST3D and
+// VIRTGPU_BLOB_FLAG_USE_MAPPABLE in virtgpu_drm.h).
+constexpr uint32_t kBlobMemoryHost3d = 2;
+constexpr uint32_t kBlobFlagMappable = 1;
 
 // A token's fields: the context in the top 24 bits, the timeline in the next 8, the sequence in the
 // low 32.
@@ -53,14 +36,14 @@ uint64_t token(uint32_t context, uint32_t timeline, uint32_t sequence) {
 
 class ResourceService;
 
-// One client's GpuContext: its NativeContext, and the resources made through it. Commands run one
+// One client's GpuContext: its BackendContext, and the resources made through it. Commands run one
 // submission at a time, in the order they arrive, so a later call from the client sees an earlier
 // one's effects.
 class ContextService : public rpc::GpuContext::Service {
 public:
   // Both defined after ResourceService, which their members need whole.
-  ContextService(NativeServer &server, uint32_t id, uint32_t timelines, bool presents,
-                 Client client, std::unique_ptr<NativeContext> native);
+  ContextService(Server &server, uint32_t id, uint32_t timelines, bool presents, Client client,
+                 std::unique_ptr<BackendContext> native);
   ~ContextService() override;
 
   base::rpc::Handled createBlob(CreateBlobContext context) override;
@@ -80,20 +63,15 @@ public:
   // Always true.
   base::Async<bool> close();
 
-  NativeContext *native() { return native_.get(); }
-  const NativeContext *native() const { return native_.get(); }
+  BackendContext *native() { return native_.get(); }
+  const BackendContext *native() const { return native_.get(); }
 
   // Who made the context.
   const Client &client() const { return client_; }
 
-  // What shows the display's output `output` while it is lit, which the context's buffers can be
-  // presented to.
-  Presenter *presenter(uint32_t output) {
-    return server_.device_.display ? server_.device_.display->presenterFor(output) : nullptr;
-  }
   Device &device() { return server_.device_; }
 
-  const DeviceInfo &info() const { return server_.device_.info; }
+  Backend &backend() { return server_.backend_; }
 
   base::Executor &executor() { return server_.device_.executor; }
 
@@ -112,26 +90,26 @@ private:
     std::unique_ptr<ResourceService> service;
   };
 
-  NativeServer &server_;
+  Server &server_;
   uint32_t id_;
   uint32_t timelines_;
   // Whether createBlob's resources may be presented.
   bool presents_;
   Client client_;
-  std::unique_ptr<NativeContext> native_;
+  std::unique_ptr<BackendContext> native_;
   base::AsyncMutex lock_{server_.device_.executor};
   std::vector<Entry> resources_;
   bool closing_ = false;
 };
 
-// One blob: the response memory (blob ID 0) or a buffer GEM_NEW made, served on each channel it has
-// been given on: the one createBlob answered with, and any share or adopt made since. It is
+// One blob: the response memory (blob ID 0) or a buffer a command made, served on each channel it
+// has been given on: the one createBlob answered with, and any share or adopt made since. It is
 // released when the last closes, or at once by destroy. Each channel may present or not, as the
 // connection it was made or adopted through could; a share is like the channel it came from.
 class ResourceService : public rpc::GpuResource::Service {
 public:
-  ResourceService(ContextService &owner, NativeContext::Object *object, uint64_t blobId,
-                  uint64_t size, uint32_t flags)
+  ResourceService(ContextService &owner, BackendObject *object, uint64_t blobId, uint64_t size,
+                  uint32_t flags)
       : owner_(owner), object_(object), blobId_(blobId), size_(size), flags_(flags) {}
 
   // Serves the resource on another channel, which may present if `presents`.
@@ -155,7 +133,7 @@ public:
   ContextService &owner() { return owner_; }
 
   // The buffer, or null for the response memory.
-  NativeContext::Object *object() { return object_; }
+  BackendObject *object() { return object_; }
 
   // Whether this resource is served on the channel whose object ID is `channel`, and can still be
   // served on another.
@@ -211,7 +189,7 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
-    if (!(flags_ & VIRTGPU_BLOB_FLAG_USE_MAPPABLE)) {
+    if (!(flags_ & kBlobFlagMappable)) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -243,16 +221,12 @@ public:
     context.reply();
   }
 
-  // Flips an output's pipe to this buffer; see The display engine in the README. It must be frame
-  // buffer memory holding the output's mode: its size and 32-bit pixels, either linear with the
-  // pipe's pitch from an offset the display engine can start at, or in one of the layouts
-  // TiledFormat names, whole 64 KB blocks from a block boundary. A compressed one's metadata is in
-  // the same memory, from a block boundary, with the pitch a surface of the mode's width has. The
-  // completion is on kPresentTimeline, and is reached when the buffer is on the screen.
+  // Shows this buffer on the display's output `output`, as the backend presents it
+  // (Backend::present). The completion is on the backend's presentTimeline, and is reached when the
+  // buffer is on the screen.
   base::rpc::Handled present(PresentContext context) override {
     auto *native = owner_.native();
     auto request = context.params();
-    auto *presenter = owner_.presenter(request.getOutput());
     if (closed_ || !native) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -261,66 +235,20 @@ public:
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
-    auto format = request.getFormat();
-    auto offset = uint64_t{request.getOffset()};
-    if (!object_ || (object_->buffer->heap() != Buffer::Heap::kVram) ||
-        (owner_.timelines_ <= kPresentTimeline)) {
+    auto timeline = owner_.backend().presentTimeline();
+    if (!object_ || (owner_.timelines_ <= timeline)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    if (!presenter) {
-      auto *display = owner_.device().display;
-      context.fail((display && display->has(request.getOutput())) ? SystemCallError::kNotReady
-                                                                  : SystemCallError::kInvalid);
-      co_return;
-    }
-    const auto &mode = presenter->mode();
-    auto stride = request.getStride();
-    auto modifier = request.getModifier();
-    auto metaOffset = uint64_t{request.getMetaOffset()};
-    auto metaPitch = request.getMetaPitch();
-    const auto &facts = owner_.info().facts();
-    TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
-    auto compressed = compressedScanout() && (modifier == tiled.compressedModifier);
-    auto gpu = object_->buffer->gpu();
-    auto size = object_->buffer->size();
-    auto layout = presenter->linear();
-    auto alignment = kSurfaceAlignment;
-    auto bytes = uint64_t{mode.bytes()};
-    auto sized = stride == mode.pitch * 4;
-    if ((modifier == tiled.modifier) || compressed) {
-      auto pitch = stride / 4;
-      auto rows = (uint64_t{mode.height} + TiledFormat::kBlockPixels - 1) /
-                  TiledFormat::kBlockPixels * TiledFormat::kBlockPixels;
-      layout = compressed ? presenter->compressed(tiled, pitch, metaPitch)
-                          : presenter->tiled(tiled, pitch);
-      alignment = TiledFormat::kBlockBytes;
-      bytes = uint64_t{stride} * rows;
-      sized = !(stride % 4) && (pitch >= mode.width) && (pitch <= kSurfacePitchMask + 1) &&
-              !(pitch % TiledFormat::kBlockPixels);
-    } else if (modifier != DRM_FORMAT_MOD_LINEAR) {
-      sized = false;
-    }
-    // The metadata the display reads, which only a compressed layout has: in this memory, from a
-    // block boundary, its pitch the one the deadlines were worked out for, and all of it inside.
-    if (compressed) {
-      sized = sized && (metaPitch == TiledFormat::metaPitch(mode.width)) &&
-              !((gpu + metaOffset) % TiledFormat::kBlockBytes) && (metaOffset <= size) &&
-              (TiledFormat::metaBytes(metaPitch, mode.height) <= size - metaOffset);
-    } else if (metaOffset || metaPitch) {
-      sized = false;
-    }
-    if (!sized || (request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
-        ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8) &&
-         (format != kFormatA2R10G10B10)) ||
-        ((gpu + offset) % alignment) || (offset > size) || (bytes > size - offset)) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
-    if (presenter->blanked()) {
-      context.fail(SystemCallError::kNotReady);
-      co_return;
-    }
+    Presentation presentation{.output = request.getOutput(),
+                              .width = request.getWidth(),
+                              .height = request.getHeight(),
+                              .format = request.getFormat(),
+                              .stride = request.getStride(),
+                              .offset = request.getOffset(),
+                              .modifier = request.getModifier(),
+                              .metaOffset = request.getMetaOffset(),
+                              .metaPitch = request.getMetaPitch()};
 
     // With `wait`, the answer waits for the flip too. The state is shared with the flip's
     // completion, which may outlive this call's frame only if the call is abandoned.
@@ -331,26 +259,19 @@ public:
     };
     auto wait = request.getWait();
     auto shown = std::make_shared<Shown>(owner_.executor());
-    auto &vm = native->vm();
-    auto sequence = vm.nextSequence(kPresentTimeline);
-    layout.format =
-        format == kFormatA2R10G10B10 ? kSurfaceFormatArgb2101010 : kSurfaceFormatArgb8888;
-    Presenter::Surface surface{gpu + offset, compressed ? gpu + metaOffset : 0, layout};
-    auto flipped = co_await presenter->show(surface, &vm, [&vm, sequence, shown] {
-      vm.complete(kPresentTimeline, sequence);
+    auto presented = co_await owner_.backend().present(*native, *object_, presentation, [shown] {
       shown->done = true;
       shown->waiters.notify();
     });
-    // The output was put out meanwhile.
-    if (!flipped) {
-      context.fail(SystemCallError::kNotReady);
+    if (presented.error != SystemCallError::kSuccess) {
+      context.fail(presented.error);
       co_return;
     }
     while (wait && !shown->done) {
       co_await shown->waiters;
     }
-    context.results().setCompletion(token(owner_.id_, kPresentTimeline, sequence));
-    context.results().setTimeline(kPresentTimeline);
+    context.results().setCompletion(token(owner_.id_, timeline, presented.sequence));
+    context.results().setTimeline(timeline);
     context.reply();
   }
 
@@ -389,7 +310,7 @@ private:
   }
 
   ContextService &owner_;
-  NativeContext::Object *object_;
+  BackendObject *object_;
   uint64_t blobId_;
   uint64_t size_;
   uint32_t flags_;
@@ -398,8 +319,8 @@ private:
   std::vector<Served> servers_;
 };
 
-ContextService::ContextService(NativeServer &server, uint32_t id, uint32_t timelines, bool presents,
-                               Client client, std::unique_ptr<NativeContext> native)
+ContextService::ContextService(Server &server, uint32_t id, uint32_t timelines, bool presents,
+                               Client client, std::unique_ptr<BackendContext> native)
     : server_(server), id_(id), timelines_(timelines), presents_(presents),
       client_(std::move(client)), native_(std::move(native)) {}
 
@@ -415,8 +336,8 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
     co_return;
   }
   // Nothing is shared with another device or process, so only mappability is offered.
-  if ((memory != VIRTGPU_BLOB_MEM_HOST3D) || (flags & ~uint32_t{VIRTGPU_BLOB_FLAG_USE_MAPPABLE}) ||
-      !size || (size % kBlobAlignment) || (!blobId && !(flags & VIRTGPU_BLOB_FLAG_USE_MAPPABLE))) {
+  if ((memory != kBlobMemoryHost3d) || (flags & ~kBlobFlagMappable) || !size ||
+      (size % kBlobAlignment) || (!blobId && !(flags & kBlobFlagMappable))) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
@@ -426,7 +347,7 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
     context.fail(SystemCallError::kCanceled);
     co_return;
   }
-  NativeContext::Object *object = nullptr;
+  BackendObject *object = nullptr;
   if (!blobId) {
     if (!native_->createResponses(size)) {
       context.fail(SystemCallError::kInvalid);
@@ -481,7 +402,7 @@ base::rpc::Handled ContextService::attach(AttachContext context) {
   }
 
   auto pair = base::Channel::create();
-  auto service = std::make_unique<ResourceService>(*this, object, 0, object->buffer->size(), 0);
+  auto service = std::make_unique<ResourceService>(*this, object, 0, object->size(), 0);
   service->serve(std::move(pair.first), presents_);
   resources_.push_back({std::move(service)});
   context.handles.resource = std::move(pair.second);
@@ -503,7 +424,7 @@ base::rpc::Handled ContextService::submit(SubmitContext context) {
     auto on = static_cast<uint32_t>((dependency >> 32) & 0xff);
     auto sequence = static_cast<uint32_t>(dependency);
     if (((dependency >> 40) != id_) || (on >= timelines_) ||
-        (static_cast<int32_t>(native_->progress().completed[on] - sequence) < 0)) {
+        (static_cast<int32_t>(native_->progress().page().completed[on] - sequence) < 0)) {
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
@@ -560,41 +481,32 @@ bool ContextService::reclaimable() const {
                      [](const auto &resource) { return resource.service->finished(); });
 }
 
-NativeServer::NativeServer(Device &device, std::string name)
-    : device_(device), name_(std::move(name)), capset_(device.info.capset()) {}
+Server::Server(Device &device, Backend &backend, std::string name)
+    : device_(device), backend_(backend), name_(std::move(name)), capset_(backend.capset()) {}
 
-NativeServer::~NativeServer() = default;
+Server::~Server() = default;
 
-base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context, bool display) {
+base::rpc::Handled Server::capabilities(CapabilitiesContext context, bool display) {
   context.results().setDevice(name_);
-  context.results().setProtocol(::GpuProtocol::AMDGPU_NATIVE);
-  // virglrenderer's DRM capset has only version 0.
-  context.results().setCapsetVersion(0);
+  context.results().setProtocol(backend_.protocol());
+  context.results().setCapsetVersion(backend_.capsetVersion());
   context.results().setCapset(capnp::Data::Reader(capset_.data(), capset_.size()));
-  auto reserve = display ? 0 : device_.limits.vramReserve;
-  auto heap = device_.heap.size();
-  context.results().setApertureSize((heap > reserve) ? heap - reserve : 0);
+  context.results().setApertureSize(backend_.apertureSize(display));
   context.results().setBlobAlignment(kBlobAlignment);
-  context.results().setMaxTimelines(kTimelines);
-  // The compressed layout first, as Linux offers it: DCC is meant to save memory traffic in drawing
-  // and in scanning out, which has not been measured here.
-  if (device_.display) {
-    const auto &facts = device_.info.facts();
-    TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
-    if (compressedScanout()) {
-      auto modifiers = context.results().initPresentModifiers(2);
-      modifiers.set(0, tiled.compressedModifier);
-      modifiers.set(1, tiled.modifier);
-    } else {
-      context.results().initPresentModifiers(1).set(0, tiled.modifier);
+  context.results().setMaxTimelines(backend_.maxTimelines());
+  auto modifiers = backend_.presentModifiers();
+  if (!modifiers.empty()) {
+    auto list = context.results().initPresentModifiers(static_cast<unsigned>(modifiers.size()));
+    for (unsigned index = 0; index < modifiers.size(); ++index) {
+      list.set(index, modifiers[index]);
     }
   }
   context.reply();
   co_return;
 }
 
-base::rpc::Handled NativeServer::createContext(CreateContextContext context, bool presents,
-                                               Client client) {
+base::rpc::Handled Server::createContext(CreateContextContext context, bool presents,
+                                         Client client) {
   auto timelines = context.params().getTimelines();
   auto name = context.params().getName();
   if (!timelines || (timelines > DESKTOP_GPU_MAX_TIMELINES) || (name.size() > 63)) {
@@ -625,23 +537,21 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
         std::count_if(contexts_.begin(), contexts_.end(), [&client](const Entry &entry) {
           return entry.service->native() && (entry.service->client().session == client.session);
         }));
-    if (held >= kContextsPerClient) {
+    if (held >= backend_.contextsPerClient()) {
       base::logWarning("No GPU context for %s (%s): it holds %zu, the most a client may.", who,
                        name.cStr(), held);
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
-    if (device_.vmids.available() <= kVmidsKeptForDisplay) {
-      base::logWarning("No GPU context for %s (%s): the VMIDs left are kept for the display's "
-                       "clients.",
-                       who, name.cStr());
+    if (const auto *why = backend_.reserved()) {
+      base::logWarning("No GPU context for %s (%s): %s.", who, name.cStr(), why);
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
   }
 
   const char *reason = nullptr;
-  auto native = NativeContext::create(device_, client.display, client.payer, reason);
+  auto native = backend_.createContext(client, reason);
   if (!native) {
     base::logWarning("No GPU context for %s: %s.", name.cStr(), reason);
     context.fail(SystemCallError::kNotReady);
@@ -651,8 +561,8 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
   PagesetHandle progress;
   try {
     progress =
-        native->vm()
-            .progressPages()
+        native->progress()
+            .pages()
             .duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kObserve)
             .release();
   } catch (const std::exception &) {
@@ -660,13 +570,12 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
     co_return;
   }
 
-  native->vm().setOwner(client.application);
-  base::logInfo("GPU context %u for %s in VMID %u, made by %s.", nextId_, name.cStr(),
-                native->vm().vmid(), who);
+  base::logInfo("GPU context %u for %s %s, made by %s.", nextId_, name.cStr(),
+                native->describe().c_str(), who);
   auto pair = base::Channel::create();
-  auto service =
-      std::make_unique<ContextService>(*this, nextId_++, std::min<uint32_t>(timelines, kTimelines),
-                                       presents, std::move(client), std::move(native));
+  auto service = std::make_unique<ContextService>(
+      *this, nextId_++, std::min<uint32_t>(timelines, backend_.maxTimelines()), presents,
+      std::move(client), std::move(native));
   auto server =
       std::make_unique<rpc::GpuContext::Server>(device_.executor, std::move(pair.first), *service);
   server->onEnded([](void *opaque) { static_cast<ContextService *>(opaque)->scheduleClose(); },
@@ -681,7 +590,7 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
 // The channel given leads to one of this server's resources if its far end is one a resource is
 // served on. Any connection's resources are found, so a client can adopt through the display's
 // connection what it drew through the gpu device's.
-base::rpc::Handled NativeServer::adopt(AdoptContext context, bool presents) {
+base::rpc::Handled Server::adopt(AdoptContext context, bool presents) {
   auto given = context.paramHandles.resource.take();
   uint64_t peer = 0;
   try {
@@ -703,7 +612,7 @@ base::rpc::Handled NativeServer::adopt(AdoptContext context, bool presents) {
   context.reply();
 }
 
-ResourceService *NativeServer::serving(uint64_t channel) {
+ResourceService *Server::serving(uint64_t channel) {
   for (auto &entry : contexts_) {
     if (auto *resource = entry.service->serving(channel)) {
       return resource;
@@ -712,14 +621,14 @@ ResourceService *NativeServer::serving(uint64_t channel) {
   return nullptr;
 }
 
-base::rpc::Handled NativeServer::powerReport(PowerReportContext context) {
+base::rpc::Handled Server::powerReport(PowerReportContext context) {
   auto report = powerReport_ ? powerReport_() : std::string();
   context.results().setReport(report.c_str());
   context.reply();
   co_return;
 }
 
-base::rpc::Handled NativeServer::powerSample(PowerSampleContext context) {
+base::rpc::Handled Server::powerSample(PowerSampleContext context) {
   if (!powerSample_) {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -729,20 +638,15 @@ base::rpc::Handled NativeServer::powerSample(PowerSampleContext context) {
   co_return;
 }
 
-void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status, uint32_t hub) {
+void Server::visit(const std::function<void(BackendContext &, const Client &)> &visit) {
   for (auto &entry : contexts_) {
-    auto *native = entry.service->native();
-    if (native && (native->vm().vmid() == vmid)) {
-      base::logError("GPU context in VMID %u faulted at GPU %llx on the %s (status %08x); it is "
-                     "lost.",
-                     vmid, static_cast<unsigned long long>(address),
-                     (hub == kMmhubNumber) ? "MMHUB" : "GFXHUB", status);
-      native->fault(address, status, hub);
+    if (auto *native = entry.service->native()) {
+      visit(*native, entry.service->client());
     }
   }
 }
 
-void NativeServer::fail() {
+void Server::fail() {
   device_.failed = true;
   for (auto &entry : contexts_) {
     if (auto *native = entry.service->native()) {
@@ -752,17 +656,7 @@ void NativeServer::fail() {
   release();
 }
 
-std::optional<Client> NativeServer::clientOf(const Context &vm) const {
-  for (const auto &entry : contexts_) {
-    const auto *native = entry.service->native();
-    if (native && (&native->vm() == &vm)) {
-      return entry.service->client();
-    }
-  }
-  return std::nullopt;
-}
-
-void NativeServer::bar(const std::string &application, const char *why) {
+void Server::bar(const std::string &application, const char *why) {
   base::logError("Not serving %s the GPU any more: %s.", application.c_str(), why);
   barred_.insert(application);
   for (auto &entry : contexts_) {
@@ -772,17 +666,4 @@ void NativeServer::bar(const std::string &application, const char *why) {
     }
   }
 }
-
-void NativeServer::ringFailed(uint32_t timeline) {
-  auto *ring = (timeline < kTimelines) ? device_.rings[timeline] : nullptr;
-  if (!ring) {
-    return;
-  }
-  for (auto &entry : contexts_) {
-    auto *native = entry.service->native();
-    if (native && ring->pending(native->vm())) {
-      native->lose();
-    }
-  }
-}
-} // namespace desktop::amdgpu
+} // namespace desktop::gpuservice

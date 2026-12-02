@@ -229,8 +229,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     [Reference data](#reference-data)), so the driver then resets it (see
     [Resetting the GPU](#resetting-the-gpu)), has the first compute queue, on the stopped
     MEC's pipe, raise three end-of-pipe interrupts, and serves clients only if they arrive.
-16. Describes the device ([info.cpp](info.cpp)) and answers `Gpu`
-    ([server.cpp](server.cpp)), speaking Mesa's amdgpu native-context protocol as
+16. Describes the device ([info.cpp](info.cpp)) and answers `Gpu` through the
+    [native GPU service](../gpuservice/README.md), whose backend here
+    ([backend.cpp](backend.cpp)) speaks Mesa's amdgpu native-context protocol as
     virglrenderer's `amdgpu_renderer.c` does for a virtual machine
     ([native.cpp](native.cpp); the protocol's headers are Mesa's and libdrm's, included
     through [protocol.h](protocol.h)). A caller that arrives during bring-up waits for it;

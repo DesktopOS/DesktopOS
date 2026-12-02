@@ -3,49 +3,34 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   AMD GPU service
+ *   Native GPU service
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "native.h"
+#include "backend.h"
+#include "client.h"
 
 #include <base/executor.h>
 #include <functional>
 #include <gpu.rpc.h>
 #include <memory>
-#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
-namespace desktop::amdgpu {
+namespace desktop::gpuservice {
 
 class ContextService;
 class ResourceService;
 
-// Who opened the connection a context was made through, as the Device Manager names the caller:
-// its session in the Loader and its program's name, empty for one the driver cannot name, such as
-// the display's accelerator.
-struct Client {
-  uint64_t session = 0;
-  std::string application;
-  // Whether the caller may open the display, as only system programs such as the compositor may.
-  // Such a client is not limited in contexts and may take the VMIDs kept back from the others.
-  bool display = false;
-  // The process its contexts' system memory is charged to: the program that opened the gpu
-  // device, or the display whose accelerator this is, as the Device Manager passed it on. Null for
-  // the manager's own opens, whose memory stays the driver's.
-  Payer payer;
-};
-
-// The Gpu interface over the amdgpu native-context protocol: the capset libdrm would describe the
-// device with, and a NativeContext for each GpuContext. See drivers/gpu.md. Every caller's
+// The Gpu interface over a backend's native-context protocol: the capset the backend describes the
+// device with, and a BackendContext for each GpuContext. See drivers/gpu.md. Every caller's
 // connection reaches the one server, telling it whether resources made or adopted through it may
 // be presented: those through the display's accelerator may, those through the gpu device may not.
 //
 // Completion tokens hold the context, the timeline and the sequence on it, so a dependency names
 // the timeline it waits on; the low 32 bits are the sequence, as <gpu/progress.h> requires.
-class NativeServer {
+class Server {
 public:
   using CapabilitiesContext = rpc::Gpu::Service::CapabilitiesContext;
   using CreateContextContext = rpc::Gpu::Service::CreateContextContext;
@@ -53,23 +38,17 @@ public:
   using PowerReportContext = rpc::Gpu::Service::PowerReportContext;
   using PowerSampleContext = rpc::Gpu::Service::PowerSampleContext;
 
-  NativeServer(Device &device, std::string name);
-  ~NativeServer();
+  // Serves `backend`'s contexts on `device`, which `name` names to callers.
+  Server(Device &device, Backend &backend, std::string name);
+  ~Server();
 
-  // How many contexts one client that is not the display's may hold, and how many VMIDs are kept
-  // for the display's clients: the compositor holds one, and two while the context a reset lost
-  // still has buffers on the screen.
-  static constexpr size_t kContextsPerClient = 4;
-  static constexpr uint32_t kVmidsKeptForDisplay = 2;
-
-  // The aperture is the frame buffer memory a context of the caller's may take: all of it for the
-  // display's clients (`display`), and what is left of it once the display's share is kept for
-  // anyone else's.
+  // The aperture is the memory a context of the caller's may take (Backend::apertureSize), where
+  // the caller is one of the display's clients if `display`.
   base::rpc::Handled capabilities(CapabilitiesContext context, bool display);
   // Refused if the client's program is barred (kAccessDenied), or, for a client not the display's,
-  // if it holds kContextsPerClient already or only the VMIDs kept for the display are left
-  // (kNotReady, as when none is left). The context's system memory is charged to the client's
-  // payer.
+  // if it holds the backend's contextsPerClient already or the backend keeps what is left for the
+  // display's clients (kNotReady, as when the backend has no room for another). The context's
+  // system memory is charged to the client's payer.
   base::rpc::Handled createContext(CreateContextContext context, bool presents, Client client);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
   base::rpc::Handled powerReport(PowerReportContext context);
@@ -85,16 +64,9 @@ public:
   // How many contexts clients hold.
   size_t contextCount() const { return contexts_.size(); }
 
-  // A GPUVM fault the IH reported in `vmid` on `hub` (kGfxhubNumber or kMmhubNumber): its context,
-  // if a client's, is lost.
-  void fault(uint32_t vmid, uint64_t address, uint32_t status, uint32_t hub);
-
-  // A ring rejected a packet (a bad opcode or a privileged register or instruction): every context
-  // with work on it is lost.
-  void ringFailed(uint32_t timeline);
-
-  // The client whose context has `vm` as its address space, if a client's.
-  std::optional<Client> clientOf(const Context &vm) const;
+  // Calls `visit` with each context a client holds that has not closed, and that client, as a
+  // backend finds the contexts a fault or a failed ring loses.
+  void visit(const std::function<void(BackendContext &, const Client &)> &visit);
 
   // Stops serving `application`: its contexts are lost, and it is refused new ones until the driver
   // starts again.
@@ -129,6 +101,7 @@ private:
   };
 
   Device &device_;
+  Backend &backend_;
   std::string name_;
   std::vector<uint8_t> capset_;
   std::vector<Entry> contexts_;
@@ -137,4 +110,4 @@ private:
   uint32_t nextId_ = 1;
   std::set<std::string> barred_;
 };
-} // namespace desktop::amdgpu
+} // namespace desktop::gpuservice

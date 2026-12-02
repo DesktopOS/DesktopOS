@@ -4,7 +4,9 @@
 `GpuProtocol` its capset describes and its contexts' submissions carry. The
 [AMD GPU driver](amdgpu/README.md) speaks the `amdgpuNative` protocol, Mesa's amdgpu
 native context; see [The AMD native context](#the-amd-native-context) below, and the
-driver's [README](amdgpu/README.md#current-behavior) for its behavior step by step.
+driver's [README](amdgpu/README.md#current-behavior) for its behavior step by step. What of its
+service does not depend on the device is a [library](gpuservice/README.md) another driver can
+serve through a backend of its own.
 VirtioGpu speaks the `venus` protocol when virtio-gpu negotiated VIRGL, blob resources
 and context initialization, published a valid host-visible shared-memory aperture, and
 supplied a Venus capset. Firmware displays and incomplete virtio devices have no GPU.
@@ -217,9 +219,10 @@ exec queue is a timeline, and buffers are blobs.
   context, and ride submissions as their dependencies and completions. ANV uses no user fences.
 
 The `Gpu` service around a protocol, the connections, contexts, resources, sharing, attaching,
-timelines and progress pages, and the charging of memory to clients, is the same for both
-drivers; it moves out of the AMD driver into a library both use, each giving it a backend for its
-protocol, its memory and its presenting.
+timelines and progress pages, the vdrm framing and response memory, and the charging of memory to
+clients, is the same for both drivers. It is the [native GPU service library](gpuservice/README.md),
+which the AMD driver serves through a backend of its own; the Intel driver is to give it one for
+this protocol, its memory and its presenting.
 
 ## VirtioGpu's service
 
