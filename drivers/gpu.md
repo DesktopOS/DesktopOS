@@ -34,13 +34,13 @@ presents through the display, as Mesa's `VK_KHR_display` does, exports what it d
 adopts it through the accelerator: `Gpu.adopt` takes a channel to any of the driver's
 resources and returns another that can do what that connection's resources can. The
 driver recognizes the channel by its far end, which `objectInfo` names (`ChannelInfo`),
-so it cannot be handed a channel to something else. Both drivers share and adopt their
+so it cannot be handed a channel to something else. Every driver shares and adopts its
 resources this way.
 
 The suite checks that every `gpu` device has a display's driver and firmware name, and,
 with `--graphics vulkan`, that there is one and that its resources are not presented.
 [vkpresent](../apps/vulkan/vkpresent.cpp) and [graphitepresent](../apps/vulkan/graphitepresent.cpp)
-adopt what they drew through the accelerator and present it, on either driver;
+adopt what they drew through the accelerator and present it, on any of them;
 [testAmdGpuPresentation](../apps/testsuite/amdgpu.cpp) checks the AMD driver's presenting
 directly.
 
@@ -64,7 +64,7 @@ this way. Mesa's import path reaches it through `vdrm`'s `dmabuf_to_handle` in t
 The memory lasts until every context holding it has let it go, so a client that exits does
 not free memory the compositor's submissions still read, and counts against the memory of
 the context that made it until that context releases its own resource. An attached
-resource cannot be mapped by the CPU. The AMD driver attaches its buffers; VirtioGpu
+resource cannot be mapped by the CPU. The AMD and Intel drivers attach their buffers; VirtioGpu
 answers `kNoCall`: another connection can present its resources, but only the context that
 made one names it in commands.
 
@@ -225,8 +225,8 @@ exec queue is a timeline, and buffers are blobs.
 The `Gpu` service around a protocol, the connections, contexts, resources, sharing, attaching,
 timelines and progress pages, the vdrm framing and response memory, and the charging of memory to
 clients, is the same for both drivers. It is the [native GPU service library](gpuservice/README.md),
-which each driver serves through a backend of its own. The Intel driver's presents nothing yet:
-its `presentTimeline` is past every context's timelines, so the service refuses presenting.
+which each driver serves through a backend of its own. The Intel driver's presents linear
+buffers that fill the panel ([Presenting from the GPU](intelgpu/README.md#presenting-from-the-gpu)).
 
 ## VirtioGpu's service
 

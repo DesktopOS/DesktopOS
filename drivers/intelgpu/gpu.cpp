@@ -52,10 +52,10 @@ std::string stepping(unsigned revision) {
 }
 } // namespace
 
-Gpu::Gpu(base::Executor &executor, const Mmio &mmio, base::Device access, base::Pageset configPages,
-         base::Vmar configMapping, volatile uint8_t *configuration, uint16_t deviceId,
-         uint8_t revision)
-    : executor_(executor), mmio_(mmio), access_(std::move(access)),
+Gpu::Gpu(base::Executor &executor, const Mmio &mmio, Presenting &display, base::Device access,
+         base::Pageset configPages, base::Vmar configMapping, volatile uint8_t *configuration,
+         uint16_t deviceId, uint8_t revision)
+    : executor_(executor), mmio_(mmio), display_(display), access_(std::move(access)),
       configPages_(std::move(configPages)), configMapping_(std::move(configMapping)),
       configuration_(configuration), deviceId_(deviceId), revision_(revision), ggtt_(mmio),
       memory_(access_, ggtt_), interrupts_(executor, mmio),

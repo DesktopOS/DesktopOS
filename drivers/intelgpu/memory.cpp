@@ -54,19 +54,25 @@ Buffer::~Buffer() {
   }
 }
 
-std::optional<uint32_t> Ggtt::reserve(size_t size) {
+std::optional<uint32_t> Ggtt::reserve(size_t size, uint32_t alignment) {
   size = (size + kPage - 1) & ~(kPage - 1);
   for (auto it = free_.begin(); it != free_.end(); ++it) {
-    if (it->second < size) {
+    auto start = it->first;
+    auto end = uint64_t{start} + it->second;
+    auto address = (uint64_t{start} + alignment - 1) / alignment * alignment;
+    if (address + size > end) {
       continue;
     }
-    auto address = it->first;
-    auto left = it->second - static_cast<uint32_t>(size);
+    // What is left before and after the range stays free.
     free_.erase(it);
-    if (left) {
-      free_.emplace(address + static_cast<uint32_t>(size), left);
+    if (address > start) {
+      free_.emplace(start, static_cast<uint32_t>(address - start));
     }
-    return address;
+    if (address + size < end) {
+      free_.emplace(static_cast<uint32_t>(address + size),
+                    static_cast<uint32_t>(end - address - size));
+    }
+    return static_cast<uint32_t>(address);
   }
   return std::nullopt;
 }

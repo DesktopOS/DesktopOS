@@ -112,7 +112,6 @@ constexpr uint32_t pipeMisc(unsigned bitsPerPixel) {
 constexpr uint32_t kPipeChickenBits = (1u << 15) | (1u << 7);
 
 // PLANE_CTL for a linear XRGB8888 plane, and PLANE_COLOR_CTL with the plane's gamma off.
-constexpr uint32_t kPlaneXrgb = kPlaneEnable | kPlaneFormatXrgb8888;
 constexpr uint32_t kPlaneGammaDisable = 1u << 13;
 constexpr uint32_t kKeyMaxAlpha = 0xff000000;
 
@@ -631,9 +630,9 @@ void Engine::programMarks(const watermarks::Values &marks) {
 
 // The first plane, scanning out `surface`; the other four and the cursor off with no buffer but
 // the cursor's share. The surface's write arms the update for the next frame.
-void Engine::programPlane(const Plan &plan, unsigned surface) {
+void Engine::programPlane(const Plan &plan, const Surface &surface) {
   const auto &timing = plan.timing;
-  mmio_.write(kPlaneStride, plan.stride / kPlaneStrideUnit);
+  mmio_.write(kPlaneStride, surface.stride / kPlaneStrideUnit);
   mmio_.write(kPlanePosition, 0);
   mmio_.write(kPlaneSize, ((timing.height - 1) << 16) | (timing.width - 1));
   mmio_.write(kPlaneKeyValue, 0);
@@ -644,8 +643,8 @@ void Engine::programPlane(const Plan &plan, unsigned surface) {
   mmio_.write(kPlaneColor, kPlaneGammaDisable);
   programMarks(variable_ ? plan.variableMarks : plan.marks);
   mmio_.write(kLut3dControl, 0);
-  mmio_.write(kPlaneControl, kPlaneXrgb);
-  mmio_.write(kPlaneSurface, plan.surfaces[surface]);
+  mmio_.write(kPlaneControl, kPlaneEnable | surface.format);
+  mmio_.write(kPlaneSurface, surface.address);
 
   for (unsigned plane = 1; plane < kPlanes; ++plane) {
     auto step = plane * kPlaneStep;
@@ -685,7 +684,8 @@ base::Async<bool> Engine::powerAux() {
   co_return true;
 }
 
-base::Async<bool> Engine::light(const Plan &plan, unsigned surface, uint32_t duty, bool variable) {
+base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32_t duty,
+                                bool variable) {
   disableDcStates();
   if (!enableWell(kWellA, kFuseA, "pipe A")) {
     co_return false;
@@ -873,13 +873,18 @@ base::Async<bool> Engine::darken(const Plan &plan) {
   co_return true;
 }
 
-base::Async<bool> Engine::flip(const Plan &plan, unsigned surface,
-                               std::chrono::milliseconds limit) {
-  auto address = plan.surfaces[surface];
-  mmio_.write(kPlaneSurface, address);
+// The plane's registers are double-buffered and armed by the write to PLANE_SURF, so the stride
+// and format change with the address at the same vertical blank.
+void Engine::flip(const Surface &surface) {
+  mmio_.write(kPlaneStride, surface.stride / kPlaneStrideUnit);
+  mmio_.write(kPlaneControl, kPlaneEnable | surface.format);
+  mmio_.write(kPlaneSurface, surface.address);
   if (variable_) {
     mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
   }
+}
+
+base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds limit) {
   co_return co_await poll(kPlaneSurfaceLive, kSurfaceMask, address, limit, 1ms);
 }
 

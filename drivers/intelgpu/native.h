@@ -29,12 +29,14 @@ class XeContext;
 
 // The Intel GPU's backend of the GPU service: contexts speaking the xe native context
 // (<gpu/xe_native.h>, drivers/gpu.md#the-intel-native-context), whose VMs, exec queues and
-// buffers are the driver's, their system memory charged to the client. Presenting is not built:
-// presentTimeline is past every context's timelines, so the service refuses it.
+// buffers are the driver's, their system memory charged to the client, and their buffers presented
+// on the panel (README.md#presenting-from-the-gpu).
 class XeBackend final : public gpuservice::Backend {
 public:
-  // The most timelines a context has: an exec queue on each but zero.
+  // The most timelines a context has: an exec queue on each but zero and the last, which presenting
+  // completes on.
   static constexpr uint32_t kTimelines = 64;
+  static constexpr uint32_t kPresentTimeline = kTimelines - 1;
   // How many contexts one client that is not the display's may hold.
   static constexpr size_t kContextsPerClient = 16;
 
@@ -50,7 +52,7 @@ public:
   const char *reserved() const override { return nullptr; }
   std::unique_ptr<gpuservice::BackendContext> createContext(const gpuservice::Client &client,
                                                             const char *&reason) override;
-  uint32_t presentTimeline() const override { return kTimelines; }
+  uint32_t presentTimeline() const override { return kPresentTimeline; }
   base::Async<gpuservice::Presented> present(gpuservice::BackendContext &context,
                                              gpuservice::BackendObject &object,
                                              const gpuservice::Presentation &presentation,
@@ -113,6 +115,9 @@ private:
     uint32_t vm = 0;
     // The context whose limits it counts against, while that context lives.
     XeContext *owner = nullptr;
+    // Where the display reads it through the GGTT, once it has been presented, until it goes.
+    Ggtt *ggtt = nullptr;
+    uint32_t scanout = 0;
   };
   struct Object : gpuservice::BackendObject {
     std::shared_ptr<ClientMemory> memory;
@@ -140,6 +145,8 @@ private:
   };
 
   desktop_xe_shared *shared() const;
+  // Memory another context or the display still holds no longer counts against this one.
+  void disown();
   void ban(QueueEntry &entry);
   xe::Description description() const;
   std::optional<std::pair<unsigned, const gt::Engine *>>

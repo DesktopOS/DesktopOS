@@ -14,6 +14,7 @@
 #include "gpu.h"
 #include "mode.h"
 #include "phy.h"
+#include "present.h"
 #include "registers.h"
 #include "vbt.h"
 #include "watermarks.h"
@@ -232,13 +233,19 @@ struct Plane {
   uint64_t physical = 0;
 };
 
-// The panel's Output, either way it is lit, what it lets go of when a caller's channel ends, and
-// what it does as the machine suspends to idle and wakes.
-class PanelOutput : public rpc::Output::Service {
+// The panel's Output, either way it is lit, what it lets go of when a caller's channel ends, what
+// it does as the machine suspends to idle and wakes, and the GPU's presenting, which only the
+// driver's own lighting takes.
+class PanelOutput : public rpc::Output::Service, public Presenting {
 public:
   virtual void forget(const base::rpc::Server &caller) = 0;
   virtual base::Async<bool> suspend() { co_return true; }
   virtual base::Async<bool> resume() { co_return true; }
+
+  base::Async<SystemCallError> present(Image, std::function<void()>) override {
+    co_return SystemCallError::kNoCall;
+  }
+  base::Async<bool> release(const void *) override { co_return true; }
 };
 
 // The panel as firmware lit it, the driver's first step and its fallback: the copy callers draw
@@ -277,6 +284,9 @@ public:
     // The scanout keeps the boot splash until the first flush, as with FirmwareFb.
     memset(pixels_, 0, frameSize_);
   }
+
+  uint32_t width() const override { return plane_.width; }
+  uint32_t height() const override { return plane_.height; }
 
   base::rpc::Handled mode(ModeContext context) override {
     answer(context);
@@ -423,15 +433,16 @@ private:
 };
 
 // The panel lit by the driver: the copy callers draw into, two surfaces in stolen memory it is
-// copied to in turn, each shown from a vertical blank, the backlight, and blanking by turning the
-// panel off. Every change to the engine is made under one lock, so a flush cannot flip while the
-// panel is being lit or darkened.
+// copied to in turn, each shown from a vertical blank, clients' buffers the GPU service presents,
+// the backlight, and blanking by turning the panel off. Every change to the engine is made under
+// one lock, so a flush cannot flip while the panel is being lit or darkened, and each flip waits
+// for the one before it to land.
 class OwnPanel final : public PanelOutput {
 public:
   OwnPanel(base::Executor &executor, Engine &engine, Plan plan,
            std::array<volatile uint8_t *, 2> surfaces, uint16_t level)
-      : engine_(engine), plan_(std::move(plan)), surfaces_(surfaces), lock_(executor),
-        level_(level) {
+      : executor_(executor), engine_(engine), plan_(std::move(plan)), surfaces_(surfaces),
+        lock_(executor), landed_(executor), level_(level) {
     layout_ = {.width = plan_.timing.width,
                .height = plan_.timing.height,
                .stride = plan_.stride,
@@ -457,12 +468,12 @@ public:
   // firmware's plane was there.
   base::Async<bool> start() {
     auto held = co_await lock_.lock();
-    lit_ = co_await engine_.light(plan_, front_, duty(), false);
+    lit_ = co_await engine_.light(plan_, own(front_), duty(), false);
     co_return lit_;
   }
 
-  uint32_t width() const { return layout_.width; }
-  uint32_t height() const { return layout_.height; }
+  uint32_t width() const override { return layout_.width; }
+  uint32_t height() const override { return layout_.height; }
 
   // Variable refresh on or off, from the next frame while lit, and kept for the next lighting.
   // With it each flip starts its frame at once, so the panel refreshes as often as the picture
@@ -485,6 +496,7 @@ public:
   // their rectangles. Waking lights it again with the whole frame unless it was blanked.
   base::Async<bool> suspend() override {
     auto held = co_await lock_.lock();
+    co_await settle();
     suspended_ = true;
     if (lit_) {
       co_await engine_.darken(plan_);
@@ -497,9 +509,7 @@ public:
     auto held = co_await lock_.lock();
     suspended_ = false;
     if (!blanked_ && !lit_) {
-      damage(Damage{0, 0, layout_.width, layout_.height});
-      copyPending(front_);
-      lit_ = co_await engine_.light(plan_, front_, duty(), variable_);
+      lit_ = co_await engine_.light(plan_, shownSurface(), duty(), variable_);
       if (!lit_) {
         base::logError("The panel did not light again after the machine woke.");
       }
@@ -522,12 +532,14 @@ public:
 
   // The rectangles copied into the surface not on the screen, with those the last flush copied
   // into the other, then that surface shown from the next vertical blank. Answered once it is
-  // scanned out, so a caller drawing a frame per flush draws one per refresh.
+  // scanned out, so a caller drawing a frame per flush draws one per refresh. A client's buffer
+  // shown until then is let go of.
   base::rpc::Handled flush(FlushContext context) override {
     auto rectangles = context.params().getRectangles();
     auto *server = context.replyTarget().server;
     if (rectangles.size()) {
       auto held = co_await lock_.lock();
+      co_await settle();
       for (auto rectangle : rectangles) {
         damage(Damage{rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
                       rectangle.getHeight()});
@@ -535,17 +547,10 @@ public:
       if (lit_ && !blanked_ && !suspended_) {
         auto back = 1 - front_;
         copyPending(back);
-        if (co_await engine_.flip(plan_, back, kFlipLimit)) {
-          front_ = back;
-        } else {
-          ++lateFlips_;
-          if ((lateFlips_ == 1) || !(lateFlips_ % 1000)) {
-            base::logError("A flip of the panel was not scanned out within %lld ms (%u so far).",
-                           static_cast<long long>(kFlipLimit.count()), lateFlips_);
-          }
-          front_ = back;
-        }
+        co_await flipTo(own(back));
+        front_ = back;
       }
+      shown_.reset();
     }
     showing_.flushed(server);
     context.reply();
@@ -563,6 +568,7 @@ public:
   base::rpc::Handled blank(BlankContext context) override {
     auto blanked = context.params().getBlanked();
     auto held = co_await lock_.lock();
+    co_await settle();
     if ((blanked != blanked_) && suspended_) {
       // Waking decides: the panel lights then only if it is not blanked.
       blanked_ = blanked;
@@ -574,9 +580,7 @@ public:
           lit_ = false;
         }
       } else {
-        damage(Damage{0, 0, layout_.width, layout_.height});
-        copyPending(front_);
-        lit_ = co_await engine_.light(plan_, front_, duty(), variable_);
+        lit_ = co_await engine_.light(plan_, shownSurface(), duty(), variable_);
         if (!lit_) {
           base::logError("The panel did not light again after blanking.");
         }
@@ -634,8 +638,39 @@ public:
     showing_.forget(&caller);
   }
 
+  // Written now, and landed once the watcher sees the plane scan it out, which is when the image
+  // it replaces is let go of. Kept through blanking and suspending, and shown again by the next
+  // lighting.
+  base::Async<SystemCallError> present(Image image, std::function<void()> done) override {
+    auto held = co_await lock_.lock();
+    co_await settle();
+    if (!lit_ || blanked_ || suspended_) {
+      co_return SystemCallError::kNotReady;
+    }
+    auto address = image.surface.address;
+    engine_.flip(image.surface);
+    inFlight_.emplace(InFlight{std::move(image), std::move(done)});
+    executor_.spawn(watchFlip(address));
+    co_return SystemCallError::kSuccess;
+  }
+
+  base::Async<bool> release(const void *owner) override {
+    auto held = co_await lock_.lock();
+    co_await settle();
+    if (!shown_ || (shown_->owner != owner)) {
+      co_return true;
+    }
+    if (lit_ && !blanked_ && !suspended_) {
+      copyPending(front_);
+      co_await flipTo(own(front_));
+    }
+    shown_.reset();
+    showing_.framebufferShown();
+    co_return true;
+  }
+
 private:
-  // How long a flush waits for its surface to be scanned out: past a frame at the slowest refresh.
+  // How long a flip waits for its surface to be scanned out: past a frame at the slowest refresh.
   static constexpr std::chrono::milliseconds kFlipLimit{100};
   // More rectangles than this waiting for a surface are taken as the whole frame.
   static constexpr size_t kMostPending = 64;
@@ -646,6 +681,68 @@ private:
     uint32_t width = 0;
     uint32_t height = 0;
   };
+
+  // A client's buffer flipped to and not yet scanned out, and what runs once it is.
+  struct InFlight {
+    Image image;
+    std::function<void()> done;
+  };
+
+  // One of the panel's own surfaces in stolen memory.
+  Surface own(unsigned index) const {
+    return {
+        .address = plan_.surfaces[index], .stride = plan_.stride, .format = kPlaneFormatXrgb8888};
+  }
+
+  // What lighting the panel shows: the client's buffer last presented, or the panel's own surface
+  // brought up to the frame callers drew.
+  Surface shownSurface() {
+    if (shown_) {
+      return shown_->surface;
+    }
+    damage(Damage{0, 0, layout_.width, layout_.height});
+    copyPending(front_);
+    return own(front_);
+  }
+
+  // Waits for a client's buffer in flight to land, under the lock, so nothing flips over it.
+  base::Async<bool> settle() {
+    while (inFlight_) {
+      co_await landed_;
+    }
+    co_return true;
+  }
+
+  // Flips to one of the panel's own surfaces and waits for it to be scanned out.
+  base::Async<bool> flipTo(const Surface &surface) {
+    engine_.flip(surface);
+    if (!co_await engine_.landed(surface.address, kFlipLimit)) {
+      late();
+    }
+    co_return true;
+  }
+
+  void late() {
+    ++lateFlips_;
+    if ((lateFlips_ == 1) || !(lateFlips_ % 1000)) {
+      base::logError("A flip of the panel was not scanned out within %lld ms (%u so far).",
+                     static_cast<long long>(kFlipLimit.count()), lateFlips_);
+    }
+  }
+
+  // A client's buffer has been scanned out, or the wait for it gave up: it is what the panel shows,
+  // and the one before it may go.
+  base::Task watchFlip(uint32_t address) {
+    if (!co_await engine_.landed(address, kFlipLimit)) {
+      late();
+    }
+    auto flip = std::move(*inFlight_);
+    inFlight_.reset();
+    shown_ = std::move(flip.image);
+    showing_.imageShown(shown_->owner);
+    flip.done();
+    landed_.notify();
+  }
 
   template <typename Context> void answer(Context &context) {
     context.results().setWidth(layout_.width);
@@ -681,10 +778,15 @@ private:
     firmwarefb::completeWrites();
   }
 
+  base::Executor &executor_;
   Engine &engine_;
   Plan plan_;
   std::array<volatile uint8_t *, 2> surfaces_;
   base::AsyncMutex lock_;
+  // The client's buffer the plane shows, if it shows one, and the one flipped to and not yet seen.
+  std::optional<Image> shown_;
+  std::optional<InFlight> inFlight_;
+  base::Waiters landed_;
   FramebufferLayout layout_{};
   base::Pageset frame_;
   base::Vmar frameMapping_;
@@ -702,6 +804,48 @@ private:
   display::Showing showing_;
 };
 
+// Display for the panel as SingleOutput serves it, with the GPU reached through accelerator: each
+// caller is served a Gpu service `accelerate` makes for its connection, whose resources present.
+class PanelDisplay final : public display::SingleOutput {
+public:
+  using Accelerate =
+      std::function<std::unique_ptr<rpc::Gpu::Service>(const base::rpc::Server &caller)>;
+
+  PanelDisplay(base::Executor &executor, rpc::Output::Service &output, Description description,
+               display::OutputChannels::Forget forget, Accelerate accelerate)
+      : SingleOutput(executor, output, std::move(description), std::move(forget)),
+        executor_(executor), accelerate_(std::move(accelerate)) {}
+
+  base::rpc::Handled accelerator(AcceleratorContext context) override {
+    // The gate's calls wait for bring-up to decide, so a finished server can still have one.
+    std::erase_if(accelerators_, [](const Accelerator &accelerator) {
+      return accelerator.server->finished() && accelerator.server->idle();
+    });
+    auto pair = base::Channel::create();
+    Accelerator accelerator;
+    accelerator.service = accelerate_(*context.replyTarget().server);
+    accelerator.server =
+        std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), *accelerator.service);
+    accelerator.server->start();
+    accelerators_.push_back(std::move(accelerator));
+    context.handles.gpu = std::move(pair.second);
+    context.reply();
+    co_return;
+  }
+
+private:
+  // An accelerator's service and its server, destroyed server first since it refers to the
+  // service.
+  struct Accelerator {
+    std::unique_ptr<rpc::Gpu::Service> service;
+    std::unique_ptr<rpc::Gpu::Server> server;
+  };
+
+  base::Executor &executor_;
+  Accelerate accelerate_;
+  std::vector<Accelerator> accelerators_;
+};
+
 // The device: Display for the built-in panel, however it is lit, and the gpu device it presents,
 // served the xe native context once the GTs are up (gpuservice::Connections; callers before then
 // wait, and are turned away if the GTs do not come up).
@@ -714,8 +858,10 @@ public:
       : executor_(executor), registers_(std::move(registers)), mapping_(std::move(mapping)),
         mmio_(std::move(mmio)), engine_(std::move(engine)), mappings_(std::move(mappings)),
         panel_(std::move(panel)),
-        display_(executor, *panel_, std::move(description),
-                 [this](const base::rpc::Server &caller) { panel_->forget(caller); }),
+        display_(
+            executor, *panel_, std::move(description),
+            [this](const base::rpc::Server &caller) { panel_->forget(caller); },
+            [this](const base::rpc::Server &caller) { return accelerate(caller); }),
         gpuCallers_(executor) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
@@ -723,9 +869,11 @@ public:
       gpuCallers_.connect(context);
       co_return;
     }
-    auto caller = std::make_unique<rpc::Display::Server>(
+    DisplayCaller caller;
+    caller.payer = gpuservice::Connections::payerOf(context);
+    caller.server = std::make_unique<rpc::Display::Server>(
         executor_, context.paramHandles.client.take(), display_);
-    caller->start();
+    caller.server->start();
     callers_.push_back(std::move(caller));
     context.reply();
     co_return;
@@ -766,12 +914,28 @@ public:
       gpuCallers_.gate().open(nullptr);
       return;
     }
-    gpu_ = std::make_unique<Gpu>(executor_, *mmio_, std::move(access), std::move(configPages),
-                                 std::move(configMapping), configuration, deviceId, revision);
+    gpu_ =
+        std::make_unique<Gpu>(executor_, *mmio_, *panel_, std::move(access), std::move(configPages),
+                              std::move(configMapping), configuration, deviceId, revision);
     executor_.spawn(runGpu());
   }
 
 private:
+  // A display connection's server and the process that opened it.
+  struct DisplayCaller {
+    std::unique_ptr<rpc::Display::Server> server;
+    gpuservice::Payer payer;
+  };
+
+  // The GPU for an accelerator `caller`'s connection asked for, charged to the program that opened
+  // it.
+  std::unique_ptr<rpc::Gpu::Service> accelerate(const base::rpc::Server &caller) {
+    auto found = std::find_if(callers_.begin(), callers_.end(), [&caller](const auto &known) {
+      return &known.server->transport() == &caller;
+    });
+    return gpuCallers_.accelerate((found == callers_.end()) ? nullptr : found->payer);
+  }
+
   base::Task runGpu() {
     bool started = co_await gpu_->start();
     gpuCallers_.gate().open(started ? gpu_->server() : nullptr);
@@ -784,9 +948,9 @@ private:
   std::unique_ptr<Engine> engine_;
   std::vector<PhysicalMapping> mappings_;
   std::unique_ptr<PanelOutput> panel_;
-  display::SingleOutput display_;
+  PanelDisplay display_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
-  std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
+  std::vector<DisplayCaller> callers_;
   gpuservice::Connections gpuCallers_;
   std::unique_ptr<Gpu> gpu_;
 };

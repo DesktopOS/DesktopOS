@@ -17,9 +17,12 @@
 #include <cerrno>
 #include <cstring>
 #include <ctime>
+#include <gpu/native.h>
+#include <vector>
 // clang-format off
 #include <virtio/virtio-gpu/drm_hw.h>
 // clang-format on
+#include <drm-uapi/drm_fourcc.h>
 #include <drm-uapi/xe_drm.h>
 
 namespace desktop::intel_gpu {
@@ -44,6 +47,10 @@ template <typename T> const T &as(const uint8_t *command) {
 constexpr uint32_t kPriorityLow = 0;
 constexpr uint32_t kPriorityNormal = 1;
 constexpr uint32_t kPriorityHigh = 2;
+
+// Where a presented surface starts in the GGTT: on a 256 KiB boundary, as i915 aligns linear
+// surfaces from display 9 (intel_linear_alignment).
+constexpr uint32_t kScanoutAlignment = 256u << 10;
 
 uint32_t gucPriority(uint32_t priority) {
   switch (priority) {
@@ -92,7 +99,7 @@ std::vector<uint8_t> XeBackend::capset() const {
                        .pci_domain = 0,
                        .pci_device_id = gpu_.deviceId(),
                        .version = (DESKTOP_XE_VERSION_MAJOR << 16) | DESKTOP_XE_VERSION_MINOR,
-                       .max_queues = kTimelines - 1};
+                       .max_queues = kPresentTimeline - 1};
   static_assert(sizeof(xe) <= sizeof(capset.u));
   std::memcpy(&capset.u, &xe, sizeof(xe));
   auto *bytes = reinterpret_cast<const uint8_t *>(&capset);
@@ -110,11 +117,72 @@ XeBackend::createContext(const gpuservice::Client &client, const char *&reason) 
   return context;
 }
 
-base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext &,
-                                                      gpuservice::BackendObject &,
-                                                      const gpuservice::Presentation &,
-                                                      std::function<void()>) {
-  co_return gpuservice::Presented{.error = SystemCallError::kInvalid};
+// A linear buffer of the context's filling the panel, mapped into the GGTT the first time it is
+// presented and from then on until its memory goes, which the display holds while it may read it.
+base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext &context,
+                                                      gpuservice::BackendObject &object,
+                                                      const gpuservice::Presentation &request,
+                                                      std::function<void()> shown) {
+  using gpuservice::Presented;
+  // Every context and buffer of the service is one of this driver's.
+  auto &xe = static_cast<XeContext &>(context);
+  auto memory = static_cast<XeContext::Object &>(object).memory;
+  auto &display = gpu_.display();
+  auto &buffer = *memory->buffer;
+  auto width = display.width();
+  auto height = display.height();
+  auto stride = uint64_t{request.stride};
+  auto format = request.format == DESKTOP_GPU_FORMAT_A2R10G10B10 ? reg::kPlaneFormatXrgb2101010
+                                                                 : reg::kPlaneFormatXrgb8888;
+  if ((request.output != 0) || (request.width != width) || (request.height != height) ||
+      ((request.format != DESKTOP_GPU_FORMAT_B8G8R8A8) &&
+       (request.format != DESKTOP_GPU_FORMAT_B8G8R8X8) &&
+       (request.format != DESKTOP_GPU_FORMAT_A2R10G10B10)) ||
+      (request.modifier != DRM_FORMAT_MOD_LINEAR) || request.metaOffset || request.metaPitch ||
+      (stride % reg::kPlaneStrideUnit) || (stride < uint64_t{width} * 4) ||
+      (stride / reg::kPlaneStrideUnit > reg::kPlaneStrideMask) ||
+      (request.offset % kScanoutAlignment) || (request.offset > buffer.size()) ||
+      (stride * height > buffer.size() - request.offset) || memory->vm) {
+    co_return Presented{.error = SystemCallError::kInvalid};
+  }
+
+  if (!memory->scanout) {
+    auto &ggtt = gpu_.memory().ggtt();
+    auto address = ggtt.reserve(buffer.size(), kScanoutAlignment);
+    if (!address) {
+      base::logWarning("GPU: no GGTT space to scan out a %llu KB buffer.",
+                       static_cast<unsigned long long>(buffer.size() >> 10));
+      co_return Presented{.error = SystemCallError::kNoMemory};
+    }
+    std::vector<uint64_t> pages(buffer.size() / ppgtt::kPage);
+    for (size_t page = 0; page < pages.size(); ++page) {
+      pages[page] = buffer.deviceAddress(page * ppgtt::kPage);
+    }
+    // Uncached, as xe maps what the display reads; the display does not snoop either way.
+    ggtt.map(*address, pages, true);
+    memory->ggtt = &ggtt;
+    memory->scanout = *address;
+  }
+
+  auto sequence = xe.progress_.nextSequence(kPresentTimeline);
+  Presenting::Image image{
+      .surface = {.address = memory->scanout + request.offset,
+                  .stride = static_cast<uint32_t>(stride),
+                  .format = format},
+      .keep = memory,
+      .owner = &xe,
+  };
+  // The context lets go of what it showed before it closes (XeContext::close), after any present
+  // already waiting for the display, which takes them in turn, so it outlives the flip.
+  auto error =
+      co_await display.present(std::move(image), [&xe, sequence, shown = std::move(shown)] {
+        xe.progress_.complete(kPresentTimeline, sequence);
+        shown();
+      });
+  if (error != SystemCallError::kSuccess) {
+    co_return Presented{.error = error};
+  }
+  co_return Presented{.error = SystemCallError::kSuccess, .sequence = sequence};
 }
 
 void XeBackend::retire(gpuservice::Server &server) {
@@ -133,18 +201,25 @@ XeContext::XeContext(XeBackend &backend, gpuservice::Client client)
   });
 }
 
-XeContext::~XeContext() {
-  // Memory another context still holds no longer counts against this one.
+XeContext::~XeContext() { disown(); }
+
+void XeContext::disown() {
+  // Attached resources and mappings may hold another context's memory, which still counts there.
+  auto disown = [this](ClientMemory &memory) {
+    if (memory.owner == this) {
+      memory.owner = nullptr;
+    }
+  };
   for (auto &[id, object] : objects_) {
-    object->memory->owner = nullptr;
+    disown(*object->memory);
   }
   for (auto &[id, memory] : unclaimed_) {
-    memory->owner = nullptr;
+    disown(*memory);
   }
   for (auto &[id, entry] : vms_) {
     for (auto &[start, mapping] : entry.mappings) {
       if (mapping.memory) {
-        mapping.memory->owner = nullptr;
+        disown(*mapping.memory);
       }
     }
   }
@@ -153,6 +228,10 @@ XeContext::~XeContext() {
 XeContext::ClientMemory::~ClientMemory() {
   if (owner && buffer) {
     owner->used_ -= buffer->size();
+  }
+  if (scanout) {
+    ggtt->unmap(scanout, buffer->size());
+    ggtt->release(scanout, buffer->size());
   }
 }
 
@@ -176,7 +255,7 @@ const base::Pageset *XeContext::createResponses(uint64_t size) {
 
 base::Async<std::optional<uint32_t>> XeContext::execute(std::span<const uint8_t> bytes,
                                                         uint32_t timeline) {
-  if (closing_ || (timeline >= XeBackend::kTimelines)) {
+  if (closing_ || (timeline >= XeBackend::kPresentTimeline)) {
     co_return std::nullopt;
   }
   std::optional<uint32_t> submitted;
@@ -661,14 +740,14 @@ int XeContext::execQueueCreate(const gpuservice::VdrmRequest &header, const uint
     response.ret = -EPERM;
     return 0;
   }
-  // The lowest timeline no queue has.
+  // The lowest timeline no queue has, below the one presenting completes on.
   uint32_t timeline = 1;
-  while ((timeline < XeBackend::kTimelines) &&
+  while ((timeline < XeBackend::kPresentTimeline) &&
          std::any_of(queues_.begin(), queues_.end(),
                      [timeline](const auto &queue) { return queue.second.timeline == timeline; })) {
     ++timeline;
   }
-  if (timeline >= XeBackend::kTimelines) {
+  if (timeline >= XeBackend::kPresentTimeline) {
     response.ret = -ENOSPC;
     return 0;
   }
@@ -822,10 +901,12 @@ void XeContext::lose() {
 
 base::Async<bool> XeContext::close() {
   closing_ = true;
+  (void)co_await gpu_.display().release(this);
   for (auto &[id, entry] : queues_) {
     (void)co_await retireQueue(entry);
   }
   queues_.clear();
+  disown();
   // No context runs in the VMs now.
   vms_.clear();
   objects_.clear();

@@ -14,6 +14,7 @@
 #include "guc.h"
 #include "interrupts.h"
 #include "memory.h"
+#include "present.h"
 #include "submission.h"
 #include "vm.h"
 
@@ -37,10 +38,11 @@ class XeBackend;
 class Gpu {
 public:
   // `configuration` maps the function's configuration space, writable, for its message interrupt;
-  // the pageset and reservation keep it mapped.
-  Gpu(base::Executor &executor, const Mmio &mmio, base::Device access, base::Pageset configPages,
-      base::Vmar configMapping, volatile uint8_t *configuration, uint16_t deviceId,
-      uint8_t revision);
+  // the pageset and reservation keep it mapped. Clients' buffers are presented on `display`, which
+  // must outlive this.
+  Gpu(base::Executor &executor, const Mmio &mmio, Presenting &display, base::Device access,
+      base::Pageset configPages, base::Vmar configMapping, volatile uint8_t *configuration,
+      uint16_t deviceId, uint8_t revision);
 
   ~Gpu();
 
@@ -54,6 +56,7 @@ public:
   // What the xe native context needs of the GTs once they run.
   base::Executor &executor() { return executor_; }
   Memory &memory() { return memory_; }
+  Presenting &display() { return display_; }
   const std::array<gt::Facts, 2> &facts() const { return facts_; }
   const std::array<gt::Setup, 2> &setups() const { return setups_; }
   Submission &submission(unsigned gt) { return *submissions_[gt]; }
@@ -82,6 +85,7 @@ private:
 
   base::Executor &executor_;
   const Mmio &mmio_;
+  Presenting &display_;
   base::Device access_;
   base::Pageset configPages_;
   base::Vmar configMapping_;

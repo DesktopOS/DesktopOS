@@ -14,8 +14,8 @@ at 5.4 Gbps, and its DPMS off and on. Where the trace and Linux 7.4's source dif
 follows the trace, which is what ran on this machine.
 
 G1, the first step, kept the plane firmware lit and added its backlight and blanking; it worked on
-the laptop on 2026-11-30. G2 and G4 were built the same day and are **untried on the laptop**;
-what the log should show is under [On the laptop](#on-the-laptop).
+the laptop on 2026-11-30, and G2 and G4 on 2026-12-01, every flip on time with the refresh fixed
+and variable. What the log shows is under [On the laptop](#on-the-laptop).
 
 ## Binding
 
@@ -103,7 +103,8 @@ surface was last shown into the surface not on the screen, writes the plane's su
 which the plane takes at the next vertical blank, and answers once the plane's live address shows
 it, so nothing tears and a caller drawing a frame per flush draws one per refresh. A flip not
 scanned out within 100 ms is logged. The output reports the panel's EDID and its preferred
-timing's refresh rate.
+timing's refresh rate. The plane can also show a buffer a GPU client drew
+([Presenting from the GPU](#presenting-from-the-gpu)) until the next `flush`.
 
 ## Variable refresh
 
@@ -392,8 +393,8 @@ the device is also `gpu/N` (its manifest `presents` `gpu`), and a client's conte
   pages on a fault. Its GuC priority is the one xe gives the DRM priority asked for; a client may
   ask for normal at most, the display for high. A queue of the bind class runs nothing: its binds
   are done when answered.
-- Queues take timelines from 1 to 63, the lowest free. A job completes on its timeline once its
-  finishing sequence number has passed, which the driver checks after each of the GPU's
+- Queues take timelines from 1 to 62, the lowest free; 63 is presenting's. A job completes on its
+  timeline once its finishing sequence number has passed, which the driver checks after each of the GPU's
   interrupts. A queue the GuC reset is banned, in the shared header as well, and its context is
   lost.
 - Destroying a queue, or closing its context, waits up to 5 seconds for its jobs before the GuC
@@ -405,6 +406,31 @@ each store a value through the VM, reads the values back, and closes the context
 "GPU: an xe native context ran batches on rcs0 and vcs0 through VM 1, as a client would (N bytes
 of engines)", then "GPU: serving the xe native context; each client's context may hold N MB of
 system memory." A failure names the step or the value a batch stored, and the GPU is not served.
+
+### Presenting from the GPU
+
+`Display.accelerator` on the panel's display returns a channel to the same service, its contexts
+charged to the display's caller, and what is made or adopted through it can be presented on
+output 0 ([GPU devices](../gpu.md#gpu-devices)). [native.cpp](native.cpp)'s `present` takes a
+buffer that fills the panel's mode, in B8G8R8A8 or B8G8R8X8 (scanned out as XRGB8888, the alpha
+ignored) or A2R10G10B10 (XRGB2101010); is linear, its rows a multiple of 64 bytes and at most 4095
+of those units; starts at a multiple of 256 KiB into the buffer, as i915 aligns linear scan-out;
+and is not private to a VM. Anything else is refused. No tiled layout is offered
+(`presentModifiers` is empty), so Mesa's swapchain images are linear. The display does not snoop
+the processor's caches, which a client's write-back mapping of the buffer may leave pixels in, so
+what is presented must have been drawn by the GPU, whose caches the end of each submission writes
+back.
+
+The first time a buffer is presented it is mapped into the GGTT, uncached as xe maps what the
+display reads, 256 KiB aligned, until its memory goes. Presenting writes the plane's stride, format
+and address, which the plane takes at the next vertical blank as it takes the driver's own flips,
+and the present completes on the context's timeline 63 once the plane's live address shows it. A
+present waits for one in flight to land first. The plane's [present.h](present.h) interface holds
+the buffer's memory while the plane may read it, until another flip has landed, so a client that
+frees a shown buffer or exits frees nothing being scanned out. Closing a context whose buffer is
+shown flips back to the driver's own surface, which shows what was last flushed through
+`Output.flush`. While the panel is dark a present is refused with `kNotReady`, and lighting shows
+the buffer last presented again.
 
 ### On the laptop
 
@@ -426,15 +452,14 @@ Each GT's lines also include "recorded the default render, copy, compute context
 to the GuC" (video decode and video enhancement on GT1), after the full load, and "engines ran a
 batch through the GuC: rcs0 in 141 us, bcs0 in 85 us, ..." after SLPC (vcs0 and vecs0 took about
 200 us on 2026-12-01). The xe native context's check passes there, with 168 bytes of engines, and
-each context may hold 3888 MB (2026-12-02).
+each context may hold 3888 MB (2026-12-02). ANV creates a device over it, and `vkinfo`'s checks
+pass, including a sync file passed from one device's submission to another's (2026-12-02).
 
 ## Limitations
 
-- **G2 and G4 are untried on the laptop.** QEMU has no Intel GPU; the host tests
-  check the arithmetic against xe's values, and the sequences follow its trace.
-- ANV over the xe native context is untried on the laptop, and nothing is presented from the
-  GPU. Mappings are 4 KiB pages, without 64 KiB or huge pages, and without
-  compression. A hung context
+- Presenting from the GPU is untried on the laptop, and scans out linear buffers alone: Tile4,
+  with or without a DPT, is not built. Mappings are 4 KiB pages, without 64 KiB or huge pages,
+  and without compression. A hung context
   is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
   GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
   registers at a hang, and its log is off.

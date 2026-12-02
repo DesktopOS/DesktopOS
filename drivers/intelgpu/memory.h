@@ -83,8 +83,9 @@ public:
 
   explicit Ggtt(const Mmio &mmio) : mmio_(mmio) {}
 
-  // A range of `size` bytes, a page multiple, or nothing when the space is spent.
-  std::optional<uint32_t> reserve(size_t size);
+  // A range of `size` bytes, rounded up to pages, starting at a multiple of `alignment` (a page
+  // multiple), or nothing when the space is spent.
+  std::optional<uint32_t> reserve(size_t size, uint32_t alignment = 0x1000);
   void release(uint32_t address, size_t size);
 
   // Points the pages at `address` on `pages`, with the flags of system memory at PAT index 2, or 3

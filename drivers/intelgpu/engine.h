@@ -64,6 +64,14 @@ struct Plan {
   uint32_t pwmFloor = 0;
 };
 
+// What the plane scans out: a surface's GGTT address, its stride in bytes, and its format as
+// PLANE_CTL holds it.
+struct Surface {
+  uint32_t address = 0;
+  uint32_t stride = 0;
+  uint32_t format = reg::kPlaneFormatXrgb8888;
+};
+
 // The display engine with pipe A driving the built-in eDP panel through transcoder A, DDI A and its
 // C10 PHY, as Linux's xe display code drives it on display 30, and the global state that needs:
 // DC states and the display microcontroller, power wells, the display buffer and memory bus. See
@@ -99,17 +107,20 @@ public:
 
   // Everything between a dark panel and a lit one, in the order xe's modeset takes: DC states off,
   // the pipe's DMC on, panel power, the PHY's PLL, the DDI and its training, the transcoder and
-  // pipe with the timing generator, the plane scanning out `surface`, and the backlight at
+  // pipe with the timing generator, the plane scanning out `surface`, linear, and the backlight at
   // `duty`. False after logging which step failed, with the panel left dark.
-  base::Async<bool> light(const Plan &plan, unsigned surface, uint32_t duty, bool variable);
+  base::Async<bool> light(const Plan &plan, const Surface &surface, uint32_t duty, bool variable);
 
   // Everything back: the backlight, plane, pipe and transcoder off, the link and its PHY down, the
   // panel's power off and, with a DMC loaded, DC6 allowed.
   base::Async<bool> darken(const Plan &plan);
 
-  // Shows `surface` (an index into the plan's) from the next frame, and with variable refresh,
-  // starts that frame now. Then waits for it to be scanned out, at most `limit`.
-  base::Async<bool> flip(const Plan &plan, unsigned surface, std::chrono::milliseconds limit);
+  // Shows `surface`, linear, from the next frame, and with variable refresh starts that frame now.
+  // The plane takes its stride and format with its address.
+  void flip(const Surface &surface);
+
+  // Waits until the plane scans out `address`, at most `limit`. False if it did not by then.
+  base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
 
   // The backlight's duty cycle, while lit.
   void setDuty(uint32_t duty);
@@ -139,7 +150,7 @@ private:
   base::Async<bool> panelOff(const PanelDelays &delays);
   base::Async<bool> train(const Plan &plan);
   void setPattern(const Plan &plan, uint32_t pattern);
-  void programPlane(const Plan &plan, unsigned surface);
+  void programPlane(const Plan &plan, const Surface &surface);
   void programMarks(const watermarks::Values &marks);
   base::Async<bool> waitVblank(std::chrono::milliseconds limit);
 

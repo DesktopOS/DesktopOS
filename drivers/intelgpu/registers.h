@@ -213,6 +213,7 @@ inline constexpr unsigned kWatermarkLevels = 6;
 inline constexpr uint32_t kPlaneEnable = 1u << 31;
 inline constexpr uint32_t kPlaneFormatMask = 0x1fu << 23;
 inline constexpr uint32_t kPlaneFormatXrgb8888 = 4u << 24;
+inline constexpr uint32_t kPlaneFormatXrgb2101010 = 2u << 24;
 inline constexpr uint32_t kPlaneTilingMask = 0x7u << 10;
 inline constexpr uint32_t kPlaneDecompression = (1u << 15) | (1u << 4);
 inline constexpr uint32_t kPlaneStrideMask = 0xfff;
