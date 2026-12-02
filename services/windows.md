@@ -58,8 +58,8 @@ it; see [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu).
 At startup, `Screen::chooseBackend` opens a `GpuDevice` ([gpu-backend.h](compositor/gpu-backend.h))
 on the GPU the display presents with, when its driver shares memory with clients as the AMD and
 Intel drivers do, and a `GpuBackend` on it for the first output, when `drawing::VulkanDisplay` can
-take that output by its connector's name and it is the output's size. That is the AMD laptop, and
-the XPS 13, where it is untried. Anywhere else, including QEMU and UTM, whose Venus shares no
+take that output by its connector's name and it is the output's size. That is the AMD laptop and
+the XPS 13. Anywhere else, including QEMU and UTM, whose Venus shares no
 memory with clients, and with `composition=cpu` on the boot command line, the compositor stays on
 the CPU. The log says which it chose, and why
 when it is the CPU.

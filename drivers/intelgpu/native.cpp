@@ -311,6 +311,14 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   if (error != SystemCallError::kSuccess) {
     co_return Presented{.error = error};
   }
+  const auto &application = xe.client_.application;
+  if ((shownApplication_ != application) || (shownModifier_ != request.modifier)) {
+    shownApplication_ = application;
+    shownModifier_ = request.modifier;
+    base::logInfo("GPU: the panel shows %s's buffers, %s.",
+                  application.empty() ? "a client" : application.c_str(),
+                  compressed ? "compressed Tile4" : (tiled ? "Tile4" : "linear"));
+  }
   co_return Presented{.error = SystemCallError::kSuccess, .sequence = sequence};
 }
 

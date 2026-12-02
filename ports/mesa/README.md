@@ -165,8 +165,8 @@ side and leaves ANV's xe backend to drive it as it drives xe:
 ANV presents as RADV does, through [the display backend](#presenting) and into
 [windows](#windows), in the layouts the Intel driver scans out, compressed Tile4 first where it
 offers compression ([Presenting from the
-GPU](../../drivers/intelgpu/README.md#presenting-from-the-gpu)). Presenting linear images works on
-the XPS 13 (2026-12-02); the tiled layouts are untried there.
+GPU](../../drivers/intelgpu/README.md#presenting-from-the-gpu)). Presenting works on the XPS 13
+with compression offered (2026-12-02).
 
 ## radeonsi
 

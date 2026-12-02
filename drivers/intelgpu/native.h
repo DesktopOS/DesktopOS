@@ -73,6 +73,10 @@ private:
   Gpu &gpu_;
   gpuservice::Device &device_;
   uint64_t memoryLimit_;
+  // The application whose buffers the panel last showed, laid out by `shownModifier_`, so a change
+  // is logged: the only record of which layouts, compressed or not, are presented.
+  std::string shownApplication_;
+  uint64_t shownModifier_ = 0;
 };
 
 // One client's xe native context: its buffers, VMs and exec queues, and the commands that make and

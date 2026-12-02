@@ -475,23 +475,22 @@ the GPU, whose caches the end of each submission writes back.
 
 The first time a linear buffer is presented it is mapped into the GGTT, uncached as xe maps what
 the display reads, 256 KiB aligned, until its memory goes. A Tile4 buffer, compressed or not, is
-read through a
-display page table instead, as display 30 reads every tiled surface: a table of GGTT-style entries,
-one for each tile, uncached, which the plane's address names by the table's own GGTT address, 2 MiB
-aligned. The plane steps from one row of tiles to the next by the stride rounded up to a power of
+read through a display page table instead, as display 30 reads every tiled surface: a table of
+GGTT-style entries, one for each tile, uncached, which the plane's address names by the table's
+own GGTT address, 2 MiB aligned. The plane steps from one row of tiles to the next by the stride rounded up to a power of
 two, at least 8 tiles, so each row's entries start that far apart, as Linux's remapped view lays
 them out (`DisplayTable` in native.cpp). The buffer's memory keeps the table for the layout it was
 last presented in. Presenting writes the plane's stride (in 64-byte units linear, in tiles
 tiled), format, tiling, decompression and address, and the watermarks for the layout where it
-changes, which
-the plane takes at the next vertical blank as it takes the driver's own flips. The present
-completes on the context's timeline 63 once the plane's live address shows it. A
-present waits for one in flight to land first. The plane's [present.h](present.h) interface holds
+changes, which the plane takes at the next vertical blank as it takes the driver's own flips. The
+present completes on the context's timeline 63 once the plane's live address shows it. A present
+waits for one in flight to land first. The plane's [present.h](present.h) interface holds
 the buffer's memory while the plane may read it, until another flip has landed, so a client that
 frees a shown buffer or exits frees nothing being scanned out. Closing a context whose buffer is
 shown flips back to the driver's own surface, which shows what was last flushed through
 `Output.flush`. While the panel is dark a present is refused with `kNotReady`, and lighting shows
-the buffer last presented again.
+the buffer last presented again. The log names the application and layout whenever either changes
+from the last present: "GPU: the panel shows Compositor's buffers, compressed Tile4."
 
 ### On the laptop
 
@@ -515,14 +514,17 @@ batch through the GuC: rcs0 in 141 us, bcs0 in 85 us, ..." after SLPC (vcs0 and 
 200 us on 2026-12-01). The xe native context's check passes there, with 168 bytes of engines, and
 each context may hold 3888 MB (2026-12-02). ANV creates a device over it, and `vkinfo`'s checks
 pass, including a sync file passed from one device's submission to another's (2026-12-02).
+Compression's start logs "GPU: flat CCS is set up; clients may compress. Clearing a 64 KB
+buffer's took 415 us.", and with compression offered the compositor on the GPU, `vkpresent`,
+`vkwindow`, Quake3 and Chromium show what they should (2026-12-02). Which layouts they presented
+was not logged then.
 
 ## Limitations
 
-- Presenting Tile4 buffers, compressed or not, and compression itself are untried on the laptop;
-  linear presenting works there (2026-12-02). Mappings are 4 KiB pages, without 64 KiB or huge
-  pages. A hung context is reset by the GuC and lost; the driver does not reset an engine or the
-  GT itself, so a hang the GuC cannot recover from leaves the GT unusable until the driver
-  restarts. The GuC captures no registers at a hang, and its log is off.
+- Mappings are 4 KiB pages, without 64 KiB or huge pages. A hung context is reset by the GuC and
+  lost; the driver does not reset an engine or the GT itself, so a hang the GuC cannot recover
+  from leaves the GT unusable until the driver restarts. The GuC captures no registers at a hang,
+  and its log is off.
 - The HuC, the GSC and their interrupts are G8's.
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13
