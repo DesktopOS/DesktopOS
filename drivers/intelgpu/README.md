@@ -358,7 +358,7 @@ selects PPGTT mode.
   the engine then raises a memory error for the context, which the GuC resets, as xe's reply does.
   Unanswered, the context would wait until its preemption timeout.
 
-After both GTs, the log should show "GPU: VM 1's page tables took writes from rcs0, bcs0, bcs8,
+After both GTs, the log shows "GPU: VM 1's page tables took writes from rcs0, bcs0, bcs8,
 ccs0, vcs0, vecs0, dropped those to nothing, and followed its buffer's move": every engine wrote
 through the page tables to a buffer at 32 GiB, and to a range mapped to nothing and an unmapped
 one without faulting, then the buffer was unmapped and mapped near the top of the space, and a
