@@ -60,14 +60,13 @@ int usage(int status) {
   fprintf(out, "  asks the servers now.\n");
   fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
   fprintf(out, "  prints what comes back, until the other end closes.\n");
-  fprintf(out,
-          "  wifi shows each radio, what it is joined to, and the known networks. scan lists\n");
-  fprintf(out, "  the networks the first radio hears, probing for NAME if given. join joins a\n");
-  fprintf(out, "  network, open without a passphrase, and remembers it once joined; --hidden\n");
-  fprintf(out,
-          "  finds one that hides its name. leave leaves and joins nothing on its own until\n");
-  fprintf(out, "  the next join. forget forgets a known network. off turns Wi-Fi off until on,\n");
-  fprintf(out, "  across restarts, as a laptop's wireless key does.\n");
+  fprintf(out, "  wifi shows each radio, what it is joined to, what became of the frames it\n");
+  fprintf(out, "  received, and the known networks. scan lists the networks the first radio\n");
+  fprintf(out, "  hears, probing for NAME if given. join joins a network, open without a\n");
+  fprintf(out, "  passphrase, and remembers it once joined; --hidden finds one that hides its\n");
+  fprintf(out, "  name. leave leaves and joins nothing on its own until the next join. forget\n");
+  fprintf(out, "  forgets a known network. off turns Wi-Fi off until on, across restarts, as a\n");
+  fprintf(out, "  laptop's wireless key does.\n");
   return status;
 }
 
@@ -364,6 +363,17 @@ void showWireless(::WirelessNetworks::StatusResults::Reader status) {
       if (radio.getState() == ::Wireless::State::JOINED && radio.hasRate()) {
         printf("    %s\n", rateText(radio.getRate()).c_str());
       }
+    }
+    if (radio.hasReceived()) {
+      auto received = radio.getReceived();
+      printf("    received %llu frames, %llu dropped; %u key messages, %u refused\n",
+             static_cast<unsigned long long>(received.getFrames()),
+             static_cast<unsigned long long>(received.getDropped()), received.getKeyMessages(),
+             received.getKeyRefused());
+      printf("    refused %u undecryptable, %u replayed, %u unprotected, %u before the key "
+             "handshake; %llu receive errors\n",
+             received.getUndecryptable(), received.getReplayed(), received.getUnprotected(),
+             received.getUnauthorized(), static_cast<unsigned long long>(received.getErrors()));
     }
   }
 

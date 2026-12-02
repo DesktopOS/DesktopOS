@@ -38,6 +38,9 @@ interface WirelessNetworks {
     # Set while the radio's hardware kill switch holds it off, apart from `off`.
     radioOff @12 :Bool;
     rate @13 :Wireless.Rate;
+    # What became of the frames it received, as of the last time it was read: each status that
+    # reads now, and each change.
+    received @14 :Wireless.Received;
   }
 
   # One network a scan heard, through its strongest access point. A network hiding its name that no

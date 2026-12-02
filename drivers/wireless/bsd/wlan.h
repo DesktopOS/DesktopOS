@@ -181,6 +181,26 @@ int bsd_wlan_leave(struct ifnet *ifp);
 
 void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status);
 
+// What became of the frames the radio received since it attached. `frames` are the Ethernet frames
+// net80211 handed on. The next four count data frames net80211 or the driver refused for their
+// protection: ones that failed to decrypt or verify, replays of ones already received, ones that
+// came unprotected on a protected network, and ones that came before the key handshake finished.
+// `key_messages` counts key handshake messages from the access point, including each group key
+// renewal, and `key_refused` those refused as replays or for a bad MIC. `errors` is the driver's
+// count of receive errors, which includes some of the refusals again. The 32-bit counts wrap.
+struct bsd_wlan_received {
+  uint64_t frames;
+  uint32_t undecryptable;
+  uint32_t replayed;
+  uint32_t unprotected;
+  uint32_t unauthorized;
+  uint32_t key_messages;
+  uint32_t key_refused;
+  uint64_t errors;
+};
+
+void bsd_wlan_read_received(struct ifnet *ifp, struct bsd_wlan_received *received);
+
 // Whether two statuses differ in more than what the radio measures: signal, rate and aggregation,
 // which change all the time without anything happening to the association.
 int bsd_wlan_status_changed(const struct bsd_wlan_status *before,

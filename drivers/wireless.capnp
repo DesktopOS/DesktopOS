@@ -70,6 +70,26 @@ interface Wireless {
     receiveAggregation @6 :UInt8;
   }
 
+  # What became of the frames the radio received since its driver started. `frames` were handed on
+  # to the frame path, apart from `dropped`, which arrived when the frame path had no buffer for
+  # them or faster than the driver could hand them over. The next four count data frames refused for
+  # their protection: ones that failed to decrypt or verify, replays of ones already received, ones
+  # that came unprotected on a protected network, and ones that came before the key handshake
+  # finished. `keyMessages` counts key handshake messages from the access point, including each
+  # group key renewal, and `keyRefused` those refused as replays or for a bad MIC. `errors` is the
+  # driver's count of receive errors, which includes some refusals again. The 32-bit counts wrap.
+  struct Received {
+    frames @0 :UInt64;
+    dropped @1 :UInt64;
+    undecryptable @2 :UInt32;
+    replayed @3 :UInt32;
+    unprotected @4 :UInt32;
+    unauthorized @5 :UInt32;
+    keyMessages @6 :UInt32;
+    keyRefused @7 :UInt32;
+    errors @8 :UInt64;
+  }
+
   enum State {
     # Not joined to anything and not trying to.
     idle @0;
@@ -125,8 +145,10 @@ interface Wireless {
   # the 802.11 status or reason code behind `failure`, zero if there is none. `radioOff` is set
   # while a kill switch turns the radio off. `bitsPerSecond` and `rate` describe how it transmits.
   # Signal, rate and aggregation change constantly and do not advance the generation; reading now
-  # measures them afresh. One outstanding wait per connection.
+  # measures them afresh. `received` is read afresh with every reply, and does not advance the
+  # generation either. One outstanding wait per connection.
   status @4 (since :UInt64) -> (generation :UInt64, state :State, ssid :Data, bssid :Data,
                                 channel :Channel, signal :Int16, bitsPerSecond :UInt64,
-                                failure :Failure, reason :UInt16, radioOff :Bool, rate :Rate);
+                                failure :Failure, reason :UInt16, radioOff :Bool, rate :Rate,
+                                received :Received);
 }

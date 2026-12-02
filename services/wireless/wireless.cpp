@@ -129,12 +129,24 @@ struct RadioStatus {
     uint8_t transmitAggregation = 0;
     uint8_t receiveAggregation = 0;
   } rate;
+  struct {
+    uint64_t frames = 0;
+    uint64_t dropped = 0;
+    uint32_t undecryptable = 0;
+    uint32_t replayed = 0;
+    uint32_t unprotected = 0;
+    uint32_t unauthorized = 0;
+    uint32_t keyMessages = 0;
+    uint32_t keyRefused = 0;
+    uint64_t errors = 0;
+  } received;
 
-  // Copies what the radio measures, which changes without advancing its generation.
+  // Copies what the radio measures and counts, which changes without advancing its generation.
   void measured(const RadioStatus &fresh) {
     signal = fresh.signal;
     bitsPerSecond = fresh.bitsPerSecond;
     rate = fresh.rate;
+    received = fresh.received;
   }
 
   static RadioStatus of(::Wireless::StatusResults::Reader results) {
@@ -164,6 +176,18 @@ struct RadioStatus {
       status.rate.shortGuard = rate.getShortGuard();
       status.rate.transmitAggregation = rate.getTransmitAggregation();
       status.rate.receiveAggregation = rate.getReceiveAggregation();
+    }
+    if (results.hasReceived()) {
+      auto received = results.getReceived();
+      status.received.frames = received.getFrames();
+      status.received.dropped = received.getDropped();
+      status.received.undecryptable = received.getUndecryptable();
+      status.received.replayed = received.getReplayed();
+      status.received.unprotected = received.getUnprotected();
+      status.received.unauthorized = received.getUnauthorized();
+      status.received.keyMessages = received.getKeyMessages();
+      status.received.keyRefused = received.getKeyRefused();
+      status.received.errors = received.getErrors();
     }
     return status;
   }
@@ -1750,6 +1774,16 @@ public:
       entry.setFailure(status.failure);
       entry.setReason(status.reason);
       entry.setRadioOff(status.radioOff);
+      auto received = entry.initReceived();
+      received.setFrames(status.received.frames);
+      received.setDropped(status.received.dropped);
+      received.setUndecryptable(status.received.undecryptable);
+      received.setReplayed(status.received.replayed);
+      received.setUnprotected(status.received.unprotected);
+      received.setUnauthorized(status.received.unauthorized);
+      received.setKeyMessages(status.received.keyMessages);
+      received.setKeyRefused(status.received.keyRefused);
+      received.setErrors(status.received.errors);
     }
 
     auto networks = manager_.settings().networks();

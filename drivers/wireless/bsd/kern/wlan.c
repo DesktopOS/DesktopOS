@@ -458,6 +458,22 @@ static void wlan_rate_of(struct ieee80211com *ic, struct ieee80211_node *ni,
   (void)ic;
 }
 
+void bsd_wlan_read_received(struct ifnet *ifp, struct bsd_wlan_received *received) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  const struct ieee80211_stats *stats = &ic->ic_stats;
+
+  memset(received, 0, sizeof(*received));
+  received->frames = ifp->if_ipackets;
+  received->undecryptable = stats->is_ccmp_dec_errs + stats->is_tkip_icv_errs +
+                            stats->is_rx_wepfail + stats->is_rx_locmicfail;
+  received->replayed = stats->is_ccmp_replays + stats->is_tkip_replays;
+  received->unprotected = stats->is_rx_unencrypted + stats->is_rx_nowep;
+  received->unauthorized = stats->is_rx_unauth;
+  received->key_messages = stats->is_rx_eapol_key;
+  received->key_refused = stats->is_rx_eapol_replay + stats->is_rx_eapol_badmic;
+  received->errors = ifp->if_ierrors;
+}
+
 int bsd_wlan_status_changed(const struct bsd_wlan_status *before,
                             const struct bsd_wlan_status *after) {
   struct bsd_wlan_status a = *before, b = *after;

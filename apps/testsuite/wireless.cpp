@@ -503,6 +503,13 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
     };
     test.check((co_await echo()).ok(), "echo to 10.0.3.2 over the air was not answered");
 
+    // What the radio received is counted: the frames the lease and echo came in, and the key
+    // handshake's messages.
+    auto counted = co_await radio.statusRequest().send();
+    test.check(counted.ok() && counted.results().getReceived().getFrames() > 0 &&
+                   counted.results().getReceived().getKeyMessages() > 0,
+               "the joined status does not count the frames and key messages the radio received");
+
     // Wired and wireless together: off-link traffic stays on the wired interface QEMU's own network
     // leases while the radio is joined, moves to the radio when the wired interface is disabled,
     // and comes back when it returns.

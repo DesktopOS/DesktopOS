@@ -260,6 +260,21 @@ public:
     results.setFailure(static_cast<::Wireless::Failure>(status.failure));
     results.setReason(status.reason);
     results.setRadioOff(status.radio_off != 0);
+
+    bsd_wlan_received counts;
+    bsd_host_lock();
+    bsd_wlan_read_received(radio_.interface(), &counts);
+    bsd_host_unlock();
+    auto received = results.initReceived();
+    received.setFrames(counts.frames);
+    received.setDropped(radio_.dropped());
+    received.setUndecryptable(counts.undecryptable);
+    received.setReplayed(counts.replayed);
+    received.setUnprotected(counts.unprotected);
+    received.setUnauthorized(counts.unauthorized);
+    received.setKeyMessages(counts.key_messages);
+    received.setKeyRefused(counts.key_refused);
+    received.setErrors(counts.errors);
     context.reply();
   }
 
@@ -386,6 +401,8 @@ void Radio::deliver(void *self, mbuf *m) {
   auto &radio = *static_cast<Radio *>(self);
   if (radio.inbox_.push(m)) {
     radio.wake();
+  } else {
+    radio.inboxDrops_.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -401,7 +418,11 @@ void Radio::service() {
   auto statusChanged = statusMayHaveChanged_.exchange(false);
 
   for (auto &frame : frames) {
-    if (!framePathOpen() || receiveFree_.empty() || frame.size() < ethernet::kHeaderSize) {
+    if (!framePathOpen() || frame.size() < ethernet::kHeaderSize) {
+      continue;
+    }
+    if (receiveFree_.empty()) {
+      ++bufferDrops_;
       continue;
     }
     auto index = receiveFree_.back();

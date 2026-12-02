@@ -121,6 +121,10 @@ public:
 
   ifnet *interface() const { return interface_; }
 
+  // Received frames dropped before they reached the frame path: the layer delivered them faster
+  // than the executor took them, or the frame path had no receive buffer for them.
+  uint64_t dropped() const { return inboxDrops_.load(std::memory_order_relaxed) + bufferDrops_; }
+
   LayerCall layer(std::function<void()> work) { return LayerCall(executor_, std::move(work)); }
 
   // Runs `work`, a net80211 call that may bring the radio up, on the control thread once the radio
@@ -177,6 +181,8 @@ private:
   // have changed. Written by the layer's threads and drained by the executor.
   FrameInbox inbox_;
   std::atomic<bool> statusMayHaveChanged_ = false;
+  std::atomic<uint64_t> inboxDrops_ = 0;
+  uint64_t bufferDrops_ = 0;
 
   // Receive buffers the frame path has offered, and transmit buffers queued since the last batch.
   std::vector<uint32_t> receiveFree_;
