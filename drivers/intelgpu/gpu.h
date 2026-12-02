@@ -13,6 +13,7 @@
 #include "gt.h"
 #include "gt_setup.h"
 #include "guc.h"
+#include "huc.h"
 #include "interrupts.h"
 #include "memory.h"
 #include "present.h"
@@ -76,8 +77,13 @@ public:
   // What clears flat CCS, where clients may compress: firmware set flat CCS up, the clear works,
   // and intelgpu.compression=0 is not on the command line. Null where nothing is compressed.
   FlatCcs *flatCcs() const { return ccs_.get(); }
+  // The media GT's HuC where its firmware is installed and uploaded; whether it runs is its own.
+  const Huc *huc() const { return huc_.get(); }
 
 private:
+  // The HuC's firmware, where it is installed and is a HuC this driver loads; nothing else after
+  // logging, the GPU going on without it.
+  void readHucFirmware();
   base::Async<bool> loadMinimal(Gt &gt, Guc &guc);
   base::Async<bool> loadFull(Gt &gt, Guc &guc);
   bool setUp(Gt &gt);
@@ -107,6 +113,8 @@ private:
   std::unique_ptr<Buffer> image_;
   std::unique_ptr<Guc> primaryGuc_;
   std::unique_ptr<Guc> mediaGuc_;
+  std::optional<HucFirmware> hucFirmware_;
+  std::unique_ptr<Huc> huc_;
   // What each GT reports of itself and what xe's rules set up from it: the primary GT's first.
   std::array<gt::Facts, 2> facts_;
   std::array<gt::Setup, 2> setups_;

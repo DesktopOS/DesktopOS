@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The GuC's firmware and what it reads at start
+ *   The GuC's and HuC's firmware, and what the GuC reads at start
  *   Desktop Drivers
  **********************************************************/
 #pragma once
@@ -41,6 +41,28 @@ struct GucFirmware {
   uint32_t version = 0;
   uint32_t submissionVersion = 0;
   uint32_t privateDataSize = 0;
+};
+
+// The HuC firmware file, checked as xe's parse_cpd_header checks it: a code partition directory
+// whose HUCP.man entry is the manifest holding the version, and whose huc_fw entry is a CSS header,
+// the code and the RSA signature, as a GuC image is laid out. The DMA engine copies the header and
+// code into the WOPCM, and the GuC reads the signature from memory when asked to authenticate it.
+struct HucFirmware {
+  // Null with `why` saying what is wrong.
+  static std::optional<HucFirmware> parse(std::vector<uint8_t> bytes, std::string &why);
+
+  uint32_t transferSize() const { return sizeof(guc::CssHeader) + codeSize; }
+  uint32_t signatureOffset() const { return cssOffset + transferSize(); }
+
+  std::vector<uint8_t> bytes;
+  // Where the CSS header is in the file.
+  uint32_t cssOffset = 0;
+  uint32_t codeSize = 0;
+  uint32_t signatureSize = 0;
+  // The manifest's release version.
+  uint16_t major = 0;
+  uint16_t minor = 0;
+  uint16_t patch = 0;
 };
 
 // The parameters a GuC reads as it starts, before and after its first load. Kept apart from Guc so

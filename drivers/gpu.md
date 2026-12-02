@@ -207,8 +207,9 @@ exec queue is a timeline, and buffers are blobs.
   - `DEVICE_QUERY` with the query's input (`ENGINE_CYCLES`'s engine and clock, `UC_FW_VERSION`'s
     type) and an offset, so an answer larger than the response memory comes in parts. The
     driver answers CONFIG, ENGINES, MEM_REGIONS, GT_LIST, GT_TOPOLOGY, HWCONFIG, UC_FW_VERSION
-    and ENGINE_CYCLES (its CPU timestamp in the clock asked for) as xe answered them on the
-    laptop, and refuses OA_UNITS, EU_STALL and PXP_STATUS.
+    (the GuC's submission interface, and the HuC's release where it runs) and ENGINE_CYCLES (its
+    CPU timestamp in the clock asked for) as xe answered them on the laptop, and refuses OA_UNITS,
+    EU_STALL and PXP_STATUS.
   - `GEM_CREATE` (system memory only, as on any integrated GPU), answered with the size, then
     claimed as a blob; buffers private to a VM cannot be shared.
   - `VM_CREATE` (scratch pages or not; fault and long-running modes refused) and `VM_DESTROY`.

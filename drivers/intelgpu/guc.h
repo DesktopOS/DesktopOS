@@ -29,6 +29,8 @@
 
 namespace desktop::intel_gpu {
 
+class Huc;
+
 // One GT's GuC, from its firmware's upload to its messages: the part of xe_guc, xe_uc_fw,
 // xe_guc_ads, xe_guc_hwconfig and xe_guc_ct this phase uses.
 class Guc {
@@ -49,9 +51,12 @@ public:
 
   // The full load, as xe_uc_load_hw makes it after the GT is set up: the GuC reset, the full ADS
   // (the engines, their register lists, the golden contexts' places, the page fault queues, the
-  // workaround KLVs), the parameters with SLPC and the scheduler, and the upload, for the GT
-  // `facts` describe and `setup` sets up, which must outlive the GuC. Every domain must be awake.
-  base::Async<bool> loadFull(const gt::Facts &facts, const gt::Setup &setup);
+  // workaround KLVs), `huc`'s upload where there is one, the parameters with SLPC and the
+  // scheduler, and the upload, for the GT `facts` describe and `setup` sets up, which must outlive
+  // the GuC. Every domain must be awake. A HuC that fails to upload is logged and left;
+  // `hucUploaded` says whether it was uploaded.
+  base::Async<bool> loadFull(const gt::Facts &facts, const gt::Setup &setup, Huc *huc,
+                             bool &hucUploaded);
 
   // Sends a request over the message registers and waits for its answer, as
   // xe_guc_mmio_send_recv does, retrying while the GuC asks. The answer's DATA0 on success,
@@ -77,6 +82,10 @@ public:
   // the base power profile. Then xe_guc_rc_enable: RC6 under the GuC's control. False after
   // logging.
   base::Async<bool> startPowerManagement();
+
+  // xe_guc_auth_huc: the GuC asked to check the HuC's signature at GGTT address `signature`, which
+  // it answers once it has started checking. False after logging.
+  base::Async<bool> authenticateHuc(uint32_t signature);
 
   // The GuC's interrupt bits: its messages, and its first software interrupt.
   void interrupt(uint16_t bits);

@@ -30,6 +30,7 @@ namespace {
 // The GuC firmware for Panther Lake, which Wildcat Lake's GTs run, under the name linux-firmware
 // gives it. Both GTs load the one image.
 constexpr const char *kGucPath = "/Desktop/Firmware/xe/ptl_guc_70.bin";
+constexpr const char *kHucPath = "/Desktop/Firmware/xe/ptl_huc.bin";
 
 // The IP versions this driver knows, as GMD_ID gives them: Xe3 LPG 30.03 and Xe3 LPM 30.02.
 constexpr unsigned kGraphicsVersion = 3003;
@@ -114,6 +115,7 @@ base::Async<bool> Gpu::start() {
                 guc::versionMinor(firmware_->submissionVersion),
                 guc::versionPatch(firmware_->submissionVersion), firmware_->codeSize,
                 firmware_->signatureSize, firmware_->privateDataSize >> 10);
+  readHucFirmware();
 
   // The PAT, which the GGTT's entries name, before anything is mapped (xe_gt_init_early).
   for (auto *gt : {&primary_, &media_}) {
@@ -144,6 +146,10 @@ base::Async<bool> Gpu::start() {
       std::make_unique<Guc>(executor_, media_, memory_, *firmware_, *image_, deviceId_, revision_);
   if (!primaryGuc_->allocate() || !mediaGuc_->allocate()) {
     co_return false;
+  }
+  if (hucFirmware_) {
+    huc_ = Huc::create(media_, memory_, std::move(*hucFirmware_));
+    hucFirmware_.reset();
   }
   // xe brings up the primary GT completely, then the media GT.
   if (!(co_await loadMinimal(primary_, *primaryGuc_)) ||
@@ -573,10 +579,11 @@ base::Async<bool> Gpu::loadMinimal(Gt &gt, Guc &guc) {
   co_return started;
 }
 
-// xe_gt_init's part with every domain awake, then xe_uc_load_hw less the HuC: the GT set up, the
-// GuC's full load, its communication, the default contexts recorded, its configuration, SLPC and
-// RC6. The domains are let go afterwards, so the GT can sleep, and a batch is run on each engine
-// to check submission works without them.
+// xe_gt_init's part with every domain awake, then xe_uc_load_hw: the GT set up, on the media GT the
+// HuC uploaded, the GuC's full load, its communication, the default contexts recorded, its
+// configuration, SLPC and RC6, and the HuC authenticated. The domains are let go afterwards, so the
+// GT can sleep, and a batch is run on each engine to check submission works without them. A HuC
+// that cannot be uploaded or authenticated leaves the GT working without it, as xe goes on.
 base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
   if (!gt.wake(Gt::kDomainGt)) {
     co_return false;
@@ -587,13 +594,18 @@ base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
   if (done) {
     done = gt.wake(domains);
     if (done) {
-      done = (co_await guc.loadFull(facts_[index], setups_[index])) &&
+      auto *huc = gt.media() ? huc_.get() : nullptr;
+      bool hucUploaded = false;
+      done = (co_await guc.loadFull(facts_[index], setups_[index], huc, hucUploaded)) &&
              (co_await guc.enableCommunication());
       if (done) {
         submissions_[index] =
             std::make_unique<Submission>(executor_, gt, guc, memory_, setups_[index]);
         done = (co_await submissions_[index]->recordDefaultContexts()) &&
                (co_await guc.configure()) && (co_await guc.startPowerManagement());
+      }
+      if (done && hucUploaded && !(co_await huc->authenticate(guc))) {
+        base::logWarning("GPU: going on without the HuC.");
       }
       gt.release(domains);
     }
@@ -603,6 +615,25 @@ base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
     done = co_await submissions_[index]->checkEngines();
   }
   co_return done;
+}
+
+void Gpu::readHucFirmware() {
+  std::ifstream file(kHucPath, std::ios::binary);
+  if (!file) {
+    base::logWarning("GPU: no HuC firmware at %s; video goes on without it.", kHucPath);
+    return;
+  }
+  std::string why;
+  hucFirmware_ = HucFirmware::parse({std::istreambuf_iterator<char>(file), {}}, why);
+  if (!hucFirmware_) {
+    base::logWarning("GPU: %s is not HuC firmware this driver loads (%s); video goes on without "
+                     "it.",
+                     kHucPath, why.c_str());
+    return;
+  }
+  base::logInfo("GPU: HuC firmware %u.%u.%u, %u bytes of code, a %u-byte signature.",
+                hucFirmware_->major, hucFirmware_->minor, hucFirmware_->patch,
+                hucFirmware_->codeSize, hucFirmware_->signatureSize);
 }
 
 // What xe reads of a GT to decide its engines and settings (xe_gt_topology_init, the hw engines'
@@ -615,7 +646,8 @@ bool Gpu::readFacts(Gt &gt) {
   facts.media = gt.media();
   facts.version = version(id);
   facts.revision = gt::gmdRevision(id);
-  // The GSC's firmware is not loaded yet (G8 in drivers/xps13-proposal.md).
+  // The GSC's firmware is not loaded: it serves protected content, which the driver does not offer
+  // (README.md#the-huc).
   facts.gscFirmware = false;
   if (!gt.media()) {
     for (unsigned n = 0; n < 3; ++n) {

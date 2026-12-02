@@ -71,6 +71,15 @@ reverse engineering it. Its SHA-256 matched GitLab's for that tag's copy on 2026
 
     b16050e2e2cab6de907f4bbfbb3b96481786e429486a77b7c38d9d54fab2d6af  ptl_guc_70.bin
 
+The HuC firmware for Panther Lake, release 10.3.3, which the driver uploads into the media GT's
+WOPCM and has its GuC authenticate ([The HuC](../drivers/intelgpu/README.md#the-huc)). From the
+same tag (blob `5b67d55101be1952ae067f4a746971fecc49ffcf`), added by commit `0ef7a160` ("xe: First
+HuC release for Pantherlake"), the only one for this platform there and on the main branch as of
+2026-12-02. Linux loaded the same file on the laptop (the SHA-256 its log gave matched on
+2026-12-02), under the same license.
+
+    93e9aaf15362630441042a31fe864f9e4df76b401ada91de6df64e0f6b8adbca  ptl_huc.bin
+
 ## iwlwifi
 
 Microcode for Intel's Wireless-AC 9260, which the [iwm driver](../drivers/wireless.md)

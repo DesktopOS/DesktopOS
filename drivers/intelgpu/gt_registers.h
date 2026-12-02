@@ -157,6 +157,8 @@ constexpr uint32_t gucMocsIndex(unsigned index) { return (index & 0xf) << 24; }
 constexpr uint32_t softScratch(unsigned n) { return 0xc180 + n * 4; }
 inline constexpr unsigned kSoftScratchCount = 16;
 constexpr uint32_t uosRsaScratch(unsigned n) { return 0xc200 + n * 4; }
+inline constexpr uint32_t kHucKernelLoadInfo = 0xc1dc; // HUC_KERNEL_LOAD_INFO
+inline constexpr uint32_t kHucLoadSuccessful = 1u << 0;
 inline constexpr uint32_t kDmaAddress0Low = 0xc300;
 inline constexpr uint32_t kDmaAddress0High = 0xc304;
 inline constexpr uint32_t kDmaAddress1Low = 0xc308;
@@ -166,6 +168,7 @@ inline constexpr uint32_t kDmaSpaceGgtt = 8u << 16;
 inline constexpr uint32_t kDmaCopySize = 0xc310;
 inline constexpr uint32_t kDmaControl = 0xc314;
 inline constexpr uint32_t kDmaUosMove = 1u << 4;
+inline constexpr uint32_t kDmaHucKernel = 1u << 9;
 inline constexpr uint32_t kDmaStart = 1u << 0;
 inline constexpr uint32_t kGucWopcmOffset = 0xc340; // DMA_GUC_WOPCM_OFFSET
 inline constexpr uint32_t kGucWopcmOffsetMask = 0xffffc000;

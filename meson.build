@@ -2363,9 +2363,10 @@ if arch == 'x86_64'
     desktop_inputs += files('firmware/i915' / name)
   endforeach
 
-  # The GuC firmware drivers/intelgpu loads into both of the XPS 13's GTs, under the name
-  # linux-firmware gives it, with its license beside it.
-  foreach name : ['ptl_guc_70.bin', 'LICENSE.xe']
+  # The GuC firmware drivers/intelgpu loads into both of the XPS 13's GTs and the HuC firmware it
+  # loads into the media GT, under the names linux-firmware gives them, with their license beside
+  # them.
+  foreach name : ['ptl_guc_70.bin', 'ptl_huc.bin', 'LICENSE.xe']
     desktop_command += ['--entry', '/Firmware/xe/' + name, files('firmware/xe' / name)[0]]
     desktop_inputs += files('firmware/xe' / name)
   endforeach

@@ -50,6 +50,8 @@ struct Description {
   std::span<const uint32_t> hwconfig;
   // The GuC's submission interface version, major << 16 | minor << 8 | patch.
   uint32_t submissionVersion = 0;
+  // The HuC's release version, the same way, where it runs; 0 where it does not.
+  uint32_t hucVersion = 0;
   // The highest exec queue priority the asking client may set (DRM_XE_EXEC_QUEUE_PRIORITY_*).
   uint32_t maxPriority = 0;
   // Whether memory may be compressed, so that buffers may be made with

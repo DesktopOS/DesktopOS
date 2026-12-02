@@ -194,14 +194,24 @@ std::optional<std::vector<uint8_t>> answer(const Description &description, uint3
       return std::nullopt;
     }
     std::memcpy(&version, in.data(), sizeof(version));
-    if (version.uc_type != XE_QUERY_UC_TYPE_GUC_SUBMISSION) {
-      error = -ENODEV; // the HuC is not loaded
+    // The GuC's submission interface, or the HuC's release where it runs, as xe answers.
+    uint32_t value = 0;
+    if (version.uc_type == XE_QUERY_UC_TYPE_GUC_SUBMISSION) {
+      value = description.submissionVersion;
+    } else if (version.uc_type == XE_QUERY_UC_TYPE_HUC) {
+      value = description.hucVersion;
+      if (!value) {
+        error = -ENODEV;
+        return std::nullopt;
+      }
+    } else {
+      error = -EINVAL;
       return std::nullopt;
     }
     version.branch_ver = 0;
-    version.major_ver = description.submissionVersion >> 16;
-    version.minor_ver = (description.submissionVersion >> 8) & 0xff;
-    version.patch_ver = description.submissionVersion & 0xff;
+    version.major_ver = value >> 16;
+    version.minor_ver = (value >> 8) & 0xff;
+    version.patch_ver = value & 0xff;
     std::vector<uint8_t> out;
     append(out, version);
     return out;

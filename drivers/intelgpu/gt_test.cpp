@@ -177,6 +177,33 @@ void testFirmware() {
   check(!GucFirmware::parse(shortFile, why), "a truncated firmware is refused");
 }
 
+// The vendored HuC, as xe's huc_info described it on the XPS 13: release 10.3.3, 648512 bytes of
+// code and a 384-byte signature.
+void testHucFirmware() {
+  std::ifstream file(HUC_FIRMWARE, std::ios::binary);
+  check(static_cast<bool>(file), "the vendored HuC firmware opens");
+  std::string why;
+  auto firmware = HucFirmware::parse({std::istreambuf_iterator<char>(file), {}}, why);
+  if (!firmware) {
+    std::fprintf(stderr, "FAIL: the vendored HuC firmware: %s\n", why.c_str());
+    ++failures;
+    return;
+  }
+  check((firmware->major == 10) && (firmware->minor == 3) && (firmware->patch == 3),
+        "the HuC's version (10.3.3)");
+  equal(firmware->codeSize, uint32_t{648512}, "the HuC's code size");
+  equal(firmware->signatureSize, uint32_t{384}, "the HuC's signature size");
+  equal(firmware->cssOffset, uint32_t{0x680}, "where the HuC's code starts");
+  equal(gt::maskedEnable(gt::kDmaHucKernel | gt::kDmaStart), uint32_t{0x2010201},
+        "the HuC's DMA start");
+
+  std::vector<uint8_t> shortFile(firmware->bytes.begin(), firmware->bytes.begin() + 4096);
+  check(!HucFirmware::parse(shortFile, why), "a truncated HuC is refused");
+  auto unmarked = firmware->bytes;
+  unmarked[0] = 0;
+  check(!HucFirmware::parse(unmarked, why), "a HuC without its directory is refused");
+}
+
 void testAds() {
   AdsLayout layout(0x900000);
   equal(layout.registerLists, size_t{sizeof(guc::AdsBlob)}, "the register lists' offset");
@@ -864,7 +891,21 @@ void testQueries() {
   version.uc_type = XE_QUERY_UC_TYPE_HUC;
   check(!xe::answer(description, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, in, error) &&
             (error == -ENODEV),
-        "UC_FW_VERSION for the HuC, which is not loaded");
+        "UC_FW_VERSION for a HuC that does not run");
+  auto running = description;
+  running.hucVersion = (10u << 16) | (3u << 8) | 3u;
+  auto huc = xe::answer(running, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, in, error);
+  check(huc && (huc->size() == sizeof(version)), "UC_FW_VERSION answers for a running HuC");
+  if (huc && (huc->size() == sizeof(version))) {
+    drm_xe_query_uc_fw_version answered{};
+    std::memcpy(&answered, huc->data(), sizeof(answered));
+    check((answered.major_ver == 10) && (answered.minor_ver == 3) && (answered.patch_ver == 3),
+          "the HuC's release");
+  }
+  version.uc_type = 7;
+  check(!xe::answer(description, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, in, error) &&
+            (error == -EINVAL),
+        "UC_FW_VERSION for a microcontroller xe does not have");
   check(!xe::answer(description, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, {}, error) &&
             (error == -EINVAL),
         "UC_FW_VERSION without its input");
@@ -898,6 +939,7 @@ int main() {
   testMessages();
   testStatus();
   testFirmware();
+  testHucFirmware();
   testAds();
   testHwconfig();
   testSettings();

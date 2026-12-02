@@ -9,6 +9,7 @@
 #include "guc.h"
 
 #include "gt_setup.h"
+#include "huc.h"
 #include "ppgtt.h"
 
 #include <atomic>
@@ -447,12 +448,14 @@ base::Async<bool> Guc::loadMinimal() {
   co_return co_await upload(false);
 }
 
-base::Async<bool> Guc::loadFull(const gt::Facts &facts, const gt::Setup &setup) {
+base::Async<bool> Guc::loadFull(const gt::Facts &facts, const gt::Setup &setup, Huc *huc,
+                                bool &hucUploaded) {
   facts_ = &facts;
   setup_ = &setup;
   if (!(co_await reset())) {
     co_return false;
   }
+  hucUploaded = huc && (co_await huc->transfer());
   populateAds();
   if (!(co_await upload(true))) {
     co_return false;
@@ -764,6 +767,15 @@ base::Async<bool> Guc::configure() {
                 static_cast<unsigned long long>(transport_->interruptsSeen()));
   // xe_guc_submit_enable: from here GGTT invalidations go through the GuC.
   submissionEnabled_ = true;
+  co_return true;
+}
+
+base::Async<bool> Guc::authenticateHuc(uint32_t signature) {
+  uint32_t request[] = {guc::kActionAuthenticateHuc, signature};
+  if (!(co_await transport_->request(request))) {
+    base::logError("%s: the GuC refused to authenticate the HuC.", gt_.name());
+    co_return false;
+  }
   co_return true;
 }
 

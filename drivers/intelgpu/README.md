@@ -217,7 +217,8 @@ alone.
 2. It reads the GuC firmware, `/Desktop/Firmware/xe/ptl_guc_70.bin`
    ([firmware/README.md](../../firmware/README.md#xe)), checking its CSS header as xe's
    `parse_css_header` does: 70.83.0 with a 384-byte signature, which the boot ROM reads from
-   memory, and 9 MiB of private data the GuC asks for in its ADS.
+   memory, and 9 MiB of private data the GuC asks for in its ADS. Then the HuC's firmware (see
+   [The HuC](#the-huc)), without which the GTs come up all the same.
 3. With each GT's forcewake domain awake ([gt.cpp](gt.cpp)), it programs the GT's PAT, the 32
    memory types the GGTT's and page tables' entries name, as `xe3_lpg_pat_table`: multicast under
    the steering semaphore on the primary GT, plainly on the media GT.
@@ -270,7 +271,7 @@ alone.
    there, with what 7.4's rules add (`RING_PSMI_CTL` on every engine, `FF_SLICE_CS_CHICKEN1` on
    rcs0).
 8. The GuC's full load: reset (waiting first for a running GuC's SRAM handling, where
-   Wa_14025883347 applies), then the full ADS: the engines and their GuC numbering, each engine's
+   Wa_14025883347 applies), on the media GT the HuC's upload, then the full ADS: the engines and their GuC numbering, each engine's
    register list for the GuC to restore after resetting it (multicast registers with their
    steering), the golden contexts' places, empty capture lists, the page fault, fault response and
    access counter queues (64 KiB each), the doorbells, and the workaround KLVs xe's rules give for
@@ -286,12 +287,37 @@ alone.
     before, through the GT's registers.
 11. SLPC: reset with its shared data until its state is running, DCC off, IBC version 3 on the
     primary GT, its frequency range kept within the fused one (RPn to RP0), the compute strategy and
-    the base power profile; then RC6 handed to the GuC (`SETUP_PC_GUCRC`). The domains are let go,
-    so the GT can sleep.
+    the base power profile; then RC6 handed to the GuC (`SETUP_PC_GUCRC`). On the media GT, the
+    GuC then authenticates the HuC. The domains are let go, so the GT can sleep.
 12. A batch storing a value runs on every engine, with the domains let go, and the value is
     checked, logging how long each took.
 13. Once both GTs are up, a VM with page tables of its own is checked on every engine (see
     [Page tables](#page-tables)).
+
+### The HuC
+
+The media GT's HuC is a microcontroller the video engines hand work to that is not theirs, such
+as bit rate control. [huc.cpp](huc.cpp) loads it as xe does on this platform:
+
+- Its firmware, `/Desktop/Firmware/xe/ptl_huc.bin` (release 10.3.3,
+  [firmware/README.md](../../firmware/README.md#xe)), is a code partition directory, checked as
+  xe's `parse_cpd_header` checks it: the `HUCP.man` manifest gives the version, and the `huc_fw`
+  entry is a CSS header, 648,512 bytes of code and a 384-byte signature, as a GuC image is laid
+  out. Missing or otherwise, the driver logs it and the GPU goes on without a HuC.
+- After the media GuC's reset in its full load, the DMA engine copies the header and code from the
+  GGTT into the bottom of the WOPCM (`HUC_UKERNEL`), below the GuC's part.
+- Once that GuC runs its power management, it is asked to authenticate the HuC
+  (`AUTHENTICATE_HUC` over the command transport, with the signature's GGTT address), and
+  `HUC_KERNEL_LOAD_INFO` is waited on, up to 100 ms, until it says the HuC may run. The log says
+  "HuC 10.3.3 runs, authenticated by the GuC". A failure leaves the GT working without it, as xe
+  goes on.
+- Clients asking `UC_FW_VERSION` for the HuC get its release where it runs, and `-ENODEV`
+  otherwise, as from xe ([The xe native context](#the-xe-native-context)).
+
+xe has the GSC authenticate the HuC a second time, which protected content needs, once the GSC's
+own firmware is loaded on its engine. The driver loads neither, as it offers no protected content;
+under Linux on the laptop both authentications were made (`HECI1_FWSTS5` 0x000a0003, HuC status
+0x00500001).
 
 ### Submission
 
@@ -525,7 +551,8 @@ buffer's took 415 us.", and with compression offered the compositor on the GPU, 
   lost; the driver does not reset an engine or the GT itself, so a hang the GuC cannot recover
   from leaves the GT unusable until the driver restarts. The GuC captures no registers at a hang,
   and its log is off.
-- The HuC, the GSC and their interrupts are G8's.
+- The GSC's firmware is not loaded, so there is no protected content, HDCP or GSC engine for
+  clients ([The HuC](#the-huc)).
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13
   never suspends that way.

@@ -163,6 +163,7 @@ if arch == 'x86_64'
       'intelgpu/gt_setup.cpp',
       'intelgpu/guc.cpp',
       'intelgpu/guc_firmware.cpp',
+      'intelgpu/huc.cpp',
       'intelgpu/interrupts.cpp',
       'intelgpu/lrc.cpp',
       'intelgpu/memory.cpp',
@@ -537,7 +538,7 @@ test('Intel display arithmetic', intelgpu_display_test)
 
 # The Intel GPU driver's GT arithmetic, checked against what xe wrote on the XPS 13: the PAT, the
 # GuC's parameters and messages, the rules' lists, the contexts and ring commands, and the vendored
-# GuC firmware's header.
+# GuC and HuC firmware's headers.
 intelgpu_gt_test = executable(
   'intelgpu-gt-test',
   files(
@@ -552,6 +553,7 @@ intelgpu_gt_test = executable(
   cpp_args: [
     '-std=gnu++23',
     '-DGUC_FIRMWARE="' + (meson.project_source_root() / 'firmware' / 'xe' / 'ptl_guc_70.bin') + '"',
+    '-DHUC_FIRMWARE="' + (meson.project_source_root() / 'firmware' / 'xe' / 'ptl_huc.bin') + '"',
     '-I' + src_root / 'external' / 'mesa' / 'include',
   ] + first_party_warning_flags,
 )

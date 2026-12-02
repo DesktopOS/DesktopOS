@@ -489,6 +489,11 @@ xe::Description XeContext::description() const {
   description.submissionVersion = gpu_.submissionVersion();
   description.maxPriority = client_.display ? kPriorityHigh : kPriorityNormal;
   description.compression = gpu_.flatCcs() != nullptr;
+  if (const auto *huc = gpu_.huc(); huc && huc->running()) {
+    const auto &firmware = huc->firmware();
+    description.hucVersion = (uint32_t{firmware.major} << 16) | ((firmware.minor & 0xffu) << 8) |
+                             (firmware.patch & 0xffu);
+  }
   return description;
 }
 

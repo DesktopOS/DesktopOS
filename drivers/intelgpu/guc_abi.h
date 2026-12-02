@@ -107,6 +107,7 @@ inline constexpr uint32_t kActionSelfConfig = 0x0508;
 inline constexpr uint32_t kActionUpdateSchedulingPolicies = 0x0509;
 inline constexpr uint32_t kActionSlpcRequest = 0x3003;
 inline constexpr uint32_t kActionSetupGucRc = 0x3004;
+inline constexpr uint32_t kActionAuthenticateHuc = 0x4000;
 inline constexpr uint32_t kActionGetHwconfig = 0x4100;
 inline constexpr uint32_t kActionControlCtb = 0x4509;
 inline constexpr uint32_t kActionOptInFeatures = 0x550e;
