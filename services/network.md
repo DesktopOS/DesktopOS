@@ -54,7 +54,13 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   the next `receive` or in a `release` of its own. It keeps the device's transmit
   buffers acquired ahead of time and copies each outgoing frame into one, so
   sending never waits on the driver; a frame with no buffer to hand is dropped.
-  A withdrawn device's netif is removed. A loopback interface always exists.
+  An interface that has gone five seconds without one, so the driver has stopped
+  giving buffers back, logs a warning once. It names how long ago frames last
+  arrived, and whether the driver's replies are waiting unread on the channel or
+  the channel has ended. When buffers come back it logs how many frames it dropped
+  meanwhile. Together with the driver's own warnings
+  ([Stalls](../drivers/ethernet.md#stalls)), this shows where frames stopped. A
+  withdrawn device's netif is removed. A loopback interface always exists.
 - **Addressing.** Each interface uses DHCPv4 unless the `system.network` settings
   ([settings.json](network/settings.json)) say otherwise. Entries under
   `interfaces` are keyed by hardware address, such as

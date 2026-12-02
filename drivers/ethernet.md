@@ -128,7 +128,9 @@ what has moved since it was armed:
   so.
 
 Warnings are logged once per stall. After the first ten transmit stalls of a run,
-only every hundredth is reported.
+only every hundredth is reported. The
+[network service](../services/network.md#the-network-service) warns from its side
+when an interface has had no transmit buffer for as long.
 
 ## VirtioNet
 

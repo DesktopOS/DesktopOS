@@ -131,6 +131,7 @@ private:
 
   base::Task receive();
   base::Task acquire();
+  void starved();
   base::Task followLink();
   base::Task flushTransmit();
   base::Task flushReleases();
@@ -181,6 +182,15 @@ private:
   std::vector<uint32_t> stash_;
   std::vector<std::pair<uint32_t, uint32_t>> outgoing_;
   bool flushing_ = false;
+
+  // Since when, in monotonic microseconds, the interface has had no transmit buffer for the frames
+  // it sends, or zero; how many it has dropped since; and whether it has said so. See starved.
+  uint64_t starvedSince_ = 0;
+  uint64_t starvedDrops_ = 0;
+  bool starvedWarned_ = false;
+
+  // When the last frames arrived, in monotonic microseconds, or zero before any have.
+  uint64_t lastReceived_ = 0;
 
   netif netif_{};
   bool added_ = false;

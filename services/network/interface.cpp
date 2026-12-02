@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <base/log.h>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <lwip/dhcp.h>
@@ -36,6 +37,10 @@ constexpr size_t kMaxDnsServers = 3;
 
 // The longest lwIP timeout armed for an advertised server's expiry; a longer lifetime rearms it.
 constexpr uint64_t kLongestDnsWait = 86'400'000'000;
+
+// How long an interface goes without a transmit buffer before it says so, in microseconds: the
+// ethernet class's kStallAfter (drivers/ethernet.md#stalls).
+constexpr uint64_t kStarvedWarning = 5'000'000;
 
 uint64_t microseconds() {
   timespec now{};
@@ -238,6 +243,9 @@ err_t Interface::linkOutput(netif *netif, pbuf *packet) {
   auto &self = *static_cast<Interface *>(netif->state);
   if (self.finished_ || self.stash_.empty() || packet->tot_len > self.maxFrame_) {
     ++self.counters_.sendDrops;
+    if (!self.finished_ && self.stash_.empty()) {
+      self.starved();
+    }
     return ERR_MEM;
   }
 
@@ -253,6 +261,42 @@ err_t Interface::linkOutput(netif *netif, pbuf *packet) {
     self.stack_.executor().spawn(self.flushTransmit());
   }
   return ERR_OK;
+}
+
+// No transmit buffer for a frame. A moment without one is a burst the device has yet to send; one
+// lasting kStarvedWarning means the driver has stopped giving buffers back, said once, with what
+// tells where the frames stopped: whether any still arrive, and whether the driver's replies are
+// waiting unread here.
+void Interface::starved() {
+  auto now = microseconds();
+  if (!starvedSince_) {
+    starvedSince_ = now;
+    starvedDrops_ = 0;
+  }
+  ++starvedDrops_;
+  if (starvedWarned_ || now - starvedSince_ < kStarvedWarning) {
+    return;
+  }
+  starvedWarned_ = true;
+
+  char arrived[64];
+  if (lastReceived_) {
+    snprintf(arrived, sizeof(arrived), "the last frames arrived %llu s ago",
+             static_cast<unsigned long long>((now - lastReceived_) / 1'000'000));
+  } else {
+    snprintf(arrived, sizeof(arrived), "no frame has arrived");
+  }
+
+  uint32_t signals = 0;
+  auto unread = base::objectSignals(transport_.channel(), &signals) == SystemCallError::kSuccess &&
+                (signals & kSignalReady);
+  base::logWarning("%s has had no transmit buffer for %llu s, so it dropped the %llu frame(s) it "
+                   "sent meanwhile; %s%s%s.",
+                   name_.c_str(),
+                   static_cast<unsigned long long>((now - starvedSince_) / 1'000'000),
+                   static_cast<unsigned long long>(starvedDrops_), arrived,
+                   unread ? "; replies from its driver wait unread" : "",
+                   transport_.finished() ? "; its channel to the driver has ended" : "");
 }
 
 base::Task Interface::flushTransmit() {
@@ -292,6 +336,17 @@ base::Task Interface::acquire() {
     for (auto buffer : acquired.results().getBuffers()) {
       stash_.push_back(buffer);
     }
+
+    if (starvedSince_ && !stash_.empty()) {
+      if (starvedWarned_) {
+        base::logInfo("%s has transmit buffers again, after %llu s; it dropped %llu frame(s).",
+                      name_.c_str(),
+                      static_cast<unsigned long long>((microseconds() - starvedSince_) / 1'000'000),
+                      static_cast<unsigned long long>(starvedDrops_));
+      }
+      starvedSince_ = 0;
+      starvedWarned_ = false;
+    }
   }
 }
 
@@ -310,6 +365,7 @@ base::Task Interface::receive() {
       break;
     }
 
+    lastReceived_ = microseconds();
     delivering_ = true;
     for (auto frame : result.results().getFrames()) {
       auto buffer = frame.getBuffer();
