@@ -62,12 +62,32 @@ Scanout::~Scanout() {
 std::shared_ptr<GpuDevice> GpuDevice::open(std::string &why) {
   auto device = std::shared_ptr<GpuDevice>(new GpuDevice());
 
-  // Checked first, since it costs one call where making a Vulkan context loads Mesa: only a GPU the
-  // AMD driver serves can share window memory and present.
-  device->gpu_ = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  // Checked first, since it costs a call or two where making a Vulkan context loads Mesa: only a
+  // GPU the AMD or Intel driver serves shares window memory with clients, and the compositor
+  // composes on the one the display presents with. Only a resource reached through the display's
+  // GPU may be presented, so client buffers shown as they are go through that connection, and a
+  // display without one has everything composed on the first such GPU there is.
+  uint32_t protocol = 0;
+  if (auto *display = desktop_gpu_open_display()) {
+    device->displayGpu_ = std::shared_ptr<desktop_gpu>(display, desktop_gpu_close);
+    desktop_gpu_capabilities capabilities{};
+    if (!desktop_gpu_get_capabilities(display, &capabilities)) {
+      protocol = capabilities.protocol;
+    }
+  }
+  for (auto shares : {DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE, DESKTOP_GPU_PROTOCOL_XE_NATIVE}) {
+    if ((protocol == shares) || (!device->displayGpu_ && !device->gpu_)) {
+      device->gpu_ = desktop_gpu_open(shares);
+    }
+  }
   if (!device->gpu_) {
-    why = "no GPU speaks the AMD native protocol";
+    why = device->displayGpu_ ? "the display's GPU does not share memory with windows"
+                              : "no GPU shares memory with windows";
     return nullptr;
+  }
+  if (!device->displayGpu_) {
+    desktop::base::logWarning("The display's GPU could not be opened for showing window buffers "
+                              "as they are; every frame is composed.");
   }
 
   // Without multisampling. The compositor's paths are icons and the cursor, a few dozen pixels
@@ -82,15 +102,6 @@ std::shared_ptr<GpuDevice> GpuDevice::open(std::string &why) {
   if (!device->recorder_) {
     why = "Graphite made no recorder for window buffers";
     return nullptr;
-  }
-
-  // Only a resource reached through the display's GPU may be presented, so client buffers shown as
-  // they are go through a connection of the compositor's own. Without it, everything is composed.
-  if (auto *display = desktop_gpu_open_display()) {
-    device->displayGpu_ = std::shared_ptr<desktop_gpu>(display, desktop_gpu_close);
-  } else {
-    desktop::base::logWarning("The display's GPU could not be opened for showing window buffers "
-                              "as they are; every frame is composed.");
   }
   return device;
 }

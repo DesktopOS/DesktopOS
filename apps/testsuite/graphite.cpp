@@ -470,19 +470,22 @@ std::vector<uint64_t> timeSampling(drawing::VulkanContext &context,
 // the time to draw it is compared with drawing the same pixels from an ordinary texture. See
 // library/drawing/README.md, Shared images.
 //
-// Only a GPU speaking the AMD native protocol can share memory, so elsewhere this checks that the
+// Only a GPU the AMD or Intel driver serves can share memory, so elsewhere this checks that the
 // image is refused or never reached.
 int testSharedImage() {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  if (!gpu) {
+    gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_XE_NATIVE);
+  }
   std::string why;
   auto context = gpu ? drawing::VulkanContext::create(why) : nullptr;
   if (!context) {
     if (gpu) {
-      base::logError("Shared image: no Vulkan context on the AMD GPU: %s.", why.c_str());
+      base::logError("Shared image: no Vulkan context on the GPU: %s.", why.c_str());
       desktop_gpu_close(gpu);
       return 1;
     }
-    base::logInfo("Shared image: no GPU speaks the AMD native protocol.");
+    base::logInfo("Shared image: no GPU shares memory.");
     return 0;
   }
 

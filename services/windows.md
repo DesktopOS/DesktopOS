@@ -56,10 +56,12 @@ it; see [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu).
 ## Backends
 
 At startup, `Screen::chooseBackend` opens a `GpuDevice` ([gpu-backend.h](compositor/gpu-backend.h))
-when a GPU speaks the AMD native protocol, and a `GpuBackend` on it for the first output, when
-`drawing::VulkanDisplay` can take that output by its connector's name and it is the output's
-size. That is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on
-the boot command line, the compositor stays on the CPU. The log says which it chose, and why
+on the GPU the display presents with, when its driver shares memory with clients as the AMD and
+Intel drivers do, and a `GpuBackend` on it for the first output, when `drawing::VulkanDisplay` can
+take that output by its connector's name and it is the output's size. That is the AMD laptop, and
+the XPS 13, where it is untried. Anywhere else, including QEMU and UTM, whose Venus shares no
+memory with clients, and with `composition=cpu` on the boot command line, the compositor stays on
+the CPU. The log says which it chose, and why
 when it is the CPU.
 
 Having chosen the GPU, every output composes there once it is lit: each has a `GpuBackend` of
@@ -198,7 +200,7 @@ see [Input](#input). It does not offer these, which would each be separate work:
 planes** for a window's buffer that does not cover the screen, and **a render thread** that
 would take drawing off the executor.
 
-Its costs: the compositor loads Mesa at every boot where the AMD GPU is found (opening the
+Its costs: the compositor loads Mesa at every boot where such a GPU is found (opening the
 display took about 70 ms in `graphitepresent`), and window buffers count against its GPU
 context's limits, though each in system memory is charged to its client. A client that changes its buffer while it is sampled garbles only its own
 window, as on the CPU path.
@@ -338,7 +340,7 @@ picture:
 
 While another program's image is shown, the compositor leaves it alone rather than fight
 for the screen. On the CPU, though, its next flush still shows the framebuffer again, as
-`Output.flush` always does. AMD, VirtioGpu and FirmwareFb implement `Output.showing`
+`Output.flush` always does. AMD, Intel, VirtioGpu and FirmwareFb implement `Output.showing`
 with the shared `display::Showing` ([showing.h](../user-include/display/showing.h)).
 
 On the laptop on 2026-09-30, composing on the GPU, the desktop came back as soon as the
@@ -595,8 +597,8 @@ Ages are sound because the compositor only reads a buffer's pages and never repl
 them while the allocation lives. On the CPU path the Scene borrows the pages as a raster
 image. On the GPU path a buffer is a linear shared image created for sampling and
 copying, never as a render target, and moving the Screen between backends shows the
-same pages with another image. The GPU path relies on RADV keeping a linear image's
-memory unchanged across layout transitions, which
+same pages with another image. The GPU path relies on the driver, RADV or ANV, keeping a linear
+image's memory unchanged across layout transitions, which
 [the shared image check](../library/drawing/README.md#shared-images) tests. Window
 pagesets are not volatile, so the kernel's compression preserves them. Anything that
 writes a client buffer from the compositor side would have to report that buffer's
@@ -624,7 +626,7 @@ to the image that holds the frame.
 
 ### Buffers drawn on a GPU
 
-A client can draw its window on the GPU, where the compositor composes on the AMD GPU: Vulkan
+A client can draw its window on the GPU, where the compositor composes on the GPU: Vulkan
 programs present into a window through `VK_DESKTOP_window_surface`
 ([the Mesa port's window surfaces](../ports/mesa/README.md#windows)), which is built on two
 Window calls any client can make itself. There is no CPU path for these buffers, by design:
@@ -670,7 +672,7 @@ this memory, unlike every other buffer, which the compositor mints:
   only from that layout. The compositor samples the buffer as it is and never writes it, even to
   change its metadata (see [the drawing library](../library/drawing/README.md#imported-images)).
 
-The compositor's RADV imports the memory, which attaches the client's buffer to the
+The compositor's Vulkan driver imports the memory, which attaches the client's buffer to the
 compositor's own GPU context (`GpuContext.attach`, [drivers/gpu.md](../drivers/gpu.md#sharing-memory-between-contexts)).
 That attachment, not the client, keeps the memory alive, so a client that exits mid-frame
 cannot pull it out from under a pass. Graphite samples it as a texture, as it does a shared
@@ -681,7 +683,7 @@ nothing until they attach buffers again, since the new backend did not import th
 
 A client commits a GPU buffer as any other, once the GPU has finished drawing it, or with a
 [ready fence](#ready-fences) a producer sets when it has. Its damage is what Vulkan's
-`VK_KHR_incremental_present` names for the present, which RADV offers: up to
+`VK_KHR_incremental_present` names for the present, which RADV and ANV offer: up to
 `DESKTOP_WINDOW_MOST_DAMAGE` rectangles, more becoming the one that bounds them, and all of the
 buffer for a present that names none and for a swapchain's first, since the regions are relative
 to the image presented before. Mesa's window surface waits for each
@@ -694,7 +696,7 @@ would need a commit to replace an outstanding one.
 The suite's window test checks `connect`, `attach`, commits through a second channel and
 release on close with a stand-in for the GPU's buffers, on every machine.
 [vkwindow](../apps/vulkan/vkwindow.cpp), which the suite also runs, presents 240 frames into a
-window through Vulkan where the AMD GPU drives the display, and says there is no window
+window through Vulkan where the AMD or Intel GPU drives the display, and says there is no window
 support anywhere else. It has run on the laptop.
 
 ### Showing a buffer as it is
@@ -728,16 +730,18 @@ since none holds what the screen showed meanwhile.
 
 The AMD driver shows only frame buffer memory in the display's layouts, linear at the pipe's
 pitch or one of the GPU's tiled ones, compressed or not; see [The display
-engine](../drivers/amdgpu/README.md#the-display-engine). It says so
+engine](../drivers/amdgpu/README.md#the-display-engine). The Intel driver shows only linear
+buffers that fill the panel ([Presenting from the
+GPU](../drivers/intelgpu/README.md#presenting-from-the-gpu)). Each says so
 only when asked to show a buffer: a buffer it refuses is composed from then on, the screen is
 composed again in full, and the log says so once per window. The log also says the first time
 a window is shown as it is, as `Showing Chromium's fullscreen window on the display as it is.`;
 each later change between showing and composing is a debug line. `Compositor.passes` marks the
 passes that composed nothing as `scannedOut`.
 
-Not yet tried on the laptop, which is the only machine where the compositor composes on the
-GPU. If a client's GPU context ends while its buffer is on the screen, the driver shows the
-firmware's framebuffer until the next pass. A buffer the display would show only where the window
+Not yet tried on the laptops, the only machines where the compositor composes on the GPU. If a
+client's GPU context ends while its buffer is on the screen, the AMD driver shows the firmware's
+framebuffer and the Intel driver its own surface until the next pass. A buffer the display would show only where the window
 does not cover the screen, as a video playing in a window, would need an overlay plane: a second
 display pipe, which the driver does not program. An [embedded surface](#embedded-surfaces) is drawn
 beneath its window, as such a plane would be beneath the window's.

@@ -69,7 +69,9 @@ struct Scanout {
 // buffer of its is in use. See services/windows.md, Backends.
 class GpuDevice : public std::enable_shared_from_this<GpuDevice> {
 public:
-  // Null, with `why`, where no GPU speaks the AMD native protocol or no Vulkan context can present.
+  // Null, with `why`, where the GPU the display presents with, or without one any GPU, does not
+  // share memory with windows (only the AMD and Intel drivers' do), or no Vulkan context can
+  // present.
   static std::shared_ptr<GpuDevice> open(std::string &why);
 
   ~GpuDevice();
