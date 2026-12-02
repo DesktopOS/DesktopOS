@@ -151,7 +151,7 @@ system, and to use about 35 GB of disk for one architecture: 18 GB for the toolc
    build uses:
 
    ```bash
-   brew install cmake ninja meson qemu mtools capnp glslang pkgconf nasm python@3.15
+   brew install cmake ninja meson qemu mtools capnp glslang spirv-llvm-translator pkgconf nasm python@3.15
    ```
 
 2. Get the source. The submodules under `external/` are fetched at depth one, without their

@@ -2132,6 +2132,8 @@ if mesa_radv
     'libvulkan_radeon.so': mesa_icds[3],
     'vulkan/icd.d/radeon_icd.json': mesa_icds[4],
     'radeonsi_drv_video.so': mesa_icds[6],
+    'libvulkan_intel.so': mesa_icds[8],
+    'vulkan/icd.d/intel_icd.json': mesa_icds[9],
   }
 endif
 

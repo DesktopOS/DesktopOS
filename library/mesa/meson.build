@@ -3,6 +3,8 @@ mesa_ports = files(
   '../../ports/mesa/vn_renderer_desktop.c',
   '../../ports/mesa/vdrm_desktop.c',
   '../../ports/mesa/radv_desktop.c',
+  '../../ports/mesa/xe_virtio_desktop.c',
+  '../../ports/mesa/anv_desktop.c',
   '../../ports/mesa/futex_desktop.cpp',
   '../../ports/mesa/wsi_display_desktop.c',
   '../../ports/mesa/wsi_window_desktop.c',
@@ -14,15 +16,19 @@ mesa_port_depends = files(
   '../../tools/mesa-port.py',
   '../../tools/license_notices.py',
   '../../user-include/gpu/native.h',
+  '../../user-include/gpu/xe_native.h',
   '../../user-include/vulkan/vk_icd_desktop.h',
   '../../user-include/vulkan/vulkan_desktop.h',
   '../../user-include/window/surface.h',
   '../../user-include/va/va_desktop.h',
 )
 
-# RADV and radeonsi's VA driver are built for the PC alone, whose AMD GPU the amdgpu driver serves.
-# RADV compiles its BVH and radix-sort shaders with the host's glslang. The VA driver is compiled
-# against the headers of the system's libva, whose version header ports/libva generates.
+# RADV and radeonsi's VA driver are built for the PC alone, whose AMD GPU the amdgpu driver serves,
+# and ANV with them, whose Intel GPU the intelgpu driver serves. RADV compiles its BVH and
+# radix-sort shaders with the host's glslang; ANV compiles its internal OpenCL shaders with Mesa's
+# own tools, which the script builds for the host against Homebrew's LLVM and
+# SPIRV-LLVM-Translator. The VA driver is compiled against the headers of the system's libva, whose
+# version header ports/libva generates.
 mesa_radv = arch == 'x86_64'
 mesa_outputs = ['libvulkan_virtio.so', 'virtio_icd.json', 'libvulkan_virtio.so.dbg']
 mesa_radv_arguments = []
@@ -34,6 +40,7 @@ if mesa_radv
   endif
   mesa_outputs += ['libvulkan_radeon.so', 'radeon_icd.json', 'libvulkan_radeon.so.dbg']
   mesa_outputs += ['radeonsi_drv_video.so', 'radeonsi_drv_video.so.dbg']
+  mesa_outputs += ['libvulkan_intel.so', 'intel_icd.json', 'libvulkan_intel.so.dbg']
   mesa_radv_arguments = [
     '--radv-output',
     '@OUTPUT3@',
@@ -43,6 +50,10 @@ if mesa_radv
     '@OUTPUT6@',
     '--libva-version-header',
     libva_version_header.full_path(),
+    '--anv-output',
+    '@OUTPUT8@',
+    '--anv-manifest',
+    '@OUTPUT9@',
   ]
 endif
 

@@ -189,8 +189,8 @@ only as `ENOMEM`.
 ## The Intel native context
 
 The [Intel GPU driver](intelgpu/README.md#the-xe-native-context) serves the `xeNative` protocol,
-[`<gpu/xe_native.h>`](../user-include/gpu/xe_native.h); the Mesa side, which lets ANV speak it, is
-not ported yet (G7 of [the XPS 13's plan](xps13-proposal.md)), so no program uses it.
+[`<gpu/xe_native.h>`](../user-include/gpu/xe_native.h), which ANV speaks through the
+[Mesa port](../ports/mesa/README.md#anv).
 Mesa's Intel native context speaks only i915's interface, which never supported Xe3, so ANV
 needs a protocol shaped like xe's (`drm-uapi/xe_drm.h`). A community one exists
 ([xe-native-context-enablement](https://github.com/cmspam/xe-native-context-enablement)); it was

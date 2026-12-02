@@ -7174,15 +7174,20 @@ static int loadVulkanDrivers() {
   return failures;
 }
 
-// Whether the machine has a Vulkan device: a Venus one when run with graphics=vulkan, or an AMD GPU
-// that RADV reaches through the native-context protocol.
+// Whether the machine has a Vulkan device: a Venus one when run with graphics=vulkan, an AMD GPU
+// that RADV reaches through the amdgpu native context, or an Intel one that ANV reaches through the
+// xe native context.
 static bool hasVulkanDevice() {
   if (bootOption("graphics", "auto") == "vulkan") {
     return true;
   }
-  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
-  desktop_gpu_close(gpu);
-  return gpu != nullptr;
+  for (auto protocol : {DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE, DESKTOP_GPU_PROTOCOL_XE_NATIVE}) {
+    if (auto *gpu = desktop_gpu_open(protocol)) {
+      desktop_gpu_close(gpu);
+      return true;
+    }
+  }
+  return false;
 }
 
 // Runs vkinfo, which creates a Vulkan device and waits for one empty submission.

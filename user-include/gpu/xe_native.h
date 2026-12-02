@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-// The xe native context: the protocol Mesa's Intel drivers speak to the Intel GPU driver through
+// The xe native context: the protocol Mesa's ANV speaks to the Intel GPU driver through
 // a GPU context, shaped like the xe kernel interface (drm-uapi/xe_drm.h), whose constants, query
 // layouts and flags it uses unchanged. See drivers/gpu.md#the-intel-native-context.
 //

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned Mesa drivers against the DesktopOS user runtime: the Venus Vulkan ICD on every
-architecture, and on x86-64 the RADV Vulkan ICD and radeonsi's VA-API driver. Also collect the license
-notices of the Mesa and libdrm sources they are linked from."""
+architecture, and on x86-64 the RADV and ANV Vulkan ICDs and radeonsi's VA-API driver. Also collect
+the license notices of the Mesa and libdrm sources they are linked from."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ def copy_source(
     destination: pathlib.Path,
     ports: pathlib.Path,
     radv: bool,
+    anv: bool,
     libva_version_header: pathlib.Path | None,
 ) -> None:
     shutil.rmtree(destination, ignore_errors=True)
@@ -253,6 +254,8 @@ def copy_source(
     if radv:
         patch_radv(root, destination, ports)
         patch_radeonsi(root, destination, ports, libva_version_header)
+    if anv:
+        patch_anv(destination, ports)
 
 
 def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
@@ -734,6 +737,246 @@ def patch_radeonsi(
     )
 
 
+def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
+    """ANV over the Intel GPU driver's xe native context, through Mesa's Intel virtio layer and the
+    vdrm transport patch_radv replaces. See ports/mesa/README.md#anv."""
+    virtio = destination / "src/intel/dev/virtio"
+    shutil.copyfile(ports / "xe_virtio_desktop.c", virtio / "xe_virtio_desktop.c")
+    replace_once(
+        destination / "src/intel/dev/meson.build",
+        "  'virtio/i915_virtio_ccmd_execbuf.c',\n)",
+        "  'virtio/i915_virtio_ccmd_execbuf.c',\n  'virtio/xe_virtio_desktop.c',\n)",
+    )
+    private = virtio / "intel_virtio_priv.h"
+    replace_once(
+        private,
+        "   uint32_t next_blob_id;\n   uint32_t refcnt;\n\n   bool vpipe;\n};",
+        "   uint32_t next_blob_id;\n   uint32_t refcnt;\n\n   bool vpipe;\n\n"
+        "   /* The descriptor the device was opened with, which fds are matched against: on DesktopOS\n"
+        "    * no two descriptors are known to share a description. */\n"
+        "   int client_fd;\n\n"
+        "   /* Whether the context speaks the xe native context, and each exec queue's timeline. */\n"
+        "   bool is_xe;\n"
+        "   uint32_t *xe_timelines;\n"
+        "   uint32_t xe_timeline_count;\n"
+        "};",
+    )
+    replace_once(
+        private,
+        "int i915_virtio_gem_execbuffer2(",
+        "bool xe_virtio_connect(struct intel_virtio_device *dev);\n"
+        "int xe_virtio_ioctl(struct intel_virtio_device *dev, unsigned long cmd, void *arg);\n\n"
+        "int i915_virtio_gem_execbuffer2(",
+    )
+    replace_once(
+        virtio / "intel_virtio.h",
+        "struct util_sync_provider *intel_virtio_sync_provider(int fd);\n#else",
+        "struct util_sync_provider *intel_virtio_sync_provider(int fd);\n"
+        "bool intel_virtio_is_xe(int fd);\n"
+        "int intel_virtio_bo_unmap(int fd, uint32_t handle);\n#else",
+    )
+
+    # Every descriptor the layer is given on DesktopOS stands for the GPU service, which is reached
+    # through libgpu rather than a virtio-gpu node; the context is the xe native context's.
+    device = virtio / "intel_virtio_device.c"
+    replace_once(
+        device,
+        "      int err = os_same_file_description(itr->fd, fd);\n      if (!err) {",
+        "      if (itr->client_fd == fd || !os_same_file_description(itr->fd, fd)) {",
+    )
+    replace_once(
+        device,
+        "   drmVersionPtr version = drmGetVersion(fd);\n"
+        '   bool is_virtio = !strcmp(version->name, "virtio_gpu");\n'
+        "   drmFreeVersion(version);",
+        "   (void)fd;\n   bool is_virtio = true;",
+    )
+    replace_once(
+        device,
+        '   if (debug_get_bool_option("INTEL_VIRTIO_FORCE_VTEST", false)) {\n'
+        "      dev->vdrm = vdrm_device_connect(-1, VIRTGPU_DRM_CONTEXT_I915);\n"
+        "      dev->vpipe = true;\n"
+        "   } else {\n"
+        "      dev->vdrm = vdrm_device_connect(fd, VIRTGPU_DRM_CONTEXT_I915);\n"
+        "   }\n\n"
+        "   if (!dev->vdrm) {\n      free(dev);\n      return -EINVAL;\n   }\n\n"
+        "   if (dev->vpipe)\n"
+        "      dev->sync = vdrm_vpipe_get_sync(dev->vdrm);\n"
+        "   else\n"
+        "      dev->sync = util_sync_provider_drm(fd);",
+        "   if (!xe_virtio_connect(dev)) {\n      free(dev);\n      return -EINVAL;\n   }",
+    )
+    replace_once(
+        device,
+        "   dev->fd = os_dupfd_cloexec(fd);",
+        "   dev->fd = os_dupfd_cloexec(fd);\n   dev->client_fd = fd;",
+    )
+    replace_once(
+        device,
+        "      close(dev->fd);\n      free(dev);",
+        "      close(dev->fd);\n      free(dev->xe_timelines);\n      free(dev);",
+    )
+    # xe's ioctls share numbers with i915's, so a context speaking xe takes the driver's own before
+    # the i915 commands see them; DRM's (syncobjs, prime, GEM_CLOSE) stay shared.
+    replace_once(
+        virtio / "i915_virtio_ccmd.c",
+        "      return ioctl(fd, cmd, req);\n   }\n",
+        "      return ioctl(fd, cmd, req);\n   }\n\n"
+        "   if (dev->is_xe && _IOC_NR(cmd) >= DRM_COMMAND_BASE) {\n"
+        "      errno = xe_virtio_ioctl(dev, cmd, req);\n"
+        "      goto out;\n"
+        "   }\n",
+    )
+    replace_once(
+        destination / "src/intel/dev/intel_kmd.c",
+        "   enum intel_kmd_type type = INTEL_KMD_TYPE_INVALID;\n   drmVersionPtr version = drmGetVersion(fd);",
+        "   enum intel_kmd_type type = INTEL_KMD_TYPE_INVALID;\n"
+        "   if (is_intel_virtio_fd(fd))\n"
+        "      return intel_virtio_is_xe(fd) ? INTEL_KMD_TYPE_XE : INTEL_KMD_TYPE_I915;\n"
+        "   drmVersionPtr version = drmGetVersion(fd);",
+    )
+
+    # The driver maps every buffer write-back for the processor and accepts only the PAT indices the
+    # GPU snoops through, and no compressed ones (drivers/intelgpu/README.md#page-tables), so every
+    # use takes the cached, coherent index, and compression is off.
+    replace_once(
+        destination / "src/intel/dev/intel_device_info.c",
+        "      devinfo->is_virtio = true;\n",
+        "      devinfo->is_virtio = true;\n"
+        "      devinfo->pat.writecombining = devinfo->pat.cached_coherent;\n"
+        "      devinfo->pat.writeback_incoherent = devinfo->pat.cached_coherent;\n"
+        "      devinfo->pat.scanout = devinfo->pat.cached_coherent;\n",
+    )
+    replace_once(
+        destination / "src/intel/dev/intel_debug.c",
+        '   parse_debug_bitset(os_get_option("INTEL_DEBUG"), debug_control);\n',
+        '   parse_debug_bitset(os_get_option("INTEL_DEBUG"), debug_control);\n'
+        "   BITSET_SET(intel_debug, DEBUG_NO_CCS);\n",
+    )
+
+    # A buffer's mapping is libgpu's, of the whole buffer and counted (vdrm_desktop.c), so it is
+    # neither trimmed nor undone with munmap, and cannot be placed where the application asks.
+    vulkan = destination / "src/intel/vulkan"
+    backend = vulkan / "xe/anv_kmd_backend.c"
+    replace_once(
+        backend,
+        "   void *ptr = mmap(placed_addr, offset + size, PROT_READ | PROT_WRITE,\n"
+        "                    (placed_addr != NULL ? MAP_FIXED : 0) | MAP_SHARED,\n"
+        "                    device->fd, args.offset);",
+        "   void *ptr = device->physical->info.is_virtio ?\n"
+        "      intel_virtio_bo_mmap(device->fd, bo->gem_handle, offset + size, placed_addr) :\n"
+        "      mmap(placed_addr, offset + size, PROT_READ | PROT_WRITE,\n"
+        "           (placed_addr != NULL ? MAP_FIXED : 0) | MAP_SHARED,\n"
+        "           device->fd, args.offset);",
+    )
+    replace_once(
+        backend,
+        "   if (offset != 0)\n      munmap(ptr, offset);",
+        "   if (offset != 0 && !device->physical->info.is_virtio)\n      munmap(ptr, offset);",
+    )
+    replace_once(
+        vulkan / "anv_allocator.c",
+        "   if (replace) {\n      map = mmap(map, map_size, PROT_NONE,",
+        "   if (device->physical->info.is_virtio) {\n"
+        "      intel_virtio_bo_unmap(device->fd, real->gem_handle);\n"
+        "      return VK_SUCCESS;\n"
+        "   }\n\n"
+        "   if (replace) {\n      map = mmap(map, map_size, PROT_NONE,",
+    )
+    physical = vulkan / "anv_physical_device.c"
+    replace_once(
+        physical,
+        "      .EXT_map_memory_placed                 = device->info.has_mmap_offset,",
+        "      .EXT_map_memory_placed                 = device->info.has_mmap_offset &&\n"
+        "                                               !device->info.is_virtio,",
+    )
+
+    # The Vulkan runtime keeps an image's DRM format modifier on Linux and the BSDs alone, and ANV
+    # reads it everywhere.
+    runtime = destination / "src/vulkan/runtime"
+    for path, count in ((runtime / "vk_image.h", 1), (runtime / "vk_image.c", 3)):
+        text = path.read_text()
+        guard = "#if DETECT_OS_LINUX || DETECT_OS_BSD\n"
+        if text.count(guard) != count:
+            raise SystemExit(f"{path}: expected {count} of {guard!r}")
+        path.unlink()
+        path.write_text(text.replace(guard, "#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_MANAGARM\n"))
+
+    # ANV finds its device through libgpu rather than DRM nodes; see anv_desktop.c.
+    shutil.copyfile(ports / "anv_desktop.c", vulkan / "anv_desktop.c")
+    replace_once(
+        vulkan / "meson.build",
+        "anv_deps += idep_intel_driver_ds_headers\n",
+        "anv_deps += idep_intel_driver_ds_headers\nlibanv_files += files('anv_desktop.c')\n",
+    )
+    replace_once(
+        vulkan / "anv_instance.c",
+        "   instance->vk.physical_devices.try_create_for_drm = anv_physical_device_try_create;",
+        "   instance->vk.physical_devices.enumerate = anv_desktop_enumerate;",
+    )
+    replace_once(
+        vulkan / "anv_private.h",
+        "VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,",
+        "VkResult anv_desktop_enumerate(struct vk_instance *vk_instance);\n\n"
+        "VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,",
+    )
+
+
+def build_host_tools(root: pathlib.Path, work: pathlib.Path, environment: dict[str, str]) -> pathlib.Path:
+    """Builds mesa_clc and vtn_bindgen2, which compile ANV's internal OpenCL shaders, for this Mac
+    against Homebrew's LLVM and SPIRV-LLVM-Translator, from the unpatched submodule. Returns a
+    native file naming them for the cross build."""
+    llvm_config = pathlib.Path("/opt/homebrew/opt/llvm/bin/llvm-config")
+    translator = pathlib.Path("/opt/homebrew/lib/pkgconfig/LLVMSPIRVLib.pc")
+    for path, formula in ((llvm_config, "llvm"), (translator, "spirv-llvm-translator")):
+        if not path.exists():
+            raise SystemExit(
+                f'Required host package "{formula}" was not found ({path}).\nInstall it with:  brew install {formula}'
+            )
+    build = work / "host"
+    native = work / "host-native.ini"
+    native.write_text(f"[binaries]\nllvm-config = '{llvm_config}'\n")
+    host_environment = dict(environment)
+    host_environment["PKG_CONFIG_PATH"] = "/opt/homebrew/lib/pkgconfig"
+    if not (build / "build.ninja").exists():
+        shutil.rmtree(build, ignore_errors=True)
+        subprocess.run(
+            [
+                "meson",
+                "setup",
+                "--native-file",
+                str(native),
+                str(build),
+                str(root / "external/mesa"),
+                "-Dplatforms=[]",
+                "-Dvulkan-drivers=[]",
+                "-Dgallium-drivers=[]",
+                "-Dglx=disabled",
+                "-Degl=disabled",
+                "-Dgbm=disabled",
+                "-Dopengl=false",
+                "-Dllvm=enabled",
+                "-Dmesa-clc=enabled",
+                # Which is what builds mesa_clc and vtn_bindgen2 without a driver needing them.
+                "-Dinstall-mesa-clc=true",
+                "-Dbuild-tests=false",
+                "-Dzstd=disabled",
+                "-Dexpat=disabled",
+                "-Dxmlconfig=disabled",
+                "-Dvalgrind=disabled",
+                "-Dlibunwind=disabled",
+                "-Dshader-cache=disabled",
+            ],
+            check=True,
+            env=host_environment,
+        )
+    tools = {"mesa_clc": "src/compiler/clc/mesa_clc", "vtn_bindgen2": "src/compiler/spirv/vtn_bindgen2"}
+    subprocess.run(["ninja", "-C", str(build), *tools.values()], check=True, env=host_environment)
+    tools_file = work / "host-tools.ini"
+    tools_file.write_text("[binaries]\n" + "".join(f"{name} = '{build / path}'\n" for name, path in tools.items()))
+    return tools_file
+
+
 def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list[str]:
     target = arch + "-unknown-desktopos"
     arch_flag = "-march=armv8-a" if arch == "aarch64" else "-march=x86-64"
@@ -883,21 +1126,28 @@ def main() -> int:
     parser.add_argument("--radv-manifest", type=pathlib.Path)
     parser.add_argument("--va-output", type=pathlib.Path)
     parser.add_argument("--libva-version-header", type=pathlib.Path)
+    # ANV, built when these are given, over the vdrm transport RADV's patches bring.
+    parser.add_argument("--anv-output", type=pathlib.Path)
+    parser.add_argument("--anv-manifest", type=pathlib.Path)
     args = parser.parse_args()
     radv = args.radv_output is not None
+    anv = args.anv_output is not None
     if radv and (args.va_output is None or args.libva_version_header is None):
         parser.error("RADV is built with radeonsi's VA driver, which needs --va-output and --libva-version-header")
+    if anv and not radv:
+        parser.error("ANV uses the vdrm transport RADV's patches bring, so it needs --radv-output")
 
     source = args.work / "source"
     build = args.work / "build"
-    copy_source(args.root, source, args.ports, radv, args.libva_version_header)
+    copy_source(args.root, source, args.ports, radv, anv, args.libva_version_header)
     cross = args.work / "desktop-cross.ini"
     args.work.mkdir(parents=True, exist_ok=True)
     write_cross_file(cross, args.root, args.root_build, args.arch)
 
+    drivers = ["virtio"] + (["amd"] if radv else []) + (["intel"] if anv else [])
     options = [
         "-Dplatforms=[]",
-        "-Dvulkan-drivers=virtio,amd" if radv else "-Dvulkan-drivers=virtio",
+        "-Dvulkan-drivers=" + ",".join(drivers),
         "-Dgallium-drivers=[]",
         "-Dglx=disabled",
         "-Dopengl=false",
@@ -936,12 +1186,25 @@ def main() -> int:
 
     environment = dict(os.environ)
     environment["PATH"] = str(args.root / ".venv/bin") + ":/opt/homebrew/bin:/usr/bin:/bin"
+    native = []
+    if anv:
+        # ANV's internal shaders are OpenCL C, compiled at build time by tools built for this Mac.
+        # Ray tracing and the compiler for Gfx8 and older are left out.
+        native = ["--native-file", str(build_host_tools(args.root, args.work, environment))]
+        options += [
+            "-Dintel-virtio-experimental=true",
+            "-Dmesa-clc=system",
+            "-Dintel-rt=disabled",
+            "-Dintel-elk=false",
+        ]
+        targets.append("src/intel/vulkan/libvulkan_intel.so")
     subprocess.run(
         [
             "meson",
             "setup",
             "--wipe",
             "--wrap-mode=nofallback",
+            *native,
             "--cross-file",
             str(args.root / f"cross/{args.arch}-elf.ini"),
             "--cross-file",
@@ -961,6 +1224,9 @@ def main() -> int:
         write_manifest(args.radv_manifest, "libvulkan_radeon.so")
         # libva names a driver <name>_drv_video.so; the library serves radeonsi alone.
         install(build / "src/gallium/targets/va/libgallium_drv_video.so", args.va_output, args.objcopy)
+    if anv:
+        install(build / "src/intel/vulkan/libvulkan_intel.so", args.anv_output, args.objcopy)
+        write_manifest(args.anv_manifest, "libvulkan_intel.so")
     write_notices(build, source, targets, args.notices, args.libdrm_notices)
     return 0
 

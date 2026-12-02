@@ -25,6 +25,7 @@
 
 #include <gpu/native.h>
 #include <gpu/progress.h>
+#include <gpu/xe_native.h>
 
 /* The response memory, blob ID 0, as vdrm's virtgpu backend sizes it. */
 #define DESKTOP_SHMEM_SIZE 0x4000
@@ -79,10 +80,11 @@ struct desktop_device {
   desktop_gpu_capabilities capabilities;
   desktop_gpu_resource *shmem;
 
-  /* Blobs by vdrm handle, and the next handle. Guarded by handles_lock. */
+  /* Blobs by vdrm handle, the next handle, and the blobs mapped. Guarded by handles_lock. */
   simple_mtx_t handles_lock;
   struct hash_table_u64 *handles;
   uint32_t next_handle;
+  struct hash_table_u64 *mappings;
 
   /* Syncobjs by handle, the next handle, and the last completion submitted on each timeline.
    * Guarded by sync_lock. */
@@ -92,6 +94,14 @@ struct desktop_device {
   uint64_t last[DESKTOP_GPU_MAX_TIMELINES];
 };
 DEFINE_CAST(vdrm_device, desktop_device)
+
+/* A blob's one mapping, which libgpu makes once a resource, shared by every vdrm_bo_map of it until
+ * as many vdrm_bo_unmaps: ANV maps a buffer again for each suballocation of it it maps. */
+struct desktop_mapping {
+  void *address;
+  size_t size;
+  uint32_t count;
+};
 
 struct desktop_sync_provider {
   struct util_sync_provider base;
@@ -841,19 +851,49 @@ static int desktop_bo_wait(struct vdrm_device *vdev, uint32_t handle) {
 
 static void *desktop_bo_map(struct vdrm_device *vdev, uint32_t handle, size_t size,
                             void *placed_addr) {
-  desktop_gpu_resource *resource = desktop_resource(to_desktop_device(vdev), handle);
-  size_t mapped = 0;
-  void *address = resource ? desktop_gpu_resource_map(resource, placed_addr, &mapped) : NULL;
-  if (address && mapped < size) {
-    desktop_gpu_resource_unmap(resource);
-    return NULL;
+  struct desktop_device *device = to_desktop_device(vdev);
+  void *address = NULL;
+  simple_mtx_lock(&device->handles_lock);
+  desktop_gpu_resource *resource = _mesa_hash_table_u64_search(device->handles, handle);
+  struct desktop_mapping *mapping = _mesa_hash_table_u64_search(device->mappings, handle);
+  if (mapping) {
+    /* Already mapped: the same mapping, if it is where asked and large enough. */
+    if ((!placed_addr || placed_addr == mapping->address) && size <= mapping->size) {
+      mapping->count++;
+      address = mapping->address;
+    }
+  } else if (resource) {
+    size_t mapped = 0;
+    address = desktop_gpu_resource_map(resource, placed_addr, &mapped);
+    mapping = address && mapped >= size ? calloc(1, sizeof(*mapping)) : NULL;
+    if (mapping) {
+      *mapping = (struct desktop_mapping){.address = address, .size = mapped, .count = 1};
+      _mesa_hash_table_u64_insert(device->mappings, handle, mapping);
+    } else if (address) {
+      desktop_gpu_resource_unmap(resource);
+      address = NULL;
+    }
   }
+  simple_mtx_unlock(&device->handles_lock);
   return address;
 }
 
 int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle) {
-  desktop_gpu_resource *resource = desktop_resource(to_desktop_device(vdev), handle);
-  return resource ? desktop_gpu_resource_unmap(resource) : -EINVAL;
+  struct desktop_device *device = to_desktop_device(vdev);
+  int result = -EINVAL;
+  simple_mtx_lock(&device->handles_lock);
+  desktop_gpu_resource *resource = _mesa_hash_table_u64_search(device->handles, handle);
+  struct desktop_mapping *mapping = _mesa_hash_table_u64_search(device->mappings, handle);
+  if (resource && mapping) {
+    result = 0;
+    if (!--mapping->count) {
+      _mesa_hash_table_u64_remove(device->mappings, handle);
+      free(mapping);
+      result = desktop_gpu_resource_unmap(resource);
+    }
+  }
+  simple_mtx_unlock(&device->handles_lock);
+  return result;
 }
 
 static void desktop_bo_close(struct vdrm_device *vdev, uint32_t handle) {
@@ -870,6 +910,9 @@ static void desktop_bo_close(struct vdrm_device *vdev, uint32_t handle) {
   desktop_gpu_resource *resource = _mesa_hash_table_u64_search(device->handles, handle);
   if (resource)
     _mesa_hash_table_u64_remove(device->handles, handle);
+  /* Destroying the resource undoes its mapping. */
+  free(_mesa_hash_table_u64_search(device->mappings, handle));
+  _mesa_hash_table_u64_remove(device->mappings, handle);
   simple_mtx_unlock(&device->handles_lock);
   desktop_gpu_resource_destroy(resource);
 }
@@ -879,6 +922,8 @@ static void desktop_close(struct vdrm_device *vdev) {
 
   hash_table_u64_foreach(device->handles, entry) desktop_gpu_resource_destroy(entry.data);
   _mesa_hash_table_u64_destroy(device->handles);
+  hash_table_u64_foreach(device->mappings, entry) free(entry.data);
+  _mesa_hash_table_u64_destroy(device->mappings);
   hash_table_u64_foreach(device->syncobjs, entry) {
     syncobj_clear(entry.data);
     free(entry.data);
@@ -908,9 +953,29 @@ static const struct vdrm_device_funcs funcs = {
 
 struct vdrm_device *vdrm_desktop_connect(uint32_t context_type);
 
-/* The first GPU speaking the native-context protocol, if its capset is for `context_type`. */
+/* The libgpu protocol whose capset has `context_type`, and the name its contexts take. */
+static bool desktop_protocol(uint32_t context_type, uint32_t *protocol, const char **name) {
+  switch (context_type) {
+  case VIRTGPU_DRM_CONTEXT_AMDGPU:
+    *protocol = DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE;
+    *name = "mesa-amdgpu";
+    return true;
+  case DESKTOP_XE_CONTEXT_TYPE:
+    *protocol = DESKTOP_GPU_PROTOCOL_XE_NATIVE;
+    *name = "mesa-intel";
+    return true;
+  default:
+    return false;
+  }
+}
+
+/* The first GPU speaking the native-context protocol of `context_type`, if its capset is for it. */
 struct vdrm_device *vdrm_desktop_connect(uint32_t context_type) {
-  desktop_gpu *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  uint32_t protocol = 0;
+  const char *name = NULL;
+  if (!desktop_protocol(context_type, &protocol, &name))
+    return NULL;
+  desktop_gpu *gpu = desktop_gpu_open(protocol);
   if (!gpu)
     return NULL;
 
@@ -923,6 +988,7 @@ struct vdrm_device *vdrm_desktop_connect(uint32_t context_type) {
   simple_mtx_init(&device->handles_lock, mtx_plain);
   simple_mtx_init(&device->sync_lock, mtx_plain);
   device->handles = _mesa_hash_table_u64_create(NULL);
+  device->mappings = _mesa_hash_table_u64_create(NULL);
   device->syncobjs = _mesa_hash_table_u64_create(NULL);
 
   struct vdrm_device *vdev = &device->base;
@@ -939,8 +1005,7 @@ struct vdrm_device *vdrm_desktop_connect(uint32_t context_type) {
 
   device->capabilities.max_timelines =
       MIN2(device->capabilities.max_timelines, DESKTOP_GPU_MAX_TIMELINES);
-  device->context =
-      desktop_gpu_context_create(gpu, "mesa-amdgpu", device->capabilities.max_timelines);
+  device->context = desktop_gpu_context_create(gpu, name, device->capabilities.max_timelines);
   if (!device->context) {
     mesa_loge("vdrm: creating a GPU context failed");
     goto fail;

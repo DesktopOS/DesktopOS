@@ -5,7 +5,8 @@
 lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)) with variable
 refresh (G4), its backlight and blanking; and its GTs (G5), set up with their GuCs scheduling and
 managing their power ([The GT](#the-gt)), and the device is also a GPU programs draw with
-through the [xe native context](#the-xe-native-context) (G7), though Mesa does not speak it yet.
+through the [xe native context](#the-xe-native-context) (G7), which
+[ANV](../../ports/mesa/README.md#anv) speaks.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
@@ -424,14 +425,15 @@ graphics energy counter move and idle power not rise.
 Each GT's lines also include "recorded the default render, copy, compute contexts and gave them
 to the GuC" (video decode and video enhancement on GT1), after the full load, and "engines ran a
 batch through the GuC: rcs0 in 141 us, bcs0 in 85 us, ..." after SLPC (vcs0 and vecs0 took about
-200 us on 2026-12-01).
+200 us on 2026-12-01). The xe native context's check passes there, with 168 bytes of engines, and
+each context may hold 3888 MB (2026-12-02).
 
 ## Limitations
 
 - **G2 and G4 are untried on the laptop.** QEMU has no Intel GPU; the host tests
   check the arithmetic against xe's values, and the sequences follow its trace.
-- Mesa does not speak the xe native context yet, so no program runs on the GPU, and nothing is
-  presented from it. Mappings are 4 KiB pages, without 64 KiB or huge pages, and without
+- ANV over the xe native context is untried on the laptop, and nothing is presented from the
+  GPU. Mappings are 4 KiB pages, without 64 KiB or huge pages, and without
   compression. A hung context
   is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
   GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no

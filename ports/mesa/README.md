@@ -5,7 +5,7 @@ Mesa is pinned to `8e87a503ebd91408c88596d1b9eeb5f4c0b2088d`
 [external/mesa/docs/license.rst](../../external/mesa/docs/license.rst) and at the top of
 each libdrm source file.
 
-The port builds three drivers against the DesktopOS C runtime, all over the
+The port builds four drivers against the DesktopOS C runtime, all over the
 [native GPU service](../../drivers/gpu.md) through `libgpu.so`:
 
 - **Venus** (`libvulkan_virtio.so`), on both architectures, for the virtio-gpu device
@@ -14,6 +14,8 @@ The port builds three drivers against the DesktopOS C runtime, all over the
   GPU the [amdgpu driver](../../drivers/amdgpu/README.md) serves.
 - **radeonsi**'s VA-API driver (`radeonsi_drv_video.so`), on x86-64 only, for the same GPU's
   video engine; see [drivers/video.md](../../drivers/video.md).
+- **ANV** (`libvulkan_intel.so`), on x86-64 only, for the Xe3 GPU the
+  [Intel GPU driver](../../drivers/intelgpu/README.md) serves.
 
 [mesa-port.py](../../tools/mesa-port.py) makes a build-local hard-linked source tree,
 replaces the transport backends and patches the few places the C library differs, then
@@ -32,7 +34,10 @@ driver, so the port renames libdrm's, which Linux keeps apart by making `libdrm_
 library.
 
 Building RADV needs the host's `glslangValidator` for its BVH and radix-sort shaders
-(`brew install glslang`); Meson says so if it is missing.
+(`brew install glslang`); Meson says so if it is missing. Building ANV needs Homebrew's SPIRV-LLVM-Translator and
+the LLVM it is built against (`brew install spirv-llvm-translator`): the script builds Mesa's
+`mesa_clc` and `vtn_bindgen2` with them for the Mac, from the unpatched submodule, to compile ANV's
+internal OpenCL shaders, and says so if either is missing.
 
 ## Venus
 
@@ -113,6 +118,39 @@ serves one. On 2026-09-29, the production build of 822f1729 netbooted on the HP 
 745 G6 (Picasso) passed both: vkinfo's fenced submission completed on "AMD Radeon Vega 8
 Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the first in
 201 ms, including shader compilation, the next in 1.3 ms).
+
+## ANV
+
+ANV runs above Mesa's Intel virtio layer (`src/intel/dev/virtio`) and the same `vdrm` transport as
+RADV, speaking the [xe native context](../../drivers/gpu.md#the-intel-native-context). Upstream's
+layer speaks i915's native context alone, which ANV cannot use for Xe3, so the port gives it xe's
+side and leaves ANV's xe backend to drive it as it drives xe:
+
+- [xe_virtio_desktop.c](xe_virtio_desktop.c) connects with the xe context type, checks the
+  protocol's major version, and turns each xe request ANV makes into the protocol's command:
+  queries in parts, a buffer as its `GEM_CREATE` and then the blob it names, VMs, exec queues each
+  on a timeline of its own, binds, and execs on their queue's timeline. DRM's own requests
+  (syncobjs, `GEM_CLOSE`, prime) take the layer's existing paths, and syncobjs stay in the
+  process as RADV's do. `DRM_IOCTL_XE_GEM_MMAP_OFFSET` answers 0, since a map goes through libgpu.
+- The layer finds its device by the descriptor ANV opened. [anv_desktop.c](anv_desktop.c) replaces
+  ANV's DRM enumeration with one device whose render node is `/dev/null`: every descriptor the
+  layer is given stands for the GPU service, which it reaches through libgpu, and a machine
+  without the Intel driver's GPU fails the connect and reports no device. ANV reads the PCI
+  identity from the capset. The C library cannot tell whether two descriptors share a
+  description, so the layer also matches the descriptor it was given.
+- A buffer's mapping is libgpu's, of the whole buffer, and [vdrm_desktop.c](vdrm_desktop.c) counts
+  its users, so ANV's several maps of one buffer share it. ANV neither trims a mapping nor
+  `munmap`s one, and does not offer `VK_EXT_map_memory_placed`, which maps where the application
+  asks.
+- The driver maps every buffer write-back for the processor and takes only the PAT indices the
+  GPU snoops through, none of them compressed ([Page tables](../../drivers/intelgpu/README.md#page-tables)),
+  so the port gives every use, write-combined, scan-out and incoherent write-back alike, the
+  cached coherent index, and turns compression off as `INTEL_DEBUG=noccs` does.
+- Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
+
+ANV does not present yet: the Intel driver offers no display device for
+[the display backend](#presenting) to import into, and ANV does not advertise
+`VK_DESKTOP_window_surface`.
 
 ## radeonsi
 
@@ -257,7 +295,7 @@ library supplies beside mlibc's headers.
 The test suite loads the library each driver manifest names, on every boot, so a driver
 that cannot be loaded fails even where there is no device for it. [vkinfo](../../apps/vulkan/vkinfo.cpp)
 then creates an instance and a device and waits for one fenced empty submission. With
-`graphics=vulkan`, or where the amdgpu driver serves a GPU, it must complete, and
+`graphics=vulkan`, or where the amdgpu or Intel GPU driver serves a GPU, it must complete, and
 otherwise it must report no device.
 
 `useVaapi` loads the VA driver on x86-64 for the same reason, then runs
