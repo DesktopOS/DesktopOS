@@ -40,6 +40,29 @@ SystemCallError threadSetLatency(ThreadLatency latency) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError threadGetLatency(ThreadLatency *latency) {
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, latency)) {
+    return SystemCallError::kFault;
+  }
+
+  ThreadLatency value;
+  switch (Thread::current()->getLatency()) {
+  case Thread::Latency::kInteractive:
+    value = ThreadLatency::kInteractive;
+    break;
+  case Thread::Latency::kNormal:
+    value = ThreadLatency::kNormal;
+    break;
+  case Thread::Latency::kBackground:
+    value = ThreadLatency::kBackground;
+    break;
+  }
+
+  space.copyIn(latency, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError threadSetPriority(ThreadHandle value, ThreadPriority priority) {
   Thread::Priority relative;
   switch (priority) {

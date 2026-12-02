@@ -4703,9 +4703,9 @@ static int useReservedHandles() {
   return 0;
 }
 
-// Sets this thread's latency class through each value and back to normal, and checks a value that
-// is not a class is refused. Which state the processor runs in is not visible here: QEMU describes
-// no performance states.
+// Sets this thread's latency class through each value and back to normal, reading each back, and
+// checks a value that is not a class is refused. Which state the processor runs in is not visible
+// here: QEMU describes no performance states.
 static int setThreadLatency() {
   for (auto latency : {desktop::ThreadLatency::kInteractive, desktop::ThreadLatency::kBackground,
                        desktop::ThreadLatency::kNormal}) {
@@ -4713,6 +4713,14 @@ static int setThreadLatency() {
     if (error != desktop::SystemCallError::kSuccess) {
       debugf("Setting latency class %d failed with %ld.\n", static_cast<int>(latency),
              static_cast<long>(error));
+      return 1;
+    }
+
+    auto read = static_cast<desktop::ThreadLatency>(~0u);
+    error = desktop::base::threadGetLatency(&read);
+    if (error != desktop::SystemCallError::kSuccess || read != latency) {
+      debugf("Latency class %d read back as %d (%ld).\n", static_cast<int>(latency),
+             static_cast<int>(read), static_cast<long>(error));
       return 1;
     }
   }

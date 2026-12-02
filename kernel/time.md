@@ -72,8 +72,8 @@ the time until the deadline, capped, by the arming thread's tier:
 
 A thread that is both interactive and background by these tests is interactive. So
 the Compositor, Audio and the input drivers, which run above normal
-([scheduling.md](scheduling.md#who-runs-above-normal)), and the window threads that
-draw, which ask for the interactive class, wake almost exactly when they asked,
+([scheduling.md](scheduling.md#who-runs-above-normal)), and window threads while they
+draw, which ask for the interactive class then, wake almost exactly when they asked,
 while a program started with `nice` may wake a quarter of its wait late, up to a
 tenth of a second. The tier is read when the timer is armed, and the kernel's own
 threads take it the same way.

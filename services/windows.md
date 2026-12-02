@@ -127,7 +127,9 @@ A pass acquires one of the swapchain's three images without waiting and damages 
 image missed since it was last drawn. It composites the Scene into the image with Graphite,
 then queues the image to be shown and returns. If every image is shown or queued, the pass
 draws nothing and its damage waits. `GpuBackend`'s own thread waits for each present to
-reach the screen and wakes the coroutine awaiting it through a `Delivery`.
+reach the screen and wakes the coroutine awaiting it through a `Delivery`. The compositor's
+thread is in the [interactive class](../kernel/performance.md#interactive-threads) only while
+a pass draws, on either path, and normal for everything else it does, such as routing input.
 
 A pass's commits are answered as soon as it has queued its present. Since a pass that draws
 starts only once every earlier present is on the screen, every earlier pass has been drawn by
@@ -570,10 +572,12 @@ buffers. It belongs to one executor thread. `acquire()` returns a move-only `Fra
 containing a writable surface and a configuration snapshot. Only one acquisition,
 lease or submission may be active
 per window. An overlapping acquisition returns an invalid frame. Input and
-configuration watches may run concurrently. The first acquisition on a thread
-makes it interactive (`threadSetLatency`), so its processor runs at the fastest
-allowed state while it draws; see
-[kernel/performance.md](../kernel/performance.md#interactive-threads).
+configuration watches may run concurrently. A thread holding a frame is
+interactive (`threadSetLatency`), so its processor runs at the fastest allowed state
+while it draws: from the acquisition until the commit is sent or the frame is
+dropped, when the thread gets back the class it had, which may be one the program
+chose. A frame dropped on another thread leaves the one that acquired it interactive.
+See [kernel/performance.md](../kernel/performance.md#interactive-threads).
 
 A frame's pixels may be written only while its lease is held. Commit consumes the
 lease; discarding an unsubmitted frame makes its buffer available again. The

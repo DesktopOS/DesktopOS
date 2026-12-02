@@ -341,7 +341,8 @@ gives it up once a little processor is idle ([below](#busy-threads)).
 
 Raised levels, such as the input drivers and the Compositor, are placed by latency class
 like everything else. Their work comes in short bursts, and the Compositor and every
-window's thread ask for the interactive class themselves (`threadSetLatency`).
+window's thread ask for the interactive class themselves (`threadSetLatency`) while they
+draw a frame ([performance.md](performance.md#interactive-threads)).
 
 ## Waking
 

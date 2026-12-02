@@ -158,6 +158,10 @@ SystemCall SystemCallError threadYield();
 // Only the calling thread's: the performance state is switched on the processor running the call.
 SystemCall SystemCallError threadSetLatency(ThreadLatency latency);
 
+// Stores the calling thread's latency class in `latency`, so code that raises it for a while can
+// put back what it found.
+SystemCall SystemCallError threadGetLatency(ThreadLatency *latency);
+
 // Sets a thread's priority within its process, moving it to its new level at once. Requires
 // ThreadRights::kSetPriority, which kCurrentThread always has. A value that names no ThreadPriority
 // returns kInvalid.

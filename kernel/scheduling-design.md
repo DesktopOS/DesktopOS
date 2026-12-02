@@ -24,7 +24,7 @@ The properties the design below either keeps or replaces:
 | Topology | A local APIC or affinity number, and on a hybrid Intel processor each processor's kind and capacity, which choose the idle processor a thread wakes ([scheduling.md](scheduling.md#placement)) |
 | Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, Intel's HWP or performance states from `_PSS` ([performance.md](performance.md)) |
 | Priority from user space | `processSetPriority`, needing `SystemRights::kRaisePriority` above normal; `threadSetPriority` within the process's level and below ([scheduling.md](scheduling.md#priority)) |
-| Latency class from user space | `threadSetLatency`, for the calling thread; interactive also runs at the fastest performance state, or under HWP at least the guaranteed one, and on a hybrid machine wakes a big processor |
+| Latency class from user space | `threadSetLatency`, for the calling thread, which `threadGetLatency` reads back; interactive also runs at the fastest performance state, or under HWP at least the guaranteed one, and on a hybrid machine wakes a big processor |
 | Yield | `threadYield` moves the caller's deadline a slice later and reschedules if a thread at its level or above is queued; lower levels never run because of it |
 | Scheduling groups | None; processes are a flat set |
 

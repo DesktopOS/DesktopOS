@@ -8715,6 +8715,20 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   }
 }
 
+// This thread in the interactive latency class for as long as it lives, and back in the normal
+// class after: what a processor runs fastest for (kernel/performance.md#interactive-threads). Only
+// drawing a pass has a refresh to meet; the rest of what this thread does, such as routing a
+// touchpad's reports, is brief and runs as any thread does, so a pointer resting on a touchpad does
+// not hold a processor at its fastest. It must not outlive an await, which would lend the class to
+// whatever runs on the thread meanwhile.
+class Drawing {
+public:
+  Drawing() { (void)desktop::base::threadSetLatency(desktop::ThreadLatency::kInteractive); }
+  ~Drawing() { (void)desktop::base::threadSetLatency(desktop::ThreadLatency::kNormal); }
+  Drawing(const Drawing &) = delete;
+  Drawing &operator=(const Drawing &) = delete;
+};
+
 desktop::base::Task Screen::present(Output &output) {
   // Said here, since a pass is when commits are answered, and a client left waiting for one is
   // otherwise silent.
@@ -8729,6 +8743,7 @@ desktop::base::Task Screen::present(Output &output) {
     // next pass.
     auto began = monotonicNow();
     std::vector<Rectangle> rectangles;
+    std::optional<Drawing> drawing;
     auto gpu = onGpu(output);
     if (gpu && !output.dark) {
       output.scene.advance(began);
@@ -8752,6 +8767,7 @@ desktop::base::Task Screen::present(Output &output) {
       // must be presented, and never while the display is dark. With every image shown or queued,
       // the damage waits for a present to reach the screen, which wakes a pass.
       auto busy = false;
+      drawing.emplace();
       refreshMirrors(output);
       if (auto *canvas = output.gpu->begin(output.scene, busy)) {
         rectangles = output.scene.composite(*canvas);
@@ -8764,6 +8780,9 @@ desktop::base::Task Screen::present(Output &output) {
     }
     // No surface means no mode has been set yet, and the damage waits for one.
     if (!gpu && output.surface) {
+      if (output.scene.dirty() && !drawing) {
+        drawing.emplace();
+      }
       rectangles = output.scene.composite(*output.surface->getCanvas());
     }
     auto composited = monotonicNow();
@@ -8859,9 +8878,12 @@ desktop::base::Task Screen::present(Output &output) {
       }
 
       // Nothing was awaited, so nothing arrived meanwhile, and what arrives next waits for this
-      // present to be shown.
+      // present to be shown. The drawing ends here, with what the GPU was given.
       continue;
     }
+
+    // The driver's flush is its own work, and the round trip an await.
+    drawing.reset();
 
     // A blank display shows nothing flushed, and unblanking shows the whole framebuffer, so the
     // round trips are skipped. The pixels are composited either way.
@@ -11376,9 +11398,6 @@ int main(int, char *argv[], char *[]) {
     desktop::base::logWarning("No bootstrap channel; cannot reach the display.");
     return 1;
   }
-
-  // Every pass this thread runs has a refresh to make. See services/windows.md, Backends.
-  (void)desktop::base::threadSetLatency(desktop::ThreadLatency::kInteractive);
 
   desktop::base::Executor executor;
   if (!executor.valid()) {

@@ -46,6 +46,50 @@ struct Window::State {
   std::vector<uint32_t> released;
 };
 
+namespace {
+// A thread drawing a frame has a deadline, the compositor's next pass, so it runs in the
+// interactive latency class while it holds one: from acquire until the frame is committed or
+// dropped. Otherwise it is in whatever class it had before, which may be one the program chose.
+// Counted, since a thread may hold frames of several windows at once. See services/windows.md,
+// Client frames.
+struct Drawing {
+  unsigned frames = 0;
+  ThreadLatency before = ThreadLatency::kNormal;
+};
+thread_local Drawing drawing;
+
+// Counts a lease in the calling thread's drawing, which `drawer` then names.
+void startDrawing(Drawing *&drawer) {
+  if (drawer) {
+    return;
+  }
+  drawer = &drawing;
+  if (drawing.frames++) {
+    return;
+  }
+  auto before = ThreadLatency::kNormal;
+  if (base::threadGetLatency(&before) != SystemCallError::kSuccess) {
+    before = ThreadLatency::kNormal;
+  }
+  drawing.before = before;
+  if (before != ThreadLatency::kInteractive) {
+    (void)base::threadSetLatency(ThreadLatency::kInteractive);
+  }
+}
+
+// Ends a lease's part in its thread's drawing. A class is set only for the calling thread, so a
+// lease ended on another thread leaves the count alone, and the thread that acquired it
+// interactive.
+void stopDrawing(Drawing *&drawer) {
+  if (std::exchange(drawer, nullptr) != &drawing || !drawing.frames) {
+    return;
+  }
+  if (!--drawing.frames && drawing.before != ThreadLatency::kInteractive) {
+    (void)base::threadSetLatency(drawing.before);
+  }
+}
+} // namespace
+
 struct Frame::Storage {
   uint32_t identifier = 0;
   // What it holds: pixels, in `surface`, or video samples, in `planes`, `width` by `height` either
@@ -60,6 +104,8 @@ struct Frame::Storage {
   base::Vmar mapping;
   base::Pageset chromaPages;
   base::Vmar chromaMapping;
+  // The drawing a lease of it counts in, from acquire until it is committed or dropped.
+  Drawing *drawer = nullptr;
 
   // Whether it holds what an acquisition asks for.
   bool holds(uint32_t across, uint32_t down, const std::optional<Samples> &wanted,
@@ -71,7 +117,9 @@ struct Frame::Storage {
 
 Frame::Frame() = default;
 Frame::Frame(std::shared_ptr<Storage> storage, Configuration configuration, uint32_t age)
-    : storage_(std::move(storage)), configuration_(configuration), age_(age) {}
+    : storage_(std::move(storage)), configuration_(configuration), age_(age) {
+  startDrawing(storage_->drawer);
+}
 Frame::~Frame() { discard(); }
 Frame::Frame(Frame &&) noexcept = default;
 Frame &Frame::operator=(Frame &&other) noexcept {
@@ -86,6 +134,7 @@ Frame &Frame::operator=(Frame &&other) noexcept {
 void Frame::discard() {
   if (storage_) {
     storage_->ownership.discard();
+    stopDrawing(storage_->drawer);
     storage_.reset();
   }
 }
@@ -400,13 +449,6 @@ base::Async<Frame> Window::acquireAs(uint32_t width, uint32_t height,
     co_return Frame{};
   }
 
-  // The thread that draws frames has a deadline: the compositor's next pass. Marked once, on first
-  // use, so its processor runs at the fastest allowed state while it does. See
-  // services/windows.md, Client frames.
-  static thread_local bool interactive = false;
-  if (!std::exchange(interactive, true)) {
-    (void)base::threadSetLatency(ThreadLatency::kInteractive);
-  }
   for (const auto &buffer : buffers_) {
     if (buffer->ownership.busy()) {
       co_return Frame{};
@@ -1416,6 +1458,8 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
     co_return CommitResult::kReconfigured;
   }
   (void)buffer->ownership.submit();
+  // Drawn: the round trip is an await, which lends the class to whatever runs meanwhile.
+  stopDrawing(buffer->drawer);
   auto request = state_->window.commitRequest();
   request.setBuffer(buffer->identifier);
   request.setScale(configuration.scale);

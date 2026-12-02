@@ -73,10 +73,19 @@ class that also gives it [short slices](scheduling.md#fair-scheduling).
 While an interactive thread runs, its processor is at the fastest allowed state;
 when it blocks or another thread takes over, the governor's choice applies again. The
 scheduler checks at every switch, and the call applies the class at once to the
-thread making it. The window library marks a thread the first time it acquires a
-frame, and the Compositor marks its own thread. Busy time at the faster state counts
-toward the window as the work it did, so it does not make the governor choose faster
-states for other threads.
+thread making it; `threadGetLatency` reads it back. Busy time at the faster state
+counts toward the window as the work it did, so it does not make the governor choose
+faster states for other threads.
+
+A thread is interactive only while it does the work with the deadline, since every
+change of class on a hybrid or HWP processor is a change of voltage. The Compositor's
+thread is interactive while it draws a pass, and normal while it routes input and
+answers clients ([services/windows.md](../services/windows.md#backends)). The window
+library raises a client's thread from the time it acquires a frame until it commits
+or drops it, and then puts back the class it found, which may be one the program set
+([Client frames](../services/windows.md#client-frames)). A thread switching class at
+every touchpad report, 143 times a second on the XPS 13, was enough to make its
+voltage regulator whine.
 
 On the laptop (x86_64 test build, kept logs of 2026-10-01), `ui-demo`'s paint took
 5.6-5.9 ms with interactive threads, as it did with `pstates=0`, and it drew every
