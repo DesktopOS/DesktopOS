@@ -730,8 +730,8 @@ since none holds what the screen showed meanwhile.
 
 The AMD driver shows only frame buffer memory in the display's layouts, linear at the pipe's
 pitch or one of the GPU's tiled ones, compressed or not; see [The display
-engine](../drivers/amdgpu/README.md#the-display-engine). The Intel driver shows only linear
-buffers that fill the panel ([Presenting from the
+engine](../drivers/amdgpu/README.md#the-display-engine). The Intel driver shows only buffers
+that fill the panel, linear or Tile4 ([Presenting from the
 GPU](../drivers/intelgpu/README.md#presenting-from-the-gpu)). Each says so
 only when asked to show a buffer: a buffer it refuses is composed from then on, the screen is
 composed again in full, and the log says so once per window. The log also says the first time

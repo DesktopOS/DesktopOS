@@ -35,16 +35,7 @@ std::optional<ppgtt::Page> Vm::TablePages::allocate() {
 
 void Vm::TablePages::free(const ppgtt::Page &page) { buffers_.erase(page.address); }
 
-// CLFLUSH each line, which user code may, then wait for them to leave, as the kernel's
-// writeBackToMemory does. cacheWriteback does nothing on x86, whose other devices all snoop.
-void Vm::TablePages::flush(const ppgtt::Page &page) {
-  constexpr uintptr_t kLine = 64;
-  auto start = reinterpret_cast<uintptr_t>(page.entries);
-  for (auto line = start; line < start + ppgtt::kPage; line += kLine) {
-    asm volatile("clflush %0" ::"m"(*reinterpret_cast<const char *>(line)) : "memory");
-  }
-  asm volatile("mfence" ::: "memory");
-}
+void Vm::TablePages::flush(const ppgtt::Page &page) { writeBack(page.entries, ppgtt::kPage); }
 
 Vm::Vm(Memory &memory, std::vector<Guc *> gucs, uint32_t asid, bool scratch)
     : gucs_(std::move(gucs)), asid_(asid), pages_(std::make_unique<TablePages>(memory)),

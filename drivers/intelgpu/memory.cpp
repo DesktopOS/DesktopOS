@@ -25,11 +25,24 @@ constexpr uint64_t kPat0 = uint64_t{1} << 52;
 constexpr uint64_t kPat1 = uint64_t{1} << 53;
 constexpr uint64_t kSystemFlags = kPresent | kPat1;
 constexpr uint64_t kUncachedFlags = kPresent | kPat1 | kPat0;
+constexpr size_t kCacheLine = 64;
 
 // GFX_FLSH_CNTL, which empties the write buffer GGTT updates pass through.
 constexpr uint32_t kGfxFlush = 0x101008;
 constexpr uint32_t kGfxFlushEnable = 1u << 0;
 } // namespace
+
+// CLFLUSH each line, which user code may, then wait for them to leave, as the kernel's
+// writeBackToMemory does. The cacheWriteback system call does nothing on x86, whose other devices
+// all snoop.
+void writeBack(const void *start, size_t size) {
+  auto first = reinterpret_cast<uintptr_t>(start) & ~(kCacheLine - 1);
+  auto end = reinterpret_cast<uintptr_t>(start) + size;
+  for (auto line = first; line < end; line += kCacheLine) {
+    asm volatile("clflush %0" ::"m"(*reinterpret_cast<const char *>(line)) : "memory");
+  }
+  asm volatile("mfence" ::: "memory");
+}
 
 // Out of the GGTT first, then the client's view revoked and the driver's mapping gone, and then the
 // device told it is done with the pages, which are freed once nothing else holds them.
@@ -97,12 +110,16 @@ void Ggtt::release(uint32_t address, size_t size) {
   }
 }
 
+uint64_t Ggtt::entry(uint64_t page, bool uncached) {
+  return page | (uncached ? kUncachedFlags : kSystemFlags);
+}
+
 void Ggtt::map(uint32_t address, const std::vector<uint64_t> &pages, bool uncached) {
   // The processor's writes to the buffer before the entries that let the GPU see it.
   std::atomic_thread_fence(std::memory_order_seq_cst);
   for (size_t page = 0; page < pages.size(); ++page) {
     mmio_.write64(reg::kGgtt + static_cast<uint32_t>((address / kPage + page) * 8),
-                  pages[page] | (uncached ? kUncachedFlags : kSystemFlags));
+                  entry(pages[page], uncached));
   }
   flush();
 }

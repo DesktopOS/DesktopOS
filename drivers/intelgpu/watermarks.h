@@ -13,9 +13,9 @@
 
 // The display buffer (DBUF) pipe A's planes get, and the watermarks that say how early each level
 // of memory power saving must wake to refill it, as Linux's skl_watermark.c computes them on
-// display 30 for one pipe with one linear, unscaled, 32-bit plane and the cursor's fixed share.
-// Arithmetic only, so it is tested on the build machine against the values xe wrote on the XPS 13
-// (display_test.cpp). See drivers/intelgpu/README.md.
+// display 30 for one pipe with one unscaled, unrotated 32-bit plane, linear or Tile4, and the
+// cursor's fixed share. Arithmetic only, so it is tested on the build machine against the values
+// xe wrote on the XPS 13 (display_test.cpp). See drivers/intelgpu/README.md.
 namespace desktop::intel_gpu::watermarks {
 
 inline constexpr unsigned kLevels = 6;
@@ -40,6 +40,9 @@ struct Picture {
   uint32_t vcoKhz = 0;
   // Variable refresh leaves package C states no line time to round to.
   bool variable = false;
+  // The plane's surface is in Tile4, which the display fetches four rows at a time, rather than
+  // linear.
+  bool tiled = false;
 };
 
 // The registers' values.
@@ -70,22 +73,36 @@ inline constexpr uint32_t kUnusable = 0xffff;
 
 constexpr uint64_t ceilDiv(uint64_t value, uint64_t by) { return (value + by - 1) / by; }
 
+// The rows a tiled plane fetches at once (y_min_scanlines), unrotated and at 32 bits a pixel.
+inline constexpr uint32_t kTileRows = 4;
+
 struct Parameters {
   uint32_t bytesPerPixel = 4;
   uint32_t rate = 0;
   uint32_t total = 0;
-  uint64_t perLine = 0;  // plane_blocks_per_line, 16.16
-  uint32_t lineTime = 0; // in microseconds, rounded up
+  bool tiled = false;
+  uint64_t perLine = 0;     // plane_blocks_per_line, 16.16
+  uint64_t tileMinimum = 0; // y_tile_minimum, 16.16: what kTileRows rows take
+  uint32_t lineTime = 0;    // in microseconds, rounded up
   uint32_t lineBytes = 0;
 };
 
-constexpr Parameters parameters(uint32_t width, const Picture &picture) {
+constexpr Parameters parameters(uint32_t width, const Picture &picture, bool tiled) {
   Parameters result;
   result.rate = picture.pixelClockKhz;
   result.total = picture.horizontalTotal;
+  result.tiled = tiled;
   result.lineBytes = width * result.bytesPerPixel;
-  // A linear plane's line takes a block more than it fills.
-  result.perLine = (ceilDiv(result.lineBytes, kBlockBytes) + 1) << 16;
+  if (tiled) {
+    // A tiled plane's rows in blocks, from the first column (no panning adds one on display 30),
+    // shared out over the rows fetched together.
+    auto blocks = ceilDiv(uint64_t{result.lineBytes} * kTileRows, kBlockBytes);
+    result.perLine = ceilDiv(blocks << 16, kTileRows);
+  } else {
+    // A linear plane's line takes a block more than it fills.
+    result.perLine = (ceilDiv(result.lineBytes, kBlockBytes) + 1) << 16;
+  }
+  result.tileMinimum = kTileRows * result.perLine;
   result.lineTime = static_cast<uint32_t>(ceilDiv(uint64_t{result.total} * 1000, result.rate));
   return result;
 }
@@ -98,8 +115,9 @@ struct Level {
   uint32_t minimumDdb = kUnusable;
 };
 
-// skl_compute_plane_wm, for display 30: method 2 for every latency at least a line long, blocks
-// with no extra one, and the level's lines and blocks never below the previous level's.
+// skl_compute_plane_wm, for display 30: a tiled plane's method 2 never below what its fetched rows
+// take; a linear one's method 2 for every latency at least a line long; blocks with no extra one,
+// and the level's lines and blocks never below the previous level's.
 constexpr Level compute(const Parameters &p, uint32_t latency, const Level &previous,
                         bool autoMinimum) {
   if (!latency) {
@@ -110,7 +128,9 @@ constexpr Level compute(const Parameters &p, uint32_t latency, const Level &prev
       (1u << 16);
   uint64_t method2 = ceilDiv(uint64_t{latency} * p.rate, uint64_t{p.total} * 1000) * p.perLine;
   uint64_t chosen = method1;
-  if (((p.bytesPerPixel * p.total / kBlockBytes) < 1) && ((p.lineBytes / kBlockBytes) < 1)) {
+  if (p.tiled) {
+    chosen = std::max(method2, p.tileMinimum);
+  } else if (((p.bytesPerPixel * p.total / kBlockBytes) < 1) && ((p.lineBytes / kBlockBytes) < 1)) {
     chosen = method2;
   } else if (latency >= p.lineTime) {
     chosen = method2;
@@ -120,10 +140,18 @@ constexpr Level compute(const Parameters &p, uint32_t latency, const Level &prev
   auto lines = static_cast<uint32_t>(ceilDiv(chosen, p.perLine));
   blocks = std::max(blocks, previous.blocks);
   lines = std::max(lines, previous.lines);
+  // The buffer a level needs: a tiled plane's lines rounded up past the next whole fetch, and a
+  // linear one's blocks with a tenth more.
+  uint32_t minimum = 0;
+  if (p.tiled) {
+    auto extra = (lines % kTileRows) ? kTileRows * 2 - lines % kTileRows : kTileRows;
+    minimum = static_cast<uint32_t>(ceilDiv((lines + extra) * p.perLine, 1u << 16));
+  } else {
+    minimum = blocks + static_cast<uint32_t>(ceilDiv(blocks, 10));
+  }
   if (lines > 255) {
     return {};
   }
-  auto minimum = blocks + static_cast<uint32_t>(ceilDiv(blocks, 10));
   return {.enabled = true,
           .autoMinimum = autoMinimum,
           .blocks = blocks,
@@ -131,9 +159,14 @@ constexpr Level compute(const Parameters &p, uint32_t latency, const Level &prev
           .minimumDdb = std::max(minimum, blocks) + 1};
 }
 
-// skl_compute_transition_wm with IPC: the level 0 blocks less one, plus 14 and one.
-constexpr Level transition(const Level &level0) {
-  auto blocks = level0.blocks - 1 + 14 + 1;
+// skl_compute_transition_wm with IPC: the level 0 blocks less one, or for a tiled plane what twice
+// its fetched rows take where that is more, plus 14 and one.
+constexpr Level transition(const Parameters &p, const Level &level0) {
+  auto blocks = level0.blocks - 1;
+  if (p.tiled) {
+    blocks = std::max(blocks, static_cast<uint32_t>(ceilDiv(2 * p.tileMinimum, 1u << 16)));
+  }
+  blocks += 14 + 1;
   return {.enabled = true,
           .autoMinimum = false,
           .blocks = blocks,
@@ -182,7 +215,7 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   values.sagvBlock = (qgvPoints > 1) ? (memory.sagv & 0x1fff) : 0;
 
   // The plane's levels, transition and SAGV watermarks.
-  auto plane = parameters(picture.width, picture);
+  auto plane = parameters(picture.width, picture, picture.tiled);
   std::array<Level, kLevels> levels{};
   Level previous;
   for (unsigned level = 0; level < kLevels; ++level) {
@@ -190,13 +223,13 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
     levels[level].autoMinimum = levels[level].enabled && (level == 0);
     previous = levels[level];
   }
-  auto trans = transition(levels[0]);
+  auto trans = transition(plane, levels[0]);
   auto sagv = compute(plane, values.sagvBlock ? values.sagvBlock + latency[0] : 0, levels[0], true);
-  auto sagvTrans = transition(sagv);
+  auto sagvTrans = transition(plane, sagv);
 
   // The cursor's share is what its deepest usable level needs at 256 pixels wide, and 32 blocks
   // at least, at the DBUF's end.
-  auto cursor = parameters(kCursorWidth, picture);
+  auto cursor = parameters(kCursorWidth, picture, false);
   uint32_t cursorMinimum = 0;
   previous = {};
   for (unsigned level = 0; level < kLevels; ++level) {

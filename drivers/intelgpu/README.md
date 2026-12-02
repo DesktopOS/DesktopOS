@@ -39,8 +39,8 @@ and variable. What the log shows is under [On the laptop](#on-the-laptop).
      lanes, index 6 of its table, as xe's probe did.
    - The data and link M/N, the transcoder's timings and the variable refresh timing generator's
      line counts are Linux's arithmetic, and the watermarks and DBUF split
-     ([watermarks.h](watermarks.h)) are skl_watermark.c's for one linear plane. A host test,
-     `display_test.cpp`, checks each against the value xe wrote on the laptop. The timing
+     ([watermarks.h](watermarks.h)) are skl_watermark.c's for one plane, linear or Tile4. A host
+     test, `display_test.cpp`, checks each against the value xe wrote on the laptop. The timing
      generator's guardband is the whole vertical blank less the context latency, rather than xe's
      shorter one from its prefill model.
    - The CD clock must carry two pixels a clock. The driver keeps the one firmware chose, 288 MHz,
@@ -413,18 +413,30 @@ system memory." A failure names the step or the value a batch stored, and the GP
 charged to the display's caller, and what is made or adopted through it can be presented on
 output 0 ([GPU devices](../gpu.md#gpu-devices)). [native.cpp](native.cpp)'s `present` takes a
 buffer that fills the panel's mode, in B8G8R8A8 or B8G8R8X8 (scanned out as XRGB8888, the alpha
-ignored) or A2R10G10B10 (XRGB2101010); is linear, its rows a multiple of 64 bytes and at most 4095
-of those units; starts at a multiple of 256 KiB into the buffer, as i915 aligns linear scan-out;
-and is not private to a VM. Anything else is refused. No tiled layout is offered
-(`presentModifiers` is empty), so Mesa's swapchain images are linear. The display does not snoop
-the processor's caches, which a client's write-back mapping of the buffer may leave pixels in, so
-what is presented must have been drawn by the GPU, whose caches the end of each submission writes
-back.
+ignored) or A2R10G10B10 (XRGB2101010), with rows of at most 128 KiB, and not private to a VM, in
+one of two layouts:
 
-The first time a buffer is presented it is mapped into the GGTT, uncached as xe maps what the
-display reads, 256 KiB aligned, until its memory goes. Presenting writes the plane's stride, format
-and address, which the plane takes at the next vertical blank as it takes the driver's own flips,
-and the present completes on the context's timeline 63 once the plane's live address shows it. A
+- Tile4 (`I915_FORMAT_MOD_4_TILED`, the one layout `presentModifiers` offers, which Mesa's
+  swapchains choose over linear): rows a multiple of a tile's 128 bytes, starting on a 4 KiB tile
+  in the buffer, which holds the rows rounded up to whole 32-row tiles.
+- Linear: rows a multiple of 64 bytes, starting a multiple of 256 KiB into the buffer, as i915
+  aligns linear scan-out.
+
+Anything else is refused. The display does not snoop the processor's caches, which a client's
+write-back mapping of the buffer may leave pixels in, so what is presented must have been drawn by
+the GPU, whose caches the end of each submission writes back.
+
+The first time a linear buffer is presented it is mapped into the GGTT, uncached as xe maps what
+the display reads, 256 KiB aligned, until its memory goes. A Tile4 buffer is read through a
+display page table instead, as display 30 reads every tiled surface: a table of GGTT-style entries,
+one for each tile, uncached, which the plane's address names by the table's own GGTT address, 2 MiB
+aligned. The plane steps from one row of tiles to the next by the stride rounded up to a power of
+two, at least 8 tiles, so each row's entries start that far apart, as Linux's remapped view lays
+them out (`DisplayTable` in native.cpp). The buffer's memory keeps the table for the layout it was
+last presented in. Presenting writes the plane's stride (in 64-byte units linear, in tiles
+tiled), format, tiling and address, and the watermarks for the layout where it changes, which
+the plane takes at the next vertical blank as it takes the driver's own flips. The present
+completes on the context's timeline 63 once the plane's live address shows it. A
 present waits for one in flight to land first. The plane's [present.h](present.h) interface holds
 the buffer's memory while the plane may read it, until another flip has landed, so a client that
 frees a shown buffer or exits frees nothing being scanned out. Closing a context whose buffer is
@@ -457,9 +469,9 @@ pass, including a sync file passed from one device's submission to another's (20
 
 ## Limitations
 
-- Presenting from the GPU is untried on the laptop, and scans out linear buffers alone: Tile4,
-  with or without a DPT, is not built. Mappings are 4 KiB pages, without 64 KiB or huge pages,
-  and without compression. A hung context
+- Presenting Tile4 buffers is untried on the laptop; linear presenting works there (2026-12-02).
+  Nothing is scanned out compressed. Mappings are 4 KiB pages, without 64 KiB or huge pages, and
+  without compression. A hung context
   is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
   GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
   registers at a hang, and its log is off.

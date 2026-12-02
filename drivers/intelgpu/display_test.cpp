@@ -96,6 +96,21 @@ int main() {
     picture.variable = true;
     checkValue("variable refresh's package C latency",
                watermarks::compute(memory, picture).packageC, 0x1fff);
+
+    // What xe wrote for the same mode with Hyprland's Tile4 framebuffer on the plane.
+    picture.variable = false;
+    picture.tiled = true;
+    values = watermarks::compute(memory, picture);
+    checkValue("Tile4 level 0", values.plane[0], 0xa0010050);
+    for (unsigned level = 1; level < watermarks::kLevels; ++level) {
+      checkValue("Tile4 levels 1 to 5", values.plane[level], 0x80084294);
+    }
+    checkValue("Tile4 transition", values.transition, 0x800000af);
+    checkValue("Tile4 SAGV", values.sagv, 0xa0010050);
+    checkValue("Tile4 SAGV transition", values.sagvTransition, 0x800000af);
+    checkValue("Tile4 plane buffer", values.buffer, 0x0f910000);
+    checkValue("Tile4 plane minimum buffer", values.minimumBuffer, 0x80a100a1);
+    checkValue("Tile4 cursor buffer", values.cursorBuffer, 0x0fff0f92);
   }
 
   // The link xe chose: at 30 bits a pixel only 5.4 Gbps on four lanes carries the mode, which is

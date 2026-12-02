@@ -628,11 +628,19 @@ void Engine::programMarks(const watermarks::Values &marks) {
   mmio_.write(kPlaneMinBuffer, marks.minimumBuffer);
 }
 
+uint32_t Engine::stride(const Surface &surface) {
+  return surface.stride / (surface.tiled ? kPlaneTileStrideUnit : kPlaneStrideUnit);
+}
+
+uint32_t Engine::control(const Surface &surface) {
+  return kPlaneEnable | surface.format | (surface.tiled ? kPlaneTiled4 : 0);
+}
+
 // The first plane, scanning out `surface`; the other four and the cursor off with no buffer but
 // the cursor's share. The surface's write arms the update for the next frame.
 void Engine::programPlane(const Plan &plan, const Surface &surface) {
   const auto &timing = plan.timing;
-  mmio_.write(kPlaneStride, surface.stride / kPlaneStrideUnit);
+  mmio_.write(kPlaneStride, stride(surface));
   mmio_.write(kPlanePosition, 0);
   mmio_.write(kPlaneSize, ((timing.height - 1) << 16) | (timing.width - 1));
   mmio_.write(kPlaneKeyValue, 0);
@@ -641,9 +649,10 @@ void Engine::programPlane(const Plan &plan, const Surface &surface) {
   mmio_.write(kPlaneOffset, 0);
   mmio_.write(kPlaneChromaUpsampling, 0);
   mmio_.write(kPlaneColor, kPlaneGammaDisable);
-  programMarks(variable_ ? plan.variableMarks : plan.marks);
+  programMarks(surface.tiled ? plan.tiledMarks : plan.marks);
+  tiled_ = surface.tiled;
   mmio_.write(kLut3dControl, 0);
-  mmio_.write(kPlaneControl, kPlaneEnable | surface.format);
+  mmio_.write(kPlaneControl, control(surface));
   mmio_.write(kPlaneSurface, surface.address);
 
   for (unsigned plane = 1; plane < kPlanes; ++plane) {
@@ -873,11 +882,16 @@ base::Async<bool> Engine::darken(const Plan &plan) {
   co_return true;
 }
 
-// The plane's registers are double-buffered and armed by the write to PLANE_SURF, so the stride
-// and format change with the address at the same vertical blank.
-void Engine::flip(const Surface &surface) {
-  mmio_.write(kPlaneStride, surface.stride / kPlaneStrideUnit);
-  mmio_.write(kPlaneControl, kPlaneEnable | surface.format);
+// The plane's registers, its watermarks and buffer among them, are double-buffered and armed by
+// the write to PLANE_SURF, so the stride, format, layout and watermarks change with the address at
+// the same vertical blank, as Linux writes them before arming.
+void Engine::flip(const Plan &plan, const Surface &surface) {
+  if (surface.tiled != tiled_) {
+    programMarks(surface.tiled ? plan.tiledMarks : plan.marks);
+    tiled_ = surface.tiled;
+  }
+  mmio_.write(kPlaneStride, stride(surface));
+  mmio_.write(kPlaneControl, control(surface));
   mmio_.write(kPlaneSurface, surface.address);
   if (variable_) {
     mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);

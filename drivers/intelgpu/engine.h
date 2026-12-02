@@ -49,6 +49,9 @@ struct Plan {
   std::optional<mode::Refresh> variable;
   watermarks::Values marks;
   watermarks::Values variableMarks;
+  // The plane's watermarks and buffer while it scans out a Tile4 surface; the rest of `marks`
+  // holds for either layout.
+  watermarks::Values tiledMarks;
   C10Pll pll{};
   // The sink: its DPCD receiver capabilities, and whether it takes enhanced framing, TPS3 and TPS4.
   std::array<uint8_t, 16> capabilities{};
@@ -64,12 +67,14 @@ struct Plan {
   uint32_t pwmFloor = 0;
 };
 
-// What the plane scans out: a surface's GGTT address, its stride in bytes, and its format as
-// PLANE_CTL holds it.
+// What the plane scans out: a surface's address, its stride in bytes, its format as PLANE_CTL
+// holds it, and whether it is in Tile4, which the plane reaches through a display page table
+// (README.md#tiled-surfaces) whose GGTT address is the address, rather than linear in the GGTT.
 struct Surface {
   uint32_t address = 0;
   uint32_t stride = 0;
   uint32_t format = reg::kPlaneFormatXrgb8888;
+  bool tiled = false;
 };
 
 // The display engine with pipe A driving the built-in eDP panel through transcoder A, DDI A and its
@@ -107,7 +112,7 @@ public:
 
   // Everything between a dark panel and a lit one, in the order xe's modeset takes: DC states off,
   // the pipe's DMC on, panel power, the PHY's PLL, the DDI and its training, the transcoder and
-  // pipe with the timing generator, the plane scanning out `surface`, linear, and the backlight at
+  // pipe with the timing generator, the plane scanning out `surface`, and the backlight at
   // `duty`. False after logging which step failed, with the panel left dark.
   base::Async<bool> light(const Plan &plan, const Surface &surface, uint32_t duty, bool variable);
 
@@ -115,9 +120,10 @@ public:
   // panel's power off and, with a DMC loaded, DC6 allowed.
   base::Async<bool> darken(const Plan &plan);
 
-  // Shows `surface`, linear, from the next frame, and with variable refresh starts that frame now.
-  // The plane takes its stride and format with its address.
-  void flip(const Surface &surface);
+  // Shows `surface` from the next frame, and with variable refresh starts that frame now. The
+  // plane takes its stride, format and layout with its address, and the watermarks for its layout
+  // from `plan`.
+  void flip(const Plan &plan, const Surface &surface);
 
   // Waits until the plane scans out `address`, at most `limit`. False if it did not by then.
   base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
@@ -152,6 +158,9 @@ private:
   void setPattern(const Plan &plan, uint32_t pattern);
   void programPlane(const Plan &plan, const Surface &surface);
   void programMarks(const watermarks::Values &marks);
+  // PLANE_STRIDE and PLANE_CTL for `surface`, enabled.
+  static uint32_t stride(const Surface &surface);
+  static uint32_t control(const Surface &surface);
   base::Async<bool> waitVblank(std::chrono::milliseconds limit);
 
   base::Executor &executor_;
@@ -163,5 +172,7 @@ private:
   base::MonotonicClock::time_point poweredOff_{};
   base::MonotonicClock::time_point poweredOn_{};
   bool variable_ = false;
+  // Whether the plane's watermarks are those for a tiled surface.
+  bool tiled_ = false;
 };
 } // namespace desktop::intel_gpu

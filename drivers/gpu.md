@@ -225,7 +225,7 @@ exec queue is a timeline, and buffers are blobs.
 The `Gpu` service around a protocol, the connections, contexts, resources, sharing, attaching,
 timelines and progress pages, the vdrm framing and response memory, and the charging of memory to
 clients, is the same for both drivers. It is the [native GPU service library](gpuservice/README.md),
-which each driver serves through a backend of its own. The Intel driver's presents linear
+which each driver serves through a backend of its own. The Intel driver presents linear and Tile4
 buffers that fill the panel ([Presenting from the GPU](intelgpu/README.md#presenting-from-the-gpu)).
 
 ## VirtioGpu's service

@@ -215,9 +215,13 @@ inline constexpr uint32_t kPlaneFormatMask = 0x1fu << 23;
 inline constexpr uint32_t kPlaneFormatXrgb8888 = 4u << 24;
 inline constexpr uint32_t kPlaneFormatXrgb2101010 = 2u << 24;
 inline constexpr uint32_t kPlaneTilingMask = 0x7u << 10;
+inline constexpr uint32_t kPlaneTiled4 = 5u << 10;
 inline constexpr uint32_t kPlaneDecompression = (1u << 15) | (1u << 4);
 inline constexpr uint32_t kPlaneStrideMask = 0xfff;
+// PLANE_STRIDE counts 64-byte units for a linear surface and Tile4's 128-byte-wide tiles for a
+// tiled one.
 inline constexpr uint32_t kPlaneStrideUnit = 64;
+inline constexpr uint32_t kPlaneTileStrideUnit = 128;
 inline constexpr uint32_t kSurfaceMask = ~uint32_t{0xfff};
 
 // The panel power sequencer.

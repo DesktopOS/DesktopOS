@@ -92,6 +92,8 @@ public:
   // (uncached) where `uncached` says so, and makes the update visible: the write buffer emptied and
   // every GT's TLB invalidated.
   void map(uint32_t address, const std::vector<uint64_t> &pages, bool uncached = false);
+  // The entry pointing at `page` with those flags, as a display page table holds it too.
+  static uint64_t entry(uint64_t page, bool uncached);
   void unmap(uint32_t address, size_t size);
 
   // What invalidates a GT's GGTT translations, one per GT, run after each update.
@@ -107,6 +109,10 @@ private:
   std::map<uint32_t, uint32_t> free_{{kFirst, kTop - kFirst}};
   std::vector<std::function<void()>> invalidators_;
 };
+
+// Writes `size` bytes from `start` back from the processor's caches to memory, for what reads them
+// without snooping: the GPU's page walks and the display.
+void writeBack(const void *start, size_t size);
 
 // The driver's own GPU memory: buffers of system memory the device handle allocates, mapped into
 // the GGTT and the driver. Kernel-zeroed when allocated.

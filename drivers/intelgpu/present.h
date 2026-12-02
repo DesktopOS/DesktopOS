@@ -21,9 +21,9 @@ namespace desktop::intel_gpu {
 // buffer, and letting go of a context's buffers. See README.md#presenting-from-the-gpu.
 class Presenting {
 public:
-  // A client's buffer, mapped into the GGTT, as the plane scans it out. `keep` holds its memory and
-  // mapping for as long as the plane may read them; `owner` names the context that presented it,
-  // which Output.showing reports.
+  // A client's buffer, mapped into the GGTT or through a display page table, as the plane scans it
+  // out. `keep` holds its memory and mapping for as long as the plane may read them; `owner` names
+  // the context that presented it, which Output.showing reports.
   struct Image {
     Surface surface;
     std::shared_ptr<void> keep;

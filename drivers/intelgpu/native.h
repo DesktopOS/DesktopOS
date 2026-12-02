@@ -26,6 +26,7 @@ namespace desktop::intel_gpu {
 
 class Gpu;
 class XeContext;
+struct DisplayTable;
 
 // The Intel GPU's backend of the GPU service: contexts speaking the xe native context
 // (<gpu/xe_native.h>, drivers/gpu.md#the-intel-native-context), whose VMs, exec queues and
@@ -47,7 +48,7 @@ public:
   std::vector<uint8_t> capset() const override;
   uint64_t apertureSize(bool display) const override;
   uint32_t maxTimelines() const override { return kTimelines; }
-  std::vector<uint64_t> presentModifiers() const override { return {}; }
+  std::vector<uint64_t> presentModifiers() const override;
   size_t contextsPerClient() const override { return kContextsPerClient; }
   const char *reserved() const override { return nullptr; }
   std::unique_ptr<gpuservice::BackendContext> createContext(const gpuservice::Client &client,
@@ -115,9 +116,13 @@ private:
     uint32_t vm = 0;
     // The context whose limits it counts against, while that context lives.
     XeContext *owner = nullptr;
-    // Where the display reads it through the GGTT, once it has been presented, until it goes.
+    // Where the display reads it through the GGTT, once it has been presented linear, until it
+    // goes.
     Ggtt *ggtt = nullptr;
     uint32_t scanout = 0;
+    // The display page table it was last presented tiled through, which each image shown through
+    // it also holds.
+    std::shared_ptr<DisplayTable> table;
   };
   struct Object : gpuservice::BackendObject {
     std::shared_ptr<ClientMemory> memory;

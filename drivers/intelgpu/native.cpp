@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <base/log.h>
 #include <base/system/system.h>
+#include <bit>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
@@ -48,9 +49,21 @@ constexpr uint32_t kPriorityLow = 0;
 constexpr uint32_t kPriorityNormal = 1;
 constexpr uint32_t kPriorityHigh = 2;
 
-// Where a presented surface starts in the GGTT: on a 256 KiB boundary, as i915 aligns linear
-// surfaces from display 9 (intel_linear_alignment).
+// Where a presented linear surface starts in the GGTT: on a 256 KiB boundary, as i915 aligns
+// linear surfaces from display 9 (intel_linear_alignment).
 constexpr uint32_t kScanoutAlignment = 256u << 10;
+
+// Where a display page table starts in the GGTT: on a 2 MiB boundary, 512 times the 4 KiB a Tile4
+// surface needs, as tgl_plane_min_alignment asks of PLANE_SURF's GGTT address of a DPT.
+constexpr uint32_t kTableAlignment = 2u << 20;
+
+// A Tile4 tile: 4 KiB, 128 bytes wide and 32 rows high.
+constexpr uint32_t kTileBytes = 0x1000;
+constexpr uint32_t kTileWidth = 128;
+constexpr uint32_t kTileRows = 32;
+
+// The widest stride a plane takes from display 13 (adl_plane_max_stride).
+constexpr uint64_t kMaxStride = 128u << 10;
 
 uint32_t gucPriority(uint32_t priority) {
   switch (priority) {
@@ -71,6 +84,80 @@ bool offered(const gt::Engine &engine) {
 
 int64_t nanoseconds(const timespec &time) {
   return int64_t{time.tv_sec} * 1000000000 + time.tv_nsec;
+}
+} // namespace
+
+// A display page table (DPT): what the plane reads a Tile4 surface through from display 13, a
+// table of GGTT-style entries, one a tile, that PLANE_SURF names by its own GGTT address. From
+// display 14 the plane steps from one row of tiles to the next by the stride rounded up to a power
+// of two, at least 8 tiles, so each row's entries start that far apart and the gap between them
+// stays empty, as Linux's remapped view lays them out (intel_fb_needs_pot_stride_remap). The table
+// leaves the GGTT before its pages go.
+struct DisplayTable {
+  DisplayTable(const DisplayTable &) = delete;
+  DisplayTable &operator=(const DisplayTable &) = delete;
+  DisplayTable() = default;
+  ~DisplayTable() {
+    if (address) {
+      ggtt->unmap(address, table->size());
+      ggtt->release(address, table->size());
+    }
+  }
+
+  bool maps(uint64_t start, uint32_t width, uint32_t height) const {
+    return (first == start) && (columns == width) && (rows == height);
+  }
+
+  Ggtt *ggtt = nullptr;
+  std::unique_ptr<Buffer> table;
+  uint32_t address = 0;
+  // What it maps: `rows` rows of `columns` tiles each, consecutive in the buffer from its `first`
+  // byte.
+  uint64_t first = 0;
+  uint32_t columns = 0;
+  uint32_t rows = 0;
+};
+
+namespace {
+// A table mapping `rows` rows of `columns` tiles of `buffer` from its byte `first`, uncached as xe
+// maps what the display reads, written back to memory, since the display does not snoop, and then
+// placed in the GGTT. Null after logging.
+std::shared_ptr<DisplayTable> mapTiles(Memory &memory, const Buffer &buffer, uint64_t first,
+                                       uint32_t columns, uint32_t rows) {
+  auto pitch = std::bit_ceil(std::max(columns, 8u));
+  auto table = std::make_shared<DisplayTable>();
+  table->table =
+      memory.allocatePages(size_t{rows} * pitch * sizeof(uint64_t), "display page table");
+  if (!table->table) {
+    return nullptr;
+  }
+  auto *entries = table->table->at<uint64_t>(0);
+  for (uint32_t row = 0; row < rows; ++row) {
+    for (uint32_t column = 0; column < columns; ++column) {
+      auto tile = first + (uint64_t{row} * columns + column) * kTileBytes;
+      entries[size_t{row} * pitch + column] = Ggtt::entry(buffer.deviceAddress(tile), true);
+    }
+  }
+  writeBack(entries, table->table->size());
+
+  auto &ggtt = memory.ggtt();
+  auto address = ggtt.reserve(table->table->size(), kTableAlignment);
+  if (!address) {
+    base::logWarning("GPU: no GGTT space for a display page table of %zu KB.",
+                     table->table->size() >> 10);
+    return nullptr;
+  }
+  std::vector<uint64_t> pages(table->table->size() / ppgtt::kPage);
+  for (size_t page = 0; page < pages.size(); ++page) {
+    pages[page] = table->table->deviceAddress(page * ppgtt::kPage);
+  }
+  ggtt.map(*address, pages, true);
+  table->ggtt = &ggtt;
+  table->address = *address;
+  table->first = first;
+  table->columns = columns;
+  table->rows = rows;
+  return table;
 }
 } // namespace
 
@@ -117,8 +204,13 @@ XeBackend::createContext(const gpuservice::Client &client, const char *&reason) 
   return context;
 }
 
-// A linear buffer of the context's filling the panel, mapped into the GGTT the first time it is
-// presented and from then on until its memory goes, which the display holds while it may read it.
+// Tile4, which renders faster than linear.
+std::vector<uint64_t> XeBackend::presentModifiers() const { return {I915_FORMAT_MOD_4_TILED}; }
+
+// A buffer of the context's filling the panel. A linear one is mapped into the GGTT the first time
+// it is presented and from then on until its memory goes; a Tile4 one through a display page table
+// made for its layout, which the memory keeps while it is presented the same way. The display
+// holds both while it may read them.
 base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext &context,
                                                       gpuservice::BackendObject &object,
                                                       const gpuservice::Presentation &request,
@@ -132,21 +224,46 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   auto width = display.width();
   auto height = display.height();
   auto stride = uint64_t{request.stride};
+  auto tiled = request.modifier == I915_FORMAT_MOD_4_TILED;
+  auto unit = tiled ? reg::kPlaneTileStrideUnit : reg::kPlaneStrideUnit;
+  // A tiled surface's rows come in whole tiles, and it starts on one.
+  auto rows = tiled ? (height + kTileRows - 1) / kTileRows * kTileRows : height;
+  auto alignment = tiled ? kTileBytes : kScanoutAlignment;
   auto format = request.format == DESKTOP_GPU_FORMAT_A2R10G10B10 ? reg::kPlaneFormatXrgb2101010
                                                                  : reg::kPlaneFormatXrgb8888;
   if ((request.output != 0) || (request.width != width) || (request.height != height) ||
       ((request.format != DESKTOP_GPU_FORMAT_B8G8R8A8) &&
        (request.format != DESKTOP_GPU_FORMAT_B8G8R8X8) &&
        (request.format != DESKTOP_GPU_FORMAT_A2R10G10B10)) ||
-      (request.modifier != DRM_FORMAT_MOD_LINEAR) || request.metaOffset || request.metaPitch ||
-      (stride % reg::kPlaneStrideUnit) || (stride < uint64_t{width} * 4) ||
-      (stride / reg::kPlaneStrideUnit > reg::kPlaneStrideMask) ||
-      (request.offset % kScanoutAlignment) || (request.offset > buffer.size()) ||
-      (stride * height > buffer.size() - request.offset) || memory->vm) {
+      (!tiled && (request.modifier != DRM_FORMAT_MOD_LINEAR)) || request.metaOffset ||
+      request.metaPitch || (stride % unit) || (stride < uint64_t{width} * 4) ||
+      (stride > kMaxStride) || (stride / unit > reg::kPlaneStrideMask) ||
+      (request.offset % alignment) || (request.offset > buffer.size()) ||
+      (stride * rows > buffer.size() - request.offset) || memory->vm) {
     co_return Presented{.error = SystemCallError::kInvalid};
   }
 
-  if (!memory->scanout) {
+  Presenting::Image image{
+      .surface = {.stride = static_cast<uint32_t>(stride), .format = format, .tiled = tiled},
+      .keep = memory,
+      .owner = &xe};
+  if (tiled) {
+    auto columns = static_cast<uint32_t>(stride / kTileWidth);
+    auto tileRows = static_cast<uint32_t>(rows / kTileRows);
+    if (!memory->table || !memory->table->maps(request.offset, columns, tileRows)) {
+      auto table = mapTiles(gpu_.memory(), buffer, request.offset, columns, tileRows);
+      if (!table) {
+        co_return Presented{.error = SystemCallError::kNoMemory};
+      }
+      memory->table = std::move(table);
+    }
+    image.surface.address = memory->table->address;
+    // The image holds the table it is shown through, which a later present laid out another way
+    // replaces in the memory.
+    image.keep = std::make_shared<
+        std::pair<std::shared_ptr<XeContext::ClientMemory>, std::shared_ptr<DisplayTable>>>(
+        memory, memory->table);
+  } else if (!memory->scanout) {
     auto &ggtt = gpu_.memory().ggtt();
     auto address = ggtt.reserve(buffer.size(), kScanoutAlignment);
     if (!address) {
@@ -163,15 +280,11 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
     memory->ggtt = &ggtt;
     memory->scanout = *address;
   }
+  if (!tiled) {
+    image.surface.address = memory->scanout + static_cast<uint32_t>(request.offset);
+  }
 
   auto sequence = xe.progress_.nextSequence(kPresentTimeline);
-  Presenting::Image image{
-      .surface = {.address = memory->scanout + request.offset,
-                  .stride = static_cast<uint32_t>(stride),
-                  .format = format},
-      .keep = memory,
-      .owner = &xe,
-  };
   // The context lets go of what it showed before it closes (XeContext::close), after any present
   // already waiting for the display, which takes them in turn, so it outlives the flip.
   auto error =

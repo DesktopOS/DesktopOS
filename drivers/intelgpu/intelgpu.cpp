@@ -648,7 +648,7 @@ public:
       co_return SystemCallError::kNotReady;
     }
     auto address = image.surface.address;
-    engine_.flip(image.surface);
+    engine_.flip(plan_, image.surface);
     inFlight_.emplace(InFlight{std::move(image), std::move(done)});
     executor_.spawn(watchFlip(address));
     co_return SystemCallError::kSuccess;
@@ -715,7 +715,7 @@ private:
 
   // Flips to one of the panel's own surfaces and waits for it to be scanned out.
   base::Async<bool> flipTo(const Surface &surface) {
-    engine_.flip(surface);
+    engine_.flip(plan_, surface);
     if (!co_await engine_.landed(surface.address, kFlipLimit)) {
       late();
     }
@@ -1227,6 +1227,9 @@ private:
                                 .cdclkKhz = cdclk,
                                 .vcoKhz = engine.vcoKhz()};
     plan.marks = watermarks::compute(memory, picture);
+    picture.tiled = true;
+    plan.tiledMarks = watermarks::compute(memory, picture);
+    picture.tiled = false;
     picture.variable = true;
     plan.variableMarks = watermarks::compute(memory, picture);
 
