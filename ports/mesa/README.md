@@ -157,7 +157,8 @@ side and leaves ANV's xe backend to drive it as it drives xe:
 - Mesa is built with assertions on. ANV's check of whether an image's view formats allow
   compression passes isl a view format ANV cannot use, which isl asserts against, where the rest
   of ANV skips one; ANGLE lists such a format for some of Chromium's shared images. The port skips
-  it there too, so the image is not compressed, as a build without assertions decides.
+  it there too, so the image is not compressed, as a build without assertions decides; Chromium's
+  GPU process runs on the XPS 13 with compression offered since (2026-12-02).
 - Each of ANV's state pools keeps its table in a 1 GiB anonymous file, mapped again at each size
   the table grows to so that entries read through an older mapping stay valid. Without
   `memfd_create`, Mesa would make the file in `/tmp`, whose
