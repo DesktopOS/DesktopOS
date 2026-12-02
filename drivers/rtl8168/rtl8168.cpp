@@ -215,11 +215,21 @@ constexpr uint16_t kEeePartner = 0xa5d2;
 constexpr uint32_t kXidMask = 0x7cf;
 constexpr uint32_t kXid8168ep = 0x502;
 
+// Resets a transmit stall gets before the driver leaves the chip as it is.
+constexpr uint32_t kStallResets = 3;
+
 void pause(std::chrono::microseconds duration) {
   usleep(static_cast<useconds_t>(duration.count()));
 }
 
 std::chrono::steady_clock::time_point now() { return std::chrono::steady_clock::now(); }
+
+// The monotonic clock in microseconds, which InterruptRef::acknowledge stamps arrivals with.
+uint64_t microseconds() {
+  timespec time{};
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return uint64_t(time.tv_sec) * 1'000'000 + uint64_t(time.tv_nsec) / 1000;
+}
 
 class Controller : public ethernet::Device {
 public:
@@ -246,6 +256,10 @@ public:
   base::Interrupt interrupt;
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
+
+  // Interrupts the pump has serviced, and when the last of them arrived, for a stall's report.
+  uint64_t interrupts = 0;
+  uint64_t lastInterrupt = 0;
 
   base::Pageset dma;
   base::Vmar dmaMapping;
@@ -284,6 +298,11 @@ public:
   bool collect();
   void readLink();
   base::Async<bool> sleepUntilLink();
+
+  // The pump's halves: takeEvents masks the chip's interrupts and reads and clears what it raised,
+  // and handleEvents handles that and unmasks. Each returns false once it has shut the device down.
+  bool takeEvents(uint16_t &raised);
+  bool handleEvents(uint16_t raised);
 
   template <typename T> T read(size_t offset) const {
     return *reinterpret_cast<volatile T *>(registers + offset);
@@ -335,8 +354,11 @@ protected:
   void halt() override;
   base::Async<bool> suspendDevice() override;
   base::Async<bool> resumeDevice() override;
+  void transmitStalled(uint32_t checks) override;
 
 private:
+  void reportStall();
+
   // The rings empty and their positions back at the start, for a chip that was reset.
   void clearRings() {
     memset(rings, 0, kDmaSize);
@@ -1004,6 +1026,122 @@ bool Controller::collect() {
   return true;
 }
 
+bool Controller::takeEvents(uint16_t &raised) {
+  disableInterrupts();
+  raised = read<uint16_t>(kInterruptStatus);
+  if (raised == 0xffff) {
+    base::logError("%s stopped responding.", name().c_str());
+    shutdown();
+    return false;
+  }
+
+  write<uint16_t>(kInterruptStatus, raised);
+  return true;
+}
+
+bool Controller::handleEvents(uint16_t raised) {
+  if (raised & kLinkChange) {
+    readLink();
+  }
+
+  if (framePathOpen() && !collect()) {
+    base::logError("%s completed a buffer it was not given.", name().c_str());
+    shutdown();
+    return false;
+  }
+
+  enableInterrupts();
+  return true;
+}
+
+// What the chip and its function show when frames stop being sent, which tells a chip that stopped
+// from an interrupt that never arrived: the chip's status, mask and command, its transmitter's
+// poll and oldest queued descriptor, the receive ring; the interrupts serviced, and whether the
+// kernel holds one not yet taken; and whether the function still has its memory access and
+// vector as programmed.
+void Controller::reportStall() {
+  auto oldest = descriptor(kTransmitRing, transmitTaken % kRingSize)[0];
+  auto next = descriptor(kReceiveRing, receiveTaken % kRingSize)[0];
+  base::logWarning("%s: status %04x, mask %04x, command %02x, poll %02x, transmit configuration "
+                   "%08x, receive configuration %08x, PHY %02x; %u frame(s) queued, the oldest "
+                   "descriptor %08x; %u receive buffer(s) posted, the next descriptor %08x.",
+                   name().c_str(), read<uint16_t>(kInterruptStatus), read<uint16_t>(kInterruptMask),
+                   read<uint8_t>(kChipCommand), read<uint8_t>(kTransmitPoll),
+                   read<uint32_t>(kTransmitConfiguration), read<uint32_t>(kReceiveConfiguration),
+                   read<uint8_t>(kPhyStatus), transmitQueued - transmitTaken, oldest,
+                   receivePosted - receiveTaken, next);
+
+  uint32_t signals = 0;
+  auto held = base::objectSignals(interrupt.handle(), &signals) == SystemCallError::kSuccess &&
+              (signals & kSignalReady);
+  auto ago = lastInterrupt ? static_cast<long long>((microseconds() - lastInterrupt) / 1000) : -1;
+  auto health = pci.health(bars, {messageAddress, messageData});
+  base::logWarning("%s: %llu interrupt(s) serviced, the last %lld ms ago%s; PCI command %04x, "
+                   "status %04x; %s %s, vector %s and %s%s.",
+                   name().c_str(), static_cast<unsigned long long>(interrupts), ago,
+                   held ? ", and the kernel holds one not yet taken" : "", health.command,
+                   health.status, pci.usesMsix() ? "MSI-X" : "MSI", health.enabled ? "on" : "off",
+                   health.unmasked ? "unmasked" : "masked",
+                   health.matches ? "as programmed" : "not as programmed",
+                   health.pending ? ", a message pending" : "");
+}
+
+// Frames the chip holds without finishing, while its link is up. The first check reports what it
+// shows, programs its interrupt again if the function lost it, handles the events it raised as if
+// the interrupt had come, and polls the transmitter again in case it missed a poll. Later checks
+// reset the chip, as Linux's rtl8169_tx_timeout does, kStallResets times at most.
+void Controller::transmitStalled(uint32_t checks) {
+  if (checks > kStallResets + 1) {
+    return;
+  }
+
+  reportStall();
+  if (checks > 1) {
+    base::logWarning("%s: resetting the chip, which still holds its frames (reset %u of %u).",
+                     name().c_str(), checks - 1, kStallResets);
+    if (!reclaim()) {
+      shutdown();
+      return;
+    }
+    restart();
+    if (checks == kStallResets + 1) {
+      base::logError("%s: the chip is left as it is if this reset does not get it sending.",
+                     name().c_str());
+    }
+    return;
+  }
+
+  auto health = pci.health(bars, {messageAddress, messageData});
+  if (!health.access || !health.enabled || !health.unmasked || !health.matches) {
+    base::logWarning("%s: the function lost its memory access or its interrupt; setting them up "
+                     "again.",
+                     name().c_str());
+    pci.probe(configuration);
+    const char *reason = nullptr;
+    if (!pci.programOneVector(bars, messageAddress, messageData, reason)) {
+      base::logError("%s: could not program its interrupt again: %s.", name().c_str(),
+                     reason ? reason : "no message interrupt");
+    }
+  }
+
+  auto taken = transmitTaken;
+  uint16_t raised = 0;
+  if (!takeEvents(raised) || !handleEvents(raised)) {
+    return;
+  }
+
+  if (transmitTaken != taken) {
+    base::logWarning("%s: the chip had sent %u frame(s) without the driver hearing of it (status "
+                     "%04x).",
+                     name().c_str(), transmitTaken - taken, raised);
+  }
+
+  if (transmitTaken != transmitQueued) {
+    base::logWarning("%s: polling its transmitter again.", name().c_str());
+    sent();
+  }
+}
+
 // Services the interrupt for the device's lifetime, in the order drivers/README.md gives. Masking
 // the chip's interrupts first and unmasking them last means an event that arrives while this runs
 // is still pending at the unmask, which sends a new message.
@@ -1021,28 +1159,20 @@ base::Task pump(Controller &device) {
       co_return;
     }
 
-    device.disableInterrupts();
-    auto raised = device.read<uint16_t>(kInterruptStatus);
-    if (raised == 0xffff) {
-      base::logError("%s stopped responding.", device.name().c_str());
-      device.shutdown();
+    uint16_t raised = 0;
+    if (!device.takeEvents(raised)) {
       co_return;
     }
 
-    device.write<uint16_t>(kInterruptStatus, raised);
-    device.interrupt.acknowledge();
-
-    if (raised & kLinkChange) {
-      device.readLink();
+    auto arrived = device.interrupt.acknowledge();
+    ++device.interrupts;
+    if (arrived) {
+      device.lastInterrupt = arrived;
     }
 
-    if (device.framePathOpen() && !device.collect()) {
-      base::logError("%s completed a buffer it was not given.", device.name().c_str());
-      device.shutdown();
+    if (!device.handleEvents(raised)) {
       co_return;
     }
-
-    device.enableInterrupts();
   }
 }
 

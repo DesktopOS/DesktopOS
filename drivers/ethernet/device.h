@@ -12,8 +12,10 @@
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/pageset.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
+#include <chrono>
 #include <coroutine>
 #include <cstdint>
 #include <deque>
@@ -31,6 +33,10 @@ namespace desktop::ethernet {
 
 // The shortest frame worth delivering or sending: its Ethernet header.
 constexpr uint32_t kHeaderSize = 14;
+
+// How long frames may wait on the device, or on the client to take them, before the class says
+// so: Linux's transmit timeout for drivers of this kind. See drivers/ethernet.md#stalls.
+constexpr auto kStallAfter = std::chrono::seconds(5);
 
 // How a driver's pool is laid out. Buffers [0, receiveBuffers) receive and the next
 // transmitBuffers transmit. Buffer i begins at i * bufferSize, and bufferSize divides the page
@@ -163,6 +169,19 @@ protected:
 
   bool asleep() const { return asleep_; }
 
+  // The device has held frames for kStallAfter while its link was up without finishing any, and
+  // the class has said so. Called at each check while that lasts, about every kStallAfter, with
+  // the number of checks so far, starting at 1. A driver can report what its device shows and
+  // recover it: by collecting what it finished without saying so, or by stopping it as reclaim
+  // does and calling restart. Nothing by default.
+  virtual void transmitStalled(uint32_t checks) { (void)checks; }
+
+  // For a driver that reset its device to recover it, having stopped it as reclaim does: takes back
+  // the transmit buffers it held, dropping their frames as a network may drop any, offers it again
+  // the receive buffers it held, and calls opened. False if that failed, and the device is then
+  // shut down. Only while the frame path is open and the device awake.
+  bool restart();
+
   base::Executor &executor_;
 
 private:
@@ -182,6 +201,14 @@ private:
   uint32_t buffers() const { return layout_.receiveBuffers + layout_.transmitBuffers; }
   size_t poolSize() const { return size_t{buffers()} * layout_.bufferSize; }
   void offer(uint32_t index);
+
+  // Frees every transmit buffer the device holds, as when it lost them in a reset, a suspend or a
+  // sleep.
+  void takeBackTransmit();
+
+  // Posts again every receive buffer the device held, for a device that lost them, and calls
+  // opened. False if opened refused.
+  bool repostReceive();
 
   std::string name_;
   Layout layout_;
@@ -223,5 +250,42 @@ private:
 
   std::unique_ptr<Provider> server_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
+
+  // The watch on the frame path (drivers/ethernet.md#stalls). A timer runs only while the device
+  // holds transmit buffers or received frames wait for the client: each time it fires, the counts
+  // below are compared with what they were when it was armed, and it is armed again while
+  // anything is still waiting.
+  base::Task watch();
+  void armWatch();
+  void check();
+
+  struct Snapshot {
+    uint64_t sent = 0;
+    uint64_t taken = 0;
+    uint64_t linkGeneration = 0;
+    bool sending = false;
+    bool waiting = false;
+    std::chrono::steady_clock::time_point at;
+  };
+
+  base::Timer watchTimer_;
+  bool watching_ = false;
+  base::Waiters watchWanted_;
+  Snapshot snapshot_;
+
+  // Transmit buffers the device holds, frames it has finished sending, and received frames the
+  // client has taken.
+  uint32_t inFlight_ = 0;
+  uint64_t sentCount_ = 0;
+  uint64_t takenCount_ = 0;
+
+  // Set while a stall the class has reported lasts, with when it was first seen, how many checks
+  // have found it, and how many such stalls there have been.
+  bool transmitStalled_ = false;
+  bool receiveStalled_ = false;
+  std::chrono::steady_clock::time_point transmitStalledSince_;
+  std::chrono::steady_clock::time_point receiveStalledSince_;
+  uint32_t transmitChecks_ = 0;
+  uint64_t transmitStalls_ = 0;
 };
 } // namespace desktop::ethernet

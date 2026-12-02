@@ -50,6 +50,33 @@ public:
   bool usesMsix() const { return selected_ == Selection::kMsix; }
   bool usesMsi() const { return selected_ == Selection::kMsi; }
 
+  // What the function shows of its access to memory and of vector 0, for a driver whose device has
+  // gone quiet: a function reset by anything but its driver, as by a lost link, loses all of it.
+  struct Health {
+    // The command and status registers as read.
+    uint16_t command = 0;
+    uint16_t status = 0;
+
+    // Memory decoding and bus mastering are on.
+    bool access = false;
+
+    // Messages of the kind programVectors chose are on, and not masked as a whole.
+    bool enabled = false;
+
+    // Vector 0 is unmasked, and sends what `expected` says.
+    bool unmasked = false;
+    bool matches = false;
+
+    // The function has a message for vector 0 that a mask holds back: MSI-X's pending bit, or MSI's
+    // where the function can mask its vectors.
+    bool pending = false;
+  };
+
+  // Reads the above, after programVectors chose a kind of message, through the same windows.
+  // MSI-X's pending bit is read only where its window is one the driver mapped: usually the
+  // table's.
+  Health health(volatile uint8_t *const *bars, const Message &expected) const;
+
 private:
   enum class Selection { kNone, kMsix, kMsi };
 
@@ -58,6 +85,8 @@ private:
   uint16_t msiCapability_ = 0;
   uint8_t msixBar_ = 0;
   uint32_t msixOffset_ = 0;
+  uint8_t pendingBar_ = 0;
+  uint32_t pendingOffset_ = 0;
   unsigned msixTableSize_ = 0;
   uint32_t needed_ = 0;
   Selection selected_ = Selection::kNone;

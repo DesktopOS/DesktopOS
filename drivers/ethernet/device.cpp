@@ -23,6 +23,17 @@ constexpr size_t kPageSize = 0x1000;
 
 // What one receive reply carries at most, so a reply stays small when frames have piled up.
 constexpr uint32_t kMaxBatch = 32;
+
+// How much later than kStallAfter a check may run, so its timer can share a wakeup.
+constexpr auto kWatchSlack = std::chrono::seconds(1);
+
+// Transmit stalls reported in full before only every hundredth is.
+constexpr uint64_t kReportedStalls = 10;
+
+long long secondsSince(std::chrono::steady_clock::time_point then) {
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - then)
+      .count();
+}
 } // namespace
 
 // One caller's connection. Any connection can read the device's description and link; one at a
@@ -182,6 +193,13 @@ public:
       frames[index].setLength(length);
     }
 
+    device_.takenCount_ += count;
+    if (device_.receiveStalled_) {
+      device_.receiveStalled_ = false;
+      base::logInfo("%s's client is taking received frames again, after %lld s.",
+                    device_.name_.c_str(), secondsSince(device_.receiveStalledSince_));
+    }
+
     context.reply();
   }
 
@@ -268,8 +286,14 @@ public:
       device_.send(buffer, device_.physical_[buffer], frame.getOffset(), frame.getLength());
     }
 
+    // Counted before sent(), since a driver that copies frames, as a radio does, completes them
+    // there.
     if (frames.size()) {
+      device_.inFlight_ += frames.size();
       device_.sent();
+      if (device_.inFlight_) {
+        device_.armWatch();
+      }
     }
 
     context.reply();
@@ -327,7 +351,13 @@ public:
     service.device_.linkChanged_.notify();
   }
 
+  // Whether a receive call is waiting for frames.
+  bool receiving() const { return receiving_; }
+
   bool ended = false;
+
+  // The server answering this connection, set once it exists.
+  rpc::Ethernet::Server *server = nullptr;
 
 private:
   SystemCallError owned() const {
@@ -400,6 +430,7 @@ public:
     caller->server = std::make_unique<rpc::Ethernet::Server>(device_.executor_, std::move(client),
                                                              caller->service);
     caller->server->onEnded(ethernet::Service::disconnected, &caller->service);
+    caller->service.server = caller->server.get();
     caller->server->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -450,7 +481,7 @@ private:
 Device::Device(base::Executor &executor, std::string name, Layout layout)
     : executor_(executor), name_(std::move(name)), layout_(layout), linkChanged_(executor),
       physical_(buffers()), holders_(buffers()), received_(executor), freed_(executor),
-      resumed_(executor) {}
+      resumed_(executor), watchTimer_(base::Timer::create()), watchWanted_(executor) {}
 
 // A dead device has nothing to keep, and wakes as dead as it slept.
 base::Async<bool> Device::suspend() {
@@ -463,18 +494,7 @@ base::Async<bool> Device::suspend() {
   }
 
   suspended_ = true;
-  auto freed = false;
-  for (auto buffer = layout_.receiveBuffers; buffer < buffers(); ++buffer) {
-    if (holders_[buffer] == Holder::kDevice) {
-      holders_[buffer] = Holder::kDriver;
-      free_.push_back(buffer);
-      freed = true;
-    }
-  }
-
-  if (freed) {
-    freed_.notify();
-  }
+  takeBackTransmit();
   co_return true;
 }
 
@@ -487,13 +507,7 @@ base::Async<bool> Device::resume() {
 
   auto started = co_await resumeDevice();
   if (started && owner_) {
-    for (uint32_t buffer = 0; buffer < layout_.receiveBuffers; ++buffer) {
-      if (holders_[buffer] == Holder::kDevice) {
-        post(buffer, physical_[buffer] + layout_.receiveOffset);
-      }
-    }
-    posted();
-    started = opened();
+    started = repostReceive();
   }
 
   if (!started) {
@@ -507,18 +521,7 @@ base::Async<bool> Device::resume() {
 
 void Device::enterSleep() {
   asleep_ = true;
-  auto freed = false;
-  for (auto buffer = layout_.receiveBuffers; buffer < buffers(); ++buffer) {
-    if (holders_[buffer] == Holder::kDevice) {
-      holders_[buffer] = Holder::kDriver;
-      free_.push_back(buffer);
-      freed = true;
-    }
-  }
-
-  if (freed) {
-    freed_.notify();
-  }
+  takeBackTransmit();
 }
 
 bool Device::leaveSleep() {
@@ -527,22 +530,52 @@ bool Device::leaveSleep() {
     return false;
   }
 
-  auto started = true;
-  if (owner_) {
-    for (uint32_t buffer = 0; buffer < layout_.receiveBuffers; ++buffer) {
-      if (holders_[buffer] == Holder::kDevice) {
-        post(buffer, physical_[buffer] + layout_.receiveOffset);
-      }
-    }
-    posted();
-    started = opened();
-  }
-
+  auto started = !owner_ || repostReceive();
   if (!started) {
     base::logError("%s did not start again after sleeping.", name_.c_str());
     shutdown();
   }
   return started;
+}
+
+bool Device::restart() {
+  if (dead_ || !owner_ || asleep_ || suspended_) {
+    return false;
+  }
+
+  takeBackTransmit();
+  if (!repostReceive()) {
+    base::logError("%s did not start again after a reset.", name_.c_str());
+    shutdown();
+    return false;
+  }
+  return true;
+}
+
+void Device::takeBackTransmit() {
+  auto freed = false;
+  for (auto buffer = layout_.receiveBuffers; buffer < buffers(); ++buffer) {
+    if (holders_[buffer] == Holder::kDevice) {
+      holders_[buffer] = Holder::kDriver;
+      free_.push_back(buffer);
+      freed = true;
+    }
+  }
+  inFlight_ = 0;
+
+  if (freed) {
+    freed_.notify();
+  }
+}
+
+bool Device::repostReceive() {
+  for (uint32_t buffer = 0; buffer < layout_.receiveBuffers; ++buffer) {
+    if (holders_[buffer] == Holder::kDevice) {
+      post(buffer, physical_[buffer] + layout_.receiveOffset);
+    }
+  }
+  posted();
+  return opened();
 }
 
 Device::~Device() = default;
@@ -553,7 +586,102 @@ base::Channel Device::serve() {
   providerServer_ =
       std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), *server_);
   providerServer_->start();
+  executor_.spawn(watch());
   return std::move(pair.second);
+}
+
+// Waits while nothing is outstanding, so an idle device arms no timer. A device is never destroyed
+// while its driver runs; the timer's handle closing with it ends the wait with kCanceled, and the
+// loop then touches nothing.
+base::Task Device::watch() {
+  for (;;) {
+    while (!watching_ && !dead_) {
+      co_await watchWanted_;
+    }
+    if (dead_) {
+      co_return;
+    }
+
+    auto status = co_await base::Awaitable(executor_, watchTimer_.handle());
+    if (status != SystemCallError::kSuccess || dead_) {
+      co_return;
+    }
+    check();
+  }
+}
+
+void Device::armWatch() {
+  if (watching_ || dead_) {
+    return;
+  }
+
+  snapshot_ = {.sent = sentCount_,
+               .taken = takenCount_,
+               .linkGeneration = linkGeneration_,
+               .sending = inFlight_ > 0,
+               .waiting = !ready_.empty(),
+               .at = std::chrono::steady_clock::now()};
+  try {
+    watchTimer_.setAfter(kStallAfter, kWatchSlack);
+  } catch (const std::exception &thrown) {
+    base::logWarning("%s cannot watch its frames: %s.", name_.c_str(), thrown.what());
+    return;
+  }
+  watching_ = true;
+  watchWanted_.notify();
+}
+
+// A stall is something that waited at the last check and is still waiting now, with nothing having
+// moved in between: frames the device held with none finished, while the link stayed up, or frames
+// ready with none taken.
+void Device::check() {
+  watching_ = false;
+  auto open = owner_ && !dead_ && !suspended_ && !asleep_;
+  auto sending = open && inFlight_ > 0;
+  auto waiting = open && !ready_.empty();
+  auto held = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
+                                                               snapshot_.at)
+                  .count();
+
+  if (sending && snapshot_.sending && sentCount_ == snapshot_.sent &&
+      link_ == ::Ethernet::Link::UP && linkGeneration_ == snapshot_.linkGeneration) {
+    ++transmitChecks_;
+    if (!transmitStalled_) {
+      transmitStalled_ = true;
+      transmitStalledSince_ = snapshot_.at;
+      ++transmitStalls_;
+      if (transmitStalls_ <= kReportedStalls || transmitStalls_ % 100 == 0) {
+        base::logWarning("%s has held %u frame(s) for %lld s without finishing any (stall %llu).",
+                         name_.c_str(), inFlight_, held,
+                         static_cast<unsigned long long>(transmitStalls_));
+      }
+    }
+
+    transmitStalled(transmitChecks_);
+    open = owner_ && !dead_ && !suspended_ && !asleep_;
+    sending = open && inFlight_ > 0;
+    waiting = open && !ready_.empty();
+  }
+
+  if (waiting && snapshot_.waiting && takenCount_ == snapshot_.taken && !receiveStalled_) {
+    receiveStalled_ = true;
+    receiveStalledSince_ = snapshot_.at;
+
+    // Whether the client has stopped asking, or its calls are not being read here.
+    uint32_t signals = 0;
+    auto unread = owner_->server &&
+                  base::objectSignals(owner_->server->transport().channel(), &signals) ==
+                      SystemCallError::kSuccess &&
+                  (signals & kSignalReady);
+    base::logWarning("%s has had %zu received frame(s) waiting %lld s for its client, which has "
+                     "not asked for them%s.",
+                     name_.c_str(), ready_.size(), held,
+                     unread ? "; calls from it wait unread on its channel" : "");
+  }
+
+  if (sending || waiting) {
+    armWatch();
+  }
 }
 
 void Device::offer(uint32_t index) {
@@ -569,6 +697,9 @@ bool Device::completeReceive(uint32_t buffer, uint32_t length) {
   holders_[buffer] = Holder::kReady;
   ready_.emplace_back(buffer, length);
   received_.notify();
+  if (!owner_->receiving()) {
+    armWatch();
+  }
   return true;
 }
 
@@ -581,6 +712,14 @@ bool Device::completeTransmit(uint32_t buffer) {
   holders_[buffer] = Holder::kDriver;
   free_.push_back(buffer);
   freed_.notify();
+  --inFlight_;
+  ++sentCount_;
+  if (transmitStalled_) {
+    transmitStalled_ = false;
+    transmitChecks_ = 0;
+    base::logInfo("%s is sending again, after %lld s.", name_.c_str(),
+                  secondsSince(transmitStalledSince_));
+  }
   return true;
 }
 
@@ -638,6 +777,10 @@ void Device::closeFramePath() {
   owner_ = nullptr;
   ready_.clear();
   free_.clear();
+  inFlight_ = 0;
+  transmitStalled_ = false;
+  receiveStalled_ = false;
+  transmitChecks_ = 0;
 
   if (!dead_ && !reclaim()) {
     halt();

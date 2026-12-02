@@ -104,6 +104,32 @@ Frame path calls from a connection that does not own it return `kNotReady`, as d
 every call returns `kCanceled`. A device that completes a buffer it was not given is
 stopped and treated as failed; nothing restarts it.
 
+## Stalls
+
+The class watches for frames that stop moving, in either direction, so a frame path
+that stops leaves a record of where. A timer runs only while the device holds
+transmit buffers, or received frames wait with no `receive` call to take them. It
+fires every five seconds (`kStallAfter`, Linux's transmit timeout) and compares
+what has moved since it was armed:
+
+- **Transmit.** The device held frames at both checks and finished none in between,
+  while its link stayed up. The class warns that it has held them, says that it is
+  sending again once it finishes one, and calls the driver's `transmitStalled` hook at
+  each check while the stall lasts. The driver can report what the device shows and
+  recover it, either by collecting what it finished without saying so or by stopping
+  it as `reclaim` does and calling `restart`. `restart` takes back the transmit
+  buffers, dropping their frames, offers the receive buffers again and calls `opened`.
+  Only Rtl8168 implements the hook (see [RTL8168](#rtl8168)). The others' stalls are
+  only reported.
+- **Receive.** Frames were ready at both checks and the client took none in between.
+  The class warns that its client has not asked for them, adding whether calls from
+  the client are waiting unread on the connection's channel, which would put the stall
+  in the driver rather than the client. Once the client takes frames again, it says
+  so.
+
+Warnings are logged once per stall. After the first ten transmit stalls of a run,
+only every hundredth is reported.
+
 ## VirtioNet
 
 VirtioNet drives one receive and one transmit queue of 64 entries each, with one
@@ -182,6 +208,24 @@ work and unmasks, so an event that arrived meanwhile is still pending at the unm
 and sends another message. A status read of all ones means the function stopped
 responding, and the device is shut down.
 
+On a [transmit stall](#stalls) the driver first logs what the chip and its function
+show. On the chip, that is its interrupt status and mask, command, transmit poll and
+configurations, its PHY status, and the oldest queued transmit descriptor and next
+receive descriptor. On the function and kernel side, it is the interrupts serviced
+and when the last arrived, whether the kernel holds one not yet taken, and the PCI
+command and status registers. It also logs whether messages are still on and vector 0
+unmasked and programmed as the driver left it, and whether a message is pending
+(`pci::Function::health`). Recovery then goes in steps:
+
+1. At the first check the driver programs the vector again if the function lost it.
+   It handles the events the chip raised as if their interrupt had come, saying so
+   if that finished frames, and polls the transmitter again in case it missed a poll.
+2. At each later check it resets the chip as `reclaim` does and calls `restart`, as
+   Linux's `rtl8169_tx_timeout` does, three times at most.
+3. After that it leaves the chip as it is.
+
+None of this has run on the laptop.
+
 ### Sleeping without a link
 
 Once the link has been down for ten seconds, with DASH off and the machine not
@@ -206,10 +250,11 @@ comes up` and `awake again`. PciBus refusing, as for a function without a PME fr
 D3hot, leaves the chip running for good. Untried on the laptop.
 
 Not implemented: other chips of the family, offloads, jumbo frames, VLAN tag
-stripping, statistics counters, interrupt coalescing, ASPM, wake-on-LAN, a transmit
-watchdog and recovery from a hung chip. Whether the chip resumes on its own after
-the client has held every receive buffer, so its ring ran empty, is assumed from
-how the ring works and has not been observed.
+stripping, statistics counters, interrupt coalescing, ASPM, wake-on-LAN, and
+recovery from a receiver that stops while the transmitter works, which no check
+notices. Whether the chip resumes on its own after the client has held every
+receive buffer, so its ring ran empty, is assumed from how the ring works and has
+not been observed.
 
 ## USB adapters
 

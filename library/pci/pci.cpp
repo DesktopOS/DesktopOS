@@ -24,6 +24,7 @@ constexpr uint8_t kCapabilityMsix = 0x11;
 
 constexpr size_t kMsixControl = 0x02;
 constexpr size_t kMsixTable = 0x04;
+constexpr size_t kMsixPending = 0x08;
 constexpr uint16_t kMsixEnable = 1 << 15;
 constexpr uint16_t kMsixFunctionMask = 1 << 14;
 constexpr uint16_t kMsixTableSizeMask = 0x7ff;
@@ -46,6 +47,9 @@ constexpr uint16_t kMsiEnable = 1 << 0;
 constexpr uint16_t kMsiMultipleEnableMask = 7 << 4;
 constexpr uint16_t kMsi64Bit = 1 << 7;
 constexpr uint16_t kMsiMaskable = 1 << 8;
+
+// Where MSI's pending bits are, four bytes after its mask bits.
+constexpr size_t kMsiPendingAfterMask = 0x04;
 
 uint8_t read8(volatile const uint8_t *base, size_t offset) { return base[offset]; }
 
@@ -88,9 +92,12 @@ void Function::probe(volatile void *configuration) {
     auto identifier = read8(capability, kCapabilityId);
     if ((identifier == kCapabilityMsix) && !msixCapability_) {
       auto table = read32(capability, kMsixTable);
+      auto pending = read32(capability, kMsixPending);
       msixCapability_ = at;
       msixBar_ = static_cast<uint8_t>(table & kMsixBarMask);
       msixOffset_ = table & ~kMsixBarMask;
+      pendingBar_ = static_cast<uint8_t>(pending & kMsixBarMask);
+      pendingOffset_ = pending & ~kMsixBarMask;
       msixTableSize_ = (read16(capability, kMsixControl) & kMsixTableSizeMask) + 1u;
       needed_ |= 1u << msixBar_;
     } else if ((identifier == kCapabilityMsi) && !msiCapability_) {
@@ -178,5 +185,48 @@ bool Function::programVectors(volatile uint8_t *const *bars, const Message *mess
 
   reason = "no MSI-X or MSI capability";
   return false;
+}
+
+Function::Health Function::health(volatile uint8_t *const *bars, const Message &expected) const {
+  Health health;
+  health.command = read16(configuration_, kCommand);
+  health.status = read16(configuration_, kStatus);
+  health.access = (health.command & (kCommandMemory | kCommandBusMaster)) ==
+                  (kCommandMemory | kCommandBusMaster);
+
+  if (selected_ == Selection::kMsix && bars && bars[msixBar_]) {
+    auto control = read16(configuration_ + msixCapability_, kMsixControl);
+    health.enabled = (control & kMsixEnable) && !(control & kMsixFunctionMask);
+
+    auto entry = bars[msixBar_] + msixOffset_;
+    health.unmasked = !(read32(entry, kMsixVectorControl) & kMsixMasked);
+    health.matches =
+        read32(entry, kMsixAddressLow) == static_cast<uint32_t>(expected.address) &&
+        read32(entry, kMsixAddressHigh) == static_cast<uint32_t>(expected.address >> 32) &&
+        read32(entry, kMsixData) == expected.data;
+    if (bars[pendingBar_]) {
+      health.pending = read32(bars[pendingBar_] + pendingOffset_, 0) & 1;
+    }
+  } else if (selected_ == Selection::kMsi) {
+    auto capability = configuration_ + msiCapability_;
+    auto control = read16(capability, kMsiControl);
+    auto is64Bit = (control & kMsi64Bit) != 0;
+    health.enabled = control & kMsiEnable;
+
+    uint64_t address = read32(capability, kMsiAddressLow);
+    if (is64Bit) {
+      address |= uint64_t{read32(capability, kMsiAddressHigh)} << 32;
+    }
+    auto data = read16(capability, is64Bit ? kMsiData64 : kMsiData32);
+    health.matches = address == expected.address && data == static_cast<uint16_t>(expected.data);
+
+    health.unmasked = true;
+    if (control & kMsiMaskable) {
+      auto maskOffset = is64Bit ? kMsiMask64 : kMsiMask32;
+      health.unmasked = !(read32(capability, maskOffset) & 1);
+      health.pending = read32(capability, maskOffset + kMsiPendingAfterMask) & 1;
+    }
+  }
+  return health;
 }
 } // namespace desktop::pci
