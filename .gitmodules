@@ -193,3 +193,9 @@
 [submodule "external/go-sys"]
 	path = external/go-sys
 	url = https://go.googlesource.com/sys
+[submodule "external/media-driver"]
+	path = external/media-driver
+	url = https://github.com/intel/media-driver.git
+[submodule "external/gmmlib"]
+	path = external/gmmlib
+	url = https://github.com/intel/gmmlib.git

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the pinned Mesa drivers against the DesktopOS user runtime: the Venus Vulkan ICD on every
-architecture, and on x86-64 the RADV and ANV Vulkan ICDs and radeonsi's VA-API driver. Also collect
-the license notices of the Mesa and libdrm sources they are linked from."""
+architecture, and on x86-64 the RADV and ANV Vulkan ICDs, radeonsi's VA-API driver, and the Intel
+virtio layer Intel's media driver reaches the GPU through. Also collect the license notices of the
+Mesa and libdrm sources they are linked from."""
 
 from __future__ import annotations
 
@@ -780,6 +781,56 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "int64_t intel_virtio_bo_size(int fd, uint32_t handle);\n#else",
     )
 
+    # Intel's media driver reaches the GPU through the same layer, built again on its own as
+    # libintel_virtio.so, which exports the entry points its port calls and keeps the rest, Mesa's
+    # utilities and vdrm among them, to itself. See ports/media-driver/README.md.
+    (virtio / "intel_virtio.sym").write_text(
+        "{\n  global:\n    intel_virtio_*;\n    is_intel_virtio_fd;\n  local:\n    *;\n};\n"
+    )
+    replace_once(
+        destination / "src/intel/dev/meson.build",
+        "idep_intel_dev = declare_dependency(",
+        "if with_intel_virtio\n"
+        "libintel_virtio = shared_library(\n"
+        "  'intel_virtio',\n"
+        "  files(\n"
+        "    'virtio/intel_virtio_bo.c',\n"
+        "    'virtio/intel_virtio_device.c',\n"
+        "    'virtio/i915_virtio_ccmd.c',\n"
+        "    'virtio/i915_virtio_ccmd_execbuf.c',\n"
+        "    'virtio/xe_virtio_desktop.c',\n"
+        "  ),\n"
+        "  include_directories : [inc_include, inc_src, inc_intel, inc_intel_dev_virtio],\n"
+        "  dependencies : [dep_libdrm, idep_mesautil, idep_intel_dev_wa, idep_intel_dev_info_gen],\n"
+        "  link_with : [link_intel_dev_virtio],\n"
+        "  link_args : ['-Wl,--version-script=' + meson.current_source_dir() / 'virtio/intel_virtio.sym'],\n"
+        "  link_depends : files('virtio/intel_virtio.sym'),\n"
+        ")\n"
+        "endif\n\n"
+        "idep_intel_dev = declare_dependency(",
+    )
+    # A syncobj and the sync files it imports and exports are the sync provider's: there is no DRM
+    # node to ask. A syncobj has no descriptor of its own, which the provider refuses to make.
+    commands = virtio / "i915_virtio_ccmd.c"
+    replace_once(
+        commands,
+        "   if (args->flags)\n      assert(!dev->vpipe);\n\n"
+        "   if (!dev->vpipe)\n      return intel_virtio_ioctl_errno(dev->fd, cmd, args);\n\n"
+        "   int ret = dev->sync->fd_to_handle(dev->sync, args->fd, &args->handle);",
+        "   int ret = (args->flags & DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE) ?\n"
+        "      dev->sync->import_sync_file(dev->sync, args->handle, args->fd) :\n"
+        "      dev->sync->fd_to_handle(dev->sync, args->fd, &args->handle);",
+    )
+    replace_once(
+        commands,
+        "   if (args->flags)\n      assert(!dev->vpipe);\n\n"
+        "   if (!dev->vpipe)\n      return intel_virtio_ioctl_errno(dev->fd, cmd, args);\n\n"
+        "   int ret = dev->sync->handle_to_fd(dev->sync, args->handle, &args->fd);",
+        "   int ret = (args->flags & DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE) ?\n"
+        "      dev->sync->export_sync_file(dev->sync, args->handle, &args->fd) :\n"
+        "      dev->sync->handle_to_fd(dev->sync, args->handle, &args->fd);",
+    )
+
     # Every descriptor the layer is given on DesktopOS stands for the GPU service, which is reached
     # through libgpu rather than a virtio-gpu node; the context is the xe native context's.
     device = virtio / "intel_virtio_device.c"
@@ -1234,6 +1285,8 @@ def main() -> int:
     # ANV, built when these are given, over the vdrm transport RADV's patches bring.
     parser.add_argument("--anv-output", type=pathlib.Path)
     parser.add_argument("--anv-manifest", type=pathlib.Path)
+    # The Intel virtio layer on its own, for Intel's media driver, built with ANV.
+    parser.add_argument("--intel-virtio-output", type=pathlib.Path)
     args = parser.parse_args()
     radv = args.radv_output is not None
     anv = args.anv_output is not None
@@ -1241,6 +1294,8 @@ def main() -> int:
         parser.error("RADV is built with radeonsi's VA driver, which needs --va-output and --libva-version-header")
     if anv and not radv:
         parser.error("ANV uses the vdrm transport RADV's patches bring, so it needs --radv-output")
+    if anv and args.intel_virtio_output is None:
+        parser.error("ANV is built with the Intel virtio layer's library, which needs --intel-virtio-output")
 
     source = args.work / "source"
     build = args.work / "build"
@@ -1302,7 +1357,7 @@ def main() -> int:
             "-Dintel-rt=disabled",
             "-Dintel-elk=false",
         ]
-        targets.append("src/intel/vulkan/libvulkan_intel.so")
+        targets += ["src/intel/vulkan/libvulkan_intel.so", "src/intel/dev/libintel_virtio.so"]
     subprocess.run(
         [
             "meson",
@@ -1332,6 +1387,7 @@ def main() -> int:
     if anv:
         install(build / "src/intel/vulkan/libvulkan_intel.so", args.anv_output, args.objcopy)
         write_manifest(args.anv_manifest, "libvulkan_intel.so")
+        install(build / "src/intel/dev/libintel_virtio.so", args.intel_virtio_output, args.objcopy)
     write_notices(build, source, targets, args.notices, args.libdrm_notices)
     return 0
 

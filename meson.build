@@ -1718,6 +1718,9 @@ lldb_server = custom_target(
 )
 package_manifests += files('ports/lldb/lldb-server.json')
 
+# Intel's media driver, which is built against the SDK as lldb-server is.
+subdir('library/media-driver')
+
 program_bin_map = {}
 test_program_bin_map = {}
 
@@ -2134,6 +2137,13 @@ if mesa_radv
     'radeonsi_drv_video.so': mesa_icds[6],
     'libvulkan_intel.so': mesa_icds[8],
     'vulkan/icd.d/intel_icd.json': mesa_icds[9],
+    'libintel_virtio.so': mesa_icds[11],
+  }
+endif
+if media_driver_built
+  system_libraries += {
+    'iHD_drv_video.so': media_driver[0],
+    'libigdgmm.so.12': media_driver[2],
   }
 endif
 
@@ -2552,6 +2562,12 @@ license_files = {
 }
 if arch == 'x86_64'
   license_files += {'acpica': 'external/acpica/LICENSE.BSD-3-Clause'}
+endif
+if media_driver_built
+  license_files += {
+    'gmmlib': 'external/gmmlib/LICENSE.md',
+    'media-driver': 'external/media-driver/LICENSE.md',
+  }
 endif
 foreach name, path : license_files
   desktop_command += ['--entry', '/Licenses/' + name, files(path)[0]]

@@ -176,6 +176,19 @@ have not been repeated with it.
    (`vaSyncSurface`) before it goes out (see the gaps below). Chromium's patches and their
    limitations are in its `chrome/README.md` there.
 
+## Intel GPUs
+
+The XPS 13's GPU, Wildcat Lake's, whose media engines are Panther Lake's, decodes through VA-API
+as well, with Intel's media driver (iHD) over the
+[xe native context](gpu.md#the-intel-native-context) in place of radeonsi
+([ports/media-driver](../ports/media-driver/README.md)). ANV's Vulkan Video is experimental on
+Xe3, and Chromium has no Vulkan Video decoder ([the XPS 13 plan](xps13-proposal.md)).
+libva-desktop names whichever driver serves the machine's GPU, so programs need nothing of their
+own for it. The [Intel GPU driver](intelgpu/README.md#the-huc) loads the HuC, which the media
+driver uses for its encoders' bit-rate control and parts of some decoders. The gaps below apply as
+they do to radeonsi; the media driver's reading and setting of shared buffers' implicit fences is
+skipped, since nothing else uses them. None of it has run on the XPS 13 yet (2026-12-02).
+
 ## Gaps this exposes
 
 - **A client can stop the engine for everyone.** A ring the VCPU stops on, after a bad message
@@ -203,6 +216,7 @@ have not been repeated with it.
   is held while a video plays. A renderer asks for the profiles as it starts, since HEVC's
   support is optional, which opens the display briefly.
 - **System volume size.** radeonsi's VA driver is 19.2 MB stripped, as large as RADV, since
-  each links its own copy of ACO and NIR; libva adds 0.25 MB. The system volume's slots are
-  256 MB; with the driver, the x86-64 test build's sealed volume (`out/x86_64/test/Desktop.img`)
-  was 136.8 MB on 2026-11-07.
+  each links its own copy of ACO and NIR; libva adds 0.25 MB. Intel's media driver is 9.1 MB
+  stripped and gmmlib 0.8 MB, with its shaders limited to the four generations it is built for.
+  The system volume's slots are 256 MB; with both drivers, ANV and RADV, the x86-64 test build's
+  sealed volume (`out/x86_64/test/Desktop.img`) was 213.2 MB on 2026-12-02.

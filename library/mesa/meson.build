@@ -24,7 +24,8 @@ mesa_port_depends = files(
 )
 
 # RADV and radeonsi's VA driver are built for the PC alone, whose AMD GPU the amdgpu driver serves,
-# and ANV with them, whose Intel GPU the intelgpu driver serves. RADV compiles its BVH and
+# and ANV with them, whose Intel GPU the intelgpu driver serves, with the Intel virtio layer on its
+# own for Intel's media driver (library/media-driver). RADV compiles its BVH and
 # radix-sort shaders with the host's glslang; ANV compiles its internal OpenCL shaders with Mesa's
 # own tools, which the script builds for the host against Homebrew's LLVM and
 # SPIRV-LLVM-Translator. The VA driver is compiled against the headers of the system's libva, whose
@@ -41,6 +42,7 @@ if mesa_radv
   mesa_outputs += ['libvulkan_radeon.so', 'radeon_icd.json', 'libvulkan_radeon.so.dbg']
   mesa_outputs += ['radeonsi_drv_video.so', 'radeonsi_drv_video.so.dbg']
   mesa_outputs += ['libvulkan_intel.so', 'intel_icd.json', 'libvulkan_intel.so.dbg']
+  mesa_outputs += ['libintel_virtio.so', 'libintel_virtio.so.dbg']
   mesa_radv_arguments = [
     '--radv-output',
     '@OUTPUT3@',
@@ -54,6 +56,8 @@ if mesa_radv
     '@OUTPUT8@',
     '--anv-manifest',
     '@OUTPUT9@',
+    '--intel-virtio-output',
+    '@OUTPUT11@',
   ]
 endif
 

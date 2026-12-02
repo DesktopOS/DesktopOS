@@ -7321,38 +7321,44 @@ static int runProgram(const char *program, long expected, std::vector<std::strin
   return failures;
 }
 
-// Checks VA-API: that the installed VA driver loads, where one is installed, and that vainfo, which
-// sets up decoding with every profile the driver decodes, succeeds where the AMD GPU driver serves
-// a GPU and otherwise reports no driver. Only x86-64 installs one, radeonsi's; see
-// drivers/video.md. gpupower's report and a second of its watch must succeed and fail alike.
+// Checks VA-API: that the installed VA drivers load, and that vainfo, which sets up decoding with
+// every profile the driver decodes, succeeds where the AMD or Intel GPU driver serves a GPU and
+// otherwise reports no driver. Only x86-64 installs them, radeonsi's and Intel's media driver; see
+// drivers/video.md. gpupower's report and a second of its watch must succeed where the AMD GPU
+// driver serves a GPU and fail elsewhere.
 static int useVaapi() {
   int failures = 0;
 #if defined(__x86_64__)
-  constexpr const char *kDriver = "/Desktop/Libraries/radeonsi_drv_video.so";
   char entry[32];
   snprintf(entry, sizeof(entry), "__vaDriverInit_%d_%d", VA_MAJOR_VERSION, VA_MINOR_VERSION);
-  if (auto *handle = dlopen(kDriver, RTLD_NOW); !handle) {
-    debugf("  %s cannot be loaded: %s\n", kDriver, dlerror());
-    ++failures;
-  } else {
-    if (!dlsym(handle, entry)) {
-      debugf("  %s has no %s.\n", kDriver, entry);
+  for (const char *driver :
+       {"/Desktop/Libraries/radeonsi_drv_video.so", "/Desktop/Libraries/iHD_drv_video.so"}) {
+    if (auto *handle = dlopen(driver, RTLD_NOW); !handle) {
+      debugf("  %s cannot be loaded: %s\n", driver, dlerror());
       ++failures;
     } else {
-      debugf("  %s loads, with %s.\n", kDriver, entry);
+      if (!dlsym(handle, entry)) {
+        debugf("  %s has no %s.\n", driver, entry);
+        ++failures;
+      } else {
+        debugf("  %s loads, with %s.\n", driver, entry);
+      }
+      dlclose(handle);
     }
-    dlclose(handle);
   }
 #endif
 
-  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
-  desktop_gpu_close(gpu);
   constexpr long kNoDriver = 2;
-  auto expected = gpu ? 0 : kNoDriver;
-  debugf("Running vainfo, %s:\n", gpu ? "expecting a driver" : "expecting no driver");
-  failures += runProgram("vainfo", expected);
-  failures += runProgram("gpupower", expected);
-  return failures + runProgram("gpupower", expected, {"watch", "1"});
+  auto *amd = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  desktop_gpu_close(amd);
+  auto *intel = amd ? nullptr : desktop_gpu_open(DESKTOP_GPU_PROTOCOL_XE_NATIVE);
+  desktop_gpu_close(intel);
+  auto decodes = amd || intel;
+  debugf("Running vainfo, %s:\n", decodes ? "expecting a driver" : "expecting no driver");
+  failures += runProgram("vainfo", decodes ? 0 : kNoDriver);
+  auto reports = amd ? 0 : kNoDriver;
+  failures += runProgram("gpupower", reports);
+  return failures + runProgram("gpupower", reports, {"watch", "1"});
 }
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.

@@ -15,7 +15,8 @@ The port builds four drivers against the DesktopOS C runtime, all over the
 - **radeonsi**'s VA-API driver (`radeonsi_drv_video.so`), on x86-64 only, for the same GPU's
   video engine; see [drivers/video.md](../../drivers/video.md).
 - **ANV** (`libvulkan_intel.so`), on x86-64 only, for the Xe3 GPU the
-  [Intel GPU driver](../../drivers/intelgpu/README.md) serves.
+  [Intel GPU driver](../../drivers/intelgpu/README.md) serves, with the Intel virtio layer it
+  reaches the GPU through also built on its own (`libintel_virtio.so`) for Intel's media driver.
 
 [mesa-port.py](../../tools/mesa-port.py) makes a build-local hard-linked source tree,
 replaces the transport backends and patches the few places the C library differs, then
@@ -131,7 +132,8 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   queries in parts, a buffer as its `GEM_CREATE` and then the blob it names, VMs, exec queues each
   on a timeline of its own, binds, and execs on their queue's timeline. DRM's own requests
   (syncobjs, `GEM_CLOSE`, prime) take the layer's existing paths, and syncobjs stay in the
-  process as RADV's do. `DRM_IOCTL_XE_GEM_MMAP_OFFSET` answers 0, since a map goes through libgpu.
+  process as RADV's do, the sync files they import and export too, which upstream's layer would
+  ask a DRM node for. `DRM_IOCTL_XE_GEM_MMAP_OFFSET` answers 0, since a map goes through libgpu.
 - The layer finds its device by the descriptor ANV opened. [anv_desktop.c](anv_desktop.c) replaces
   ANV's DRM enumeration with one device whose nodes name no file, and what ANV opens for the
   render node, for the physical device and each logical device, is an `eventfd`, so a process
@@ -166,6 +168,11 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   tables would pass it. The port reserves the whole range in memory instead, whose pages are
   allocated on demand, and the table never moves.
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
+
+The layer is built a second time on its own, as `libintel_virtio.so`, for
+[Intel's media driver](../media-driver/README.md#the-intel-virtio-layer). It exports only the
+layer's entry points, `intel_virtio_*` and `is_intel_virtio_fd`, and keeps the rest it links,
+Mesa's utilities and vdrm among them, to itself.
 
 ANV presents as RADV does, through [the display backend](#presenting) and into
 [windows](#windows), in the layouts the Intel driver scans out, compressed Tile4 first where it
@@ -324,7 +331,7 @@ then creates an instance and a device and waits for one fenced empty submission.
 `graphics=vulkan`, or where the amdgpu or Intel GPU driver serves a GPU, it must complete, and
 otherwise it must report no device.
 
-`useVaapi` loads the VA driver on x86-64 for the same reason, then runs
+`useVaapi` loads the VA drivers on x86-64 for the same reason, then runs
 [vainfo](../../apps/video/vainfo.cpp), which must set up decoding with each profile the driver
-decodes where the amdgpu driver serves a GPU, and report no driver anywhere else; see
+decodes where the amdgpu or Intel GPU driver serves a GPU, and report no driver anywhere else; see
 [ports/libva](../libva/README.md#tests).

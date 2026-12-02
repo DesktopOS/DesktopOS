@@ -1,0 +1,84 @@
+# Intel's media driver
+
+DesktopOS builds [Intel's media driver](../../external/media-driver) (iHD), the VA-API driver
+for Intel GPUs, at release 26.4.3 (`intel-media-26.4.3`), and [gmmlib](../../external/gmmlib), the
+library it lays out surfaces with, at release 22.10.2 (`intel-gmmlib-22.10.2`). They
+are built for x86-64 into `/Desktop/Libraries/iHD_drv_video.so` and
+`/Desktop/Libraries/libigdgmm.so.12` in test and production system images.
+[libva-desktop](../libva/README.md#the-display) names the driver on a machine whose GPU speaks the
+[xe native context](../../drivers/gpu.md#the-intel-native-context), as the Intel GPU driver's does.
+[drivers/video.md](../../drivers/video.md) is the plan it serves.
+
+## The build
+
+[tools/media-driver-port.py](../../tools/media-driver-port.py) builds each project with its own
+CMake build against [the SDK](../../library/sdk.md), from a copy of the submodule that the script
+patches, and [library/media-driver](../../library/media-driver/meson.build) runs it after the SDK
+and the Mesa port. The patches are of three kinds:
+
+- Linux's build. The driver defines `__linux__` for everything it compiles, which the copy
+  drops, and gmmlib's Linux code is taken for DesktopOS's (`__desktopos__`). Neither registers
+  static destructors with `atexit`, which would run them after libva unloaded the library. The DRM
+  headers the driver carries take their types from their BSD branch and their ioctl numbers
+  from `<sys/ioctl.h>`, Linux's, as Mesa's do. Android's framebuffer device, which the decoders
+  ask for the display's size and nothing reads, is not asked. The System V semaphores the
+  earlier generations share between processes, which mlibc does not offer, are compiled but never
+  reached on the generations built here.
+- The GPU. The driver reaches it through [Mesa's Intel virtio layer](#the-intel-virtio-layer).
+- What the GPU driver allows. See [Memory](#memory) and [Synchronization](#synchronization).
+
+The driver is built for Panther Lake, whose media Wildcat Lake's is, and for Meteor, Arrow and
+Lunar Lake, since Panther Lake's code builds on theirs; the generations before them, the discrete
+GPUs, the C for Metal runtime and the tests are left out. Its shaders are the free-kernel build's,
+whose sources are open. On Panther Lake that build decodes and encodes everything the full
+build does, and leaves out the video processing that needs closed shaders: de-noising, skin-tone
+enhancement, total color control, HDR10 tone mapping and 3D lookup tables (upstream's
+[feature tables](../../external/media-driver/README.md#video-processing-features)).
+
+## The Intel virtio layer
+
+[The Mesa port](../mesa/README.md#anv) builds Mesa's Intel virtio layer, which ANV reaches the GPU
+through, a second time on its own as `/Desktop/Libraries/libintel_virtio.so`, which exports only
+its `intel_virtio_*` entry points; [intel_virtio_desktop.h](intel_virtio_desktop.h) declares them
+for the driver. The driver calls it where it would use a DRM device:
+
+- libva-desktop gives the driver no descriptor (its DRM state says `-1`), so the driver makes its
+  own, an `eventfd` that names no file, as ANV does, and connects it to the GPU service. The last
+  `vaTerminate` ends the connection and closes it.
+- Every DRM request goes through the layer, which turns xe's into the protocol's commands and
+  passes those for other descriptors, such as a dma-buf's, on to `ioctl`. The layer says the
+  device speaks xe, which the driver would otherwise learn from `DRM_IOCTL_VERSION`.
+- A buffer is mapped whole through libgpu, with no offset to ask for, and an imported buffer's
+  size comes from the GPU service, where the driver would seek to the end of the dma-buf.
+
+## Memory
+
+The GPU driver maps memory write-back for the processor and accepts only PAT indices the GPU
+snoops through ([Page tables](../../drivers/intelgpu/README.md#page-tables)), so every binding
+takes index 1, cached and one-way coherent, whatever gmmlib chose for the surface. Since Xe2
+compresses memory by the PAT index it is bound with, nothing the driver makes is compressed, and
+its feature tables for Panther Lake say so, in the driver and in what it gives gmmlib, as its
+`DISABLE_MMC` setting would. The GPU driver's compressed index
+([Compression](../../drivers/intelgpu/README.md#compression)) is not used.
+
+Buffers in the program's own memory (`VA_SURFACE_ATTRIB_MEM_TYPE_USER_PTR`) are refused, since
+the protocol does not bind them.
+
+## Synchronization
+
+The driver orders its own work by timelines, one per queue, and waits on them for
+`vaSyncSurface`. Around every submission touching a buffer it shares with another program, it
+would also read and set the dma-buf's implicit fences, which nothing on DesktopOS waits on
+([drivers/video.md](../../drivers/video.md)); the port skips that, and shared buffers are ordered
+as its own are. A program that hands a decoded surface on waits for it first, as Chromium does
+with `vaSyncSurface`.
+
+## Tests
+
+The TestSuite's `useVaapi` loads the driver on x86-64, which needs gmmlib and the layer to load,
+and runs vainfo, which must succeed where the Intel GPU driver serves a GPU
+([ports/libva](../libva/README.md#tests)). It has not run on the XPS 13 yet.
+
+The licenses of [the driver](../../external/media-driver/LICENSE.md) and of
+[gmmlib](../../external/gmmlib/LICENSE.md) are installed as `/Desktop/Licenses/media-driver` and
+`/Desktop/Licenses/gmmlib`.

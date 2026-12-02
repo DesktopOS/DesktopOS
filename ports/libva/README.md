@@ -15,8 +15,9 @@ versioned symbol; nothing on DesktopOS is versioned. The API keeps the default v
 upstream marks only its internals, hidden.
 
 libva looks for a driver named `<name>_drv_video.so` in `/Desktop/Libraries`, or in the
-directories `LIBVA_DRIVERS_PATH` lists, and reads `/etc/libva.conf` if there is one. The only
-driver is radeonsi's, which the [Mesa port](../mesa/README.md#radeonsi) builds for x86-64. Its
+directories `LIBVA_DRIVERS_PATH` lists, and reads `/etc/libva.conf` if there is one. The drivers
+are radeonsi's, which the [Mesa port](../mesa/README.md#radeonsi) builds for x86-64, and Intel's
+media driver, which [its port](../media-driver/README.md) builds for x86-64. libva's
 trace (`LIBVA_TRACE`) names threads by `pthread_self`, since upstream knows no system call for a
 thread's number here.
 
@@ -25,10 +26,12 @@ thread's number here.
 Upstream's displays are a DRM device, an X11 or Wayland connection, or a Windows adapter, each in
 a library of its own beside the core. DesktopOS's, [va_desktop.c](va_desktop.c), declared in
 [`<va/va_desktop.h>`](../../user-include/va/va_desktop.h), is `vaGetDisplayDesktop()`, with a
-display type of its own, `VA_DISPLAY_DESKTOP`. It names radeonsi as the driver when `libgpu.so`
-opens a GPU speaking the amdgpu native-context protocol, which the driver then opens itself, as RADV
-does. On a machine without one it names none, so `vaInitialize` fails without loading a driver
-that would find no GPU.
+display type of its own, `VA_DISPLAY_DESKTOP`. It names the driver by the native-context protocol
+of the GPU `libgpu.so` opens: radeonsi for amdgpu's and Intel's media driver (`iHD`) for xe's. The
+driver then opens the GPU itself, as RADV and ANV do. Its DRM state holds no descriptor (`-1`),
+which Intel's media driver takes to open its own and radeonsi does not read. On a machine with
+neither GPU it names no driver, so `vaInitialize` fails without loading one that would find no
+GPU.
 
 ## The SDK
 
@@ -40,8 +43,9 @@ the interface's, 1.24.0, as upstream's packages give it.
 
 [vainfo](../../apps/video/vainfo.cpp) reports the driver and its profiles, and creates and
 destroys a decode context for each profile the driver decodes. The TestSuite's `useVaapi` runs
-it: it must succeed where the AMD GPU driver serves a GPU, and elsewhere, as in QEMU, report no
-driver. On x86-64 the test first loads the driver, so one that cannot be loaded fails everywhere.
+it: it must succeed where the AMD or Intel GPU driver serves a GPU, and elsewhere, as in QEMU,
+report no driver. On x86-64 the test first loads both drivers, so one that cannot be loaded fails
+everywhere.
 On the laptop on 2026-11-07, in the production build of `74412625d`, vainfo ran from a Terminal
 and succeeded, radeonsi making its context on the GPU. Decoding through it is checked with
 FFmpeg (see [drivers/video.md](../../drivers/video.md#phases)).
