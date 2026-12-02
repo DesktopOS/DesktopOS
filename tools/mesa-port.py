@@ -816,13 +816,14 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "      close(dev->fd);\n      free(dev);",
         "      close(dev->fd);\n      free(dev->xe_timelines);\n      free(dev);",
     )
-    # xe's ioctls share numbers with i915's, so a context speaking xe takes the driver's own before
-    # the i915 commands see them; DRM's (syncobjs, prime, GEM_CLOSE) stay shared.
+    # xe's ioctls share numbers with i915's, so a context speaking xe takes the driver's own, those
+    # in DRM's driver range, before the i915 commands see them. DRM's own (syncobjs above the range,
+    # prime and GEM_CLOSE below it) stay shared.
     replace_once(
         virtio / "i915_virtio_ccmd.c",
         "      return ioctl(fd, cmd, req);\n   }\n",
         "      return ioctl(fd, cmd, req);\n   }\n\n"
-        "   if (dev->is_xe && _IOC_NR(cmd) >= DRM_COMMAND_BASE) {\n"
+        "   if (dev->is_xe && _IOC_NR(cmd) >= DRM_COMMAND_BASE && _IOC_NR(cmd) < DRM_COMMAND_END) {\n"
         "      errno = xe_virtio_ioctl(dev, cmd, req);\n"
         "      goto out;\n"
         "   }\n",
