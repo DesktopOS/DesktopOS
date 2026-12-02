@@ -13,9 +13,9 @@
 
 // The display buffer (DBUF) pipe A's planes get, and the watermarks that say how early each level
 // of memory power saving must wake to refill it, as Linux's skl_watermark.c computes them on
-// display 30 for one pipe with one unscaled, unrotated 32-bit plane, linear or Tile4, and the
-// cursor's fixed share. Arithmetic only, so it is tested on the build machine against the values
-// xe wrote on the XPS 13 (display_test.cpp). See drivers/intelgpu/README.md.
+// display 30 for one pipe with one unscaled, unrotated 32-bit plane, linear or Tile4, and a
+// 256-pixel ARGB cursor in its fixed share. Arithmetic only, so it is tested on the build machine
+// against the values xe wrote on the XPS 13 (display_test.cpp). See drivers/intelgpu/README.md.
 namespace desktop::intel_gpu::watermarks {
 
 inline constexpr unsigned kLevels = 6;
@@ -54,12 +54,17 @@ struct Values {
   uint32_t buffer = 0;                   // PLANE_BUF_CFG
   uint32_t minimumBuffer = 0;            // PLANE_MIN_BUF_CFG
   uint32_t cursorBuffer = 0;             // CUR_BUF_CFG
-  uint32_t linetime = 0;                 // WM_LINETIME
-  uint32_t packageC = 0;                 // LNL_PKG_C_LATENCY
-  uint32_t dbuf = 0;                     // DBUF_CTL_S0..3, MBUS joined
-  uint32_t mbus = 0;                     // MBUS_CTL's fields this sets: join, hashing, throttle
-  uint32_t mbusMask = 0;                 // which they are
-  uint32_t dbox = 0;                     // PIPE_MBUS_DBOX_CTL
+  // The cursor's, for while it is on; all zero while it is off, as xe writes them.
+  std::array<uint32_t, kLevels> cursor{}; // CUR_WM(A, 0..5)
+  uint32_t cursorTransition = 0;          // CUR_WM_TRANS
+  uint32_t cursorSagv = 0;                // CUR_WM_SAGV
+  uint32_t cursorSagvTransition = 0;      // CUR_WM_SAGV_TRANS
+  uint32_t linetime = 0;                  // WM_LINETIME
+  uint32_t packageC = 0;                  // LNL_PKG_C_LATENCY
+  uint32_t dbuf = 0;                      // DBUF_CTL_S0..3, MBUS joined
+  uint32_t mbus = 0;                      // MBUS_CTL's fields this sets: join, hashing, throttle
+  uint32_t mbusMask = 0;                  // which they are
+  uint32_t dbox = 0;                      // PIPE_MBUS_DBOX_CTL
   // The latencies, in microseconds, after Linux's adjustments, and the SAGV block time.
   std::array<uint32_t, kLevels> latencies{};
   uint32_t sagvBlock = 0;
@@ -228,19 +233,42 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   auto sagvTrans = transition(plane, sagv);
 
   // The cursor's share is what its deepest usable level needs at 256 pixels wide, and 32 blocks
-  // at least, at the DBUF's end.
+  // at least, at the DBUF's end. Its levels are the plane's kind with no automatic minimum, and
+  // those past the deepest usable one are disabled as the plane's are.
   auto cursor = parameters(kCursorWidth, picture, false);
+  std::array<Level, kLevels> cursorLevels{};
   uint32_t cursorMinimum = 0;
+  int cursorDeepest = -1;
   previous = {};
   for (unsigned level = 0; level < kLevels; ++level) {
     auto computed = compute(cursor, latency[level], previous, false);
     previous = computed;
-    if (computed.minimumDdb == kUnusable) {
+    if (!computed.enabled || (computed.minimumDdb == kUnusable)) {
       break;
     }
+    cursorLevels[level] = computed;
     cursorMinimum = computed.minimumDdb;
+    cursorDeepest = static_cast<int>(level);
   }
   auto cursorSize = std::max(32u, cursorMinimum);
+  for (auto level = static_cast<unsigned>(cursorDeepest + 1); level < kLevels; ++level) {
+    cursorLevels[level] = {.enabled = false,
+                           .autoMinimum = false,
+                           .blocks = level ? cursorLevels[level - 1].blocks : 0,
+                           .lines = level ? cursorLevels[level - 1].lines : 0,
+                           .minimumDdb = 0};
+  }
+  auto cursorTrans = cursorDeepest >= 0 ? transition(cursor, cursorLevels[0]) : Level{};
+  auto cursorSagv = cursorDeepest >= 0
+                        ? compute(cursor, values.sagvBlock ? values.sagvBlock + latency[0] : 0,
+                                  cursorLevels[0], false)
+                        : Level{};
+  auto cursorSagvTrans = cursorSagv.enabled ? transition(cursor, cursorSagv) : Level{};
+  for (auto *level : {&cursorTrans, &cursorSagv, &cursorSagvTrans}) {
+    if (!level->enabled || (level->minimumDdb > cursorSize)) {
+      *level = {.enabled = false, .autoMinimum = false, .blocks = 0, .lines = 0, .minimumDdb = 0};
+    }
+  }
 
   // The plane takes the rest: enough for the deepest level that fits, and all that is left over.
   auto size = kDbufSize - cursorSize;
@@ -273,6 +301,12 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   values.sagvTransition = encode(sagvTrans);
   values.buffer = ((planeEnd - 1) << 16) | 0;
   values.cursorBuffer = ((kDbufSize - 1) << 16) | (kDbufSize - cursorSize);
+  for (unsigned level = 0; level < kLevels; ++level) {
+    values.cursor[level] = encode(cursorLevels[level]);
+  }
+  values.cursorTransition = encode(cursorTrans);
+  values.cursorSagv = encode(cursorSagv);
+  values.cursorSagvTransition = encode(cursorSagvTrans);
   auto minimum = (levels[0].minimumDdb << 16) | sagv.minimumDdb;
   values.minimumBuffer = minimum ? (minimum | (1u << 31)) : 0;
 

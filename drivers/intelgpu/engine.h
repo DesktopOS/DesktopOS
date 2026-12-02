@@ -64,6 +64,9 @@ struct Plan {
   // The scanout surfaces' GGTT addresses and their stride.
   std::array<uint32_t, 2> surfaces{};
   uint32_t stride = 0;
+  // The cursor's two pictures' GGTT addresses, each kCursorBytes, or zero where stolen memory
+  // has no room for them.
+  std::array<uint32_t, 2> cursors{};
   // The backlight's PWM period and floor in cycles of its clock.
   uint32_t pwmPeriod = 0;
   uint32_t pwmFloor = 0;
@@ -134,6 +137,16 @@ public:
   // the pipe's interrupts taken it looks when one arrives; otherwise it polls every millisecond.
   base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
 
+  // Pipe A's cursor showing the 256-pixel picture at GGTT `address`, its top left at (x, y) on the
+  // pipe, which may lie partly off it; off where `shown` is false or none of it would be on the
+  // pipe. Taken with its watermarks at the next vertical blank, as a flip is, and pushed with
+  // variable refresh. Lighting turns it off.
+  void placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y, bool shown);
+  bool cursorOn() const { return cursorOn_; }
+
+  // Waits until the cursor scans out `address`, at most `limit`, as landed does for the plane.
+  base::Async<bool> cursorLanded(uint32_t address, std::chrono::milliseconds limit);
+
   // Takes pipe A's interrupts from now on, and the display's master with them, which the GPU's
   // interrupt carries (Interrupts::onDisplay): flip done, vblank only while a flip waits, and the
   // first underrun. The pipe's registers are in its power well, so lighting programs them again.
@@ -182,6 +195,8 @@ private:
   void resetPipeInterrupts();
   // Masks or unmasks `bits` of pipe A's, where its power well is on.
   void unmask(uint32_t bits, bool unmasked);
+  // Waits until the live address register `live` shows `address`, for landed and cursorLanded.
+  base::Async<bool> awaitLive(uint32_t live, uint32_t address, std::chrono::milliseconds limit);
   // Wakes a waiting flip at its limit, in case no interrupt does.
   base::Task watchFlips();
 
@@ -196,6 +211,8 @@ private:
   bool variable_ = false;
   // Whether the plane's watermarks are those for a tiled surface.
   bool tiled_ = false;
+  // Whether the cursor is on, with its watermarks.
+  bool cursorOn_ = false;
   // Whether flips land by interrupt, and whether pipe A's power well, with its interrupt
   // registers, is on.
   bool interrupting_ = false;

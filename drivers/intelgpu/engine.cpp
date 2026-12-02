@@ -678,8 +678,49 @@ void Engine::programPlane(const Plan &plan, const Surface &surface) {
   mmio_.write(kCursorWatermarkSagv, 0);
   mmio_.write(kCursorWatermarkSagvTransition, 0);
   mmio_.write(kCursorBuffer, plan.marks.cursorBuffer);
+  mmio_.write(kCursorControl, 0);
   mmio_.write(kCursorPosition, 0);
   mmio_.write(kCursorBase, 0);
+  cursorOn_ = false;
+}
+
+// skl_write_cursor_wm where the cursor turns on or off, then i9xx_cursor_update_arm's order:
+// CUR_CTL before CUR_POS, and CUR_BASE always, last, which arms them all, or CUR_CTL itself where
+// it turns the cursor on.
+void Engine::placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y, bool shown) {
+  auto side = static_cast<int32_t>(kCursorSide);
+  shown = shown && address && (x > -side) && (y > -side) &&
+          (x < static_cast<int32_t>(plan.timing.width)) &&
+          (y < static_cast<int32_t>(plan.timing.height));
+  if (shown != cursorOn_) {
+    const auto &marks = shown ? plan.marks : watermarks::Values{};
+    for (unsigned level = 0; level < kWatermarkLevels; ++level) {
+      mmio_.write(kCursorWatermark + 4 * level, marks.cursor[level]);
+    }
+    mmio_.write(kCursorWatermarkTransition, marks.cursorTransition);
+    mmio_.write(kCursorWatermarkSagv, marks.cursorSagv);
+    mmio_.write(kCursorWatermarkSagvTransition, marks.cursorSagvTransition);
+    mmio_.write(kCursorControl, shown ? kCursorArgb256 : 0);
+    cursorOn_ = shown;
+  }
+  uint32_t position = 0;
+  if (shown) {
+    if (x < 0) {
+      position |= kCursorXNegative;
+      x = -x;
+    }
+    if (y < 0) {
+      position |= kCursorYNegative;
+      y = -y;
+    }
+    position |= ((static_cast<uint32_t>(y) & kCursorMagnitude) << 16) |
+                (static_cast<uint32_t>(x) & kCursorMagnitude);
+  }
+  mmio_.write(kCursorPosition, position);
+  mmio_.write(kCursorBase, shown ? address : 0);
+  if (variable_) {
+    mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
+  }
 }
 
 base::Async<bool> Engine::waitVblank(std::chrono::milliseconds limit) {
@@ -837,8 +878,9 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
 base::Async<bool> Engine::darken(const Plan &plan) {
   disableDcStates();
 
-  // The plane off with its watermarks and buffer, then the backlight, waiting its delay before the
-  // PWM stops.
+  // The cursor and plane off with their watermarks and buffer, then the backlight, waiting its
+  // delay before the PWM stops.
+  placeCursor(plan, 0, 0, 0, false);
   programMarks(watermarks::Values{});
   mmio_.write(kPlaneControl, 0);
   mmio_.write(kPlaneSurface, 0);
@@ -913,8 +955,17 @@ void Engine::flip(const Plan &plan, const Surface &surface) {
 // finds the flip landed only then, with no interrupt since it began, turns interrupts off for
 // flips.
 base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds limit) {
+  co_return co_await awaitLive(kPlaneSurfaceLive, address, limit);
+}
+
+base::Async<bool> Engine::cursorLanded(uint32_t address, std::chrono::milliseconds limit) {
+  co_return co_await awaitLive(kCursorSurfaceLive, address, limit);
+}
+
+base::Async<bool> Engine::awaitLive(uint32_t live, uint32_t address,
+                                    std::chrono::milliseconds limit) {
   if (!interrupting_) {
-    co_return co_await poll(kPlaneSurfaceLive, kSurfaceMask, address, limit, 1ms);
+    co_return co_await poll(live, kSurfaceMask, address, limit, 1ms);
   }
   auto deadline = base::MonotonicClock::now() + limit;
   if (!waiting_++) {
@@ -927,7 +978,7 @@ base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds lim
   auto shown = false;
   auto late = false;
   for (;;) {
-    shown = (mmio_.read(kPlaneSurfaceLive) & kSurfaceMask) == address;
+    shown = (mmio_.read(live) & kSurfaceMask) == address;
     late = base::MonotonicClock::now() >= deadline;
     if (shown || late) {
       break;
@@ -940,11 +991,13 @@ base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds lim
     (void)flipTimer_.cancel();
   }
 
+  auto plane = live == kPlaneSurfaceLive;
   if (shown && late && (pipeInterrupts_ == interrupts)) {
-    base::logError("A flip of the panel landed with no interrupt from the pipe; polling for flips "
-                   "from now on.");
+    base::logError("The panel's %s landed with no interrupt from the pipe; polling for flips from "
+                   "now on.",
+                   plane ? "flip" : "cursor");
     interrupting_ = false;
-  } else if (shown && (pipeInterrupts_ != interrupts) && !(raised & kPipePlaneFlipDone) &&
+  } else if (plane && shown && (pipeInterrupts_ != interrupts) && !(raised & kPipePlaneFlipDone) &&
              !std::exchange(loggedVblankOnly_, true)) {
     base::logInfo("A flip of the panel landed with a vblank but no flip done interrupt.");
   }

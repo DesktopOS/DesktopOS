@@ -224,11 +224,20 @@ inline constexpr unsigned kPlanes = 5;
 inline constexpr uint32_t kCursorControl = 0x70080;
 inline constexpr uint32_t kCursorBase = 0x70084;
 inline constexpr uint32_t kCursorPosition = 0x70088;
+inline constexpr uint32_t kCursorSurfaceLive = 0x700ac; // CUR_SURFLIVE
 inline constexpr uint32_t kCursorWatermark = 0x70140;
 inline constexpr uint32_t kCursorWatermarkSagv = 0x70158;
 inline constexpr uint32_t kCursorWatermarkSagvTransition = 0x7015c;
 inline constexpr uint32_t kCursorWatermarkTransition = 0x70168;
 inline constexpr uint32_t kCursorBuffer = 0x7017c;
+// The cursor 256 by 256 in ARGB8888, premultiplied (MCURSOR_MODE_256_ARGB_AX), the only picture
+// the driver gives it; CUR_POS's signs and magnitudes.
+inline constexpr uint32_t kCursorArgb256 = 0x23;
+inline constexpr uint32_t kCursorSide = 256;
+inline constexpr uint32_t kCursorBytes = kCursorSide * kCursorSide * 4;
+inline constexpr uint32_t kCursorYNegative = 1u << 31;
+inline constexpr uint32_t kCursorXNegative = 1u << 15;
+inline constexpr uint32_t kCursorMagnitude = 0x7fff;
 inline constexpr unsigned kWatermarkLevels = 6;
 
 inline constexpr uint32_t kPlaneEnable = 1u << 31;

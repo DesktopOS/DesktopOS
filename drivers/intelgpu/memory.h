@@ -73,9 +73,9 @@ private:
 
 // The driver's half of the global GTT, the address space the GuC, the display and the engines
 // share outside any context's own: entries eight megabytes into BAR 0, one a page. The display's
-// surfaces keep the places intelgpu.cpp gives them below kFirst; buffers come from kFirst up, away
-// from the WOPCM's addresses the GuC cannot see through the GGTT (below 8 MiB) and below
-// GUC_GGTT_TOP, above which the GuC cannot reach.
+// surfaces and cursor pictures keep the places intelgpu.cpp gives them below kFirst; buffers come
+// from kFirst up, away from the WOPCM's addresses the GuC cannot see through the GGTT (below 8 MiB)
+// and below GUC_GGTT_TOP, above which the GuC cannot reach.
 class Ggtt {
 public:
   static constexpr uint32_t kFirst = 48u << 20;

@@ -117,6 +117,20 @@ landed on a vblank without its flip done. The output reports the panel's EDID an
 timing's refresh rate. The plane can also show a buffer a GPU client drew
 ([Presenting from the GPU](#presenting-from-the-gpu)) until the next `flush`.
 
+### The cursor
+
+Pipe A's cursor plane shows `Output.setCursor`'s picture, so moving the pointer redraws nothing.
+Two 256 by 256 ARGB pictures sit after the surfaces in stolen memory, at GGTT 8 MiB; where stolen
+memory has no room for them, `setCursor` answers `kNoCall` and the compositor draws the cursor,
+as it does when the driver keeps firmware's lighting. A new picture is copied, padded with
+transparent pixels, into the one the cursor is not scanning out, once an earlier change has
+landed. `moveCursor` writes CUR_POS with the hot spot taken off, then CUR_BASE, which arms both
+for the next vertical blank, and with variable refresh pushes a frame, as a flip does. The cursor
+turns on with its watermarks, which `watermarks.h` works out by xe's rules (xe kept its cursor
+plane off in the captures), and off with them where it is hidden or entirely off the pipe.
+Lighting leaves it off and the driver places it again; darkening turns it off first. The log says
+"The panel's cursor plane shows the cursor." the first time it does.
+
 ## Variable refresh
 
 G4. From display 30 the variable refresh timing generator times every frame: a frame lasts from
@@ -577,5 +591,4 @@ authenticated by the GuC, and vainfo succeeds with
   the link and memory stay busy while the picture is still.
 - Spread spectrum is off, as xe left it on the laptop.
 - A link that fails to train twice is not tried at a slower rate; the panel stays dark.
-- Only the panel. USB-C displays are G3. The cursor is the compositor's to draw, and nothing
-  converts color.
+- Only the panel. USB-C displays are G3. Nothing converts color.

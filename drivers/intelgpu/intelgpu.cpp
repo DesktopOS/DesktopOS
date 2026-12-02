@@ -107,6 +107,9 @@ constexpr uint64_t kStolenOffset = 8ull << 20;
 // away from GGTT address zero, which PLANE_SURF uses for "none".
 constexpr uint64_t kSurfaceAlignment = 64ull << 10;
 constexpr uint32_t kGgttSlot = 16u << 20;
+// The cursor's two pictures after the surfaces in stolen memory, and at this GGTT address, below
+// the first surface's.
+constexpr uint32_t kCursorGgtt = 8u << 20;
 
 // The south display's PWM counts a 38.4 MHz clock (cnp_setup_backlight's rawclk), and the VBT gives
 // its frequency.
@@ -383,7 +386,8 @@ public:
     co_return;
   }
 
-  // The cursor plane is later work; the compositor draws the cursor.
+  // Firmware's lighting is kept as it is, with no watermarks for the cursor, so the compositor
+  // draws the cursor.
   base::rpc::Handled setCursor(SetCursorContext context) override {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -439,10 +443,13 @@ private:
 // for the one before it to land.
 class OwnPanel final : public PanelOutput {
 public:
+  // `cursors` maps the cursor's two pictures where the plan has them.
   OwnPanel(base::Executor &executor, Engine &engine, Plan plan,
-           std::array<volatile uint8_t *, 2> surfaces, uint16_t level)
+           std::array<volatile uint8_t *, 2> surfaces, std::array<volatile uint8_t *, 2> cursors,
+           uint16_t level)
       : executor_(executor), engine_(engine), plan_(std::move(plan)), surfaces_(surfaces),
-        lock_(executor), landed_(executor), level_(level) {
+        cursors_(cursors), lock_(executor), cursorLock_(executor), landed_(executor),
+        level_(level) {
     layout_ = {.width = plan_.timing.width,
                .height = plan_.timing.height,
                .stride = plan_.stride,
@@ -469,6 +476,7 @@ public:
   base::Async<bool> start() {
     auto held = co_await lock_.lock();
     lit_ = co_await engine_.light(plan_, own(front_), duty(), false);
+    placeCursor();
     co_return lit_;
   }
 
@@ -498,9 +506,8 @@ public:
     auto held = co_await lock_.lock();
     co_await settle();
     suspended_ = true;
-    if (lit_) {
+    if (std::exchange(lit_, false)) {
       co_await engine_.darken(plan_);
-      lit_ = false;
     }
     co_return true;
   }
@@ -513,6 +520,7 @@ public:
       if (!lit_) {
         base::logError("The panel did not light again after the machine woke.");
       }
+      placeCursor();
     }
     co_return true;
   }
@@ -575,15 +583,15 @@ public:
     } else if (blanked != blanked_) {
       blanked_ = blanked;
       if (blanked) {
-        if (lit_) {
+        if (std::exchange(lit_, false)) {
           co_await engine_.darken(plan_);
-          lit_ = false;
         }
       } else {
         lit_ = co_await engine_.light(plan_, shownSurface(), duty(), variable_);
         if (!lit_) {
           base::logError("The panel did not light again after blanking.");
         }
+        placeCursor();
       }
     }
     context.reply();
@@ -615,15 +623,63 @@ public:
     co_return;
   }
 
-  // The cursor plane is later work; the compositor draws the cursor.
+  // The cursor is on pipe A's cursor plane where stolen memory had room for its pictures, and
+  // otherwise the compositor's to draw.
   base::rpc::Handled setCursor(SetCursorContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    if (!plan_.cursors[0]) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto parameters = context.params();
+    auto width = parameters.getWidth();
+    auto height = parameters.getHeight();
+    auto hotspotX = parameters.getHotspotX();
+    auto hotspotY = parameters.getHotspotY();
+    auto pixels = parameters.getPixels();
+    if (!width || !height || (width > kCursorSide) || (height > kCursorSide) ||
+        (pixels.size() != size_t{width} * height * 4) || (hotspotX >= width) ||
+        (hotspotY >= height)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    // Into the picture the cursor is not scanning out: the other one, once the last change has
+    // landed, so the change does not tear.
+    auto held = co_await cursorLock_.lock();
+    auto next = 1 - cursorSlot_;
+    if (engine_.cursorOn() &&
+        ((engine_.read(kCursorSurfaceLive) & kSurfaceMask) == plan_.cursors[next])) {
+      (void)co_await engine_.cursorLanded(plan_.cursors[cursorSlot_], kFlipLimit);
+    }
+    auto *to = const_cast<uint8_t *>(cursors_[next]);
+    for (uint32_t row = 0; row < kCursorSide; ++row) {
+      auto *line = to + size_t{row} * kCursorSide * 4;
+      auto copied = row < height ? size_t{width} * 4 : 0;
+      if (copied) {
+        std::memcpy(line, pixels.begin() + size_t{row} * width * 4, copied);
+      }
+      std::memset(line + copied, 0, size_t{kCursorSide} * 4 - copied);
+    }
+    firmwarefb::completeWrites();
+    cursorSlot_ = next;
+    cursorImage_ = true;
+    hotspotX_ = hotspotX;
+    hotspotY_ = hotspotY;
+    placeCursor();
+    context.reply();
   }
 
   base::rpc::Handled moveCursor(MoveCursorContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    if (!plan_.cursors[0]) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto parameters = context.params();
+    cursorX_ = parameters.getX();
+    cursorY_ = parameters.getY();
+    cursorVisible_ = parameters.getVisible();
+    placeCursor();
+    context.reply();
   }
 
   base::rpc::Handled setColor(SetColorContext context) override {
@@ -729,6 +785,22 @@ private:
     co_return true;
   }
 
+  // The cursor as last set and moved, on the screen while the panel is lit: lighting leaves it
+  // off. Its picture's hot spot is at the position moveCursor gave. Not called while the panel
+  // darkens, which lit_ already says it is.
+  void placeCursor() {
+    if (!plan_.cursors[0] || !lit_ || blanked_ || suspended_) {
+      return;
+    }
+    auto shown = cursorImage_ && cursorVisible_;
+    engine_.placeCursor(plan_, plan_.cursors[cursorSlot_],
+                        cursorX_ - static_cast<int32_t>(hotspotX_),
+                        cursorY_ - static_cast<int32_t>(hotspotY_), shown);
+    if (shown && !std::exchange(cursorAnnounced_, true)) {
+      base::logInfo("The panel's cursor plane shows the cursor.");
+    }
+  }
+
   void late() {
     ++lateFlips_;
     if ((lateFlips_ == 1) || !(lateFlips_ % 1000)) {
@@ -789,7 +861,10 @@ private:
   Engine &engine_;
   Plan plan_;
   std::array<volatile uint8_t *, 2> surfaces_;
+  std::array<volatile uint8_t *, 2> cursors_;
   base::AsyncMutex lock_;
+  // One cursor picture at a time, apart from lock_, so moving the cursor never waits for a flip.
+  base::AsyncMutex cursorLock_;
   // The client's buffer the plane shows, if it shows one, and the one flipped to and not yet seen.
   std::optional<Image> shown_;
   std::optional<InFlight> inFlight_;
@@ -807,6 +882,16 @@ private:
   bool suspended_ = false;
   bool variable_ = false;
   unsigned lateFlips_ = 0;
+  // The cursor: the picture last set, in cursors_[cursorSlot_], its hot spot, and where moveCursor
+  // last put it.
+  unsigned cursorSlot_ = 0;
+  bool cursorImage_ = false;
+  uint32_t hotspotX_ = 0;
+  uint32_t hotspotY_ = 0;
+  int32_t cursorX_ = 0;
+  int32_t cursorY_ = 0;
+  bool cursorVisible_ = false;
+  bool cursorAnnounced_ = false;
   std::vector<WatchContext> watchers_;
   display::Showing showing_;
 };
@@ -1250,6 +1335,13 @@ private:
       return std::nullopt;
     }
     plan.surfaces = {kGgttSlot, 2 * kGgttSlot};
+    if (2 * surfaceBytes + 2 * kCursorBytes <= stolenSize) {
+      plan.cursors = {kCursorGgtt, kCursorGgtt + kCursorBytes};
+    } else {
+      base::logWarning("%s: stolen memory has no room for the cursor's pictures after the "
+                       "surfaces, so the compositor draws the cursor.",
+                       name.c_str());
+    }
 
     // The backlight's PWM: firmware's period where it left one, else the VBT's frequency's.
     auto pwmHz = (panel && panel->backlight) ? panel->backlight->pwmHz : 200;
@@ -1385,6 +1477,18 @@ private:
       mappings.emplace_back(stolen + at, surfaceBytes, MemoryCache::kWriteCombining);
       surfaces[index] = mappings.back().bytes;
     }
+    std::array<volatile uint8_t *, 2> cursors{};
+    if (chosen->cursors[0]) {
+      auto at = 2 * surfaceBytes;
+      for (uint64_t page = 0; page < 2 * kCursorBytes / kPageSize; ++page) {
+        auto address =
+            ((flags & kPteDeviceMemory) ? kStolenOffset : stolen) + at + page * kPageSize;
+        mmio->write64(kGgtt + static_cast<uint32_t>((kCursorGgtt / kPageSize + page) * 8),
+                      address | flags);
+      }
+      mappings.emplace_back(stolen + at, 2 * kCursorBytes, MemoryCache::kWriteCombining);
+      cursors = {mappings.back().bytes, mappings.back().bytes + kCursorBytes};
+    }
     // ggtt_flush: the GGTT's writes out of the write buffer before the display reads them.
     mmio->write(kGfxFlush, kGfxFlushEnable);
     (void)mmio->read(kGfxFlush);
@@ -1419,7 +1523,8 @@ private:
     }
     auto refresh = chosen->timing.refreshMillihertz();
     auto minimum = chosen->variable ? chosen->variable->minimumMillihertz : 0;
-    auto own = std::make_unique<OwnPanel>(executor_, *engine, std::move(*chosen), surfaces, level);
+    auto own = std::make_unique<OwnPanel>(executor_, *engine, std::move(*chosen), surfaces, cursors,
+                                          level);
     auto *lighting = own.get();
     display::SingleOutput::Description output{
         .connector = "eDP",

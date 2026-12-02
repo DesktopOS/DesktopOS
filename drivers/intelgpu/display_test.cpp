@@ -88,6 +88,16 @@ int main() {
     checkValue("plane buffer", values.buffer, 0x0f910000);
     checkValue("plane minimum buffer", values.minimumBuffer, 0x8030005e);
     checkValue("cursor buffer", values.cursorBuffer, 0x0fff0f92);
+    // xe kept its cursor plane off in every capture, writing zeros, so the cursor's watermarks are
+    // worked out by its rules: level 0 at the 6 us read latency is 2 lines of 3 blocks, the others
+    // 33 lines at 161 us, the SAGV's 4 at 18 us. Every one fits the cursor's 110 blocks.
+    checkValue("cursor level 0", values.cursor[0], 0x80008006);
+    for (unsigned level = 1; level < watermarks::kLevels; ++level) {
+      checkValue("cursor levels 1 to 5", values.cursor[level], 0x80084063);
+    }
+    checkValue("cursor transition", values.cursorTransition, 0x80000014);
+    checkValue("cursor SAGV", values.cursorSagv, 0x8001000c);
+    checkValue("cursor SAGV transition", values.cursorSagvTransition, 0x8000001a);
     checkValue("line time", values.linetime, 0x28);
     checkValue("package C latency", values.packageC, 0xa5);
     checkValue("DBUF", values.dbuf, 0xc0450000);
@@ -111,6 +121,7 @@ int main() {
     checkValue("Tile4 plane buffer", values.buffer, 0x0f910000);
     checkValue("Tile4 plane minimum buffer", values.minimumBuffer, 0x80a100a1);
     checkValue("Tile4 cursor buffer", values.cursorBuffer, 0x0fff0f92);
+    checkValue("Tile4 cursor level 0", values.cursor[0], 0x80008006);
   }
 
   // The link xe chose: at 30 bits a pixel only 5.4 Gbps on four lanes carries the mode, which is
