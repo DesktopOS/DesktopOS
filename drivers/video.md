@@ -189,7 +189,7 @@ driver uses for its encoders' bit-rate control and parts of some decoders. The g
 they do to radeonsi; the media driver's reading and setting of shared buffers' implicit fences is
 skipped, since nothing else uses them. Chromium samples the frames through ANV, whose port
 samples P010 as RADV does ([ANV](../ports/mesa/README.md#anv)). On the XPS 13, vainfo succeeds
-with the media driver; Chromium's decoding through it has not run there yet (2026-12-02).
+with the media driver, and Chromium decodes through it (2026-12-02).
 
 ## Gaps this exposes
 
