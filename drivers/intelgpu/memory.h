@@ -11,6 +11,7 @@
 
 #include <base/device.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,9 @@ public:
   void write32(size_t offset, uint32_t value) const {
     *reinterpret_cast<volatile uint32_t *>(bytes_ + offset) = value;
   }
+  // The pages, which a client maps where the buffer is its own.
+  const base::Pageset &pages() const { return pages_; }
+
   // The device address of the page at `offset`.
   uint64_t deviceAddress(size_t offset) const {
     return addresses_[offset / 0x1000] + (offset & 0xfff);
@@ -55,6 +59,10 @@ public:
 private:
   friend class Memory;
   Ggtt *owner_ = nullptr;
+  // The device the pages were allocated for, which lets them go once the buffer goes, and whether
+  // a client's view of them is revoked first.
+  base::DeviceRef device_;
+  bool revocable_ = false;
   base::Pageset pages_;
   base::Vmar mapping_;
   uint8_t *bytes_ = nullptr;
@@ -113,6 +121,10 @@ public:
   // Pages the GPU reaches only by their device addresses, through a VM's page tables or as page
   // tables themselves, and so not in the GGTT (ggtt() is 0).
   std::unique_ptr<Buffer> allocatePages(size_t size, const char *name);
+  // A client's buffer: pages reached through its VMs only, which the driver does not map, which
+  // the client maps through a revocable view, and which are charged to `payer` (the pages are the
+  // driver's where it is null). Null after logging.
+  std::unique_ptr<Buffer> allocateClient(size_t size, const base::Process *payer);
 
   Ggtt &ggtt() { return ggtt_; }
 

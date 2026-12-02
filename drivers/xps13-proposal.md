@@ -243,7 +243,7 @@ amdgpu-shaped.
 | G5b | Built 2026-12-01, and working on the laptop the same day: the MSI and the GT's interrupt tree, the command transport's requests and the GuC's messages, the engines from the fuses and xe 7.4's rule tables for graphics 30.03 and media 30.02 (save-restore and context lists, steering, workarounds), MOCS, power gating, status pages and idle delays, the GuC's full load with the engines' register lists and workaround KLVs, its opt-in features and yield policy, SLPC within the fused range, and RC6 under the GuC ([The GT](intelgpu/README.md#the-gt)) | L |
 | G5c | Built 2026-12-01, and working on the laptop the same day: logical ring contexts, registering and scheduling them through the GuC, the golden contexts recorded on each engine class, a sequence number and user interrupt per job, a store run on every engine, and GGTT invalidation through the GuC ([Submission](intelgpu/README.md#submission)). Resets beyond the GuC's own are not built | L |
 | G6 | Built 2026-12-01, and working on the laptop the same day: VMs with their own five-level page tables, scratch pages as NULL entries, mappings with a PAT index per mapping (refusing non-coherent, reserved and compressed ones), mapping to nothing, unmapping after the VM's jobs with page-selective invalidation by ASID through both GuCs, and contexts in a VM ([Page tables](intelgpu/README.md#page-tables)). Compression after, since flat CCS needs its metadata cleared by the copy engine | L |
-| G7 | The xe native context (commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV; the compositor on the GPU, with tiled scan-out | L |
+| G7 | The xe native context (commands mirroring `DRM_IOCTL_XE_*`, answering the queries `xe-linux-query.c` recorded) and the Mesa changes for ANV; the compositor on the GPU, with tiled scan-out. Built 2026-12-01, untried on the laptop: the [GPU service library](gpuservice/README.md) shared with the AMD driver (G7a) and the driver's side of the protocol (G7b, [The xe native context](intelgpu/README.md#the-xe-native-context)). Mesa's side (G7c) and presenting (G7d) are next | L |
 | G8 | Video: HuC and GSC loading, then Intel's media driver (iHD, MIT and BSD-3) and gmmlib over the same protocol; libva-desktop's driver choice made per GPU | L-XL |
 
 xe's reports for G5 and G6: about 74 registers in the save-and-restore lists of the
@@ -399,7 +399,8 @@ Made by the user on 2026-12-01, for G5c-G8:
 - **Vulkan only.** ANV, with no iris: nothing on the system uses OpenGL.
 - **The Mesa changes** are carried as patches the port applies, the submodule unmodified.
 - **What a client may do** follows the AMD driver's rules ([gpu.md](gpu.md#client-isolation)):
-  render, compute and copy engines in G7 and video in G8; no performance counters,
+  render, compute, copy and video engines in G7 (video for Vulkan Video, which needs no
+  HuC), and what needs the HuC or GSC in G8; no performance counters,
   protected content or GSC; client memory charged to the client; a program blamed for
   repeated resets refused. The GuC resets one context, so a hang costs only its owner.
 - **Compression** follows rendering, as its own step; until then Mesa is told not to use it.

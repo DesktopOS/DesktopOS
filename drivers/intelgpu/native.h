@@ -1,0 +1,183 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   The xe native context
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "../gpuservice/backend.h"
+#include "../gpuservice/server.h"
+#include "../gpuservice/vdrm.h"
+#include "gt_setup.h"
+#include "memory.h"
+#include "queries.h"
+#include "submission.h"
+#include "vm.h"
+
+#include <deque>
+#include <gpu/xe_native.h>
+#include <map>
+#include <memory>
+#include <string>
+
+namespace desktop::intel_gpu {
+
+class Gpu;
+class XeContext;
+
+// The Intel GPU's backend of the GPU service: contexts speaking the xe native context
+// (<gpu/xe_native.h>, drivers/gpu.md#the-intel-native-context), whose VMs, exec queues and
+// buffers are the driver's, their system memory charged to the client. Presenting is not built:
+// presentTimeline is past every context's timelines, so the service refuses it.
+class XeBackend final : public gpuservice::Backend {
+public:
+  // The most timelines a context has: an exec queue on each but zero.
+  static constexpr uint32_t kTimelines = 64;
+  // How many contexts one client that is not the display's may hold.
+  static constexpr size_t kContextsPerClient = 16;
+
+  XeBackend(Gpu &gpu, gpuservice::Device &device);
+
+  ::GpuProtocol protocol() const override { return ::GpuProtocol::XE_NATIVE; }
+  uint32_t capsetVersion() const override { return 0; }
+  std::vector<uint8_t> capset() const override;
+  uint64_t apertureSize(bool display) const override;
+  uint32_t maxTimelines() const override { return kTimelines; }
+  std::vector<uint64_t> presentModifiers() const override { return {}; }
+  size_t contextsPerClient() const override { return kContextsPerClient; }
+  const char *reserved() const override { return nullptr; }
+  std::unique_ptr<gpuservice::BackendContext> createContext(const gpuservice::Client &client,
+                                                            const char *&reason) override;
+  uint32_t presentTimeline() const override { return kTimelines; }
+  base::Async<gpuservice::Presented> present(gpuservice::BackendContext &context,
+                                             gpuservice::BackendObject &object,
+                                             const gpuservice::Presentation &presentation,
+                                             std::function<void()> shown) override;
+
+  // Completes what the engines have finished on every context's timelines, and loses contexts
+  // whose queues the GuC reset: after any interrupt.
+  void retire(gpuservice::Server &server);
+
+  // What one context may hold of system memory: half the machine's, as amdgpu's GTT comes to.
+  uint64_t memoryLimit() const { return memoryLimit_; }
+
+  Gpu &gpu() { return gpu_; }
+  gpuservice::Device &device() { return device_; }
+
+private:
+  Gpu &gpu_;
+  gpuservice::Device &device_;
+  uint64_t memoryLimit_;
+};
+
+// One client's xe native context: its buffers, VMs and exec queues, and the commands that make and
+// use them.
+class XeContext final : public gpuservice::VdrmContext {
+public:
+  XeContext(XeBackend &backend, gpuservice::Client client);
+  ~XeContext() override;
+
+  bool start(const char *&reason) { return progress_.allocatePage(reason); }
+
+  const gpuservice::Progress &progress() const override { return progress_; }
+  std::string describe() const override;
+  const base::Pageset *createResponses(uint64_t size) override;
+  base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes,
+                                               uint32_t timeline) override;
+  gpuservice::BackendObject *claim(uint64_t blobId, uint64_t size) override;
+  gpuservice::BackendObject *attach(const gpuservice::BackendContext &owner,
+                                    const gpuservice::BackendObject &foreign) override;
+  const base::Pageset *view(gpuservice::BackendObject &object, MemoryCache &cache) override;
+  void release(uint32_t resourceId) override;
+  base::Async<bool> close() override;
+  void lose() override;
+
+  // Completes the finished jobs' sequences, and bans queues the GuC reset, losing the context.
+  void retire();
+
+protected:
+  uint32_t requestSize(uint32_t command) const override;
+  base::Async<int> runCommand(const gpuservice::VdrmRequest &header, const uint8_t *command,
+                              uint32_t timeline, std::optional<uint32_t> &submitted) override;
+  const std::string &owner() const override { return client_.application; }
+
+private:
+  // A buffer's memory, shared by the resources naming it (the one createBlob claimed and any
+  // attached elsewhere) and the mappings that keep it until they are unmapped. `vm` is the VM it
+  // is private to, if any, which keeps it from being shared.
+  struct ClientMemory {
+    ~ClientMemory();
+    std::unique_ptr<Buffer> buffer;
+    uint32_t vm = 0;
+    // The context whose limits it counts against, while that context lives.
+    XeContext *owner = nullptr;
+  };
+  struct Object : gpuservice::BackendObject {
+    std::shared_ptr<ClientMemory> memory;
+    uint64_t size() const override { return memory->buffer->size(); }
+  };
+  // A range of a VM: `size` bytes of a buffer from `offset`, or of nothing.
+  struct Mapping {
+    uint64_t size = 0;
+    uint64_t offset = 0;
+    std::shared_ptr<ClientMemory> memory;
+  };
+  struct VmEntry {
+    std::unique_ptr<Vm> vm;
+    // Mappings by their start, which never overlap.
+    std::map<uint64_t, Mapping> mappings;
+  };
+  struct QueueEntry {
+    uint32_t vm = 0;
+    uint32_t timeline = 0;
+    // Null for a queue of the bind class, whose submissions are binds the driver carries out.
+    std::unique_ptr<Queue> queue;
+    // Each job's sequence on the queue, and on the timeline, oldest first.
+    std::deque<std::pair<uint32_t, uint32_t>> pending;
+    bool banned = false;
+  };
+
+  desktop_xe_shared *shared() const;
+  void ban(QueueEntry &entry);
+  xe::Description description() const;
+  std::optional<std::pair<unsigned, const gt::Engine *>>
+  engine(const desktop_xe_engine &named) const;
+  int32_t engineCycles(std::span<const uint8_t> in, std::vector<uint8_t> &out);
+
+  int deviceQuery(const gpuservice::VdrmRequest &header, const uint8_t *command);
+  int gemCreate(const uint8_t *command);
+  int vmCreate(const uint8_t *command);
+  base::Async<int> vmDestroy(const uint8_t *command);
+  base::Async<int> vmBind(const gpuservice::VdrmRequest &header, const uint8_t *command,
+                          uint32_t timeline, std::optional<uint32_t> &submitted);
+  int execQueueCreate(const gpuservice::VdrmRequest &header, const uint8_t *command);
+  base::Async<int> execQueueDestroy(const uint8_t *command);
+  int execQueueGetProperty(const uint8_t *command);
+  base::Async<int> exec(const uint8_t *command, uint32_t timeline,
+                        std::optional<uint32_t> &submitted);
+
+  // Unmaps whatever lies in [address, address + size) in `entry`'s VM, keeping the parts of
+  // mappings that straddle its ends, after the VM's work so far. -errno, or 0.
+  base::Async<int> unmapRange(VmEntry &entry, uint64_t address, uint64_t size);
+  base::Async<int> retireQueue(QueueEntry &entry);
+
+  XeBackend &backend_;
+  Gpu &gpu_;
+  gpuservice::Client client_;
+  gpuservice::Progress progress_;
+  std::map<uint32_t, std::shared_ptr<ClientMemory>> unclaimed_;
+  std::map<uint32_t, std::unique_ptr<Object>> objects_;
+  std::map<uint32_t, VmEntry> vms_;
+  std::map<uint32_t, QueueEntry> queues_;
+  uint32_t nextResourceId_ = 1;
+  uint32_t nextVm_ = 1;
+  uint32_t nextQueue_ = 1;
+  uint64_t used_ = 0;
+  bool closing_ = false;
+  bool lost_ = false;
+
+  friend class XeBackend;
+};
+} // namespace desktop::intel_gpu

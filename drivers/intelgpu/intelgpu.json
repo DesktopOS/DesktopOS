@@ -3,6 +3,7 @@
   "services": ["driver.intel-gpu"],
   "devices": ["pci:8086:fd80"],
   "class": "display",
+  "presents": ["gpu"],
   "dma": 0,
   "system": ["physical-memory"],
   "priority": "above-normal"

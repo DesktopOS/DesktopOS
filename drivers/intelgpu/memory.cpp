@@ -31,10 +31,26 @@ constexpr uint32_t kGfxFlush = 0x101008;
 constexpr uint32_t kGfxFlushEnable = 1u << 0;
 } // namespace
 
+// Out of the GGTT first, then the client's view revoked and the driver's mapping gone, and then the
+// device told it is done with the pages, which are freed once nothing else holds them.
 Buffer::~Buffer() {
   if (owner_) {
     owner_->unmap(ggtt_, size_);
     owner_->release(ggtt_, size_);
+  }
+  try {
+    base::Pageset revoking;
+    if (revocable_ && pages_.valid()) {
+      revoking = pages_.duplicate(PagesetRights::kRevoke);
+    }
+    mapping_ = {};
+    if (revoking.valid()) {
+      revoking.revoke();
+    }
+    if (device_.valid() && pages_.valid()) {
+      device_.unmap(pages_.handle());
+    }
+  } catch (const std::exception &) {
   }
 }
 
@@ -108,6 +124,7 @@ std::unique_ptr<Buffer> Memory::allocate(size_t size, const char *name) {
   buffer->addresses_.resize(size / kPage);
   try {
     buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
+    buffer->device_ = device_;
   } catch (const std::exception &thrown) {
     base::logError("Could not allocate %zu KiB for the GPU's %s: %s.", size >> 10, name,
                    thrown.what());
@@ -124,6 +141,7 @@ std::unique_ptr<Buffer> Memory::allocateContiguous(size_t size, const char *name
   try {
     uint64_t address = 0;
     buffer->pages_ = device_.allocateContiguous(size, 0, address);
+    buffer->device_ = device_;
     for (size_t page = 0; page < buffer->addresses_.size(); ++page) {
       buffer->addresses_[page] = address + page * kPage;
     }
@@ -135,6 +153,26 @@ std::unique_ptr<Buffer> Memory::allocateContiguous(size_t size, const char *name
   return place(std::move(buffer), name, uncached);
 }
 
+std::unique_ptr<Buffer> Memory::allocateClient(size_t size, const base::Process *payer) {
+  size = (size + kPage - 1) & ~(kPage - 1);
+  auto buffer = std::make_unique<Buffer>();
+  buffer->size_ = size;
+  buffer->addresses_.resize(size / kPage);
+  try {
+    // Device memory comes zeroed.
+    buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data(), kPagesetRevocable);
+    buffer->device_ = device_;
+    buffer->revocable_ = true;
+    if (payer) {
+      buffer->pages_.charge(payer->handle());
+    }
+  } catch (const std::exception &thrown) {
+    base::logWarning("Could not allocate %zu KiB for a GPU client: %s.", size >> 10, thrown.what());
+    return nullptr;
+  }
+  return buffer;
+}
+
 std::unique_ptr<Buffer> Memory::allocatePages(size_t size, const char *name) {
   size = (size + kPage - 1) & ~(kPage - 1);
   auto buffer = std::make_unique<Buffer>();
@@ -142,6 +180,7 @@ std::unique_ptr<Buffer> Memory::allocatePages(size_t size, const char *name) {
   buffer->addresses_.resize(size / kPage);
   try {
     buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
+    buffer->device_ = device_;
   } catch (const std::exception &thrown) {
     base::logError("Could not allocate %zu KiB for the GPU's %s: %s.", size >> 10, name,
                    thrown.what());

@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../firmwarefb/pixels.h"
+#include "../gpuservice/connections.h"
 #include "aux.h"
 #include "dmc.h"
 #include "engine.h"
@@ -701,7 +702,9 @@ private:
   display::Showing showing_;
 };
 
-// The device: Display for the built-in panel, however it is lit.
+// The device: Display for the built-in panel, however it is lit, and the gpu device it presents,
+// served the xe native context once the GTs are up (gpuservice::Connections; callers before then
+// wait, and are turned away if the GTs do not come up).
 class Device final : public rpc::DeviceProvider::Service {
 public:
   Device(base::Executor &executor, base::Pageset registers, base::Vmar mapping,
@@ -712,9 +715,14 @@ public:
         mmio_(std::move(mmio)), engine_(std::move(engine)), mappings_(std::move(mappings)),
         panel_(std::move(panel)),
         display_(executor, *panel_, std::move(description),
-                 [this](const base::rpc::Server &caller) { panel_->forget(caller); }) {}
+                 [this](const base::rpc::Server &caller) { panel_->forget(caller); }),
+        gpuCallers_(executor) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    if (std::string_view(context.params().getClass().cStr()) == "gpu") {
+      gpuCallers_.connect(context);
+      co_return;
+    }
     auto caller = std::make_unique<rpc::Display::Server>(
         executor_, context.paramHandles.client.take(), display_);
     caller->start();
@@ -755,6 +763,7 @@ public:
                 volatile uint8_t *configuration, uint16_t deviceId, uint8_t revision) {
     if (base::commandLineOption(kGtOption) == "0") {
       base::logInfo("GPU: intelgpu.gt=0 leaves the GTs as firmware left them.");
+      gpuCallers_.gate().open(nullptr);
       return;
     }
     gpu_ = std::make_unique<Gpu>(executor_, *mmio_, std::move(access), std::move(configPages),
@@ -763,7 +772,10 @@ public:
   }
 
 private:
-  base::Task runGpu() { (void)co_await gpu_->start(); }
+  base::Task runGpu() {
+    bool started = co_await gpu_->start();
+    gpuCallers_.gate().open(started ? gpu_->server() : nullptr);
+  }
 
   base::Executor &executor_;
   base::Pageset registers_;
@@ -775,6 +787,7 @@ private:
   display::SingleOutput display_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
+  gpuservice::Connections gpuCallers_;
   std::unique_ptr<Gpu> gpu_;
 };
 
@@ -813,9 +826,12 @@ public:
       co_return;
     }
 
+    // The GPU is presented now, before the GTs come up, so that it appears with the display; until
+    // then its callers wait at the gate.
     auto pair = base::Channel::create();
     device_->start(std::move(pair.first));
     context.handles.provider = std::move(pair.second);
+    context.results().initPresents(1).set(0, "gpu");
     context.reply();
     co_return;
   }

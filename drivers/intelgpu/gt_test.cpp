@@ -12,11 +12,15 @@
 #include "guc_firmware.h"
 #include "lrc.h"
 #include "ppgtt.h"
+#include "queries.h"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <drm-uapi/xe_drm.h>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -742,6 +746,111 @@ void testPageTables() {
   equal(lrc::descriptor(0x01dbd000, true), uint64_t{0x01dbd119}, "a context descriptor in a VM");
 }
 
+// The answers xe gave on the laptop (intel-gpu-capture-20261130-085052/xe-query.txt), as dwords.
+constexpr uint32_t kGtList[] = {
+    0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0124f800, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x0003001e, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000001, 0x00000001, 0x00000000, 0x0124f800, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x0002001e, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000};
+constexpr uint32_t kEngines[] = {
+    0x00000005, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000004, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000003,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000};
+constexpr uint32_t kTopology[] = {
+    0x00010000, 0x00000010, 0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00020000, 0x00000010,
+    0x00000003, 0x00000000, 0x00000000, 0x00000000, 0x00030000, 0x00000008, 0x00000003, 0x00000000,
+    0x00050000, 0x00000008, 0x000000ff, 0x00000000, 0x00010001, 0x00000010, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00020001, 0x00000010, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00050001, 0x00000008, 0x00000000, 0x00000000};
+
+void checkAnswer(const xe::Description &description, uint32_t query,
+                 std::span<const uint32_t> expected, const char *what) {
+  int32_t error = 0;
+  auto answer = xe::answer(description, query, {}, error);
+  if (!answer || (answer->size() != expected.size_bytes()) ||
+      std::memcmp(answer->data(), expected.data(), expected.size_bytes())) {
+    std::fprintf(stderr, "FAIL: %s: %zu bytes (error %d), expected %zu\n", what,
+                 answer ? answer->size() : 0, error, expected.size_bytes());
+    ++failures;
+  }
+}
+
+// The xe native context's device queries for the laptop's GTs against what xe answered there:
+// the GTs, engines (BCS8 kept back) and topology byte for byte, CONFIG as far as it does not
+// differ by design (no flags, normal priority at most), and the firmware and refused queries.
+void testQueries() {
+  xe::Description description;
+  description.deviceId = 0xfd80;
+  description.revision = 1;
+  description.referenceClock = gt::timestampHz(0x80000014);
+  description.facts = {primaryFacts(), mediaFacts()};
+  description.euMask = 0xff;
+  auto primary = gt::setUp(primaryFacts());
+  auto media = gt::setUp(mediaFacts());
+  for (uint16_t index = 0; index < 2; ++index) {
+    for (const auto &engine : (index ? media : primary).engines) {
+      auto engineClass = xe::clientClass(engine.engineClass);
+      if (engineClass && !((engine.engineClass == gt::kClassCopy) && (engine.instance == 8))) {
+        description.engines.push_back(
+            {*engineClass, static_cast<uint16_t>(engine.logicalInstance), index});
+      }
+    }
+  }
+  description.memoryTotal = uint64_t{4} << 30;
+  description.memoryUsed = uint64_t{1} << 20;
+  std::vector<uint32_t> table = {1, 1, 1, 70, 1, 2};
+  description.hwconfig = table;
+  description.submissionVersion = (1 << 16) | (46 << 8);
+  description.maxPriority = 1;
+
+  equal(description.referenceClock, uint32_t{19200000}, "the reference clock");
+  checkAnswer(description, DRM_XE_DEVICE_QUERY_GT_LIST, kGtList, "GT_LIST");
+  checkAnswer(description, DRM_XE_DEVICE_QUERY_ENGINES, kEngines, "ENGINES");
+  checkAnswer(description, DRM_XE_DEVICE_QUERY_GT_TOPOLOGY, kTopology, "GT_TOPOLOGY");
+  constexpr uint32_t kConfig[] = {5, 0, 0x1fd80, 0, 0, 0, 0x1000, 0, 48, 0, 1, 0};
+  checkAnswer(description, DRM_XE_DEVICE_QUERY_CONFIG, kConfig, "CONFIG");
+  checkAnswer(description, DRM_XE_DEVICE_QUERY_HWCONFIG, table, "HWCONFIG");
+
+  int32_t error = 0;
+  auto regions = xe::answer(description, DRM_XE_DEVICE_QUERY_MEM_REGIONS, {}, error);
+  check(regions && (regions->size() == 8 + sizeof(drm_xe_mem_region)), "MEM_REGIONS' size");
+  if (regions && (regions->size() == 8 + sizeof(drm_xe_mem_region))) {
+    drm_xe_mem_region region{};
+    std::memcpy(&region, regions->data() + 8, sizeof(region));
+    check((region.mem_class == DRM_XE_MEM_REGION_CLASS_SYSMEM) && (region.min_page_size == 4096) &&
+              (region.total_size == description.memoryTotal) &&
+              (region.used == description.memoryUsed) && !region.cpu_visible_size,
+          "MEM_REGIONS' system memory");
+  }
+
+  drm_xe_query_uc_fw_version version{};
+  version.uc_type = XE_QUERY_UC_TYPE_GUC_SUBMISSION;
+  std::span<const uint8_t> in(reinterpret_cast<const uint8_t *>(&version), sizeof(version));
+  auto guc = xe::answer(description, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, in, error);
+  check(guc && (guc->size() == sizeof(version)), "UC_FW_VERSION answers for the GuC");
+  if (guc && (guc->size() == sizeof(version))) {
+    std::memcpy(&version, guc->data(), sizeof(version));
+    check((version.major_ver == 1) && (version.minor_ver == 46) && !version.patch_ver,
+          "the GuC's submission version");
+  }
+  version.uc_type = XE_QUERY_UC_TYPE_HUC;
+  check(!xe::answer(description, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, in, error) &&
+            (error == -ENODEV),
+        "UC_FW_VERSION for the HuC, which is not loaded");
+  check(!xe::answer(description, DRM_XE_DEVICE_QUERY_UC_FW_VERSION, {}, error) &&
+            (error == -EINVAL),
+        "UC_FW_VERSION without its input");
+  check(!xe::answer(description, DRM_XE_DEVICE_QUERY_OA_UNITS, {}, error) && (error == -EOPNOTSUPP),
+        "OA_UNITS is not offered");
+  check(!xe::answer(description, 99, {}, error) && (error == -EINVAL), "an unknown query");
+}
+
 void testHwconfig() {
   // Two of the table's entries from the laptop's, and one of two dwords.
   std::vector<uint32_t> table = {1, 1, 1, 70, 1, 2, 99, 2, 5, 6};
@@ -774,6 +883,7 @@ int main() {
   testEngines();
   testContexts();
   testPageTables();
+  testQueries();
   if (failures) {
     std::fprintf(stderr, "%d failures\n", failures);
     return EXIT_FAILURE;

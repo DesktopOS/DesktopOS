@@ -138,8 +138,18 @@ if arch == 'x86_64'
     'i2chid/i2chid.json',
   )
 
-  # The Intel GPU driver: the eDP panel, its backlight and blanking, and the GTs. See
-  # drivers/intelgpu/README.md.
+  # Mesa's headers for a native GPU context's protocol, which drivers include rather than copy so
+  # they cannot disagree with the client library on a layout. amdgpu/include holds the one header
+  # drm.h expects that mlibc names differently.
+  native_context_flags = [
+    '-I' + meson.current_source_dir() / 'amdgpu' / 'include',
+    '-I' + src_root / 'external' / 'mesa' / 'src',
+    '-I' + src_root / 'external' / 'mesa' / 'include',
+    '-I' + src_root / 'external' / 'mesa' / 'include' / 'drm-uapi',
+  ]
+
+  # The Intel GPU driver: the eDP panel, its backlight and blanking, the GTs, and the xe native
+  # context. See drivers/intelgpu/README.md.
   program_sources += {
     'IntelGpu': files(
       'intelgpu/intelgpu.cpp',
@@ -155,15 +165,18 @@ if arch == 'x86_64'
       'intelgpu/interrupts.cpp',
       'intelgpu/lrc.cpp',
       'intelgpu/memory.cpp',
+      'intelgpu/native.cpp',
       'intelgpu/phy.cpp',
       'intelgpu/ppgtt.cpp',
+      'intelgpu/queries.cpp',
       'intelgpu/submission.cpp',
       'intelgpu/vbt.cpp',
       'intelgpu/vm.cpp',
-    ),
+    ) + gpuservice_sources,
   }
-  program_schemas += {'IntelGpu': ['device', 'display', 'service_registry', 'logger']}
+  program_schemas += {'IntelGpu': ['device', 'display', 'gpu', 'service_registry', 'logger']}
   program_libraries += {'IntelGpu': ['pci']}
+  program_extra_flags += {'IntelGpu': native_context_flags}
   service_programs += ['IntelGpu']
   package_manifests += files('intelgpu/intelgpu.json')
 endif
@@ -532,11 +545,13 @@ intelgpu_gt_test = executable(
     'intelgpu/guc_firmware.cpp',
     'intelgpu/lrc.cpp',
     'intelgpu/ppgtt.cpp',
+    'intelgpu/queries.cpp',
   ),
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-DGUC_FIRMWARE="' + (meson.project_source_root() / 'firmware' / 'xe' / 'ptl_guc_70.bin') + '"',
+    '-I' + src_root / 'external' / 'mesa' / 'include',
   ] + first_party_warning_flags,
 )
 test('Intel GT arithmetic', intelgpu_gt_test)

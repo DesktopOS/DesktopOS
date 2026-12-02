@@ -4,8 +4,9 @@ The part of the [native GPU service](../gpu.md) that is the same whatever the de
 the [`Gpu`](../gpu.capnp), `GpuContext` and `GpuResource` interfaces, and the connections
 callers reach them through. A GPU driver compiles these sources in (`gpuservice_sources` in
 [drivers/meson.build](../meson.build)) and gives the service a backend for its protocol, its
-memory and its presenting. The [AMD driver](../amdgpu/README.md) is the one that does, with
-[AmdBackend](../amdgpu/backend.h); what the service does for a caller is in
+memory and its presenting. The [AMD driver](../amdgpu/README.md) does, with
+[AmdBackend](../amdgpu/backend.h), and so does the [Intel driver](../intelgpu/README.md#the-xe-native-context),
+with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
 [drivers/gpu.md](../gpu.md).
 
 ## What the service does

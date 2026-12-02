@@ -15,6 +15,7 @@ typedef struct desktop_gpu_resource desktop_gpu_resource;
 // The protocols a GPU may speak, as drivers/gpu.capnp's GpuProtocol numbers them.
 #define DESKTOP_GPU_PROTOCOL_VENUS 0
 #define DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE 1
+#define DESKTOP_GPU_PROTOCOL_XE_NATIVE 2
 
 typedef struct desktop_gpu_capabilities {
   const char *device;

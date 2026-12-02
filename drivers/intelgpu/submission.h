@@ -52,6 +52,9 @@ public:
   // queue destroyed while the GuC may still hold its context keeps its memory, which is leaked.
   base::Async<bool> retire();
 
+  // Whether the ring has room for another job.
+  bool hasRoom() const;
+
   // The last job finished, and the last submitted.
   uint32_t completed() const;
   uint32_t submitted() const { return seqno_; }
@@ -67,7 +70,7 @@ public:
 private:
   friend class Submission;
   Queue(Submission &submission, const gt::Engine &engine, Vm *vm, std::unique_ptr<Buffer> context,
-        std::unique_ptr<Buffer> seqnos, uint16_t gucId);
+        std::unique_ptr<Buffer> seqnos, uint16_t gucId, uint32_t priority);
   void writeRing(std::span<const uint32_t> dwords);
   uint32_t statusPage() const;
   uint32_t registers() const;
@@ -81,6 +84,8 @@ private:
   std::unique_ptr<Buffer> context_;
   std::unique_ptr<Buffer> seqnos_;
   uint16_t gucId_;
+  // The GuC's priority for the context (GUC_CLIENT_PRIORITY_*).
+  uint32_t priority_;
   uint32_t tail_ = 0;
   uint32_t seqno_ = 0;
   bool registered_ = false;
@@ -101,7 +106,15 @@ public:
 
   // A queue on `engine` (one of the setup's), its context made from the class's default image, or
   // from an empty one before the default is recorded. Null after logging.
-  std::unique_ptr<Queue> createQueue(const gt::Engine &engine, Vm *vm = nullptr);
+  // The GuC's priorities (GUC_CLIENT_PRIORITY_*): the driver's own queues', then those xe gives
+  // clients' high, normal and low priority queues.
+  static constexpr uint32_t kPriorityKmdHigh = 0;
+  static constexpr uint32_t kPriorityHigh = 1;
+  static constexpr uint32_t kPriorityKmdNormal = 2;
+  static constexpr uint32_t kPriorityNormal = 3;
+
+  std::unique_ptr<Queue> createQueue(const gt::Engine &engine, Vm *vm = nullptr,
+                                     uint32_t priority = kPriorityKmdHigh);
 
   // Runs `dwords` once on `engine` in `vm`: copied into pages mapped read-only at `address`, run by
   // a queue made for it, and unmapped once it finished. False after logging.

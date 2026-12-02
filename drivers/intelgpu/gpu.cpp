@@ -9,8 +9,14 @@
 #include "gpu.h"
 
 #include "gt_setup.h"
+#include "native.h"
+
+#include <drm-uapi/xe_drm.h>
 
 #include <base/log.h>
+#include <base/timer.h>
+#include <base/vmar.h>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -142,7 +148,266 @@ base::Async<bool> Gpu::start() {
   }
   base::logInfo("GPU: both GTs are set up and their GuCs manage their power (%llu interrupts).",
                 static_cast<unsigned long long>(interrupts_.interrupts()));
-  co_return co_await checkVm();
+  if (!(co_await checkVm())) {
+    co_return false;
+  }
+  // The GPU service, served to clients once the gate the device holds opens on it.
+  service_.reset(new gpuservice::Device{executor_});
+  backend_ = std::make_unique<XeBackend>(*this, *service_);
+  char name[64];
+  snprintf(name, sizeof(name), "Intel Xe3 graphics (%04x)", deviceId_);
+  server_ = std::make_unique<gpuservice::Server>(*service_, *backend_, name);
+  if (!(co_await checkNative())) {
+    server_.reset();
+    co_return false;
+  }
+  base::logInfo("GPU: serving the xe native context; each client's context may hold %llu MB of "
+                "system memory.",
+                static_cast<unsigned long long>(backend_->memoryLimit() >> 20));
+  co_return true;
+}
+
+Gpu::~Gpu() = default;
+
+namespace {
+base::Async<bool> pause(base::Executor &executor, std::chrono::microseconds duration) {
+  auto timer = base::Timer::create();
+  timer.setAfter(duration);
+  (void)co_await base::Awaitable(executor, timer.handle());
+  co_return true;
+}
+
+// Maps a pageset the driver gave out into the driver, to read and write what a client would.
+struct Mapped {
+  base::Vmar vmar;
+  uint8_t *bytes = nullptr;
+
+  bool map(const base::Pageset *pages, size_t size, MemoryCache cache = MemoryCache::kWriteBack) {
+    if (!pages) {
+      return false;
+    }
+    try {
+      vmar = base::Vmar::reserve(kCurrentAddressSpace, size);
+      bytes = reinterpret_cast<uint8_t *>(
+          vmar.map(*pages, size, MemoryPermissions::kReadWrite, cache, 0, vmar.start()));
+    } catch (const std::exception &) {
+      return false;
+    }
+    return true;
+  }
+};
+} // namespace
+
+// What a client of the xe native context does, done by the driver through the backend before any
+// client can: the engines queried, a VM, two buffers made and bound, a queue on rcs0 and one on
+// vcs0, each running a batch that stores a value through the VM, and the values read back, then
+// all of it taken down. Its commands are framed and answered as a client's are.
+base::Async<bool> Gpu::checkNative() {
+  constexpr size_t kResponses = 16384;
+  constexpr uint64_t kTarget = 0x0000'0001'0000'0000;
+  constexpr uint64_t kBatch = 0x0000'0002'0000'0000;
+  const char *reason = nullptr;
+  auto created = backend_->createContext({}, reason);
+  if (!created) {
+    base::logError("GPU: no xe native context for the check: %s.", reason ? reason : "unknown");
+    co_return false;
+  }
+  auto &context = static_cast<XeContext &>(*created);
+  const auto *responsePages = context.createResponses(kResponses);
+  Mapped responses;
+  if (!responses.map(responsePages, kResponses)) {
+    co_return false;
+  }
+  auto *answers = responses.bytes + sizeof(desktop_xe_shared);
+  uint32_t seqno = 0;
+  bool passed = true;
+  const char *failed = nullptr;
+
+  // Sends one command, its answer of `answerSize` bytes to the response memory's start.
+  auto send = [&](std::vector<uint8_t> command, size_t answerSize,
+                  uint32_t timeline) -> base::Async<std::optional<uint32_t>> {
+    auto *header = reinterpret_cast<desktop_xe_request *>(command.data());
+    header->len = static_cast<uint32_t>(command.size());
+    header->seqno = ++seqno;
+    header->rsp_off = 0;
+    std::memset(answers, 0, answerSize);
+    uint32_t length = static_cast<uint32_t>(answerSize);
+    std::memcpy(answers, &length, sizeof(length));
+    co_return co_await context.execute(command, timeline);
+  };
+  auto request = [](uint32_t cmd, size_t size) {
+    std::vector<uint8_t> bytes(size);
+    reinterpret_cast<desktop_xe_request *>(bytes.data())->cmd = cmd;
+    return bytes;
+  };
+  auto result = [&] { return reinterpret_cast<desktop_xe_result *>(answers)->ret; };
+
+  // The engines a client sees.
+  auto query = request(DESKTOP_XE_DEVICE_QUERY, sizeof(desktop_xe_device_query));
+  reinterpret_cast<desktop_xe_device_query *>(query.data())->query = DRM_XE_DEVICE_QUERY_ENGINES;
+  reinterpret_cast<desktop_xe_device_query *>(query.data())->size = 4096;
+  auto engines =
+      (co_await send(query, sizeof(desktop_xe_device_query_response) + 4096, 0)) && !result()
+          ? reinterpret_cast<desktop_xe_device_query_response *>(answers)->total_size
+          : 0;
+
+  // A VM, and a buffer for the values and one for the batches, bound in it.
+  auto vmCreate = request(DESKTOP_XE_VM_CREATE, sizeof(desktop_xe_vm_create));
+  reinterpret_cast<desktop_xe_vm_create *>(vmCreate.data())->flags =
+      DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE;
+  uint32_t vm = 0;
+  if ((co_await send(vmCreate, sizeof(desktop_xe_vm_create_response), 0)) && !result()) {
+    vm = reinterpret_cast<desktop_xe_vm_create_response *>(answers)->vm_id;
+  }
+  std::array<gpuservice::BackendObject *, 2> objects{};
+  for (uint32_t blob = 1; blob <= 2; ++blob) {
+    auto gem = request(DESKTOP_XE_GEM_CREATE, sizeof(desktop_xe_gem_create));
+    auto &create = *reinterpret_cast<desktop_xe_gem_create *>(gem.data());
+    create.size = 4096;
+    create.placement = 1;
+    create.blob_id = blob;
+    create.cpu_caching = DRM_XE_GEM_CPU_CACHING_WB;
+    if ((co_await send(gem, sizeof(desktop_xe_gem_create_response), 0)) && !result()) {
+      objects[blob - 1] = context.claim(blob, 4096);
+    }
+  }
+  if (!engines || !vm || !objects[0] || !objects[1]) {
+    failed = "a query, VM or buffer";
+  }
+
+  Mapped target;
+  Mapped batches;
+  MemoryCache cache{};
+  if (!failed && (!target.map(context.view(*objects[0], cache), 4096, cache) ||
+                  !batches.map(context.view(*objects[1], cache), 4096, cache))) {
+    failed = "mapping the buffers";
+  }
+  if (!failed) {
+    // Two batches, each storing its own value at its own place.
+    for (uint32_t index = 0; index < 2; ++index) {
+      std::vector<uint32_t> batch;
+      lrc::storeThroughVm(batch, kTarget + index * 8, 0x5e570000 | index);
+      batch.push_back(lrc::kBatchBufferEnd);
+      std::memcpy(batches.bytes + index * 64, batch.data(), batch.size() * 4);
+    }
+    auto bind =
+        request(DESKTOP_XE_VM_BIND, sizeof(desktop_xe_vm_bind) + 2 * sizeof(desktop_xe_bind_op));
+    auto &binding = *reinterpret_cast<desktop_xe_vm_bind *>(bind.data());
+    binding.vm_id = vm;
+    binding.num_binds = 2;
+    binding.ops[0] = {.res_id = objects[0]->resourceId,
+                      .pat_index = 1,
+                      .range = 4096,
+                      .addr = kTarget,
+                      .op = DRM_XE_VM_BIND_OP_MAP};
+    binding.ops[1] = {.res_id = objects[1]->resourceId,
+                      .pat_index = 1,
+                      .range = 4096,
+                      .addr = kBatch,
+                      .op = DRM_XE_VM_BIND_OP_MAP};
+    if (!(co_await send(bind, sizeof(desktop_xe_result), 0)) || result()) {
+      failed = "binding the buffers";
+    }
+  }
+
+  // A queue on rcs0 and one on vcs0, each running its batch.
+  std::array<std::pair<uint32_t, uint32_t>, 2> queues{};
+  constexpr desktop_xe_engine kEngines[] = {
+      {.engine_class = DRM_XE_ENGINE_CLASS_RENDER, .engine_instance = 0, .gt_id = 0},
+      {.engine_class = DRM_XE_ENGINE_CLASS_VIDEO_DECODE, .engine_instance = 0, .gt_id = 1}};
+  for (uint32_t index = 0; (index < 2) && !failed; ++index) {
+    auto create = request(DESKTOP_XE_EXEC_QUEUE_CREATE,
+                          sizeof(desktop_xe_exec_queue_create) + sizeof(desktop_xe_engine));
+    auto &queue = *reinterpret_cast<desktop_xe_exec_queue_create *>(create.data());
+    queue.vm_id = vm;
+    queue.width = 1;
+    queue.num_placements = 1;
+    queue.priority = 1;
+    queue.instances[0] = kEngines[index];
+    if (!(co_await send(create, sizeof(desktop_xe_exec_queue_create_response), 0)) || result()) {
+      failed = "creating a queue";
+      break;
+    }
+    auto created = *reinterpret_cast<desktop_xe_exec_queue_create_response *>(answers);
+    queues[index] = {created.exec_queue_id, created.timeline};
+    auto run = request(DESKTOP_XE_EXEC, sizeof(desktop_xe_exec));
+    auto &exec = *reinterpret_cast<desktop_xe_exec *>(run.data());
+    exec.exec_queue_id = created.exec_queue_id;
+    exec.num_batch_buffer = 1;
+    exec.address = kBatch + index * 64;
+    auto sequence = co_await send(run, 0, created.timeline);
+    if (!sequence) {
+      failed = "submitting a batch";
+      break;
+    }
+    // Its completion on the progress page, as a client waits for it.
+    for (unsigned wait = 0; wait < 1000; ++wait) {
+      context.retire();
+      if (static_cast<int32_t>(context.progress().page().completed[created.timeline] - *sequence) >=
+          0) {
+        break;
+      }
+      (void)co_await pause(executor_, std::chrono::milliseconds(1));
+    }
+    uint32_t found = 0;
+    std::memcpy(&found, target.bytes + index * 8, sizeof(found));
+    if (found != (0x5e570000 | index)) {
+      base::logError("GPU: the xe native context's batch on %s stored %08x, not %08x (timeline "
+                     "%u at %u of %u).",
+                     index ? "vcs0" : "rcs0", found, 0x5e570000 | index, created.timeline,
+                     context.progress().page().completed[created.timeline], *sequence);
+      passed = false;
+    }
+  }
+
+  // Taken down as a client would: queues, then the mappings, then everything with the context.
+  for (auto [queue, timeline] : queues) {
+    if (queue) {
+      auto destroy = request(DESKTOP_XE_EXEC_QUEUE_DESTROY, sizeof(desktop_xe_exec_queue_destroy));
+      reinterpret_cast<desktop_xe_exec_queue_destroy *>(destroy.data())->exec_queue_id = queue;
+      (void)co_await send(destroy, sizeof(desktop_xe_result), 0);
+    }
+  }
+  target = {};
+  batches = {};
+  responses = {};
+  (void)co_await context.close();
+  if (failed) {
+    base::logError("GPU: the xe native context failed its check at %s.", failed);
+    co_return false;
+  }
+  if (passed) {
+    base::logInfo("GPU: an xe native context ran batches on rcs0 and vcs0 through VM %u, as a "
+                  "client would (%u bytes of engines).",
+                  vm, engines);
+  }
+  co_return passed;
+}
+
+uint32_t Gpu::submissionVersion() const {
+  auto version = firmware_->submissionVersion;
+  return (guc::versionMajor(version) << 16) | (guc::versionMinor(version) << 8) |
+         guc::versionPatch(version);
+}
+
+// Its upper half before and after the lower, read again if the lower wrapped between.
+std::optional<uint64_t> Gpu::timestamp(unsigned gt, const gt::Engine &engine) {
+  auto &which = gt ? media_ : primary_;
+  auto domains = Gt::kDomainGt | engine.domain;
+  if (!which.wake(domains)) {
+    return std::nullopt;
+  }
+  uint32_t upper = 0;
+  uint32_t lower = 0;
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    upper = which.read(gt::ringTimestampUpper(engine.base));
+    lower = which.read(gt::ringTimestamp(engine.base));
+    if (which.read(gt::ringTimestampUpper(engine.base)) == upper) {
+      break;
+    }
+  }
+  which.release(domains);
+  return (uint64_t{upper} << 32) | lower;
 }
 
 // One VM with scratch pages, as Mesa makes them, used by every engine of both GTs: each writes
@@ -291,6 +556,8 @@ bool Gpu::readFacts(Gt &gt) {
     facts.fuse3 = gt.read(gt::kMirrorFuse3);
     facts.fuse4 = gt.read(gt::kFuse4);
     facts.l3BankEnable = gt.read(gt::kL3BankEnable);
+    euMask_ = gt.read(gt::kEuEnable);
+    referenceClock_ = gt::timestampHz(gt.read(gt::kRpmConfig0));
     // dss_per_group: the hardware configuration's maximum subslices over its maximum slices, or
     // xe's fallback where either is missing.
     uint32_t slices = 0;
@@ -446,27 +713,30 @@ bool Gpu::setUp(Gt &gt) {
   return done;
 }
 
+// Each source to its GuC or its GT's submission; then, once clients are served, what the engines
+// finished and the queues the GuC reset reach their contexts.
 void Gpu::onInterrupt(const Interrupts::Source &source) {
-  if (source.engineClass == Interrupts::kClassOther) {
-    if ((source.instance == Interrupts::kInstancePrimaryGuc) && primaryGuc_) {
-      primaryGuc_->interrupt(source.bits);
-      return;
-    }
-    if ((source.instance == Interrupts::kInstanceMediaGuc) && mediaGuc_) {
-      mediaGuc_->interrupt(source.bits);
-      return;
-    }
-  }
   // The media GT's engines are the decode and enhancement ones.
   auto media = (source.engineClass == gt::kClassVideoDecode) ||
                (source.engineClass == gt::kClassVideoEnhance);
-  if ((source.engineClass != Interrupts::kClassOther) && submissions_[media ? 1 : 0]) {
+  if (source.engineClass == Interrupts::kClassOther) {
+    if ((source.instance == Interrupts::kInstancePrimaryGuc) && primaryGuc_) {
+      primaryGuc_->interrupt(source.bits);
+    } else if ((source.instance == Interrupts::kInstanceMediaGuc) && mediaGuc_) {
+      mediaGuc_->interrupt(source.bits);
+    } else if (loggedEngineInterrupts_++ < kLoggedEngineInterrupts) {
+      base::logInfo("GPU: an interrupt from class %u instance %u, bits %04x.", source.engineClass,
+                    source.instance, source.bits);
+    }
+  } else if (submissions_[media ? 1 : 0]) {
     submissions_[media ? 1 : 0]->engineInterrupt(source.engineClass, source.instance, source.bits);
-    return;
-  }
-  if (loggedEngineInterrupts_++ < kLoggedEngineInterrupts) {
+  } else if (loggedEngineInterrupts_++ < kLoggedEngineInterrupts) {
     base::logInfo("GPU: an interrupt from class %u instance %u, bits %04x.", source.engineClass,
                   source.instance, source.bits);
+  }
+  if (backend_ && server_) {
+    backend_->retire(*server_);
+    server_->retired();
   }
 }
 } // namespace desktop::intel_gpu

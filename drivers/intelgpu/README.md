@@ -4,7 +4,8 @@
 (`8086:fd80`, display version 30.02): its display, the built-in eDP panel, which the driver
 lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)) with variable
 refresh (G4), its backlight and blanking; and its GTs (G5), set up with their GuCs scheduling and
-managing their power ([The GT](#the-gt)). It runs nothing on the GPU's engines yet.
+managing their power ([The GT](#the-gt)), and the device is also a GPU programs draw with
+through the [xe native context](#the-xe-native-context) (G7), though Mesa does not speak it yet.
 
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
@@ -369,6 +370,41 @@ GuC's busy and retry answers. Requests over the command transport carry a fence 
 repeats; the GuC's interrupt has its messages read, and a request whose answer is overdue (a
 second) has them read anyway, logging whether the answer had arrived without an interrupt.
 
+### The xe native context
+
+[native.cpp](native.cpp) is the driver's backend of the [GPU service library](../gpuservice/README.md):
+the device is also `gpu/N` (its manifest `presents` `gpu`), and a client's context speaks the
+[xe native context](../gpu.md#the-intel-native-context), for which the driver plays xe's part.
+
+- Queries are answered from what the driver read of the GTs ([queries.cpp](queries.cpp)). The host
+  test checks GT_LIST, ENGINES and GT_TOPOLOGY against xe's answers on the laptop byte for byte,
+  and CONFIG against xe's values. ENGINE_CYCLES reads the engine's timestamp register between two
+  reads of the clock asked for.
+- A buffer is pages of system memory charged to the client and mapped write-back, whichever CPU
+  caching it asked for; mappings refuse the PAT indices the GPU does not snoop through, so the
+  processor's caches stay coherent. A context may hold half the machine's memory, which is also
+  the aperture the service reports.
+- A VM is one of the driver's [VMs](#page-tables), with an ASID of its own. A mapping holds its
+  buffer's memory until it is unmapped, so a buffer released while mapped lasts until then.
+- An exec queue is a [queue](#submission) in its VM on the first engine its placements name that
+  clients are offered, which is every engine but bcs8: xe keeps the last copy engine for migrating
+  pages on a fault. Its GuC priority is the one xe gives the DRM priority asked for; a client may
+  ask for normal at most, the display for high. A queue of the bind class runs nothing: its binds
+  are done when answered.
+- Queues take timelines from 1 to 63, the lowest free. A job completes on its timeline once its
+  finishing sequence number has passed, which the driver checks after each of the GPU's
+  interrupts. A queue the GuC reset is banned, in the shared header as well, and its context is
+  lost.
+- Destroying a queue, or closing its context, waits up to 5 seconds for its jobs before the GuC
+  forgets its context. Closing then takes down the VMs and the buffers no other context holds.
+
+Before serving it, the driver runs a context through the backend as a client would: it queries
+the engines, makes a VM and two buffers and binds them, runs a batch on rcs0 and one on vcs0 that
+each store a value through the VM, reads the values back, and closes the context. The log shows
+"GPU: an xe native context ran batches on rcs0 and vcs0 through VM 1, as a client would (N bytes
+of engines)", then "GPU: serving the xe native context; each client's context may hold N MB of
+system memory." A failure names the step or the value a batch stored, and the GPU is not served.
+
 ### On the laptop
 
 Both GTs come up this way on the laptop. After the display's lines the log shows: "GPU: graphics
@@ -394,8 +430,9 @@ batch through the GuC: rcs0 in 141 us, bcs0 in 85 us, ..." after SLPC (vcs0 and 
 
 - **G2 and G4 are untried on the laptop.** QEMU has no Intel GPU; the host tests
   check the arithmetic against xe's values, and the sequences follow its trace.
-- Only the driver's own queues run (G7 adds programs'). Mappings are 4 KiB pages, without 64 KiB
-  or huge pages, and without compression. A hung context
+- Mesa does not speak the xe native context yet, so no program runs on the GPU, and nothing is
+  presented from it. Mappings are 4 KiB pages, without 64 KiB or huge pages, and without
+  compression. A hung context
   is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
   GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
   registers at a hang, and its log is off.

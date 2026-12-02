@@ -154,6 +154,12 @@ bool idleDelay(uint32_t current, uint32_t maxCount, uint32_t timestampPicosecond
 // The crystal clock RPM_CONFIG0 names, as the timestamp's period in picoseconds (xe_gt_clock).
 inline constexpr uint32_t kRpmConfig0 = 0xd00;
 uint32_t timestampPicoseconds(uint32_t rpmConfig0);
+// The same as a frequency in Hz, which xe reports as a GT's reference clock.
+uint32_t timestampHz(uint32_t rpmConfig0);
+
+// An engine's timestamp (RING_TIMESTAMP and its upper half), from its base.
+constexpr uint32_t ringTimestamp(uint32_t base) { return base + 0x358; }
+constexpr uint32_t ringTimestampUpper(uint32_t base) { return base + 0x35c; }
 
 // The global MOCS (GLOB_MOCS, 16 entries from 0x4000), as xe_mocs_init writes Xe2's table, and
 // the index its uncached entry has, which the GuC and the engines' defaults use.
@@ -180,6 +186,8 @@ constexpr uint32_t computeDssEnable(unsigned n) { return 0x9144 + n * 4; }
 inline constexpr uint32_t kMirrorFuse3 = 0x9118;
 inline constexpr uint32_t kL3BankEnable = 0x9130;
 inline constexpr uint32_t kFuse4 = 0x9114; // XEHP_FUSE4
+// XELP_EU_ENABLE: the EUs each DSS has, a SIMD16 EU a bit from Xe2 (load_eu_mask).
+inline constexpr uint32_t kEuEnable = 0x9134;
 inline constexpr uint32_t kMediaEngineFuses = 0x9140;
 // The engines present, as masks of instances.
 uint32_t computeEngines(const Facts &facts);

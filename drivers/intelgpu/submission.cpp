@@ -38,13 +38,13 @@ constexpr uint32_t kContextDisable = 0;
 constexpr uint32_t kContextEnable = 1;
 constexpr uint32_t kRegistrationKmd = 1u << 0; // CONTEXT_REGISTRATION_FLAG_KMD, type normal
 
-// The context policies xe gives a kernel queue: the KMD's high priority, a 1 ms time slice and
-// a 640 ms preemption timeout (each engine class's defaults), and no frequency request.
+// The context policies xe gives a queue: its priority (the KMD's high one for the driver's own), a
+// 1 ms time slice and a 640 ms preemption timeout (each engine class's defaults), and no
+// frequency request.
 constexpr uint16_t kPolicyExecutionQuantum = 0x2001;
 constexpr uint16_t kPolicyPreemptionTimeout = 0x2002;
 constexpr uint16_t kPolicyPriority = 0x2003;
 constexpr uint16_t kPolicyFrequency = 0x2005;
-constexpr uint32_t kPriorityKmdHigh = 0;
 constexpr uint32_t kTimesliceMicroseconds = 1000;
 constexpr uint32_t kPreemptionTimeoutMicroseconds = 640 * 1000;
 
@@ -80,9 +80,10 @@ const char *className(unsigned engineClass) {
 } // namespace
 
 Queue::Queue(Submission &submission, const gt::Engine &engine, Vm *vm,
-             std::unique_ptr<Buffer> context, std::unique_ptr<Buffer> seqnos, uint16_t gucId)
+             std::unique_ptr<Buffer> context, std::unique_ptr<Buffer> seqnos, uint16_t gucId,
+             uint32_t priority)
     : submission_(submission), engine_(engine), vm_(vm), layout_(lrc::layout(engine.engineClass)),
-      context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId) {
+      context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId), priority_(priority) {
   if (vm_) {
     vm_->queues_.push_back(this);
   }
@@ -110,6 +111,8 @@ uint32_t Queue::registers() const {
 }
 
 uint32_t Queue::completed() const { return seqnos_->read32(lrc::kSeqno); }
+
+bool Queue::hasRoom() const { return seqno_ - completed() < kMaxJobsInFlight; }
 
 bool Queue::finished(uint32_t seqno) const {
   return static_cast<int32_t>(completed() - seqno) >= 0;
@@ -186,7 +189,7 @@ std::optional<uint32_t> Queue::submit(uint64_t batch) {
                                static_cast<uint32_t>(desc),
                                static_cast<uint32_t>(desc >> 32)};
     uint32_t policies[] = {kActionUpdateContextPolicies,          gucId_,
-                           guc::klv(kPolicyPriority, 1),          kPriorityKmdHigh,
+                           guc::klv(kPolicyPriority, 1),          priority_,
                            guc::klv(kPolicyExecutionQuantum, 1),  kTimesliceMicroseconds,
                            guc::klv(kPolicyPreemptionTimeout, 1), kPreemptionTimeoutMicroseconds,
                            guc::klv(kPolicyFrequency, 1),         0};
@@ -309,7 +312,8 @@ void Submission::release(Queue &queue) {
   }
 }
 
-std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm) {
+std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm,
+                                               uint32_t priority) {
   auto engineClass = engine.engineClass;
   auto layout = lrc::layout(engineClass);
   auto context = memory_.allocate(layout.size, "context");
@@ -352,7 +356,7 @@ std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm)
     id = nextId_++;
   }
   auto queue = std::unique_ptr<Queue>(
-      new Queue(*this, engine, vm, std::move(context), std::move(seqnos), id));
+      new Queue(*this, engine, vm, std::move(context), std::move(seqnos), id, priority));
   // A new context's ring starts by allowing arbitration.
   uint32_t start[] = {lrc::arbitrationEnable()};
   queue->writeRing(start);

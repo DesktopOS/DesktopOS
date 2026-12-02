@@ -188,7 +188,9 @@ only as `ENOMEM`.
 
 ## The Intel native context
 
-Proposal, being built as G7 of [the XPS 13's plan](xps13-proposal.md); nothing below runs yet.
+The [Intel GPU driver](intelgpu/README.md#the-xe-native-context) serves the `xeNative` protocol,
+[`<gpu/xe_native.h>`](../user-include/gpu/xe_native.h); the Mesa side, which lets ANV speak it, is
+not ported yet (G7 of [the XPS 13's plan](xps13-proposal.md)), so no program uses it.
 Mesa's Intel native context speaks only i915's interface, which never supported Xe3, so ANV
 needs a protocol shaped like xe's (`drm-uapi/xe_drm.h`). A community one exists
 ([xe-native-context-enablement](https://github.com/cmspam/xe-native-context-enablement)); it was
@@ -198,7 +200,8 @@ here keeps its shape: the client chooses GPU addresses, commands mirror `DRM_IOC
 exec queue is a timeline, and buffers are blobs.
 
 - **Capset.** `virgl_renderer_capset_drm` with a DesktopOS context type of its own and the PCI
-  identity, plus the protocol's version, which the client checks. `GpuProtocol` gains `xeNative`.
+  identity, plus the protocol's version, which the client checks, and how many exec queues a
+  context may hold.
 - **Commands**, each with a response the client checks against what it asked for:
   - `DEVICE_QUERY` with the query's input (`ENGINE_CYCLES`'s engine and clock, `UC_FW_VERSION`'s
     type) and an offset, so an answer larger than the response memory comes in parts. The
@@ -211,18 +214,19 @@ exec queue is a timeline, and buffers are blobs.
   - `EXEC_QUEUE_CREATE` (placements on one engine class, priority, and the bind class for sparse
     binding), answered with the queue and its timeline; `EXEC_QUEUE_DESTROY`; and the ban
     property, also kept in the shared page.
-  - `VM_BIND` of maps, NULL maps and unmaps, with xe's PAT rules ([Page tables](intelgpu/README.md#page-tables));
-    on timeline 0 it is done when answered, on a bind queue's timeline it runs in that queue's
-    order. User pointers are refused.
-  - `EXEC` of one batch, or none, on its queue's timeline.
+  - `VM_BIND` of maps, NULL maps and unmaps, with xe's PAT rules ([Page tables](intelgpu/README.md#page-tables)),
+    on timeline 0 or a bind queue's timeline. Either way it is done when answered, since the
+    driver waits for the VM's jobs before unmapping. User pointers are refused.
+  - `EXEC` of one batch, or none, on its queue's timeline. It has no answer: a batch that cannot
+    be submitted fails the submission, and a job the GPU could not finish bans its queue.
 - **Synchronization** needs nothing of the protocol: syncobjs stay in the client, as for the AMD
   context, and ride submissions as their dependencies and completions. ANV uses no user fences.
 
 The `Gpu` service around a protocol, the connections, contexts, resources, sharing, attaching,
 timelines and progress pages, the vdrm framing and response memory, and the charging of memory to
 clients, is the same for both drivers. It is the [native GPU service library](gpuservice/README.md),
-which the AMD driver serves through a backend of its own; the Intel driver is to give it one for
-this protocol, its memory and its presenting.
+which each driver serves through a backend of its own. The Intel driver's presents nothing yet:
+its `presentTimeline` is past every context's timelines, so the service refuses presenting.
 
 ## VirtioGpu's service
 

@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../gpuservice/backend.h"
+#include "../gpuservice/server.h"
 #include "gt.h"
 #include "gt_setup.h"
 #include "guc.h"
@@ -22,9 +24,12 @@
 #include <base/vmar.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace desktop::intel_gpu {
+
+class XeBackend;
 
 // The GPU beside the display: its two GTs, their GuCs, the memory they share and the interrupt
 // they report through, brought up after the panel is lit so the screen never waits for them. G5
@@ -37,9 +42,33 @@ public:
       base::Vmar configMapping, volatile uint8_t *configuration, uint16_t deviceId,
       uint8_t revision);
 
+  ~Gpu();
+
   // Brings the GTs up as far as the driver goes, logging each step and stopping at the first that
-  // fails. Nothing the display does depends on it.
+  // fails, and then serves clients the xe native context. Nothing the display does depends on it.
   base::Async<bool> start();
+
+  // The GPU service, once start has succeeded, or null.
+  gpuservice::Server *server() { return server_.get(); }
+
+  // What the xe native context needs of the GTs once they run.
+  base::Executor &executor() { return executor_; }
+  Memory &memory() { return memory_; }
+  const std::array<gt::Facts, 2> &facts() const { return facts_; }
+  const std::array<gt::Setup, 2> &setups() const { return setups_; }
+  Submission &submission(unsigned gt) { return *submissions_[gt]; }
+  std::vector<Guc *> gucs() { return {primaryGuc_.get(), mediaGuc_.get()}; }
+  uint32_t nextAsid() { return nextAsid_++; }
+  std::span<const uint32_t> hwconfig() const { return primaryGuc_->hwconfig(); }
+  // The GuC's submission interface version, major << 16 | minor << 8 | patch.
+  uint32_t submissionVersion() const;
+  uint16_t deviceId() const { return deviceId_; }
+  uint8_t revision() const { return revision_; }
+  // The GT timestamp's frequency in Hz, and the primary GT's EUs per DSS.
+  uint32_t referenceClock() const { return referenceClock_; }
+  uint32_t euMask() const { return euMask_; }
+  // `engine`'s 64-bit timestamp (RING_TIMESTAMP), read with its domains awake, on GT `gt`.
+  std::optional<uint64_t> timestamp(unsigned gt, const gt::Engine &engine);
 
 private:
   base::Async<bool> loadMinimal(Gt &gt, Guc &guc);
@@ -48,6 +77,7 @@ private:
   bool readFacts(Gt &gt);
   void enableEngineInterrupts(Gt &gt);
   base::Async<bool> checkVm();
+  base::Async<bool> checkNative();
   void onInterrupt(const Interrupts::Source &source);
 
   base::Executor &executor_;
@@ -75,6 +105,12 @@ private:
   std::array<std::unique_ptr<Submission>, 2> submissions_;
   // The next VM's address space ID; xe hands them out from 1.
   uint32_t nextAsid_ = 1;
+  uint32_t referenceClock_ = 0;
+  uint32_t euMask_ = 0;
+  // The GPU service and its backend, once both GTs run.
+  std::unique_ptr<gpuservice::Device> service_;
+  std::unique_ptr<XeBackend> backend_;
+  std::unique_ptr<gpuservice::Server> server_;
   // Each engine's hardware status page, which RING_HWS_PGA names.
   std::vector<std::unique_ptr<Buffer>> statusPages_;
   unsigned loggedEngineInterrupts_ = 0;

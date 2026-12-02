@@ -790,6 +790,20 @@ uint32_t timestampPicoseconds(uint32_t rpmConfig0) {
   }
 }
 
+uint32_t timestampHz(uint32_t rpmConfig0) {
+  switch ((rpmConfig0 >> 3) & 0x7) {
+  case 0:
+    return 12000000;
+  case 1:
+  case 2:
+    return 19200000;
+  case 3:
+    return 12500000;
+  default:
+    return 0;
+  }
+}
+
 size_t contextSize(unsigned engineClass) {
   switch (engineClass) {
   case kClassRender:
