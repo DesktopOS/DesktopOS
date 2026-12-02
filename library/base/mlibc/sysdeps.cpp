@@ -140,7 +140,9 @@ namespace mlibc {
 // stack protector check is one of the ways here (mlibc's __stack_chk_fail), and a smashed stack is
 // not something to report as an ordinary exit status.
 void Sysdeps<LibcPanic>::operator()() {
-  sysdep<LibcLog>("!!! mlibc panic !!!");
+  constexpr const char kPanic[] = "!!! mlibc panic !!!";
+  desktop::base::logToPort(desktop::base::LogLevel::kFatal, desktop::base::logTag(), kPanic,
+                           sizeof(kPanic) - 1);
   __builtin_trap();
 }
 
@@ -150,8 +152,10 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
   // panics and the allocator, where calling into the RPC stack is the least trustworthy option.
   //
   // Formatted like every other line, since a panic that does not name the program cannot be acted
-  // on. logToPort applies no filter, so everything mlibc prints appears.
-  desktop::base::logToPort(desktop::base::LogLevel::kFatal, desktop::base::logTag(), message,
+  // on. logToPort applies no filter, so everything mlibc prints appears. A warning, since most of
+  // it is mlibc noting what it does not fully support; a panic's reason comes through here too, and
+  // the panic's own line above follows it as fatal.
+  desktop::base::logToPort(desktop::base::LogLevel::kWarning, desktop::base::logTag(), message,
                            strlen(message));
 }
 
