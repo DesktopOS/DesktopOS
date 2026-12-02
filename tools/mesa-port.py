@@ -1004,6 +1004,19 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "   device->fd = open(physical_device->path, O_RDWR | O_CLOEXEC);",
         "   device->fd = anv_desktop_open_node();",
     )
+    # A view format ANV cannot use, which add_image_view_format already skips, makes an image's
+    # compression check call isl with ISL_FORMAT_UNSUPPORTED, which isl asserts against; without
+    # assertions it reads as not compressible. Chromium's GPU process lists one where compression is
+    # offered.
+    replace_once(
+        vulkan / "anv_image.c",
+        "                            aspect, vk_tiling);\n\n"
+        "      if (!isl_formats_are_ccs_e_compatible(devinfo, format, view_format))",
+        "                            aspect, vk_tiling);\n\n"
+        "      if (view_format == ISL_FORMAT_UNSUPPORTED)\n"
+        "         return false;\n\n"
+        "      if (!isl_formats_are_ccs_e_compatible(devinfo, format, view_format))",
+    )
     # ANV presents into windows, as RADV does.
     replace_once(
         vulkan / "anv_instance.c",

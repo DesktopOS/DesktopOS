@@ -154,6 +154,10 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   (`compressed_pat`, 16) in place of Mesa's non-coherent 9 and 11; where the capset names none,
   the port turns compression off as `INTEL_DEBUG=noccs` does
   ([Compression](../../drivers/intelgpu/README.md#compression)).
+- Mesa is built with assertions on. ANV's check of whether an image's view formats allow
+  compression passes isl a view format ANV cannot use, which isl asserts against, where the rest
+  of ANV skips one; ANGLE lists such a format for some of Chromium's shared images. The port skips
+  it there too, so the image is not compressed, as a build without assertions decides.
 - Each of ANV's state pools keeps its table in a 1 GiB anonymous file, mapped again at each size
   the table grows to so that entries read through an older mapping stay valid. Without
   `memfd_create`, Mesa would make the file in `/tmp`, whose
