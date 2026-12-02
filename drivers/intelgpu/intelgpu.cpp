@@ -654,6 +654,13 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
+  bool takeInterrupts() override {
+    engine_.takeInterrupts();
+    return true;
+  }
+
+  void displayInterrupt() override { engine_.interrupt(); }
+
   base::Async<bool> release(const void *owner) override {
     auto held = co_await lock_.lock();
     co_await settle();

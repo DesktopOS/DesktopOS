@@ -19,6 +19,8 @@
 #include <base/async.h>
 #include <base/clock.h>
 #include <base/executor.h>
+#include <base/timer.h>
+#include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
 #include <display/edid.h>
@@ -128,8 +130,18 @@ public:
   // from `plan`.
   void flip(const Plan &plan, const Surface &surface);
 
-  // Waits until the plane scans out `address`, at most `limit`. False if it did not by then.
+  // Waits until the plane scans out `address`, at most `limit`. False if it did not by then. With
+  // the pipe's interrupts taken it looks when one arrives; otherwise it polls every millisecond.
   base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
+
+  // Takes pipe A's interrupts from now on, and the display's master with them, which the GPU's
+  // interrupt carries (Interrupts::onDisplay): flip done, vblank only while a flip waits, and the
+  // first underrun. The pipe's registers are in its power well, so lighting programs them again.
+  void takeInterrupts();
+
+  // What the display raised, read and acknowledged as gen11_display_irq_handler does, waking a
+  // flip that waits.
+  void interrupt();
 
   // The backlight's duty cycle, while lit.
   void setDuty(uint32_t duty);
@@ -165,6 +177,13 @@ private:
   static uint32_t stride(const Surface &surface);
   static uint32_t control(const Surface &surface);
   base::Async<bool> waitVblank(std::chrono::milliseconds limit);
+  // Pipe A's interrupt registers as gen8_irq_power_well_post_enable and _pre_disable leave them.
+  void enablePipeInterrupts();
+  void resetPipeInterrupts();
+  // Masks or unmasks `bits` of pipe A's, where its power well is on.
+  void unmask(uint32_t bits, bool unmasked);
+  // Wakes a waiting flip at its limit, in case no interrupt does.
+  base::Task watchFlips();
 
   base::Executor &executor_;
   const Mmio &mmio_;
@@ -177,5 +196,20 @@ private:
   bool variable_ = false;
   // Whether the plane's watermarks are those for a tiled surface.
   bool tiled_ = false;
+  // Whether flips land by interrupt, and whether pipe A's power well, with its interrupt
+  // registers, is on.
+  bool interrupting_ = false;
+  bool pipePowered_ = false;
+  // Pipe A's interrupts unmasked now, flips waiting, and what pipe A raised since the first of
+  // them began.
+  uint32_t unmasked_ = 0;
+  unsigned waiting_ = 0;
+  uint32_t raised_ = 0;
+  // How many times the display named pipe A.
+  uint64_t pipeInterrupts_ = 0;
+  base::Waiters pipeRaised_{executor_};
+  base::Timer flipTimer_;
+  base::Waiters flipTimerArmed_{executor_};
+  bool loggedVblankOnly_ = false;
 };
 } // namespace desktop::intel_gpu

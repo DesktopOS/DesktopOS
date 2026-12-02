@@ -204,6 +204,9 @@ inline constexpr unsigned kSwFlagCount = 4;
 inline constexpr uint32_t kMasterTileInterrupt = 0x190008; // DG1_MSTR_TILE_INTR
 inline constexpr uint32_t kMasterTileEnable = 1u << 31;
 inline constexpr uint32_t kGraphicsMaster = 0x190010; // GFX_MSTR_IRQ
+// The graphics master's bit for the display, whose own tree the display engine walks from
+// kDisplayInterruptControl (registers.h).
+inline constexpr uint32_t kDisplayInterrupt = 1u << 16; // DISPLAY_IRQ
 constexpr uint32_t gtInterruptDword(unsigned bank) { return 0x190018 + bank * 4; }
 inline constexpr uint32_t kRenderCopyInterruptEnable = 0x190030;
 inline constexpr uint32_t kVcsVecsInterruptEnable = 0x190034;
@@ -246,6 +249,4 @@ inline constexpr uint16_t kGucSoftware0 = 1u << 0;
 // The PCU's and GU_MISC's interrupt blocks: ISR, IMR, IIR, IER from each base.
 inline constexpr uint32_t kPcuInterrupts = 0x444e0;
 inline constexpr uint32_t kGuMiscInterrupts = 0x444f0;
-// The display's master enable (GEN11_DISPLAY_INT_CTL).
-inline constexpr uint32_t kDisplayInterruptControl = 0x44200;
 } // namespace desktop::intel_gpu::gt

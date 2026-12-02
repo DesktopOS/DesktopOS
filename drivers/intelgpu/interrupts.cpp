@@ -57,8 +57,8 @@ bool Interrupts::start(base::DeviceRef access, volatile uint8_t *configuration) 
       (void)mmio_.read(block + 8);
     }
   }
-  // The display engine is polled; its interrupts stay latched in its own registers.
-  mmio_.write(gt::kDisplayInterruptControl, 0);
+  // The display's master off until the display enables it (Presenting::takeInterrupts).
+  mmio_.write(reg::kDisplayInterruptControl, 0);
   // dg1_irq_reset_mstr: the graphics master's status last, so nothing below latches it again.
   mmio_.write(gt::kGraphicsMaster, ~0u);
 
@@ -102,9 +102,9 @@ base::Task Interrupts::pump() {
   }
 }
 
-// dg1_irq_handler and gt_irq_handler for the one tile: the master off while the sources are read
-// and acknowledged, then the kernel's object, then the master on again, which sends another
-// message at once if anything arrived meanwhile.
+// dg1_irq_handler, gt_irq_handler and, through onDisplay, xe_display_irq_handler for the one tile:
+// the master off while the sources are read and acknowledged, then the kernel's object, then the
+// master on again, which sends another message at once if anything arrived meanwhile.
 void Interrupts::handle() {
   mmio_.write(gt::kMasterTileInterrupt, 0);
   auto tile = mmio_.read(gt::kMasterTileInterrupt);
@@ -145,6 +145,9 @@ void Interrupts::handle() {
                            .bits = static_cast<uint16_t>(identity)});
       }
       mmio_.write(gt::gtInterruptDword(bank), dword);
+    }
+    if ((master & gt::kDisplayInterrupt) && onDisplay) {
+      onDisplay();
     }
   }
   interrupt_.acknowledge();

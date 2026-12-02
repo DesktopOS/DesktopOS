@@ -43,6 +43,14 @@ public:
   // surface first if something is. Always true.
   virtual base::Async<bool> release(const void *owner) = 0;
 
+  // Enables the display's interrupts, which the GPU's carries once its own are running, and
+  // answers whether it did. Before then, and where this answers false, the display polls.
+  virtual bool takeInterrupts() { return false; }
+
+  // Reads and acknowledges what the display raised, from the GPU's interrupt handler with its
+  // master off. Called only after takeInterrupts answered true.
+  virtual void displayInterrupt() {}
+
 protected:
   ~Presenting() = default;
 };

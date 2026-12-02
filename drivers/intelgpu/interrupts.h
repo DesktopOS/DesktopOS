@@ -22,8 +22,8 @@ namespace desktop::intel_gpu {
 // The GPU's one message interrupt and the tree of registers behind it, walked as xe's
 // dg1_irq_handler walks it for the one tile: the master tile register, the graphics master, and
 // the GT's two banks of interrupt bits, each bit's source named by an identity register. The GT's
-// engines and both GuCs report through it; the display's interrupts are kept out of it, since the
-// display engine is polled.
+// engines and both GuCs report through it, and so does the display, whose own registers onDisplay
+// reads.
 class Interrupts {
 public:
   // An interrupt's source, from its identity: an engine class and instance, and the bits that
@@ -48,6 +48,10 @@ public:
 
   // Called on the executor for each source an interrupt names, after it is acknowledged.
   std::function<void(const Source &)> onSource;
+  // Called from the handler, with the master off, when the graphics master names the display: it
+  // reads and acknowledges the display's own tree, which start left disabled
+  // (GEN11_DISPLAY_INT_CTL), so it is called only once the display has enabled it.
+  std::function<void()> onDisplay;
 
   uint64_t interrupts() const { return interrupts_; }
 

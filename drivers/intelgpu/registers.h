@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -113,6 +114,26 @@ inline constexpr uint32_t kScalerPosition = 0x68170;
 inline constexpr uint32_t kScalerSize = 0x68174;
 inline constexpr uint32_t kScanline = 0x70000;   // PIPEDSL
 inline constexpr uint32_t kFrameCount = 0x70040; // PIPE_FRMCOUNT
+// Pipe A's interrupts (GEN8_DE_PIPE_IRQ_REGS): what is raised now, what may latch into the
+// identity register, what latched, and what of that interrupts. In the pipe's power well.
+inline constexpr uint32_t kPipeInterruptStatus = 0x44400;
+inline constexpr uint32_t kPipeInterruptMask = 0x44404;
+inline constexpr uint32_t kPipeInterruptIdentity = 0x44408;
+inline constexpr uint32_t kPipeInterruptEnable = 0x4440c;
+inline constexpr uint32_t kPipeVblank = 1u << 0;        // GEN8_PIPE_VBLANK
+inline constexpr uint32_t kPipePlaneFlipDone = 1u << 3; // GEN9_PIPE_PLANE1_FLIP_DONE
+inline constexpr uint32_t kPipeUnderrun = 1u << 31;     // GEN8_PIPE_FIFO_UNDERRUN
+// The display's master (GEN11_DISPLAY_INT_CTL): its enable, and pipe A's identity pending.
+inline constexpr uint32_t kDisplayInterruptControl = 0x44200;
+inline constexpr uint32_t kDisplayInterruptEnable = 1u << 31;
+inline constexpr uint32_t kDisplayPipeA = 1u << 16;
+// The display's other interrupt blocks, each ISR, IMR, IIR and IER from its base, which firmware
+// may leave enabled: the DE port's, DE misc's, the PICA's (Type-C hotplug) and the south
+// display's. Transcoder A's PSR block has only a mask and an identity.
+inline constexpr std::array<uint32_t, 4> kOtherInterruptBlocks = {0x44440, 0x44460, 0x16fe50,
+                                                                  0xc4000};
+inline constexpr uint32_t kPsrInterruptMask = 0x60814;
+inline constexpr uint32_t kPsrInterruptIdentity = 0x60818;
 
 // Transcoder A.
 inline constexpr uint32_t kTranscoderHtotal = 0x60000;

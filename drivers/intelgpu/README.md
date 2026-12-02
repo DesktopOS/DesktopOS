@@ -102,7 +102,18 @@ Callers draw into a pageset of packed XRGB8888. `flush` copies the rectangles fl
 surface was last shown into the surface not on the screen, writes the plane's surface address,
 which the plane takes at the next vertical blank, and answers once the plane's live address shows
 it, so nothing tears and a caller drawing a frame per flush draws one per refresh. A flip not
-scanned out within 100 ms is logged. The output reports the panel's EDID and its preferred
+scanned out within 100 ms is logged.
+
+The live address is read every millisecond until the GPU's interrupt runs
+([The GT](#the-gt), step 5). From then on the display's interrupts arrive through it, and a flip
+looks once and then at each interrupt of pipe A's: flip done and, while a flip waits, vblank, as
+xe enables them on the laptop, which also enables the pipe's underrun, reported once per
+lighting. Taking them resets the display's other interrupt blocks, as xe's probe does, since
+firmware leaves some enabled. The pipe's registers are in its power well, so lighting programs
+them again and darkening clears them first. A timer wakes a flip still waiting at 100 ms; one
+found landed only then, with no interrupt from the pipe meanwhile, is logged and flips go back
+to polling. The log says "The panel's flips land by interrupt." once they do, and, once, if a flip
+landed on a vblank without its flip done. The output reports the panel's EDID and its preferred
 timing's refresh rate. The plane can also show a buffer a GPU client drew
 ([Presenting from the GPU](#presenting-from-the-gpu)) until the next `flush`.
 
@@ -231,10 +242,11 @@ alone.
    mapped at PAT index 3, uncached, as xe maps them.
 5. It takes the GPU's one MSI ([interrupts.cpp](interrupts.cpp)), first resetting the interrupt
    tree as `xe_irq_reset` does: every GT source disabled and masked, the PCU's and GU_MISC's
-   blocks too, and the display's master enable off, since the display engine is polled. Each
-   interrupt is walked as `dg1_irq_handler` walks it: the master tile register off, the graphics
-   master, each bank's bits and the identity of each, then the master on again. The GuCs report
-   as class "other", instances 0 and 16.
+   blocks too, and the display's master enable off until the display takes its interrupts
+   ([Presentation](#presentation)). Each interrupt is walked as `dg1_irq_handler` walks it: the
+   master tile register off, the graphics master, each bank's bits and the identity of each, the
+   display's when the master names it, then the master on again. The GuCs report as class
+   "other", instances 0 and 16.
 6. For each GT in turn, the GuC's first load, as `xe_guc_min_load_for_hwconfig` makes it
    ([guc.cpp](guc.cpp)):
    - The WOPCM's GuC part must be locked, as the XPS 13's firmware leaves it (6 MiB for the

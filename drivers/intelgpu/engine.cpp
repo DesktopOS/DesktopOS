@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <base/log.h>
 #include <base/timer.h>
+#include <utility>
 
 // The order of every sequence here is xe's on the XPS 13, as the trace of its probe recorded it
 // (drivers/xps13-proposal.md, Display and GPU), and the register fields are Linux's i915 and xe
@@ -334,6 +335,7 @@ bool Engine::initialize(const dmc::Firmware *firmware, const watermarks::Values 
   if (!enableWell(kWell1, kFuse1, "first") || !enableWell(kWellA, kFuseA, "pipe A")) {
     return false;
   }
+  pipePowered_ = true;
   if (!vcoKhz()) {
     base::logError("The display's CD clock PLL is off; this driver does not start it.");
     return false;
@@ -700,6 +702,9 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
   if (!enableWell(kWellA, kFuseA, "pipe A")) {
     co_return false;
   }
+  if (!std::exchange(pipePowered_, true) && interrupting_) {
+    enablePipeInterrupts();
+  }
   co_await powerAux();
   enablePipeDmc(true);
 
@@ -878,6 +883,10 @@ base::Async<bool> Engine::darken(const Plan &plan) {
   phy_.disablePll();
   enablePipeDmc(false);
   mmio_.modify(kAuxControl, kAuxPowerRequest, 0);
+  if (interrupting_) {
+    resetPipeInterrupts();
+  }
+  pipePowered_ = false;
   disableWell(kWellA, "pipe A");
   allowDc6();
   co_return true;
@@ -899,8 +908,160 @@ void Engine::flip(const Plan &plan, const Surface &surface) {
   }
 }
 
+// With interrupts, looked for once at the start and again at each flip done or vblank, the
+// vblank's unmasked only while a flip waits. The timer wakes a wait at its limit, and one that
+// finds the flip landed only then, with no interrupt since it began, turns interrupts off for
+// flips.
 base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds limit) {
-  co_return co_await poll(kPlaneSurfaceLive, kSurfaceMask, address, limit, 1ms);
+  if (!interrupting_) {
+    co_return co_await poll(kPlaneSurfaceLive, kSurfaceMask, address, limit, 1ms);
+  }
+  auto deadline = base::MonotonicClock::now() + limit;
+  if (!waiting_++) {
+    raised_ = 0;
+    unmask(kPipeVblank, true);
+  }
+  flipTimer_.setAfter(limit);
+  flipTimerArmed_.notify();
+  auto interrupts = pipeInterrupts_;
+  auto shown = false;
+  auto late = false;
+  for (;;) {
+    shown = (mmio_.read(kPlaneSurfaceLive) & kSurfaceMask) == address;
+    late = base::MonotonicClock::now() >= deadline;
+    if (shown || late) {
+      break;
+    }
+    co_await pipeRaised_;
+  }
+  auto raised = raised_;
+  if (!--waiting_) {
+    unmask(kPipeVblank, false);
+    (void)flipTimer_.cancel();
+  }
+
+  if (shown && late && (pipeInterrupts_ == interrupts)) {
+    base::logError("A flip of the panel landed with no interrupt from the pipe; polling for flips "
+                   "from now on.");
+    interrupting_ = false;
+  } else if (shown && (pipeInterrupts_ != interrupts) && !(raised & kPipePlaneFlipDone) &&
+             !std::exchange(loggedVblankOnly_, true)) {
+    base::logInfo("A flip of the panel landed with a vblank but no flip done interrupt.");
+  }
+  co_return shown;
+}
+
+void Engine::takeInterrupts() {
+  if (interrupting_) {
+    return;
+  }
+  // gen11_display_irq_reset: the master off, then every block firmware may have left enabled
+  // masked, disabled and cleared, as xe's probe on the XPS 13 does. The other pipes' wells are
+  // off.
+  mmio_.write(kDisplayInterruptControl, 0);
+  mmio_.write(kPsrInterruptMask, ~0u);
+  mmio_.write(kPsrInterruptIdentity, ~0u);
+  if (pipePowered_) {
+    resetPipeInterrupts();
+  }
+  for (auto block : kOtherInterruptBlocks) {
+    mmio_.write(block + 4, ~0u);
+    (void)mmio_.read(block + 4);
+    mmio_.write(block + 0xc, 0);
+    for (unsigned clear = 0; clear < 2; ++clear) {
+      mmio_.write(block + 8, ~0u);
+      (void)mmio_.read(block + 8);
+    }
+  }
+
+  flipTimer_ = base::Timer::create();
+  executor_.spawn(watchFlips());
+  interrupting_ = true;
+  if (pipePowered_) {
+    enablePipeInterrupts();
+  }
+  base::logInfo("The panel's flips land by interrupt.");
+}
+
+// gen8_irq_power_well_post_enable for pipe A, and gen11_de_irq_postinstall's master on: flip done,
+// vblank and underrun enabled, as xe enables them on the XPS 13, and flip done and underrun
+// unmasked, with the vblank too while a flip waits.
+void Engine::enablePipeInterrupts() {
+  for (unsigned clear = 0; clear < 2; ++clear) {
+    mmio_.write(kPipeInterruptIdentity, ~0u);
+    (void)mmio_.read(kPipeInterruptIdentity);
+  }
+  unmasked_ = kPipePlaneFlipDone | kPipeUnderrun | (waiting_ ? kPipeVblank : 0);
+  mmio_.write(kPipeInterruptEnable, kPipeVblank | kPipePlaneFlipDone | kPipeUnderrun);
+  mmio_.write(kPipeInterruptMask, ~unmasked_);
+  (void)mmio_.read(kPipeInterruptMask);
+  mmio_.write(kDisplayInterruptControl, kDisplayInterruptEnable);
+}
+
+// gen8_irq_power_well_pre_disable for pipe A: masked, disabled and cleared before its well goes
+// off.
+void Engine::resetPipeInterrupts() {
+  mmio_.write(kPipeInterruptMask, ~0u);
+  (void)mmio_.read(kPipeInterruptMask);
+  mmio_.write(kPipeInterruptEnable, 0);
+  for (unsigned clear = 0; clear < 2; ++clear) {
+    mmio_.write(kPipeInterruptIdentity, ~0u);
+    (void)mmio_.read(kPipeInterruptIdentity);
+  }
+  unmasked_ = 0;
+}
+
+void Engine::unmask(uint32_t bits, bool unmasked) {
+  auto wanted = unmasked ? (unmasked_ | bits) : (unmasked_ & ~bits);
+  if (!pipePowered_ || (wanted == unmasked_)) {
+    return;
+  }
+  unmasked_ = wanted;
+  mmio_.write(kPipeInterruptMask, ~unmasked_);
+}
+
+// gen11_display_irq_handler for pipe A: the master off while the pipe's identity is read and
+// cleared, then on again.
+void Engine::interrupt() {
+  auto control = mmio_.read(kDisplayInterruptControl);
+  mmio_.write(kDisplayInterruptControl, 0);
+  uint32_t raised = 0;
+  if ((control & kDisplayPipeA) && pipePowered_) {
+    raised = mmio_.read(kPipeInterruptIdentity);
+    if (raised) {
+      mmio_.write(kPipeInterruptIdentity, raised);
+    }
+  }
+  mmio_.write(kDisplayInterruptControl, kDisplayInterruptEnable);
+  if (!raised) {
+    return;
+  }
+
+  ++pipeInterrupts_;
+  raised_ |= raised;
+  if (raised & kPipeUnderrun) {
+    // As Linux reports an underrun: once, until the pipe is lit again.
+    unmask(kPipeUnderrun, false);
+    base::logError("Pipe A underran: its plane's buffer emptied while it scanned out %08x. Not "
+                   "reported again until it is next lit.",
+                   mmio_.read(kPlaneSurfaceLive) & kSurfaceMask);
+  }
+  if (raised & (kPipeVblank | kPipePlaneFlipDone)) {
+    pipeRaised_.notify();
+  }
+}
+
+base::Task Engine::watchFlips() {
+  for (;;) {
+    auto status = co_await base::Awaitable(executor_, flipTimer_.handle());
+    if (status != SystemCallError::kSuccess) {
+      base::logError("The panel's flip timer failed with %ld.", static_cast<long>(status));
+      co_return;
+    }
+    // Signaled until armed again, which a wait does before it can need the timer.
+    pipeRaised_.notify();
+    co_await flipTimerArmed_;
+  }
 }
 
 void Engine::setDuty(uint32_t duty) { mmio_.write(kPwmDuty, duty); }

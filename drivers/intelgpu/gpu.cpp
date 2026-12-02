@@ -81,6 +81,7 @@ Gpu::Gpu(base::Executor &executor, const Mmio &mmio, Presenting &display, base::
     });
   }
   interrupts_.onSource = [this](const Interrupts::Source &source) { onInterrupt(source); };
+  interrupts_.onDisplay = [this] { display_.displayInterrupt(); };
 }
 
 base::Async<bool> Gpu::start() {
@@ -138,6 +139,9 @@ base::Async<bool> Gpu::start() {
   interruptsStarted_ = interrupts_.start(access_, configuration_);
   if (!interruptsStarted_) {
     base::logError("GPU: going on without interrupts; each request to a GuC will take a second.");
+  } else {
+    // The display's too, whatever becomes of the GTs, so its flips need not be polled for.
+    (void)display_.takeInterrupts();
   }
 
   primaryGuc_ = std::make_unique<Guc>(executor_, primary_, memory_, *firmware_, *image_, deviceId_,
