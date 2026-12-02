@@ -543,7 +543,9 @@ pass, including a sync file passed from one device's submission to another's (20
 Compression's start logs "GPU: flat CCS is set up; clients may compress. Clearing a 64 KB
 buffer's took 415 us.", and with compression offered the compositor on the GPU, `vkpresent`,
 `vkwindow`, Quake3 and Chromium show what they should, the compositor presenting compressed Tile4
-("GPU: the panel shows Compositor's buffers, compressed Tile4.", 2026-12-02).
+("GPU: the panel shows Compositor's buffers, compressed Tile4.", 2026-12-02). The HuC runs,
+authenticated by the GuC, and vainfo succeeds with
+[Intel's media driver](../../ports/media-driver/README.md) (2026-12-02).
 
 ## Limitations
 

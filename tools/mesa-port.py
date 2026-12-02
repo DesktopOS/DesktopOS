@@ -1068,6 +1068,15 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "         return false;\n\n"
         "      if (!isl_formats_are_ccs_e_compatible(devinfo, format, view_format))",
     )
+    # P010, the format 10-bit video decodes into, is sampled through a YCbCr conversion, as NV12 is
+    # and as Chromium's GPU process samples a frame VA-API decoded. Upstream offers it only to
+    # Vulkan Video; its planes are the R16 and R16G16 that 16-bit YCbCr formats sample, with the
+    # conversion's range taken from its 10 bits.
+    replace_once(
+        vulkan / "anv_formats.c",
+        "   ycbcr_fmt(VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, 2, false, true,",
+        "   ycbcr_fmt(VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, 2, true, true,",
+    )
     # ANV presents into windows, as RADV does.
     replace_once(
         vulkan / "anv_instance.c",

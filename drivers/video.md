@@ -187,7 +187,9 @@ libva-desktop names whichever driver serves the machine's GPU, so programs need 
 own for it. The [Intel GPU driver](intelgpu/README.md#the-huc) loads the HuC, which the media
 driver uses for its encoders' bit-rate control and parts of some decoders. The gaps below apply as
 they do to radeonsi; the media driver's reading and setting of shared buffers' implicit fences is
-skipped, since nothing else uses them. None of it has run on the XPS 13 yet (2026-12-02).
+skipped, since nothing else uses them. Chromium samples the frames through ANV, whose port
+samples P010 as RADV does ([ANV](../ports/mesa/README.md#anv)). On the XPS 13, vainfo succeeds
+with the media driver; Chromium's decoding through it has not run there yet (2026-12-02).
 
 ## Gaps this exposes
 

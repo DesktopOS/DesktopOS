@@ -167,6 +167,10 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   [limit](../../services/files.md#temporary-files) counts a file's whole length, so a device's
   tables would pass it. The port reserves the whole range in memory instead, whose pages are
   allocated on demand, and the table never moves.
+- P010, the format 10-bit video decodes into, can be sampled through a YCbCr conversion, as NV12
+  can, which Chromium's GPU process needs for a frame [Intel's media
+  driver](../media-driver/README.md) decoded. Upstream offers P010 only to Vulkan Video. Its planes
+  are sampled as R16 and R16G16, and Mesa's conversion takes the range from its 10 bits.
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
 
 The layer is built a second time on its own, as `libintel_virtio.so`, for

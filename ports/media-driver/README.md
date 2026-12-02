@@ -77,7 +77,7 @@ with `vaSyncSurface`.
 
 The TestSuite's `useVaapi` loads the driver on x86-64, which needs gmmlib and the layer to load,
 and runs vainfo, which must succeed where the Intel GPU driver serves a GPU
-([ports/libva](../libva/README.md#tests)). It has not run on the XPS 13 yet.
+([ports/libva](../libva/README.md#tests)). On the XPS 13 vainfo succeeds with it (2026-12-02).
 
 The licenses of [the driver](../../external/media-driver/LICENSE.md) and of
 [gmmlib](../../external/gmmlib/LICENSE.md) are installed as `/Desktop/Licenses/media-driver` and
