@@ -1077,6 +1077,34 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "   ycbcr_fmt(VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, 2, false, true,",
         "   ycbcr_fmt(VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, 2, true, true,",
     )
+    # From Xe2 compression is the memory's, by the PAT index it is bound with, and its metadata is
+    # in flat CCS rather than in planes of the image, so a compressed modifier's planes are the
+    # format's. An image of NV12 or P010 imported with one, as Chromium's GPU process imports a
+    # frame Intel's media driver decoded (I915_FORMAT_MOD_4_TILED_LNL_CCS), is compressed plane by
+    # plane as a single-plane image is, where ANV otherwise keeps multi-planar images uncompressed
+    # for a sampler bug in the clear state Xe2's CCS no longer has.
+    replace_once(
+        vulkan / "anv_formats.c",
+        "      if (isl_drm_modifier_has_aux(isl_mod_info->modifier)) {\n         return false;\n      }\n",
+        "      if (isl_drm_modifier_has_aux(isl_mod_info->modifier) && devinfo->ver < 20) {\n"
+        "         return false;\n      }\n",
+    )
+    image = vulkan / "anv_image.c"
+    replace_once(
+        image,
+        "   if (mod_has_aux) {\n      assert(image->n_planes == 1);\n",
+        "   if (mod_has_aux) {\n      assert(image->n_planes == 1 || devinfo->ver >= 20);\n",
+    )
+    replace_once(
+        image,
+        "      if (image->n_planes != 1) {\n",
+        "      const VkImageDrmFormatModifierExplicitCreateInfoEXT *planar_mod_info =\n"
+        "         vk_find_struct_const(pCreateInfo->pNext,\n"
+        "                              IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);\n"
+        "      if (image->n_planes != 1 &&\n"
+        "          !(device->info->ver >= 20 && planar_mod_info &&\n"
+        "            isl_drm_modifier_has_aux(planar_mod_info->drmFormatModifier))) {\n",
+    )
     # ANV presents into windows, as RADV does.
     replace_once(
         vulkan / "anv_instance.c",

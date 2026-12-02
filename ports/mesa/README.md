@@ -171,6 +171,13 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   can, which Chromium's GPU process needs for a frame [Intel's media
   driver](../media-driver/README.md) decoded. Upstream offers P010 only to Vulkan Video. Its planes
   are sampled as R16 and R16G16, and Mesa's conversion takes the range from its 10 bits.
+- From Xe2 compression is the memory's, by the PAT index it is bound with, and its metadata is in
+  flat CCS rather than in planes of the image. ANV accepts a compressed modifier
+  (`I915_FORMAT_MOD_4_TILED_LNL_CCS`) for NV12 and P010 as well, as Chromium's GPU process
+  imports a frame [Intel's media driver](../media-driver/README.md#memory) decoded, and
+  compresses such an image plane by plane, as it does an image of one plane. Upstream refuses
+  compressed modifiers for multi-planar formats and keeps multi-planar images uncompressed, for
+  a sampler bug in the clear state that Xe2's CCS no longer has.
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
 
 The layer is built a second time on its own, as `libintel_virtio.so`, for
