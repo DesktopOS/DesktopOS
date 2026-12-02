@@ -189,7 +189,7 @@ offered, and prefers a device that reports a display. Without them it still draw
 offscreen. [`drawing::VulkanDisplay`](../../user-include/drawing/vulkan.h) then takes the
 display named for the connector it is given, or the first with none, in its first mode on the
 plane that shows it, which is what the [Mesa port's WSI](../../ports/mesa/README.md#presenting)
-offers for each lit output where the AMD GPU or Venus drives the screen. A context can open one
+offers for each lit output where the AMD or Intel GPU or Venus drives the screen. A context can open one
 for each output; each has its own recorder, and draws the context's images, such as shared
 images wrapped on another recorder. `open` fails with a reason anywhere else.
 

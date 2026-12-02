@@ -51,8 +51,12 @@ struct wsi_window_surface {
 struct wsi_window {
   struct wsi_interface base;
 
-  /* The GPU, opened on first use to learn the layouts it can scan out. Guarded by lock. Only a GPU
-   * speaking the amdgpu native protocol shares memory, which a window's buffers need. */
+  /* The protocol the driver's GPU speaks, which shares memory with the compositor as a window's
+   * buffers need: amdgpu's native protocol for RADV and the xe native context for ANV. Zero for
+   * Venus, whose memory the compositor cannot sample, so it has no window surfaces. */
+  uint32_t protocol;
+
+  /* The GPU, opened on first use to learn the layouts it can scan out. Guarded by lock. */
   simple_mtx_t lock;
   bool looked;
   desktop_gpu *gpu;
@@ -66,7 +70,7 @@ static desktop_gpu *wsi_window_gpu(struct wsi_window *wsi) {
   simple_mtx_lock(&wsi->lock);
   if (!wsi->looked) {
     wsi->looked = true;
-    wsi->gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+    wsi->gpu = wsi->protocol ? desktop_gpu_open(wsi->protocol) : NULL;
   }
   desktop_gpu *gpu = wsi->gpu;
   simple_mtx_unlock(&wsi->lock);
@@ -756,6 +760,13 @@ VkResult wsi_window_init_wsi(struct wsi_device *wsi_device, const VkAllocationCa
   struct wsi_window *wsi = vk_zalloc(alloc, sizeof(*wsi), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
   if (!wsi)
     return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  VkPhysicalDeviceProperties properties;
+  wsi_device->GetPhysicalDeviceProperties(wsi_device->pdevice, &properties);
+  if (properties.vendorID == 0x1002)
+    wsi->protocol = DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE;
+  else if (properties.vendorID == 0x8086)
+    wsi->protocol = DESKTOP_GPU_PROTOCOL_XE_NATIVE;
 
   simple_mtx_init(&wsi->lock, mtx_plain);
   wsi->base.get_support = wsi_window_surface_get_support;

@@ -154,9 +154,10 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   allocated on demand, and the table never moves.
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
 
-ANV does not present yet: the Intel driver offers no display device for
-[the display backend](#presenting) to import into, and ANV does not advertise
-`VK_DESKTOP_window_surface`.
+ANV presents as RADV does, through [the display backend](#presenting) and into
+[windows](#windows), in linear images, the only layout the Intel driver scans out
+([Presenting from the GPU](../../drivers/intelgpu/README.md#presenting-from-the-gpu)). This is
+untried on the XPS 13.
 
 ## radeonsi
 
@@ -195,8 +196,8 @@ DesktopOS's own, because the Khronos loader creates surfaces itself for the plat
 knows and routes any other instance-level function as if it took a physical device; of those
 platforms, `VK_KHR_display` is the one where a program takes a display with no window
 system. Presenting through the standard API means Graphite and other Vulkan programs need
-no DesktopOS-specific code to present. It offers `display/0` when its
-GPU speaks the amdgpu native protocol: a `VkDisplayKHR` for each lit output, named by its
+no DesktopOS-specific code to present. It offers `display/0` when the display has a GPU
+(`desktop_gpu_open_display`): a `VkDisplayKHR` for each lit output, named by its
 connector and listed again each time a program asks for the displays, each in the one mode it
 is lit at with a plane of its own, `B8G8R8A8` formats and `A2R10G10B10_UNORM_PACK32`, which the
 compositor composes a wide output in ([color](../../services/color-proposal.md#composition)), and
@@ -205,12 +206,13 @@ presents on the output its surface's mode belongs to. Swapchain images are frame
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
 `DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on
 the laptop is the AMD driver's compressed layout, GFX9's `64K_S_X` with DCC (see the driver's
-[notes on compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)). RADV draws
+[notes on compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)); the Intel
+driver lists none, so ANV's are linear. RADV draws
 with metadata of its own and copies it into the shape the display reads as the image moves to the
 present layout, which every present must come from.
 Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a
 dma-buf; `vdrm`'s `bo_export_dmabuf` makes it. The backend imports each through the
-display's GPU, since RADV drew it through the `gpu` device, which cannot present (see
+display's GPU, since the driver drew it through the `gpu` device, which cannot present (see
 [GPU devices](../../drivers/gpu.md#gpu-devices)), and each present names the image's modifier and,
 for a layout with compression metadata, where the image's second plane, the metadata the display
 reads, starts and its pitch. `vkQueuePresentKHR` queues
@@ -245,8 +247,10 @@ surface. The extension is declared in [vulkan_desktop.h](../../user-include/vulk
 rather than the Khronos registry, with private numbers: [mesa-port.py](../../tools/mesa-port.py)
 adds it to the registry Mesa generates its entry points and extension tables from, defines
 `VK_USE_PLATFORM_DESKTOP` with the header forced into everything built with it, gives the WSI
-an interface for the platform, and has RADV advertise it. Venus does not, since VirtioGpu
-does not attach memory to the compositor's context. The loader needs it too; see
+an interface for the platform, and has RADV and ANV advertise it. A surface opens the GPU over the
+protocol its driver speaks, the amdgpu native protocol for RADV and the xe native context for ANV,
+to learn the layouts it can scan out. Venus does not advertise it, since VirtioGpu does not attach
+memory to the compositor's context. The loader needs it too; see
 [the loader port](../vulkan-loader/README.md).
 
 `vkCreateWindowSurfaceDESKTOP` takes a channel to the window, which the application gets from

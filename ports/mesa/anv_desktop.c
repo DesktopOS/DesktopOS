@@ -17,7 +17,8 @@ VkResult anv_desktop_enumerate(struct vk_instance *vk_instance) {
    * layer, which takes every descriptor for the GPU service (xe_virtio_desktop.c): /dev/null
    * stands in for the node. A machine without an Intel GPU fails the layer's connect, so the
    * device is incompatible, and there is no device to report. ANV reads the PCI identity from the
-   * service's capset, not from here. There is no primary node: ANV's KHR_display needs one. */
+   * service's capset, not from here. There is no primary node, which ANV opens only to give the
+   * WSI; DesktopOS's display WSI reaches the display through libgpu (wsi_display_desktop.c). */
   char render[] = "/dev/null";
   char primary[] = "";
   drmPciBusInfo bus = {0};

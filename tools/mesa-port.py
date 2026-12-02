@@ -971,6 +971,13 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "VkResult anv_desktop_enumerate(struct vk_instance *vk_instance);\n\n"
         "VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,",
     )
+    # ANV presents into windows, as RADV does.
+    replace_once(
+        vulkan / "anv_instance.c",
+        "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface                     = true,\n#endif\n};",
+        "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface                     = true,\n#endif\n"
+        "#ifdef VK_USE_PLATFORM_DESKTOP\n   .DESKTOP_window_surface                   = true,\n#endif\n};",
+    )
 
 
 def build_host_tools(root: pathlib.Path, work: pathlib.Path, environment: dict[str, str]) -> pathlib.Path:

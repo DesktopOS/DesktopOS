@@ -113,8 +113,9 @@ static bool wsi_display_open(struct wsi_display *wsi, bool list) {
   if (!wsi->looked) {
     wsi->looked = true;
     list = true;
-    /* Presenting imports each image through this GPU: the AMD driver's for RADV, VirtioGpu's for
-     * Venus. An image drawn on another GPU fails to import, and its swapchain with it. */
+    /* Presenting imports each image through this GPU: the AMD driver's for RADV, the Intel
+     * driver's for ANV, VirtioGpu's for Venus. An image drawn on another GPU fails to import, and
+     * its swapchain with it. */
     desktop_gpu_capabilities capabilities;
     wsi->gpu = desktop_gpu_open_display();
     if (wsi->gpu && desktop_gpu_get_capabilities(wsi->gpu, &capabilities)) {
@@ -735,7 +736,8 @@ static VkResult wsi_desktop_swapchain_destroy(struct wsi_swapchain *drv_chain,
   struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
   wsi_desktop_stop(chain);
   for (uint32_t i = 0; i < chain->base.image_count; i++) {
-    /* The import's channel goes; the driver flips away from the memory before freeing it. */
+    /* The import's channel goes; the driver keeps the memory for as long as the display may
+     * still read it. */
     desktop_gpu_resource_destroy(chain->images[i].resource);
     if (chain->images[i].base.image != VK_NULL_HANDLE)
       wsi_destroy_image(&chain->base, &chain->images[i].base);
