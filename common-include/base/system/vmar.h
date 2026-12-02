@@ -187,8 +187,9 @@ SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t 
 // name and load bias; see library/loader.md.
 //
 // A name longer than kVmarLabelLength - 1 keeps its end, and a space or control character in it is
-// shown as '?'. An empty name removes the label. Requires
-// kAlloc, since it changes what the reservation reports, and replaces any earlier label.
+// shown as '?'. An empty name removes the label, and kFault means the part kept could not be
+// read. Requires kAlloc, since it changes what the reservation reports, and replaces any earlier
+// label.
 SystemCall SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength,
                                      uintptr_t base);
 

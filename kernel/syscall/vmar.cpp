@@ -319,9 +319,15 @@ SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength, 
   auto &caller = *currentProcess();
   auto &callerSpace = caller.addressSpace();
 
-  // Only the end of a long name is kept, so only the end is read.
+  // Only the end of a long name is kept, so only the end is read. Found by address arithmetic,
+  // since the caller's pointer and length may run past the end of the address space.
   if (nameLength >= kVmarLabelLength) {
-    name += nameLength - (kVmarLabelLength - 1);
+    auto address = reinterpret_cast<uintptr_t>(name);
+    auto skipped = nameLength - (kVmarLabelLength - 1);
+    if (address + skipped < address) {
+      return SystemCallError::kFault;
+    }
+    name = reinterpret_cast<const char *>(address + skipped);
     nameLength = kVmarLabelLength - 1;
   }
 
