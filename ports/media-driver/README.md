@@ -29,11 +29,14 @@ and the Mesa port. The patches are of three kinds:
 
 The driver is built for Panther Lake, whose media Wildcat Lake's is, and for Meteor, Arrow and
 Lunar Lake, since Panther Lake's code builds on theirs; the generations before them, the discrete
-GPUs, the C for Metal runtime and the tests are left out. Its shaders are the free-kernel build's,
-whose sources are open. On Panther Lake that build decodes and encodes everything the full
-build does, and leaves out the video processing that needs closed shaders: de-noising, skin-tone
-enhancement, total color control, HDR10 tone mapping and 3D lookup tables (upstream's
-[feature tables](../../external/media-driver/README.md#video-processing-features)).
+GPUs, the C for Metal runtime and the tests are left out. It is upstream's full-feature build,
+whose shaders include those Intel ships compiled in the repository, without sources, alongside
+the ones built from source. On Panther Lake the compiled ones do the video processing the others
+cannot: de-noising, skin-tone enhancement, total color control, HDR10 tone mapping and 3D lookup
+tables (upstream's
+[feature tables](../../external/media-driver/README.md#video-processing-features)), and copies
+on the render engine. Decoding and encoding need none of them. They make the driver 1.4 MB
+larger.
 
 ## The Intel virtio layer
 

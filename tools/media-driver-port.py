@@ -400,11 +400,11 @@ def connect_media_driver(tree: Tree) -> None:
 
 # The driver's build, apart from the paths: Panther Lake's media, which Wildcat Lake's is, and Meteor,
 # Arrow and Lunar Lake's, whose code Panther Lake's builds on, without the earlier generations, the
-# discrete GPUs or the C for Metal runtime and tests. Its shaders are the free-kernel build's, those
-# whose sources are open; see ports/media-driver/README.md#the-build.
+# discrete GPUs or the C for Metal runtime and tests. Its shaders are the full build's, with those
+# shipped without sources; see ports/media-driver/README.md#the-build.
 MEDIA_DRIVER_DEFINITIONS = {
     "ENABLE_KERNELS": "ON",
-    "ENABLE_NONFREE_KERNELS": "OFF",
+    "ENABLE_NONFREE_KERNELS": "ON",
     "BUILD_CMRTLIB": "OFF",
     "MEDIA_RUN_TEST_SUITE": "OFF",
     "MEDIA_BUILD_FATAL_WARNINGS": "OFF",

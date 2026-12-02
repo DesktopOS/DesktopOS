@@ -218,7 +218,9 @@ with the media driver, and Chromium decodes through it (2026-12-02).
   is held while a video plays. A renderer asks for the profiles as it starts, since HEVC's
   support is optional, which opens the display briefly.
 - **System volume size.** radeonsi's VA driver is 19.2 MB stripped, as large as RADV, since
-  each links its own copy of ACO and NIR; libva adds 0.25 MB. Intel's media driver is 9.1 MB
-  stripped and gmmlib 0.8 MB, with its shaders limited to the four generations it is built for.
-  The system volume's slots are 256 MB; with both drivers, ANV and RADV, the x86-64 test build's
-  sealed volume (`out/x86_64/test/Desktop.img`) was 213.2 MB on 2026-12-02.
+  each links its own copy of ACO and NIR; libva adds 0.25 MB. Intel's media driver is 10.5 MB
+  stripped and gmmlib 0.8 MB, with its shaders limited to the four generations it is built for;
+  1.4 MB of the driver is compiled shaders that video processing and copies use
+  ([ports/media-driver](../ports/media-driver/README.md#the-build)). The system volume's slots
+  are 256 MB; with both drivers, ANV and RADV, the x86-64 test build's sealed volume
+  (`out/x86_64/test/Desktop.img`) was 213.8 MB on 2026-12-02.
