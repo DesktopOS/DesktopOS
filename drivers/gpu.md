@@ -200,8 +200,9 @@ here keeps its shape: the client chooses GPU addresses, commands mirror `DRM_IOC
 exec queue is a timeline, and buffers are blobs.
 
 - **Capset.** `virgl_renderer_capset_drm` with a DesktopOS context type of its own and the PCI
-  identity, plus the protocol's version, which the client checks, and how many exec queues a
-  context may hold.
+  identity, plus the protocol's version, which the client checks, how many exec queues a context
+  may hold, and the PAT index compressed memory is bound with, or none where nothing may be
+  compressed ([Compression](intelgpu/README.md#compression)).
 - **Commands**, each with a response the client checks against what it asked for:
   - `DEVICE_QUERY` with the query's input (`ENGINE_CYCLES`'s engine and clock, `UC_FW_VERSION`'s
     type) and an offset, so an answer larger than the response memory comes in parts. The
@@ -215,8 +216,9 @@ exec queue is a timeline, and buffers are blobs.
     binding), answered with the queue and its timeline; `EXEC_QUEUE_DESTROY`; and the ban
     property, also kept in the shared page.
   - `VM_BIND` of maps, NULL maps and unmaps, with xe's PAT rules ([Page tables](intelgpu/README.md#page-tables)),
-    on timeline 0 or a bind queue's timeline. Either way it is done when answered, since the
-    driver waits for the VM's jobs before unmapping. User pointers are refused.
+    on timeline 0 or a bind queue's timeline. A buffer's first compressed map waits for its flat
+    CCS to be cleared. Either way the bind is done when answered, since the driver waits for the
+    VM's jobs before unmapping. User pointers are refused.
   - `EXEC` of one batch, or none, on its queue's timeline. It has no answer: a batch that cannot
     be submitted fails the submission, and a job the GPU could not finish bans its queue.
 - **Synchronization** needs nothing of the protocol: syncobjs stay in the client, as for the AMD
@@ -226,7 +228,8 @@ The `Gpu` service around a protocol, the connections, contexts, resources, shari
 timelines and progress pages, the vdrm framing and response memory, and the charging of memory to
 clients, is the same for both drivers. It is the [native GPU service library](gpuservice/README.md),
 which each driver serves through a backend of its own. The Intel driver presents linear and Tile4
-buffers that fill the panel ([Presenting from the GPU](intelgpu/README.md#presenting-from-the-gpu)).
+buffers that fill the panel, Tile4 compressed too where it offers compression ([Presenting from the
+GPU](intelgpu/README.md#presenting-from-the-gpu)).
 
 ## VirtioGpu's service
 

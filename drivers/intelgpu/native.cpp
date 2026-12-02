@@ -173,7 +173,8 @@ XeBackend::XeBackend(Gpu &gpu, gpuservice::Device &device)
 }
 
 // virgl_renderer_capset_drm with DesktopOS's context type, the integrated GPU's PCI identity
-// (00:02.0) where Mesa's Intel virtio layer reads it, and the protocol's version.
+// (00:02.0) where Mesa's Intel virtio layer reads it, the protocol's version, and the PAT index
+// clients compress through where the driver offers compression.
 std::vector<uint8_t> XeBackend::capset() const {
   virgl_renderer_capset_drm capset{};
   capset.version_major = DESKTOP_XE_VERSION_MAJOR;
@@ -186,7 +187,8 @@ std::vector<uint8_t> XeBackend::capset() const {
                        .pci_domain = 0,
                        .pci_device_id = gpu_.deviceId(),
                        .version = (DESKTOP_XE_VERSION_MAJOR << 16) | DESKTOP_XE_VERSION_MINOR,
-                       .max_queues = kPresentTimeline - 1};
+                       .max_queues = kPresentTimeline - 1,
+                       .compressed_pat = gpu_.flatCcs() ? gt::kPatCompressedCoherent : 0};
   static_assert(sizeof(xe) <= sizeof(capset.u));
   std::memcpy(&capset.u, &xe, sizeof(xe));
   auto *bytes = reinterpret_cast<const uint8_t *>(&capset);
@@ -204,13 +206,20 @@ XeBackend::createContext(const gpuservice::Client &client, const char *&reason) 
   return context;
 }
 
-// Tile4, which renders faster than linear.
-std::vector<uint64_t> XeBackend::presentModifiers() const { return {I915_FORMAT_MOD_4_TILED}; }
+// Tile4, which renders faster than linear, after compressed Tile4 where compression is offered.
+std::vector<uint64_t> XeBackend::presentModifiers() const {
+  if (gpu_.flatCcs()) {
+    return {I915_FORMAT_MOD_4_TILED_LNL_CCS, I915_FORMAT_MOD_4_TILED};
+  }
+  return {I915_FORMAT_MOD_4_TILED};
+}
 
 // A buffer of the context's filling the panel. A linear one is mapped into the GGTT the first time
-// it is presented and from then on until its memory goes; a Tile4 one through a display page table
-// made for its layout, which the memory keeps while it is presented the same way. The display
-// holds both while it may read them.
+// it is presented and from then on until its memory goes; a Tile4 one, compressed or not, through a
+// display page table made for its layout, which the memory keeps while it is presented the same
+// way. The display holds both while it may read them. A compressed buffer's flat CCS is cleared
+// first if no compressed mapping has cleared it, so what was written to it uncompressed shows as it
+// is.
 base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext &context,
                                                       gpuservice::BackendObject &object,
                                                       const gpuservice::Presentation &request,
@@ -224,7 +233,8 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   auto width = display.width();
   auto height = display.height();
   auto stride = uint64_t{request.stride};
-  auto tiled = request.modifier == I915_FORMAT_MOD_4_TILED;
+  auto compressed = request.modifier == I915_FORMAT_MOD_4_TILED_LNL_CCS;
+  auto tiled = compressed || (request.modifier == I915_FORMAT_MOD_4_TILED);
   auto unit = tiled ? reg::kPlaneTileStrideUnit : reg::kPlaneStrideUnit;
   // A tiled surface's rows come in whole tiles, and it starts on one.
   auto rows = tiled ? (height + kTileRows - 1) / kTileRows * kTileRows : height;
@@ -239,14 +249,20 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
       request.metaPitch || (stride % unit) || (stride < uint64_t{width} * 4) ||
       (stride > kMaxStride) || (stride / unit > reg::kPlaneStrideMask) ||
       (request.offset % alignment) || (request.offset > buffer.size()) ||
-      (stride * rows > buffer.size() - request.offset) || memory->vm) {
+      (stride * rows > buffer.size() - request.offset) || memory->vm ||
+      (compressed && (!gpu_.flatCcs() || !memory->compressible))) {
     co_return Presented{.error = SystemCallError::kInvalid};
   }
+  if (compressed && !(co_await gpu_.flatCcs()->clear(buffer, memory->ccsCleared))) {
+    co_return Presented{.error = SystemCallError::kUnexpected};
+  }
 
-  Presenting::Image image{
-      .surface = {.stride = static_cast<uint32_t>(stride), .format = format, .tiled = tiled},
-      .keep = memory,
-      .owner = &xe};
+  Presenting::Image image{.surface = {.stride = static_cast<uint32_t>(stride),
+                                      .format = format,
+                                      .tiled = tiled,
+                                      .compressed = compressed},
+                          .keep = memory,
+                          .owner = &xe};
   if (tiled) {
     auto columns = static_cast<uint32_t>(stride / kTileWidth);
     auto tileRows = static_cast<uint32_t>(rows / kTileRows);
@@ -464,6 +480,7 @@ xe::Description XeContext::description() const {
   description.hwconfig = gpu_.hwconfig();
   description.submissionVersion = gpu_.submissionVersion();
   description.maxPriority = client_.display ? kPriorityHigh : kPriorityNormal;
+  description.compression = gpu_.flatCcs() != nullptr;
   return description;
 }
 
@@ -585,6 +602,7 @@ int XeContext::gemCreate(const uint8_t *command) {
   memory->buffer = std::move(buffer);
   memory->vm = request.vm_id;
   memory->owner = this;
+  memory->compressible = !(request.flags & DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION);
   used_ += size;
   unclaimed_[request.blob_id] = std::move(memory);
   response.size = size;
@@ -777,6 +795,19 @@ base::Async<int> XeContext::vmBind(const gpuservice::VdrmRequest &header, const 
       if (ppgtt::patProblem(op.pat_index)) {
         error = -EINVAL;
         break;
+      }
+      // Compressed only where the driver offers compression and the memory allows it, and once
+      // the memory's flat CCS is cleared.
+      if (ppgtt::compressed(op.pat_index)) {
+        auto *ccs = gpu_.flatCcs();
+        if (!ccs || !memory->compressible) {
+          error = -EINVAL;
+          break;
+        }
+        if (!(co_await ccs->clear(*memory->buffer, memory->ccsCleared))) {
+          error = -EIO;
+          break;
+        }
       }
       error = co_await unmapRange(entry, op.addr, op.range);
       if (!error &&

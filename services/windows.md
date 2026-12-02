@@ -663,9 +663,10 @@ this memory, unlike every other buffer, which the compositor mints:
   to the GPU, which says whether it is that GPU's (`kNotFound` if not) and how large it is. The
   layout must fit in that size, so sampling it cannot read past the memory, which would lose the
   compositor's GPU context. Only linear and the GPU's `presentModifiers` are taken, layouts the
-  display can also show as they are. One of those may carry compression metadata, AMD's DCC, in
-  planes after the pixels, which the client names; the driver refuses an image whose planes are
-  not where its layout puts them, and the size check covers them too.
+  display can also show as they are. Some carry compression metadata. AMD's DCC is in planes
+  after the pixels, which the client names; the driver refuses an image whose planes are not
+  where its layout puts them, and the size check covers them too. Intel's compressed Tile4 keeps
+  its metadata in flat CCS, outside the memory.
 - **The client leaves each buffer readable.** A buffer with compression metadata may hold fast
   clears only the device that drew it can decode until it moves to Vulkan's present layout, which
   resolves them. Mesa's window surface commits an image only after that, since Vulkan presents
@@ -731,7 +732,7 @@ since none holds what the screen showed meanwhile.
 The AMD driver shows only frame buffer memory in the display's layouts, linear at the pipe's
 pitch or one of the GPU's tiled ones, compressed or not; see [The display
 engine](../drivers/amdgpu/README.md#the-display-engine). The Intel driver shows only buffers
-that fill the panel, linear or Tile4 ([Presenting from the
+that fill the panel, linear or Tile4, compressed or not ([Presenting from the
 GPU](../drivers/intelgpu/README.md#presenting-from-the-gpu)). Each says so
 only when asked to show a buffer: a buffer it refuses is composed from then on, the screen is
 composed again in full, and the log says so once per window. The log also says the first time

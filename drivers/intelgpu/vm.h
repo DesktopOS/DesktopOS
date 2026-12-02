@@ -44,8 +44,9 @@ public:
   uint32_t flushes() const { return flushes_; }
 
   // Maps `size` bytes of `buffer` from `offset` at `address`, all page multiples, with PAT index
-  // `pat`, read-only where `readOnly`. False after logging, as for a PAT index ppgtt::patProblem
-  // refuses.
+  // `pat`, read-only where `readOnly`. Any index the hardware has will do: what clients may map
+  // with is checked where they bind (ppgtt::patProblem). False after logging, as for a reserved
+  // index.
   bool map(uint64_t address, const Buffer &buffer, size_t offset, size_t size, unsigned pat,
            bool readOnly);
   // Maps `size` bytes from `address` to nothing: reads give zeros and writes are dropped

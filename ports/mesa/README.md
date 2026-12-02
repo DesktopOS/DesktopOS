@@ -148,9 +148,12 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   `munmap`s one, and does not offer `VK_EXT_map_memory_placed`, which maps where the application
   asks.
 - The driver maps every buffer write-back for the processor and takes only the PAT indices the
-  GPU snoops through, none of them compressed ([Page tables](../../drivers/intelgpu/README.md#page-tables)),
-  so the port gives every use, write-combined, scan-out and incoherent write-back alike, the
-  cached coherent index, and turns compression off as `INTEL_DEBUG=noccs` does.
+  GPU snoops through ([Page tables](../../drivers/intelgpu/README.md#page-tables)), so the port
+  gives every use, write-combined, scan-out and incoherent write-back alike, the cached coherent
+  index. Compressed memory, scan-out or not, takes the coherent compressed index the capset names
+  (`compressed_pat`, 16) in place of Mesa's non-coherent 9 and 11; where the capset names none,
+  the port turns compression off as `INTEL_DEBUG=noccs` does
+  ([Compression](../../drivers/intelgpu/README.md#compression)).
 - Each of ANV's state pools keeps its table in a 1 GiB anonymous file, mapped again at each size
   the table grows to so that entries read through an older mapping stay valid. Without
   `memfd_create`, Mesa would make the file in `/tmp`, whose
@@ -160,9 +163,10 @@ side and leaves ANV's xe backend to drive it as it drives xe:
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
 
 ANV presents as RADV does, through [the display backend](#presenting) and into
-[windows](#windows), in linear images, the only layout the Intel driver scans out
-([Presenting from the GPU](../../drivers/intelgpu/README.md#presenting-from-the-gpu)). This is
-untried on the XPS 13.
+[windows](#windows), in the layouts the Intel driver scans out, compressed Tile4 first where it
+offers compression ([Presenting from the
+GPU](../../drivers/intelgpu/README.md#presenting-from-the-gpu)). Presenting linear images works on
+the XPS 13 (2026-12-02); the tiled layouts are untried there.
 
 ## radeonsi
 
@@ -211,8 +215,10 @@ presents on the output its surface's mode belongs to. Swapchain images are frame
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
 `DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on
 the laptop is the AMD driver's compressed layout, GFX9's `64K_S_X` with DCC (see the driver's
-[notes on compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)); the Intel
-driver lists none, so ANV's are linear. RADV draws
+[notes on compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)); ANV's
+are the Intel driver's compressed Tile4 (`I915_FORMAT_MOD_4_TILED_LNL_CCS`), whose metadata is in
+flat CCS rather than a plane of the image, where the driver offers compression, and Tile4
+otherwise. RADV draws
 with metadata of its own and copies it into the shape the display reads as the image moves to the
 present layout, which every present must come from.
 Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a

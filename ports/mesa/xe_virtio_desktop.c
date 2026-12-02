@@ -47,6 +47,7 @@ bool xe_virtio_connect(struct intel_virtio_device *dev) {
     return false;
   }
   dev->is_xe = true;
+  dev->xe_compressed_pat = capset.compressed_pat;
   dev->sync = vdrm_desktop_get_sync(dev->vdrm);
   return true;
 }
@@ -54,6 +55,13 @@ bool xe_virtio_connect(struct intel_virtio_device *dev) {
 bool intel_virtio_is_xe(int fd) {
   struct intel_virtio_device *dev = fd_to_intel_virtio_device(fd);
   return dev && dev->is_xe;
+}
+
+/* The PAT index compressed memory takes, which replaces Mesa's own compressed entries, or 0 where
+ * nothing may be compressed. */
+uint32_t intel_virtio_xe_compressed_pat(int fd) {
+  struct intel_virtio_device *dev = fd_to_intel_virtio_device(fd);
+  return dev && dev->is_xe ? dev->xe_compressed_pat : 0;
 }
 
 /* Undoes intel_virtio_bo_mmap, which mapped the whole buffer through libgpu, in place of munmap. */

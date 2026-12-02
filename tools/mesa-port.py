@@ -757,6 +757,8 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "   int client_fd;\n\n"
         "   /* Whether the context speaks the xe native context, and each exec queue's timeline. */\n"
         "   bool is_xe;\n"
+        "   /* The PAT index compressed memory is bound with, or 0 where none may be. */\n"
+        "   uint32_t xe_compressed_pat;\n"
         "   uint32_t *xe_timelines;\n"
         "   uint32_t xe_timeline_count;\n"
         "};",
@@ -773,6 +775,7 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "struct util_sync_provider *intel_virtio_sync_provider(int fd);\n#else",
         "struct util_sync_provider *intel_virtio_sync_provider(int fd);\n"
         "bool intel_virtio_is_xe(int fd);\n"
+        "uint32_t intel_virtio_xe_compressed_pat(int fd);\n"
         "int intel_virtio_bo_unmap(int fd, uint32_t handle);\n"
         "int64_t intel_virtio_bo_size(int fd, uint32_t handle);\n#else",
     )
@@ -839,21 +842,27 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
 
     # The driver maps every buffer write-back for the processor and accepts only the PAT indices the
-    # GPU snoops through, and no compressed ones (drivers/intelgpu/README.md#page-tables), so every
-    # use takes the cached, coherent index, and compression is off.
+    # GPU snoops through (drivers/intelgpu/README.md#page-tables), so every use takes the cached,
+    # coherent index, and compressed memory the coherent compressed one the capset names in place of
+    # the non-coherent ones Mesa's tables give. Where it names none, nothing is compressed
+    # (INTEL_DEBUG=noccs), the debug variable read first so that reading it later keeps the bit.
+    info = destination / "src/intel/dev/intel_device_info.c"
+    replace_once(info, '#include "intel_hwconfig.h"\n', '#include "intel_debug.h"\n#include "intel_hwconfig.h"\n')
     replace_once(
-        destination / "src/intel/dev/intel_device_info.c",
+        info,
         "      devinfo->is_virtio = true;\n",
         "      devinfo->is_virtio = true;\n"
         "      devinfo->pat.writecombining = devinfo->pat.cached_coherent;\n"
         "      devinfo->pat.writeback_incoherent = devinfo->pat.cached_coherent;\n"
-        "      devinfo->pat.scanout = devinfo->pat.cached_coherent;\n",
-    )
-    replace_once(
-        destination / "src/intel/dev/intel_debug.c",
-        '   parse_debug_bitset(os_get_option("INTEL_DEBUG"), debug_control);\n',
-        '   parse_debug_bitset(os_get_option("INTEL_DEBUG"), debug_control);\n'
-        "   BITSET_SET(intel_debug, DEBUG_NO_CCS);\n",
+        "      devinfo->pat.scanout = devinfo->pat.cached_coherent;\n"
+        "      uint32_t compressed_pat = intel_virtio_xe_compressed_pat(fd);\n"
+        "      if (compressed_pat) {\n"
+        "         devinfo->pat.compressed.index = compressed_pat;\n"
+        "         devinfo->pat.compressed_scanout.index = compressed_pat;\n"
+        "      } else {\n"
+        "         process_intel_debug_variable();\n"
+        "         BITSET_SET(intel_debug, DEBUG_NO_CCS);\n"
+        "      }\n",
     )
 
     # A buffer's mapping is libgpu's, of the whole buffer and counted (vdrm_desktop.c), so it is

@@ -154,6 +154,7 @@ if arch == 'x86_64'
     'IntelGpu': files(
       'intelgpu/intelgpu.cpp',
       'intelgpu/aux.cpp',
+      'intelgpu/ccs.cpp',
       'intelgpu/dmc.cpp',
       'intelgpu/ct.cpp',
       'intelgpu/engine.cpp',

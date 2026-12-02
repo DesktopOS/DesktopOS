@@ -29,12 +29,14 @@ std::vector<uint8_t> config(const Description &description) {
   std::vector<uint8_t> out;
   append(out, uint32_t{kParams});
   append(out, uint32_t{0});
-  // No VRAM, low-latency hint, address mirroring, compression hint, state cache fix or purging,
-  // none of which the protocol carries.
+  // No VRAM, low-latency hint, address mirroring, state cache fix or purging, none of which the
+  // protocol carries. The hint that buffers may opt out of compression, where they could be
+  // compressed at all.
   uint64_t info[kParams] = {};
   info[DRM_XE_QUERY_CONFIG_REV_AND_DEVICE_ID] =
       (uint64_t{description.revision} << 16) | description.deviceId;
-  info[DRM_XE_QUERY_CONFIG_FLAGS] = 0;
+  info[DRM_XE_QUERY_CONFIG_FLAGS] =
+      description.compression ? DRM_XE_QUERY_CONFIG_FLAG_HAS_NO_COMPRESSION_HINT : 0;
   info[DRM_XE_QUERY_CONFIG_MIN_ALIGNMENT] = kMinimumAlignment;
   info[DRM_XE_QUERY_CONFIG_VA_BITS] = kAddressBits;
   info[DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY] = description.maxPriority;

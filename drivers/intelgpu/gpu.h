@@ -9,6 +9,7 @@
 #pragma once
 #include "../gpuservice/backend.h"
 #include "../gpuservice/server.h"
+#include "ccs.h"
 #include "gt.h"
 #include "gt_setup.h"
 #include "guc.h"
@@ -72,6 +73,9 @@ public:
   uint32_t euMask() const { return euMask_; }
   // `engine`'s 64-bit timestamp (RING_TIMESTAMP), read with its domains awake, on GT `gt`.
   std::optional<uint64_t> timestamp(unsigned gt, const gt::Engine &engine);
+  // What clears flat CCS, where clients may compress: firmware set flat CCS up, the clear works,
+  // and intelgpu.compression=0 is not on the command line. Null where nothing is compressed.
+  FlatCcs *flatCcs() const { return ccs_.get(); }
 
 private:
   base::Async<bool> loadMinimal(Gt &gt, Guc &guc);
@@ -80,6 +84,7 @@ private:
   bool readFacts(Gt &gt);
   void enableEngineInterrupts(Gt &gt);
   base::Async<bool> checkVm();
+  base::Async<bool> startCompression();
   base::Async<bool> checkNative();
   void onInterrupt(const Interrupts::Source &source);
 
@@ -107,6 +112,7 @@ private:
   std::array<gt::Setup, 2> setups_;
   // Each GT's submission through its GuC, once its GuC runs fully.
   std::array<std::unique_ptr<Submission>, 2> submissions_;
+  std::unique_ptr<FlatCcs> ccs_;
   // The next VM's address space ID; xe hands them out from 1.
   uint32_t nextAsid_ = 1;
   uint32_t referenceClock_ = 0;

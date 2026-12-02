@@ -36,6 +36,12 @@ constexpr uint32_t kFlushDwStoreDword = 1u << 14;
 constexpr uint32_t kFlushDwImmediate = 4 - 2;
 constexpr uint32_t kFlushDwInvalidateTlb = 1u << 18;
 constexpr uint32_t kFlushDwUseGtt = 1u << 2;
+constexpr uint32_t kFlushDwCcs = 1u << 16;
+// XY_CTRL_SURF_COPY_BLT (xe's instructions/xe_gpu_commands.h), as Xe2 lays it out.
+constexpr uint32_t kCtrlSurfCopy = (2u << 29) | (0x48u << 22) | 3;
+constexpr uint32_t kCtrlSurfSourceDirect = 1u << 21;
+constexpr unsigned kCtrlSurfPagesShift = 9;
+constexpr unsigned kCtrlSurfMocsShift = 28;
 constexpr uint32_t kLoadRegisterReg = mi(0x2a) | numDwords(3);
 constexpr uint32_t kLrrDestinationCsMmio = 1u << 19;
 constexpr uint32_t kLrrSourceCsMmio = 1u << 18;
@@ -401,4 +407,21 @@ void storeThroughVm(std::vector<uint32_t> &out, uint64_t address, uint32_t value
 }
 
 std::vector<uint32_t> nopBatch() { return {kBatchBufferEnd}; }
+
+std::vector<uint32_t> clearCcsBatch(uint64_t target, uint64_t pages, uint64_t zeros,
+                                    unsigned mocs) {
+  constexpr uint64_t kPage = 4096;
+  std::vector<uint32_t> out;
+  auto mocsBits = mocs << kCtrlSurfMocsShift;
+  for (uint64_t first = 0; first < pages; first += kCcsPagesPerCopy) {
+    auto count = static_cast<uint32_t>(std::min(pages - first, kCcsPagesPerCopy));
+    auto address = target + first * kPage;
+    // The source's metadata is read as it is; the destination's is that of the pages there.
+    append(out, {kCtrlSurfCopy | kCtrlSurfSourceDirect | ((count - 1) << kCtrlSurfPagesShift),
+                 static_cast<uint32_t>(zeros), static_cast<uint32_t>(zeros >> 32) | mocsBits,
+                 static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32) | mocsBits});
+  }
+  append(out, {kFlushDw | kFlushDwCcs | kFlushDwImmediate, 0, 0, 0, kBatchBufferEnd});
+  return out;
+}
 } // namespace desktop::intel_gpu::lrc

@@ -177,6 +177,10 @@ inline constexpr uint32_t kGamReqStreamControl = 0x4194; // XE2_GAMREQSTRM_CTRL,
 inline constexpr uint32_t kCompressionOneWayCoherent = 1u << 15;
 inline constexpr uint32_t kGamWalkControl = 0x47e4; // multicast on the primary GT only
 inline constexpr uint32_t kCompressionOneWayCoherentWalk = 1u << 14;
+// Whether firmware set aside the memory flat CCS keeps compression's metadata in, as
+// probe_has_flat_ccs reads it; steered to group 0, instance 0.
+inline constexpr uint32_t kFlatCcsBaseLower = 0x8800; // XE2_FLAT_CCS_BASE_RANGE_LOWER, multicast
+inline constexpr uint32_t kFlatCcsEnable = 1u << 0;
 
 // Fuses, read as xe_gt_topology and xe_hw_engine read them.
 constexpr uint32_t geometryDssEnable(unsigned n) {

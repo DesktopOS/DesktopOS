@@ -111,6 +111,12 @@ inline constexpr std::array<uint32_t, 32> kPat = {
     pat(0, 0, 3, 0, 3, 3),
 };
 inline constexpr uint32_t kPatAtsValue = pat(0, 0, 0, 0, 3, 3);
+// The compressed entries the driver names: 12, uncached and not coherent, through which the copy
+// engine clears flat CCS (XE_CACHE_NONE_COMPRESSION, as xe_migrate_clear maps what it clears);
+// and 16, write-back and coherent one way (XE_CACHE_WB_COMPRESSION), the one clients compress
+// through.
+inline constexpr unsigned kPatCompressedUncached = 12;
+inline constexpr unsigned kPatCompressedCoherent = 16;
 
 // Frequency: the software request (in units of 50/3 MHz), the GT's own control, the fused range of
 // each GT, and the frequency it runs at.

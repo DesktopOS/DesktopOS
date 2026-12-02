@@ -124,6 +124,16 @@ void storeThroughVm(std::vector<uint32_t> &out, uint64_t address, uint32_t value
 // A batch that only ends (emit_nop_job's).
 std::vector<uint32_t> nopBatch();
 
+// The most pages one XY_CTRL_SURF_COPY_BLT covers (XE2_CCS_SIZE_MASK's ten bits).
+inline constexpr uint64_t kCcsPagesPerCopy = 1024;
+
+// A copy engine's batch zeroing the flat CCS of `pages` pages mapped from `target`, compressed, in
+// its VM, as xe_migrate_clear does for XE_MIGRATE_CLEAR_FLAG_CCS_DATA: an XY_CTRL_SURF_COPY_BLT of
+// each kCcsPagesPerCopy from metadata read directly at `zeros`, which must read as zeros, with MOCS
+// index `mocs`; then an MI_FLUSH_DW that writes the metadata back (MI_FLUSH_DW_CCS) and the batch's
+// end.
+std::vector<uint32_t> clearCcsBatch(uint64_t target, uint64_t pages, uint64_t zeros, unsigned mocs);
+
 // Instruction encodings the driver checks for.
 inline constexpr uint32_t kNoop = 0;
 inline constexpr uint32_t kBatchBufferEnd = 0x0a << 23;

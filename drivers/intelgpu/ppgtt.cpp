@@ -95,12 +95,8 @@ const char *patProblem(unsigned pat) {
   case Coherence::kNone:
     return "a PAT index the GPU does not snoop through, for memory the processor caches";
   default:
-    break;
+    return nullptr;
   }
-  if (compressed(pat)) {
-    return "a compressed PAT index, which the driver does not support yet";
-  }
-  return nullptr;
 }
 
 Range invalidationRange(uint64_t start, uint64_t end) {

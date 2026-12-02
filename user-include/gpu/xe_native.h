@@ -21,7 +21,7 @@ extern "C" {
 // know is refused.
 #define DESKTOP_XE_CONTEXT_TYPE 0x4458u
 #define DESKTOP_XE_VERSION_MAJOR 1u
-#define DESKTOP_XE_VERSION_MINOR 0u
+#define DESKTOP_XE_VERSION_MINOR 1u
 
 // The vdrm frame's headers, as drm_hw.h lays them out.
 typedef struct desktop_xe_request {
@@ -48,6 +48,12 @@ typedef struct desktop_xe_capset {
   uint32_t version;
   // The most exec queues one context may hold, each on a timeline of its own from 1.
   uint32_t max_queues;
+  // The PAT index compressed memory is bound with, which the processor's write-back caching of
+  // every buffer needs to be coherent (16, XE_CACHE_WB_COMPRESSION, in place of the ones Mesa's
+  // tables name), or 0 where nothing may be compressed: the GPU has no flat CCS, or the driver
+  // was told not to.
+  uint32_t compressed_pat;
+  uint32_t pad;
 } desktop_xe_capset;
 
 // The shared header at the start of the response memory: vdrm's (the last sequence number the

@@ -123,6 +123,10 @@ private:
     // The display page table it was last presented tiled through, which each image shown through
     // it also holds.
     std::shared_ptr<DisplayTable> table;
+    // Whether it may be compressed (not made with DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION), and
+    // whether its flat CCS has been cleared, as it is before it is first used compressed.
+    bool compressible = true;
+    bool ccsCleared = false;
   };
   struct Object : gpuservice::BackendObject {
     std::shared_ptr<ClientMemory> memory;

@@ -75,6 +75,9 @@ struct Surface {
   uint32_t stride = 0;
   uint32_t format = reg::kPlaneFormatXrgb8888;
   bool tiled = false;
+  // Tiled and compressed, its metadata in flat CCS (I915_FORMAT_MOD_4_TILED_LNL_CCS), which the
+  // plane decompresses as it reads.
+  bool compressed = false;
 };
 
 // The display engine with pipe A driving the built-in eDP panel through transcoder A, DDI A and its

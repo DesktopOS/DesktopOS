@@ -586,6 +586,14 @@ void testContexts() {
             copyJob.end(),
         "copy's job writes its seqno with MI_FLUSH_DW");
 
+  // Clearing 1500 pages' flat CCS: a copy of 1024 pages and one of 476, each as xe's emit_copy_ccs
+  // encodes it with the uncached MOCS index, then MI_FLUSH_DW with MI_FLUSH_DW_CCS.
+  auto clear = lrc::clearCcsBatch(uint64_t{1} << 36, 1500, uint64_t{1} << 41, 3);
+  const std::vector<uint32_t> kClear = {0x5227fe03, 0, 0x30000200, 0,        0x30000010,
+                                        0x5223b603, 0, 0x30000200, 0x400000, 0x30000010,
+                                        0x13010002, 0, 0,          0,        0x05000000};
+  check(clear == kClear, "clearing 1500 pages' flat CCS");
+
   // rcs0's context settings on the laptop: three masked registers in one MI_LOAD_REGISTER_IMM,
   // then FF_MODE, multicast, read, modified and written through GPR 0 under DSS steering.
   auto setup = gt::setUp(primaryFacts());
@@ -656,7 +664,15 @@ void testPageTables() {
         "coherent PAT indices map");
   check(ppgtt::patProblem(0) && ppgtt::patProblem(3) && ppgtt::patProblem(6),
         "non-coherent PAT indices are refused");
-  check(ppgtt::patProblem(9) && ppgtt::patProblem(16), "compressed PAT indices are refused");
+  check(ppgtt::patProblem(9) && ppgtt::patProblem(12),
+        "compressed PAT indices that are not coherent are refused");
+  check(!ppgtt::patProblem(gt::kPatCompressedCoherent) &&
+            ppgtt::compressed(gt::kPatCompressedCoherent) &&
+            (ppgtt::coherence(gt::kPatCompressedCoherent) == ppgtt::Coherence::kOneWay),
+        "the compressed coherent PAT index maps");
+  check(ppgtt::compressed(gt::kPatCompressedUncached) &&
+            (ppgtt::coherence(gt::kPatCompressedUncached) == ppgtt::Coherence::kNone),
+        "the PAT index flat CCS is cleared through is compressed");
   check(ppgtt::patProblem(17) && ppgtt::patProblem(32), "reserved PAT indices are refused");
   check(ppgtt::coherence(7) == ppgtt::Coherence::kTwoWay, "PAT index 7 is coherent both ways");
 
@@ -783,7 +799,8 @@ void checkAnswer(const xe::Description &description, uint32_t query,
 
 // The xe native context's device queries for the laptop's GTs against what xe answered there:
 // the GTs, engines (BCS8 kept back) and topology byte for byte, CONFIG as far as it does not
-// differ by design (no flags, normal priority at most), and the firmware and refused queries.
+// differ by design (no flags but the compression hint, and that only with compression; normal
+// priority at most), and the firmware and refused queries.
 void testQueries() {
   xe::Description description;
   description.deviceId = 0xfd80;
@@ -815,6 +832,11 @@ void testQueries() {
   checkAnswer(description, DRM_XE_DEVICE_QUERY_GT_TOPOLOGY, kTopology, "GT_TOPOLOGY");
   constexpr uint32_t kConfig[] = {5, 0, 0x1fd80, 0, 0, 0, 0x1000, 0, 48, 0, 1, 0};
   checkAnswer(description, DRM_XE_DEVICE_QUERY_CONFIG, kConfig, "CONFIG");
+  description.compression = true;
+  constexpr uint32_t kCompressionConfig[] = {5, 0, 0x1fd80, 0, 0x8, 0, 0x1000, 0, 48, 0, 1, 0};
+  checkAnswer(description, DRM_XE_DEVICE_QUERY_CONFIG, kCompressionConfig,
+              "CONFIG with compression");
+  description.compression = false;
   checkAnswer(description, DRM_XE_DEVICE_QUERY_HWCONFIG, table, "HWCONFIG");
 
   int32_t error = 0;

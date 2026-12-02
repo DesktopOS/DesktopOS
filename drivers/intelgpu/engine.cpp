@@ -633,7 +633,8 @@ uint32_t Engine::stride(const Surface &surface) {
 }
 
 uint32_t Engine::control(const Surface &surface) {
-  return kPlaneEnable | surface.format | (surface.tiled ? kPlaneTiled4 : 0);
+  return kPlaneEnable | surface.format | (surface.tiled ? kPlaneTiled4 : 0) |
+         (surface.compressed ? kPlaneRenderDecompression : 0);
 }
 
 // The first plane, scanning out `surface`; the other four and the cursor off with no buffer but

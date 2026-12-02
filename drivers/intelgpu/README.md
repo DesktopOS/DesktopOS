@@ -346,9 +346,11 @@ selects PPGTT mode.
   at shared scratch tables, one a level, ending in NULL 1 GiB entries, as `xe_vm_create_scratch`
   makes them. Mapping to nothing
   (`DRM_XE_VM_BIND_FLAG_NULL`) writes NULL 4 KiB entries.
-- Mappings are 4 KiB pages with the PAT index the mapping gives. Indices the hardware reserves,
-  ones the GPU does not snoop through (the processor caches every page it maps write-back, so
-  these would read stale data), and compressed ones are refused.
+- Mappings are 4 KiB pages with the PAT index the mapping gives. A client's may not take an
+  index the hardware reserves or one the GPU does not snoop through (the processor caches every
+  page it maps write-back, so these would read stale data), which leaves one compressed index,
+  16, under the rules in [Compression](#compression). The driver's own mappings may take any
+  index the hardware has.
 - Mapping needs no invalidation: a job in a VM with scratch pages invalidates the engine's
   translations in its ring commands first, as xe does for such VMs, and one in another VM does so
   after the VM was mapped since that context's last job.
@@ -384,7 +386,8 @@ the device is also `gpu/N` (its manifest `presents` `gpu`), and a client's conte
   reads of the clock asked for.
 - A buffer is pages of system memory charged to the client and mapped write-back, whichever CPU
   caching it asked for; mappings refuse the PAT indices the GPU does not snoop through, so the
-  processor's caches stay coherent. A context may hold half the machine's memory, which is also
+  processor's caches stay coherent. One made with `DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION` is
+  never mapped or shown compressed. A context may hold half the machine's memory, which is also
   the aperture the service reports.
 - A VM is one of the driver's [VMs](#page-tables), with an ASID of its own. A mapping holds its
   buffer's memory until it is unmapped, so a buffer released while mapped lasts until then.
@@ -400,12 +403,50 @@ the device is also `gpu/N` (its manifest `presents` `gpu`), and a client's conte
 - Destroying a queue, or closing its context, waits up to 5 seconds for its jobs before the GuC
   forgets its context. Closing then takes down the VMs and the buffers no other context holds.
 
-Before serving it, the driver runs a context through the backend as a client would: it queries
+Before serving it, the driver sets up [compression](#compression), then runs a context through
+the backend as a client would: it queries
 the engines, makes a VM and two buffers and binds them, runs a batch on rcs0 and one on vcs0 that
 each store a value through the VM, reads the values back, and closes the context. The log shows
 "GPU: an xe native context ran batches on rcs0 and vcs0 through VM 1, as a client would (N bytes
 of engines)", then "GPU: serving the xe native context; each client's context may hold N MB of
 system memory." A failure names the step or the value a batch stored, and the GPU is not served.
+
+### Compression
+
+From Xe2 the GPU compresses through the PAT rather than through a surface's own metadata: memory
+mapped with a compressed PAT index is written compressed, block by block, and the state of each
+512 bytes is a byte of flat CCS, memory firmware sets aside, which the hardware finds from the
+memory's physical address. The display decompresses a plane that asks it to, so a compressed
+buffer can be shown as it is.
+
+- **The index.** Mesa's tables bind compressed memory at PAT index 9, or 11 for scan-out, neither
+  coherent, which needs memory the processor maps write-combining. The driver maps every buffer
+  write-back, so it offers 16 instead (`XE_CACHE_WB_COMPRESSION`: write-back, coherent one way,
+  compressed), which graphics 30 has given the one-way coherence the GT's setup turns on. The
+  capset names it (`compressed_pat`), and the Mesa port binds compressed memory there in place of
+  9 and 11 ([ANV](../../ports/mesa/README.md#anv)); where the capset names none, Mesa compresses
+  nothing.
+- **Clearing.** Flat CCS outlives a page's owner, and the state a page's last owner left would
+  decompress what its new owner wrote into something else. So a buffer's metadata is cleared
+  before its first compressed mapping, or before it is first shown compressed if no mapping did
+  it. [ccs.cpp](ccs.cpp) maps the buffer in a VM of the driver's with scratch pages, at PAT index
+  12 (compressed and uncached, as `xe_migrate_clear` maps what it clears), and bcs0 copies zeros to
+  each 1024 pages' metadata with `XY_CTRL_SURF_COPY_BLT`, read directly from an unmapped address
+  whose scratch reads zeros, then flushes it (`MI_FLUSH_DW` with `MI_FLUSH_DW_CCS`). One buffer is
+  cleared at a time, and the mapping is made once the copy has finished. Cleared, every block
+  reads as it is stored, so what the buffer already held is unchanged. xe clears every buffer's
+  metadata when it makes it; clearing at first compressed use spares the buffers Mesa never
+  compresses, which it makes with `DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION` since CONFIG reports
+  `DRM_XE_QUERY_CONFIG_FLAG_HAS_NO_COMPRESSION_HINT`.
+- **Starting.** After the VM check the driver reads whether firmware set flat CCS up
+  (`XE2_FLAT_CCS_BASE_RANGE_LOWER`, as `probe_has_flat_ccs` reads it), makes the queue, and
+  clears a 64 KiB buffer of its own holding a pattern, checking the pattern is unchanged: the log
+  shows "GPU: flat CCS is set up; clients may compress. Clearing a 64 KB buffer's took N us."
+  Where a step fails, or `intelgpu.compression=0` is on the command line, nothing is compressed:
+  the capset names no index, compressed mappings are refused, CONFIG has no hint, and only
+  uncompressed Tile4 is offered for presenting.
+- A clear that does not finish within a second leaves its mapping in the driver's VM, and every
+  later clear fails, so a compressed mapping of memory not cleared before fails with `EIO`.
 
 ### Presenting from the GPU
 
@@ -414,11 +455,17 @@ charged to the display's caller, and what is made or adopted through it can be p
 output 0 ([GPU devices](../gpu.md#gpu-devices)). [native.cpp](native.cpp)'s `present` takes a
 buffer that fills the panel's mode, in B8G8R8A8 or B8G8R8X8 (scanned out as XRGB8888, the alpha
 ignored) or A2R10G10B10 (XRGB2101010), with rows of at most 128 KiB, and not private to a VM, in
-one of two layouts:
+one of three layouts. `presentModifiers` offers the first two, which Mesa's swapchains choose over
+linear:
 
-- Tile4 (`I915_FORMAT_MOD_4_TILED`, the one layout `presentModifiers` offers, which Mesa's
-  swapchains choose over linear): rows a multiple of a tile's 128 bytes, starting on a 4 KiB tile
-  in the buffer, which holds the rows rounded up to whole 32-row tiles.
+- Compressed Tile4 (`I915_FORMAT_MOD_4_TILED_LNL_CCS`), offered first where the driver offers
+  [compression](#compression): laid out as Tile4, its metadata in flat CCS rather than in a plane
+  of the buffer. The plane decompresses it as it reads (PLANE_CTL's render decompression), with
+  Tile4's watermarks, as xe programs it. Its memory must allow compression, and its flat CCS is
+  cleared first if no compressed mapping has cleared it, so what was written to it uncompressed
+  shows as it is.
+- Tile4 (`I915_FORMAT_MOD_4_TILED`): rows a multiple of a tile's 128 bytes, starting on a 4 KiB
+  tile in the buffer, which holds the rows rounded up to whole 32-row tiles.
 - Linear: rows a multiple of 64 bytes, starting a multiple of 256 KiB into the buffer, as i915
   aligns linear scan-out.
 
@@ -427,14 +474,16 @@ write-back mapping of the buffer may leave pixels in, so what is presented must 
 the GPU, whose caches the end of each submission writes back.
 
 The first time a linear buffer is presented it is mapped into the GGTT, uncached as xe maps what
-the display reads, 256 KiB aligned, until its memory goes. A Tile4 buffer is read through a
+the display reads, 256 KiB aligned, until its memory goes. A Tile4 buffer, compressed or not, is
+read through a
 display page table instead, as display 30 reads every tiled surface: a table of GGTT-style entries,
 one for each tile, uncached, which the plane's address names by the table's own GGTT address, 2 MiB
 aligned. The plane steps from one row of tiles to the next by the stride rounded up to a power of
 two, at least 8 tiles, so each row's entries start that far apart, as Linux's remapped view lays
 them out (`DisplayTable` in native.cpp). The buffer's memory keeps the table for the layout it was
 last presented in. Presenting writes the plane's stride (in 64-byte units linear, in tiles
-tiled), format, tiling and address, and the watermarks for the layout where it changes, which
+tiled), format, tiling, decompression and address, and the watermarks for the layout where it
+changes, which
 the plane takes at the next vertical blank as it takes the driver's own flips. The present
 completes on the context's timeline 63 once the plane's live address shows it. A
 present waits for one in flight to land first. The plane's [present.h](present.h) interface holds
@@ -469,12 +518,11 @@ pass, including a sync file passed from one device's submission to another's (20
 
 ## Limitations
 
-- Presenting Tile4 buffers is untried on the laptop; linear presenting works there (2026-12-02).
-  Nothing is scanned out compressed. Mappings are 4 KiB pages, without 64 KiB or huge pages, and
-  without compression. A hung context
-  is reset by the GuC and lost; the driver does not reset an engine or the GT itself, so a hang the
-  GuC cannot recover from leaves the GT unusable until the driver restarts. The GuC captures no
-  registers at a hang, and its log is off.
+- Presenting Tile4 buffers, compressed or not, and compression itself are untried on the laptop;
+  linear presenting works there (2026-12-02). Mappings are 4 KiB pages, without 64 KiB or huge
+  pages. A hung context is reset by the GuC and lost; the driver does not reset an engine or the
+  GT itself, so a hang the GuC cannot recover from leaves the GT unusable until the driver
+  restarts. The GuC captures no registers at a hang, and its log is off.
 - The HuC, the GSC and their interrupts are G8's.
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13

@@ -62,9 +62,10 @@ resource is on the screen, for a caller that cannot read the progress page of th
 that made it, as with an import. The presentation names the resource's layout as a DRM
 format modifier: linear, which every presenting GPU takes, or one of the
 `present_modifiers` its capabilities list, as the AMD driver's GFX9 tiled layouts and the Intel
-driver's Tile4 are. A layout whose compression metadata the display reads, as the AMD driver's DCC
-layout's is, also names where that metadata is in the resource and its pitch: the modifier's
-second plane.
+driver's Tile4 layouts are. A layout whose compression metadata the display reads from the
+resource, as the AMD driver's DCC layout's is, also names where that metadata is and its pitch:
+the modifier's second plane. The Intel driver's compressed Tile4 has none, its metadata being in
+flat CCS outside the resource.
 
 Mapped resources are bounded pageset views carrying the cache mode selected by
 the driver. The library releases its virtual mapping before asking the driver to

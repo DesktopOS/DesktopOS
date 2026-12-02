@@ -60,9 +60,9 @@ Vm::~Vm() {
 
 bool Vm::map(uint64_t address, const Buffer &buffer, size_t offset, size_t size, unsigned pat,
              bool readOnly) {
-  if (auto *problem = ppgtt::patProblem(pat)) {
-    base::logError("GPU: VM %u refused a mapping at %llx with %s (%u).", asid_,
-                   static_cast<unsigned long long>(address), problem, pat);
+  if (ppgtt::coherence(pat) == ppgtt::Coherence::kReserved) {
+    base::logError("GPU: VM %u refused a mapping at %llx with reserved PAT index %u.", asid_,
+                   static_cast<unsigned long long>(address), pat);
     return false;
   }
   if ((offset % ppgtt::kPage) || (size % ppgtt::kPage) || (offset > buffer.size()) ||

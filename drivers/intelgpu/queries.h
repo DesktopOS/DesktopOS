@@ -52,6 +52,9 @@ struct Description {
   uint32_t submissionVersion = 0;
   // The highest exec queue priority the asking client may set (DRM_XE_EXEC_QUEUE_PRIORITY_*).
   uint32_t maxPriority = 0;
+  // Whether memory may be compressed, so that buffers may be made with
+  // DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION to say they never will be.
+  bool compression = false;
 };
 
 // The answer to `query` with input `in`, or nothing with `error` a negative errno: -EINVAL for a

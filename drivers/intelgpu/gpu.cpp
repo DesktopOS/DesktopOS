@@ -13,9 +13,12 @@
 
 #include <drm-uapi/xe_drm.h>
 
+#include <base/clock.h>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -34,6 +37,8 @@ constexpr unsigned kMediaVersion = 3002;
 
 // How many unexpected engine interrupts are logged.
 constexpr unsigned kLoggedEngineInterrupts = 16;
+// The command-line option that keeps clients from compressing.
+constexpr const char *kCompressionOption = "intelgpu.compression";
 
 unsigned version(uint32_t id) { return gt::gmdArch(id) * 100 + gt::gmdRelease(id); }
 
@@ -151,6 +156,7 @@ base::Async<bool> Gpu::start() {
   if (!(co_await checkVm())) {
     co_return false;
   }
+  (void)co_await startCompression();
   // The GPU service, served to clients once the gate the device holds opens on it.
   service_.reset(new gpuservice::Device{executor_});
   backend_ = std::make_unique<XeBackend>(*this, *service_);
@@ -168,6 +174,69 @@ base::Async<bool> Gpu::start() {
 }
 
 Gpu::~Gpu() = default;
+
+// Compression, unless intelgpu.compression=0 turns it off: where firmware set memory aside for
+// flat CCS (probe_has_flat_ccs), a queue on bcs0 to clear buffers' metadata, which it first does
+// for a buffer of the driver's, checking its contents stay as they were. False after logging, with
+// nothing compressed.
+base::Async<bool> Gpu::startCompression() {
+  if (base::commandLineOption(kCompressionOption) == "0") {
+    base::logInfo("GPU: intelgpu.compression=0 keeps clients from compressing.");
+    co_return false;
+  }
+  if (!primary_.wake(Gt::kDomainGt)) {
+    co_return false;
+  }
+  auto steering = gt::steering(facts_[0], gt::kFlatCcsBaseLower);
+  auto flatCcs = primary_.unicastRead(gt::kFlatCcsBaseLower, steering.group, steering.instance);
+  primary_.release(Gt::kDomainGt);
+  if (!(flatCcs & gt::kFlatCcsEnable)) {
+    base::logWarning("GPU: firmware set no memory aside for flat CCS (%08x), so nothing is "
+                     "compressed.",
+                     flatCcs);
+    co_return false;
+  }
+  const auto *bcs0 = setups_[0].find(gt::kClassCopy, 0);
+  if (!bcs0) {
+    base::logWarning("GPU: no bcs0 to clear flat CCS with, so nothing is compressed.");
+    co_return false;
+  }
+  auto ccs = FlatCcs::create(executor_, memory_, *submissions_[0], gucs(), nextAsid_++, *bcs0);
+  constexpr size_t kCheckSize = 64 << 10;
+  auto check = memory_.allocatePages(kCheckSize, "flat CCS check");
+  if (!ccs || !check) {
+    co_return false;
+  }
+  // A pattern in memory, where the processor's caches cannot hide what the copy engine wrote.
+  std::memset(check->bytes(), 0xa5, check->size());
+  writeBack(check->bytes(), check->size());
+  bool cleared = false;
+  auto start = base::MonotonicClock::now();
+  if (!(co_await ccs->clear(*check, cleared))) {
+    // A clear that did not finish may still be reading the queue's batch and writing the check
+    // buffer's metadata.
+    (void)ccs.release();
+    (void)check.release();
+    co_return false;
+  }
+  auto took =
+      std::chrono::duration_cast<std::chrono::microseconds>(base::MonotonicClock::now() - start);
+  writeBack(check->bytes(), check->size());
+  const auto *bytes = check->bytes();
+  for (size_t at = 0; at < check->size(); ++at) {
+    if (bytes[at] != 0xa5) {
+      base::logError("GPU: clearing flat CCS changed the memory it describes (byte %zu is %02x), "
+                     "so nothing is compressed.",
+                     at, bytes[at]);
+      co_return false;
+    }
+  }
+  base::logInfo("GPU: flat CCS is set up; clients may compress. Clearing a %zu KB buffer's took "
+                "%lld us.",
+                kCheckSize >> 10, static_cast<long long>(took.count()));
+  ccs_ = std::move(ccs);
+  co_return true;
+}
 
 namespace {
 base::Async<bool> pause(base::Executor &executor, std::chrono::microseconds duration) {

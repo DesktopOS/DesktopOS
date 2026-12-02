@@ -65,9 +65,11 @@ uint64_t empty(unsigned level, bool scratch);
 enum class Coherence { kReserved, kNone, kOneWay, kTwoWay };
 Coherence coherence(unsigned pat);
 bool compressed(unsigned pat);
-// Why a mapping with `pat` is refused, or nullptr: indices past the table or reserved; any the
-// GPU does not snoop through, since the processor caches every page it maps write-back
-// (xe_vm_bind_ioctl_validate_bo's rule for WB buffers); and compression, which is not built.
+// Why a client's mapping with `pat` is refused, or nullptr: indices past the table or reserved,
+// and any the GPU does not snoop through, since the processor caches every page it maps write-back
+// (xe_vm_bind_ioctl_validate_bo's rule for WB buffers). That leaves one compressed index, 16
+// (XE_CACHE_WB_COMPRESSION), whose memory must also allow compression and have had its flat CCS
+// cleared, which the caller sees to.
 const char *patProblem(unsigned pat);
 
 // The range a selective TLB invalidation covers for [start, end): a power of two of at least
