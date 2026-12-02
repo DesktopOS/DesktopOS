@@ -62,6 +62,12 @@ int intel_virtio_bo_unmap(int fd, uint32_t handle) {
   return dev ? vdrm_bo_unmap(dev->vdrm, handle) : -EINVAL;
 }
 
+/* An imported buffer's size, which lseek(SEEK_END) gives on a Linux dma-buf, or -1. */
+int64_t intel_virtio_bo_size(int fd, uint32_t handle) {
+  struct intel_virtio_device *dev = fd_to_intel_virtio_device(fd);
+  return dev ? vdrm_bo_size(dev->vdrm, handle) : -1;
+}
+
 static uint32_t queue_timeline(struct intel_virtio_device *dev, uint32_t exec_queue_id) {
   if (exec_queue_id >= dev->xe_timeline_count)
     return 0;

@@ -773,7 +773,8 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "struct util_sync_provider *intel_virtio_sync_provider(int fd);\n#else",
         "struct util_sync_provider *intel_virtio_sync_provider(int fd);\n"
         "bool intel_virtio_is_xe(int fd);\n"
-        "int intel_virtio_bo_unmap(int fd, uint32_t handle);\n#else",
+        "int intel_virtio_bo_unmap(int fd, uint32_t handle);\n"
+        "int64_t intel_virtio_bo_size(int fd, uint32_t handle);\n#else",
     )
 
     # Every descriptor the layer is given on DesktopOS stands for the GPU service, which is reached
@@ -885,6 +886,15 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "   }\n\n"
         "   if (replace) {\n      map = mmap(map, map_size, PROT_NONE,",
     )
+    # An imported buffer's size comes from the GPU service, as amdgpu's does: the descriptor
+    # standing for it is a channel, which has no end to seek to.
+    replace_once(
+        allocator,
+        "      off_t size = lseek(fd, 0, SEEK_END);\n",
+        "      off_t size = device->physical->info.is_virtio ?\n"
+        "                   intel_virtio_bo_size(device->fd, gem_handle) :\n"
+        "                   lseek(fd, 0, SEEK_END);\n",
+    )
     # Each state pool's table is a 1 GiB anonymous file mapped again at each size it grows to, so
     # that entries read through an older mapping stay valid. Without memfd_create, Mesa makes the
     # file in /tmp, whose limit counts a file's whole length, so a device's eleven tables pass it.
@@ -968,8 +978,22 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     replace_once(
         vulkan / "anv_private.h",
         "VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,",
-        "VkResult anv_desktop_enumerate(struct vk_instance *vk_instance);\n\n"
+        "VkResult anv_desktop_enumerate(struct vk_instance *vk_instance);\n"
+        "int anv_desktop_open_node(void);\n\n"
         "VkResult anv_physical_device_try_create(struct vk_instance *vk_instance,",
+    )
+    # The physical device and each logical device open the render node, whose descriptor the
+    # virtio layer takes to stand for the GPU service: one of the process's own, made without a
+    # file.
+    replace_once(
+        physical,
+        "   fd = open(path, O_RDWR | O_CLOEXEC);\n   if (fd < 0) {",
+        "   fd = anv_desktop_open_node();\n   if (fd < 0) {",
+    )
+    replace_once(
+        vulkan / "anv_device.c",
+        "   device->fd = open(physical_device->path, O_RDWR | O_CLOEXEC);",
+        "   device->fd = anv_desktop_open_node();",
     )
     # ANV presents into windows, as RADV does.
     replace_once(
@@ -1055,6 +1079,7 @@ def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list
         root / "external/mlibc/options/elf/include",
         root / "external/mlibc/options/lsb/include",
         root / "external/mlibc/options/linux-epoll/include",
+        root / "external/mlibc/options/linux-eventfd/include",
         root / "external/mlibc/options/rtld/include",
         root / f"external/mlibc/options/rtld/{arch}",
         root / "external/mlibc/options/rtld/generic",

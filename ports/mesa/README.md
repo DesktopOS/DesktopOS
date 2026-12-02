@@ -133,11 +133,16 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   (syncobjs, `GEM_CLOSE`, prime) take the layer's existing paths, and syncobjs stay in the
   process as RADV's do. `DRM_IOCTL_XE_GEM_MMAP_OFFSET` answers 0, since a map goes through libgpu.
 - The layer finds its device by the descriptor ANV opened. [anv_desktop.c](anv_desktop.c) replaces
-  ANV's DRM enumeration with one device whose render node is `/dev/null`: every descriptor the
-  layer is given stands for the GPU service, which it reaches through libgpu, and a machine
-  without the Intel driver's GPU fails the connect and reports no device. ANV reads the PCI
-  identity from the capset. The C library cannot tell whether two descriptors share a
+  ANV's DRM enumeration with one device whose nodes name no file, and what ANV opens for the
+  render node, for the physical device and each logical device, is an `eventfd`, so a process
+  whose file view holds no `/dev`, as Chromium's GPU process's does not, finds the device too.
+  Every descriptor the layer is given stands for the GPU service, which it reaches through libgpu,
+  and a machine without the Intel driver's GPU fails the connect and reports no device. ANV reads
+  the PCI identity from the capset. The C library cannot tell whether two descriptors share a
   description, so the layer also matches the descriptor it was given.
+- An imported buffer's size comes from the GPU service, as amdgpu's does, where ANV would seek to
+  the end of the dma-buf: the descriptor standing for it is a
+  [handle descriptor](../../services/files.md#handle-descriptors), which cannot be seeked.
 - A buffer's mapping is libgpu's, of the whole buffer, and [vdrm_desktop.c](vdrm_desktop.c) counts
   its users, so ANV's several maps of one buffer share it. ANV neither trims a mapping nor
   `munmap`s one, and does not offer `VK_EXT_map_memory_placed`, which maps where the application
