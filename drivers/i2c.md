@@ -207,9 +207,13 @@ numbered across the community's groups in order, as `GpioInt` numbers them.
 At startup every pin's interrupt is disabled and its status cleared, as Linux does. Claiming a
 pin checks the host owns it and that it is not in ACPI mode (whose status never changes), sets
 its trigger and polarity unless firmware locked the pad, in which case it checks them, clears
-its status and enables it. When the line fires the driver reads each group's status masked by
-its enables, and for each pin pending disables it, clears its status and tells its consumer;
-acknowledging clears its status and enables it again, so a level still asserted fires again.
+its status and enables it. When the line fires the driver reads the status of each group with a pin
+enabled, masked by its enables, and for each pin pending disables it, clears its status and tells
+its consumer; acknowledging clears its status and enables it again, so a level still asserted
+fires again. Only the driver writes the enables, so it keeps their values rather than reading
+them. Reads matter here: the line fires for every touchpad report, and a read of a community's
+register takes about 5 µs on the XPS 13, judging by how long the driver ran for each report in a
+production x86_64 trace (`sample -c sample,sched,power`, 2026-12-02).
 Every community on the XPS 13 raises line 14, so one pump serves them all
 ([Wired lines](README.md#wired-lines)).
 

@@ -106,6 +106,10 @@ public:
     // its four-bit ownership registers where the community packs eight pads to one.
     unsigned index = 0;
     unsigned ownershipIndex = 0;
+    // What its enable register holds: only this driver writes it, so an interrupt reads the status
+    // of just the groups with a pin enabled, and nothing else. Reads of a community's registers go
+    // through the sideband and take microseconds each on the XPS 13.
+    uint32_t enabled = 0;
   };
 
   Community(std::string name, base::Pageset pages)
@@ -206,7 +210,8 @@ public:
 
     // As Linux does at startup: every pin's interrupt held and its status cleared, so none
     // interrupts until a consumer claims it.
-    for (const auto &group : groups_) {
+    for (auto &group : groups_) {
+      group.enabled = 0;
       write(enable_ + group.index * 4, 0);
       write(status_ + group.index * 4, ~0u);
     }
@@ -273,8 +278,11 @@ public:
   // True if any was pending.
   bool service() {
     auto found = false;
-    for (const auto &group : groups_) {
-      auto pending = read(status_ + group.index * 4) & read(enable_ + group.index * 4);
+    for (auto &group : groups_) {
+      if (!group.enabled) {
+        continue;
+      }
+      auto pending = read(status_ + group.index * 4) & group.enabled;
       if (group.size < kGroupLimit) {
         pending &= (1u << group.size) - 1;
       }
@@ -307,15 +315,8 @@ public:
     return found;
   }
 
-  // Keeps the enables across a suspend; the pads' configuration is firmware's or claim's, and
-  // resume sets claimed pins up again.
-  void suspend() {
-    saved_.clear();
-    for (const auto &group : groups_) {
-      saved_.push_back(read(enable_ + group.index * 4));
-    }
-  }
-
+  // The enables are kept across a suspend in the groups; the pads' configuration is firmware's or
+  // claim's, and resume sets claimed pins up again.
   void resume() {
     for (auto &[pin, claim] : claimed_) {
       auto *group = groupOf(pin);
@@ -325,9 +326,9 @@ public:
         write(pad, configured(read(pad), claim.level, claim.activeLow));
       }
     }
-    for (size_t i = 0; (i < saved_.size()) && (i < groups_.size()); ++i) {
-      write(status_ + groups_[i].index * 4, ~0u);
-      write(enable_ + groups_[i].index * 4, saved_[i]);
+    for (const auto &group : groups_) {
+      write(status_ + group.index * 4, ~0u);
+      write(enable_ + group.index * 4, group.enabled);
     }
   }
 
@@ -346,8 +347,8 @@ private:
     *reinterpret_cast<volatile uint32_t *>(registers_ + offset) = value;
   }
 
-  const Group *groupOf(uint16_t pin) const {
-    for (const auto &group : groups_) {
+  Group *groupOf(uint16_t pin) {
+    for (auto &group : groups_) {
       if ((pin >= group.base) && (pin < group.base + group.size)) {
         return &group;
       }
@@ -370,16 +371,16 @@ private:
     return (read(lock_ + group.index * 8) & (1u << offset)) != 0;
   }
 
-  void mask(const Group &group, unsigned offset) {
-    auto at = enable_ + group.index * 4;
-    write(at, read(at) & ~(1u << offset));
+  void mask(Group &group, unsigned offset) {
+    group.enabled &= ~(1u << offset);
+    write(enable_ + group.index * 4, group.enabled);
   }
 
   // Linux's order: the status cleared before the enable is set, so a stale edge does not interrupt.
-  void unmask(const Group &group, unsigned offset) {
+  void unmask(Group &group, unsigned offset) {
     write(status_ + group.index * 4, 1u << offset);
-    auto at = enable_ + group.index * 4;
-    write(at, read(at) | (1u << offset));
+    group.enabled |= 1u << offset;
+    write(enable_ + group.index * 4, group.enabled);
   }
 
   std::string name_;
@@ -399,7 +400,6 @@ private:
   std::vector<Group> groups_;
   uint16_t pins_ = 0;
   std::map<uint16_t, Claim> claimed_;
-  std::vector<uint32_t> saved_;
 };
 
 // One wired line and every community that raises it.
@@ -491,7 +491,6 @@ public:
       : executor_(executor), community_(community), service_(community) {}
 
   base::rpc::Handled suspend(SuspendContext context) override {
-    community_.suspend();
     context.reply();
     co_return;
   }
