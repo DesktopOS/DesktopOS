@@ -219,7 +219,10 @@ void checkPlacing() {
   }
 
   // A normal thread starts on a little processor and moves to a big one once it keeps the little
-  // one busy, which from nothing takes about 75 ms.
+  // one busy, which from nothing takes about 75 ms. Where no little processor is idle as it starts,
+  // it starts on a big one instead (checkTopology's "normal with only big idle"), and, busy, stays;
+  // the suite's other threads sometimes leave none idle, under emulation especially. Either way
+  // it ends up on the big processors.
   {
     Where where;
     where.bigMask = madeUp.big;
@@ -230,7 +233,7 @@ void checkPlacing() {
     sleep(150000);
     stopPlaced(thread, where);
     if (!littleBefore) {
-      panic("Placement: a normal spinner never started on a little processor");
+      DbgPrintf("Placement: a normal spinner started on a big processor, no little one being idle");
     }
     expectMostly("a busy normal spinner, after its first 150 ms", where.onBig.load() - bigBefore,
                  where.onLittle.load() - littleBefore);
