@@ -175,9 +175,9 @@ Software decoding of AV1 at 4K is likely to be too slow on the laptop's processo
 
 The system names each of these, and the containers it does not read, so that a
 [media extension](#extensions) can supply them. FFmpeg stays in the Ports repository
-([ffmpeg](../../DesktopOS-Ports/ffmpeg/README.md)), as the command-line programs, as the reference
+([ffmpeg](https://github.com/desktopos/DesktopOS-Ports/blob/master/ffmpeg/README.md)), as the command-line programs, as the reference
 the system's decoders are checked against (as its `vaapi-check.sh` checks VA-API decoding now), and
-as the first extension, [FFmpegMedia](../../DesktopOS-Ports/ffmpeg-media/README.md).
+as the first extension, [FFmpegMedia](https://github.com/desktopos/DesktopOS-Ports/blob/master/ffmpeg-media/README.md).
 
 ## Hardware decoding
 
@@ -263,7 +263,7 @@ Chromium's declarations and the memory ceiling are built.
 - **Container types in the registry.** The [registry](../services/open.md#file-types) is part of
   the sealed system volume, so the containers the engine and Chromium play must be in it, read
   or not.
-- **Chromium as a choice.** Chromium's [manifest](../../DesktopOS-Ports/chromium/port.py) declares
+- **Chromium as a choice.** Chromium's [manifest](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/port.py) declares
   it opens video, PDF and the other formats it shows, so a person can open them in it; the Viewer,
   a system program declaring each type it shows, comes first.
 - **One GPU context waiting for another's work**, which ordering a decode before a frame's use

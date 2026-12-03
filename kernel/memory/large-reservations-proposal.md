@@ -3,7 +3,7 @@
 Status: proposal, 2026-10-17, with gaps 1 to 6 and 9 and the first three phases done; the rest
 is proposed. The upstream figures come from V8 and Chromium `main` as fetched on that date; the
 Chromium port's first milestone pins a release (see
-[the Chromium proposal](../../../DesktopOS-Ports/chromium/README.md)), and these figures should be checked
+[the Chromium proposal](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md)), and these figures should be checked
 again against it.
 
 A Chromium renderer reserves about 1.4 TB of address space before it runs any script, and
@@ -58,7 +58,7 @@ V8's Fuchsia platform does the same with child VMARs, and PartitionAlloc's Fuchs
 decommits with `ZX_VMO_OP_DECOMMIT` over a mapping. DesktopOS reservations are close to
 Zircon's model, which makes [platform-fuchsia.cc](https://github.com/v8/v8/blob/main/src/base/platform/platform-fuchsia.cc)
 the better template for a native V8 platform, as Crashpad's Fuchsia backend is for crash
-capture in the [Chromium proposal](../../../DesktopOS-Ports/chromium/README.md#fuchsia-as-the-template).
+capture in the [Chromium proposal](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md#fuchsia-as-the-template).
 
 ## Gaps
 

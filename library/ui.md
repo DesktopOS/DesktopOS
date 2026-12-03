@@ -11,7 +11,7 @@ The demo and Terminal use presentation leases and the pinned CPU Skia port; the
 compositor selects CPU or Vulkan Graphite through the same scene drawing boundary. See
 [composition backends and effects](../services/windows.md#backends).
 [Drawing support](drawing/README.md) connects Skia to font resources and surfaces.
-See the [Chromium proposal](../../DesktopOS-Ports/chromium/README.md) for the broader OS gaps.
+See the [Chromium proposal](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
 Chromium while developing platform facilities that Chromium will also need.
@@ -247,6 +247,6 @@ their specified CPU workloads and emulated devices; they establish no input-late
 
 This work closes a meaningful part of Chromium's UI integration gap. Networking,
 V8/JIT, process isolation, Mojo and browser storage still require the
-separate work described in the [Chromium proposal](../../DesktopOS-Ports/chromium/README.md). Native toolkit controls would
+separate work described in the [Chromium proposal](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md). Native toolkit controls would
 not automatically replace HTML controls or make existing web content adopt the
 OS theme; that requires Chromium theme adapters or application styling.

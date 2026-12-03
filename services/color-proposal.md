@@ -405,7 +405,7 @@ ten bits, which only the laptop can.
 
 ### Chromium
 
-In [DesktopOS-Ports](../../DesktopOS-Ports/chromium/README.md) (patch 0087), the Ozone platform takes each window's display color spaces from its configuration's preferred
+In [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md) (patch 0087), the Ozone platform takes each window's display color spaces from its configuration's preferred
 description (the window library's `Configuration::colorPrimaries`), which reaches it with each
 configuration as the scale does, and gives its one screen's display the last window's. Chromium
 then draws web content, pictures with their profiles, CSS's wide colors and video into that space,

@@ -36,7 +36,7 @@ Everything else about the engine, as the driver drives it, is in the driver's
 ## The layers
 
 A decoded frame passes through four layers, the first two in this repository's driver, the third
-in its Mesa build and the last in the [Chromium port](../../DesktopOS-Ports/chromium/README.md):
+in its Mesa build and the last in the [Chromium port](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md):
 
 1. **The driver** loads the engine's firmware, powers it up and down, and runs its rings.
 2. **The native context** lets clients submit to the rings, as they submit to the graphics and
@@ -92,7 +92,7 @@ Mesa builds every codec it has (`-Dvideo-codecs=all`), the patented H.264, HEVC 
 as those it builds by default, which it calls free of patents. On this engine that is H.264,
 HEVC, VP9, MPEG-2 and VC-1; JPEG is the JPEG decoder's, which clients do not get. Chromium's port
 builds its proprietary codecs to match (`proprietary_codecs` in
-[chromium/port.py](../../DesktopOS-Ports/chromium/port.py)), which every Chromium not built as
+[chromium/port.py](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/port.py)), which every Chromium not built as
 Google's leaves out: the two are one decision, made on 2026-11-07.
 
 ### One VMID on both hubs
@@ -164,7 +164,7 @@ have not been repeated with it.
    DCTs differ by 63 to 66 dB: MPEG-2 bounds its inverse DCT's error rather than defining it.
    MPEG-4 part 2 and VC-1 decoding, and VA-API encoding, are not checked.
 4. **Chromium decodes on the GPU** (on the laptop; see its
-   [README](../../DesktopOS-Ports/chromium/README.md#the-browser)). The Ports repository's
+   [README](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md#the-browser)). The Ports repository's
    Chromium patches build Chromium's VA-API decoder for DesktopOS, as it is built for Linux, with
    HEVC. `VaapiWrapper` opens the display with libva-desktop's `vaGetDisplayDesktop()`, when a
    decoder or the list of profiles is first needed rather than whenever the GPU process starts,

@@ -100,7 +100,7 @@ Without it, each ended context kept its fenced commands unanswered for the rest 
 with them the control-queue slots VirtioGpu keeps for fenced commands. On 2026-11-03, with UTM
 5.0.8 on an Apple M4 and the aarch64 production images, every Vulkan program after the sixth
 ended context waited forever at its first submission. With the library, a run of
-[Dawn's end-to-end tests](../../../DesktopOS-Ports/dawn/README.md) that ended ten contexts this
+[Dawn's end-to-end tests](https://github.com/desktopos/DesktopOS-Ports/blob/master/dawn/README.md) that ended ten contexts this
 way (`tools/drive.py run aarch64 --graphics vulkan`) finished, and the tests after them passed.
 On 2026-11-04 the whole of Dawn's suite, 10,291 tests in one boot in which 129 test processes
 aborted, ran to the end.

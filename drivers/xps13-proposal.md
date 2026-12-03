@@ -4,10 +4,12 @@ This proposal plans bringing DesktopOS up on a Dell XPS 13 DX13260 with what the
 EliteBook 745 G6 has: processor power management, GPU acceleration, panel control
 (blanking, brightness, variable refresh), Wi-Fi, Bluetooth, hardware video decode, the
 touchpad, sound and suspend. Booting, the power button and refusing S3 work on the
-laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, USB Ethernet,
-Wi-Fi, RAPL, HWP and hybrid placement (P2-P4), and G5a-G6, the GTs set up with
-their GuCs managing power and running the driver's jobs, in VMs of their own. G2 and G4, the display driver's own modeset and variable
-refresh, and S1's suspend to idle are built and untried there; the rest is a plan.
+laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, the display
+driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, HWP and
+hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
+running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
+the GPU (G7), and video decoding through Intel's media driver (G8). S1's suspend to idle
+is built and untried there; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
