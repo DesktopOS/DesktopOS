@@ -2,7 +2,7 @@
 
 DesktopOS is a desktop operating system written from the ground up: its own kernel, drivers,
 file system, window system and UI framework, with enough POSIX on top that zsh, Python, OpenSSH,
-git and Chromium run on it. It boots on 64-bit PCs and ARM machines, in QEMU and on a real laptop.
+git and Chromium run on it. It boots on 64-bit PCs and ARM machines, in QEMU and on two laptops.
 
 ![Terminal, Files and Settings tiled on one workspace](artwork/screenshot.png)
 
@@ -27,9 +27,10 @@ this repository, so any interface can change in a single commit.
 - **Real software runs on it.** zsh, Python 3.15, OpenSSH, curl and SQLite are part of the system
   image. Git, FFmpeg, programs written in Rust, Chromium, Doom and Quake III Arena install as
   application bundles ([More software](#more-software)).
-- **Real hardware runs it.** On an HP EliteBook it drives the display and the AMD GPU, with Vulkan
-  through Mesa's RADV, and Wi-Fi, Ethernet, audio, the touchpad, the battery and suspend to RAM
-  ([Where it runs](#where-it-runs)).
+- **Real hardware runs it.** On an HP EliteBook with an AMD GPU and a Dell XPS 13 with an Intel
+  one, it drives the display and the GPU, with Vulkan through Mesa and video decoded on the GPU,
+  and Wi-Fi, Ethernet, the touchpad and the battery; on the HP, audio, Bluetooth and suspend to
+  RAM too ([Where it runs](#where-it-runs)).
 - **The desktop is for the keyboard.** Windows tile into stacks on workspaces, a launcher is a
   keystroke away, and the look is a late-1990s desktop redrawn as vectors.
 - **A coding agent can be boxed in with one command.** `sandbox Agent <command>` gives a program
@@ -111,54 +112,68 @@ A few more that have no short contrast:
 |---|---|---|
 | Kernel | x86-64 and AArch64, SMP, a fair scheduler with priority levels, compressed memory, suspend to RAM | [kernel/](kernel) |
 | Boot | Its own UEFI loader on the PC, booting from disk, USB or the network; an installer with A/B system slots | [kernel/boot.md](kernel/boot.md) |
-| Drivers | NVMe, AHCI, xHCI and USB input, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack and `iwm`), I2C touchpads, an AMD GPU driver with display and Vulkan through Mesa's RADV | [drivers/](drivers/README.md) |
-| Storage | desktopfs, a copy-on-write file system with snapshots and a sealed, read-only system volume; FAT; tmpfs | [services/storage.md](services/storage.md) |
+| Drivers | NVMe, AHCI, xHCI with USB input, storage and Ethernet, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth, I2C touchpads, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
+| Storage | desktopfs, a copy-on-write file system with snapshots, encryption and a sealed, read-only system volume; FAT; tmpfs; SMB shares | [services/storage.md](services/storage.md), [services/smb.md](services/smb.md) |
 | Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL | [services/network.md](services/network.md) |
-| Graphics and UI | A compositor that can draw on the GPU, a native UI framework drawing with Skia, HarfBuzz and ICU for text | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
-| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Activity and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
+| Graphics and UI | A compositor that draws on the GPU where there is a driver for it, a native UI framework drawing with Skia, HarfBuzz and ICU for text | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
+| Media | A media engine for pictures, recordings and films, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
+| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Viewer, Activity and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
-| Ports | zsh, toybox, Python, OpenSSH, rsync, curl, jq, SQLite | [ports/](ports) |
+| Ports | zsh, toybox, Python, OpenSSH, rsync, curl, jq, SQLite and lldb-server, and the libraries under the rest, such as Mesa, Skia and ICU | [ports/](ports) |
 
 ### More software
 
 The ports above are part of the system image. Software that is not lives in the separate
-[DesktopOS-Ports](https://github.com/<owner>/DesktopOS-Ports) repository, which builds with the
+[DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports) repository, which builds with the
 [SDK](library/sdk.md) and installs each port as an application bundle on the user volume. It
-holds Chromium, Git, FFmpeg, a VNC client, eza (a Rust program), the Quake3e engine for
-Quake III Arena, and Doom, and grows as more software is brought over.
+holds Chromium, Git, FFmpeg and a media extension built from it, a VNC client, eza (a Rust
+program), fzf (a Go program), the Quake3e engine for Quake III Arena, and Doom, and grows as
+more software is brought over.
 
 ### Where it runs
 
 - **QEMU**, on both architectures: the `q35` PC and the AArch64 `virt` board, with virtio
   devices or, with `--hardware`, emulated SATA, PS/2 and USB devices instead.
-- **An HP EliteBook 745 G6** (AMD Ryzen 5 PRO 3500U), which is what the hardware drivers were
-  written for: display, backlight, battery, Wi-Fi, Ethernet, audio, touchpad and suspend all work
-  on it. Other PCs are untested; the system needs drivers for their disk and input devices, and
-  without a GPU driver it draws on the UEFI framebuffer.
-- **Raspberry Pi** bring-up is under way but incomplete.
+- **An HP EliteBook 745 G6** (AMD Ryzen 5 PRO 3500U), which most of the hardware drivers were
+  written for: display, backlight, the GPU with Vulkan and video decoding, battery, Wi-Fi,
+  Ethernet, audio, Bluetooth, touchpad and suspend all work on it.
+- **A Dell XPS 13 DX13260** (Intel Core 5 320), brought up from late November 2026: the
+  panel with variable refresh, the GPU with Vulkan and video decoding, Wi-Fi, USB Ethernet, the
+  touchpad and the processor's power management work on it. Sound, Bluetooth and displays on
+  USB-C are not done, and suspend to idle is untested
+  ([drivers/xps13-proposal.md](drivers/xps13-proposal.md)).
+- Other PCs are untested. The system needs drivers for their disk and input devices, and without
+  a GPU driver it draws on the UEFI framebuffer.
+- **Raspberry Pi** code from an earlier bring-up is kept but not built; no Pi boots yet.
 
 ## Try it
 
 There are no images to download: trying DesktopOS means building it. The build has been developed
-and tested only on **macOS on Apple silicon**. It assumes Homebrew and has not been tried on Linux.
+and tested only on **macOS on Apple silicon**, lately macOS 27.2 with Xcode 27.2 on Macs with
+16 GB of memory. It assumes Homebrew, and has not been tried on Linux or with only Xcode's Command
+Line Tools.
 
-Expect the first build to take a while, since it compiles its own LLVM before it compiles the
-system, and to use about 35 GB of disk for one architecture: 18 GB for the toolchain and its build,
-9 GB for the architecture's build directory, and the rest for the submodules and the media
-(measured with `du` on 2026-11-12).
+Expect the first build to take a while, since it compiles its own LLVM, Rust and Go before it
+compiles the system, and to use about 37 GB of disk for one architecture: 20 GB for the toolchain
+and its build, 10 GB for the architecture's build directory, 5 GB for the submodules and the rest
+for the media (measured with `du` on 2026-12-02). Building the toolchain needs the network: it
+downloads the Rust and Go sources and the compilers they bootstrap from, each checked against a
+recorded SHA-256, and from crates.io the crates that the system's own Rust code locks.
 
-1. Install Xcode or its command-line tools, [Homebrew](https://brew.sh), and the packages the
-   build uses:
+1. Install Xcode, [Homebrew](https://brew.sh), and the packages the build uses:
 
    ```bash
-   brew install cmake ninja meson qemu mtools capnp glslang spirv-llvm-translator pkgconf nasm python@3.15
+   brew install cmake ninja meson qemu mtools capnp glslang llvm spirv-llvm-translator pkgconf nasm python@3.15
    ```
 
-2. Get the source. The submodules under `external/` are fetched at depth one, without their
-   history; LLVM alone would otherwise be several gigabytes.
+   The capnp compiler has to be the version of `external/capnproto`, 1.5.0, and configuring the
+   build says so if it is not. Homebrew's `llvm` is only for building the Intel GPU's Vulkan
+   driver on the PC; the system is compiled by the toolchain built in step 4.
+
+2. Get the source.
 
    ```bash
-   git clone https://github.com/<owner>/DesktopOS.git
+   git clone https://github.com/desktopos/DesktopOS.git
    ```
 
    ```bash
@@ -166,8 +181,12 @@ system, and to use about 35 GB of disk for one architecture: 18 GB for the toolc
    ```
 
    ```bash
-   git submodule update --init --recursive --depth 1
+   tools/submodules.py
    ```
+
+   The script fetches the submodules under `external/` at depth one, without their history (LLVM
+   alone would otherwise be several gigabytes), and of their own submodules only those the build
+   reads. Run it again after a pull that moves a submodule.
 
 3. Make a Python environment for the build, with Python 3.15, the version of the CPython
    submodule, and put it first on `PATH` so that build steps running Python find it:
@@ -184,9 +203,13 @@ system, and to use about 35 GB of disk for one architecture: 18 GB for the toolc
    export PATH=$PWD/.venv/bin:$PATH
    ```
 
-4. Build the toolchain: clang and lld from `external/llvm-project`, patched to add the `desktopos`
-   target ([toolchain/README.md](toolchain/README.md)). This is needed once, and again whenever
-   the submodule or the patches move.
+   pycapnp is compiled against Homebrew's capnp as it installs; install it again after Homebrew
+   moves capnp.
+
+4. Build the toolchain: clang, lld and the LLVM binary tools from `external/llvm-project`, patched
+   to add the `desktopos` target, then Rust and Go against them
+   ([toolchain/README.md](toolchain/README.md)). This is needed once, and again whenever a
+   submodule or the patches it builds from move.
 
    ```bash
    tools/toolchain.py build
@@ -259,6 +282,10 @@ tools/run.py test aarch64 --headless
 that wait for the console, type, click, resize the display and take screenshots; the picture above
 was taken with it. [building.md](building.md) describes the build directories and the two modes.
 
+Some checks use more from Homebrew, and are skipped or refused without it: `samba`, which the
+suite's SMB checks talk to, `swtpm` for `--tpm`, and `openssl` for the encrypted volumes
+`tools/drive.py --encrypt` makes.
+
 ### Real hardware
 
 A PC needs UEFI firmware and a processor with the x86-64-v3 instructions; see
@@ -304,6 +331,12 @@ What is built:
   read them; a sandbox can be given one key, and asks the person before its first use. It keeps
   Git's and curl's passwords the same way, the Wi-Fi networks' keys for the wireless service
   alone, and the Bluetooth bonds for the bluetooth service alone.
+- **Encryption.** The user volume can be encrypted in place, with AES-256-XTS, and is unlocked at
+  boot by the person's password, which is sealed to the machine's TPM where it has one
+  ([services/lock.md](services/lock.md)).
+- **Changed applications.** Until bundles are signed, the system asks before opening an installed
+  application whose files changed since it was last opened
+  ([services/policy.md](services/policy.md#changed-applications)).
 
 Not yet built are application identity by signing key and quarantine of what sandboxed programs
 write. Outside a sandbox or an opened application, nothing is a boundary a hostile program could
@@ -368,17 +401,21 @@ agents alike.
 
 Pull requests are welcome, though I am not actively looking for contributors.
 [CONTRIBUTING.md](CONTRIBUTING.md) says what to expect and how to send a change or report a bug.
-Run `tools/setup-hooks.sh` once to format staged files on every commit; `brew install llvm ruff`
-adds the formatters the hook runs.
+Run `tools/setup-hooks.sh` once to format staged files on every commit; `brew install ruff` adds
+the formatter the hook runs for Python, beside `llvm`'s clang-format and meson's own.
 
 ## License
 
 DesktopOS is released under the [MIT License](LICENSE).
 
-The software in `external/` is under its own licenses; the files in `ports/` that build it into
-the system are DesktopOS's own. Files elsewhere that carry another copyright notice, such as
-the parts of the AMD GPU driver taken from Linux's amdgpu, keep their own license too. The fonts
-in [fonts/](fonts/README.md) are under the SIL Open Font License, and the device firmware in
+The software in `external/` is under its own licenses: the submodules, and the files copied from
+Chromium ([external/chromium](external/chromium/README.md)) and OpenBSD
+([external/openbsd](external/openbsd/README.md)). The files in `ports/` and `toolchain/` that build
+it into the system are DesktopOS's own, but for the patches to other projects' code, which are
+under the license of the code they change, and `ports/openssl/cacert.pem`, Mozilla's certificate
+list under the MPL 2.0. Files elsewhere that carry another copyright notice, such as the parts of
+the AMD and Intel GPU drivers taken from Linux, keep their own license too. The fonts in
+[fonts/](fonts/README.md) are under the SIL Open Font License, and the device firmware in
 [firmware/](firmware/README.md) may be redistributed only unmodified, under the license beside it.
 [licenses.md](licenses.md) describes the notices a system image carries for the code built into
 it.
