@@ -121,8 +121,8 @@ widgets read.
 
 `zsh/complete` and `zsh/compctl` give a shell without `compinit` basic command, path and
 shell-name completion. The function-based completion system is installed too: upstream's
-`Completion/Base`, `Completion/Zsh` and `Completion/Unix` functions are in
-`/Desktop/Data/Zsh/Functions`, where `fpath` starts, and the modules they use, `zsh/computil`,
+`Completion/Base`, `Completion/Zsh` and `Completion/Unix` functions, less `_darcs`, the one
+under the GPL, are in `/Desktop/Data/Zsh/Functions`, where `fpath` starts, and the modules they use, `zsh/computil`,
 `zsh/complist`, `zsh/parameter` and `zsh/zutil`, are linked in and load the first time one of
 their builtins or parameters is used. The system's [zshrc](zshrc) runs `compinit`, which keeps
 its dump in `$HOME/.zcompdump`. `bashcompinit`, beside it, defines bash's `complete` and `compgen`

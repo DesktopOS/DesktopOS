@@ -1555,6 +1555,10 @@ def builtin_modules(source_root: pathlib.Path) -> str:
 # directories describe programs of other systems.
 FUNCTION_DIRECTORIES = ["Completion/Base", "Completion/Zsh", "Completion/Unix"]
 
+# Functions of those directories left out: _darcs, the one under the GPL rather than the zsh license, whose terms the
+# image would otherwise have to carry.
+EXCLUDED_FUNCTIONS = {"_darcs"}
+
 # The completion system's own functions, by upstream's glob in Src/Zle/complete.mdd: compinit and
 # the functions it loads, compinstall, and bashcompinit, which runs bash completion scripts.
 FUNCTION_FILES = "Completion/*comp*"
@@ -1587,7 +1591,9 @@ def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: p
 
     sources = sorted(path for path in source_root.glob(FUNCTION_FILES) if path.is_file())
     for group in FUNCTION_DIRECTORIES:
-        sources.extend(sorted((source_root / group).glob("*/_*")))
+        sources.extend(
+            sorted(path for path in (source_root / group).glob("*/_*") if path.name not in EXCLUDED_FUNCTIONS)
+        )
     for group in FUNCTION_LIBRARY:
         # As upstream's glob, `Functions/Misc/*`, which leaves out .distfiles.
         sources.extend(

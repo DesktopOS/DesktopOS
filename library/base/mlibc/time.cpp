@@ -6,6 +6,9 @@
  *   Clocks, calendars and time zones
  *   Desktop Base Library
  **********************************************************/
+// clock, timespec_get and asctime_r come from mlibc's options/ansi/generic/time.cpp (MIT), which
+// takes the first two from musl (MIT, its notice in mlibc's LICENSE) and asctime_r from Sortix
+// (ISC).
 #include "timeformat.h"
 #include "zone.h"
 

@@ -6,6 +6,12 @@
  *   Installed fonts for Skia
  *   Desktop Skia Port
  **********************************************************/
+/*
+ * Copyright 2017 Google LLC
+ *
+ * Use of this source code is governed by a BSD-style license that can be
+ * found in the LICENSE file.
+ */
 // Compiled into libskia.so, since SkFontMgr_Custom and the FreeType typefaces it makes are private
 // to Skia, and exported in the SDK for Chromium to compile against its own Skia (library/sdk.md):
 // it uses only Skia headers both have, ICU and the C++ library. The loader is adapted from Skia's

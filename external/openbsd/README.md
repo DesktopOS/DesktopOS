@@ -29,5 +29,9 @@ is not listed is added to the list, not copied by hand.
 
 Each file carries its license in its header: the two-clause BSD license (most of
 net80211), the ISC license (iwm and newer net80211 files), an MIT license (`aes.c`),
-or a public-domain dedication (`sha1.c`). All permit redistribution in source and
-binary form with the notices kept.
+a public-domain dedication (`sha1.c`), or a BSD license with an advertising clause:
+`uipc_mbuf.c`'s notice from the US Naval Research Laboratory asks that advertising
+mentioning the software's features or use acknowledge the University of California,
+Berkeley and the Laboratory, and `if_media.c` and `if_media.h` ask the same for
+Jonathan Stone and Jason R. Thorpe. All permit redistribution in source and binary
+form with the notices kept.

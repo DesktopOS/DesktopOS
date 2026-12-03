@@ -11,7 +11,10 @@ through the [xe native context](#the-xe-native-context) (G7), which
 Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
 at 5.4 Gbps, and its DPMS off and on. Where the trace and Linux 7.4's source differ, the driver
-follows the trace, which is what ran on this machine.
+follows the trace, which is what ran on this machine. The files holding what the driver takes from
+xe and i915 (the GT's rule tables, the GuC's interface, register names and fields, the C10 PHY's
+tables and the logical ring context) carry Intel's notice after their own header, and the image
+installs those notices as `/Desktop/Licenses/intelgpu`.
 
 G1, the first step, kept the plane firmware lit and added its backlight and blanking; it worked on
 the laptop on 2026-11-30, and G2 and G4 on 2026-12-01, every flip on time with the refresh fixed

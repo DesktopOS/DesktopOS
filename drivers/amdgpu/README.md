@@ -457,8 +457,9 @@ frame buffer from the memory controller's own registers. The chip table in
 [registers.h](registers.h) holds only per-chip facts: register offsets and the IP
 base table, taken from Linux's amdgpu, which is MIT licensed. The Raven family uses
 the Vega 10 base table, as amdgpu's `soc15_reg_base_init` does. The files holding what
-the driver takes from amdgpu (the register offsets, the clear state, the golden settings
-and the AtomBIOS interpreter) carry AMD's notice after their own header, and the image
+the driver takes from amdgpu (the register offsets, the clear state, the golden settings,
+the AtomBIOS interpreter, the display engine's bandwidth calculation and the video engine's
+interface) carry AMD's notice after their own header, and the image
 installs those notices as `/Desktop/Licenses/amdgpu`.
 
 QEMU emulates no AMD GPU, so this driver runs only on hardware.

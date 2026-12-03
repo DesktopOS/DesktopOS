@@ -2515,6 +2515,10 @@ license_files = {
   'brotli': 'external/brotli/LICENSE',
   'capnproto': 'external/capnproto/LICENSE',
   'bzip2': 'external/bzip2/LICENSE',
+  # Chromium's video decoders and parsers, and Intel's VA-API header they name; see
+  # external/chromium/README.md.
+  'chromium/LICENSE': 'external/chromium/LICENSE',
+  'chromium/libva_protected_content': 'external/chromium/third_party/libva_protected_content/LICENSE',
   'curl': 'external/curl/COPYING',
   'expat': 'external/expat/expat/COPYING',
   'dav1d': 'external/dav1d/COPYING',
@@ -2542,6 +2546,11 @@ license_files = {
   'openssh': 'external/openssh/LICENCE',
   'opus': 'external/opus/COPYING',
   'opusfile': 'external/opusfile/COPYING',
+  # The Bluetooth host stack, Sapphire, with the Pigweed modules under it, the Emboss runtime its
+  # packet views use and Fuchsia's fit and stdcompat; see drivers/bluetooth/sapphire/meson.build.
+  'pigweed/LICENSE': 'external/pigweed/LICENSE',
+  'pigweed/emboss': 'external/emboss/LICENSE',
+  'pigweed/fuchsia': 'external/pigweed/third_party/fuchsia/repo/LICENSE',
   'libavc/LICENSE': 'external/libavc/LICENSE',
   'alac': 'external/alac/LICENSE',
   'libavc/NOTICE': 'external/libavc/NOTICE',
@@ -2653,8 +2662,8 @@ license_notices = {
 }
 if arch == 'x86_64'
   # What drivers/amdgpu takes from Linux's amdgpu: the GFX9 clear state, register offsets and
-  # masks, the AtomBIOS interpreter, the golden settings and the display engine's bandwidth
-  # calculation. Each file carries AMD's notice.
+  # masks, the AtomBIOS interpreter, the golden settings, the display engine's bandwidth
+  # calculation and the video engine's interface. Each file carries AMD's notice.
   license_notices += {
     'amdgpu': custom_target(
       'amdgpu-notices',
@@ -2677,6 +2686,7 @@ if arch == 'x86_64'
         'drivers/amdgpu/gfx.cpp',
         'drivers/amdgpu/registers.h',
         'drivers/amdgpu/sdma.cpp',
+        'drivers/amdgpu/vcn.cpp',
       ),
       command: [
         license_notices_tool,
@@ -2684,6 +2694,34 @@ if arch == 'x86_64'
         'AMD GPU',
         '--root',
         src_root / 'drivers/amdgpu',
+        '--output',
+        '@OUTPUT@',
+        '@INPUT@',
+      ],
+    ),
+    # What drivers/intelgpu takes from Linux's xe and i915: the GT's rule tables, the GuC's
+    # interface, register names and fields, the C10 PHY's tables and the logical ring context.
+    # Each file carries Intel's notice.
+    'intelgpu': custom_target(
+      'intelgpu-notices',
+      output: 'intelgpu-notices.txt',
+      input: files(
+        'drivers/intelgpu/gt_registers.h',
+        'drivers/intelgpu/gt_setup.cpp',
+        'drivers/intelgpu/gt_setup.h',
+        'drivers/intelgpu/guc_abi.h',
+        'drivers/intelgpu/lrc.cpp',
+        'drivers/intelgpu/lrc.h',
+        'drivers/intelgpu/phy.cpp',
+        'drivers/intelgpu/phy.h',
+        'drivers/intelgpu/registers.h',
+      ),
+      command: [
+        license_notices_tool,
+        '--title',
+        'Intel GPU',
+        '--root',
+        src_root / 'drivers/intelgpu',
         '--output',
         '@OUTPUT@',
         '@INPUT@',

@@ -33,5 +33,8 @@ copied by hand.
 
 The files are under Chromium's three-clause BSD license, [LICENSE](LICENSE), which permits
 redistribution in source and binary form with the notice kept, but for Intel's header, which is
-under the MIT license in [its own](third_party/libva_protected_content/LICENSE). The clips are
-placed only in the test media's data volume, and only some of them.
+under the MIT license in [its own](third_party/libva_protected_content/LICENSE), and
+`media/test/data/bbb.hevc`, a clip of the Blender Foundation's *Big Buck Bunny*
+(© 2008 Blender Foundation, www.bigbuckbunny.org), which is under the Creative Commons
+Attribution 3.0 license. The clips are placed only in the test media's data volume, and only
+some of them.
