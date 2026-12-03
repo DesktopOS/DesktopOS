@@ -192,7 +192,8 @@ which the compositor copies the client's pages whole before a pass draws, once a
 them. Copying only then is what makes it safe, since a pass starts only once no present is queued
 and so the GPU has finished sampling. A mirror costs a buffer's memory, counted against the
 compositor's GPU context, and a copy of the window per commit, until the client acquires buffers
-again, as it does when the window's size changes.
+again, as it does when the window's size changes. The image a buffer is drawn with in its
+window's color space holds the mirror it was made from, if any, and so the device that made it.
 
 The GPU path also samples buffers clients drew on the GPU; see
 [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu), and shows a fullscreen window's buffer on

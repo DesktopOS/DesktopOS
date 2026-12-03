@@ -72,7 +72,12 @@ struct WindowMemory {
   // The image last drawn from it in a window's color space (WindowService::sceneBuffer), the image
   // it was made from and the space, kept so a raster image is not uploaded again at every commit.
   // It reads the pages in place (drawing::reinterpretInPlace), as `raster` does, so what the client
-  // draws into them later shows.
+  // draws into them later shows. It shares the storage of the image it was made from, which may be
+  // a mirror's texture rather than this buffer's own, so it holds what kept that valid
+  // (Drawn::keep) as well; before it, so that goes after it: a mirror replaced can take the GPU
+  // device that made it, and the image freed after its device would free its texture in a device
+  // already destroyed.
+  mutable std::shared_ptr<void> describedKeep;
   mutable sk_sp<SkImage> described;
   mutable uint32_t describedFrom = 0;
   mutable sk_sp<SkColorSpace> describedSpace;

@@ -659,7 +659,9 @@ public:
     if (color_ && image) {
       if (!memory.described || (memory.describedFrom != image->uniqueID()) ||
           (memory.describedSpace != color_)) {
+        // The old image goes before what kept its storage.
         memory.described = desktop::drawing::reinterpretInPlace(image, color_);
+        memory.describedKeep = drawn.keep;
         memory.describedFrom = image->uniqueID();
         memory.describedSpace = color_;
       }
