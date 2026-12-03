@@ -1,7 +1,7 @@
 jq_root = src_root / 'external' / 'jq'
 jq_port_tool = files('../../tools/jq-port.py')
 if not fs.exists(jq_root / 'vendor/oniguruma/src/regexec.c')
-  error('Initialize jq and its regex engine: git submodule update --init --recursive external/jq')
+  error('Initialize jq and its regex engine: git submodule update --init --recursive --depth 1 external/jq')
 endif
 
 # The source-list generator reads these at configure time. Register both as

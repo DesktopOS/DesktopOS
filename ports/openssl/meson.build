@@ -3,7 +3,7 @@
 openssl_root = src_root / 'external' / 'openssl'
 openssl_port_tool = files('../../tools/openssl-port.py')
 if not fs.exists(openssl_root / 'Configure')
-  error('Initialize OpenSSL: git submodule update --init external/openssl')
+  error('Initialize OpenSSL: git submodule update --init --depth 1 external/openssl')
 endif
 
 # Configuring runs at Meson's configure time, since the source lists come from it. These register

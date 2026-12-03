@@ -78,8 +78,8 @@ Checks: >
 #   clang-analyzer-core.FixedAddressDereference
 #       The kernel deliberately accesses fixed MMIO and firmware mappings.
 
-# The naming convention, adopted from the aarch64 kernel in ~/Developer/DesktopRPI
-# and applied to the tree in four mechanical passes. Recorded here so it is
+# The naming convention, adopted from DesktopRPI, the earlier aarch64 kernel the
+# Raspberry Pi sources came from, and applied to the tree in four mechanical passes. Recorded here so it is
 # enforced rather than remembered.
 #
 #   namespace          desktop::kernel::boot

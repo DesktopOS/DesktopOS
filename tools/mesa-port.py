@@ -1131,12 +1131,24 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
 
 
-def build_host_tools(root: pathlib.Path, work: pathlib.Path, environment: dict[str, str]) -> pathlib.Path:
+def homebrew_prefix() -> pathlib.Path:
+    """Where Homebrew installs, which `brew --prefix` says: /opt/homebrew on Apple silicon, /usr/local on Intel."""
+    brew = shutil.which("brew") or next(
+        (path for path in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if os.path.exists(path)), None
+    )
+    if brew is None:
+        raise SystemExit("mesa-port: Homebrew was not found, and Mesa's build takes meson, ninja and pkgconf from it")
+    return pathlib.Path(subprocess.run([brew, "--prefix"], capture_output=True, text=True, check=True).stdout.strip())
+
+
+def build_host_tools(
+    root: pathlib.Path, work: pathlib.Path, environment: dict[str, str], homebrew: pathlib.Path
+) -> pathlib.Path:
     """Builds mesa_clc and vtn_bindgen2, which compile ANV's internal OpenCL shaders, for this Mac
     against Homebrew's LLVM and SPIRV-LLVM-Translator, from the unpatched submodule. Returns a
     native file naming them for the cross build."""
-    llvm_config = pathlib.Path("/opt/homebrew/opt/llvm/bin/llvm-config")
-    translator = pathlib.Path("/opt/homebrew/lib/pkgconfig/LLVMSPIRVLib.pc")
+    llvm_config = homebrew / "opt/llvm/bin/llvm-config"
+    translator = homebrew / "lib/pkgconfig/LLVMSPIRVLib.pc"
     for path, formula in ((llvm_config, "llvm"), (translator, "spirv-llvm-translator")):
         if not path.exists():
             raise SystemExit(
@@ -1146,7 +1158,7 @@ def build_host_tools(root: pathlib.Path, work: pathlib.Path, environment: dict[s
     native = work / "host-native.ini"
     native.write_text(f"[binaries]\nllvm-config = '{llvm_config}'\n")
     host_environment = dict(environment)
-    host_environment["PKG_CONFIG_PATH"] = "/opt/homebrew/lib/pkgconfig"
+    host_environment["PKG_CONFIG_PATH"] = str(homebrew / "lib/pkgconfig")
     if not (build / "build.ninja").exists():
         shutil.rmtree(build, ignore_errors=True)
         subprocess.run(
@@ -1399,12 +1411,13 @@ def main() -> int:
         targets.append("src/gallium/targets/va/libgallium_drv_video.so")
 
     environment = dict(os.environ)
-    environment["PATH"] = str(args.root / ".venv/bin") + ":/opt/homebrew/bin:/usr/bin:/bin"
+    homebrew = homebrew_prefix()
+    environment["PATH"] = f"{args.root / '.venv/bin'}:{homebrew / 'bin'}:/usr/bin:/bin"
     native = []
     if anv:
         # ANV's internal shaders are OpenCL C, compiled at build time by tools built for this Mac.
         # Ray tracing and the compiler for Gfx8 and older are left out.
-        native = ["--native-file", str(build_host_tools(args.root, args.work, environment))]
+        native = ["--native-file", str(build_host_tools(args.root, args.work, environment, homebrew))]
         options += [
             "-Dintel-virtio-experimental=true",
             "-Dmesa-clc=system",

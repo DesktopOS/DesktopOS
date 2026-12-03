@@ -6,7 +6,7 @@ harfbuzz_root = src_root / 'external' / 'harfbuzz'
 
 if not fs.exists(harfbuzz_root / 'src' / 'harfbuzz.cc')
   error(
-    'The harfbuzz submodule is empty.\n' + 'Populate it with:  git submodule update --init external/harfbuzz',
+    'The harfbuzz submodule is empty.\n' + 'Populate it with:  git submodule update --init --depth 1 external/harfbuzz',
   )
 endif
 

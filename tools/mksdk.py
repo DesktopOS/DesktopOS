@@ -353,6 +353,10 @@ def export_libc(export: Export, source: str, destination: str) -> None:
 # without its tests or the generators' own subdirectories.
 X_SYS_FILES = ("go.mod", "LICENSE", "PATENTS", "README.md")
 X_SYS_PACKAGES = ("unix", "cpu", "execabs")
+# The release external/go-sys is pinned at. A clone made as README.md says fetches each submodule by its commit, without
+# its tags, so the release is recorded here rather than read from git; where the checkout has the tags, it is checked
+# against them. Move it with the submodule.
+X_SYS_RELEASE = "v0.50.0"
 
 
 def export_x_sys(export: Export, source: str, destination: str) -> str:
@@ -367,9 +371,12 @@ def export_x_sys(export: Export, source: str, destination: str) -> str:
     described = subprocess.run(
         ["git", "-C", source, "describe", "--tags", "--abbrev=0", "HEAD"], capture_output=True, text=True, check=False
     )
-    if described.returncode != 0:
-        raise SystemExit(f"mksdk: {source} has no release tag: {described.stderr.strip()}")
-    return described.stdout.strip()
+    if described.returncode == 0 and described.stdout.strip() != X_SYS_RELEASE:
+        raise SystemExit(
+            f"mksdk: {source} is at {described.stdout.strip()}, but X_SYS_RELEASE in tools/mksdk.py says"
+            f" {X_SYS_RELEASE}: move it with the submodule"
+        )
+    return X_SYS_RELEASE
 
 
 def depfile_path(path: str) -> str:

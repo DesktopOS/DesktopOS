@@ -784,7 +784,7 @@ toybox_port_tool = find_program(src_root / 'tools' / 'toybox-port.py')
 
 if not fs.exists(toybox_source_root / 'toys.h')
   error(
-    'The toybox submodule is empty.\n' + 'Populate it with:  git submodule update --init external/toybox',
+    'The toybox submodule is empty.\n' + 'Populate it with:  git submodule update --init --depth 1 external/toybox',
   )
 endif
 
@@ -941,7 +941,7 @@ python_port_tool = find_program(src_root / 'tools' / 'python-port.py')
 
 if not fs.exists(python_source_root / 'Python' / 'ceval.c')
   error(
-    'The CPython submodule is empty.\n' + 'Populate it with:  git submodule update --init external/cpython',
+    'The CPython submodule is empty.\n' + 'Populate it with:  git submodule update --init --depth 1 external/cpython',
   )
 endif
 

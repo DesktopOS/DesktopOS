@@ -639,7 +639,7 @@ endforeach
 
 if boost_missing.length() > 0
   error(
-    'These Boost submodules are empty: ' + ' '.join(boost_missing) + '\n\n' + 'Populate them with:\n' + '    git submodule update --init external/boost\n' + '    git -C external/boost submodule update --init ' + ' '.join(
+    'These Boost submodules are empty: ' + ' '.join(boost_missing) + '\n\n' + 'Populate them with:\n' + '    tools/submodules.py\n' + 'or only these:\n' + '    git -C external/boost submodule update --init --depth 1 ' + ' '.join(
       boost_missing,
     ),
   )

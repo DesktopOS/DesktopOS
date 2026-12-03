@@ -3,7 +3,7 @@
 curl_root = src_root / 'external' / 'curl'
 curl_port_tool = files('../../tools/curl-port.py')
 if not fs.exists(curl_root / 'lib' / 'Makefile.inc')
-  error('Initialize curl: git submodule update --init external/curl')
+  error('Initialize curl: git submodule update --init --depth 1 external/curl')
 endif
 
 # The source-list reader runs at configure time. Register its inputs so an upstream update that

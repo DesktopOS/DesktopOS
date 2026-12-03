@@ -3,7 +3,7 @@
 openssh_root = src_root / 'external' / 'openssh'
 openssh_port_tool = files('../../tools/openssh-port.py')
 if not fs.exists(openssh_root / 'Makefile.in')
-  error('Initialize OpenSSH: git submodule update --init external/openssh')
+  error('Initialize OpenSSH: git submodule update --init --depth 1 external/openssh')
 endif
 
 # The source-list reader runs at configure time. Register its inputs so an upstream update that

@@ -146,7 +146,7 @@ library themselves, as [Chromium's](#for-chromium) does.
 - **Source.** The release's source archive, `rustc-<version>-src.tar.xz` from
   static.rust-lang.org, pinned by version and SHA-256 in `tools/toolchain.py`. It is not a
   submodule: Rust's repository has submodules of its own, its copies of LLVM and GCC among
-  them, which this repository's `git submodule update --init --recursive` would fetch. The
+  them, which a `git submodule update --recursive` would fetch. The
   archive carries what the build uses and the crates it depends on (`vendor/`), so the build
   fetches nothing else but the previous release's compiler, which Rust's bootstrap builds
   with.
@@ -474,7 +474,9 @@ checks the runtime and standard library in the suite; see
 ### golang.org/x/sys
 
 Most Go programs reach the C library through `golang.org/x/sys/unix` rather than `syscall`. It is
-[external/go-sys](../external/go-sys), at a release, with DesktopOS's files as
+[external/go-sys](../external/go-sys), at a release, which `X_SYS_RELEASE` in
+[mksdk.py](../tools/mksdk.py) records since a clone's submodules have no tags (move the two
+together), with DesktopOS's files as
 [patches/x-sys](patches/x-sys), applied with `git am` to a worktree of the submodule at
 `build/toolchain/x-sys-src`, which `tools/toolchain.py go` prepares and `check --go` requires to be
 current. The SDK exports its `unix`, `cpu` and `execabs` packages as `share/go/x-sys`, and its

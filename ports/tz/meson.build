@@ -2,7 +2,7 @@
 # at /Desktop/Data/Zoneinfo. See README.md.
 tz_root = src_root / 'external' / 'tz'
 if not fs.exists(tz_root / 'zic.c')
-  error('Initialize the time zone database: git submodule update --init external/tz')
+  error('Initialize the time zone database: git submodule update --init --depth 1 external/tz')
 endif
 
 # Upstream code for the build machine, so none of this tree's warning flags. It includes tzdir.h and

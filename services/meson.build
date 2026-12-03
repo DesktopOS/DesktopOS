@@ -1211,7 +1211,7 @@ package_manifests += files('audio/audio.json')
 lwip_root = src_root / 'external' / 'lwip'
 if not fs.exists(lwip_root / 'src' / 'core' / 'init.c')
   error(
-    'The lwip submodule is empty.\n' + 'Populate it with:  git submodule update --init external/lwip',
+    'The lwip submodule is empty.\n' + 'Populate it with:  git submodule update --init --depth 1 external/lwip',
   )
 endif
 lwip_sources = files(

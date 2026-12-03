@@ -15,7 +15,7 @@
 	url = https://github.com/managarm/frigg.git
 [submodule "external/freestnd-cxx-hdrs"]
 	path = external/freestnd-cxx-hdrs
-	url = https://github.com/osdev0/freestnd-cxx-hdrs.git
+	url = https://github.com/osdev0/freestanding-cxx-hdrs-gnu.git
 [submodule "external/libsmarter"]
 	path = external/libsmarter
 	url = https://github.com/managarm/libsmarter.git
