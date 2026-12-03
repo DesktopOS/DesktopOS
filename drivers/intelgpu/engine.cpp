@@ -805,8 +805,8 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
   }
 
   // The transcoder and pipe: the stream's MSA, size and M/N, the timings, the context latency,
-  // colors passed through, the line time, then the DDI function on and the timing generator at
-  // fixed or variable refresh, and the transcoder on.
+  // the pipe's color, the line time, then the DDI function on and the timing generator at fixed or
+  // variable refresh, and the transcoder on.
   const auto &timings = plan.transcoder;
   const auto &refresh = (variable && plan.variable) ? *plan.variable : plan.fixed;
   variable_ = variable && plan.variable;
@@ -829,8 +829,7 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
   mmio_.write(kTranscoderMultiplier, 0);
   mmio_.write(kTranscoderConfiguration, 0);
   mmio_.write(kBottomColor, 0);
-  mmio_.write(kGammaMode, 0);
-  mmio_.write(kCscMode, 0);
+  programColor();
   const auto &marks = variable_ ? plan.variableMarks : plan.marks;
   mmio_.write(kLinetime, marks.linetime);
   mmio_.modify(kPipeChicken, 0, kPipeChickenBits);
@@ -1133,5 +1132,74 @@ void Engine::setVariable(const Plan &plan, bool variable) {
   mmio_.write(kVrrFlipline, refresh.flipline);
   mmio_.write(kPackageCLatency, marks.packageC);
   mmio_.write(kPush, kPushEnable | kPushPsr | (variable ? kPushSend : 0));
+}
+
+void Engine::setColor(color::PipeColor color, bool lit) {
+  if (color == color_) {
+    return;
+  }
+  color_ = std::move(color);
+  if (!color_.converts()) {
+    base::logDebug("The pipe converts nothing of what it shows.");
+  } else {
+    const auto &c = color_.coefficients;
+    base::logDebug("The pipe converts what it shows: degamma %s, CSC %s %04x %04x %04x / %04x %04x "
+                   "%04x / %04x %04x %04x, gamma %s.",
+                   color_.degamma.empty() ? "off" : "on", color_.csc ? "on" : "off", c[0], c[1],
+                   c[2], c[3], c[4], c[5], c[6], c[7], c[8], color_.gamma.empty() ? "off" : "on");
+  }
+  if (lit) {
+    programColor();
+    if (variable_) {
+      mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
+    }
+  }
+}
+
+// intel_color_load_luts, then intel_color_commit_noarm's CSC and commit_arm's modes, as xe wrote
+// them for Hyprland's matrix on the XPS 13. From display 30 the LUTs are double-buffered as the
+// CSC is (HAS_DOUBLE_BUFFERED_LUT), so all of it may be written while the pipe scans out and
+// changes together at the frame after the modes are written. A LUT bypassed is not written.
+void Engine::programColor() {
+  constexpr uint32_t kRegister = 4;
+  if (!color_.degamma.empty()) {
+    // The index is written alone first: with auto-increment set, the hardware seems to ignore it.
+    mmio_.write(kDegammaIndex, 0);
+    mmio_.write(kDegammaIndex, kDegammaAutoIncrement);
+    for (auto word : color_.degamma) {
+      mmio_.write(kDegammaData, word);
+    }
+    mmio_.write(kDegammaIndex, 0);
+  }
+  if (color_.csc) {
+    // Each row's first two coefficients share a register, the third has the next to itself.
+    const auto &c = color_.coefficients;
+    for (uint32_t row = 0; row < 3; ++row) {
+      mmio_.write(kCscPreOffset + row * kRegister, 0);
+    }
+    for (uint32_t row = 0; row < 3; ++row) {
+      mmio_.write(kCscCoefficients + 2 * row * kRegister,
+                  (uint32_t{c[row * 3]} << 16) | c[row * 3 + 1]);
+      mmio_.write(kCscCoefficients + (2 * row + 1) * kRegister, uint32_t{c[row * 3 + 2]} << 16);
+    }
+    for (uint32_t row = 0; row < 3; ++row) {
+      mmio_.write(kCscPostOffset + row * kRegister, color_.offsets[row]);
+    }
+  }
+  if (!color_.gamma.empty()) {
+    mmio_.write(kPaletteIndex, 0);
+    mmio_.write(kPaletteIndex, kPaletteAutoIncrement);
+    for (auto word : color_.gamma) {
+      mmio_.write(kPaletteData, word);
+    }
+    // Reset, as Linux leaves it, so the index does not run on into a later write.
+    mmio_.write(kPaletteIndex, 0);
+    for (uint32_t channel = 0; channel < 3; ++channel) {
+      mmio_.write(kPaletteExtendedMaximum + channel * kRegister, color::kGammaMaximum);
+      mmio_.write(kPaletteExtended2Maximum + channel * kRegister, color::kGammaMaximum);
+    }
+  }
+  mmio_.write(kGammaMode, color_.gammaMode());
+  mmio_.write(kCscMode, color_.cscMode());
 }
 } // namespace desktop::intel_gpu

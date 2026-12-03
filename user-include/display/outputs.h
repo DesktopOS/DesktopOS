@@ -83,6 +83,9 @@ public:
     // it on (true) or off, answering whether it did.
     uint32_t minimumRefreshMillihertz = 0;
     std::function<base::Async<bool>(bool variable)> variable;
+    // Whether the output's engine converts what it shows (OutputInfo.colorTransform), so its
+    // Output.setColor takes a transform.
+    bool colorTransform = false;
   };
 
   SingleOutput(base::Executor &executor, rpc::Output::Service &output, Description description,
@@ -180,6 +183,7 @@ private:
     described.setConnector(description_.connector.c_str());
     described.setBuiltIn(description_.builtIn);
     described.setConnected(true);
+    described.setColorTransform(description_.colorTransform);
     if (!description_.edid.empty()) {
       described.setEdid(capnp::Data::Reader(description_.edid.data(), description_.edid.size()));
     }

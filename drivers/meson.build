@@ -536,6 +536,16 @@ intelgpu_display_test = executable(
 )
 test('Intel display arithmetic', intelgpu_display_test)
 
+# The Intel GPU driver's pipe color: CSC coefficients as xe wrote them on the XPS 13, and the
+# degamma and gamma LUTs Output.setColor's transform becomes.
+intelgpu_color_test = executable(
+  'intelgpu-color-test',
+  files('intelgpu/color_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Intel pipe color', intelgpu_color_test)
+
 # The Intel GPU driver's GT arithmetic, checked against what xe wrote on the XPS 13: the PAT, the
 # GuC's parameters and messages, the rules' lists, the contexts and ring commands, and the vendored
 # GuC and HuC firmware's headers.

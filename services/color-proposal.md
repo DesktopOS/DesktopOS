@@ -2,9 +2,9 @@
 
 Built from a proposal accepted on 2026-11-18 with the recommendations under
 [Decisions](#decisions). Each display is characterized
-([Characterizing a display](#characterizing-a-display)); on the laptop the display engine converts
-what the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
-the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
+([Characterizing a display](#characterizing-a-display)); on the laptop and the XPS 13 the display
+engine converts what the compositor composes to it ([The display engine](#the-display-engine))
+and warms it for the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
 composition converts to the display; and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
 [ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
@@ -186,7 +186,16 @@ For the link:
 - **Colorimetry.** SDR RGB needs no signaling. BT.2020 and HDR metadata (DisplayPort's VSC and HDR
   SDPs, HDMI's Dynamic Range and Mastering InfoFrame) belong to [HDR](#hdr).
 
-VirtioGpu and FirmwareFb have no such engine.
+The XPS 13's display 30 has the same three stages in each pipe, after its planes are blended, so
+they convert the cursor too: a pre-CSC LUT of 129 points shared by the three channels, the pipe CSC,
+a 3x3 matrix with offsets after it, and a post-CSC LUT of 1024 ten-bit points a channel. There are
+no ROM curves, so the driver works sRGB's into the LUTs. The LUTs and the CSC are double-buffered
+and change together at the frame after the driver arms them ([The pipe's color in the Intel
+README](../drivers/intelgpu/README.md#the-pipes-color)). The link carries ten bits a component.
+Untried on the XPS 13.
+
+VirtioGpu and FirmwareFb have no such engine, nor has the Intel driver while it keeps firmware's
+lighting.
 
 ### The display protocol
 
@@ -199,10 +208,11 @@ VirtioGpu and FirmwareFb have no such engine.
   out and sleeping. Drivers without an engine answer `kNoCall`.
 
 A curve may also be a table, per channel, which the AMD driver takes for the regamma alone and
-turns into its RAM's form. `GpuResource.present` in
+turns into its RAM's form, and the Intel driver samples into its LUTs, for the degamma only where
+its channels agree. `GpuResource.present` in
 [gpu.capnp](../drivers/gpu.capnp) takes A2R10G10B10 where the display composes wide, and VirtioGpu
-refuses any format but its two. `OutputInfo` does not list the formats an output scans out: a
-display that has an engine is the AMD one, which takes ten bits.
+refuses any format but its two. `OutputInfo` does not list the formats an output scans out: the
+displays that have an engine are AMD's and Intel's, which both take ten bits.
 
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
 of drivers and keeps the protocol to what display engines have in common. Overlay planes would need
@@ -247,9 +257,9 @@ the identity for a wide one, warmed by the night light, or none at all for a dis
 with the night light off; when it is opened and whenever its characterization changes. A change
 between standard and wide opens the output's swapchain again, as a new mode does. The log says
 each, as `Output 1 (HDMI-A-1) composes on the GPU, in its display's own primaries in ten bits.` and
-`Output 1's display engine converts its own primaries to its display:` with the matrix. An output without an engine composes on the CPU into a surface tagged
-with the display's own space, its primaries or profile's matrix with sRGB's curve, warmed by the
-night light (`Screen::compositionSpaceOf`, `description::displaySpaceOf`), so Skia converts every
+`Output 1's display engine converts its own primaries to its display:` with the matrix. An output
+without an engine composes into a surface or swapchain tagged with the display's own space, its
+primaries or profile's matrix with sRGB's curve, warmed by the night light (`Screen::compositionSpaceOf`, `description::displaySpaceOf`), so Skia converts every
 draw to it; a display taken as sRGB with the night light off is tagged sRGB, which converts nothing
 that says nothing. A change of that space redraws the output. The GPU swapchain and workspace
 snapshots are tagged with the composition space. Each window's buffers are drawn as being in the

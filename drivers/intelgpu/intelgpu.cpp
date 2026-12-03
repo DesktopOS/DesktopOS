@@ -9,6 +9,7 @@
 #include "../firmwarefb/pixels.h"
 #include "../gpuservice/connections.h"
 #include "aux.h"
+#include "color.h"
 #include "dmc.h"
 #include "engine.h"
 #include "gpu.h"
@@ -146,6 +147,30 @@ struct PhysicalMapping {
   volatile uint8_t *bytes = nullptr;
   size_t size = 0;
 };
+
+color::Curve curveOf(::ColorCurve::Reader curve) {
+  color::Curve made;
+  if (curve.isSrgb()) {
+    made.kind = color::Curve::Kind::kSrgb;
+  } else if (curve.isTable()) {
+    made.kind = color::Curve::Kind::kTable;
+    for (auto value : curve.getTable()) {
+      made.table.push_back(value);
+    }
+  }
+  return made;
+}
+
+// What the pipe's color registers hold for Output.setColor's transform, or nothing for one they
+// cannot hold.
+std::optional<color::PipeColor> pipeColorOf(::ColorTransform::Reader transform) {
+  std::vector<float> numbers;
+  for (auto number : transform.getMatrix()) {
+    numbers.push_back(number);
+  }
+  return color::pipeColor(curveOf(transform.getDegamma()), numbers,
+                          curveOf(transform.getRegamma()));
+}
 } // namespace
 
 // The panel's backlight through the PWM firmware left running. Brightness is Output.setBrightness's
@@ -682,9 +707,17 @@ public:
     context.reply();
   }
 
+  // The pipe's color blocks convert the picture and the cursor: from the next frame while lit, and
+  // at every lighting after. kInvalid for a transform they cannot hold (color::pipeColor).
   base::rpc::Handled setColor(SetColorContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    auto color = pipeColorOf(context.params().getTransform());
+    if (!color) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto held = co_await lock_.lock();
+    engine_.setColor(std::move(*color), lit_ && !blanked_ && !suspended_);
+    context.reply();
   }
 
   void forget(const base::rpc::Server &caller) override {
@@ -1534,7 +1567,8 @@ private:
         .refreshMillihertz = refresh,
         .edid = edid,
         .minimumRefreshMillihertz = minimum,
-        .variable = [lighting](bool variable) { return lighting->setVariable(variable); }};
+        .variable = [lighting](bool variable) { return lighting->setVariable(variable); },
+        .colorTransform = true};
     device_ = std::make_unique<Device>(executor_, std::move(registers), std::move(mapping),
                                        std::move(mmio), std::move(engine), std::move(mappings),
                                        std::move(own), std::move(output));

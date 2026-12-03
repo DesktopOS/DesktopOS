@@ -83,9 +83,10 @@ Lighting the panel takes, in xe's order:
    with TPS1, equalization with TPS3 or TPS4 where the sink takes it, and each lane's swing and
    pre-emphasis as the sink asks, through the C10's `mtl_c10_trans_dp14` table. A failed training
    is tried once more.
-5. The transcoder and pipe: MSA, source size, M/N, timings, the context latency, colors passed
-   through, the line time, the DDI function on, then the variable refresh timing generator, which
-   from display 30 times every frame, set to the fixed refresh, and the transcoder on.
+5. The transcoder and pipe: MSA, source size, M/N, timings, the context latency,
+   [the pipe's color](#the-pipes-color), the line time, the DDI function on, then the variable
+   refresh timing generator, which from display 30 times every frame, set to the fixed refresh,
+   and the transcoder on.
 6. The plane at the next vertical blank: linear XRGB8888 with its watermarks and DBUF share, the
    other planes off and the cursor's share kept. Then the backlight, a frame later and no sooner
    than the panel's backlight-on delay: the PWM's period, duty and enable, and the sequencer's
@@ -130,6 +131,41 @@ turns on with its watermarks, which `watermarks.h` works out by xe's rules (xe k
 plane off in the captures), and off with them where it is hidden or entirely off the pipe.
 Lighting leaves it off and the driver places it again; darkening turns it off first. The log says
 "The panel's cursor plane shows the cursor." the first time it does.
+
+## The pipe's color
+
+Pipe A's color blocks hold `Output.setColor`'s transform
+([The display engine](../../services/color-proposal.md#the-display-engine)). They convert the
+blended picture, the cursor with it, between the planes and the transcoder: a pre-CSC LUT, the
+pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from display 14.
+[color.h](color.h) turns a transform into their registers:
+
+- **Degamma**, the pre-CSC LUT: 129 points evenly spaced from 0 to 1 in 3.24 fixed point, which the
+  pipe interpolates between, and two for inputs past 1, held at 1. The one LUT serves all three
+  channels, so a degamma table is taken only where its channels agree.
+- **The matrix**, the pipe CSC: each coefficient a sign, an exponent code and a nine-bit mantissa,
+  as `ilk_csc_convert_ctm` codes it, so its magnitude must be below 4. The pre-offsets are zero and
+  the post-offsets the matrix's fourth column, from -1 to just below 1, held at those ends.
+- **Regamma**, the post-CSC LUT in its 10-bit mode: 1024 points evenly spaced from 0 to 1 with ten
+  bits for each channel, so a table's channels may differ, as a profile's calibration curves do.
+  Inputs past 1 come out as 1.
+
+sRGB's curves are worked out into the LUTs, a table is sampled between its points, and a stage
+left as the identity is bypassed. A transform the blocks cannot hold is answered with `kInvalid`:
+a matrix of other than twelve numbers or with one not within ±4, a table with fewer than 2 or more
+than 4096 points a channel, or a degamma table whose channels differ. The host test
+`color_test.cpp` checks the coding against the registers xe wrote on the laptop for Hyprland's
+identity matrix.
+
+From display 30 the LUTs are double-buffered as the CSC is (Linux's `HAS_DOUBLE_BUFFERED_LUT`), so
+the driver writes them while the pipe scans out, then GAMMA_MODE and PIPE_CSC_MODE, which arm them
+all for the next frame; with variable refresh it pushes a frame, as a flip does, so that frame
+starts at once. The registers are in pipe A's power well, so the driver keeps the transform and
+lighting programs it again: it lasts across blanking and suspending, and one given while the panel
+is dark is shown when it lights. Firmware's lighting, kept by the fallback, answers `kNoCall`
+instead and reports no color transform, so the compositor converts as it composes. At debug level
+the log shows each new transform's stages and coefficients ("The pipe converts what it shows:
+...").
 
 ## Variable refresh
 
@@ -223,6 +259,12 @@ the driver's "The panel's refresh is variable"; `displays` lists the mode with "
 30.000 Hz". Under Linux with variable refresh on, the trace shows VMAX 0x1a77 written and TRANS_PUSH
 sent; a still screen should refresh at 30 Hz, which a camera or the frame counter (PIPE_FRMCOUNT,
 0x70040) shows.
+
+The panel's primaries are wider than sRGB's, so the compositor composes in them and gives the pipe
+sRGB's curves around a matrix that is the identity but for the night light: "Output 0's display
+engine converts its own primaries to its display: 1.0000 0.0000 0.0000 / ...", and ", warmed" with
+the night light's gains on the diagonal once it has eased in. The night light's steps then change
+only the pipe's matrix, so none of them logs "stops composing on the GPU".
 
 If the panel stays dark, the error before the last line says which step failed. Booting with
 `intelgpu.modeset=0` keeps firmware's lighting instead.
@@ -591,4 +633,4 @@ authenticated by the GuC, and vainfo succeeds with
   the link and memory stay busy while the picture is still.
 - Spread spectrum is off, as xe left it on the laptop.
 - A link that fails to train twice is not tried at a slower rate; the panel stays dark.
-- Only the panel. USB-C displays are G3. Nothing converts color.
+- Only the panel. USB-C displays are G3.

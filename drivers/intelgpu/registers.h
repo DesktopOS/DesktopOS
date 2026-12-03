@@ -102,14 +102,28 @@ inline constexpr uint32_t kMemoryInfo = 0x45700;  // MTL_MEM_SS_INFO_GLOBAL
 inline constexpr uint32_t kLinetime = 0x45270;    // WM_LINETIME(A)
 
 // Pipe A.
-inline constexpr uint32_t kPipeSource = 0x6001c;    // PIPESRC
-inline constexpr uint32_t kPipeMisc = 0x70030;      // PIPE_MISC
-inline constexpr uint32_t kPipeChicken = 0x70038;   // PIPE_CHICKEN
-inline constexpr uint32_t kBottomColor = 0x70034;   // SKL_BOTTOM_COLOR
-inline constexpr uint32_t kGammaMode = 0x4a480;     // GAMMA_MODE
-inline constexpr uint32_t kCscMode = 0x49028;       // PIPE_CSC_MODE
-inline constexpr uint32_t kLut3dControl = 0x490a4;  // LUT_3D_CTL
-inline constexpr uint32_t kScalerControl = 0x68180; // PS_CTRL(A, 0)
+inline constexpr uint32_t kPipeSource = 0x6001c;  // PIPESRC
+inline constexpr uint32_t kPipeMisc = 0x70030;    // PIPE_MISC
+inline constexpr uint32_t kPipeChicken = 0x70038; // PIPE_CHICKEN
+inline constexpr uint32_t kBottomColor = 0x70034; // SKL_BOTTOM_COLOR
+inline constexpr uint32_t kGammaMode = 0x4a480;   // GAMMA_MODE
+inline constexpr uint32_t kCscMode = 0x49028;     // PIPE_CSC_MODE
+// The pipe's color (color.h): the CSC's pre-offsets, coefficients (RY_GY, BY, RU_GU, BU, RV_GV,
+// BV) and post-offsets, each a register apart; the pre-CSC LUT's index and data; and the post-CSC
+// LUT's, with the maxima of its two extended ranges, a channel a register.
+inline constexpr uint32_t kCscPreOffset = 0x49030;    // PIPE_CSC_PREOFF_HI
+inline constexpr uint32_t kCscCoefficients = 0x49010; // PIPE_CSC_COEFF_RY_GY
+inline constexpr uint32_t kCscPostOffset = 0x49040;   // PIPE_CSC_POSTOFF_HI
+inline constexpr uint32_t kDegammaIndex = 0x4a484;    // PRE_CSC_GAMC_INDEX
+inline constexpr uint32_t kDegammaData = 0x4a488;     // PRE_CSC_GAMC_DATA
+inline constexpr uint32_t kDegammaAutoIncrement = 1u << 10;
+inline constexpr uint32_t kPaletteIndex = 0x4a400; // PREC_PAL_INDEX
+inline constexpr uint32_t kPaletteData = 0x4a404;  // PREC_PAL_DATA
+inline constexpr uint32_t kPaletteAutoIncrement = 1u << 15;
+inline constexpr uint32_t kPaletteExtendedMaximum = 0x4a420;  // PREC_PAL_EXT_GC_MAX
+inline constexpr uint32_t kPaletteExtended2Maximum = 0x4a430; // PREC_PAL_EXT2_GC_MAX
+inline constexpr uint32_t kLut3dControl = 0x490a4;            // LUT_3D_CTL
+inline constexpr uint32_t kScalerControl = 0x68180;           // PS_CTRL(A, 0)
 inline constexpr uint32_t kScalerPosition = 0x68170;
 inline constexpr uint32_t kScalerSize = 0x68174;
 inline constexpr uint32_t kScanline = 0x70000;   // PIPEDSL

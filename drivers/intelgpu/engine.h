@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "aux.h"
+#include "color.h"
 #include "dmc.h"
 #include "mode.h"
 #include "phy.h"
@@ -162,6 +163,11 @@ public:
   // Fixed or variable refresh on a lit pipe, from the next frame.
   void setVariable(const Plan &plan, bool variable);
 
+  // How the pipe converts what it shows, the cursor with it (Output.setColor): every lighting
+  // programs it, and with `lit`, the lit pipe takes it at its next frame, which variable refresh
+  // starts at once.
+  void setColor(color::PipeColor color, bool lit);
+
   // Sleeps for `time`. Always true; the coroutines here return a value.
   base::Async<bool> sleep(std::chrono::microseconds time);
   // Polls until the register's `mask` reads `value`, every `period` up to `limit`.
@@ -185,6 +191,9 @@ private:
   base::Async<bool> train(const Plan &plan);
   void setPattern(const Plan &plan, uint32_t pattern);
   void programPlane(const Plan &plan, const Surface &surface);
+  // The pipe's color registers as color_ says, the LUTs and CSC first and GAMMA_MODE and
+  // PIPE_CSC_MODE last, which arm them all for the next frame.
+  void programColor();
   void programMarks(const watermarks::Values &marks);
   // PLANE_STRIDE and PLANE_CTL for `surface`, enabled.
   static uint32_t stride(const Surface &surface);
@@ -209,6 +218,7 @@ private:
   base::MonotonicClock::time_point poweredOff_{};
   base::MonotonicClock::time_point poweredOn_{};
   bool variable_ = false;
+  color::PipeColor color_;
   // Whether the plane's watermarks are those for a tiled surface.
   bool tiled_ = false;
   // Whether the cursor is on, with its watermarks.
