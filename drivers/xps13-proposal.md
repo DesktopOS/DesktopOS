@@ -303,7 +303,7 @@ A reload returns the controller to its ROM: Linux then loads the IML (233 Secure
 fragments, ECDSA-signed), resets, loads `pci.sfi` (3,470 fragments, 0.54 s), resets
 again and writes the DDC. The PCIe transport (context info naming a 32-entry TX ring and
 a 64-entry RX ring, doorbells, one MSI-X vector, sleep control) has only GPL references,
-so it is written from reading them. The host stack, HOGP and the bonds carry over.
+so its layouts and sequences are taken from them, and none of their code. The host stack, HOGP and the bonds carry over.
 
 | Phase | Work | Size |
 |---|---|---|
@@ -365,8 +365,8 @@ Made by the user on 2026-11-29:
 
 - The order above.
 - The built-in speakers are in scope (A1-A5).
-- The Bluetooth PCIe transport is written from reading Linux's GPL btintel_pcie, as the
-  Bluetooth driver already uses BlueZ.
+- The Bluetooth PCIe transport takes its layouts and sequences from Linux's GPL btintel_pcie,
+  and none of its code, as the Bluetooth driver already reads BlueZ.
 - The touchscreen is in scope, after everything else.
 - Firmware is the newest linux-firmware offers that the driver supports: for the GPU,
   the newest GuC, HuC, GSC and DMC for this platform (GuC 70.83.0 when written, newer

@@ -172,8 +172,8 @@ offsets and bits, the PHY parameter tables (`re_hw_phy_config_8168ep_2` for this
 revision, its `MACFG_67`) and the start sequence (`re_hw_common`). Linux's `r8169`
 (`r8169_main.c`, `r8169_phy_config.c`, GPL-2.0) holds the same values more compactly,
 and the source cites its function names as the easier reference; neither driver's code
-is taken. The exceptions are the four PCIe PHY changes, which are Linux's
-`rtl_hw_start_8168ep_3`: Realtek's driver writes a longer list for this revision. Both
+is taken. The exceptions are the four PCIe PHY changes, whose values are Linux's
+`rtl_hw_start_8168ep_3`'s: Realtek's driver writes a longer list for this revision. Both
 take the MAC away from the DASH management controller and tell it when the driver
 starts and stops, even with DASH disabled, so Rtl8168 does too.
 
