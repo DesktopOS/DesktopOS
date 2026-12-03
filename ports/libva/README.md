@@ -46,7 +46,7 @@ destroys a decode context for each profile the driver decodes. The TestSuite's `
 it: it must succeed where the AMD or Intel GPU driver serves a GPU, and elsewhere, as in QEMU,
 report no driver. On x86-64 the test first loads both drivers, so one that cannot be loaded fails
 everywhere.
-On the laptop on 2026-11-07, in the production build of `74412625d`, vainfo ran from a Terminal
+On the laptop on 2026-11-07, in the production build of `ee297a8bd`, vainfo ran from a Terminal
 and succeeded, radeonsi making its context on the GPU. Decoding through it is checked with
 FFmpeg (see [drivers/video.md](../../drivers/video.md#phases)).
 

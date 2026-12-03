@@ -821,7 +821,7 @@ cable unplugged, `net lookup`, `curl` and `ssh` worked over it.
 
 Throughput measured 2026-10-06 from the laptop's usual spot against
 [tools/throughput.py](../tools/throughput.py) on a wired Mac, with the `curl` commands
-it documents (500 MB down, 200 MB up), at 9848bca3. Our runs used the production
+it documents (500 MB down, 200 MB up), at 14737952. Our runs used the production
 netboot build, joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux uses
 160 MHz on this network, which iwm cannot.
 
@@ -829,7 +829,7 @@ netboot build, joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux us
 |---|---|---|
 | DesktopOS, Wi-Fi | 200–256 Mb/s (3 runs) | 114–141 Mb/s (4 runs) |
 | Linux, Wi-Fi | 662–666 Mb/s (2 runs) | 218–228 Mb/s (2 runs) |
-| DesktopOS, RTL8168 wired | 365 Mb/s (1 run, at 0ba97146) | not measured |
+| DesktopOS, RTL8168 wired | 365 Mb/s (1 run, at a0491eb7) | not measured |
 
 Download depends on lwIP sending selective acknowledgements: without them, the same
 build measured 103–134 Mb/s down and no change up.

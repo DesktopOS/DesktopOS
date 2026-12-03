@@ -115,7 +115,7 @@ Venus's call-once context. Libraries opened at runtime receive per-thread blocks
 the [TLS runtime](../../library/loader.md#thread-local-storage).
 
 The TestSuite's vkinfo and Graphite checks expect a device wherever the amdgpu driver
-serves one. On 2026-09-29, the production build of 822f1729 netbooted on the HP EliteBook
+serves one. On 2026-09-29, the production build of c8cdd507 netbooted on the HP EliteBook
 745 G6 (Picasso) passed both: vkinfo's fenced submission completed on "AMD Radeon Vega 8
 Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the first in
 201 ms, including shader compilation, the next in 1.3 ms).

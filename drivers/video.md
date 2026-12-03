@@ -158,7 +158,7 @@ have not been repeated with it.
    elsewhere. Decoding is checked against a software decoder by the Ports repository's
    `ffmpeg/vaapi-check.sh`, since VA-API takes a stream already parsed and FFmpeg gives the
    parsers and the software decoder both. On the laptop on 2026-11-07, in the production build
-   of `24aa628de`, the H.264, HEVC (8 and 10-bit) and VP9 (profiles 0 and 2) clips decoded to
+   of `4378800eb`, the H.264, HEVC (8 and 10-bit) and VP9 (profiles 0 and 2) clips decoded to
    frames identical to FFmpeg's software decode's, and the MPEG-2 clip's frames were 61.8 dB
    PSNR from the software decode's on average and 60.8 dB at worst, where FFmpeg's own inverse
    DCTs differ by 63 to 66 dB: MPEG-2 bounds its inverse DCT's error rather than defining it.

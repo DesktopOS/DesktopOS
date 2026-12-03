@@ -237,19 +237,19 @@ the whole frame drawn into a surface Graphite allocates, tiled as the driver cho
 rather than the swapchain's image.
 
 On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080), in a suite run on 2026-09-29 with
-commit 29383338, opening the display took 73 ms and the first frame, which compiles each pipeline,
+commit 6cb1d5b4, opening the display took 73 ms and the first frame, which compiles each pipeline,
 116 ms. After it, 239 frames were presented 16.57 to 16.69 ms apart (median 16.64 ms), one a frame
 at 60 Hz. Per frame, acquiring took a median of 3 us, recording the drawing 84 us (at most 190 us),
 and presenting 16.55 ms, which includes waiting for the GPU to finish the frame and for the flip.
 
-With commit e28c1cc9, whose swapchain images are in the GPU's tiled layout (see the AMD driver's
+With commit 9810cdd3, whose swapchain images are in the GPU's tiled layout (see the AMD driver's
 [display engine notes](../../drivers/amdgpu/README.md#the-display-engine)), a run on 2026-09-30
 gave the GPU a median of 3.23 ms a frame (3.05 to 3.54 ms). Alone, clearing the screen took
 0.91 ms, the gradient 1.39 ms, and over a clear the shadows 2.10 ms, the borders 1.96 ms, the
 title bars 0.99 ms and the window contents 2.24 ms. Clearing costs about what it does in a surface
 Graphite allocates (0.83 ms).
 
-With commit b2345a5b9 (production build `1650a28ce986`), whose swapchain images carry DCC and are
+With commit 2d4c8afa8 (production build `1650a28ce986`), whose swapchain images carry DCC and are
 drawn compressed (see the AMD driver's [compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)
 and the [Skia port's patches](../../ports/skia/README.md#patches)), three runs of `graphitepresent` on
 the laptop on 2026-11-17 compared it with the same build under `RADV_DEBUG=nodisplaydcc`, whose

@@ -15,17 +15,17 @@
 
 # Reformat the first-party tree to LLVM style
 # 157 C/C++ files + 5 meson files; clang-format and meson format output only.
-392a8b4a912dbce6cf9cc0f422978ab5c400fb4f
-24494108fba92c7fb5aaf9e1fd2c4f50ab11b9a9
+8cb312752c49271022c41e40fa62092376e59df1
+6efea10ea442b80e5285701236b292423abc2695
 
 # Adopt one naming convention across the first-party tree.
 # Four mechanical passes, each verified by a QEMU boot. The member pass
 # also carries one real fix, to a constructor that assigned a member to itself.
-1693559ab665401a460c8ef32d07424c02e730de
-92ab1b7b74ad8c6dfbae42109af9c51b65a53bf6
-44537cbd9d98b792727fd314b31511ff8ce1947c
-9d8e53a09ddf0a62b3a93d230240526a8a544620
+484ecb1eab58b8ae895a15702aa81c411d610a99
+aad199bae4e591d34dd22b9b0ac3ea11815b52ca
+856ed8c057c01823b7c6ddb51eb95a38ca370543
+2f9870f519990b9382d0d3c310464b76d044e281
 
 # Move x86 code under kernel/arch/x86_64 and PC code under kernel/machine/pc,
 # and rename files to snake_case.cc. Pure git mv; no content changed.
-aa9ff24feb981f649bf63374fd105aa2f3900490
+a175be7b6d2970a909c45339178f92c67b0e4272
