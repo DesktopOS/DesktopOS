@@ -191,7 +191,7 @@ skipped, since nothing else uses them. Chromium samples the frames through ANV, 
 samples P010 as RADV does and reads frames the media driver compressed
 ([ANV](../ports/mesa/README.md#anv), [Memory](../ports/media-driver/README.md#memory)). On the
 XPS 13, vainfo succeeds with the media driver, and Chromium decodes through it with the frames
-uncompressed (2026-12-02); with them compressed, it is untried there.
+compressed (2026-12-02).
 
 ## Gaps this exposes
 
