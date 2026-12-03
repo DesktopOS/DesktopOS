@@ -1,7 +1,4 @@
-From 0219c22a48b5ee3faf0c0fdd36b2323312c8459a Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 17 Oct 2026 08:55:44 -0400
-Subject: [PATCH] Add DesktopOS
+Subject: Add DesktopOS
 
 DesktopOS's C library is mlibc, built into libbase with the system's own
 port, whose abi-bits are Linux's numbers and layouts. src/unix/desktopos
@@ -2511,6 +2508,3 @@ index 62d48c9..3e6d264 100644
      } else if #[cfg(target_os = "nuttx")] {
          mod nuttx;
          pub use self::nuttx::*;
--- 
-2.56.0
-

@@ -1,7 +1,4 @@
-From d769a36ee209705ebaf25e7bb3476a76650e50ad Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 25 Nov 2026 08:58:38 -0500
-Subject: [PATCH 3/4] Port syscall and os to DesktopOS
+Subject: Port syscall and os to DesktopOS
 
 The syscall package's types and constants are generated from the SDK's
 headers and its calls by mksyscall.pl's new -desktopos mode, each a C
@@ -66,7 +63,7 @@ are read with posix_getdents.
  create mode 100644 src/syscall/ztypes_desktopos_arm64.go
 
 diff --git a/src/internal/poll/fd_fsync_posix.go b/src/internal/poll/fd_fsync_posix.go
-index 469ca75b..fe4c67e9 100644
+index 469ca75b6..fe4c67e93 100644
 --- a/src/internal/poll/fd_fsync_posix.go
 +++ b/src/internal/poll/fd_fsync_posix.go
 @@ -2,7 +2,7 @@
@@ -79,7 +76,7 @@ index 469ca75b..fe4c67e9 100644
  package poll
  
 diff --git a/src/internal/poll/fd_writev_libc.go b/src/internal/poll/fd_writev_libc.go
-index a9531f6e..7e121cfc 100644
+index a9531f6e5..7e121cfce 100644
 --- a/src/internal/poll/fd_writev_libc.go
 +++ b/src/internal/poll/fd_writev_libc.go
 @@ -2,7 +2,7 @@
@@ -92,7 +89,7 @@ index a9531f6e..7e121cfc 100644
  package poll
  
 diff --git a/src/internal/poll/hook_cloexec.go b/src/internal/poll/hook_cloexec.go
-index 5b3cdcec..1e57ac3c 100644
+index 5b3cdcec2..1e57ac3c9 100644
 --- a/src/internal/poll/hook_cloexec.go
 +++ b/src/internal/poll/hook_cloexec.go
 @@ -2,7 +2,7 @@
@@ -105,7 +102,7 @@ index 5b3cdcec..1e57ac3c 100644
  package poll
  
 diff --git a/src/internal/poll/iovec_unix.go b/src/internal/poll/iovec_unix.go
-index 3f2833e7..2e75a3b8 100644
+index 3f2833e72..2e75a3b8e 100644
 --- a/src/internal/poll/iovec_unix.go
 +++ b/src/internal/poll/iovec_unix.go
 @@ -2,7 +2,7 @@
@@ -118,7 +115,7 @@ index 3f2833e7..2e75a3b8 100644
  package poll
  
 diff --git a/src/internal/poll/sock_cloexec.go b/src/internal/poll/sock_cloexec.go
-index 466ee313..dad0d795 100644
+index 466ee3139..dad0d7956 100644
 --- a/src/internal/poll/sock_cloexec.go
 +++ b/src/internal/poll/sock_cloexec.go
 @@ -5,7 +5,7 @@
@@ -132,7 +129,7 @@ index 466ee313..dad0d795 100644
  
 diff --git a/src/internal/syscall/unix/at_desktopos.go b/src/internal/syscall/unix/at_desktopos.go
 new file mode 100644
-index 00000000..04c2252a
+index 000000000..04c2252a6
 --- /dev/null
 +++ b/src/internal/syscall/unix/at_desktopos.go
 @@ -0,0 +1,82 @@
@@ -220,7 +217,7 @@ index 00000000..04c2252a
 +func symlinkat(oldpath string, newdirfd int, newpath string) error
 diff --git a/src/internal/syscall/unix/getentropy_desktopos.go b/src/internal/syscall/unix/getentropy_desktopos.go
 new file mode 100644
-index 00000000..69cf2841
+index 000000000..69cf28418
 --- /dev/null
 +++ b/src/internal/syscall/unix/getentropy_desktopos.go
 @@ -0,0 +1,12 @@
@@ -237,7 +234,7 @@ index 00000000..69cf2841
 +//go:linkname GetEntropy syscall.getentropy
 +func GetEntropy(p []byte) error
 diff --git a/src/os/dir_unix.go b/src/os/dir_unix.go
-index 8f1aabec..20f152af 100644
+index 8f1aabec5..20f152af3 100644
 --- a/src/os/dir_unix.go
 +++ b/src/os/dir_unix.go
 @@ -2,7 +2,7 @@
@@ -251,7 +248,7 @@ index 8f1aabec..20f152af 100644
  
 diff --git a/src/os/dirent_desktopos.go b/src/os/dirent_desktopos.go
 new file mode 100644
-index 00000000..9539f3b3
+index 000000000..9539f3b32
 --- /dev/null
 +++ b/src/os/dirent_desktopos.go
 @@ -0,0 +1,53 @@
@@ -309,7 +306,7 @@ index 00000000..9539f3b3
 +	return ^FileMode(0) // unknown
 +}
 diff --git a/src/os/eloop_other.go b/src/os/eloop_other.go
-index aace57bd..d3522a36 100644
+index aace57bd3..d3522a36d 100644
 --- a/src/os/eloop_other.go
 +++ b/src/os/eloop_other.go
 @@ -2,7 +2,7 @@
@@ -323,7 +320,7 @@ index aace57bd..d3522a36 100644
  
 diff --git a/src/os/executable_desktopos.go b/src/os/executable_desktopos.go
 new file mode 100644
-index 00000000..40accbac
+index 000000000..40accbaca
 --- /dev/null
 +++ b/src/os/executable_desktopos.go
 @@ -0,0 +1,36 @@
@@ -364,7 +361,7 @@ index 00000000..40accbac
 +	return ep, nil
 +}
 diff --git a/src/os/pipe2_unix.go b/src/os/pipe2_unix.go
-index dca83a52..a1086ca8 100644
+index dca83a529..a1086ca87 100644
 --- a/src/os/pipe2_unix.go
 +++ b/src/os/pipe2_unix.go
 @@ -2,7 +2,7 @@
@@ -378,7 +375,7 @@ index dca83a52..a1086ca8 100644
  
 diff --git a/src/os/stat_desktopos.go b/src/os/stat_desktopos.go
 new file mode 100644
-index 00000000..6677e56b
+index 000000000..6677e56b7
 --- /dev/null
 +++ b/src/os/stat_desktopos.go
 @@ -0,0 +1,50 @@
@@ -433,7 +430,7 @@ index 00000000..6677e56b
 +	return time.Unix(fi.Sys().(*syscall.Stat_t).Atim.Unix())
 +}
 diff --git a/src/os/statat_unix.go b/src/os/statat_unix.go
-index 8552e490..fffd6429 100644
+index 8552e4906..fffd6429d 100644
 --- a/src/os/statat_unix.go
 +++ b/src/os/statat_unix.go
 @@ -2,7 +2,7 @@
@@ -447,7 +444,7 @@ index 8552e490..fffd6429 100644
  
 diff --git a/src/os/sys_desktopos.go b/src/os/sys_desktopos.go
 new file mode 100644
-index 00000000..d8718caa
+index 000000000..d8718caa8
 --- /dev/null
 +++ b/src/os/sys_desktopos.go
 @@ -0,0 +1,28 @@
@@ -480,7 +477,7 @@ index 00000000..d8718caa
 +	return b
 +}
 diff --git a/src/os/wait_unimp.go b/src/os/wait_unimp.go
-index 810e35da..734d2e71 100644
+index 810e35da6..734d2e71e 100644
 --- a/src/os/wait_unimp.go
 +++ b/src/os/wait_unimp.go
 @@ -5,7 +5,7 @@
@@ -494,7 +491,7 @@ index 810e35da..734d2e71 100644
  
 diff --git a/src/syscall/exec_desktopos.go b/src/syscall/exec_desktopos.go
 new file mode 100644
-index 00000000..f2ec94f1
+index 000000000..f2ec94f14
 --- /dev/null
 +++ b/src/syscall/exec_desktopos.go
 @@ -0,0 +1,192 @@
@@ -691,7 +688,7 @@ index 00000000..f2ec94f1
 +	return ENOSYS
 +}
 diff --git a/src/syscall/exec_unix.go b/src/syscall/exec_unix.go
-index b830057d..27530fc6 100644
+index b830057df..27530fc65 100644
 --- a/src/syscall/exec_unix.go
 +++ b/src/syscall/exec_unix.go
 @@ -2,7 +2,7 @@
@@ -705,7 +702,7 @@ index b830057d..27530fc6 100644
  
 diff --git a/src/syscall/linkname_desktopos.go b/src/syscall/linkname_desktopos.go
 new file mode 100644
-index 00000000..389770b8
+index 000000000..389770b85
 --- /dev/null
 +++ b/src/syscall/linkname_desktopos.go
 @@ -0,0 +1,16 @@
@@ -726,7 +723,7 @@ index 00000000..389770b8
 +//go:linkname symlinkat
 +//go:linkname getentropy
 diff --git a/src/syscall/linkname_libc.go b/src/syscall/linkname_libc.go
-index f5a60f95..eb297d1f 100644
+index f5a60f952..eb297d1fe 100644
 --- a/src/syscall/linkname_libc.go
 +++ b/src/syscall/linkname_libc.go
 @@ -2,7 +2,7 @@
@@ -739,7 +736,7 @@ index f5a60f95..eb297d1f 100644
  package syscall
  
 diff --git a/src/syscall/mksyscall.pl b/src/syscall/mksyscall.pl
-index 6be94c9c..3535c727 100755
+index 6be94c9c4..3535c7270 100755
 --- a/src/syscall/mksyscall.pl
 +++ b/src/syscall/mksyscall.pl
 @@ -27,6 +27,7 @@ my $_32bit = "";
@@ -782,7 +779,7 @@ index 6be94c9c..3535c727 100755
  		}
  	}
 diff --git a/src/syscall/sockcmsg_unix_other.go b/src/syscall/sockcmsg_unix_other.go
-index 845bd9df..dc6808dd 100644
+index 845bd9df9..dc6808dda 100644
 --- a/src/syscall/sockcmsg_unix_other.go
 +++ b/src/syscall/sockcmsg_unix_other.go
 @@ -2,7 +2,7 @@
@@ -796,7 +793,7 @@ index 845bd9df..dc6808dd 100644
  
 diff --git a/src/syscall/syscall_desktopos.go b/src/syscall/syscall_desktopos.go
 new file mode 100644
-index 00000000..a73ffde1
+index 000000000..a73ffde10
 --- /dev/null
 +++ b/src/syscall/syscall_desktopos.go
 @@ -0,0 +1,820 @@
@@ -1622,7 +1619,7 @@ index 00000000..a73ffde1
 +//go:cgo_import_dynamic libc_posix_spawn_file_actions_addchdir posix_spawn_file_actions_addchdir "libbase.so"
 diff --git a/src/syscall/syscall_desktopos_amd64.go b/src/syscall/syscall_desktopos_amd64.go
 new file mode 100644
-index 00000000..e79a50f6
+index 000000000..e79a50f6e
 --- /dev/null
 +++ b/src/syscall/syscall_desktopos_amd64.go
 @@ -0,0 +1,25 @@
@@ -1653,7 +1650,7 @@ index 00000000..e79a50f6
 +}
 diff --git a/src/syscall/syscall_desktopos_arm64.go b/src/syscall/syscall_desktopos_arm64.go
 new file mode 100644
-index 00000000..e79a50f6
+index 000000000..e79a50f6e
 --- /dev/null
 +++ b/src/syscall/syscall_desktopos_arm64.go
 @@ -0,0 +1,25 @@
@@ -1684,7 +1681,7 @@ index 00000000..e79a50f6
 +}
 diff --git a/src/syscall/types_desktopos.go b/src/syscall/types_desktopos.go
 new file mode 100644
-index 00000000..4c7feb28
+index 000000000..4c7feb283
 --- /dev/null
 +++ b/src/syscall/types_desktopos.go
 @@ -0,0 +1,211 @@
@@ -1901,7 +1898,7 @@ index 00000000..4c7feb28
 +)
 diff --git a/src/syscall/zerrors_desktopos_amd64.go b/src/syscall/zerrors_desktopos_amd64.go
 new file mode 100644
-index 00000000..6b06631e
+index 000000000..6b06631ec
 --- /dev/null
 +++ b/src/syscall/zerrors_desktopos_amd64.go
 @@ -0,0 +1,772 @@
@@ -2679,7 +2676,7 @@ index 00000000..6b06631e
 +}
 diff --git a/src/syscall/zerrors_desktopos_arm64.go b/src/syscall/zerrors_desktopos_arm64.go
 new file mode 100644
-index 00000000..c22293a3
+index 000000000..c22293a3e
 --- /dev/null
 +++ b/src/syscall/zerrors_desktopos_arm64.go
 @@ -0,0 +1,901 @@
@@ -3586,7 +3583,7 @@ index 00000000..c22293a3
 +}
 diff --git a/src/syscall/zsyscall_desktopos_amd64.go b/src/syscall/zsyscall_desktopos_amd64.go
 new file mode 100644
-index 00000000..4115e729
+index 000000000..4115e7294
 --- /dev/null
 +++ b/src/syscall/zsyscall_desktopos_amd64.go
 @@ -0,0 +1,1654 @@
@@ -5246,7 +5243,7 @@ index 00000000..4115e729
 +//go:cgo_import_dynamic libc_munlockall munlockall "libbase.so"
 diff --git a/src/syscall/zsyscall_desktopos_amd64.s b/src/syscall/zsyscall_desktopos_amd64.s
 new file mode 100644
-index 00000000..465dbb4d
+index 000000000..465dbb4d9
 --- /dev/null
 +++ b/src/syscall/zsyscall_desktopos_amd64.s
 @@ -0,0 +1,221 @@
@@ -5473,7 +5470,7 @@ index 00000000..465dbb4d
 +	JMP	libc_munlockall(SB)
 diff --git a/src/syscall/zsyscall_desktopos_arm64.go b/src/syscall/zsyscall_desktopos_arm64.go
 new file mode 100644
-index 00000000..0490ddee
+index 000000000..0490ddee9
 --- /dev/null
 +++ b/src/syscall/zsyscall_desktopos_arm64.go
 @@ -0,0 +1,1654 @@
@@ -7133,7 +7130,7 @@ index 00000000..0490ddee
 +//go:cgo_import_dynamic libc_munlockall munlockall "libbase.so"
 diff --git a/src/syscall/zsyscall_desktopos_arm64.s b/src/syscall/zsyscall_desktopos_arm64.s
 new file mode 100644
-index 00000000..dcf15988
+index 000000000..dcf159883
 --- /dev/null
 +++ b/src/syscall/zsyscall_desktopos_arm64.s
 @@ -0,0 +1,221 @@
@@ -7360,7 +7357,7 @@ index 00000000..dcf15988
 +	JMP	libc_munlockall(SB)
 diff --git a/src/syscall/ztypes_desktopos_amd64.go b/src/syscall/ztypes_desktopos_amd64.go
 new file mode 100644
-index 00000000..c8253495
+index 000000000..c8253495d
 --- /dev/null
 +++ b/src/syscall/ztypes_desktopos_amd64.go
 @@ -0,0 +1,279 @@
@@ -7645,7 +7642,7 @@ index 00000000..c8253495
 +)
 diff --git a/src/syscall/ztypes_desktopos_arm64.go b/src/syscall/ztypes_desktopos_arm64.go
 new file mode 100644
-index 00000000..097e2f89
+index 000000000..097e2f89f
 --- /dev/null
 +++ b/src/syscall/ztypes_desktopos_arm64.go
 @@ -0,0 +1,281 @@
@@ -7930,6 +7927,3 @@ index 00000000..097e2f89
 +	_POSIX_SPAWN_SETSIGDEF  = 0x4
 +	_POSIX_SPAWN_SETSIGMASK = 0x8
 +)
--- 
-2.54.0 (Apple Git-157)
-

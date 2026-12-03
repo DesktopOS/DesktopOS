@@ -1,7 +1,4 @@
-From d259c2b6f63f00767f479d0c7975011abd8e0b50 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 25 Nov 2026 08:58:38 -0500
-Subject: [PATCH 1/4] Add the desktopos GOOS to the toolchain
+Subject: Add the desktopos GOOS to the toolchain
 
 DesktopOS joins Go's systems, in the unix family, for arm64 and amd64.
 Every program links externally, through the SDK's desktop-cc, as a
@@ -52,7 +49,7 @@ larger stack guard OpenBSD's do.
  create mode 100644 src/internal/goos/zgoos_desktopos.go
 
 diff --git a/src/cmd/dist/build.go b/src/cmd/dist/build.go
-index 78d55bec..a22688cc 100644
+index 78d55bec5..a22688cc0 100644
 --- a/src/cmd/dist/build.go
 +++ b/src/cmd/dist/build.go
 @@ -104,6 +104,7 @@ var okgoos = []string{
@@ -81,7 +78,7 @@ index 78d55bec..a22688cc 100644
  	"freebsd/386":     true,
  	"freebsd/amd64":   true,
 diff --git a/src/cmd/go/internal/load/pkg.go b/src/cmd/go/internal/load/pkg.go
-index 2985cff6..ace8a45e 100644
+index 2985cff67..ace8a45e8 100644
 --- a/src/cmd/go/internal/load/pkg.go
 +++ b/src/cmd/go/internal/load/pkg.go
 @@ -2685,8 +2685,10 @@ func LinkerDeps(s *modload.Loader, p *Package) ([]string, error) {
@@ -98,7 +95,7 @@ index 2985cff6..ace8a45e 100644
  			return nil, fmt.Errorf("%s requires external (cgo) linking, but cgo is not enabled", what)
  		}
 diff --git a/src/cmd/internal/obj/x86/asm6.go b/src/cmd/internal/obj/x86/asm6.go
-index 64617303..a7f5318c 100644
+index 64617303b..a7f5318cb 100644
 --- a/src/cmd/internal/obj/x86/asm6.go
 +++ b/src/cmd/internal/obj/x86/asm6.go
 @@ -2548,13 +2548,13 @@ func prefixof(ctxt *obj.Link, a *obj.Addr) int {
@@ -136,7 +133,7 @@ index 64617303..a7f5318c 100644
  							log.Fatalf("unknown TLS base location for linux/freebsd without -shared")
  						}
 diff --git a/src/cmd/internal/obj/x86/obj6.go b/src/cmd/internal/obj/x86/obj6.go
-index 8125acfa..c9b47d8a 100644
+index 8125acfa2..c9b47d8a0 100644
 --- a/src/cmd/internal/obj/x86/obj6.go
 +++ b/src/cmd/internal/obj/x86/obj6.go
 @@ -62,7 +62,7 @@ func CanUse1InsnTLS(ctxt *obj.Link) bool {
@@ -149,7 +146,7 @@ index 8125acfa..c9b47d8a 100644
  	}
  
 diff --git a/src/cmd/internal/objabi/head.go b/src/cmd/internal/objabi/head.go
-index 3109b5cb..4c84b904 100644
+index 3109b5cb2..4c84b904f 100644
 --- a/src/cmd/internal/objabi/head.go
 +++ b/src/cmd/internal/objabi/head.go
 @@ -49,6 +49,7 @@ const (
@@ -179,7 +176,7 @@ index 3109b5cb..4c84b904 100644
  		return "dragonfly"
  	case Hfreebsd:
 diff --git a/src/cmd/internal/objabi/stack.go b/src/cmd/internal/objabi/stack.go
-index 6a1edd46..b040d68b 100644
+index 6a1edd46c..b040d68bd 100644
 --- a/src/cmd/internal/objabi/stack.go
 +++ b/src/cmd/internal/objabi/stack.go
 @@ -20,8 +20,9 @@ func StackNosplit(race bool) int {
@@ -195,7 +192,7 @@ index 6a1edd46..b040d68b 100644
  	}
  	// The race build also needs more stack.
 diff --git a/src/cmd/link/internal/amd64/obj.go b/src/cmd/link/internal/amd64/obj.go
-index 3a6141b9..3a2c681d 100644
+index 3a6141b90..3a2c681d8 100644
 --- a/src/cmd/link/internal/amd64/obj.go
 +++ b/src/cmd/link/internal/amd64/obj.go
 @@ -103,6 +103,7 @@ func archinit(ctxt *ld.Link) {
@@ -207,7 +204,7 @@ index 3a6141b9..3a2c681d 100644
  		objabi.Hnetbsd,    /* netbsd */
  		objabi.Hopenbsd,   /* openbsd */
 diff --git a/src/cmd/link/internal/arm64/asm.go b/src/cmd/link/internal/arm64/asm.go
-index 9864788e..4ff9f023 100644
+index 9864788e1..4ff9f0238 100644
 --- a/src/cmd/link/internal/arm64/asm.go
 +++ b/src/cmd/link/internal/arm64/asm.go
 @@ -956,7 +956,7 @@ func archreloc(target *ld.Target, ldr *loader.Loader, syms *ld.ArchSyms, r loade
@@ -220,7 +217,7 @@ index 9864788e..4ff9f023 100644
  			}
  
 diff --git a/src/cmd/link/internal/arm64/obj.go b/src/cmd/link/internal/arm64/obj.go
-index 3d358155..df8f4ed5 100644
+index 3d358155b..df8f4ed56 100644
 --- a/src/cmd/link/internal/arm64/obj.go
 +++ b/src/cmd/link/internal/arm64/obj.go
 @@ -94,6 +94,7 @@ func archinit(ctxt *ld.Link) {
@@ -232,7 +229,7 @@ index 3d358155..df8f4ed5 100644
  		objabi.Hnetbsd,
  		objabi.Hopenbsd:
 diff --git a/src/cmd/link/internal/ld/asmb.go b/src/cmd/link/internal/ld/asmb.go
-index 2088e13b..46f23eec 100644
+index 2088e13be..46f23eece 100644
 --- a/src/cmd/link/internal/ld/asmb.go
 +++ b/src/cmd/link/internal/ld/asmb.go
 @@ -107,6 +107,7 @@ func asmb2(ctxt *Link) {
@@ -244,7 +241,7 @@ index 2088e13b..46f23eec 100644
  		objabi.Hlinux,
  		objabi.Hnetbsd,
 diff --git a/src/cmd/link/internal/ld/data.go b/src/cmd/link/internal/ld/data.go
-index 4a27db5a..b144f99b 100644
+index 4a27db5a4..b144f99bd 100644
 --- a/src/cmd/link/internal/ld/data.go
 +++ b/src/cmd/link/internal/ld/data.go
 @@ -251,8 +251,8 @@ func (st *relocSymState) relocsym(s loader.Sym, P []byte) {
@@ -259,7 +256,7 @@ index 4a27db5a..b144f99b 100644
  				st.err.Errorf(s, "unhandled relocation for %s (type %d (%s) rtype %d (%s))", ldr.SymName(rs), rst, rst, rt, sym.RelocName(target.Arch, rt))
  			}
 diff --git a/src/cmd/link/internal/ld/lib.go b/src/cmd/link/internal/ld/lib.go
-index cb88f496..189117d8 100644
+index cb88f4968..189117d81 100644
 --- a/src/cmd/link/internal/ld/lib.go
 +++ b/src/cmd/link/internal/ld/lib.go
 @@ -490,6 +490,8 @@ func (ctxt *Link) extld() []string {
@@ -281,7 +278,7 @@ index cb88f496..189117d8 100644
  		// The startup code uses an import of runtime/cgo to decide
  		// whether to initialize the TLS.  So give it one. This could
 diff --git a/src/cmd/link/internal/ld/sym.go b/src/cmd/link/internal/ld/sym.go
-index 6ae11060..4b657e4e 100644
+index 6ae110602..4b657e4e9 100644
 --- a/src/cmd/link/internal/ld/sym.go
 +++ b/src/cmd/link/internal/ld/sym.go
 @@ -79,6 +79,7 @@ func (ctxt *Link) computeTLSOffset() {
@@ -293,7 +290,7 @@ index 6ae11060..4b657e4e 100644
  		objabi.Hnetbsd,
  		objabi.Hopenbsd,
 diff --git a/src/cmd/link/internal/ld/target.go b/src/cmd/link/internal/ld/target.go
-index d0ce99f3..44054242 100644
+index d0ce99f3e..44054242e 100644
 --- a/src/cmd/link/internal/ld/target.go
 +++ b/src/cmd/link/internal/ld/target.go
 @@ -176,6 +176,11 @@ func (t *Target) IsOpenbsd() bool {
@@ -318,7 +315,7 @@ index d0ce99f3..44054242 100644
  		return true
  	}
 diff --git a/src/internal/goos/zgoos_aix.go b/src/internal/goos/zgoos_aix.go
-index 24e05c93..153b855b 100644
+index 24e05c933..153b855be 100644
 --- a/src/internal/goos/zgoos_aix.go
 +++ b/src/internal/goos/zgoos_aix.go
 @@ -9,6 +9,7 @@ const GOOS = `aix`
@@ -330,7 +327,7 @@ index 24e05c93..153b855b 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_android.go b/src/internal/goos/zgoos_android.go
-index 3c4a3185..741b2495 100644
+index 3c4a31859..741b24954 100644
 --- a/src/internal/goos/zgoos_android.go
 +++ b/src/internal/goos/zgoos_android.go
 @@ -9,6 +9,7 @@ const GOOS = `android`
@@ -342,7 +339,7 @@ index 3c4a3185..741b2495 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_darwin.go b/src/internal/goos/zgoos_darwin.go
-index 10b14998..4292056b 100644
+index 10b149989..4292056b2 100644
 --- a/src/internal/goos/zgoos_darwin.go
 +++ b/src/internal/goos/zgoos_darwin.go
 @@ -9,6 +9,7 @@ const GOOS = `darwin`
@@ -355,7 +352,7 @@ index 10b14998..4292056b 100644
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_desktopos.go b/src/internal/goos/zgoos_desktopos.go
 new file mode 100644
-index 00000000..02be3b02
+index 000000000..02be3b023
 --- /dev/null
 +++ b/src/internal/goos/zgoos_desktopos.go
 @@ -0,0 +1,27 @@
@@ -387,7 +384,7 @@ index 00000000..02be3b02
 +const IsWindows = 0
 +const IsZos = 0
 diff --git a/src/internal/goos/zgoos_dragonfly.go b/src/internal/goos/zgoos_dragonfly.go
-index b92d1269..e214ec7b 100644
+index b92d1269f..e214ec7b2 100644
 --- a/src/internal/goos/zgoos_dragonfly.go
 +++ b/src/internal/goos/zgoos_dragonfly.go
 @@ -9,6 +9,7 @@ const GOOS = `dragonfly`
@@ -399,7 +396,7 @@ index b92d1269..e214ec7b 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_freebsd.go b/src/internal/goos/zgoos_freebsd.go
-index f547591a..33a62087 100644
+index f547591ab..33a62087a 100644
 --- a/src/internal/goos/zgoos_freebsd.go
 +++ b/src/internal/goos/zgoos_freebsd.go
 @@ -9,6 +9,7 @@ const GOOS = `freebsd`
@@ -411,7 +408,7 @@ index f547591a..33a62087 100644
  const IsFreebsd = 1
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_hurd.go b/src/internal/goos/zgoos_hurd.go
-index 1189d65d..e0d30094 100644
+index 1189d65d7..e0d300940 100644
 --- a/src/internal/goos/zgoos_hurd.go
 +++ b/src/internal/goos/zgoos_hurd.go
 @@ -9,6 +9,7 @@ const GOOS = `hurd`
@@ -423,7 +420,7 @@ index 1189d65d..e0d30094 100644
  const IsFreebsd = 0
  const IsHurd = 1
 diff --git a/src/internal/goos/zgoos_illumos.go b/src/internal/goos/zgoos_illumos.go
-index 4f025408..204c59b5 100644
+index 4f0254081..204c59b5d 100644
 --- a/src/internal/goos/zgoos_illumos.go
 +++ b/src/internal/goos/zgoos_illumos.go
 @@ -9,6 +9,7 @@ const GOOS = `illumos`
@@ -435,7 +432,7 @@ index 4f025408..204c59b5 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_ios.go b/src/internal/goos/zgoos_ios.go
-index 02f3586f..1927e3d3 100644
+index 02f3586fa..1927e3d37 100644
 --- a/src/internal/goos/zgoos_ios.go
 +++ b/src/internal/goos/zgoos_ios.go
 @@ -9,6 +9,7 @@ const GOOS = `ios`
@@ -447,7 +444,7 @@ index 02f3586f..1927e3d3 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_js.go b/src/internal/goos/zgoos_js.go
-index 48187418..463965be 100644
+index 481874189..463965beb 100644
 --- a/src/internal/goos/zgoos_js.go
 +++ b/src/internal/goos/zgoos_js.go
 @@ -9,6 +9,7 @@ const GOOS = `js`
@@ -459,7 +456,7 @@ index 48187418..463965be 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_linux.go b/src/internal/goos/zgoos_linux.go
-index 6f4d4e07..f68b986f 100644
+index 6f4d4e075..f68b986f4 100644
 --- a/src/internal/goos/zgoos_linux.go
 +++ b/src/internal/goos/zgoos_linux.go
 @@ -9,6 +9,7 @@ const GOOS = `linux`
@@ -471,7 +468,7 @@ index 6f4d4e07..f68b986f 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_netbsd.go b/src/internal/goos/zgoos_netbsd.go
-index 948603df..09c55da0 100644
+index 948603df0..09c55da0e 100644
 --- a/src/internal/goos/zgoos_netbsd.go
 +++ b/src/internal/goos/zgoos_netbsd.go
 @@ -9,6 +9,7 @@ const GOOS = `netbsd`
@@ -483,7 +480,7 @@ index 948603df..09c55da0 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_openbsd.go b/src/internal/goos/zgoos_openbsd.go
-index f4b20145..2204e7b8 100644
+index f4b201457..2204e7b88 100644
 --- a/src/internal/goos/zgoos_openbsd.go
 +++ b/src/internal/goos/zgoos_openbsd.go
 @@ -9,6 +9,7 @@ const GOOS = `openbsd`
@@ -495,7 +492,7 @@ index f4b20145..2204e7b8 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_plan9.go b/src/internal/goos/zgoos_plan9.go
-index 95572dff..77ecc561 100644
+index 95572dff3..77ecc5615 100644
 --- a/src/internal/goos/zgoos_plan9.go
 +++ b/src/internal/goos/zgoos_plan9.go
 @@ -9,6 +9,7 @@ const GOOS = `plan9`
@@ -507,7 +504,7 @@ index 95572dff..77ecc561 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_solaris.go b/src/internal/goos/zgoos_solaris.go
-index c7058260..3b06d715 100644
+index c7058260f..3b06d715e 100644
 --- a/src/internal/goos/zgoos_solaris.go
 +++ b/src/internal/goos/zgoos_solaris.go
 @@ -9,6 +9,7 @@ const GOOS = `solaris`
@@ -519,7 +516,7 @@ index c7058260..3b06d715 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_wasip1.go b/src/internal/goos/zgoos_wasip1.go
-index ae35eeba..62f67b71 100644
+index ae35eebac..62f67b71d 100644
 --- a/src/internal/goos/zgoos_wasip1.go
 +++ b/src/internal/goos/zgoos_wasip1.go
 @@ -9,6 +9,7 @@ const GOOS = `wasip1`
@@ -531,7 +528,7 @@ index ae35eeba..62f67b71 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_windows.go b/src/internal/goos/zgoos_windows.go
-index f89f4cf8..d2d64892 100644
+index f89f4cf82..d2d64892c 100644
 --- a/src/internal/goos/zgoos_windows.go
 +++ b/src/internal/goos/zgoos_windows.go
 @@ -9,6 +9,7 @@ const GOOS = `windows`
@@ -543,7 +540,7 @@ index f89f4cf8..d2d64892 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/goos/zgoos_zos.go b/src/internal/goos/zgoos_zos.go
-index 29fb0f8b..879b9053 100644
+index 29fb0f8ba..879b90530 100644
 --- a/src/internal/goos/zgoos_zos.go
 +++ b/src/internal/goos/zgoos_zos.go
 @@ -9,6 +9,7 @@ const GOOS = `zos`
@@ -555,7 +552,7 @@ index 29fb0f8b..879b9053 100644
  const IsFreebsd = 0
  const IsHurd = 0
 diff --git a/src/internal/platform/supported.go b/src/internal/platform/supported.go
-index 321733a4..dbfbb173 100644
+index 321733a40..dbfbb173d 100644
 --- a/src/internal/platform/supported.go
 +++ b/src/internal/platform/supported.go
 @@ -125,6 +125,9 @@ func MustLinkExternal(goos, goarch string, withCgo bool) bool {
@@ -586,7 +583,7 @@ index 321733a4..dbfbb173 100644
  	}
  	return false
 diff --git a/src/internal/platform/zosarch.go b/src/internal/platform/zosarch.go
-index ec6368e8..586df543 100644
+index ec6368e8b..586df5438 100644
 --- a/src/internal/platform/zosarch.go
 +++ b/src/internal/platform/zosarch.go
 @@ -15,6 +15,8 @@ var List = []OSArch{
@@ -608,7 +605,7 @@ index ec6368e8..586df543 100644
  	{"freebsd", "386"}:     {CgoSupported: true},
  	{"freebsd", "amd64"}:   {CgoSupported: true},
 diff --git a/src/internal/runtime/sys/consts.go b/src/internal/runtime/sys/consts.go
-index 96e630ed..c44a3146 100644
+index 96e630ed1..c44a31463 100644
 --- a/src/internal/runtime/sys/consts.go
 +++ b/src/internal/runtime/sys/consts.go
 @@ -9,10 +9,10 @@ import (
@@ -625,7 +622,7 @@ index 96e630ed..c44a3146 100644
  // DefaultPhysPageSize is the default physical page size.
  const DefaultPhysPageSize = goarch.DefaultPhysPageSize
 diff --git a/src/internal/syslist/syslist.go b/src/internal/syslist/syslist.go
-index 2349b6ea..cd20227c 100644
+index 2349b6ea6..cd20227cb 100644
 --- a/src/internal/syslist/syslist.go
 +++ b/src/internal/syslist/syslist.go
 @@ -18,6 +18,7 @@ var KnownOS = map[string]bool{
@@ -644,6 +641,3 @@ index 2349b6ea..cd20227c 100644
  	"dragonfly": true,
  	"freebsd":   true,
  	"hurd":      true,
--- 
-2.54.0 (Apple Git-157)
-

@@ -1,7 +1,4 @@
-From 8816291acd49215d6c102ed50d57a69c7e4b60bb Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sun, 18 Oct 2026 22:30:26 -0400
-Subject: [PATCH 3/3] Teach lldb's client about DesktopOS
+Subject: Teach lldb's client about DesktopOS
 
 What lldb needs to debug a DesktopOS program through lldb-server from
 another machine:
@@ -313,6 +310,3 @@ index 881431f46..a8ddf4d72 100644
    default:
      return std::make_shared<UnixSignals>();
    }
--- 
-2.56.0
-

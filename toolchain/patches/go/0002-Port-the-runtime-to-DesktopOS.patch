@@ -1,7 +1,4 @@
-From bbed74537645990cc2218283e6783f6d68fd84fe Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 25 Nov 2026 08:58:38 -0500
-Subject: [PATCH 2/4] Port the runtime to DesktopOS
+Subject: Port the runtime to DesktopOS
 
 The runtime calls libbase.so by name through trampolines, as on OpenBSD,
 with Linux's numbers and layouts, which mlibc's headers carry. Threads
@@ -85,7 +82,7 @@ thread's stack bounds from pthread_getattr_np.
 
 diff --git a/src/internal/cpu/cpu_arm64_desktopos.go b/src/internal/cpu/cpu_arm64_desktopos.go
 new file mode 100644
-index 00000000..59fb8540
+index 000000000..59fb8540a
 --- /dev/null
 +++ b/src/internal/cpu/cpu_arm64_desktopos.go
 @@ -0,0 +1,11 @@
@@ -101,7 +98,7 @@ index 00000000..59fb8540
 +	hwcapInit("desktopos")
 +}
 diff --git a/src/internal/cpu/cpu_arm64_hwcap.go b/src/internal/cpu/cpu_arm64_hwcap.go
-index 4c35029e..78e1fc82 100644
+index 4c35029e7..78e1fc82b 100644
 --- a/src/internal/cpu/cpu_arm64_hwcap.go
 +++ b/src/internal/cpu/cpu_arm64_hwcap.go
 @@ -2,7 +2,7 @@
@@ -114,7 +111,7 @@ index 4c35029e..78e1fc82 100644
  package cpu
  
 diff --git a/src/internal/cpu/cpu_arm64_other.go b/src/internal/cpu/cpu_arm64_other.go
-index 826f9617..6e6cc2d6 100644
+index 826f96177..6e6cc2d6d 100644
 --- a/src/internal/cpu/cpu_arm64_other.go
 +++ b/src/internal/cpu/cpu_arm64_other.go
 @@ -2,7 +2,7 @@
@@ -127,7 +124,7 @@ index 826f9617..6e6cc2d6 100644
  package cpu
  
 diff --git a/src/runtime/asm_amd64.s b/src/runtime/asm_amd64.s
-index 559fe25a..d830fc87 100644
+index 559fe25ad..d830fc87e 100644
 --- a/src/runtime/asm_amd64.s
 +++ b/src/runtime/asm_amd64.s
 @@ -241,6 +241,10 @@ needtls:
@@ -143,7 +140,7 @@ index 559fe25a..d830fc87 100644
  	CALL	runtime·wintls(SB)
 diff --git a/src/runtime/attention_desktopos.go b/src/runtime/attention_desktopos.go
 new file mode 100644
-index 00000000..d4d99745
+index 000000000..d4d99745c
 --- /dev/null
 +++ b/src/runtime/attention_desktopos.go
 @@ -0,0 +1,143 @@
@@ -291,7 +288,7 @@ index 00000000..d4d99745
 +	}
 +}
 diff --git a/src/runtime/cgo/pthread_unix.c b/src/runtime/cgo/pthread_unix.c
-index d38045fd..96e7674e 100644
+index d38045fda..96e7674e3 100644
 --- a/src/runtime/cgo/pthread_unix.c
 +++ b/src/runtime/cgo/pthread_unix.c
 @@ -89,10 +89,11 @@ x_cgo_getstackbound(uintptr bounds[2])
@@ -309,7 +306,7 @@ index d38045fd..96e7674e 100644
  #elif defined(__illumos__)
 diff --git a/src/runtime/defs_desktopos.go b/src/runtime/defs_desktopos.go
 new file mode 100644
-index 00000000..28875380
+index 000000000..28875380d
 --- /dev/null
 +++ b/src/runtime/defs_desktopos.go
 @@ -0,0 +1,166 @@
@@ -481,7 +478,7 @@ index 00000000..28875380
 +type PthreadAttr C.pthread_attr_t
 diff --git a/src/runtime/defs_desktopos_amd64.go b/src/runtime/defs_desktopos_amd64.go
 new file mode 100644
-index 00000000..7fda7dea
+index 000000000..7fda7deab
 --- /dev/null
 +++ b/src/runtime/defs_desktopos_amd64.go
 @@ -0,0 +1,235 @@
@@ -722,7 +719,7 @@ index 00000000..7fda7dea
 +}
 diff --git a/src/runtime/defs_desktopos_arm64.go b/src/runtime/defs_desktopos_arm64.go
 new file mode 100644
-index 00000000..79bc3511
+index 000000000..79bc35118
 --- /dev/null
 +++ b/src/runtime/defs_desktopos_arm64.go
 @@ -0,0 +1,215 @@
@@ -942,7 +939,7 @@ index 00000000..79bc3511
 +	uc_mcontext sigcontext
 +}
 diff --git a/src/runtime/lock_futex.go b/src/runtime/lock_futex.go
-index 1cf146b4..33991537 100644
+index 1cf146b43..339915370 100644
 --- a/src/runtime/lock_futex.go
 +++ b/src/runtime/lock_futex.go
 @@ -2,7 +2,7 @@
@@ -955,7 +952,7 @@ index 1cf146b4..33991537 100644
  package runtime
  
 diff --git a/src/runtime/mem_bsd.go b/src/runtime/mem_bsd.go
-index 70375615..96acca21 100644
+index 70375615d..96acca21c 100644
 --- a/src/runtime/mem_bsd.go
 +++ b/src/runtime/mem_bsd.go
 @@ -2,7 +2,7 @@
@@ -968,7 +965,7 @@ index 70375615..96acca21 100644
  package runtime
  
 diff --git a/src/runtime/mmap.go b/src/runtime/mmap.go
-index 9a7b2985..ce1876e1 100644
+index 9a7b29856..ce1876e1a 100644
 --- a/src/runtime/mmap.go
 +++ b/src/runtime/mmap.go
 @@ -2,7 +2,7 @@
@@ -981,7 +978,7 @@ index 9a7b2985..ce1876e1 100644
  package runtime
  
 diff --git a/src/runtime/nbpipe_pipe2.go b/src/runtime/nbpipe_pipe2.go
-index 22d60b4a..ae7fa241 100644
+index 22d60b4a6..ae7fa2413 100644
 --- a/src/runtime/nbpipe_pipe2.go
 +++ b/src/runtime/nbpipe_pipe2.go
 @@ -2,7 +2,7 @@
@@ -995,7 +992,7 @@ index 22d60b4a..ae7fa241 100644
  
 diff --git a/src/runtime/netpoll_desktopos.go b/src/runtime/netpoll_desktopos.go
 new file mode 100644
-index 00000000..dc423421
+index 000000000..dc423421e
 --- /dev/null
 +++ b/src/runtime/netpoll_desktopos.go
 @@ -0,0 +1,190 @@
@@ -1191,7 +1188,7 @@ index 00000000..dc423421
 +}
 diff --git a/src/runtime/os_desktopos.go b/src/runtime/os_desktopos.go
 new file mode 100644
-index 00000000..779fd9af
+index 000000000..779fd9afe
 --- /dev/null
 +++ b/src/runtime/os_desktopos.go
 @@ -0,0 +1,319 @@
@@ -1516,7 +1513,7 @@ index 00000000..779fd9af
 +}
 diff --git a/src/runtime/os_desktopos_amd64.go b/src/runtime/os_desktopos_amd64.go
 new file mode 100644
-index 00000000..bfc74d34
+index 000000000..bfc74d340
 --- /dev/null
 +++ b/src/runtime/os_desktopos_amd64.go
 @@ -0,0 +1,29 @@
@@ -1551,7 +1548,7 @@ index 00000000..bfc74d34
 +}
 diff --git a/src/runtime/os_desktopos_arm64.go b/src/runtime/os_desktopos_arm64.go
 new file mode 100644
-index 00000000..eee4c323
+index 000000000..eee4c3231
 --- /dev/null
 +++ b/src/runtime/os_desktopos_arm64.go
 @@ -0,0 +1,50 @@
@@ -1607,7 +1604,7 @@ index 00000000..eee4c323
 +}
 diff --git a/src/runtime/preempt_desktopos.go b/src/runtime/preempt_desktopos.go
 new file mode 100644
-index 00000000..2c38d98c
+index 000000000..2c38d98c0
 --- /dev/null
 +++ b/src/runtime/preempt_desktopos.go
 @@ -0,0 +1,157 @@
@@ -1769,7 +1766,7 @@ index 00000000..2c38d98c
 +	releaseLockRankAndM(lockRankLeafRank)
 +}
 diff --git a/src/runtime/proc.go b/src/runtime/proc.go
-index b8d4d150..32eb932f 100644
+index b8d4d1504..32eb932f4 100644
 --- a/src/runtime/proc.go
 +++ b/src/runtime/proc.go
 @@ -807,7 +807,7 @@ func getGodebugEarly() (string, bool) {
@@ -1801,7 +1798,7 @@ index b8d4d150..32eb932f 100644
  	return false
 diff --git a/src/runtime/rt0_desktopos_amd64.s b/src/runtime/rt0_desktopos_amd64.s
 new file mode 100644
-index 00000000..70faad0c
+index 000000000..70faad0c0
 --- /dev/null
 +++ b/src/runtime/rt0_desktopos_amd64.s
 @@ -0,0 +1,14 @@
@@ -1821,7 +1818,7 @@ index 00000000..70faad0c
 +	JMP	_rt0_amd64_lib(SB)
 diff --git a/src/runtime/rt0_desktopos_arm64.s b/src/runtime/rt0_desktopos_arm64.s
 new file mode 100644
-index 00000000..75fb677c
+index 000000000..75fb677cf
 --- /dev/null
 +++ b/src/runtime/rt0_desktopos_arm64.s
 @@ -0,0 +1,14 @@
@@ -1840,7 +1837,7 @@ index 00000000..75fb677c
 +TEXT _rt0_arm64_desktopos_lib(SB),NOSPLIT,$184
 +	JMP	_rt0_arm64_lib(SB)
 diff --git a/src/runtime/signal_amd64.go b/src/runtime/signal_amd64.go
-index 8ade2088..9ff2ee03 100644
+index 8ade20883..9ff2ee03f 100644
 --- a/src/runtime/signal_amd64.go
 +++ b/src/runtime/signal_amd64.go
 @@ -2,7 +2,7 @@
@@ -1853,7 +1850,7 @@ index 8ade2088..9ff2ee03 100644
  package runtime
  
 diff --git a/src/runtime/signal_arm64.go b/src/runtime/signal_arm64.go
-index af7d29f9..865e848b 100644
+index af7d29f9d..865e848bd 100644
 --- a/src/runtime/signal_arm64.go
 +++ b/src/runtime/signal_arm64.go
 @@ -2,7 +2,7 @@
@@ -1867,7 +1864,7 @@ index af7d29f9..865e848b 100644
  
 diff --git a/src/runtime/signal_desktopos_amd64.go b/src/runtime/signal_desktopos_amd64.go
 new file mode 100644
-index 00000000..5330d7fd
+index 000000000..5330d7fd5
 --- /dev/null
 +++ b/src/runtime/signal_desktopos_amd64.go
 @@ -0,0 +1,86 @@
@@ -1959,7 +1956,7 @@ index 00000000..5330d7fd
 +}
 diff --git a/src/runtime/signal_desktopos_arm64.go b/src/runtime/signal_desktopos_arm64.go
 new file mode 100644
-index 00000000..caf537da
+index 000000000..caf537da0
 --- /dev/null
 +++ b/src/runtime/signal_desktopos_arm64.go
 @@ -0,0 +1,92 @@
@@ -2057,7 +2054,7 @@ index 00000000..caf537da
 +}
 diff --git a/src/runtime/signal_nondesktopos.go b/src/runtime/signal_nondesktopos.go
 new file mode 100644
-index 00000000..f02d9f78
+index 000000000..f02d9f78f
 --- /dev/null
 +++ b/src/runtime/signal_nondesktopos.go
 @@ -0,0 +1,17 @@
@@ -2079,7 +2076,7 @@ index 00000000..f02d9f78
 +
 +func startAttentionWaiter() {}
 diff --git a/src/runtime/signal_unix.go b/src/runtime/signal_unix.go
-index 02aed754..934829dc 100644
+index 02aed754a..934829dc4 100644
 --- a/src/runtime/signal_unix.go
 +++ b/src/runtime/signal_unix.go
 @@ -181,6 +181,19 @@ func sigInstallGoHandler(sig uint32) bool {
@@ -2128,7 +2125,7 @@ index 02aed754..934829dc 100644
  	enableSigChan = make(chan uint32)
 diff --git a/src/runtime/sigtab_desktopos.go b/src/runtime/sigtab_desktopos.go
 new file mode 100644
-index 00000000..88d8899a
+index 000000000..88d8899a4
 --- /dev/null
 +++ b/src/runtime/sigtab_desktopos.go
 @@ -0,0 +1,75 @@
@@ -2208,7 +2205,7 @@ index 00000000..88d8899a
 +	/* 64 */ {_SigNotify, "signal 64"},
 +}
 diff --git a/src/runtime/stubs2.go b/src/runtime/stubs2.go
-index 39bde15b..7602668d 100644
+index 39bde15b1..7602668df 100644
 --- a/src/runtime/stubs2.go
 +++ b/src/runtime/stubs2.go
 @@ -2,7 +2,7 @@
@@ -2221,7 +2218,7 @@ index 39bde15b..7602668d 100644
  package runtime
  
 diff --git a/src/runtime/stubs3.go b/src/runtime/stubs3.go
-index c3749f34..0fe76ff0 100644
+index c3749f34e..0fe76ff02 100644
 --- a/src/runtime/stubs3.go
 +++ b/src/runtime/stubs3.go
 @@ -2,7 +2,7 @@
@@ -2235,7 +2232,7 @@ index c3749f34..0fe76ff0 100644
  
 diff --git a/src/runtime/sys_desktopos.go b/src/runtime/sys_desktopos.go
 new file mode 100644
-index 00000000..d23230e0
+index 000000000..d23230e07
 --- /dev/null
 +++ b/src/runtime/sys_desktopos.go
 @@ -0,0 +1,594 @@
@@ -2835,7 +2832,7 @@ index 00000000..d23230e0
 +//go:cgo_import_dynamic _ _ "libbase.so"
 diff --git a/src/runtime/sys_desktopos_amd64.s b/src/runtime/sys_desktopos_amd64.s
 new file mode 100644
-index 00000000..6cce8795
+index 000000000..6cce87954
 --- /dev/null
 +++ b/src/runtime/sys_desktopos_amd64.s
 @@ -0,0 +1,727 @@
@@ -3568,7 +3565,7 @@ index 00000000..6cce8795
 +	JMP	libc___desktop_debugWrite(SB)
 diff --git a/src/runtime/sys_desktopos_arm64.s b/src/runtime/sys_desktopos_arm64.s
 new file mode 100644
-index 00000000..5d356bcf
+index 000000000..5d356bcf0
 --- /dev/null
 +++ b/src/runtime/sys_desktopos_arm64.s
 @@ -0,0 +1,710 @@
@@ -4283,7 +4280,7 @@ index 00000000..5d356bcf
 +TEXT runtime·desktop_debugWrite_trampoline(SB),NOSPLIT,$0-0
 +	JMP	libc___desktop_debugWrite(SB)
 diff --git a/src/runtime/sys_libc.go b/src/runtime/sys_libc.go
-index 214e8793..2d51ba74 100644
+index 214e87931..2d51ba746 100644
 --- a/src/runtime/sys_libc.go
 +++ b/src/runtime/sys_libc.go
 @@ -2,7 +2,7 @@
@@ -4296,7 +4293,7 @@ index 214e8793..2d51ba74 100644
  package runtime
  
 diff --git a/src/runtime/timestub2.go b/src/runtime/timestub2.go
-index 336bac4b..f2bcefb7 100644
+index 336bac4b9..f2bcefb7a 100644
 --- a/src/runtime/timestub2.go
 +++ b/src/runtime/timestub2.go
 @@ -2,7 +2,7 @@
@@ -4309,7 +4306,7 @@ index 336bac4b..f2bcefb7 100644
  package runtime
  
 diff --git a/src/runtime/tls_arm64.h b/src/runtime/tls_arm64.h
-index 3aa8c63d..be308cd5 100644
+index 3aa8c63d3..be308cd5a 100644
 --- a/src/runtime/tls_arm64.h
 +++ b/src/runtime/tls_arm64.h
 @@ -36,6 +36,10 @@
@@ -4324,7 +4321,7 @@ index 3aa8c63d..be308cd5 100644
  #define TLS_windows
  #endif
 diff --git a/src/runtime/tls_arm64.s b/src/runtime/tls_arm64.s
-index 52b3e8f2..251b864b 100644
+index 52b3e8f22..251b864b9 100644
 --- a/src/runtime/tls_arm64.s
 +++ b/src/runtime/tls_arm64.s
 @@ -12,10 +12,12 @@ TEXT runtime·load_g(SB),NOSPLIT,$0
@@ -4354,7 +4351,7 @@ index 52b3e8f2..251b864b 100644
  
  	MRS_TPIDR_R0
 diff --git a/src/runtime/write_err.go b/src/runtime/write_err.go
-index 11ca6bbb..2cafaf5f 100644
+index 11ca6bbb9..2cafaf5fe 100644
 --- a/src/runtime/write_err.go
 +++ b/src/runtime/write_err.go
 @@ -2,7 +2,7 @@
@@ -4368,7 +4365,7 @@ index 11ca6bbb..2cafaf5f 100644
  
 diff --git a/src/runtime/write_err_desktopos.go b/src/runtime/write_err_desktopos.go
 new file mode 100644
-index 00000000..44cc4f20
+index 000000000..44cc4f207
 --- /dev/null
 +++ b/src/runtime/write_err_desktopos.go
 @@ -0,0 +1,35 @@
@@ -4407,6 +4404,3 @@ index 00000000..44cc4f20
 +	}
 +	writeErrData(&b[0], int32(len(b)))
 +}
--- 
-2.54.0 (Apple Git-157)
-

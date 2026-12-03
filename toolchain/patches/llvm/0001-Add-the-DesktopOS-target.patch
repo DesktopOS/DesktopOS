@@ -1,7 +1,4 @@
-From 2dca99d97bfa92a64587b93b3498d919ca55b4ee Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 14 Oct 2026 14:22:10 -0400
-Subject: [PATCH] Add the DesktopOS target
+Subject: Add the DesktopOS target
 
 Teach LLVM the desktopos OS name (x86_64-unknown-desktopos,
 aarch64-unknown-desktopos), give clang its predefined macros
@@ -23,7 +20,7 @@ and shared libraries the way the system's own are linked.
  create mode 100644 clang/lib/Driver/ToolChains/DesktopOS.h
 
 diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
-index 8c01cfca8ccb..1a69fa38f146 100644
+index 8c01cfca8..1a69fa38f 100644
 --- a/clang/lib/Basic/Targets.cpp
 +++ b/clang/lib/Basic/Targets.cpp
 @@ -170,6 +170,9 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
@@ -47,7 +44,7 @@ index 8c01cfca8ccb..1a69fa38f146 100644
        return std::make_unique<SerenityTargetInfo<X86_64TargetInfo>>(Triple,
                                                                      Opts);
 diff --git a/clang/lib/Basic/Targets/OSTargets.h b/clang/lib/Basic/Targets/OSTargets.h
-index 7c4666606d89..8264fca70879 100644
+index 7c4666606..8264fca70 100644
 --- a/clang/lib/Basic/Targets/OSTargets.h
 +++ b/clang/lib/Basic/Targets/OSTargets.h
 @@ -423,6 +423,24 @@ public:
@@ -76,7 +73,7 @@ index 7c4666606d89..8264fca70879 100644
  template <typename Target>
  class LLVM_LIBRARY_VISIBILITY ManagarmTargetInfo : public OSTargetInfo<Target> {
 diff --git a/clang/lib/Driver/CMakeLists.txt b/clang/lib/Driver/CMakeLists.txt
-index 506536cdc04f..c54e08405bab 100644
+index 506536cdc..c54e08405 100644
 --- a/clang/lib/Driver/CMakeLists.txt
 +++ b/clang/lib/Driver/CMakeLists.txt
 @@ -60,6 +60,7 @@ add_clang_library(clangDriver
@@ -88,7 +85,7 @@ index 506536cdc04f..c54e08405bab 100644
    ToolChains/Darwin.cpp
    ToolChains/DragonFly.cpp
 diff --git a/clang/lib/Driver/Driver.cpp b/clang/lib/Driver/Driver.cpp
-index e606cdc4c1cf..dbdf552029af 100644
+index e606cdc4c..dbdf55202 100644
 --- a/clang/lib/Driver/Driver.cpp
 +++ b/clang/lib/Driver/Driver.cpp
 @@ -17,6 +17,7 @@
@@ -111,7 +108,7 @@ index e606cdc4c1cf..dbdf552029af 100644
        break;
 diff --git a/clang/lib/Driver/ToolChains/DesktopOS.cpp b/clang/lib/Driver/ToolChains/DesktopOS.cpp
 new file mode 100644
-index 000000000000..3c267dae6636
+index 000000000..3c267dae6
 --- /dev/null
 +++ b/clang/lib/Driver/ToolChains/DesktopOS.cpp
 @@ -0,0 +1,176 @@
@@ -293,7 +290,7 @@ index 000000000000..3c267dae6636
 +}
 diff --git a/clang/lib/Driver/ToolChains/DesktopOS.h b/clang/lib/Driver/ToolChains/DesktopOS.h
 new file mode 100644
-index 000000000000..d462f6bd49fa
+index 000000000..d462f6bd4
 --- /dev/null
 +++ b/clang/lib/Driver/ToolChains/DesktopOS.h
 @@ -0,0 +1,94 @@
@@ -392,7 +389,7 @@ index 000000000000..d462f6bd49fa
 +
 +#endif // LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_DESKTOPOS_H
 diff --git a/clang/lib/Lex/InitHeaderSearch.cpp b/clang/lib/Lex/InitHeaderSearch.cpp
-index e894086b66e7..b1a953b91fe1 100644
+index e894086b6..b1a953b91 100644
 --- a/clang/lib/Lex/InitHeaderSearch.cpp
 +++ b/clang/lib/Lex/InitHeaderSearch.cpp
 @@ -212,6 +212,7 @@ bool InitHeaderSearch::ShouldAddDefaultIncludePaths(
@@ -404,10 +401,10 @@ index e894086b66e7..b1a953b91fe1 100644
    case llvm::Triple::ELFIAMCU:
    case llvm::Triple::Emscripten:
 diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
-index d819c4975b13..136ce99e1258 100644
+index c5af23252..a22c48cba 100644
 --- a/llvm/include/llvm/TargetParser/Triple.h
 +++ b/llvm/include/llvm/TargetParser/Triple.h
-@@ -347,7 +347,8 @@ public:
+@@ -349,7 +349,8 @@ public:
      Firmware,
      QURT,
      H2,
@@ -417,7 +414,7 @@ index d819c4975b13..136ce99e1258 100644
    };
    enum EnvironmentType {
      UnknownEnvironment,
-@@ -949,6 +950,8 @@ public:
+@@ -951,6 +952,8 @@ public:
  
    bool isOSManagarm() const { return getOS() == Triple::Managarm; }
  
@@ -427,7 +424,7 @@ index d819c4975b13..136ce99e1258 100644
  
    bool isShaderStageEnvironment() const {
 diff --git a/llvm/include/llvm/TargetParser/TripleName.def b/llvm/include/llvm/TargetParser/TripleName.def
-index bbc03b318801..cc853dff31fd 100644
+index bbc03b318..cc853dff3 100644
 --- a/llvm/include/llvm/TargetParser/TripleName.def
 +++ b/llvm/include/llvm/TargetParser/TripleName.def
 @@ -81,6 +81,7 @@ TRIPLE_OS(ChipStar, "chipstar")
@@ -438,6 +435,3 @@ index bbc03b318801..cc853dff31fd 100644
  
  #undef TRIPLE_OS
  #undef TRIPLE_OS_ALIAS
--- 
-2.56.0
-

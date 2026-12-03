@@ -1,7 +1,4 @@
-From 06f9016328e19dd10ecdb268a87b00002fde6361 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 17 Oct 2026 09:14:06 -0400
-Subject: [PATCH 2/3] Take libc from the DesktopOS worktree
+Subject: Take libc from the DesktopOS worktree
 
 The standard library's workspace patches libc to library/libc, a link
 tools/toolchain.py makes to build-toolchain/libc-src, the libc crate
@@ -13,7 +10,7 @@ one vendored, which carries no DesktopOS module.
  2 files changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/library/Cargo.lock b/library/Cargo.lock
-index d029173e..ec380f83 100644
+index d029173e8..ec380f83c 100644
 --- a/library/Cargo.lock
 +++ b/library/Cargo.lock
 @@ -146,9 +146,7 @@ dependencies = [
@@ -28,7 +25,7 @@ index d029173e..ec380f83 100644
   "rustc-std-workspace-core",
  ]
 diff --git a/library/Cargo.toml b/library/Cargo.toml
-index 788c990c..0f24a296 100644
+index 788c990c1..0f24a296e 100644
 --- a/library/Cargo.toml
 +++ b/library/Cargo.toml
 @@ -88,3 +88,8 @@ rustc-std-workspace-std = { path = 'rustc-std-workspace-std' }
@@ -40,6 +37,3 @@ index 788c990c..0f24a296 100644
 +# prepares beside this source, inside the tree so that the build's license scan counts it as
 +# in-tree rather than looking for it among the vendored crates.
 +libc = { path = 'libc' }
--- 
-2.56.0
-

@@ -1,7 +1,4 @@
-From 3f6c94475907b980d48939796ccdc8754074a5b0 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sun, 18 Oct 2026 21:14:20 -0400
-Subject: [PATCH 1/3] Port LLVM's support library to DesktopOS
+Subject: Port LLVM's support library to DesktopOS
 
 What building LLVM's libraries for DesktopOS as the host needs, for
 lldb-server:
@@ -93,6 +90,3 @@ index d01967330..8056c396b 100644
    return true;
  #elif defined(__EMSCRIPTEN__)
    // Emscripten doesn't currently support remote filesystem mounts.
--- 
-2.56.0
-

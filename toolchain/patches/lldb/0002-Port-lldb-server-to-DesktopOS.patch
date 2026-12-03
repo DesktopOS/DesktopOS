@@ -1,7 +1,4 @@
-From aec20c67faac8e465ddb9a8e284682f9d9877a51 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sun, 18 Oct 2026 21:14:21 -0400
-Subject: [PATCH 2/3] Port lldb-server to DesktopOS
+Subject: Port lldb-server to DesktopOS
 
 A host layer for DesktopOS and a process plugin built on its exception
 channels, suspension and inspection calls in place of ptrace
@@ -2829,6 +2826,3 @@ index dc3c45358..c92d25b7b 100644
  #else
  // Dummy implementation to make sure the code compiles
  class NativeProcessManager : public NativeProcessProtocol::Manager {
--- 
-2.56.0
-

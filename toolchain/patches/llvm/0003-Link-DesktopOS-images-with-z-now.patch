@@ -1,7 +1,4 @@
-From 4f5a0f749ae2242e917d6f2eda940019d461825c Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 28 Oct 2026 07:47:02 -0400
-Subject: [PATCH 3/3] Link DesktopOS images with -z now
+Subject: Link DesktopOS images with -z now
 
 The DesktopOS Loader binds every symbol eagerly before a program's first
 instruction, so lazy binding never happens and the PLT's slots need not
@@ -33,6 +30,3 @@ index 54495dd73..23f2f0136 100644
    if (IsShared) {
      CmdArgs.push_back("-shared");
    } else if (!IsRelocatable) {
--- 
-2.54.0 (Apple Git-157)
-

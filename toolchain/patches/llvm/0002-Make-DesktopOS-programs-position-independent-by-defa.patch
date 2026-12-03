@@ -1,7 +1,4 @@
-From 06122ab9e48ed6216f0043d986caa7e81781380e Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 19 Oct 2026 08:24:49 -0400
-Subject: [PATCH 2/2] Make DesktopOS programs position-independent by default
+Subject: Make DesktopOS programs position-independent by default
 
 Compile and link programs as PIEs unless -no-pie is given. A program
 linked with -no-pie is placed above the low 4 GB and 64 KB that the
@@ -58,6 +55,3 @@ index d462f6bd4..46927e8af 100644
    }
    bool isPICDefaultForced() const override { return false; }
  
--- 
-2.56.0
-

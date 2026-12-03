@@ -1,7 +1,4 @@
-From ff45705a5252dfc466aa2aae15e3d885717ba93f Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 25 Nov 2026 12:23:12 -0500
-Subject: [PATCH] unix: port to DesktopOS
+Subject: unix: port to DesktopOS
 
 DesktopOS's files, sockets and processes are its C library's work, and
 its kernel's call numbers change with each build, so the package calls
@@ -9865,6 +9862,3 @@ index 0000000..43562ab
 +	Machine    [65]byte
 +	Domainname [65]byte
 +}
--- 
-2.54.0 (Apple Git-157)
-
