@@ -1083,6 +1083,16 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     # frame Intel's media driver decoded (I915_FORMAT_MOD_4_TILED_LNL_CCS), is compressed plane by
     # plane as a single-plane image is, where ANV otherwise keeps multi-planar images uncompressed
     # for a sampler bug in the clear state Xe2's CCS no longer has.
+    #
+    # Nor does an image made with a compressed modifier on Xe2 give up its compression for the
+    # views its flags allow. ANV binds memory dedicated to it compressed by the modifier alone, and
+    # Xe2 decompresses whatever format a surface reads it in, so the image is compressed whatever
+    # it says. Upstream turns compression off where a view's format might not support it, which
+    # the modifier forbids, so it asserts (without assertions, fails the creation), relying on the
+    # format query to have refused those flags. ANGLE queries a YCbCr import without
+    # VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, then creates it with that flag and no format list. The
+    # query still refuses such flags with a compressed modifier. A view of such an image must be in
+    # a format that supports compression, as the formats of NV12's and P010's planes do.
     replace_once(
         vulkan / "anv_formats.c",
         "      if (isl_drm_modifier_has_aux(isl_mod_info->modifier)) {\n         return false;\n      }\n",
@@ -1098,12 +1108,19 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     replace_once(
         image,
         "      if (image->n_planes != 1) {\n",
-        "      const VkImageDrmFormatModifierExplicitCreateInfoEXT *planar_mod_info =\n"
+        "      const VkImageDrmFormatModifierExplicitCreateInfoEXT *explicit_mod_info =\n"
         "         vk_find_struct_const(pCreateInfo->pNext,\n"
         "                              IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);\n"
-        "      if (image->n_planes != 1 &&\n"
-        "          !(device->info->ver >= 20 && planar_mod_info &&\n"
-        "            isl_drm_modifier_has_aux(planar_mod_info->drmFormatModifier))) {\n",
+        "      const bool xe2_compressed_mod =\n"
+        "         device->info->ver >= 20 && explicit_mod_info &&\n"
+        "         isl_drm_modifier_has_aux(explicit_mod_info->drmFormatModifier);\n"
+        "      if (image->n_planes != 1 && !xe2_compressed_mod) {\n",
+    )
+    replace_once(
+        image,
+        "      if (device->info->ver >= 12 &&\n          !anv_formats_ccs_e_compatible(device->physical,\n",
+        "      if (device->info->ver >= 12 && !xe2_compressed_mod &&\n"
+        "          !anv_formats_ccs_e_compatible(device->physical,\n",
     )
     # ANV presents into windows, as RADV does.
     replace_once(

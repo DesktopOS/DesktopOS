@@ -178,6 +178,16 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   compresses such an image plane by plane, as it does an image of one plane. Upstream refuses
   compressed modifiers for multi-planar formats and keeps multi-planar images uncompressed, for
   a sampler bug in the clear state that Xe2's CCS no longer has.
+- An image made with a compressed modifier on Xe2 stays compressed whatever views its flags
+  allow. Upstream turns compression off where a view's format might not support it, which the
+  modifier forbids, so it asserts, relying on the format query to have refused those flags. ANGLE
+  queries the YCbCr import of a decoded frame without `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT`, then
+  creates it with that flag and no format list, which aborted Chromium's GPU process on the
+  XPS 13 at the first compressed frame (2026-12-02). Memory dedicated to such an image is bound
+  compressed by the modifier alone, and Xe2 decompresses whatever format a surface reads it in
+  (Bspec 58797). The format query still refuses those flags with a compressed modifier, and a view
+  of such an image must be in a format that supports compression, as the formats of NV12's and
+  P010's planes do.
 - Ray tracing and the compiler for Gfx8 and older (ELK) are left out.
 
 The layer is built a second time on its own, as `libintel_virtio.so`, for
