@@ -55,31 +55,51 @@ The kernel refuses (`kInvalid`) a table it cannot run:
 
 ## Choosing a state
 
+A state's target residency is how long an idle period must last for the state to
+pay for leaving it: three times its exit latency, as Linux's `intel_idle` takes
+for the states it reads from `_CST`. On the Dell XPS 13 that is the 381 and
+3144 µs Linux reported for MWAIT 0x21 and 0x60. Linux's `acpi_idle`, which AMD
+processors use, takes twice; nothing has been measured here to choose either.
+
 A deeper state is used only when both of these hold:
 
 - The processor's next timer, the one its comparator is armed for, is at least
-  twice the state's exit latency away. Twice is Linux's ACPI factor; nothing has
-  been measured here to choose another.
-- At most four of the last eight measured idle periods were shorter than twice
-  the exit latency of the shallowest deep state. Interrupts end idle periods
-  that no timer predicts. A processor that keeps being woken early, by a
-  touchpad for example, stays in the first state until its periods lengthen
-  again. An unmeasured halt counts as not short, so the history recovers even
-  where the first state is `HLT`.
+  the state's target residency away.
+- Fewer than half of the last eight measured idle periods (at most three) were
+  shorter than the state's target residency. Interrupts end idle periods that no
+  timer predicts. A processor that keeps being woken early stays in a state the
+  short periods pay for until its periods lengthen again. An unmeasured halt
+  counts as long, so the history recovers even where the first state is `HLT`.
 
-The deepest state meeting both is chosen. Otherwise the processor uses the
-first state.
+The deepest state meeting both is chosen, and otherwise the first state. Each
+state is judged by its own residency, so periods that alternate between long and
+short keep a processor out of the states only the long ones pay for. On the
+XPS 13, a finger resting on the touchpad makes it report about every 7 ms, and
+each report starts an I2C read that ends about 1.2 ms later, so the processors
+handling those interrupts idle alternately for about 1.2 and 5.3 ms (traced
+2026-12-02). Every period is long enough for 0x21 and only half for 0x60, so
+they stay in 0x21 while the finger rests there. Entering 0x60 for each long
+period, about 140 times a second, made the machine whine, as `idledepth=0` did
+not; that 0x21 alone is quiet is untested.
 
-When only the history rules out a deep state, and the next timer is far away,
+When only the history rules out the deepest state the timer leaves time for,
 the processor also asks to be woken after twice that state's target residency
-(at least 1 ms) and chooses again. A burst of short periods is often followed by
-a long quiet stretch. Without this wake, the processor would spend the whole
-stretch in the first state, because nothing would make it choose again until the
-next burst. On the HP EliteBook 745 G6, kernel-address TLB invalidations arrived
-in bursts about every 10 s, and four idle processors spent 98% of a 38-minute
-run in C1 that way. Each promotion wake records a long period, so a few of them
-clear the history. Linux keeps its scheduler tick running in this situation for
-the same reason.
+(at least 1 ms), and chooses again. A burst of short periods is often followed
+by a long quiet stretch. Without this wake, the processor would spend the whole
+stretch in a shallow state, because nothing would make it choose again until
+the next burst. On the HP EliteBook 745 G6, kernel-address TLB invalidations
+arrived in bursts about every 10 s, and four idle processors spent 98% of a
+38-minute run in C1 that way. Each promotion wake records a long period, so five
+of them clear the history. Linux keeps its scheduler tick running in this
+situation for the same reason. On the XPS 13 the wait for 0x60 is about 6.3 ms,
+longer than the gaps between the touchpad's reports, so a resting finger causes
+no promotion wakes.
+
+The choice is arithmetic in
+[include/kernel/idlechoice.h](include/kernel/idlechoice.h), tested on the build
+machine against the XPS 13's states and these patterns
+([kernel/idlechoice_test.cpp](kernel/idlechoice_test.cpp)). Neither QEMU machine
+gives its processors deep states, so a test run does not exercise it.
 
 `idledepth=N` on the [boot command line](../library/commandline.md) limits every
 processor to the first `N + 1` states, so `idledepth=0` keeps them out of deep
@@ -108,5 +128,6 @@ that address space (see `invalidateUserTlb` in
   notification `0x81`) is not followed.
 - aarch64 has no deeper states. PSCI `CPU_SUSPEND` would need the devicetree's
   `idle-states`, which neither board here provides.
-- The governor has not been tuned against measurements. Whether a factor of two
-  and four of eight short periods are right for any machine is unknown.
+- The governor has not been tuned against measurements. Whether a residency of
+  three exit latencies and three of eight short periods are right for any machine
+  is unknown.

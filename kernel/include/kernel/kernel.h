@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <desktop/types.h>
 #include <kernel/heap.h>
+#include <kernel/idlechoice.h>
 #include <kernel/lockup.h>
 #include <kernel/memory.h>
 #include <kernel/performance.h>
@@ -144,10 +145,8 @@ struct ProcessorControlBlock {
   IdleState idleStates[kMaxIdleStates];
   unsigned idleStateCount;
 
-  // One bit per recent measured idle period, newest lowest, set if it was shorter than the
-  // shallowest deep state's target residency. Mostly set means interrupts keep cutting idle short,
-  // so a deep state would cost more to leave than it saves.
-  uint8_t shortIdleHistory;
+  // How long this processor's recent idle periods lasted, for choosing the next one's state.
+  idle::History idleHistory;
 
   // What systemProcessorInfo reports per state; see SystemProcessorInfo.
   std::atomic_uint_fast64_t idleStateEntries[kMaxIdleStates];

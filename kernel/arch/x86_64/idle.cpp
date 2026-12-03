@@ -10,9 +10,9 @@
 #include <arch/cpuid.h>
 #include <arch/port.h>
 #include <arch/time.h>
-#include <bit>
 #include <kernel/commandline.h>
 #include <kernel/idle.h>
+#include <kernel/idlechoice.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
 
@@ -24,25 +24,6 @@
 // far enough away and recent idle periods suggest no interrupt will end this one sooner.
 namespace desktop::kernel {
 namespace {
-// How much longer than its exit latency an idle period must be for a state to pay for itself:
-// Linux's ACPI factor, absent measurements of what entering and leaving costs here.
-constexpr uint64_t kResidencyFactor = 2;
-
-// Of the last eight measured idle periods, how many may have been shorter than the shallowest deep
-// state's residency before deep states are avoided.
-constexpr int kShortPeriodLimit = 4;
-
-// When recent short periods keep a processor shallow although its next timer is far, it is woken
-// after this many times the deep state's residency to choose again. Each such wake is a long period
-// in the history, so a burst of short ones costs a few of these before the processor goes deep,
-// rather than the whole quiet stretch that follows the burst. Linux keeps its tick for the same
-// reason.
-//
-// At least kMinimumPromotion apart, so a state with a tiny latency cannot turn this into an
-// interrupt every few microseconds.
-constexpr uint64_t kPromotionFactor = 2;
-constexpr uint64_t kMinimumPromotion = 1000;
-
 // MONITOR and MWAIT, with MWAIT able to treat an interrupt as a break event while interrupts are
 // disabled (leaf 5 ECX bits 0 and 1). The idle loop needs the latter: it waits with interrupts off
 // so it can measure the period before the interrupt is serviced.
@@ -57,48 +38,20 @@ bool mwaitUsable() {
 // it a deeper state could sleep through the timer that should have ended it.
 bool timerSurvivesIdle() { return (cpuid(0).eax >= 6) && (cpuid(6).eax & (1u << 2)); }
 
-uint64_t residency(const IdleState &state) {
-  return uint64_t{state.exitLatency} * kResidencyFactor;
-}
-
-// The deepest state worth entering now, and if the history alone ruled out a deeper one, when to
-// wake and choose again (otherwise zero). Called with interrupts disabled.
-struct Choice {
-  unsigned state = 0;
-  uint64_t promoteAt = 0;
-};
-
-Choice chooseState(ProcessorControlBlock &pcb, uint64_t now) {
-  if (pcb.idleStateCount <= 1) {
-    return {};
-  }
-
+// The state worth entering now, from the processor's next timer and its recent periods. Called with
+// interrupts disabled.
+idle::Choice chooseState(ProcessorControlBlock &pcb, uint64_t now) {
   auto deadline = nextLocalDeadline();
   auto available =
-      (deadline == kNoDeadline) ? kNoDeadline : ((deadline > now) ? deadline - now : 0);
-
-  auto state = pcb.idleStateCount - 1;
-  while ((state > 0) && (available < residency(pcb.idleStates[state]))) {
-    --state;
-  }
-  if (!state) {
-    return {};
-  }
-
-  if (std::popcount(pcb.shortIdleHistory) > kShortPeriodLimit) {
-    auto wait = std::max(residency(pcb.idleStates[state]) * kPromotionFactor, kMinimumPromotion);
-    return {0, (available > wait) ? now + wait : 0};
-  }
-  return {state, 0};
+      (deadline == kNoDeadline) ? idle::kNoTimer : ((deadline > now) ? deadline - now : 0);
+  return idle::choose(pcb.idleStates, pcb.idleStateCount, available, pcb.idleHistory);
 }
 
 // Records a measured period, for the next choice and for systemProcessorInfo.
 void record(ProcessorControlBlock &pcb, unsigned state, uint64_t microseconds) {
   pcb.idleStateEntries[state].fetch_add(1, std::memory_order_relaxed);
   pcb.idleStateMicroseconds[state].fetch_add(microseconds, std::memory_order_relaxed);
-
-  auto shortPeriod = (pcb.idleStateCount > 1) && (microseconds < residency(pcb.idleStates[1]));
-  pcb.shortIdleHistory = static_cast<uint8_t>((pcb.shortIdleHistory << 1) | shortPeriod);
+  pcb.idleHistory.record(microseconds);
 }
 
 struct Installation {
@@ -118,7 +71,7 @@ void install(void *context) {
 
   std::copy_n(installation.states, installation.count, pcb.idleStates);
   pcb.idleStateCount = static_cast<unsigned>(installation.count);
-  pcb.shortIdleHistory = 0;
+  pcb.idleHistory.clear();
 }
 } // namespace
 
@@ -189,15 +142,15 @@ void idleForever() {
     const auto &chosen = pcb.idleStates[state];
 
     // Only lowers the deadline; if a thread runs first, the early interrupt only reschedules.
-    if (choice.promoteAt) {
-      requestPreemption(choice.promoteAt);
+    if (choice.promoteAfter) {
+      requestPreemption(started + choice.promoteAfter);
     }
 
     switch (chosen.entry) {
     case IdleEntry::kHalt:
       // HLT with interrupts disabled would never end, so this period cannot be measured.
       pcb.idleStateEntries[state].fetch_add(1, std::memory_order_relaxed);
-      pcb.shortIdleHistory = static_cast<uint8_t>(pcb.shortIdleHistory << 1);
+      pcb.idleHistory.record(idle::History::kUnmeasured);
       asm volatile("sti; hlt" ::: "memory");
       continue;
 

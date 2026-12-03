@@ -571,6 +571,21 @@ tftp_native_test = executable(
 )
 test('network boot TFTP client', tftp_native_test)
 
+# The kernel's choice of idle state, against the XPS 13's states and the patterns of idle periods
+# that shaped it. Neither QEMU machine gives its processors deep idle states, so a run never
+# chooses between them.
+idle_choice_native_test = executable(
+  'idle-choice-test',
+  files('kernel/kernel/idlechoice_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'kernel/include',
+  ] + first_party_warning_flags,
+)
+test('idle state choice', idle_choice_native_test)
+
 test(
   'toybox port generator',
   libc_python,

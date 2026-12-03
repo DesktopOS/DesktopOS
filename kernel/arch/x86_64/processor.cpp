@@ -587,8 +587,8 @@ ProcessorControlBlock::ProcessorControlBlock(unsigned number)
       ipiOutstandingProcessors(0), ipiRequesters(0), pageDirectory(0), previousThread(nullptr),
       quantumStart(0), schedulerDeadline(kNoDeadline), timerQueueDue(kNoDeadline),
       timerQueueDpc(processTimers), sliceExpiredDpc(sliceExpired), idleMicroseconds(0),
-      idleStates{}, idleStateCount(0), shortIdleHistory(0), idleStateEntries{},
-      idleStateMicroseconds{}, ipiCalls(0), runningProcessId(desktop::kIdleProcessor),
-      pageMagazineCount(0), tss(nullptr), ioPortRanges{}, ioPortRangeCount(0), kernelStack(nullptr),
-      userStack(nullptr), number(number), apicId(0) {}
+      idleStates{}, idleStateCount(0), idleHistory(), idleStateEntries{}, idleStateMicroseconds{},
+      ipiCalls(0), runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0), tss(nullptr),
+      ioPortRanges{}, ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr), number(number),
+      apicId(0) {}
 } // namespace desktop::kernel
