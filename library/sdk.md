@@ -303,8 +303,8 @@ and installed as a bundle on the user volume. Everything in this repository, inc
 Third-party software, starting with Doom, is built in a separate repository,
 `DesktopOS-Ports`, checked out beside this one. Its `ports.py` takes the SDK from
 `../DesktopOS/out/<arch>/sdk` by default, builds each port with upstream's
-own build system where it can, carrying changes to upstream as `git format-patch`
-files, and stages bundles into its `out/<arch>`, each with the `Manifest.json` declaring
+own build system where it can, carrying changes to upstream as patch files, and stages
+bundles into its `out/<arch>`, each with the `Manifest.json` declaring
 what its program uses (see [bundles](loader.md#application-bundles)). Its README
 describes the commands and the recipe interface. `ports.py install` replaces a bundle in a data volume of the OS build
 it used, `out/<arch>/production/Data.img` unless told otherwise, through `tools/mkdesktopfs.py --update` (see

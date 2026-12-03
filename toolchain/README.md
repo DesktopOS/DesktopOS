@@ -33,16 +33,23 @@ next time it needs it.
 
 [patches/llvm](patches/llvm) holds the changes to LLVM, applied in name order by
 `tools/toolchain.py` to a sparse git worktree of the submodule at `build/toolchain/src`, so
-the submodule itself stays the upstream revision. They are `git format-patch` output,
-committed there with `git am` on top of the submodule's revision. Applying them again, which
+the submodule itself stays the upstream revision. They are committed there with `git am` on top
+of the submodule's revision. Applying them again, which
 a changed patch or a moved submodule does, keeps the modification time of every file that
 comes out the same, so only what includes a changed file rebuilds. To change a patch, edit
 `build/toolchain/src`, commit there and export the commits after the revision over the patch
 files:
 
 ```bash
-git -C build/toolchain/src format-patch --output-directory "$PWD/toolchain/patches/llvm" $(git -C external/llvm-project rev-parse HEAD)
+tools/toolchain.py save llvm
 ```
+
+`save` writes each commit as a patch holding its subject, message and diff, without the author,
+date and place in the series `git format-patch` puts in its headers, so adding or changing a patch
+leaves the others' files as they were; the repository's history records who changed what. A
+patch without those headers is committed as `toolchain.py`'s at a fixed date, so the same patch
+makes the same commit. `save` replaces the whole directory, so reordering, squashing and dropping
+commits carry over. The other series are saved the same way.
 
 Preparing the worktree again refuses to run over uncommitted changes there, but not over
 commits that were never exported.
@@ -126,7 +133,7 @@ follow it. To change one, commit in `build/toolchain/lldb-src` and export the co
 that ref:
 
 ```bash
-git -C build/toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/patches/lldb" refs/worktree/compiler
+tools/toolchain.py save lldb
 ```
 
 | Patch | What it does |
@@ -185,7 +192,7 @@ does, refuses to run over uncommitted changes there, but not over commits that w
 exported:
 
 ```bash
-git -C build/toolchain/rust-src format-patch --output-directory "$PWD/toolchain/patches/rust" upstream
+tools/toolchain.py save rust
 ```
 
 | Patch | What it does |
@@ -256,7 +263,7 @@ submodule at `build/toolchain/libc-src`. Change it as Rust's patches are changed
 every commit after the submodule's revision:
 
 ```bash
-git -C build/toolchain/libc-src format-patch --output-directory "$PWD/toolchain/patches/libc" $(git -C external/rust-libc rev-parse HEAD)
+tools/toolchain.py save libc
 ```
 
 `src/unix/desktopos` follows the SDK's headers, which are Linux's numbers and layouts per
@@ -336,7 +343,7 @@ over the patch files. Preparing the source again refuses to run over uncommitted
 not over commits that were never exported:
 
 ```bash
-git -C build/toolchain/go-src format-patch --output-directory "$PWD/toolchain/patches/go" upstream
+tools/toolchain.py save go
 ```
 
 Working on the port, run `make.bash` in `build/toolchain/go-src/src` with `GOROOT_BOOTSTRAP` naming
@@ -485,7 +492,7 @@ the release it vendors. Change it as the libc crate is changed, exporting every 
 submodule's revision:
 
 ```bash
-git -C build/toolchain/x-sys-src format-patch --output-directory "$PWD/toolchain/patches/x-sys" $(git -C external/go-sys rev-parse HEAD)
+tools/toolchain.py save x-sys
 ```
 
 `unix` calls `libbase.so` by name through the runtime's `syscall.syscall` and its relatives, as it

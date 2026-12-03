@@ -10,6 +10,7 @@ against them, and Go's toolchain.
     tools/toolchain.py check --go         exit non-zero, saying why, if Go or golang.org/x/sys is stale
     tools/toolchain.py check --lldb       the same for the debugger's source, build/toolchain/lldb-src
     tools/toolchain.py prepare            apply the patches to the worktrees and Go's source without building
+    tools/toolchain.py save llvm          write build/toolchain/src's commits back over toolchain/patches/llvm
     tools/toolchain.py lldb               build lldb for this machine from the debugger's source
     tools/toolchain.py bindgen            build libclang and bindgen, for ports that bind C++ from Rust
     tools/toolchain.py check --bindgen    exit non-zero, saying why, if they are stale
@@ -259,13 +260,18 @@ GO_UNTRACKED = [
     "/src/time/tzdata/zzipdata.go",
 ]
 
-# Who commits the patches git am applies; their authors stay the patches' own. The repositories are inside this one's
-# build/toolchain, and git must not look further up for them.
+# Who commits the patches git am applies. The repositories are inside this one's build/toolchain, and git must not look
+# further up for them.
 GIT_ENVIRONMENT = {
     "GIT_CEILING_DIRECTORIES": WORK,
     "GIT_COMMITTER_NAME": "toolchain.py",
     "GIT_COMMITTER_EMAIL": "toolchain@desktopos",
 }
+
+# A patch `save` writes holds its commit's subject, message and diff, and not its author, its date or its place in the
+# series, so adding a patch changes no other. Such a patch is committed as toolchain.py's at a fixed date, so the same
+# patch makes the same commit; one with the headers git format-patch writes is committed as they say.
+PATCH_HEADER = b"From: toolchain.py <toolchain@desktopos>\nDate: Sat, 1 Jan 2000 00:00:00 +0000\n"
 
 # The system's targets, which the patches add. The build machine's is built too, for build scripts and proc macros.
 RUST_TARGETS = ["x86_64-unknown-desktopos", "aarch64-unknown-desktopos"]
@@ -324,6 +330,72 @@ def run(command: list[str], check: bool = True, **options) -> subprocess.Complet
 
 def git_output(*arguments: str, cwd: str = LLVM_PROJECT) -> str:
     return subprocess.run(["git", *arguments], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def apply_patch(git: list[str], patch: str, environment: dict[str, str], *options: str) -> None:
+    """Commits one patch file with git am."""
+    with open(patch, "rb") as source:
+        mail = source.read()
+    command = [*git, "am", "--quiet", "--whitespace=nowarn", *options]
+    if mail.startswith(b"From "):
+        run([*command, patch], env=environment)
+    else:
+        run([*command, "--keep"], input=PATCH_HEADER + mail, env=environment)
+
+
+def without_identity(mail: bytes) -> bytes:
+    """A patch git format-patch wrote, without the mbox line it starts with and its From and Date headers."""
+    header, separator, rest = mail.partition(b"\n\n")
+    kept, dropping = [], False
+    for index, line in enumerate(header.split(b"\n")):
+        if line[:1] in (b" ", b"\t"):
+            if not dropping:
+                kept.append(line)
+            continue
+        dropping = (index == 0 and line.startswith(b"From ")) or line.startswith((b"From:", b"Date:"))
+        if not dropping:
+            kept.append(line)
+    return b"\n".join(kept) + separator + rest
+
+
+def patch_series(name: str) -> tuple[str, str, str]:
+    """A patch series `save` writes: the worktree it is committed in, the revision its commits follow there, and its
+    directory."""
+    if name == "llvm":
+        return SOURCE, git_output("rev-parse", "HEAD"), PATCHES
+    if name == "lldb":
+        return LLDB_SOURCE, COMPILER_PATCHED, LLDB_PATCHES
+    if name == "rust":
+        return RUST_SOURCE, "upstream", RUST_PATCHES
+    if name == "libc":
+        return LIBC_SOURCE, git_output("rev-parse", "HEAD", cwd=LIBC), LIBC_PATCHES
+    if name == "go":
+        return GO_SOURCE, "upstream", GO_PATCHES
+    return X_SYS_SOURCE, git_output("rev-parse", "HEAD", cwd=X_SYS), X_SYS_PATCHES
+
+
+def save_patches(name: str) -> None:
+    """Writes the commits in a series' worktree back over its patch files, which it replaces, so reordering, squashing
+    and dropping commits there carry over."""
+    source, base, directory = patch_series(name)
+    if not os.path.isdir(source):
+        raise SystemExit(f"{os.path.relpath(source, ROOT)} does not exist; `tools/toolchain.py build` makes it")
+    environment = {**os.environ, **GIT_ENVIRONMENT}
+    git = ["git", "-C", source]
+    if run([*git, "status", "--porcelain"], env=environment, capture_output=True, text=True).stdout.strip():
+        raise SystemExit(f"{os.path.relpath(source, ROOT)} has uncommitted changes; commit them first")
+    for old in patches_in(directory):
+        os.remove(old)
+    os.makedirs(directory, exist_ok=True)
+    export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "--keep-subject", "-o", directory, base]
+    run([*git, *export], env=environment)
+    written = patches_in(directory)
+    for patch in written:
+        with open(patch, "rb") as source_file:
+            mail = source_file.read()
+        with open(patch, "wb") as output:
+            output.write(without_identity(mail))
+    print(f"Wrote {len(written)} patch(es) to {os.path.relpath(directory, ROOT)}")
 
 
 def patch_files() -> list[str]:
@@ -422,11 +494,10 @@ def prepare_worktree(
 
     # Committed with the patches' own dates, so the same patches make the same commits: LLVM's build records the
     # worktree's HEAD in its version, and a new commit for an unchanged patch would relink clang.
-    apply = [*git, "am", "--quiet", "--whitespace=nowarn", "--committer-date-is-author-date"]
     for index, patches in enumerate(series):
         for patch in patches:
             print("Applying " + os.path.relpath(patch, ROOT), flush=True)
-            run([*apply, patch], env=environment)
+            apply_patch(git, patch, environment, "--committer-date-is-author-date")
         if index < len(marks):
             run([*git, "update-ref", marks[index], "HEAD"], env=environment)
 
@@ -614,7 +685,7 @@ def extract_patched(
     run([*git, "tag", "upstream"], env=environment)
     for patch in patches:
         print("Applying " + os.path.relpath(patch, ROOT), flush=True)
-        run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
+        apply_patch(git, patch, environment)
 
 
 def prepare_rust_source() -> None:
@@ -648,7 +719,7 @@ def refuse_to_discard(path: str) -> None:
     if status.strip():
         raise SystemExit(
             f"{os.path.relpath(path, ROOT)} has uncommitted changes, and preparing it again would discard them.\n"
-            "Commit them there and export the patches (see toolchain/README.md), or discard them, and build again."
+            "Commit them there and save the patches (tools/toolchain.py save), or discard them, and build again."
         )
 
 
@@ -679,7 +750,7 @@ def prepare_patched_worktree(submodule: str, source: str, stamp: str, patches: s
     run([*git, "clean", "--force", "-d", "--quiet"], env=environment)
     for patch in patches_in(patches):
         print("Applying " + os.path.relpath(patch, ROOT), flush=True)
-        run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
+        apply_patch(git, patch, environment)
 
     write_json(stamp, wanted)
 
@@ -1189,7 +1260,13 @@ def main() -> int:
     lldb_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
     bindgen_command = commands.add_parser("bindgen", help="build libclang and bindgen, installed beside rustc")
     bindgen_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
+    save_command = commands.add_parser("save", help="write a worktree's commits back over its patch files")
+    save_command.add_argument("series", choices=("llvm", "lldb", "rust", "libc", "go", "x-sys"))
     options = parser.parse_args()
+
+    if options.command == "save":
+        save_patches(options.series)
+        return 0
 
     if options.command == "build":
         for tool in ("cmake", "ninja"):
