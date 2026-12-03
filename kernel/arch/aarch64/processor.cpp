@@ -235,7 +235,7 @@ void processorCapabilities(uint64_t &hwcap, uint64_t &hwcap2) {
 
 bool processorRandom(uint64_t &value) {
   // ID_AA64ISAR0_EL1.RNDR, bits 63:60. Zero on cores without Armv8.5-A, including the virt board's
-  // default Cortex-A72 and the Raspberry Pi 4's.
+  // default Cortex-A72.
   uint64_t features;
   asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(features));
   if (!(features >> 60)) {

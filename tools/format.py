@@ -29,7 +29,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDORED = (
     "build/",
     "out/",
-    "binaries/",
     # The submodules. `git ls-files` does not descend into them, so --all never
     # reaches them; this entry stops an explicit path such as
     # `tools/format.py external/llvm-project/...` from reformatting upstream

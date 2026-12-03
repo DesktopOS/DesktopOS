@@ -43,7 +43,6 @@ What each target has at boot:
 - **QEMU PC** (`Haswell-v2`): RDRAND.
 - **QEMU virt** (`cortex-a72`): no RNDR. QEMU writes `/chosen/rng-seed`.
 - **Physical PCs**: processor instructions detected with CPUID, plus optional UEFI RNG support.
-- **Raspberry Pi 4**: no RNDR. The firmware writes `/chosen/rng-seed`.
 
 Processor support does not guarantee a successful boot seed. A PC also asks the
 firmware's [EFI RNG protocol](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/Guid/Rng.h)

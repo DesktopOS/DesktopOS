@@ -245,8 +245,7 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
 - **Transports.** Each implements Sapphire's `pw::bluetooth::Controller`. The driver tells them
   apart by the device's identifiers.
   - [h4.cpp](bluetooth/h4.cpp) is H4, HCI as a byte stream with a type byte before each packet,
-    over a [serial port](serial.capnp): QEMU's, and later a UART controller's, such as the
-    Raspberry Pi 4's.
+    over a [serial port](serial.capnp): QEMU's, and later a UART-attached controller's.
   - [usb.cpp](bluetooth/usb.cpp) is the HCI USB transport, the laptop's: it takes an interface of
     class `e0:01:01` with an interrupt IN and a bulk IN and OUT endpoint, and declines the
     controller's SCO interface, which shares the class. Commands go out as class requests on the
@@ -834,4 +833,4 @@ long-term key to the controller. Keep the trace within this work.
 - **Power:** sniff mode and subrating for Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
   suspend on a Bluetooth keyboard or mouse.
 - **Other controllers:** Intel's AX200 and later, which use a newer firmware format. Realtek
-  dongles. The Raspberry Pi 4's UART-attached Broadcom controller, over a PL011 driver and H4.
+  dongles. UART-attached controllers, over a serial driver and H4.

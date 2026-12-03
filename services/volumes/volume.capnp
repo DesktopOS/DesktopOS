@@ -42,7 +42,7 @@ interface VolumeRegistry {
 }
 
 enum Scheme {
-  # A master boot record, which is all the Raspberry Pi's firmware reads.
+  # A master boot record, as the test media and many removable disks carry.
   mbr @0;
 
   # A GUID partition table, which UEFI firmware boots from.

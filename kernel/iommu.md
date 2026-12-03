@@ -285,8 +285,7 @@ Only the PC suspends; the virt board's SMMUv3 keeps its state for as long as the
 
 - **Untranslated devices.** The virtio-mmio transports on the virt board, every device on a virt
   board run without `--iommu`, and every device on a machine whose IOMMU the kernel does not drive:
-  the Raspberry Pi, a PC whose IVRS the kernel refuses or that has none, and any machine booted with
-  `iommu=0`. The Device Manager names those bound at boot.
+  a PC whose IVRS the kernel refuses or that has none, and any machine booted with `iommu=0`. The Device Manager names those bound at boot.
 - **Interrupts on the virt board under HVF**, whose GICv2m frame any translated device can write
   ([Interrupts](#interrupts)), and from the requesters the kernel keeps, among them the laptop's
   SMBus function.

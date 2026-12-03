@@ -1481,16 +1481,15 @@ extended attributes and atime are unsupported.
 
 | Image | Partition | Use |
 |---|---|---|
-| `Boot.disk` | FAT32 | Kernel, boot archive and firmware boot files |
+| `Boot.disk` | FAT32 | Kernel, boot archive and, on the PC, the EFI loader |
 | `Desktop.img` | desktopfs | Sealed, read-only `/Desktop` install |
 | `Data.img` | desktopfs | Writable data and home directory |
 
 The PC's `Boot.disk` carries a GUID partition table with one EFI system partition,
 which is what its firmware boots, and which only the system writes, as every
-[boot partition](files.md#boot-partitions); every other image has a master boot record, which
-is all the Raspberry Pi's firmware reads. `services/volumes` reads both. QEMU virt
-receives its kernel and archive directly rather than off a disk. Raspberry Pi boot
-support is incomplete. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
+[boot partition](files.md#boot-partitions); every other image has a master boot record.
+`services/volumes` reads both. QEMU virt receives its kernel and archive directly rather
+than off a disk. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
 system partition and both volumes on one GPT disk, `Desktop.usb`, for a PC booting
 from a single stick; it gives the sealed system volume a partition larger than
 itself, so [tools/deploy.py](../tools/deploy.py) can write a later build's into it.

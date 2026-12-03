@@ -43,10 +43,10 @@ namespace {
 constexpr unsigned kMostDiscardRanges = 256;
 constexpr unsigned kMostReadSegments = 256;
 
-// Both partitioning schemes are read, since both are used: UEFI machines use a GUID partition
-// table, and the Raspberry Pi firmware reads only a master boot record. A GPT is identified by a
-// protective MBR whose single entry covers the disk; any other MBR is read as an MBR. See
-// kernel/boot.md.
+// Both partitioning schemes are read, since both are used: UEFI machines boot from a GUID partition
+// table, and the test media and many removable disks carry a master boot record. A GPT is
+// identified by a protective MBR whose single entry covers the disk; any other MBR is read as an
+// MBR. See kernel/boot.md.
 constexpr size_t kRecordSize = 512;
 constexpr size_t kTableOffset = 446;
 constexpr size_t kEntrySize = 16;

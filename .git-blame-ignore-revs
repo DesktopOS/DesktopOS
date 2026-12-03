@@ -18,10 +18,9 @@
 392a8b4a912dbce6cf9cc0f422978ab5c400fb4f
 24494108fba92c7fb5aaf9e1fd2c4f50ab11b9a9
 
-# Adopt the DesktopRPI naming conventions across the first-party tree.
+# Adopt one naming convention across the first-party tree.
 # Four mechanical passes, each verified by a QEMU boot. The member pass
-# carries one real fix (PageDatabaseEntry's self-assigned constructor), so
-# blame on kernel/memory/page_database_entry.cc is still worth reading.
+# also carries one real fix, to a constructor that assigned a member to itself.
 1693559ab665401a460c8ef32d07424c02e730de
 92ab1b7b74ad8c6dfbae42109af9c51b65a53bf6
 44537cbd9d98b792727fd314b31511ff8ce1947c

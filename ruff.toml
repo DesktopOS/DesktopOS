@@ -24,7 +24,6 @@ line-length = 120
 extend-exclude = [
     "build",
     "out",
-    "binaries",
     # The llvm-project submodule ships a great deal of Python of its own.
     "external",
 ]

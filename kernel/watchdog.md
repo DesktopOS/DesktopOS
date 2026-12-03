@@ -133,8 +133,7 @@ power-off, and the Acpi service asks the kernel to with
 suspend stops it and sets it up again on waking, since sleeping resets the
 chipset.
 
-The virt board has none the kernel drives, and the Raspberry Pi's is not driven
-yet.
+The virt board has none the kernel drives.
 
 ## The panic record
 

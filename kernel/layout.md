@@ -57,9 +57,8 @@ keystream:
 | Processor | RDSEED, else RDRAND | RNDR |
 | Counter | the time stamp counter | `CNTPCT_EL0` |
 
-QEMU writes both devicetree seeds; the Raspberry Pi's firmware writes `rng-seed`. The
-[random generator](random.md) takes the same firmware seed later, keyed differently, so the layout
-reveals nothing about its key. A layout drawn from the counter alone can be guessed, and boot says
+QEMU writes both devicetree seeds. The [random generator](random.md) takes the same firmware seed
+later, keyed differently, so the layout reveals nothing about its key. A layout drawn from the counter alone can be guessed, and boot says
 so on the console in every build.
 
 Each region is chosen independently, in a slot no other region has, so learning where one is tells

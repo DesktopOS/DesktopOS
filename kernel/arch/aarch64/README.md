@@ -1,8 +1,8 @@
 # AArch64 port
 
 The supported machine is QEMU `virt`. It runs the kernel, SMP scheduler, user-space
-programs, dynamic linking and the same driver stack as x86-64. Raspberry Pi bring-up
-is incomplete.
+programs, dynamic linking and the same driver stack as x86-64. No physical ARM machine
+boots yet.
 
 ```sh
 tools/run.py test aarch64 --headless
@@ -27,10 +27,8 @@ under HVF, 198 s under TCG.
 ## Boot and address spaces
 
 QEMU boots the flat image `tools/mkarm64image.py` produces, through the arm64 Linux
-boot protocol described in [boot.md](../../boot.md#the-arm-boards). This is the
-protocol a Raspberry Pi's firmware also produces, which is why the architecture
-stays on it rather than moving to UEFI as the PC has. The boot header is placed at
-`0x40100000` and kernel bytes at `0x40200000`.
+boot protocol described in [boot.md](../../boot.md#the-arm-board). The boot header is
+placed at `0x40100000` and kernel bytes at `0x40200000`.
 
 The image is linked at `kernel_mapping_addr = 0xffffffff80000000` plus its physical
 address, with 48-bit virtual addresses and 4 KB pages, and the virtual layout is the
@@ -117,15 +115,3 @@ tables at its own address; see [kernel/iommu.md](../../iommu.md).
 User-space TLS layout, descriptor resolution and thread storage lifetime are described
 in [loader.md](../../../library/loader.md#thread-local-storage). The kernel saves and
 restores `TPIDR_EL0` as part of each thread's context.
-
-## Raspberry Pi sources
-
-`kernel/machine/raspi4b` remains uncompiled. Its PL011, GPIO and VideoCore mailbox
-code is retained for board bring-up. Platform-MMIO xHCI support alone does not
-provide a Pi boot target or board-specific controller setup.
-
-Do not reuse its linker script unchanged: it discards `.eh_frame`, which this kernel
-needs for unwinding. Its PL011 source also contains runtime hooks that would collide
-with `kernel/runtime/interop.cpp`.
-
-The source was imported from DesktopRPI at `50c7f77` (2025-07-27).

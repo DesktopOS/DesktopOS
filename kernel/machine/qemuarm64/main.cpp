@@ -214,9 +214,8 @@ static void initializeRealtimeClock() {
   DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
 }
 
-// Seeds the random generator from /chosen/rng-seed, which QEMU's virt board and the Raspberry Pi
-// firmware both fill. The cores on those boards have no RNDR, so this seeds the generator before
-// the first process is built.
+// Seeds the random generator from /chosen/rng-seed, which QEMU's virt board fills. The board's
+// default core has no RNDR, so this seeds the generator before the first process is built.
 static void addDevicetreeSeed() {
   const uint8_t *seed = nullptr;
   size_t length = 0;
@@ -326,9 +325,9 @@ int initializationThread(void *context) {
 }
 
 // Gathers what the kernel's layout is drawn from (kernel/layout.md): the devicetree's kaslr-seed,
-// which QEMU and the Raspberry Pi firmware provide, its rng-seed, RNDR where the processor has it,
-// and the counter. The kaslr-seed is cleared once read, since the blob stays in memory. The command
-// line is read for aslr=0 first.
+// which QEMU provides, its rng-seed, RNDR where the processor has it, and the counter. The
+// kaslr-seed is cleared once read, since the blob stays in memory. The command line is read for
+// aslr=0 first.
 uintptr_t placeKernel(uintptr_t devicetree) {
   LayoutEntropy entropy;
   auto randomize = true;

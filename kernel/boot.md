@@ -1,22 +1,19 @@
 # Boot
 
-One boot protocol per architecture, chosen to match what the real hardware
-requires rather than what is convenient under emulation.
+One boot protocol per architecture. The PC's is the one real machines require,
+rather than what is convenient under emulation; ARM's is the one QEMU's `virt`
+board's loader speaks.
 
 | Machine | Firmware | Protocol |
 |---|---|---|
 | PC, and QEMU `q35` under edk2 | UEFI | [`machine/pc/efi`](machine/pc/efi/loader.cpp) loads the kernel and the boot archive off the EFI system partition |
-| Raspberry Pi | VideoCore | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
-| QEMU `virt` | QEMU's Linux loader | the same |
+| QEMU `virt` | QEMU's Linux loader | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
 
 The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. A PC
 can [install](#installing-to-a-disk) the build it is running, or one it
 [fetches](#installing-over-the-network), onto an internal disk and boot from it;
 what remains of that work is a
-[proposal](disk-boot-proposal.md). Both ARM
-machines speak the arm64 Linux boot protocol, which is what the Pi's firmware
-produces from `config.txt`, so the path QEMU `virt` exercises every day is the
-path a Pi will take. Raspberry Pi bring-up itself is incomplete; see
+[proposal](disk-boot-proposal.md). No physical ARM machine boots yet; see
 [arch/aarch64/README.md](arch/aarch64/README.md).
 
 ## The PC
@@ -524,19 +521,18 @@ needs SSH and the rsync service enabled in its control panel. The PC needs an
 address the network service can reach, by IP or by a name the network's DNS
 resolves, since there is no mDNS.
 
-## The ARM boards
+## The ARM board
 
 `tools/mkarm64image.py` wraps the kernel ELF in the 64-byte arm64 boot header,
 preserving the ELF headers inside the flat image because the kernel reads its own
-program headers for segment mappings and for unwinding. The firmware places the
+program headers for segment mappings and for unwinding. QEMU's loader places the
 image, builds a devicetree, records the ramdisk under `/chosen/linux,initrd-start`
 and `linux,initrd-end`, and branches to the image with the devicetree's physical
 address in `x0`.
 
 QEMU `virt` is given the image and the archive directly with `-kernel` and
-`-initrd`. A Raspberry Pi reads them off the first FAT partition, named by
-[`binaries/boot/config.txt`](../binaries/boot/config.txt); that layout is built but
-nothing in this tree exercises it.
+`-initrd`. The boot disk carries the same two files, but the board reads nothing
+off a disk.
 
 `machine/qemuarm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and
 reservation handling is the boot protocol; the rest of it describes devices.

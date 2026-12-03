@@ -392,16 +392,15 @@ namespace, the whole of it included, as the Policy service's answers are without
 - **What it does not cover.** A program given the partition layer (`volumes`) can write a boot
   partition's blocks, as it can any partition's; only the system's programs declare it, and only
   opened as themselves do they have it. A FAT volume of another type is not guarded, though some
-  firmware would start a loader from its removable-media path. Nor is the Raspberry Pi's boot
-  partition, the first FAT partition on its card, whose type is an ordinary FAT one. The firmware's
-  own settings, its boot entries and Secure Boot among them, are beyond the system's reach.
+  firmware would start a loader from its removable-media path. The firmware's own settings, its
+  boot entries and Secure Boot among them, are beyond the system's reach.
 
 `useBootPartitions` in [testsuite.cpp](../apps/testsuite/testsuite.cpp) checks the EFI system
 partition `tools/run.py` puts on its `Format.disk`, labeled `BOOTTEST`, on both architectures, and
 the boot disk's on the PC: the mount table, the suite writing it, and a terminal's shell and
 AccessProbe, seeing the whole namespace and confined to a writable grant of it, reading it and
-changing nothing. The Raspberry Pi layout's `BOOT` volume that aarch64 runs attach is an ordinary
-FAT partition, and is not guarded.
+changing nothing. The `BOOT` volume that aarch64 runs attach is an ordinary FAT partition, and is
+not guarded.
 
 ### Private /tmp
 

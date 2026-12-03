@@ -2,7 +2,8 @@
 
 DesktopOS is a desktop operating system written from the ground up: its own kernel, drivers,
 file system, window system and UI framework, with enough POSIX on top that zsh, Python, OpenSSH,
-git and Chromium run on it. It boots on 64-bit PCs and ARM machines, in QEMU and on two laptops.
+git and Chromium run on it. It runs on 64-bit PCs, two laptops among them, and on 64-bit ARM in
+QEMU.
 
 ![Terminal, Files and Settings tiled on one workspace](artwork/screenshot.png)
 
@@ -144,7 +145,6 @@ more software is brought over.
   ([drivers/xps13-proposal.md](drivers/xps13-proposal.md)).
 - Other PCs are untested. The system needs drivers for their disk and input devices, and without
   a GPU driver it draws on the UEFI framebuffer.
-- **Raspberry Pi** code from an earlier bring-up is kept but not built; no Pi boots yet.
 
 ## Try it
 

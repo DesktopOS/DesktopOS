@@ -145,8 +145,7 @@ def main() -> int:
         "--scheme",
         choices=("mbr", "gpt"),
         default="mbr",
-        help="how the disk is partitioned (default: %(default)s). A UEFI machine wants gpt; the"
-        " Raspberry Pi's firmware reads nothing but mbr",
+        help="how the disk is partitioned (default: %(default)s). A UEFI machine boots from gpt",
     )
     parser.add_argument(
         "--partition-type",

@@ -2780,13 +2780,10 @@ test_desktop_command += [
 #############################################################
 # Boot medium
 #
-# One protocol per architecture, each required by the platform: the PC requires
-# UEFI, so it boots the EFI application below from an EFI system partition, and
-# ARM boards (QEMU virt, and the Raspberry Pi once supported) take the
+# One protocol per architecture: the PC requires UEFI, so it boots the EFI
+# application below from an EFI system partition, and QEMU's virt board takes the
 # architecture's flat image with a devicetree. See kernel/boot.md.
 #############################################################
-
-pi_configuration = src_root / 'binaries' / 'boot' / 'config.txt'
 
 if machine == 'pc'
   # The boot loader, a PE32+ EFI application rather than ELF, built by explicit compiler and linker
@@ -2824,8 +2821,8 @@ if machine == 'pc'
 endif
 
 
-# The FAT boot disk: the EFI system partition on the PC, and what the Raspberry Pi firmware reads on
-# ARM. QEMU attaches this and the system and data volumes as separate disks.
+# The FAT boot disk: the EFI system partition on the PC, and a FAT volume holding the kernel and the
+# archive on ARM. QEMU attaches this and the system and data volumes as separate disks.
 
 boot_disk_command = [
   mkfatimage_tool,
@@ -3269,7 +3266,7 @@ else
     # A window, since there is a display: virtio-gpu-device below is the PC's device on this board's
     # transport. Terminal draws through the Compositor, which presents through the display driver.
     '-kernel',
-    'kernel8.img',
+    'Kernel.img',
     # The boot archive, passed as a ramdisk. QEMU records its location in /chosen, which the kernel
     # reads (see devicetreeInitrd). On the PC the EFI loader reads the same bytes from the boot
     # volume instead.
@@ -3305,10 +3302,9 @@ else
   qemu_virtio_display_args = []
   qemu_hardware_display_args = []
 
-  # The three images, on this board's transport, the same files a Pi would be given. This board
-  # reads nothing from the boot disk (it has no disk-reading firmware, which is why the kernel and
-  # archive are passed above), but it is attached anyway, since it is mounted like any other volume
-  # once the system is up.
+  # The three images, on this board's transport. This board reads nothing from the boot disk (it
+  # has no disk-reading firmware, which is why the kernel and archive are passed above), but it is
+  # attached anyway, since it is mounted like any other volume once the system is up.
   qemu_virtio_storage_args = [
     '-drive',
     'if=none,format=raw,id=boot0,file=Boot.disk',
@@ -3629,8 +3625,8 @@ foreach mode : build_modes
     # above it, leaving the megabyte between for the header and padding. See the script for why
     # the kernel is wrapped rather than built in this format.
     arm64_image = custom_target(
-      mode + '-kernel8.img',
-      output: mode + '-kernel8.img',
+      mode + '-Kernel.img',
+      output: mode + '-Kernel.img',
       input: kernel_image,
       build_by_default: true,
       command: [
@@ -3646,17 +3642,13 @@ foreach mode : build_modes
       ],
     )
 
-    # What the Raspberry Pi firmware reads, on the MBR it requires: a configuration file, the kernel
-    # under the name it expects, and the ramdisk. The virt board reads none of it (it has no
-    # firmware that reads a disk, so QEMU passes the same two files directly), so nothing here
-    # exercises this path.
+    # The kernel and the archive, as a boot volume holds them. The virt board reads neither from it
+    # (it has no firmware that reads a disk, so QEMU passes the same two files directly); the
+    # volume is mounted like any other once the system is up, and the suite writes to it.
     boot_disk_inputs = [arm64_image, boot_archive]
     mode_boot_disk_command = boot_disk_command + [
       '--entry',
-      '/config.txt',
-      pi_configuration,
-      '--entry',
-      '/kernel8.img',
+      '/Kernel.img',
       '@INPUT0@',
       '--entry',
       '/Boot.img',
@@ -3670,7 +3662,7 @@ foreach mode : build_modes
     output: mode + '-Boot.disk',
     input: boot_disk_inputs,
     command: mode_boot_disk_command,
-    depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
+    depend_files: mkdisk_source,
     build_by_default: true,
   )
 
@@ -3690,7 +3682,7 @@ foreach mode : build_modes
   # boot a copy of the mode's directory alone.
   system_products = {'Boot.disk': boot_disk, 'Desktop.img': desktop_image}
   if machine != 'pc'
-    system_products += {'kernel8.img': arm64_image, 'Boot.img': boot_archive}
+    system_products += {'Kernel.img': arm64_image, 'Boot.img': boot_archive}
   endif
   foreach command : qemu_commands
     system_products += {command.full_path().split('/')[-1]: command}

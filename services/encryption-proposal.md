@@ -176,8 +176,7 @@ AES-256 rather than AES-128 costs about a fifth of the cipher's speed
 ([Performance](#performance)) for a wider margin; the laptop's measurements can revisit that.
 
 A processor without AES instructions refuses to encrypt: AES in software is slow, and in tables it
-leaks through the cache. The Raspberry Pi 4's Cortex-A72 is one. Adiantum is the answer there if it
-matters.
+leaks through the cache. Adiantum is the answer for such a processor if it matters.
 
 The cipher is a small module in the filesystem library over each architecture's AES instructions
 (AES-NI, and the ARMv8 Cryptography Extension), checked on the build machine against the IEEE 1619
