@@ -1781,15 +1781,26 @@ private:
   // Every output composes on the CPU, as for a window buffer the GPU could not share.
   void fallBackAll(const std::string &why);
 
+  // Why an output stops composing on the GPU.
+  enum class Leaving {
+    // Its backend failed. The GPU is tried again later, as its recovery says.
+    kFailed,
+    // Its display went dark. It composes on the GPU again once lit.
+    kDark,
+    // It opens another swapchain at once, at another size or in another color space, on the
+    // device it presented with, which worked.
+    kReopening,
+  };
+
   // The part of fallBack that leaves the output's screen as it is: its GPU backend stops
   // presenting, its windows are shown with their raster images, and what its queued presents
-  // carried is answered. With `retry`, the GPU is tried again later, as its recovery says.
-  void stopGpu(Output &output, const std::string &why, bool retry = true);
+  // carried is answered.
+  void stopGpu(Output &output, const std::string &why, Leaving leaving = Leaving::kFailed);
 
-  // Opens a backend for an output at `width` by `height` on the GPU the outputs share, opening
-  // that again if no output presents on it, and composes on it from the next pass. The caller
-  // shows the output's windows again and attaches its scene again. False, with `why`, if there is
-  // none.
+  // Opens a backend for an output at `width` by `height` on the GPU the outputs share, and
+  // composes on it from the next pass. The device is opened again if no output presents on it,
+  // unless the last to leave it was reopening. The caller shows the output's windows again and
+  // attaches its scene again. False, with `why`, if there is none.
   bool openGpu(Output &output, uint32_t width, uint32_t height, std::string &why);
 
   // The display draws an output's cursor where it can, so a pointer moving costs no pass.
@@ -2195,6 +2206,11 @@ private:
   // they can, as chooseBackend decides. See desktop::compositor::GpuDevice.
   std::shared_ptr<desktop::compositor::GpuDevice> gpuDevice_;
   bool gpuWanted_ = false;
+
+  // Whether the last output to stop composing on the GPU was reopening (Leaving::kReopening), so
+  // the next openGpu keeps the device, and the buffers made through it are still sampled rather
+  // than mirrored.
+  bool gpuReopening_ = false;
 
   // The buffer a pass of an output's may show as it is in place of composing: the one that alone
   // makes up the output, if the display has not refused it, with its window in `window`. Null
@@ -7685,7 +7701,7 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   // new size.
   if (onGpu(output) && (width != output.gpu->width() || height != output.gpu->height())) {
     stopGpu(output, "the display is now " + std::to_string(width) + "x" + std::to_string(height),
-            false);
+            Leaving::kReopening);
   }
 
   output.composing = compositionSpaceOf(output);
@@ -8039,7 +8055,7 @@ void Screen::recolor(Output &output) {
   const auto &area = output.scene.output();
   // A swapchain composes in one space, so another is opened for the new one, as for a new size.
   if (onGpu(output)) {
-    stopGpu(output, "it composes in another color space now", false);
+    stopGpu(output, "it composes in another color space now", Leaving::kReopening);
     resize(output, area.width, area.height, output.stride);
     composeWindows(output);
     cursorChanged(true);
@@ -8269,9 +8285,11 @@ Screen::Output *Screen::outputWith(const Scene &scene) {
 }
 
 bool Screen::openGpu(Output &output, uint32_t width, uint32_t height, std::string &why) {
-  // A device no output presents on any more may be one a GPU reset lost, so another is opened. The
-  // old one lasts as long as the buffers made through it, which are mirrored until replaced.
-  if (!gpuDevice_ || !anyOnGpu()) {
+  // A device no output presents on any more may be one a GPU reset lost, so another is opened,
+  // unless the last output on it left only to open another swapchain there. The old one lasts as
+  // long as the buffers made through it, which are mirrored until replaced.
+  auto reopening = std::exchange(gpuReopening_, false);
+  if (!gpuDevice_ || (!anyOnGpu() && !reopening)) {
     auto device = desktop::compositor::GpuDevice::open(why);
     if (!device) {
       return false;
@@ -8439,10 +8457,12 @@ Screen::attach(desktop::base::Channel resource, desktop::base::Channel chroma,
   return gpuDevice_->attach(std::move(resource), std::move(chroma), layout, showable, why, error);
 }
 
-void Screen::stopGpu(Output &output, const std::string &why, bool retry) {
-  // Tried again later, since a GPU reset that lost the compositor's work leaves a GPU that works.
+void Screen::stopGpu(Output &output, const std::string &why, Leaving leaving) {
+  gpuReopening_ = leaving == Leaving::kReopening;
+  // A failure is tried again later, since a GPU reset that lost the compositor's work leaves a GPU
+  // that works.
   auto left = monotonicNow();
-  if (!retry) {
+  if (leaving != Leaving::kFailed) {
     desktop::base::logInfo("Output %u stops composing on the GPU: %s.", output.identifier,
                            why.c_str());
   } else if (output.recovery.fellBack(left)) {
@@ -11321,7 +11341,7 @@ bool Screen::modeChanged(Output &output, uint32_t width, uint32_t height, uint32
   auto was = output.active;
   // Its swapchain goes with it, and another is made once it is lit again.
   if (!(width && height) && onGpu(output)) {
-    stopGpu(output, "its display went dark", false);
+    stopGpu(output, "its display went dark", Leaving::kDark);
   }
   // Put out, the output is no longer blanked (Output.blank); the first output's dark is the
   // screen's, which setBlank asks for again once it is lit.

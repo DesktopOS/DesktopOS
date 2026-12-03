@@ -70,8 +70,10 @@ logged as composing on the GPU, or on the CPU and why. Window buffers are the de
 every output's backend samples them in place, and a window moving between outputs is drawn
 from the same memory. An output whose backend cannot open composes on the CPU, drawing each
 window buffer's pages, so a buffer a client drew on the GPU, which has none, shows nothing
-there. An output that goes dark closes its backend, and opens another when it is lit again, as
-it does when its mode changes size, or once it unblanks if it was lit again while dark.
+there. An output that goes dark closes its backend, and opens another when it is lit again, or
+once it unblanks if it was lit again while dark. One whose size or composition space changes
+closes its backend and opens another on the same device at once, so the buffers that device made
+are still sampled in place.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
