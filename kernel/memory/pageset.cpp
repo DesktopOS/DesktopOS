@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <base/system/pageset.h>
+#include <bit>
 #include <cstring>
 #include <kernel/address_space.h>
 #include <kernel/compress.h>
@@ -464,11 +465,29 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
   created->pinned_ = true;
   created->reserveSlots(0, pages);
 
-  for (size_t index = 0; index < pages; ++index) {
-    created->slots_.set(index, allocatePages(0, true, limit));
+  // In the largest blocks free, up to 2 MiB, each split into pages the pageset frees one at a time,
+  // as TTM's pool takes a GPU buffer's pages: a device that maps 64 KiB or 2 MiB pages, or gathers
+  // runs, finds them as far as fragmentation allows. An order that fails is not tried again; single
+  // pages come through allocatePages, which may drain other processors' magazines and use the
+  // reserve.
+  constexpr unsigned kLargestOrder = 9;
+  static_assert(bytesInOrder(kLargestOrder) == (size_t{2} << 20));
 
-    // Counted page by page, so a failure partway leaves the destructor exactly what to subtract.
-    created->countCharge(1, 0, 0);
+  auto order = kLargestOrder;
+  for (size_t index = 0; index < pages;) {
+    order = std::min(order, static_cast<unsigned>(std::bit_width(pages - index)) - 1);
+    auto block = order ? allocateSplitPages(order, true, limit) : allocatePages(0, true, limit);
+    if (!block) {
+      --order;
+      continue;
+    }
+
+    for (uint32_t page = 0; page < pagesInOrder(order); ++page, ++index) {
+      created->slots_.set(index, block + page * kPageSize);
+
+      // Counted page by page, so a failure partway leaves the destructor exactly what to subtract.
+      created->countCharge(1, 0, 0);
+    }
   }
 
   // Sorting puts physically adjacent pages next to each other, so a driver can describe them as one

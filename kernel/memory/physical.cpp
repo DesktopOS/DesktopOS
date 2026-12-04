@@ -431,6 +431,34 @@ physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
 
 physaddr_t allocatePage(bool zeroed) { return allocatePages(0, zeroed, kNoAddressLimit); }
 
+physaddr_t allocateSplitPages(unsigned order, bool zeroed, physaddr_t limit) {
+  if (order > kMaxOrder) {
+    panic("A physical allocation larger than the allocator's largest block was requested");
+  }
+
+  // Never from the reserve or the magazines: the caller only prefers a block, and asks for less
+  // when there is none.
+  auto address = takeBlock(order, limit, false);
+  if (!address) {
+    return 0;
+  }
+
+  // Each page becomes an allocated block of its own, as Linux's split_page makes them. Outside the
+  // lock, as a magazine's stores are: the block is the caller's, and no page in it reads as free,
+  // the only state the buddy test acts on.
+  auto &region = *findRegion(address);
+  auto index = static_cast<uint32_t>(address / kPageSize - region.basePfn);
+  for (uint32_t i = 0; i < pagesInOrder(order); ++i) {
+    markBlock(region, index + i, 0, PageState::kInUse);
+  }
+
+  if (zeroed) {
+    memset(physicalAddressToVirtual(address), 0, bytesInOrder(order));
+  }
+
+  return address;
+}
+
 void freePage(physaddr_t address) {
   if (address % kPageSize) {
     panic("A physical address that is not page aligned was freed");

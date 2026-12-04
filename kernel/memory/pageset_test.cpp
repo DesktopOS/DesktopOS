@@ -445,6 +445,26 @@ void pagesetSelfTest() {
   // As many pages as a 4K window's GPU buffer, whose sort once overflowed a kernel stack.
   checkScatter(size_t{32} << 20, kNoAddressLimit);
 
+  // On the heap at boot, which has 2 MiB blocks to spare, a scattered pageset takes its pages in
+  // them, so a GPU can map it in 2 MiB pages.
+  {
+    constexpr size_t kLarge = size_t{2} << 20;
+    std::vector<physaddr_t> addresses;
+    auto pageset = Pageset::createScatter(2 * kLarge, kNoAddressLimit, addresses);
+
+    // The addresses ascend without repeating, so a run's ends are enough to show it is unbroken.
+    auto pages = kLarge / kPageSize;
+    auto large = false;
+    for (size_t i = 0; i + pages <= addresses.size(); ++i) {
+      large |= !(addresses[i] % kLarge) &&
+               (addresses[i + pages - 1] == addresses[i] + kLarge - kPageSize);
+    }
+
+    if (!large) {
+      panic("A scattered pageset took no 2 MiB block from a heap that had them");
+    }
+  }
+
   // Below 4 GB, where the regions are split so the limit is exact.
   checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
   checkScatter(size_t{3} * kPageSize, physaddr_t{1} << 32);

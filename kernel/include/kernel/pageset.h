@@ -272,8 +272,9 @@ public:
   // `limit` is the end of the physical addresses the pages may occupy, or kNoAddressLimit.
   static PagesetRef createContiguous(size_t size, physaddr_t limit);
 
-  // Individually allocated, fully present and pinned pages, ordered by physical address so a device
-  // can combine neighbours into scatter/gather runs. `addresses` receives that same page order.
+  // Fully present and pinned pages, freed one at a time, taken in the largest allocator blocks free
+  // up to 2 MiB and ordered by physical address, so a device can combine neighbors into
+  // scatter/gather runs or map them as large pages. `addresses` receives that same page order.
   static PagesetRef createScatter(size_t size, physaddr_t limit,
                                   std::vector<physaddr_t> &addresses);
 

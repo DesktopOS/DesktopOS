@@ -110,6 +110,27 @@ void physicalSelfTest() {
 
   freePage(zeroed);
 
+  // A split block's pages are blocks of their own, freed one at a time, odd ones first so each
+  // even page's free merges with its buddy and the merges climb back to the whole block.
+  constexpr unsigned kSplitOrder = 4;
+  auto split = allocateSplitPages(kSplitOrder, false, kNoAddressLimit);
+  if (!split || (split % bytesInOrder(kSplitOrder))) {
+    panic("The physical allocator did not split a free block");
+  }
+
+  for (uint32_t i = 0; i < pagesInOrder(kSplitOrder); ++i) {
+    auto info = getPageInfo(split + i * kPageSize);
+    if ((info->state != PageState::kInUse) || info->order) {
+      panic("The physical allocator left a split page as part of its block");
+    }
+  }
+
+  for (auto parity : {1u, 0u}) {
+    for (uint32_t i = parity; i < pagesInOrder(kSplitOrder); i += 2) {
+      freePage(split + i * kPageSize);
+    }
+  }
+
   // A limited request is satisfied from below the limit, if the machine has memory there.
   if (Regions[0].base < 0x100000000) {
     auto low = allocatePages(0, false, 0x100000000);

@@ -289,6 +289,11 @@ constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
 
+// A block of 2^order pages, aligned to its size, whose pages are each freed on their own by
+// freePage. Zero, rather than throwing, when no block that large is free (or only the reserve is
+// left), so a caller that merely prefers contiguous pages can ask for fewer.
+physaddr_t allocateSplitPages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
+
 // Physical pages held back from ordinary requests for code that frees memory. See
 // kernel/memory/memory.md.
 //

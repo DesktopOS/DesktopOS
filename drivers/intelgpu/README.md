@@ -555,8 +555,9 @@ selects PPGTT mode.
   address aligned alike, and no table holds the place; otherwise 4 KiB entries, each marked as
   one of a 64 KiB run (`XE_PTE_PS64`) where its aligned 64 KiB lies within the mapping and its
   memory runs on from a 64 KiB-aligned address, so the GPU can hold the run as one translation.
-  A buffer's pages come from the kernel one at a time, sorted by address, so how much of it runs
-  on depends on how fragmented memory is. xe's compact tables of 64 KiB entries are not used.
+  The kernel gives a buffer its pages in the largest blocks free up to 2 MiB, each aligned to its
+  size (`deviceAllocate`), so how much of it takes larger entries depends on how fragmented memory
+  is. xe's compact tables of 64 KiB entries are not used.
 - A mapping or unmapping that covers part of a larger leaf splits it into a table of its pieces,
   and one that covers part of a hinted 64 KiB run takes the hint off the rest of it.
 - Mapping needs no invalidation: a job in a VM with scratch pages invalidates the engine's

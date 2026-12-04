@@ -93,7 +93,9 @@ SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescrip
 // pageset cannot be resized.
 //
 // `addresses` receives one device address per page, in pageset-offset order, ascending so that
-// neighbouring pages can be combined into scatter/gather runs. With kDeviceContiguous it receives
+// neighboring pages can be combined into scatter/gather runs. The pages come in the largest
+// allocator blocks free, up to 2 MB, each aligned to its size, so how long the runs are depends on
+// how fragmented memory is. With kDeviceContiguous it receives
 // one address, that of the first byte, and the whole pageset is one run from there, aligned as an
 // allocator block of its size, up to 4 MB. Every address is below `addressLimit`, the end of what
 // the device can reach, or anywhere for zero. `flags` is kDeviceContiguous and the options of
