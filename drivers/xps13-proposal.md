@@ -238,7 +238,7 @@ amdgpu-shaped.
 | Phase | Work | Size |
 |---|---|---|
 | G1 | Built 2026-11-30, and working on the laptop the same day: [IntelGpu](intelgpu/README.md) adopts the plane firmware lit, takes over the PWM backlight (brightness and the ACPI keys, with the VBT's floor of 6/255 of the period that Linux keeps) and blanks by backlight and plane | S |
-| G2 | Built 2026-11-30, and working on the laptop by 2026-12-01: [IntelGpu](intelgpu/README.md) lights the panel itself at its EDID's preferred mode, 30 bits a pixel over four lanes at 5.4 Gbps as xe did: the VBT through the OpRegion (panel power sequence, backlight, the eDP child), power wells, DBUF, MBUS and watermarks, the C10 PHY's PLL and drive, DDI, link training, transcoder and pipe, two surfaces in stolen memory flipped at vertical blanks, the panel power sequencer, and DMC 2.31 with DC6 while dark. It reports the EDID and refresh rate. Blanking is panel power off. The CD clock stays firmware's; LOBF, ALPM and FBC are not built. Where it cannot plan the lighting, or with `intelgpu.modeset=0`, it keeps G1's | L |
+| G2 | Built 2026-11-30, and working on the laptop by 2026-12-01: [IntelGpu](intelgpu/README.md) lights the panel itself at its EDID's preferred mode, 30 bits a pixel over four lanes at 5.4 Gbps as xe did: the VBT through the OpRegion (panel power sequence, backlight, the eDP child), power wells, DBUF, MBUS and watermarks, the C10 PHY's PLL and drive, DDI, link training, transcoder and pipe, two surfaces in stolen memory flipped at vertical blanks, the panel power sequencer, and DMC 2.31 with DC6 while dark. It reports the EDID and refresh rate. Blanking is panel power off. The CD clock stays firmware's; LOBF and ALPM are not built. FBC is built and has not run on the laptop ([Frame buffer compression](intelgpu/README.md#frame-buffer-compression)). Where it cannot plan the lighting, or with `intelgpu.modeset=0`, it keeps G1's | L |
 | G3 | USB-C DisplayPort: Type-C PHY ownership, the C20 PHY, hotplug, a second pipe | M-L |
 | G4 | Built 2026-11-30, and working on the laptop by 2026-12-01, every flip on time and a still screen at 30 Hz: the timing generator's VMAX stretched to the EDID's 30 Hz and a push per flip ([Variable refresh](intelgpu/README.md#variable-refresh)), `OutputMode`'s minimum refresh rate in the Display protocol, which the compositor asks for wherever a mode offers it, and pacing at each output's own refresh rate, or none with variable refresh ([displays.md](../services/displays.md)) | M |
 | G5a | Built 2026-12-01, and working on the laptop the same day: each GT's identity, forcewake and PAT, the driver's GGTT and system memory, GuC 70.83.0 loaded minimally into both GTs as xe's first load does, the hardware configuration table read, and the command transport buffers enabled ([The GT](intelgpu/README.md#the-gt)) | M |
@@ -264,8 +264,9 @@ experimental on Xe3 and Chromium has no Vulkan Video decoder, so iHD follows the
 
 PSR and Panel Replay stay off: Linux's kernel applied quirks disabling both on this
 panel. It keeps the link off between frames (LOBF, with AUX-less ALPM) and compresses
-the panel's plane (FBC); G2 does neither yet, which leaves the link and memory busy while
-the picture is still. Under Linux the DMC entered DC5 only while the panel was dark (its
+the panel's plane (FBC). The driver compresses the plane too
+([Frame buffer compression](intelgpu/README.md#frame-buffer-compression)) but does not
+build LOBF, which leaves the link busy while the picture is still. Under Linux the DMC entered DC5 only while the panel was dark (its
 count rose from 7 to 10 across the blanking capture and held while lit), which is when G2
 allows DC6.
 

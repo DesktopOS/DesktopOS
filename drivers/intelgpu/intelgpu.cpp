@@ -12,6 +12,7 @@
 #include "color.h"
 #include "dmc.h"
 #include "engine.h"
+#include "fbc.h"
 #include "gpu.h"
 #include "mode.h"
 #include "phy.h"
@@ -84,6 +85,8 @@ constexpr uint32_t kFloorLimit = 64;
 constexpr const char *kModesetOption = "intelgpu.modeset";
 // The command-line option that leaves the GTs as firmware left them.
 constexpr const char *kGtOption = "intelgpu.gt";
+// The command-line option that, as 0, leaves the panel's plane uncompressed.
+constexpr const char *kFbcOption = "intelgpu.fbc";
 
 // Configuration space: the device ID and the revision, which the GuC is told.
 constexpr size_t kDeviceId = 0x02;
@@ -111,6 +114,9 @@ constexpr uint32_t kGgttSlot = 16u << 20;
 // The cursor's two pictures after the surfaces in stolen memory, and at this GGTT address, below
 // the first surface's.
 constexpr uint32_t kCursorGgtt = 8u << 20;
+// Frame buffer compression's CFB takes the rest of stolen memory from the page after them, as far
+// as FBC reaches: ILK_DPFC_CB_BASE holds offsets below 256 MiB (intel_fbc_cfb_base_max).
+constexpr uint64_t kCfbReach = 256ull << 20;
 
 // The south display's PWM counts a 38.4 MHz clock (cnp_setup_backlight's rawclk), and the VBT gives
 // its frequency.
@@ -737,7 +743,7 @@ public:
       co_return SystemCallError::kNotReady;
     }
     auto address = image.surface.address;
-    engine_.flip(plan_, image.surface);
+    co_await engine_.flip(plan_, image.surface);
     inFlight_.emplace(InFlight{std::move(image), std::move(done)});
     executor_.spawn(watchFlip(address));
     co_return SystemCallError::kSuccess;
@@ -811,7 +817,7 @@ private:
 
   // Flips to one of the panel's own surfaces and waits for it to be scanned out.
   base::Async<bool> flipTo(const Surface &surface) {
-    engine_.flip(plan_, surface);
+    co_await engine_.flip(plan_, surface);
     if (!co_await engine_.landed(surface.address, kFlipLimit)) {
       late();
     }
@@ -1368,12 +1374,27 @@ private:
       return std::nullopt;
     }
     plan.surfaces = {kGgttSlot, 2 * kGgttSlot};
-    if (2 * surfaceBytes + 2 * kCursorBytes <= stolenSize) {
+    auto used = 2 * surfaceBytes;
+    if (used + 2 * kCursorBytes <= stolenSize) {
       plan.cursors = {kCursorGgtt, kCursorGgtt + kCursorBytes};
+      used += 2 * kCursorBytes;
     } else {
       base::logWarning("%s: stolen memory has no room for the cursor's pictures after the "
                        "surfaces, so the compositor draws the cursor.",
                        name.c_str());
+    }
+    auto cfb = (used + kPageSize - 1) & ~uint64_t{kPageSize - 1};
+    auto cfbEnd = std::min(stolenSize, kCfbReach);
+    if (base::commandLineOption(kFbcOption) == "0") {
+      base::logInfo("%s: intelgpu.fbc=0 leaves the panel's plane uncompressed.", name.c_str());
+    } else if ((cfb >= cfbEnd) ||
+               !fbc::layout(timing.width, timing.height, plan.stride, cfbEnd - cfb)) {
+      base::logWarning("%s: stolen memory has no room for frame buffer compression after the "
+                       "surfaces, so the panel's plane is not compressed.",
+                       name.c_str());
+    } else {
+      plan.compressedBase = static_cast<uint32_t>(cfb);
+      plan.compressedCapacity = static_cast<uint32_t>(cfbEnd - cfb);
     }
 
     // The backlight's PWM: firmware's period where it left one, else the VBT's frequency's.

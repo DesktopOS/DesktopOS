@@ -10,6 +10,7 @@
 #include "aux.h"
 #include "color.h"
 #include "dmc.h"
+#include "fbc.h"
 #include "mode.h"
 #include "phy.h"
 #include "registers.h"
@@ -27,6 +28,7 @@
 #include <display/edid.h>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace desktop::intel_gpu {
 
@@ -68,6 +70,10 @@ struct Plan {
   // The cursor's two pictures' GGTT addresses, each kCursorBytes, or zero where stolen memory
   // has no room for them.
   std::array<uint32_t, 2> cursors{};
+  // Where frame buffer compression's CFB goes: its offset in stolen memory and the most it may
+  // take there. The plane is not compressed where that is zero.
+  uint32_t compressedBase = 0;
+  uint32_t compressedCapacity = 0;
   // The backlight's PWM period and floor in cycles of its clock.
   uint32_t pwmPeriod = 0;
   uint32_t pwmFloor = 0;
@@ -131,11 +137,14 @@ public:
 
   // Shows `surface` from the next frame, and with variable refresh starts that frame now. The
   // plane takes its stride, format and layout with its address, and the watermarks for its layout
-  // from `plan`.
-  void flip(const Plan &plan, const Surface &surface);
+  // from `plan`. Where the plane is compressed and `surface` cannot be compressed alike,
+  // compression stops a frame before the plane changes. Always true.
+  base::Async<bool> flip(const Plan &plan, const Surface &surface);
 
   // Waits until the plane scans out `address`, at most `limit`. False if it did not by then. With
   // the pipe's interrupts taken it looks when one arrives; otherwise it polls every millisecond.
+  // A flip that stopped compression and shows a surface that can be compressed starts it again
+  // once it lands.
   base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
 
   // Pipe A's cursor showing the 256-pixel picture at GGTT `address`, its top left at (x, y) on the
@@ -204,6 +213,32 @@ private:
   void resetPipeInterrupts();
   // Masks or unmasks `bits` of pipe A's, where its power well is on.
   void unmask(uint32_t bits, bool unmasked);
+  // Frame buffer compression of the plane, as intel_fbc.c drives FBC A on display 30: what it is
+  // set up for, which a flip must match to keep it on.
+  struct Compression {
+    uint32_t format = 0;
+    uint32_t stride = 0;
+    bool tiled = false;
+    bool compressed = false;
+    uint32_t height = 0;
+    uint32_t base = 0;
+    fbc::Layout layout;
+    bool operator==(const Compression &) const = default;
+  };
+  // How the plane would be compressed showing `surface`, or nothing where it would not be.
+  std::optional<Compression> compressible(const Plan &plan, const Surface &surface) const;
+  // Compression on for the surface the plane shows, set up first where it is not, and the CFB
+  // made again from the whole plane.
+  void compress(const Compression &compression);
+  // Compression off where it is on, for a change to the plane that would not keep it.
+  void deactivate();
+  // Waits for the frame after compression went off to start, where it has not, before the plane
+  // changes (Display WA #1198).
+  base::Async<bool> settle();
+  // Compression's setup undone once it is off: the compressor's clock gated again.
+  void disable();
+  // The whole plane, as the lines the next flip changes.
+  void markDirty(uint32_t height);
   // Waits until the live address register `live` shows `address`, for landed and cursorLanded.
   base::Async<bool> awaitLive(uint32_t live, uint32_t address, std::chrono::milliseconds limit);
   // Wakes a waiting flip at its limit, in case no interrupt does.
@@ -238,5 +273,19 @@ private:
   base::Timer flipTimer_;
   base::Waiters flipTimerArmed_{executor_};
   bool loggedVblankOnly_ = false;
+  // Compression: set up (the CFB's base written, its clock ungated), on, and with what; the frame
+  // it went off in, until the plane next changes; what a flip waiting to land compresses once it
+  // does; and whether an underrun turned it off for good.
+  bool compressionSetUp_ = false;
+  bool compressing_ = false;
+  Compression compression_;
+  std::optional<uint32_t> stoppedFrame_;
+  std::optional<std::pair<uint32_t, Compression>> compressAfter_;
+  bool compressionFailed_ = false;
+  // When compression last went on, and whether the first flip a second after that has logged how
+  // much of the plane was compressed.
+  base::MonotonicClock::time_point compressedAt_{};
+  bool loggedCompressing_ = false;
+  bool announcedCompression_ = false;
 };
 } // namespace desktop::intel_gpu

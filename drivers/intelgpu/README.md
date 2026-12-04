@@ -50,7 +50,9 @@ and variable. What the log shows is under [On the laptop](#on-the-laptop).
      and does not plan a mode it cannot carry.
    - The panel power sequencer's delays are the larger of firmware's registers and the VBT's, as
      `pps_init_delays` takes them, and are written back.
-   - Two surfaces of the mode fit in stolen memory, whose size GGC gives (56 MiB).
+   - Two surfaces of the mode fit in stolen memory, whose size GGC gives (56 MiB). The cursor's
+     pictures and [frame buffer compression](#frame-buffer-compression)'s buffer take what is
+     left where it holds them.
 5. If the plan fails, or `intelgpu.modeset=0` is on the command line, the driver keeps firmware's
    plane as G1 did ([Keeping firmware's lighting](#keeping-firmwares-lighting)), logging why.
 6. Otherwise it reads the DMC firmware (below), maps its two surfaces into the GGTT with the flags
@@ -91,14 +93,16 @@ Lighting the panel takes, in xe's order:
    refresh timing generator, which from display 30 times every frame, set to the fixed refresh,
    and the transcoder on.
 6. The plane at the next vertical blank: linear XRGB8888 with its watermarks and DBUF share, the
-   other planes off and the cursor's share kept. Then the backlight, a frame later and no sooner
-   than the panel's backlight-on delay: the PWM's period, duty and enable, and the sequencer's
-   backlight enable.
+   other planes off and the cursor's share kept. A frame later the plane is compressed
+   ([Frame buffer compression](#frame-buffer-compression)), then the backlight comes on, no
+   sooner than the panel's backlight-on delay: the PWM's period, duty and enable, and the
+   sequencer's backlight enable.
 7. The AUX channel's power off until next needed, as Linux leaves it.
 
-Darkening reverses it: the plane, the backlight with its 200 ms delay before the PWM stops, the
-transcoder and timing generator, the DDI function, the sink in D3, the DDI buffer and die-to-die
-link, the panel's power, the PHY's PLL, pipe A's DMC and well, and DC6 allowed.
+Darkening reverses it: compression, a frame before the plane, the backlight with its 200 ms
+delay before the PWM stops, the transcoder and timing generator, the DDI function, the sink in
+D3, the DDI buffer and die-to-die link, the panel's power, the PHY's PLL, pipe A's DMC and well,
+and DC6 allowed.
 
 ## Presentation
 
@@ -134,6 +138,37 @@ turns on with its watermarks, which `watermarks.h` works out by xe's rules (xe k
 plane off in the captures), and off with them where it is hidden or entirely off the pipe.
 Lighting leaves it off and the driver places it again; darkening turns it off first. The log says
 "The panel's cursor plane shows the cursor." the first time it does.
+
+### Frame buffer compression
+
+While the picture is still, the plane reads a compressed copy of its surface rather than the
+surface itself, as Linux's FBC does on this panel, so scanning out reads less memory. FBC A keeps
+the copy in a compressed frame buffer (CFB) in stolen memory, after the surfaces and the cursor's
+pictures. [fbc.h](fbc.h) sizes it as `intel_fbc.c` does and `display_test.cpp` checks it: each of
+the panel's 2560-pixel lines takes 10,752 bytes (Wa_16011863758), 16.4 MiB in all at 1:1, which
+fits the 24 MiB stolen memory has left. With less left the CFB is planned at 2:1 or 4:1, the most
+each line may then take; where even 4:1 does not fit, or with `intelgpu.fbc=0` on the command
+line, the plane is not compressed.
+
+[engine.cpp](engine.cpp) drives FBC as `intel_fbc.c` does on display 30:
+
+- Compression goes on once the plane shows a surface it can take: the compressor's clock ungated
+  (wa_18038517565), the CFB's base, the CFB's stride where it is not the plane's, the control
+  written without the enable and then with it (wa_14019417088), the dirty rectangle on, and a
+  nuke, which has the compressor make the CFB again. FBC takes XRGB8888 in any layout, flat CCS
+  included, but not XRGB2101010.
+- A flip to a surface in the same format, stride and layout keeps compression on: as it lands
+  the compressor makes again the lines FBC_DIRTY_RECT names. The driver names the whole plane, as
+  Linux does without damage, since it does not know which lines of a client's buffer changed.
+- Any other flip turns compression off and waits a frame before changing the plane (Display WA
+  #1198). Compression comes back on once the flip lands, or, for a surface FBC cannot take, the
+  compressor's clock is gated again.
+- An underrun turns compression off until the driver restarts, as Linux leaves it.
+
+The log says "The panel's plane is compressed: 1:1 at worst, into 16800 KiB of stolen memory at
+32512 KiB." the first time compression goes on, and, once, at the first flip a second after that,
+how many segments of the plane FBC held compressed (ILK_DPFC_STATUS2). None of it has run on the
+laptop.
 
 ## The pipe's color
 
@@ -727,8 +762,9 @@ authenticated by the GuC, and vainfo succeeds with
   never suspends that way.
 - The CD clock is firmware's. A mode needing more than it carries is not lit by the driver.
 - PSR and Panel Replay stay off, as Linux keeps them on this panel. Linux also keeps the link off
-  between frames (LOBF, with AUX-less ALPM) and compresses the plane (FBC); neither is built, so
-  the link and memory stay busy while the picture is still.
+  between frames at fixed refresh (LOBF, with AUX-less ALPM), which is not built, so the link
+  stays busy while the picture is still; the compositor runs the panel at
+  [variable refresh](#variable-refresh), 30 Hz while still, wherever it can.
 - Spread spectrum is off, as xe left it on the laptop.
 - A link that fails to train twice is not tried at a slower rate; the panel stays dark.
 - Only the panel. USB-C displays are G3.

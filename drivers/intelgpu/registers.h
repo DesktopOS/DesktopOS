@@ -290,6 +290,27 @@ inline constexpr uint32_t kPlaneStrideUnit = 64;
 inline constexpr uint32_t kPlaneTileStrideUnit = 128;
 inline constexpr uint32_t kSurfaceMask = ~uint32_t{0xfff};
 
+// Frame buffer compression's first instance, FBC A, which compresses pipe A's first plane into a
+// compressed frame buffer (CFB) in stolen memory.
+inline constexpr uint32_t kFbcBase = 0x43200;      // ILK_DPFC_CB_BASE, an offset in stolen memory
+inline constexpr uint32_t kFbcControl = 0x43208;   // ILK_DPFC_CONTROL
+inline constexpr uint32_t kFbcStatus2 = 0x43214;   // ILK_DPFC_STATUS2
+inline constexpr uint32_t kFbcStride = 0x43228;    // GLK_FBC_STRIDE
+inline constexpr uint32_t kFbcDirtyRect = 0x43230; // XE3_FBC_DIRTY_RECT
+inline constexpr uint32_t kFbcDirtyControl = 0x43234;  // XE3_FBC_DIRTY_CTL
+inline constexpr uint32_t kFbcRenderState = 0x50380;   // MSG_FBC_REND_STATE
+inline constexpr uint32_t kPipeClockGating2 = 0x60114; // MTL_PIPE_CLKGATE_DIS2, FBC A's
+inline constexpr uint32_t kFbcEnable = 1u << 31;       // DPFC_CTL_EN
+// DPFC_CTL_LIMIT: 0 for 1:1, 1 for 2:1, 2 for 4:1. DPFC_CTL_PLANE_BINDING, 12:11, is 0 for the
+// first plane.
+inline constexpr uint32_t kFbcLimitShift = 6;
+inline constexpr uint32_t kFbcStrideOverride = 1u << 15;  // FBC_STRIDE_OVERRIDE
+inline constexpr uint32_t kFbcDirtyRectEnable = 1u << 31; // FBC_DIRTY_RECT_EN
+inline constexpr uint32_t kFbcDirtyEndShift = 16;         // FBC_DIRTY_RECT_END_LINE
+inline constexpr uint32_t kFbcCompressedSegments = 0xfff; // DPFC_COMP_SEG_MASK_IVB
+inline constexpr uint32_t kFbcNuke = 1u << 2;             // FBC_REND_NUKE
+inline constexpr uint32_t kFbcGatingDisable = 1u << 6;    // MTL_DPFC_GATING_DIS
+
 // The panel power sequencer.
 inline constexpr uint32_t kPanelStatus = 0xc7200;  // PP_STATUS
 inline constexpr uint32_t kPanelControl = 0xc7204; // PP_CONTROL

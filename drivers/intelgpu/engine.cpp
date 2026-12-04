@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <base/log.h>
 #include <base/timer.h>
+#include <bit>
 #include <utility>
 
 // The order of every sequence here is xe's on the XPS 13, as the trace of its probe recorded it
@@ -739,6 +740,8 @@ base::Async<bool> Engine::powerAux() {
 
 base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32_t duty,
                                 bool variable) {
+  compressAfter_.reset();
+  stoppedFrame_.reset();
   disableDcStates();
   if (!enableWell(kWellA, kFuseA, "pipe A")) {
     co_return false;
@@ -849,14 +852,17 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
     co_return false;
   }
 
-  // The plane, from the next frame, then the backlight once the panel has had its delay since
-  // power came on and a frame has shown the picture.
+  // The plane, from the next frame, compressed once it shows the surface, then the backlight once
+  // the panel has had its delay since power came on and a frame has shown the picture.
   co_await waitVblank(100ms);
   programPlane(plan, surface);
   if (variable_) {
     mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
   }
   co_await waitVblank(100ms);
+  if (auto compression = compressible(plan, surface)) {
+    compress(*compression);
+  }
   auto since = base::MonotonicClock::now() - poweredOn_;
   auto wanted = std::chrono::milliseconds(plan.delays.backlightOn);
   if (since < wanted) {
@@ -876,6 +882,20 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
 
 base::Async<bool> Engine::darken(const Plan &plan) {
   disableDcStates();
+
+  // Compression off a frame before the plane goes off (Display WA #1198), and its setup undone.
+  // A driver that stopped while the plane was compressed left it on, so that is taken as this
+  // one's.
+  compressAfter_.reset();
+  if (mmio_.read(kFbcControl) & kFbcEnable) {
+    compressing_ = true;
+  }
+  if (mmio_.read(kPipeClockGating2) & kFbcGatingDisable) {
+    compressionSetUp_ = true;
+  }
+  deactivate();
+  co_await settle();
+  disable();
 
   // The cursor and plane off with their watermarks and buffer, then the backlight, waiting its
   // delay before the PWM stops.
@@ -936,16 +956,127 @@ base::Async<bool> Engine::darken(const Plan &plan) {
 // The plane's registers, its watermarks and buffer among them, are double-buffered and armed by
 // the write to PLANE_SURF, so the stride, format, layout and watermarks change with the address at
 // the same vertical blank, as Linux writes them before arming.
-void Engine::flip(const Plan &plan, const Surface &surface) {
+//
+// A flip to a surface with the compressed one's format, stride and layout keeps compression on:
+// as it lands the compressor makes again the lines FBC_DIRTY_RECT names (a flip nuke). The
+// driver does not know which lines of a client's buffer changed, so it names the whole plane, as
+// Linux does without damage. Any other flip turns compression off first, as intel_fbc_pre_update
+// does, and landed turns it on again where the surface can be compressed.
+base::Async<bool> Engine::flip(const Plan &plan, const Surface &surface) {
+  auto compression = compressible(plan, surface);
+  auto nuke = compressing_ && (compression == compression_);
+  compressAfter_.reset();
+  if (!nuke) {
+    deactivate();
+    co_await settle();
+    if (!compression) {
+      disable();
+    }
+  }
   if (surface.tiled != tiled_) {
     programMarks(surface.tiled ? plan.tiledMarks : plan.marks);
     tiled_ = surface.tiled;
   }
   mmio_.write(kPlaneStride, stride(surface));
   mmio_.write(kPlaneControl, control(surface));
+  if (nuke) {
+    // How much of the plane the compressor kept compressed, once, from the first flip a second
+    // after compression went on.
+    if (!loggedCompressing_ && (base::MonotonicClock::now() - compressedAt_ >= 1s)) {
+      loggedCompressing_ = true;
+      base::logInfo("Frame buffer compression held %u segments of the panel's plane compressed.",
+                    mmio_.read(kFbcStatus2) & kFbcCompressedSegments);
+    }
+    markDirty(plan.timing.height);
+  }
   mmio_.write(kPlaneSurface, surface.address);
   if (variable_) {
     mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
+  }
+  if (compression && !nuke) {
+    compressAfter_ = std::pair{surface.address, *compression};
+  }
+  co_return true;
+}
+
+// intel_fbc_check_plane on display 30: one of the formats FBC takes, here XRGB8888 and not
+// XRGB2101010, and a CFB that fits at 4:1 or better. Tiling, flat CCS and the stride do not
+// matter. Not once an underrun turned compression off.
+std::optional<Engine::Compression> Engine::compressible(const Plan &plan,
+                                                        const Surface &surface) const {
+  if (compressionFailed_ || !plan.compressedCapacity || (surface.format != kPlaneFormatXrgb8888)) {
+    return std::nullopt;
+  }
+  auto layout =
+      fbc::layout(plan.timing.width, plan.timing.height, surface.stride, plan.compressedCapacity);
+  if (!layout) {
+    return std::nullopt;
+  }
+  return Compression{.format = surface.format,
+                     .stride = surface.stride,
+                     .tiled = surface.tiled,
+                     .compressed = surface.compressed,
+                     .height = plan.timing.height,
+                     .base = plan.compressedBase,
+                     .layout = *layout};
+}
+
+void Engine::markDirty(uint32_t height) {
+  mmio_.write(kFbcDirtyRect, (height - 1) << kFbcDirtyEndShift);
+}
+
+// __intel_fbc_enable's setup where it is not set up: the whole plane dirty, the compressor's clock
+// ungated (wa_18038517565) and the CFB's base. Then intel_fbc_activate: ivb_fbc_activate's
+// override of the CFB's stride, the control written first without the enable
+// (wa_14019417088), the dirty rectangle on, compression on, and snb_fbc_nuke, which has the
+// compressor make the CFB again.
+void Engine::compress(const Compression &compression) {
+  markDirty(compression.height);
+  if (!compressionSetUp_) {
+    mmio_.modify(kPipeClockGating2, 0, kFbcGatingDisable);
+    mmio_.write(kFbcBase, compression.base);
+    compressionSetUp_ = true;
+  }
+  const auto &layout = compression.layout;
+  mmio_.write(kFbcStride, layout.strideOverride ? (kFbcStrideOverride | layout.strideOverride) : 0);
+  auto control = static_cast<uint32_t>(std::countr_zero(layout.limit)) << kFbcLimitShift;
+  mmio_.write(kFbcControl, control);
+  mmio_.write(kFbcDirtyControl, kFbcDirtyRectEnable);
+  mmio_.write(kFbcControl, kFbcEnable | control);
+  mmio_.write(kFbcRenderState, kFbcNuke);
+  (void)mmio_.read(kFbcRenderState);
+  compressing_ = true;
+  compression_ = compression;
+  compressedAt_ = base::MonotonicClock::now();
+  if (!std::exchange(announcedCompression_, true)) {
+    base::logInfo("The panel's plane is compressed: %u:1 at worst, into %u KiB of stolen memory "
+                  "at %u KiB.",
+                  layout.limit, layout.bytes >> 10, compression.base >> 10);
+  }
+}
+
+// ilk_fbc_deactivate.
+void Engine::deactivate() {
+  if (!std::exchange(compressing_, false)) {
+    return;
+  }
+  mmio_.write(kFbcDirtyControl, 0);
+  mmio_.modify(kFbcControl, kFbcEnable, 0);
+  stoppedFrame_ = mmio_.read(kFrameCount);
+}
+
+base::Async<bool> Engine::settle() {
+  auto frame = std::exchange(stoppedFrame_, std::nullopt);
+  if (frame && (mmio_.read(kFrameCount) == *frame)) {
+    co_await waitVblank(100ms);
+  }
+  co_return true;
+}
+
+// __intel_fbc_disable's wa_18038517565: the compressor's clock gated again.
+void Engine::disable() {
+  if (std::exchange(compressionSetUp_, false)) {
+    mmio_.modify(kPipeClockGating2, kFbcGatingDisable, 0);
   }
 }
 
@@ -954,7 +1085,12 @@ void Engine::flip(const Plan &plan, const Surface &surface) {
 // finds the flip landed only then, with no interrupt since it began, turns interrupts off for
 // flips.
 base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds limit) {
-  co_return co_await awaitLive(kPlaneSurfaceLive, address, limit);
+  auto shown = co_await awaitLive(kPlaneSurfaceLive, address, limit);
+  auto after = std::exchange(compressAfter_, std::nullopt);
+  if (shown && after && (after->first == address) && !compressionFailed_) {
+    compress(after->second);
+  }
+  co_return shown;
 }
 
 base::Async<bool> Engine::cursorLanded(uint32_t address, std::chrono::milliseconds limit) {
@@ -1092,11 +1228,20 @@ void Engine::interrupt() {
   ++pipeInterrupts_;
   raised_ |= raised;
   if (raised & kPipeUnderrun) {
-    // As Linux reports an underrun: once, until the pipe is lit again.
+    // As Linux reports an underrun: once, until the pipe is lit again. Compression goes off and,
+    // as intel_fbc_underrun_work_fn leaves it, stays off; the next flip or darkening undoes its
+    // setup, a frame on.
     unmask(kPipeUnderrun, false);
+    auto compressed = compressionSetUp_ && !compressionFailed_;
+    if (compressed) {
+      compressionFailed_ = true;
+      compressAfter_.reset();
+      deactivate();
+    }
     base::logError("Pipe A underran: its plane's buffer emptied while it scanned out %08x. Not "
-                   "reported again until it is next lit.",
-                   mmio_.read(kPlaneSurfaceLive) & kSurfaceMask);
+                   "reported again until it is next lit.%s",
+                   mmio_.read(kPlaneSurfaceLive) & kSurfaceMask,
+                   compressed ? " Frame buffer compression is off until the driver restarts." : "");
   }
   if (raised & (kPipeVblank | kPipePlaneFlipDone)) {
     pipeRaised_.notify();

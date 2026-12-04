@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "dmc.h"
+#include "fbc.h"
 #include "mode.h"
 #include "phy.h"
 #include "watermarks.h"
@@ -243,6 +244,32 @@ int main() {
     auto broken = file;
     put32(broken, images + 0x14, 0x70000);
     check("a main program outside its memory is refused", !dmc::parse(broken, failure));
+  }
+
+  {
+    // Frame buffer compression's CFB for the panel's surfaces, in what the driver leaves of the
+    // laptop's 56 MiB of stolen memory after two surfaces and the cursor's pictures. The stride
+    // is Linux's for 2560 pixels: 10240 bytes raised to Wa_16011863758's 10752.
+    constexpr uint32_t kLeft = 56 * 1024 * 1024 - 2 * 16'384'000 - 2 * 256 * 256 * 4;
+    checkValue("the CFB's stride", fbc::cfbStride(2560, 10240), 10752);
+    auto layout = fbc::layout(2560, 1600, 10240, kLeft);
+    check("the panel's CFB fits", layout.has_value());
+    if (layout) {
+      checkValue("its limit", layout->limit, 1);
+      checkValue("its stride override", layout->strideOverride, 672);
+      checkValue("its size", layout->bytes, 1600 * 10752);
+    }
+    auto smaller = fbc::layout(2560, 1600, 10240, 10u << 20);
+    check("a smaller CFB compresses 2:1", smaller && (smaller->limit == 2) &&
+                                              (smaller->strideOverride == 336) &&
+                                              (smaller->bytes == 1600 * 10752 / 2));
+    auto smallest = fbc::layout(2560, 1600, 10240, 5u << 20);
+    check("a smaller one again 4:1",
+          smallest && (smallest->limit == 4) && (smallest->strideOverride == 168));
+    check("one too small is refused", !fbc::layout(2560, 1600, 10240, 4u << 20));
+    auto wide = fbc::layout(2560, 1600, 11264, kLeft);
+    check("a wider stride than the CFB's needs no override",
+          wide && (wide->strideOverride == 0) && (wide->bytes == 1600 * 11264));
   }
 
   if (failures) {
