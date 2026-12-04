@@ -125,12 +125,21 @@ def released_command(path: str) -> list[str]:
     return result
 
 
-ACCELERATOR = """case "$(uname -s)-$(uname -m)" in
-  {native}) accel=hvf cpu=host ;;
-  Linux-{linux}) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel=kvm cpu=host; else accel=tcg cpu=max; fi ;;
-  *) accel=tcg cpu=max ;;
-esac
-"""
+def accelerator(native: str, linux: str, choose_cpu: bool) -> str:
+    """sh that sets `accel`, and with `choose_cpu`, `cpu`: the host's processor where QEMU runs on it natively and
+    the most QEMU emulates otherwise."""
+
+    def set_to(accel: str, cpu: str) -> str:
+        return f"accel={accel}" + (f" cpu={cpu}" if choose_cpu else "")
+
+    return (
+        'case "$(uname -s)-$(uname -m)" in\n'
+        f"  {native}) {set_to('hvf', 'host')} ;;\n"
+        f"  Linux-{linux}) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then {set_to('kvm', 'host')};"
+        f" else {set_to('tcg', 'max')}; fi ;;\n"
+        f"  *) {set_to('tcg', 'max')} ;;\n"
+        "esac\n"
+    )
 
 
 def aarch64_script(build: str) -> str:
@@ -141,9 +150,11 @@ def aarch64_script(build: str) -> str:
         "#!/bin/sh\n"
         "# Boots DesktopOS on QEMU's arm64 virt board, from the files beside this script. Needs qemu-system-aarch64\n"
         "# on PATH. The console is this terminal; the desktop is QEMU's window.\n"
+        "#\n"
+        "#     ./run.sh [QEMU OPTION ...]     the options are added to QEMU's, such as -display none\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
-        + ACCELERATOR.format(native="Darwin-arm64", linux="aarch64")
+        + accelerator("Darwin-arm64", "aarch64", choose_cpu=True)
         + "exec "
         + shell_command(command, {"@ACCEL@": "accel", "@CPU@": "cpu"})
         + ' "$@"\n'
@@ -163,10 +174,14 @@ def x86_64_script(build: str, image: str) -> str:
         "# or OVMF_CODE and OVMF_VARS naming the firmware and its variable store's template. The firmware's\n"
         "# variables are kept beside the image. The console is this terminal; the desktop is QEMU's window.\n"
         "#\n"
-        f"#     ./run-x86_64.sh [IMAGE]       IMAGE is {image} beside this script unless named\n"
+        f"#     ./run-x86_64.sh [IMAGE] [QEMU OPTION ...]     IMAGE is {image} beside this script unless\n"
+        "#                                                   named; the options are added to QEMU's\n"
         "set -e\n"
-        f'image=${{1:-"$(dirname "$0")/{image}"}}\n'
-        "if [ $# -gt 0 ]; then shift; fi\n"
+        f'image="$(dirname "$0")/{image}"\n'
+        'case "${1:-}" in\n'
+        "  ''|-*) ;;\n"
+        "  *) image=$1; shift ;;\n"
+        "esac\n"
         "code=${OVMF_CODE:-}\n"
         "template=${OVMF_VARS:-}\n"
         'if [ -z "$code" ]; then\n'
@@ -187,7 +202,8 @@ def x86_64_script(build: str, image: str) -> str:
         "fi\n"
         "vars=${image%.img}-vars.fd\n"
         '[ -f "$vars" ] || cp "$template" "$vars"\n'
-        + ACCELERATOR.format(native="Darwin-x86_64", linux="x86_64")
+        # The build's processor model, which every accelerator offers.
+        + accelerator("Darwin-x86_64", "x86_64", choose_cpu=False)
         + "exec "
         + shell_command(command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@IMAGE@": "image"})
         + ' "$@"\n'
