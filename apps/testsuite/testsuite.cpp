@@ -1178,6 +1178,265 @@ static int offersVolatileMemory() {
   return failures;
 }
 
+// Lazily freeing memory: vmarLazyFree, and the kernel taking the pages under a shortage.
+//
+// The pages leave this process's resident and private counts at once and are counted as lazily
+// freed, while still holding what was written; a write takes one back as it is; a protection change
+// in between does not quietly make one writable; releasing one stops counting it; and a simulated
+// shortage, as in purgesVolatileUnderPressure, has the sweep take the rest, which then read as
+// zero. The counts are this process's, and nothing else in it allocates or frees while they are
+// read, but the C library's heap frees lazily too, so each comparison is made up to three times.
+// See "Lazily freed memory" in kernel/memory/memory.md.
+static int freesMemoryLazily() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 64;
+  constexpr int kAttempts = 3;
+  constexpr int kSweepAttempts = 600;
+  constexpr long kSweepPause = 50 * 1000 * 1000;
+
+  debugf("Freeing memory lazily:\n");
+  int failures = 0;
+
+  auto mine = [](desktop::ProcessMemoryInfo &info) {
+    return desktop::base::processMemoryInfo(desktop::kCurrentProcess, &info) ==
+           desktop::SystemCallError::kSuccess;
+  };
+
+  uintptr_t start = 0;
+  if (auto error = desktop::base::allocate(0, kPages * kPageSize,
+                                           desktop::MemoryPermissions::kReadWrite, &start);
+      error != desktop::SystemCallError::kSuccess) {
+    debugf("  allocating failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Each page's first byte names it, and a byte further in shows a take-back kept the rest.
+  auto *bytes = reinterpret_cast<volatile unsigned char *>(start);
+  auto fill = [&](size_t page) {
+    bytes[page * kPageSize] = static_cast<unsigned char>(page + 1);
+    bytes[page * kPageSize + 100] = 0xa5;
+  };
+
+  // Freeing them moves exactly kPages from private to lazily freed.
+  auto counted = false;
+  for (int attempt = 0; (attempt < kAttempts) && !counted; ++attempt) {
+    for (size_t page = 0; page < kPages; ++page) {
+      fill(page);
+    }
+
+    desktop::ProcessMemoryInfo before = {};
+    desktop::ProcessMemoryInfo after = {};
+    auto freed = mine(before) &&
+                 (desktop::base::lazyFree(start, kPages * kPageSize) ==
+                  desktop::SystemCallError::kSuccess) &&
+                 mine(after);
+    if (!freed) {
+      debugf("  lazily freeing failed.\n");
+      return failures + 1;
+    }
+
+    counted = (after.lazyPages == before.lazyPages + kPages) &&
+              (before.privatePages == after.privatePages + kPages) &&
+              (before.residentPages == after.residentPages + kPages) &&
+              (before.ownedPages == after.ownedPages + kPages);
+    if (!counted) {
+      debugf("  attempt %d: lazily freed %llu -> %llu, private %llu -> %llu, resident %llu -> "
+             "%llu, owned %llu -> %llu.\n",
+             attempt + 1, static_cast<unsigned long long>(before.lazyPages),
+             static_cast<unsigned long long>(after.lazyPages),
+             static_cast<unsigned long long>(before.privatePages),
+             static_cast<unsigned long long>(after.privatePages),
+             static_cast<unsigned long long>(before.residentPages),
+             static_cast<unsigned long long>(after.residentPages),
+             static_cast<unsigned long long>(before.ownedPages),
+             static_cast<unsigned long long>(after.ownedPages));
+    }
+  }
+
+  if (!counted) {
+    debugf("  no attempt moved exactly %zu page(s) out of the private count.\n", kPages);
+    ++failures;
+  }
+
+  // Nothing needs memory, so the pages still hold what was written, unless the kernel took some,
+  // which the count would show.
+  desktop::ProcessMemoryInfo held = {};
+  failures += !mine(held);
+  auto kept = true;
+  for (size_t page = 0; page < kPages; ++page) {
+    kept = kept && (bytes[page * kPageSize] == page + 1);
+  }
+  if (!kept && (held.lazyPages >= kPages)) {
+    debugf("  lazily freed pages changed while the kernel still counted them.\n");
+    ++failures;
+  }
+
+  // A write takes the page back as it was, and only that page.
+  auto tookBack = false;
+  for (int attempt = 0; (attempt < kAttempts) && !tookBack; ++attempt) {
+    desktop::ProcessMemoryInfo before = {};
+    desktop::ProcessMemoryInfo after = {};
+    failures += !mine(before);
+    bytes[static_cast<size_t>(attempt) * kPageSize] = 0x77;
+    failures += !mine(after);
+    tookBack = (before.lazyPages == after.lazyPages + 1) &&
+               (after.privatePages == before.privatePages + 1);
+  }
+  if (!tookBack) {
+    debugf("  writing a lazily freed page did not take it back.\n");
+    ++failures;
+  }
+  if ((bytes[0] != 0x77) || ((bytes[100] != 0xa5) && kept)) {
+    debugf("  a page taken back lost what it held.\n");
+    ++failures;
+  }
+
+  // A protection change keeps a page lazily freed, so the write after it still takes it back.
+  constexpr size_t kProtected = kPages - 1;
+  auto protectedAt = start + kProtected * kPageSize;
+  auto stillLazy = false;
+  for (int attempt = 0; (attempt < kAttempts) && !stillLazy; ++attempt) {
+    desktop::ProcessMemoryInfo before = {};
+    desktop::ProcessMemoryInfo after = {};
+    failures += !mine(before);
+    failures +=
+        desktop::base::protect(protectedAt, kPageSize, desktop::MemoryPermissions::kNoAccess) !=
+        desktop::SystemCallError::kSuccess;
+    failures +=
+        desktop::base::protect(protectedAt, kPageSize, desktop::MemoryPermissions::kReadWrite) !=
+        desktop::SystemCallError::kSuccess;
+    failures += !mine(after);
+    stillLazy = after.lazyPages == before.lazyPages;
+  }
+  if (!stillLazy) {
+    debugf("  protecting a lazily freed page took it back.\n");
+    ++failures;
+  }
+
+  tookBack = false;
+  for (int attempt = 0; (attempt < kAttempts) && !tookBack; ++attempt) {
+    desktop::ProcessMemoryInfo before = {};
+    desktop::ProcessMemoryInfo after = {};
+    failures += !mine(before);
+    bytes[kProtected * kPageSize + 8 + static_cast<size_t>(attempt)] = 0x33;
+    failures += !mine(after);
+
+    // Only the first attempt's write can take it back; a later one finds it taken.
+    tookBack = (attempt == 0) && (before.lazyPages == after.lazyPages + 1);
+    if (attempt) {
+      break;
+    }
+  }
+  if (!tookBack) {
+    debugf("  the write after protecting a lazily freed page did not take it back.\n");
+    ++failures;
+  }
+
+  // Releasing lazily freed pages stops counting them.
+  constexpr size_t kReleased = 4;
+  auto releasedAt = start + (kProtected - kReleased) * kPageSize;
+  desktop::ProcessMemoryInfo beforeRelease = {};
+  desktop::ProcessMemoryInfo afterRelease = {};
+  failures += !mine(beforeRelease);
+  failures += desktop::base::release(releasedAt, kReleased * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += !mine(afterRelease);
+  if (afterRelease.lazyPages + kReleased > beforeRelease.lazyPages) {
+    debugf("  releasing %zu lazily freed page(s) took the count from %llu to %llu.\n", kReleased,
+           static_cast<unsigned long long>(beforeRelease.lazyPages),
+           static_cast<unsigned long long>(afterRelease.lazyPages));
+    ++failures;
+  }
+
+  // Only anonymous memory, the whole range, and only with kWrite.
+  failures += desktop::base::lazyFree(releasedAt, (kReleased + 1) * kPageSize) !=
+              desktop::SystemCallError::kNotFound;
+  desktop::PagesetHandle pageset;
+  desktop::VmarHandle vmar;
+  uintptr_t mapped = 0;
+  if (makeFilledPageset(2, 0x11, &pageset, &vmar, &mapped) == desktop::SystemCallError::kSuccess) {
+    failures += desktop::base::vmarLazyFree(vmar, mapped, 2 * kPageSize) !=
+                desktop::SystemCallError::kInvalid;
+    desktop::VmarHandle reader;
+    if (desktop::base::handleDuplicate(vmar, desktop::VmarRights::kRead, &reader) ==
+        desktop::SystemCallError::kSuccess) {
+      failures += desktop::base::vmarLazyFree(reader, mapped, 2 * kPageSize) !=
+                  desktop::SystemCallError::kAccessDenied;
+      desktop::base::handleClose(reader);
+    } else {
+      ++failures;
+    }
+    desktop::base::vmarFree(vmar, mapped, 2 * kPageSize);
+    desktop::base::handleClose(vmar);
+    desktop::base::handleClose(pageset);
+  } else {
+    ++failures;
+  }
+
+  // Under a shortage the sweep takes what is left before anything else, and those pages read as
+  // zero; the two taken back keep what they hold. Everything the level counts as available, as in
+  // purgesVolatileUnderPressure.
+  desktop::SystemMemoryInfo system = {};
+  failures += desktop::base::systemMemoryInfo(&system) != desktop::SystemCallError::kSuccess;
+  auto shortage = system.freePages + system.cachedPages + system.lazyPages;
+  uint64_t restored = 0;
+  if (desktop::base::systemSimulateShortage(shortage, &restored) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  simulating a shortage failed.\n");
+    return failures + 1;
+  }
+
+  desktop::ProcessMemoryInfo during = {};
+  int sweeps = 0;
+  for (; sweeps < kSweepAttempts; ++sweeps) {
+    if (!mine(during) || !during.lazyPages) {
+      break;
+    }
+
+    timespec pause = {0, kSweepPause};
+    nanosleep(&pause, nullptr);
+  }
+
+  uint64_t stillPretending = 0;
+  failures += desktop::base::systemSimulateShortage(0, &stillPretending) !=
+              desktop::SystemCallError::kSuccess;
+
+  if (during.lazyPages) {
+    debugf("  %llu lazily freed page(s) survived %d sweep(s) of simulated pressure.\n",
+           static_cast<unsigned long long>(during.lazyPages), sweeps);
+    ++failures;
+  } else {
+    auto zero = true;
+    for (size_t page = kAttempts; page < kProtected - kReleased; ++page) {
+      zero = zero && !bytes[page * kPageSize] && !bytes[page * kPageSize + 100];
+    }
+    if (!zero) {
+      debugf("  a page the kernel took did not read as zero.\n");
+      ++failures;
+    }
+    if ((bytes[0] != 0x77) || (bytes[kProtected * kPageSize + 8] != 0x33)) {
+      debugf("  a page taken back was lost to the sweep.\n");
+      ++failures;
+    }
+  }
+
+  // The rest of the suite runs against a machine that is no longer short; wait for the level to say
+  // so, as purgesVolatileUnderPressure does.
+  for (int attempt = 0; attempt < kSweepAttempts; ++attempt) {
+    if ((desktop::base::systemMemoryInfo(&system) == desktop::SystemCallError::kSuccess) &&
+        (system.pressure == desktop::MemoryPressure::kNormal)) {
+      break;
+    }
+
+    timespec pause = {0, kSweepPause};
+    nanosleep(&pause, nullptr);
+  }
+
+  desktop::base::release(start, kPages * kPageSize);
+  debugf("  %zu page(s) freed lazily, taken back and taken by the sweep.\n", kPages);
+  return failures;
+}
+
 // Offering volatile memory when the system does need it.
 //
 // The kernel is told to simulate having no memory left rather than actually being emptied. Every
@@ -1261,7 +1520,7 @@ static int purgesVolatileUnderPressure() {
   //
   // It also makes the sweep skip compression, which it does below half its mark, as a real severe
   // shortage would. Compression has its own test in kernel/memory/compress_test.cpp.
-  auto shortage = before.freePages + before.cachedPages;
+  auto shortage = before.freePages + before.cachedPages + before.lazyPages;
   uint64_t restored = 0;
   if (auto told = desktop::base::systemSimulateShortage(shortage, &restored);
       told != desktop::SystemCallError::kSuccess) {
@@ -1687,7 +1946,7 @@ static int reportsEachPressureChangeOnce() {
   }
 
   // Everything the level counts as available, as in purgesVolatileUnderPressure.
-  auto shortage = before.freePages + before.cachedPages;
+  auto shortage = before.freePages + before.cachedPages + before.lazyPages;
   uint64_t restored = 0;
   if (desktop::base::systemSimulateShortage(shortage, &restored) !=
       desktop::SystemCallError::kSuccess) {
@@ -35397,7 +35656,11 @@ int main(int argc, char *argv[], char *[]) {
 
   // Last, since these drop the file cache, compress every process's memory and end a process, and
   // nothing after them should have to allow for any of that. None takes memory from anything else:
-  // the first three simulate a shortage, and endsAProcessOverItsLimit limits a process of its own.
+  // the first four simulate a shortage, and endsAProcessOverItsLimit limits a process of its own.
+  if (auto result = runTest("freesMemoryLazily", freesMemoryLazily)) {
+    return result;
+  }
+
   if (auto result = runTest("purgesVolatileUnderPressure", purgesVolatileUnderPressure)) {
     return result;
   }

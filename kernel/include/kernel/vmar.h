@@ -210,6 +210,17 @@ private:
   // range has a hole, having changed nothing.
   bool decommit(uintptr_t start, size_t size);
 
+  // Lazily frees the pages behind a fully mapped range of anonymous memory: they keep their
+  // contents until memory runs short, or until a write takes one back (lazyFreeUserPages). False if
+  // the range has a hole, and InvalidOperationException if any of it is not anonymous; either way
+  // nothing changes. See "Lazily freed memory" in kernel/memory/memory.md.
+  bool lazyFree(uintptr_t start, size_t size);
+
+  // Frees up to `wanted` lazily freed pages, from `cursor` on, and returns how many. `cursor`
+  // receives where the walk stopped: the reservation's limit if it looked at every page. Runs with
+  // the address space's region lock held.
+  size_t dropLazy(size_t wanted, uintptr_t &cursor);
+
   // Releases a range. A pageset no span shows any longer leaves this reservation's reverse map: its
   // entry moves to `unmapped`, which the caller destroys once regionLock_ is released.
   void release(uintptr_t start, size_t size, UnmappedPagesets &unmapped);
@@ -241,8 +252,9 @@ private:
   // Whether the kernel may write the present page at `page` through the direct map on a debugger's
   // behalf, giving the reservation its own copy first if it shows a copy-on-write span's shared
   // page, as a write fault would but keeping the span's permissions. Anonymous pages are already
-  // the reservation's own; a pageset span's page is only written if the span allows writing, since
-  // it is the pageset's. Called with the address space's region lock held.
+  // the reservation's own, but a lazily freed one is taken back first, as a write would take it;
+  // a pageset span's page is only written if the span allows writing, since it is the pageset's.
+  // Called with the address space's region lock held.
   bool makePrivate(uintptr_t page);
 
   // Whether a span covering `page` may currently be executed. Called with the address space's

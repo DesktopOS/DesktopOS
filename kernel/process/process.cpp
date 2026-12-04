@@ -158,6 +158,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
     into.privatePages = space->privatePages();
     into.tablePages = space->tablePages();
     into.compressedPages = space->compressedPages();
+    into.lazyPages = space->lazyPages();
     into.ownedPages = space->ownedPages();
     if (auto *account = space->account()) {
       into.pagesetPages = account->pagesetPages();

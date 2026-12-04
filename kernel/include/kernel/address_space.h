@@ -99,6 +99,13 @@ public:
   // what ending the process would free.
   uint64_t compressedBytes() const;
 
+  // Pages this address space has lazily freed (vmarLazyFree) and the kernel has not yet taken. They
+  // are still mapped and still hold their contents, but are counted in neither the resident nor the
+  // private pages, nor anything owned: they are the kernel's to take whenever it needs memory, and
+  // the program's again only when it writes one. See "Lazily freed memory" in
+  // kernel/memory/memory.md.
+  uint64_t lazyPages() const;
+
   // What this address space's process pays for beyond its own pages: the pagesets charged to it.
   // Null for the system address space, whose pagesets are the kernel's.
   MemoryAccount *account() const { return account_.get(); }
@@ -153,6 +160,13 @@ public:
                   size_t pagesetOffset, bool image);
   bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);
   bool decommitIn(Vmar &vmar, uintptr_t start, size_t size);
+  bool lazyFreeIn(Vmar &vmar, uintptr_t start, size_t size);
+
+  // Frees up to `wanted` of this address space's lazily freed pages and returns how many. Takes
+  // regionLock_ a batch at a time, so must not be called with it held. Resumes from a cursor, like
+  // compressSome, so a sweep wanting less than all of them does not keep walking the same first
+  // pages. See "Lazily freed memory" in kernel/memory/memory.md.
+  size_t dropLazy(size_t wanted);
 
   // Compresses up to `wanted` pages of this address space's own memory and returns how many frames
   // were freed. Takes regionLock_, so must not be called with it held.
@@ -351,6 +365,12 @@ private:
   void compressPage(size_t bytes);
   void decompressPage(size_t bytes);
 
+  // Pages were lazily freed (`lazy` of them, from lazyFreeUserPages, which also reports the
+  // compressed pages it freed outright), or one was taken back by a write. A lazily freed page
+  // leaves the resident and private counts, and returns to both when taken back.
+  void lazyFreed(const PageRelease &release);
+  void tookBackLazyPage();
+
   // Releases a reservation's pages and then its addresses. Called only by ~Vmar.
   void unreserve(Vmar &vmar);
 
@@ -383,9 +403,12 @@ private:
   std::atomic<uint64_t> tables_ = 0;
   std::atomic<uint64_t> compressed_ = 0;
   std::atomic<uint64_t> compressedBytes_ = 0;
+  std::atomic<uint64_t> lazy_ = 0;
 
-  // Where the next compression sweep starts. Protected by regionLock_.
+  // Where the next compression sweep starts, and the next walk for lazily freed pages. Protected by
+  // regionLock_.
   uintptr_t compressCursor_ = 0;
+  uintptr_t lazyCursor_ = 0;
 
   // Whether the destructor frees the tables. The system address space only wraps boot's tables.
   bool owned_;

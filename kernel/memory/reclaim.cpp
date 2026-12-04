@@ -19,9 +19,9 @@
 #include <kernel/trace.h>
 #include <vector>
 
-// Background pressure handling tries compression, then the reclaimable pageset list.
-// Fault-time allocation failure tries reclamation, then process termination.
-// Fixed physical pagesets are excluded. See memory.md and compression.md.
+// Background pressure handling frees lazily freed pages, then tries compression, then the
+// reclaimable pageset list. Fault-time allocation failure frees lazily freed pages and reclaims,
+// then ends a process. Fixed physical pagesets are excluded. See memory.md and compression.md.
 namespace desktop::kernel {
 
 // Declared here rather than in a header, since only this file should reach pageset.cpp's list.
@@ -114,14 +114,18 @@ const char *pressureName(MemoryPressure level) {
   }
 }
 
+// Pages the machine has or can have back at once: free pages, the cache, and lazily freed pages.
+uint64_t availablePages() { return freePageCount() + cachedPageCount() + lazyPageCount(); }
+
 // Computes the pressure level given the current one.
 //
-// Uses free memory plus the cache, since the cache can be reclaimed and a machine whose memory is
-// all cache is not short. This is an upper bound (dirty pages are counted but cannot be reclaimed
-// until collected), which is why the thresholds are set early. Rising is immediate; falling must
-// clear the current level's leave threshold, but a level that clears both thresholds at once falls
-// all the way. Memory comes back in large chunks, and stepping down one level at a time would
-// report pressure a quarter second after it ended and notify every watcher twice.
+// Uses free memory plus the cache and lazily freed pages, since both can be taken back and a
+// machine whose memory is all cache is not short. This is an upper bound (dirty pages are counted
+// but cannot be reclaimed until collected), which is why the thresholds are set early. Rising is
+// immediate; falling must clear the current level's leave threshold, but a level that clears both
+// thresholds at once falls all the way. Memory comes back in large chunks, and stepping down one
+// level at a time would report pressure a quarter second after it ended and notify every watcher
+// twice.
 MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t total) {
   if (available < total / kCriticalEnter) {
     return MemoryPressure::kCritical;
@@ -142,11 +146,11 @@ MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t tot
   return MemoryPressure::kNormal;
 }
 
-// Whether the sweep has work: free pages below the low-water mark, or free pages and the cache
-// below where the level would leave normal.
+// Whether the sweep has work: free pages below the low-water mark, or what is available below
+// where the level would leave normal.
 bool memoryShort() {
   return (shortOf(freePageCount()) < LowWater) ||
-         (shortOf(freePageCount() + cachedPageCount()) < totalPageCount() / kWarningEnter);
+         (shortOf(availablePages()) < totalPageCount() / kWarningEnter);
 }
 
 // Waits until memory is short, or returns at once if it already is.
@@ -174,7 +178,7 @@ void evaluatePressure() {
     return;
   }
 
-  auto available = shortOf(freePageCount() + cachedPageCount());
+  auto available = shortOf(availablePages());
   auto current = Level.load(std::memory_order_relaxed);
   auto next = levelFor(current, available, total);
   if (next == current) {
@@ -232,14 +236,17 @@ int reclaimThread(void *) {
 
     auto wanted = static_cast<size_t>(LowWater - free);
 
-    // Compress first, then ask the cache for what is left of the shortfall. Both share one target
-    // rather than each deciding how much to free.
+    // Lazily freed pages first, since nothing needs them; then compress, then ask the cache for
+    // what is left of the shortfall. All share one target rather than each deciding how much to
+    // free.
+    auto dropped = dropLazyPages(wanted);
     size_t shared = 0;
-    auto squeezed = compressPages(wanted, shared);
-    auto freed = reclaimPages(wanted - squeezed);
-    if (squeezed || freed) {
-      DbgPrintf("Compressed %llu anonymous page(s) and %llu pageset page(s), reclaimed %llu cache "
-                "page(s); %llu free, low-water mark %llu",
+    auto squeezed = compressPages(wanted - dropped, shared);
+    auto freed = reclaimPages(wanted - dropped - squeezed);
+    if (dropped || squeezed || freed) {
+      DbgPrintf("Freed %llu lazily freed page(s), compressed %llu anonymous page(s) and %llu "
+                "pageset page(s), reclaimed %llu cache page(s); %llu free, low-water mark %llu",
+                static_cast<unsigned long long>(dropped),
                 static_cast<unsigned long long>(squeezed - shared),
                 static_cast<unsigned long long>(shared), static_cast<unsigned long long>(freed),
                 static_cast<unsigned long long>(free), static_cast<unsigned long long>(LowWater));
@@ -348,6 +355,27 @@ bool killLargestProcess() {
   // that cannot finish does not take the faulting thread with it.
   victim->wait(kKillTimeout);
   return true;
+}
+
+size_t dropLazyPages(size_t wanted) {
+  // Every process, from the first, with no cursor kept between calls: these pages are worth nothing
+  // to any of them, so it does not matter whose go first, and a process with none costs one read.
+  size_t freed = 0;
+  uint64_t after = 0;
+  while ((freed < wanted) && lazyPageCount()) {
+    uint64_t next = 0;
+    auto space = Process::nextRunningSpace(after, next);
+    if (!space) {
+      break;
+    }
+
+    after = next;
+    if (space->lazyPages()) {
+      freed += space->dropLazy(wanted - freed);
+    }
+  }
+
+  return freed;
 }
 
 size_t compressPages(size_t wanted, size_t &fromPagesets) {

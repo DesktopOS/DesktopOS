@@ -153,6 +153,20 @@ SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t siz
 // memory's contents.
 SystemCall SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t size);
 
+// Lazily frees the pages behind a range of anonymous memory: madvise's MADV_FREE, and the reset of
+// a reservation's allocator. The pages leave the process's resident, private and owned counts at
+// once and are counted as lazily freed (ProcessMemoryInfo.lazyPages), but stay mapped with their
+// contents until the system needs memory, when it frees them before anything else. A read sees
+// either the old contents or, once the system has taken the page, zeroes. A write takes the page
+// back with whatever it held, so memory reused before the system needed it costs one fault a page
+// rather than a fresh page. See "Lazily freed memory" in kernel/memory/memory.md.
+//
+// Compressed pages in the range are freed outright. The start must be page aligned and the size may
+// be rounded up. A range with a hole is kNotFound, and one with anything but anonymous memory (a
+// pageset mapping, or a copy-on-write span) is kInvalid; either changes nothing. Needs kWrite,
+// since the memory may come to read as zero.
+SystemCall SystemCallError vmarLazyFree(VmarHandle vmar, uintptr_t start, size_t size);
+
 // Maps a pageset into a VMAR. Start and pagesetOffset must be page-aligned; size may be
 // rounded up and the range must fit. A zero start lets the kernel select an address.
 // Unallocated pageset offsets fault on access. Mappings retain the pageset and releasing

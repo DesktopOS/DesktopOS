@@ -88,6 +88,15 @@ inline SystemCallError decommit(uintptr_t start, size_t size) {
   return result != SystemCallError::kSuccess ? result : vmarDecommit(vmar, start, size);
 }
 
+// Lazily frees the pages behind memory from allocate: they keep their contents until the system
+// needs memory, and a write takes a page back. See vmarLazyFree.
+inline SystemCallError lazyFree(uintptr_t start, size_t size) {
+  VmarHandle vmar;
+  auto result = processVmar(&vmar);
+
+  return result != SystemCallError::kSuccess ? result : vmarLazyFree(vmar, start, size);
+}
+
 // Changes the protection of memory from allocate, within the protection it was allocated with.
 inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions protection) {
   VmarHandle vmar;

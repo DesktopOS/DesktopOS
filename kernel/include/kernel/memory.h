@@ -29,6 +29,11 @@ void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
 // locks: reclamation acquires address-space locks. See kernel/memory/memory.md.
 size_t reclaimPages(size_t wanted);
 
+// Frees up to `wanted` lazily freed pages, across every process, and returns how many. Tried before
+// anything else, since nothing needs what they hold. Call without holding locks: it takes address
+// space locks. See "Lazily freed memory" in kernel/memory/memory.md.
+size_t dropLazyPages(size_t wanted);
+
 // Compresses up to `wanted` pages of anonymous memory in place and returns how many frames were
 // freed. Tried before reclaiming the file cache, since compressed pages need no pager to bring them
 // back. See kernel/memory/compression.md.
@@ -185,10 +190,15 @@ struct PageTableChange {
 //
 // `owned` is the part this address space owned, which is what freeing actually returns to the
 // machine; the rest belonged to a pageset. A copy-on-write span can contain both once some pages
-// are written.
+// are written. Neither counts lazily freed pages, which have a count of their own.
 struct PageRelease {
   uint64_t pages;
   uint64_t owned;
+
+  // Lazily freed pages whose frames went back to the machine. They are owned but counted in
+  // neither field above, as the address space counts them in neither its resident nor its private
+  // pages. See "Lazily freed memory" in kernel/memory/memory.md.
+  uint64_t lazy;
 
   // Entries that referred to a compressed page rather than a frame. Counted separately because the
   // frame was already freed at compression; subtracting it from the resident count again would make
@@ -253,6 +263,30 @@ PageRelease unmapUserPages(physaddr_t root, void *address, size_t size);
 // Like freeUserPages, for a copy-on-write range containing both copied pages and pages still shared
 // from the pageset. A software bit in each entry records which, independently of its protection.
 PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
+
+// Lazily frees the anonymous pages backing [address, address + size): each resident page, kNoAccess
+// ones included, stays mapped read-only with its contents and is marked lazily freed (Pte::lazy),
+// and the range's translations are invalidated, so the next write to any of them faults. A
+// compressed page is freed outright, since nothing needs its contents. See "Lazily freed memory" in
+// kernel/memory/memory.md.
+//
+// Returns the pages newly marked in `lazy`, and the compressed pages freed in `compressed` and
+// `compressedBytes`. Pages already lazily freed are left as they are and not counted.
+PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size);
+
+// Takes back one lazily freed page that a write faulted on: the entry keeps its frame and contents,
+// loses its mark, and is given `permissions` and `cache`, the mapping's. False if the entry is not
+// a present lazily freed page.
+bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+                          MemoryCache cache);
+
+// Frees lazily freed pages in [address, address + size), in address order, until `wanted` have
+// gone: each entry is removed, the run's translations invalidated, and the frames freed, so the
+// next touch of each produces a zero page. Returns how many were freed, in `lazy`, and sets
+// `stopped` to the address after the last page examined, or the end of the range if the walk
+// reached it.
+PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_t wanted,
+                              uintptr_t &stopped);
 
 // Loads an address space if it is not already loaded. Kernel pages are global, so only the user
 // half's translations are flushed.
@@ -334,6 +368,11 @@ uint64_t reservedPageCount();
 //
 // An upper bound: dirty pages stay until the pager collects them and are not counted separately.
 uint64_t cachedPageCount();
+
+// Pages programs have lazily freed (vmarLazyFree) that the kernel has not yet taken: memory it can
+// have back at any moment, so the pressure level counts it as available, like the cache. See
+// "Lazily freed memory" in kernel/memory/memory.md.
+uint64_t lazyPageCount();
 
 // Pages the kernel holds for one use, or for all of them. Pool commits are counted by commitPages;
 // pages taken from the allocator directly are counted by whoever takes them, with countKernelPages.

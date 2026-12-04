@@ -46,6 +46,7 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .kernelDevicePages = kernelPageCount(KernelUse::kDevices),
       .reservedPages = reservedPageCount(),
       .cachedPages = cachedPageCount(),
+      .lazyPages = lazyPageCount(),
       .compressedPages = compressedPageCount(),
       .storePages = compressedStorePages(),
       .decompressions = decompressionCount(),

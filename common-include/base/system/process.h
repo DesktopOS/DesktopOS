@@ -59,6 +59,12 @@ struct ProcessMemoryInfo {
   // killer ranks by both together. See kernel/memory/compression.md.
   uint64_t compressedPages;
 
+  // Pages the process lazily freed (vmarLazyFree) that the system has not yet taken. Still mapped,
+  // but counted in none of the figures above or in ownedPages: they are the system's to take before
+  // anything else, and the process's again only if it writes one. See "Lazily freed memory" in
+  // kernel/memory/memory.md.
+  uint64_t lazyPages;
+
   // Resident and compressed pages of the pagesets charged to this process: the ones it created,
   // unless their charge moved. Counted whoever maps them, and not in residentPages unless this
   // process maps them too. See "Pageset charges" in kernel/memory/memory.md.
@@ -209,6 +215,7 @@ struct ProcessListEntry {
   uint64_t privatePages;
   uint64_t tablePages;
   uint64_t compressedPages;
+  uint64_t lazyPages;
   uint64_t pagesetPages;
   uint64_t pagesetCompressedPages;
   uint64_t ownedPages;

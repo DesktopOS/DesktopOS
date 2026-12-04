@@ -36,7 +36,9 @@ has no dedicated L1TF mitigation.
 Private anonymous and copy-on-write pages belong to one address space and can be
 found by walking its tables. `Vmar::compressSome` holds the region lock, detaches a
 small run of mappings and completes TLB invalidation before reading or freeing the
-frames. Pages that cannot be stored have their mappings restored.
+frames. Pages that cannot be stored have their mappings restored. It skips lazily freed
+pages, which the sweep frees before compressing anything; see
+[memory.md](memory.md#lazily-freed-memory).
 
 An anonymous pageset can be mapped by several address spaces. Its compression
 cannot hold the pages lock while acquiring their region locks:

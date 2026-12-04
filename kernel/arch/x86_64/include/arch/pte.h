@@ -158,6 +158,22 @@ public:
     return hardware.mCopied;
   }
 
+  // A lazily freed page: the program has said it no longer needs the contents, and the kernel may
+  // take the frame whenever memory runs short. The entry stays present and read-only, so reads go
+  // on seeing the old contents until the frame is taken, and the first write faults to take the
+  // page back. Kept on a kNoAccess page too, so a protection change in between does not lose it.
+  // See "Lazily freed memory" in kernel/memory/memory.md.
+  constexpr Pte &lazy(bool lazy) {
+    assert(present() || protectedPage());
+    hardware.mLazy = lazy;
+    return *this;
+  }
+
+  constexpr bool lazy() const {
+    assert(present() || protectedPage());
+    return hardware.mLazy;
+  }
+
   constexpr bool invalid() const { return software.mType == static_cast<uint64_t>(Type::kInvalid); }
 
   constexpr Pte &permissions(MemoryPermissions permissions) {
@@ -260,7 +276,8 @@ private:
       uint64_t mPat : 1;
       uint64_t mGlobal : 1;
       uint64_t mCopied : 1;
-      uint64_t mIgnored : 2;
+      uint64_t mLazy : 1;
+      uint64_t mIgnored : 1;
       uint64_t mPfn : 40;
       uint64_t mIgnored2 : 7;
       uint64_t mKey : 4;
@@ -272,11 +289,14 @@ private:
       uint64_t mIgnored : 61;
     } software;
 
+    // The copied and lazy bits are at the same positions as hardware.mCopied and hardware.mLazy, so
+    // both survive a page being put behind kNoAccess and brought back.
     struct {
       uint64_t mType : 3;
       uint64_t mIgnored : 6;
       uint64_t mCopied : 1;
-      uint64_t mIgnored2 : 2;
+      uint64_t mLazy : 1;
+      uint64_t mIgnored2 : 1;
       uint64_t mPfn : 40;
       uint64_t mIgnored3 : 12;
     } protectedEntry;

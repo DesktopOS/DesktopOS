@@ -219,10 +219,21 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   auto pte = findUserPte(space_->root(), address);
   auto present = pte && pte->present();
 
+  // A lazily freed page being written again. The write takes it back as it is, contents and all:
+  // until the kernel takes the frame, the page holds what the program last wrote, and a program may
+  // count on that, as an allocator reusing memory it freed does. See "Lazily freed memory" in
+  // memory.md.
+  if (present && write && pte->lazy()) {
+    if (takeBackLazyUserPage(space_->root(), address, record.permissions, record.cache)) {
+      space_->tookBackLazyPage();
+    }
+    return {FaultAnswer::Kind::kResolved};
+  }
+
   // The entry already allows the access, because another processor handled the same fault first. A
-  // read-only entry under a write does not count: it is either a copy-on-write page or a file cache
-  // page whose first write needs approval. (Mappings that forbid writing were rejected above, and
-  // anonymous memory is never mapped read-only.)
+  // read-only entry under a write does not count: it is a copy-on-write page or a file cache page
+  // whose first write needs approval. (Mappings that forbid writing were rejected above, and
+  // anonymous memory is mapped read-only only while lazily freed, which is handled above.)
   if (present && (!write || pte->writable())) {
     return {FaultAnswer::Kind::kResolved};
   }
@@ -401,6 +412,11 @@ bool Vmar::makePrivate(uintptr_t page) {
 
   switch (record.kind) {
   case Kind::kAnonymous:
+    // Taken back first, or the debugger's write could be lost when the kernel takes the frame.
+    if (pte->lazy() &&
+        takeBackLazyUserPage(space_->root(), address, record.permissions, record.cache)) {
+      space_->tookBackLazyPage();
+    }
     return true;
 
   case Kind::kPageset:
@@ -471,7 +487,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
         at += kPageSize;
         --looked;
 
-        if (!pte || !pte->present()) {
+        // A lazily freed page is left for dropLazy, which frees it without storing anything.
+        if (!pte || !pte->present() || pte->lazy()) {
           continue;
         }
 
@@ -931,6 +948,68 @@ bool Vmar::decommit(uintptr_t start, size_t size) {
 
   space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), rounded));
   return true;
+}
+
+bool Vmar::lazyFree(uintptr_t start, size_t size) {
+  auto rounded = alignUp(size, kPageSize);
+  if (!size || (rounded < size) || (start % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  if ((start < start_) || (start >= limit_) || (rounded > limit_ - start)) {
+    throw OutOfBoundsException();
+  }
+
+  // Refuse a hole, or memory that is not anonymous, before anything changes. A copy-on-write span's
+  // copied pages are this address space's too, but once taken would show the pageset's page again
+  // rather than zero, and a pageset's pages are not this address space's to give up.
+  auto limit = start + rounded;
+  auto cursor = start;
+  for (const auto &span : mappings_.within(start, limit)) {
+    if (span.start > cursor) {
+      break;
+    }
+
+    if (span.payload.kind != Kind::kAnonymous) {
+      throw InvalidOperationException();
+    }
+
+    cursor = std::min(span.limit, limit);
+  }
+
+  if (cursor != limit) {
+    return false;
+  }
+
+  space_->lazyFreed(lazyFreeUserPages(space_->root(), reinterpret_cast<void *>(start), rounded));
+  return true;
+}
+
+size_t Vmar::dropLazy(size_t wanted, uintptr_t &cursor) {
+  size_t freed = 0;
+  for (const auto &span : mappings_.within(std::max(cursor, start_), limit_)) {
+    // Only anonymous spans hold lazily freed pages; lazyFree refuses the rest.
+    if (span.payload.kind != Kind::kAnonymous) {
+      continue;
+    }
+
+    auto from = std::max(span.start, cursor);
+    if (from >= span.limit) {
+      continue;
+    }
+
+    uintptr_t stopped = span.limit;
+    freed += dropLazyUserPages(space_->root(), reinterpret_cast<void *>(from), span.limit - from,
+                               wanted - freed, stopped)
+                 .lazy;
+    cursor = stopped;
+    if (freed >= wanted) {
+      return freed;
+    }
+  }
+
+  cursor = limit_;
+  return freed;
 }
 
 void Vmar::release(uintptr_t start, size_t size, UnmappedPagesets &unmapped) {

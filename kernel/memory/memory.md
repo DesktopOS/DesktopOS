@@ -14,9 +14,10 @@ or enforced commit limit.
 fixed low-water mark of one sixteenth of free memory at reclaimer startup, it tries
 to recover the shortfall:
 
-1. Compress private anonymous pages, then eligible anonymous pagesets. Compression
+1. Free [lazily freed pages](#lazily-freed-memory), which nothing needs.
+2. Compress private anonymous pages, then eligible anonymous pagesets. Compression
    is skipped when free pages are below half the sweep's low-water mark.
-2. Reclaim pages from the reclaim list. Volatile pagesets are inserted at the front;
+3. Reclaim pages from the reclaim list. Volatile pagesets are inserted at the front;
    pager-backed cache pages are also on this list. A pageset that yields pages moves
    to the back, so subsequent passes do not always select the same one.
 
@@ -37,14 +38,15 @@ runs at its interval at least once before it waits again, so allocations that ke
 crossing the mark wake it no more often than the interval.
 
 The fault path in [address_space.cpp](address_space.cpp) differs: after allocation
-failure it tries reclamation once, then process termination once, and retries when
-those steps make progress. It does not compress. Reclamation runs after releasing
-the region lock because it can acquire locks in other address spaces.
+failure it frees lazily freed pages and reclaims once, then ends a process once, and
+retries when those steps make progress. It does not compress. Both run after releasing
+the region lock because they can acquire locks in other address spaces.
 
 `Process::largest()` selects a running user process by what ending it would free: its
 private, page-table and [charged pageset](#pageset-charges) pages, plus the storage
 its compressed pages occupy (its own and its pagesets') and its
-[kernel memory charge](#kernel-memory-charges). The faulting thread waits for victim
+[kernel memory charge](#kernel-memory-charges). Lazily freed pages are not counted, since
+the fault freed them before asking. The faulting thread waits for victim
 teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. The ranking is tested by
 [largest_test.cpp](../process/largest_test.cpp) rather than from user space, which
@@ -69,7 +71,9 @@ runaway process is already exiting).
 `ownedPages()`: private, compressed and page-table pages, and the resident and
 compressed pages of the [pagesets charged to it](#pageset-charges). That is what ending
 the process would free, nearly the figure `Process::largest()` ranks by (which counts
-compressed pages by the store they occupy). Zero, the default, means no limit.
+compressed pages by the store they occupy). Lazily freed pages are not owned: a shortage
+takes them first, and a write that takes one back counts it again. Zero, the default,
+means no limit.
 
 The limit is enforced at fault time, and only for threads running in that address
 space. A process at or over its limit is ended at its next fault by
@@ -320,9 +324,10 @@ crossed.
 
 | Count | Meaning |
 |---|---|
-| Resident pages | Pages mapped into an address space; shared pages count in each mapper |
+| Resident pages | Pages mapped into an address space, except lazily freed ones; shared pages count in each mapper |
 | Private pages | Resident pages owned by that address space, including copy-on-write copies |
 | Compressed pages/bytes | Logical pages held compressed and their charged store occupancy |
+| Lazily freed pages | Pages an address space [lazily freed](#lazily-freed-memory) that are still mapped; also kept system-wide |
 | Pageset pages | Resident and compressed pages of the pagesets charged to a process's account |
 | Owned pages | Private, compressed, table and pageset pages: what a page limit counts |
 | Kernel bytes | An estimate of the kernel memory held on a process's behalf; see above |
@@ -359,10 +364,10 @@ zeroes, for an in-memory file that shrinks; see
 [temporary files](../../services/files.md#temporary-files). The freed pages leave the
 pageset's [charge](#pageset-charges) at once.
 
-Pressure uses `free + cached` pages relative to total memory. It therefore also
-includes dirty cache pages that are not immediately reclaimable. Warning and
-critical levels have separate entry and exit thresholds to avoid rapid toggling.
-The sweep and fault-time reclamation reevaluate the level.
+Pressure uses free, cached and [lazily freed](#lazily-freed-memory) pages relative to
+total memory. It therefore also includes dirty cache pages that are not immediately
+reclaimable. Warning and critical levels have separate entry and exit thresholds to
+avoid rapid toggling. The sweep and fault-time reclamation reevaluate the level.
 
 `systemPressureObject` returns an object whose signals are the level: exactly one
 of `kSignalPressureNormal`, `kSignalPressureWarning` and `kSignalPressureCritical`.
@@ -378,6 +383,51 @@ See [compression.md](compression.md) for anonymous-page compression,
 [files.md](../../services/files.md) for cache ownership and pager locking, and
 [stats.md](../../services/stats.md) for user-visible reporting. Pressure-aware
 cache trimming, victim priorities and swap are possible extensions.
+
+## Lazily freed memory
+
+`vmarLazyFree` ([vmar.h](../../common-include/base/system/vmar.h)) gives back anonymous
+memory a program may soon use again: madvise's `MADV_FREE`, and the purge of the C library's
+heap ([library/README.md](../../library/README.md#allocation)). Each resident page in the
+range stays mapped read-only, with its contents, and its entry is marked lazily freed
+(`Pte::lazy`). Compressed pages in the range are freed outright. Nothing else is freed or
+zeroed until memory runs short:
+
+- The pages leave the address space's resident, private and owned counts at once, and are
+  counted as lazily freed instead, per process and system-wide (`lazyPages` in
+  `ProcessMemoryInfo` and `SystemMemoryInfo`). The pressure level counts them as available,
+  as it does the cache. Linux keeps `MADV_FREE` pages in a process's resident count until
+  they are taken; these leave it at once, as macOS's `MADV_FREE_REUSABLE` pages do, so a
+  process's figures show what it uses.
+- A read sees what the page held, or zeroes once the kernel has taken it.
+- A write faults and takes the page back as it is (`takeBackLazyUserPage`): it returns to
+  the resident and private counts with its contents, so memory reused before anything
+  needed it costs one fault per page rather than a zeroed page. A debugger's write through
+  `processWriteMemory` takes it back the same way first.
+- A shortage frees lazily freed pages before anything else: the sweep before compressing
+  (`dropLazyPages` in [reclaim.cpp](reclaim.cpp)), and a fault short of memory before it
+  reclaims. Each entry is removed and its frame freed once no processor can still reach it,
+  so the next touch produces a zero page.
+
+The mark survives `vmarProtect`: a lazily freed page stays read-only whatever protection
+its range is given, and a kNoAccess entry keeps the mark, so the first write still faults.
+Releasing or decommitting a range frees its lazily freed pages with the rest and stops
+counting them. Only anonymous memory can be lazily freed: a copy-on-write span's copied
+page, once taken, would show the pageset's page again rather than zero, and a pageset's
+pages are not the address space's to give up, so a range holding either is `kInvalid`.
+
+The sweep visits only address spaces with lazily freed pages, resuming from a cursor
+kept in each, and frees at most 256 pages per hold of the region lock. It walks the
+anonymous spans' tables, so its cost follows what those spans have mapped rather than
+how many of their pages are lazily freed; `Vmar::compressSome` skips the marked pages.
+
+The mark is a write protection, so a write another thread makes through a stale
+writable translation before `vmarLazyFree` has finished invalidating is lost if the page
+is taken. Only a write to memory the program is freeing can race this way.
+
+`freesMemoryLazily` in the suite covers the counts, the contents kept, a write taking a
+page back, a protection change in between, releasing, the refusals, and the sweep taking
+the rest under a simulated shortage.
 
 ## User memory
 
@@ -489,7 +539,9 @@ see.
 
 ## What reclaim is tested for
 
-`offersVolatileMemory` covers the case where nothing needs the memory: offering pages
+`freesMemoryLazily` covers [lazily freed memory](#lazily-freed-memory), including the sweep
+taking it under a simulated shortage. `offersVolatileMemory` covers the case where nothing
+needs the memory: offering pages
 moves them into the cache, and withdrawing the offer returns them unchanged.
 `purgesVolatileUnderPressure` covers the case where something does: under a simulated
 shortage it checks that the pressure level rose, that a watcher of the pressure object

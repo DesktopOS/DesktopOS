@@ -9,6 +9,7 @@
 #pragma once
 #include <arch/pte.h>
 #include <kernel/memory.h>
+#include <type_traits>
 
 namespace desktop::kernel {
 
@@ -17,8 +18,9 @@ namespace desktop::kernel {
 constexpr uintptr_t levelSpan(int level) { return uintptr_t{kPageSize} << (9 * (level - 1)); }
 
 namespace detail {
+// False once a leaf has asked to stop.
 template <typename Leaf, typename Covered>
-void walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintptr_t end,
+bool walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintptr_t end,
                    Leaf &leaf, Covered &covered) {
   auto span = levelSpan(level);
   auto first = (start > base) ? (start - base) / span : 0;
@@ -26,13 +28,19 @@ void walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintp
   for (auto index = first; index < 512; ++index) {
     auto from = base + index * span;
     if (from >= end) {
-      return;
+      return true;
     }
 
     auto &entry = table[index];
     if (level == 1) {
       if (!entry.invalid()) {
-        leaf(entry, from);
+        if constexpr (std::is_same_v<std::invoke_result_t<Leaf &, Pte &, uintptr_t>, bool>) {
+          if (!leaf(entry, from)) {
+            return false;
+          }
+        } else {
+          leaf(entry, from);
+        }
       }
       continue;
     }
@@ -42,7 +50,9 @@ void walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintp
     }
 
     auto below = static_cast<Pte *>(physicalAddressToVirtual(entry.physicalAddress()));
-    walkUserTable(below, level - 1, from, start, end, leaf, covered);
+    if (!walkUserTable(below, level - 1, from, start, end, leaf, covered)) {
+      return false;
+    }
 
     // Only tables entirely inside the range, so a caller freeing them never takes one that holds
     // anything outside it. `end - from` rather than `from + span`, which wraps for the last entry.
@@ -50,6 +60,8 @@ void walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintp
       covered(entry, below);
     }
   }
+
+  return true;
 }
 } // namespace detail
 
@@ -59,7 +71,8 @@ void walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintp
 // kUserAddressLimit.
 //
 // `leaf(Pte &entry, uintptr_t address)` is called, in address order, for each leaf entry in the
-// range that is not invalid. `covered(Pte &entry, Pte *table)` is called for each entry above the
+// range that is not invalid. A leaf returning bool ends the walk by returning false, and no table
+// is offered after that. `covered(Pte &entry, Pte *table)` is called for each entry above the
 // leaves whose table lies entirely inside the range, after that table's own entries have been
 // visited, so a table's children are offered before the table itself.
 //

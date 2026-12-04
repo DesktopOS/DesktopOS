@@ -386,16 +386,20 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
 
     auto physical = pte.physicalAddress();
     auto copied = pte.copied();
+    auto lazy = pte.lazy();
     first = std::min(first, at);
     last = at;
 
     if (permissions == MemoryPermissions::kNoAccess) {
-      pte.update(Pte(Pte::Type::kProtected, physical).copied(copied));
+      pte.update(Pte(Pte::Type::kProtected, physical).copied(copied).lazy(lazy));
       return;
     }
 
+    // A lazily freed page stays read-only whatever the protection allows, so the first write still
+    // faults and takes it back.
     auto applied = effectivePermissions(permissions, copyOnWrite, copied);
-    pte.update(Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied));
+    auto entry = Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied);
+    pte.update(lazy ? entry.readOnly().lazy(true) : entry);
   });
 
   if (first < end) {
@@ -495,13 +499,19 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
       return;
     }
 
+    // A lazily freed page is owned, but counted in neither the resident nor the private pages, so
+    // it is reported apart.
     auto owned =
         (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte.copied());
-    released.owned += owned ? 1 : 0;
+    if (pte.lazy()) {
+      ++released.lazy;
+    } else {
+      released.owned += owned ? 1 : 0;
+      ++released.pages;
+    }
 
     auto physical = pte.physicalAddress();
     pte.update(Pte(Pte::Type::kInvalid));
-    ++released.pages;
 
     if (!taken) {
       first = at;
@@ -735,6 +745,128 @@ PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
 
 PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kCopied);
+}
+
+PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+  PageRelease released = {};
+
+  // The first and last entries made read-only, which is all the invalidation needs to cover.
+  auto first = end;
+  uintptr_t last = 0;
+
+  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+    // Nothing needs a compressed page's contents, so its block goes now. The entry was already
+    // invalid to the processor, so there is nothing to invalidate.
+    if (pte.compressed()) {
+      auto handle = pte.compressedHandle();
+      pte.update(Pte(Pte::Type::kInvalid));
+      ++released.compressed;
+      released.compressedBytes += compressedBlockBytes(handle);
+      releaseCompressedPage(handle);
+      return;
+    }
+
+    if ((!pte.present() && !pte.protectedPage()) || pte.lazy()) {
+      return;
+    }
+
+    ++released.lazy;
+
+    // A kNoAccess page faults on every access already, and keeps the mark until it is unprotected.
+    if (pte.protectedPage()) {
+      pte.update(Pte(pte).lazy(true));
+      return;
+    }
+
+    pte.update(Pte(pte).readOnly().lazy(true));
+    first = std::min(first, at);
+    last = at;
+  });
+
+  // Before returning, so every write the program makes after the call faults. One that another of
+  // its threads makes through a stale translation before this completes is a write to memory it is
+  // freeing, and is lost if the page is taken.
+  if (first < end) {
+    invalidateUserTlbRange(root, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
+  }
+
+  return released;
+}
+
+bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+                          MemoryCache cache) {
+  auto pte = findUserPte(root, address);
+  if (!pte || !pte->present() || !pte->lazy()) {
+    return false;
+  }
+
+  // No invalidation: the entry only gains write access. Another processor still holding the
+  // read-only translation faults on a write, finds the entry allowing it, and returns, and the
+  // fault drops that translation.
+  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache).user(true));
+  return true;
+}
+
+PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_t wanted,
+                              uintptr_t &stopped) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+  PageRelease released = {};
+  stopped = end;
+
+  // As in releaseUserPages: a frame is freed only once no processor can still reach it.
+  uintptr_t first = 0;
+  uintptr_t last = 0;
+  physaddr_t owing[kReleaseBatch];
+  size_t owingCount = 0;
+  size_t invalidating = 0;
+
+  auto retire = [&]() {
+    if (invalidating) {
+      invalidateUserTlbRange(root, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
+    }
+
+    for (size_t i = 0; i < owingCount; ++i) {
+      freePage(owing[i]);
+    }
+
+    released.lazy += owingCount;
+    owingCount = 0;
+    invalidating = 0;
+  };
+
+  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+    if (released.lazy + owingCount >= wanted) {
+      stopped = at;
+      return false;
+    }
+
+    if (pte.compressed() || (!pte.present() && !pte.protectedPage()) || !pte.lazy()) {
+      return true;
+    }
+
+    // A kNoAccess page has no translation to invalidate; it was invalidated when it was protected.
+    if (pte.present()) {
+      if (!invalidating) {
+        first = at;
+      }
+      last = at;
+      ++invalidating;
+    }
+
+    owing[owingCount++] = pte.physicalAddress();
+    pte.update(Pte(Pte::Type::kInvalid));
+    if (owingCount == kReleaseBatch) {
+      retire();
+    }
+
+    return true;
+  });
+
+  retire();
+  return released;
 }
 
 // Frees an address space: every user page, every table leading to one, and the level 4 table. Only

@@ -404,4 +404,32 @@ SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t size) {
 
   return SystemCallError::kSuccess;
 }
+
+SystemCallError vmarLazyFree(VmarHandle vmar, uintptr_t start, size_t size) {
+  auto slot = slotOf(vmar);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  VmarRights rights;
+  auto reservation = currentProcess()->handles().lookup<Vmar>(slot, rights);
+  if (!reservation) {
+    return SystemCallError::kBadFile;
+  }
+
+  // As vmarDecommit: the memory may come to read as zero.
+  if (!hasRights(rights, VmarRights::kWrite)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  if (!reservation->space().lazyFreeIn(*reservation, start, size)) {
+    return SystemCallError::kNotFound;
+  }
+
+  return SystemCallError::kSuccess;
+}
 } // namespace desktop::kernel::syscall

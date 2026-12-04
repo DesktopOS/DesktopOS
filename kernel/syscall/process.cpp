@@ -262,6 +262,7 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
       .privatePages = targetSpace->privatePages(),
       .tablePages = targetSpace->tablePages(),
       .compressedPages = targetSpace->compressedPages(),
+      .lazyPages = targetSpace->lazyPages(),
       .ownedPages = targetSpace->ownedPages(),
       .pageLimit = targetSpace->pageLimit(),
   };

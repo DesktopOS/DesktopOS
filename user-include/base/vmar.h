@@ -89,6 +89,9 @@ public:
   // vmarDecommit.
   void decommit(uintptr_t start, size_t size) const { check(vmarDecommit(handle_, start, size)); }
 
+  // Lazily frees the pages behind a range of anonymous memory. See vmarLazyFree.
+  void lazyFree(uintptr_t start, size_t size) const { check(vmarLazyFree(handle_, start, size)); }
+
   // Maps a pageset into the reservation and returns the address. The protection is also the
   // ceiling. `options` is kVmarImage or zero; see vmarMap.
   //

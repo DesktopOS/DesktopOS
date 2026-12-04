@@ -60,6 +60,12 @@ struct SystemMemoryInfo {
   // until the pager collects them and are not counted separately.
   uint64_t cachedPages;
 
+  // Pages programs have lazily freed (vmarLazyFree) that the system has not yet taken: free in all
+  // but name, since the system takes them before anything else when it needs memory. Like the
+  // cache, the pressure level counts them as available. See "Lazily freed memory" in
+  // kernel/memory/memory.md.
+  uint64_t lazyPages;
+
   // Logical pages held compressed (anonymous memory that could not be dropped because nothing could
   // refetch it), and the physical pages holding them. Their ratio shows whether compression is
   // paying for itself; see kernel/memory/compression.md.
@@ -71,8 +77,8 @@ struct SystemMemoryInfo {
   // compressing means paying for the same pages twice.
   uint64_t decompressions;
 
-  // Memory pressure level, measured from free memory plus the cache. See the enumeration for what
-  // programs should do at each level.
+  // Memory pressure level, measured from free memory plus the cache and lazily freed pages. See the
+  // enumeration for what programs should do at each level.
   MemoryPressure pressure;
 
   // Page faults since boot that had to reclaim from the file cache before they could be satisfied.

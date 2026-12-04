@@ -8,6 +8,8 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -26,6 +28,12 @@ namespace desktop::kernel {
 static_assert(kUserImageLimit == kUserAddressLimit);
 
 static AddressSpace *SystemAddressSpace;
+
+// Every address space's lazily freed pages together, for the pressure level and the sweep, which
+// would otherwise have to ask each process.
+static std::atomic<uint64_t> LazyPages;
+
+uint64_t lazyPageCount() { return LazyPages.load(std::memory_order_relaxed); }
 
 // Pages examined per sweep of one address space, whether or not they are compressed.
 //
@@ -49,6 +57,10 @@ AddressSpace::~AddressSpace() {
   // translate through freed pages that the next allocation zeroes.
   abandonAddressSpace(root_, SystemAddressSpace->root());
 
+  // Every reservation released its pages as it went, lazily freed ones included, so this is zero
+  // unless a page outside the reservations was somehow marked.
+  LazyPages.fetch_sub(lazy_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+
   destroyUserAddressSpace(root_);
 }
 
@@ -66,6 +78,26 @@ void AddressSpace::removePages(const PageRelease &release) {
   compressed_.fetch_sub(release.compressed, std::memory_order_relaxed);
   compressedBytes_.fetch_sub(release.compressedBytes, std::memory_order_relaxed);
   tables_.fetch_sub(release.tables, std::memory_order_relaxed);
+  if (release.lazy) {
+    lazy_.fetch_sub(release.lazy, std::memory_order_relaxed);
+    LazyPages.fetch_sub(release.lazy, std::memory_order_relaxed);
+  }
+}
+
+void AddressSpace::lazyFreed(const PageRelease &release) {
+  resident_.fetch_sub(release.lazy, std::memory_order_relaxed);
+  private_.fetch_sub(release.lazy, std::memory_order_relaxed);
+  lazy_.fetch_add(release.lazy, std::memory_order_relaxed);
+  LazyPages.fetch_add(release.lazy, std::memory_order_relaxed);
+  compressed_.fetch_sub(release.compressed, std::memory_order_relaxed);
+  compressedBytes_.fetch_sub(release.compressedBytes, std::memory_order_relaxed);
+}
+
+void AddressSpace::tookBackLazyPage() {
+  resident_.fetch_add(1, std::memory_order_relaxed);
+  private_.fetch_add(1, std::memory_order_relaxed);
+  lazy_.fetch_sub(1, std::memory_order_relaxed);
+  LazyPages.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void AddressSpace::adoptPage() { private_.fetch_add(1, std::memory_order_relaxed); }
@@ -97,6 +129,8 @@ uint64_t AddressSpace::compressedPages() const {
 uint64_t AddressSpace::compressedBytes() const {
   return compressedBytes_.load(std::memory_order_relaxed);
 }
+
+uint64_t AddressSpace::lazyPages() const { return lazy_.load(std::memory_order_relaxed); }
 
 void AddressSpace::setPageLimit(uint64_t pages) {
   pageLimit_.store(pages, std::memory_order_relaxed);
@@ -464,8 +498,8 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     return {false, SystemCallError::kNoMemory};
   }
 
-  // Pages reclaimed per shortage: enough to cover this fault's run and the ones right behind it, so
-  // a burst sweeps once rather than once per page.
+  // Pages freed per shortage: enough to cover this fault's run and the ones right behind it, so a
+  // burst sweeps once rather than once per page.
   constexpr size_t kFaultReclaim = 64;
 
   // One sweep and one kill, each tried once. A fault still short after reclaiming everything and
@@ -473,13 +507,17 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   auto swept = false;
   auto killed = false;
 
-  // Reclaims from the file cache and returns whether anything was freed. Called from inside the
-  // handlers below: reclaimPages takes address space locks, so it must not run under regionLock_,
-  // which has been released by the time a handler runs.
+  // Frees lazily freed pages, then reclaims from the file cache for the rest, and returns whether
+  // anything was freed. Called from inside the handlers below: both take address space locks, so
+  // they must not run under regionLock_, which has been released by the time a handler runs.
   auto sweep = [&swept, &killed]() {
     if (!swept) {
       swept = true;
-      if (reclaimPages(kFaultReclaim)) {
+      auto freed = dropLazyPages(kFaultReclaim);
+      if (freed < kFaultReclaim) {
+        freed += reclaimPages(kFaultReclaim - freed);
+      }
+      if (freed) {
         countFaultReclaim();
         return true;
       }
@@ -576,6 +614,50 @@ bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
 bool AddressSpace::decommitIn(Vmar &vmar, uintptr_t start, size_t size) {
   Spinlock::Region lock(regionLock_);
   return vmar.decommit(start, size);
+}
+
+bool AddressSpace::lazyFreeIn(Vmar &vmar, uintptr_t start, size_t size) {
+  Spinlock::Region lock(regionLock_);
+  return vmar.lazyFree(start, size);
+}
+
+size_t AddressSpace::dropLazy(size_t wanted) {
+  // Pages freed per hold of the region lock. Each batch is 256 frees and eight invalidations at
+  // most, so a fault in this process waits no longer than a release of a megabyte would make it.
+  constexpr size_t kDropBatch = 256;
+
+  // Past the end twice means every reservation was looked at from the start at least once: the
+  // count may be ahead of what the walk can find while a release is under way.
+  size_t freed = 0;
+  int wraps = 0;
+  while ((freed < wanted) && lazyPages() && (wraps < 2)) {
+    size_t batch = std::min(wanted - freed, kDropBatch);
+    size_t got = 0;
+    auto reachedEnd = true;
+
+    {
+      Spinlock::Region lock(regionLock_);
+      for (const auto &region : regions_.within(lazyCursor_, regions_.limit())) {
+        got += region.payload->dropLazy(batch - got, lazyCursor_);
+        if (got >= batch) {
+          reachedEnd = false;
+          break;
+        }
+      }
+
+      if (reachedEnd) {
+        lazyCursor_ = 0;
+        ++wraps;
+      }
+
+      lazy_.fetch_sub(got, std::memory_order_relaxed);
+      LazyPages.fetch_sub(got, std::memory_order_relaxed);
+    }
+
+    freed += got;
+  }
+
+  return freed;
 }
 
 size_t AddressSpace::compressSome(size_t wanted) {
