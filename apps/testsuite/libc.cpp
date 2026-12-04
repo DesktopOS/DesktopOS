@@ -25,16 +25,22 @@
 #include <time.h>
 #include <unistd.h>
 #include <utility>
+#include <vector>
+
+// mimalloc's, which the C library exports: frees the calling thread's empty heap pages and, with
+// `force`, purges every freed range at once rather than after the purge delay.
+extern "C" void mi_collect(bool force);
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
-// released, resource limits, fdatasync, thread names, backtraces, calls whose results programs
-// probe, option parsing, thread-specific values at thread exit, temporary names, and comparing
-// strings ignoring case.
+// released, that freed heap memory goes back to the system, resource limits, fdatasync, thread
+// names, backtraces, calls whose results programs probe, option parsing, thread-specific values at
+// thread exit, temporary names, and comparing strings ignoring case.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
 int useThreadRelease();
+int useHeapRelease();
 int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
@@ -457,6 +463,75 @@ int useThreadRelease() {
   }
 
   pthread_attr_destroy(&detached);
+  return checks.failures;
+}
+
+// Freed heap memory goes back to the system: a range of 1 MiB or more as it is freed, and smaller
+// pages at the allocator's next collect, here forced rather than waiting for its purge delay. Each
+// phase touches every page it allocates, frees it all, and checks the process's private pages fall
+// back to within a few of where they started.
+int useHeapRelease() {
+  Checks checks{"Heap release"};
+  constexpr size_t kLargeBlock = 4 << 20;
+  constexpr int kLargeBlocks = 8;
+  constexpr size_t kSmallBlock = 256;
+  constexpr size_t kSmallBytes = 32 << 20;
+  constexpr uint64_t kTouched = kLargeBlocks * kLargeBlock / kPageSize;
+  // The allocator's own bookkeeping, and whatever else the process does meanwhile, varies by a few
+  // dozen pages; a kept phase would be thousands.
+  constexpr int64_t kSlack = 128;
+
+  auto touch = [](void *block, size_t size) {
+    auto *bytes = static_cast<volatile char *>(block);
+    for (size_t at = 0; at < size; at += kPageSize) {
+      bytes[at] = 1;
+    }
+  };
+
+  auto before = privatePages();
+  std::vector<void *> blocks;
+  for (int i = 0; i < kLargeBlocks; ++i) {
+    auto *block = malloc(kLargeBlock);
+    if (!checks.check(block != nullptr, "malloc of a large block failed")) {
+      break;
+    }
+    touch(block, kLargeBlock);
+    blocks.push_back(block);
+  }
+  auto grown = static_cast<int64_t>(privatePages() - before);
+  checks.check(grown >= static_cast<int64_t>(kTouched) - kSlack,
+               "touching large blocks did not add private pages");
+  for (auto *block : blocks) {
+    free(block);
+  }
+  blocks.clear();
+  auto kept = static_cast<int64_t>(privatePages() - before);
+  if (!checks.check(kept < kSlack, "freed large blocks were not returned at once")) {
+    base::logError("Heap release: %lld of %lld pages kept after freeing large blocks.",
+                   static_cast<long long>(kept), static_cast<long long>(grown));
+  }
+
+  before = privatePages();
+  blocks.reserve(kSmallBytes / kSmallBlock);
+  for (size_t i = 0; i < kSmallBytes / kSmallBlock; ++i) {
+    auto *block = malloc(kSmallBlock);
+    if (!checks.check(block != nullptr, "malloc of a small block failed")) {
+      break;
+    }
+    memset(block, 1, kSmallBlock);
+    blocks.push_back(block);
+  }
+  grown = static_cast<int64_t>(privatePages() - before);
+  for (auto *block : blocks) {
+    free(block);
+  }
+  std::vector<void *>().swap(blocks);
+  mi_collect(true);
+  kept = static_cast<int64_t>(privatePages() - before);
+  if (!checks.check(kept < kSlack, "freed small blocks were not returned by a collect")) {
+    base::logError("Heap release: %lld of %lld pages kept after freeing small blocks.",
+                   static_cast<long long>(kept), static_cast<long long>(grown));
+  }
   return checks.failures;
 }
 

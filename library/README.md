@@ -125,7 +125,16 @@ rewritten where this system has no POSIX equivalent underneath
   `toupper` do, so a byte that is not a whole character, as any above 0x7f is in UTF-8, is its own
   case, and `strcasecmp`, `strncasecmp` and `strcasecmp_l` order it by its value.
 - **Allocation.** `malloc` and its relatives are mimalloc, with a
-  [sample of allocations](guarded-allocation.md) taken from guarded memory instead.
+  [sample of allocations](guarded-allocation.md) taken from guarded memory instead. Freed memory
+  goes back to the system through `vmarDecommit` ([mimalloc_prim.c](base/mlibc/mimalloc_prim.c)):
+  a freed range of 1 MiB or more at once, as the Windows heap frees its blocks of about that size,
+  and a smaller one at mimalloc's first collect after its purge delay of four seconds. A collect
+  runs every 10,000 allocations that take mimalloc's slow path, so in a process that goes idle,
+  smaller ranges freed just before it stays private until it allocates again. Code that frees and
+  allocates a buffer of 1 MiB or more every frame faults its pages back in each time; keep such a
+  buffer instead. The C library's startup starts mimalloc ([dynamic.cpp](base/mlibc/dynamic.cpp)),
+  without which it treats the process as still loading and returns nothing. The suite's
+  `useHeapRelease` checks both kinds of range go back.
 - **Memory and string functions.** `memcpy`, `memmove`, `memset`, `memcmp`, `memchr` and `strlen`
   are llvm-libc's, the kernel's too, which choose for the architecture with vector registers and
   overlapping loads and stores, in place of mlibc's portable ones, which go a byte or a word at a

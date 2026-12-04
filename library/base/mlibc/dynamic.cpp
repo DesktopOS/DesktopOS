@@ -78,6 +78,10 @@ extern "C" {
 
 extern "C" void __desktop_guardedHeapStart(char **environment);
 
+// mimalloc's start, which its own platforms run from a constructor or DllMain. Until it runs,
+// mimalloc treats the process as still loading and gives no freed memory back to the system.
+extern "C" void _mi_auto_process_init(void);
+
 // Thread storage is owned by libbase so runtime opens and thread startup share one registry.
 Tcb *__rtld_allocateTcb() { return static_cast<Tcb *>(__desktop_allocateTcb()); }
 
@@ -232,6 +236,10 @@ void __dlapi_exit() {}
 
   tcb->tid = static_cast<int>(self.id);
   mlibc::tcb_available_flag = true;
+
+  // Once the thread has its ID, which mimalloc's thread-local heap is keyed by, and before any
+  // constructor allocates.
+  _mi_auto_process_init();
 
   // Now that the control block exists, and before any constructor allocates. The environment is
   // read from the entry stack, past the arguments.

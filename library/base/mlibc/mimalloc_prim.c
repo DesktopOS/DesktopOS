@@ -8,6 +8,7 @@ enum { kPageSize = 4096 };
 
 extern long __desktop_mimalloc_allocate(uintptr_t requested, size_t size, uintptr_t *address);
 extern long __desktop_mimalloc_release(uintptr_t address, size_t size);
+extern long __desktop_mimalloc_decommit(uintptr_t address, size_t size);
 extern uint64_t __desktop_mimalloc_clock_millis(void);
 extern void __desktop_mimalloc_stderr(const char *message, size_t length);
 extern void __desktop_mimalloc_yield(void);
@@ -26,8 +27,13 @@ void _mi_prim_mem_init(mi_os_mem_config_t *config) {
   config->has_partial_free = true;
   config->has_virtual_reserve = false;
   config->has_transparent_huge_pages = false;
-  mi_option_set(mi_option_purge_delay, -1);
   mi_option_disable(mi_option_allow_large_os_pages);
+
+  // A freed range of 1 MiB or more, a large page or a large allocation, goes back to the system at
+  // once, as the Windows heap frees its blocks of about that size. Smaller ones wait for mimalloc's
+  // purge delay and go at its next collect, which runs every 10,000 allocations that take its slow
+  // path, so in an idle process they would wait indefinitely. See library/README.md, Allocation.
+  mi_option_set(mi_option_arena_purge_immediate_size, 1024);
 }
 
 int _mi_prim_free(void *address, size_t size) {
@@ -89,17 +95,18 @@ int _mi_prim_commit(void *address, size_t size, bool *is_zero) {
   return 0;
 }
 
+// Purging memory mimalloc no longer uses gives its pages back to the system, so a process's heap
+// shrinks after a peak rather than staying at it. A decommitted range stays allocated and reads as
+// zero when next touched, as MADV_DONTNEED leaves it in upstream's Unix primitives, so it needs no
+// recommitting.
 int _mi_prim_decommit(void *address, size_t size, bool *needs_recommit) {
-  (void)address;
-  (void)size;
   *needs_recommit = false;
-  return ENOSYS;
+  return (int)__desktop_mimalloc_decommit((uintptr_t)address, size);
 }
 
+// There is no lazy discard, which MADV_FREE gives elsewhere, so a reset frees the pages at once.
 int _mi_prim_reset(void *address, size_t size) {
-  (void)address;
-  (void)size;
-  return ENOSYS;
+  return (int)__desktop_mimalloc_decommit((uintptr_t)address, size);
 }
 
 int _mi_prim_reuse(void *address, size_t size) {

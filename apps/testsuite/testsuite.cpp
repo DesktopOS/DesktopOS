@@ -218,6 +218,7 @@ int testLocalSockets();
 int useStackBounds();
 int useStackRelease();
 int useThreadRelease();
+int useHeapRelease();
 int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
@@ -34511,6 +34512,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useThreadRelease", desktop::useThreadRelease)) {
+    return result;
+  }
+
+  if (auto result = runTest("useHeapRelease", desktop::useHeapRelease)) {
     return result;
   }
 
