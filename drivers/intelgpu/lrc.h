@@ -70,6 +70,9 @@ inline constexpr unsigned kTimestampUpper = 0x25;
 inline constexpr unsigned kAsid = 0x2f;
 inline constexpr unsigned kPdp0Upper = 0x31;
 inline constexpr unsigned kPdp0Lower = 0x33;
+// What the workaround batch stores in the context's timestamp while the context runs
+// (XE_LRC_CTX_TIMESTAMP_ACTIVE's low half; its high half is 0).
+inline constexpr uint32_t kContextActive = 1;
 
 // Offsets xe gives in the status page's driver-defined part.
 inline constexpr uint32_t kFlushScratch = 0x34 * 4; // LRC_PPHWSP_FLUSH_INVAL_SCRATCH_ADDR

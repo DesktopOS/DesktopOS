@@ -414,7 +414,7 @@ laptop.
   sequence number, and the user interrupt, which wakes whoever waits on the queue. Its ring holds
   up to 55 jobs.
 - A queue is retired by disabling its scheduling and deregistering it, each answered by the GuC.
-  Contexts the GuC reset ([Hangs](#hangs)), or whose memory access it refused, are lost and take
+  Contexts that hung ([Hangs](#hangs)), or whose memory access the GuC refused, are lost and take
   no more jobs.
 - Each class's default context is the first engine's context after running the class's context
   settings (`emit_wa_job`: masked and whole registers by one `MI_LOAD_REGISTER_IMM`, the others
@@ -426,9 +426,47 @@ VM runs them through the VM's page tables.
 
 ### Hangs
 
-A context that does not give up its engine within its preemption timeout (640 ms) is reset by the
-GuC: it resets the engine, puts back the engine's other contexts and tells the driver
-(`CONTEXT_RESET`), which loses the context. Just before, it captures registers, as it does for xe:
+A job that does not finish loses its queue, and with it the context it ran in, three ways
+([submission.cpp](submission.cpp), [gpu.cpp](gpu.cpp)); each is logged with the queue's owner:
+
+- **The GuC** resets a context that does not give up its engine within its preemption timeout
+  (640 ms) when another context wants it: it resets the engine, puts back the engine's other
+  contexts and tells the driver (`CONTEXT_RESET`).
+- **The job timeout** is xe's 5 s (`job_timeout_ms`). While any queue holds unfinished jobs, a
+  watchdog looks each second, and checks a queue once the same job has been its oldest for 5 s,
+  then every 5 s, as xe's `check_timeout` does. The job has hung if the context's timestamp has
+  not moved since the last check, or it has run for the timeout, less 5% (the timestamp the job
+  stored as it started, against the context's: the image's, or the engine's `RING_CTX_TIMESTAMP`
+  while the context runs). A client's hung queue is lost: the driver logs the engine's registers
+  as it reads them then (the instance list below), and has the GuC disable the context's
+  scheduling with a preemption timeout of 1 us, so the GuC preempts it at once or resets the
+  engine. A job the GuC has not started, a hung job of the driver's own, or a GuC that does not
+  answer within 5 s needs a GT reset.
+- **A GT reset** (`xe_gt_reset`) also follows when the GuC says it could not reset an engine
+  (`ENGINE_FAILURE_NOTIFICATION`), posts a crash dump or takes an exception. The GuC's log is
+  dumped, clients are held, every queue's registration with the GuC is forgotten and those with
+  unfinished jobs are lost, and `GDRST` resets the whole GT (`GRDOM_FULL`) with every domain awake.
+  The GT is then brought back as at start: the PAT, the GT set up again with the same status
+  pages, the GuC's full load (on the media GT with the HuC uploaded and authenticated), the
+  default contexts given back, its configuration, SLPC and RC6, and a batch run on each engine.
+  The queues left start at their ring's tail and register again with their next job. The display
+  goes on throughout. A reset during a compression clear loses the copy engine's queue, so nothing
+  is compressed afterwards ([Compression](#compression)). A GT that does not come back, or more
+  than eight GT resets in a minute, stops the driver serving clients, which move on as to the CPU.
+
+A program whose work hangs more than three times in a minute, counting the GuC's resets and the
+job timeout, is no longer served; the AMD driver has the same limits. A GT reset blames no program,
+since a client's hang that leads to one was counted already.
+
+[gpuhang](../../apps/gpu/gpuhang.cpp) hangs the GPU as a client can: `loop` runs a batch on rcs0
+that jumps to itself after an `MI_ARB_CHECK`, which the job timeout takes off; `spin` the same
+without the check, which cannot be preempted, so the GuC resets rcs0 to stop it; and `fault`
+writes where its VM, which has no scratch page, maps nothing. It reports when its context was
+lost, whether its queue was banned, and whether a new context's work then runs on rcs0 and vcs0.
+None of these has run on the laptop. Nothing a client is known to do needs a GT reset, so that
+has run nowhere.
+
+As the GuC resets a context it captures registers, as it does for xe:
 
 - The ADS lists what it captures, xe's lists for graphics 30 ([capture.cpp](capture.cpp)):
   `FORCEWAKE_GT` for the GT; `RCU_MODE` for render and compute and `SFC_DONE` for video
@@ -524,8 +562,8 @@ the device is also `gpu/N` (its manifest `presents` `gpu`), and a client's conte
   are done when answered.
 - Queues take timelines from 1 to 62, the lowest free; 63 is presenting's. A job completes on its
   timeline once its finishing sequence number has passed, which the driver checks after each of the GPU's
-  interrupts. A queue the GuC reset is banned, in the shared header as well, and its context is
-  lost.
+  interrupts. A queue that hung or faulted ([Hangs](#hangs)) is banned, in the shared header as
+  well, and its context is lost. A job submitted while a GT is being reset waits until it is back.
 - Destroying a queue, or closing its context, waits up to 5 seconds for its jobs before the GuC
   forgets its context. Closing then takes down the VMs and the buffers no other context holds.
 
@@ -680,9 +718,8 @@ authenticated by the GuC, and vainfo succeeds with
 
 ## Limitations
 
-- Mappings are 4 KiB pages, without 64 KiB or huge pages. A hung context is reset by the GuC and
-  lost; the driver does not reset an engine or the GT itself, so a hang the GuC cannot recover
-  from leaves the GT unusable until the driver restarts.
+- Mappings are 4 KiB pages, without 64 KiB or huge pages.
+- The GT reset has not run ([Hangs](#hangs)). The driver resets an engine only through the GuC.
 - The GSC's firmware is not loaded, so there is no protected content, HDCP or GSC engine for
   clients ([The HuC](#the-huc)).
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the

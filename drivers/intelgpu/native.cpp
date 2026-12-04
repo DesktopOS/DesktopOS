@@ -1005,8 +1005,14 @@ base::Async<int> XeContext::exec(const uint8_t *command, uint32_t timeline,
     submitted = sequence;
     co_return 0;
   }
-  while (!queue.hasRoom() && !queue.lost() && !lost_) {
-    co_await backend_.device().retired;
+  // Room may come as a GT reset holds the device, which submits nothing until the GT is back.
+  auto &device = backend_.device();
+  while ((!queue.hasRoom() || device.held) && !queue.lost() && !lost_) {
+    if (device.held) {
+      co_await device.untilAwake();
+    } else {
+      co_await device.retired;
+    }
   }
   auto seqno = queue.submit(request.address);
   if (!seqno) {

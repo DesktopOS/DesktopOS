@@ -58,6 +58,7 @@ base::Async<bool> Huc::transfer() {
 }
 
 base::Async<bool> Huc::authenticate(Guc &guc) {
+  running_ = false;
   if (!(co_await guc.authenticateHuc(image_->ggtt() + firmware_.signatureOffset()))) {
     co_return false;
   }

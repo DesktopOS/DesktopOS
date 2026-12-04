@@ -88,7 +88,17 @@ private:
   void readHucFirmware();
   base::Async<bool> loadMinimal(Gt &gt, Guc &guc);
   base::Async<bool> loadFull(Gt &gt, Guc &guc);
+  base::Async<bool> loadGuc(Gt &gt, Guc &guc);
   bool setUp(Gt &gt);
+  // A client's work hung on a GT: counted against its program, which is no longer served after
+  // more than kHangLimit hangs in kHangWindow.
+  void hung(const std::string &application);
+  // Starts GT `index`'s reset unless one is under way or the GPU is no longer served.
+  void requestReset(unsigned index, std::string why);
+  base::Task recover(unsigned index, std::string why);
+  base::Async<bool> resetGt(unsigned index);
+  // Every client's context lost and no more made, after logging why.
+  void stopServing(const char *why);
   bool readFacts(Gt &gt);
   void enableEngineInterrupts(Gt &gt);
   base::Async<bool> checkVm();
@@ -134,8 +144,20 @@ private:
   std::unique_ptr<gpuservice::Device> service_;
   std::unique_ptr<XeBackend> backend_;
   std::unique_ptr<gpuservice::Server> server_;
-  // Each engine's hardware status page, which RING_HWS_PGA names.
-  std::vector<std::unique_ptr<Buffer>> statusPages_;
+  // Each GT's engines' hardware status pages, which RING_HWS_PGA names, in the setup's order.
+  std::array<std::vector<std::unique_ptr<Buffer>>, 2> statusPages_;
+  // The hangs of the last kHangWindow: when, the program whose work hung (empty for a GT reset no
+  // program is blamed for) and whether it was a GT reset; each GT's reset under way; how many GTs
+  // are being reset, which holds the clients; and how many GT resets there have been.
+  struct Hang {
+    base::MonotonicClock::time_point at;
+    std::string application;
+    bool reset = false;
+  };
+  std::vector<Hang> hangs_;
+  std::array<bool, 2> resetting_{};
+  unsigned holding_ = 0;
+  uint64_t resetCount_ = 0;
   unsigned loggedEngineInterrupts_ = 0;
   // Each GT's sleep counter (gt::kRc6Residency, kMediaMc6Residency) as powerReport last read it,
   // first when clients were first served.

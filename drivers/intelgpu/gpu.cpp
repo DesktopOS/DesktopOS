@@ -40,6 +40,16 @@ constexpr unsigned kMediaVersion = 3002;
 
 // How many unexpected engine interrupts are logged.
 constexpr unsigned kLoggedEngineInterrupts = 16;
+
+// How many times within kHangWindow one program's work may hang, whether the GuC reset its context
+// or the driver took it off its engine, before the driver stops serving it, so a client that hangs
+// the GPU again at once cannot keep it busy recovering; and how many GT resets the GPU may need in
+// it before the driver stops serving every client. The AMD driver's limits.
+constexpr size_t kHangLimit = 3;
+constexpr size_t kResetLimit = 8;
+constexpr auto kHangWindow = std::chrono::seconds(60);
+// How long GDRST's full reset may take (do_gt_reset).
+constexpr auto kGtResetTimeout = std::chrono::milliseconds(5);
 // The command-line option that keeps clients from compressing.
 constexpr const char *kCompressionOption = "intelgpu.compression";
 
@@ -210,6 +220,13 @@ base::Async<bool> Gpu::start() {
   server_->onPowerSample(
       [this](::Gpu::PowerSampleResults::Builder results) { powerSample(results); });
   server_->onPowerReport([this] { return powerReport(); });
+  for (unsigned index = 0; index < 2; ++index) {
+    submissions_[index]->onHang = [this](const std::string &application) { hung(application); };
+    submissions_[index]->onResetNeeded = [this, index](std::string why) {
+      requestReset(index, std::move(why));
+    };
+    gucs()[index]->onFailure = [this, index](const char *what) { requestReset(index, what); };
+  }
   base::logInfo("GPU: serving the xe native context; each client's context may hold %llu MB of "
                 "system memory.",
                 static_cast<unsigned long long>(backend_->memoryLimit() >> 20));
@@ -625,33 +642,136 @@ base::Async<bool> Gpu::loadFull(Gt &gt, Guc &guc) {
   if (!gt.wake(Gt::kDomainGt)) {
     co_return false;
   }
-  bool done = readFacts(gt) && setUp(gt);
+  bool done = readFacts(gt) && setUp(gt) && (co_await loadGuc(gt, guc));
+  gt.release(Gt::kDomainGt);
+  if (done) {
+    done = co_await submissions_[gt.media() ? 1 : 0]->checkEngines();
+  }
+  co_return done;
+}
+
+// xe_uc_load_hw with every domain awake, the GT set up: the GuC's full load, with the HuC uploaded
+// on the media GT, its communication, the default contexts recorded the first time and given to it
+// again after a reset, its configuration, SLPC and RC6, and the HuC authenticated.
+base::Async<bool> Gpu::loadGuc(Gt &gt, Guc &guc) {
   auto index = gt.media() ? 1 : 0;
   auto domains = allDomains(setups_[index]);
-  if (done) {
-    done = gt.wake(domains);
-    if (done) {
-      auto *huc = gt.media() ? huc_.get() : nullptr;
-      bool hucUploaded = false;
-      done = (co_await guc.loadFull(facts_[index], setups_[index], huc, hucUploaded)) &&
-             (co_await guc.enableCommunication());
-      if (done) {
-        submissions_[index] =
-            std::make_unique<Submission>(executor_, gt, guc, memory_, setups_[index]);
-        done = (co_await submissions_[index]->recordDefaultContexts()) &&
-               (co_await guc.configure()) && (co_await guc.startPowerManagement());
-      }
-      if (done && hucUploaded && !(co_await huc->authenticate(guc))) {
-        base::logWarning("GPU: going on without the HuC.");
-      }
-      gt.release(domains);
-    }
+  if (!gt.wake(domains)) {
+    co_return false;
   }
-  gt.release(Gt::kDomainGt);
+  auto *huc = gt.media() ? huc_.get() : nullptr;
+  bool hucUploaded = false;
+  bool done = (co_await guc.loadFull(facts_[index], setups_[index], huc, hucUploaded)) &&
+              (co_await guc.enableCommunication());
+  if (done && !submissions_[index]) {
+    submissions_[index] = std::make_unique<Submission>(executor_, gt, guc, memory_, setups_[index]);
+    done = co_await submissions_[index]->recordDefaultContexts();
+  } else if (done) {
+    done = submissions_[index]->restart();
+  }
+  done = done && (co_await guc.configure()) && (co_await guc.startPowerManagement());
+  if (done && hucUploaded && !(co_await huc->authenticate(guc))) {
+    base::logWarning("GPU: going on without the HuC.");
+  }
+  gt.release(domains);
+  co_return done;
+}
+
+void Gpu::hung(const std::string &application) {
+  auto now = base::MonotonicClock::now();
+  std::erase_if(hangs_, [now](const Hang &past) { return now - past.at > kHangWindow; });
+  hangs_.push_back({now, application, false});
+  auto hangs = static_cast<size_t>(
+      std::count_if(hangs_.begin(), hangs_.end(),
+                    [&application](const Hang &past) { return past.application == application; }));
+  if (!application.empty() && server_ && (hangs == kHangLimit + 1)) {
+    server_->bar(application, "its work hung more than three times in a minute");
+  }
+}
+
+void Gpu::requestReset(unsigned index, std::string why) {
+  if (resetting_[index] || !server_ || !service_ || service_->failed) {
+    return;
+  }
+  resetting_[index] = true;
+  executor_.spawn(recover(index, std::move(why)));
+}
+
+// xe_gt_reset: the GT's clients held, its queues stopped, those with unfinished jobs lost, the GT
+// reset and brought back, and the clients let go, whose lost queues lose their contexts. The
+// display goes on, since a GT reset leaves it alone. Not serving any more where the GT did not come
+// back, or after more than kResetLimit GT resets in kHangWindow.
+base::Task Gpu::recover(unsigned index, std::string why) {
+  auto &gt = index ? media_ : primary_;
+  auto started = base::MonotonicClock::now();
+  std::erase_if(hangs_, [started](const Hang &past) { return started - past.at > kHangWindow; });
+  hangs_.push_back({started, std::string(), true});
+  auto resets = static_cast<size_t>(
+      std::count_if(hangs_.begin(), hangs_.end(), [](const Hang &past) { return past.reset; }));
+  ++resetCount_;
+  base::logError("%s: resetting the GT (GT reset %llu since boot): %s.", gt.name(),
+                 static_cast<unsigned long long>(resetCount_), why.c_str());
+  gucs()[index]->dumpLog(why.c_str());
+  base::logSync();
+  if (!holding_++) {
+    server_->hold();
+  }
+  auto lost = submissions_[index]->stop();
+  auto done = co_await resetGt(index);
+  auto took =
+      std::chrono::duration_cast<std::chrono::milliseconds>(base::MonotonicClock::now() - started)
+          .count();
+  resetting_[index] = false;
+  if (done) {
+    base::logWarning("%s: reset the GT in %lld ms; %zu queues with unfinished jobs were lost.",
+                     gt.name(), static_cast<long long>(took), lost);
+  } else {
+    stopServing("its GT did not come back after a reset");
+  }
+  if (resets > kResetLimit) {
+    stopServing("it needed more than eight GT resets in a minute");
+  }
+  backend_->retire(*server_);
+  server_->retired();
+  if (!--holding_ && !service_->failed) {
+    server_->release();
+  }
+}
+
+// xe_gt_reset's hardware part with every domain awake: GDRST's full reset (do_gt_reset), then
+// do_gt_restart: the PAT, the GT set up again, the GuC loaded as at start and given the default
+// contexts again. Then a batch on each engine, as at start. False after logging.
+base::Async<bool> Gpu::resetGt(unsigned index) {
+  auto &gt = index ? media_ : primary_;
+  auto &guc = *gucs()[index];
+  auto domains = allDomains(setups_[index]);
+  if (!gt.wake(domains)) {
+    co_return false;
+  }
+  gt.write(gt::kGdrst, gt::kGdrstFull);
+  uint32_t gdrst = 0;
+  bool done = co_await gt.poll(gt::kGdrst, gt::kGdrstFull, 0, kGtResetTimeout,
+                               std::chrono::milliseconds(1), &gdrst);
+  guc.stop();
+  if (!done) {
+    base::logError("%s: the GT did not reset (GDRST %08x).", gt.name(), gdrst);
+  } else {
+    gt.programPat();
+    done = setUp(gt) && (co_await loadGuc(gt, guc));
+  }
+  gt.release(domains);
   if (done) {
     done = co_await submissions_[index]->checkEngines();
   }
   co_return done;
+}
+
+void Gpu::stopServing(const char *why) {
+  if (service_->failed) {
+    return;
+  }
+  base::logError("GPU: not serving clients any more: %s.", why);
+  server_->fail();
 }
 
 void Gpu::readHucFirmware() {
@@ -819,17 +939,22 @@ bool Gpu::setUp(Gt &gt) {
   }
   bool idleDelays = gt::workaround(facts, 16023105232) || gt::workaround(facts, 14025941587);
   bool done = true;
-  for (const auto &engine : setup.engines) {
+  auto &pages = statusPages_[index];
+  for (size_t at = 0; at < setup.engines.size(); ++at) {
+    const auto &engine = setup.engines[at];
     for (const auto &setting : engine.settings) {
       gt.apply(setting);
     }
-    auto page = memory_.allocate(4096, "engine status page");
-    if (!page) {
-      done = false;
-      break;
+    // Allocated the first time; a reset sets the GT up again with the same pages.
+    if (pages.size() == at) {
+      auto page = memory_.allocate(4096, "engine status page");
+      if (!page) {
+        done = false;
+        break;
+      }
+      pages.push_back(std::move(page));
     }
-    gt.write(gt::ringHwsPga(engine.base), page->ggtt());
-    statusPages_.push_back(std::move(page));
+    gt.write(gt::ringHwsPga(engine.base), pages[at]->ggtt());
     gt::IdleDelay delay{};
     if (idleDelays &&
         gt::idleDelay(gt.read(gt::ringIdleDelay(engine.base)),

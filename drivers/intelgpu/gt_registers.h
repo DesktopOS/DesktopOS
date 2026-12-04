@@ -217,6 +217,7 @@ inline constexpr uint32_t kGucBootUkernelValid = 1u << 31;
 inline constexpr uint32_t kGucMaxIdleCount = 0xc3e4;
 inline constexpr uint32_t kGucIdleFlowDisable = 1u << 31;
 inline constexpr uint32_t kGdrst = 0x941c;
+inline constexpr uint32_t kGdrstFull = 1u << 0;
 inline constexpr uint32_t kGdrstGuc = 1u << 3;
 inline constexpr uint32_t kGucMiaInReset = 1u << 0;
 inline constexpr uint32_t kCcsMode = 0x14804;

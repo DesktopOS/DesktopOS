@@ -17,10 +17,12 @@
 
 #include <array>
 #include <base/async.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -52,6 +54,7 @@ public:
   // Has the GuC stop scheduling the context and forget it, waiting for both answers
   // (disable_scheduling_deregister). False after logging; the queue is unusable either way. A
   // queue destroyed while the GuC may still hold its context keeps its memory, which is leaked.
+  // After a GT reset the GuC holds no context, so there is nothing to ask.
   base::Async<bool> retire();
 
   // Whether the ring has room for another job.
@@ -67,6 +70,8 @@ public:
   // The program whose work the queue runs, as BackendContext::owner names it; empty for the
   // driver's own.
   const std::string &owner() const { return owner_; }
+  // Whether the driver made it for its own work rather than a client's.
+  bool kernel() const { return kernel_; }
   uint16_t gucId() const { return gucId_; }
   Vm *vm() const { return vm_; }
   // The context image, from its status page, as the hardware last saved it.
@@ -75,10 +80,20 @@ public:
 private:
   friend class Submission;
   Queue(Submission &submission, const gt::Engine &engine, Vm *vm, std::unique_ptr<Buffer> context,
-        std::unique_ptr<Buffer> seqnos, uint16_t gucId, uint32_t priority, std::string owner);
+        std::unique_ptr<Buffer> seqnos, uint16_t gucId, uint32_t priority, std::string owner,
+        bool kernel, uint64_t serial);
   void writeRing(std::span<const uint32_t> dwords);
   uint32_t statusPage() const;
   uint32_t registers() const;
+  // The context's timestamp as its image holds it, or as the engine counts it where the context
+  // is running (xe_lrc_timestamp). Nothing where the engine could not be woken.
+  std::optional<uint32_t> ticks() const;
+  // As a GT reset starts: nothing registered with the GuC any more.
+  void forget();
+  // Once the GT is reset, for a context that ran: made to start at its ring's tail, past any job
+  // the reset dropped, with the timestamp its last counted job ended at, since the hardware may
+  // not have saved it before the reset.
+  void rewind();
 
   Submission &submission_;
   const gt::Engine &engine_;
@@ -92,6 +107,10 @@ private:
   // The GuC's priority for the context (GUC_CLIENT_PRIORITY_*).
   uint32_t priority_;
   std::string owner_;
+  bool kernel_;
+  // Which queue this is, so a task that outlives it does not take a later queue with its GuC ID
+  // for it.
+  uint64_t serial_;
   uint32_t tail_ = 0;
   uint32_t seqno_ = 0;
   // The last job Submission::account counted, and the context's timestamp as it finished.
@@ -103,6 +122,11 @@ private:
   bool pendingDisable_ = false;
   bool deregistered_ = false;
   bool lost_ = false;
+  // The watchdog's view of the oldest unfinished job: its sequence number, when it is next checked,
+  // and the context's timestamp at the last check.
+  uint32_t watched_ = 0;
+  base::MonotonicClock::time_point checkAt_;
+  std::optional<uint32_t> sampledTicks_;
 };
 
 // A GT's submission through its GuC: the GuC's IDs for the driver's contexts, the notices the GuC
@@ -122,8 +146,10 @@ public:
   static constexpr uint32_t kPriorityKmdNormal = 2;
   static constexpr uint32_t kPriorityNormal = 3;
 
+  // `client` names the program a client's queue runs the work of; the driver's own have none.
   std::unique_ptr<Queue> createQueue(const gt::Engine &engine, Vm *vm = nullptr,
-                                     uint32_t priority = kPriorityKmdHigh, std::string owner = {});
+                                     uint32_t priority = kPriorityKmdHigh,
+                                     std::optional<std::string> client = std::nullopt);
 
   // Runs `dwords` once on `engine` in `vm`: copied into pages mapped read-only at `address`, run by
   // a queue made for it, and unmapped once it finished. False after logging.
@@ -157,6 +183,22 @@ public:
   // A message from the GuC; true where it was one about submission.
   bool handleMessage(std::span<const uint32_t> message);
 
+  // Called when a client's work hung, with its program, whether the GuC reset its context or the
+  // driver took it off the engine.
+  std::function<void(const std::string &application)> onHang;
+  // Called when the GT needs a reset (xe_gt_reset_async), with why. No program is blamed for it: a
+  // client's hang that leads to one was reported to onHang already.
+  std::function<void(std::string why)> onResetNeeded;
+
+  // Before a GT reset (guc_exec_queue_stop for every queue): submissions refused, each queue's
+  // finished jobs counted, the queues with unfinished jobs lost, and every queue's registration
+  // forgotten, since the reset drops the GuC's. How many queues were lost.
+  size_t stop();
+  // Once the GuC runs again after the reset, before it is configured: each queue's context
+  // rewound, each recorded default context given to the GuC again (guc_golden_lrc_populate), and
+  // submissions taken again; the queues left register as they next submit. False after logging.
+  bool restart();
+
 private:
   friend class Queue;
   bool post(std::span<const uint32_t> action, const char *what);
@@ -169,6 +211,17 @@ private:
   void count(Queue &queue);
   void settle();
   base::Task wakeAt(base::MonotonicClock::time_point when);
+  // The watchdog, while any queue holds unfinished jobs: each queue's oldest is checked once it has
+  // been the oldest for kJobTimeout, and again each kJobTimeout after (check).
+  base::Task watch();
+  void check(Queue &queue, base::MonotonicClock::time_point now);
+  // A client's queue whose job hung, lost and taken off its engine (ban).
+  base::Task ban(uint16_t gucId, uint64_t serial);
+  // The queue with `gucId` if it is still the one with `serial`.
+  Queue *find(uint16_t gucId, uint64_t serial) const;
+  // Logs the registers the GuC captures of `queue`'s engine, read now (a manual capture).
+  void logEngine(const Queue &queue);
+  void needReset(std::string why);
   void pageFault(std::span<const uint32_t> descriptor);
   // Copies `bytes` into a new GGTT buffer for a batch. Null after logging.
   std::unique_ptr<Buffer> batch(std::span<const uint32_t> dwords, const char *name);
@@ -185,6 +238,10 @@ private:
   std::map<uint16_t, Queue *> queues_;
   std::vector<uint16_t> freeIds_;
   uint16_t nextId_ = 0;
+  uint64_t nextSerial_ = 1;
+  // Whether the watchdog runs, and whether a GT reset is under way.
+  bool watching_ = false;
+  bool resetting_ = false;
   // Each class's default context image, from its status page; empty until recorded.
   std::array<std::vector<uint8_t>, 6> defaults_;
   std::vector<std::unique_ptr<Buffer>> kept_;

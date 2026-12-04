@@ -123,6 +123,15 @@ public:
   // base64, for Intel's decoder, saying `why`. Later calls do nothing.
   void dumpLog(const char *why);
 
+  // Called when the GuC posted a crash dump or took an exception, after its log is dumped, with
+  // which; it needs a GT reset, as xe resets the GT for either.
+  std::function<void(const char *what)> onFailure;
+
+  // Once its GT has been reset (xe_uc_stop): GGTT invalidations go through the GT's registers
+  // again, those awaited are taken as done, since the reset dropped every translation, the command
+  // transport is disabled, and what the GuC captured is dropped. A full load starts it again.
+  void stop();
+
   const std::vector<uint32_t> &hwconfig() const { return hwconfig_; }
   CommandTransport &transport() { return *transport_; }
 
@@ -140,6 +149,8 @@ private:
   void logLoadFailure(uint32_t status);
   base::Async<bool> selfConfig(uint16_t key, uint16_t length, uint64_t value);
   void handleScratchMessage();
+  // A crash dump or an exception: logged, the log dumped, and onFailure called.
+  void fail(const char *what);
   void handleMessage(std::span<const uint32_t> message);
   // guc_capture_prep_lists: the PF's capture lists in the ADS's capture area.
   void writeCaptureLists(const AdsLayout &layout);

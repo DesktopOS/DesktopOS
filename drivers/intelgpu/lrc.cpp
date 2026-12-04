@@ -308,13 +308,11 @@ void setVm(std::span<uint32_t> registers, uint64_t rootEntry, uint32_t asid) {
 
 std::vector<uint32_t> workaroundBatch(uint32_t engineIdAddress, uint32_t timestampAddress,
                                       uint32_t timestampUpperAddress) {
-  // XE_LRC_CTX_TIMESTAMP_ACTIVE, the context timestamp's value while the context runs.
-  constexpr uint64_t kActive = 1;
   std::vector<uint32_t> out;
   append(out,
          {kStoreRegisterMem | kSrmGgtt | kSrmAddCsOffset, kEngineIdRegister, engineIdAddress, 0});
-  storeImmediate(out, timestampAddress, static_cast<uint32_t>(kActive));
-  storeImmediate(out, timestampUpperAddress, static_cast<uint32_t>(kActive >> 32));
+  storeImmediate(out, timestampAddress, kContextActive);
+  storeImmediate(out, timestampUpperAddress, 0);
   out.push_back(kBatchBufferEnd);
   return out;
 }

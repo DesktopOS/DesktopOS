@@ -683,13 +683,29 @@ void Guc::handleScratchMessage() {
   auto message = gt_.read(gt::softScratch(15)) & (kCrashDumpPosted | kException);
   gt_.write(gt::softScratch(15), 0);
   if (message & kCrashDumpPosted) {
-    base::logError("%s: the GuC posted a crash dump.", gt_.name());
-    dumpLog("the GuC posted a crash dump");
+    fail("the GuC posted a crash dump");
   }
   if (message & kException) {
-    base::logError("%s: the GuC took an exception.", gt_.name());
-    dumpLog("the GuC took an exception");
+    fail("the GuC took an exception");
   }
+}
+
+void Guc::fail(const char *what) {
+  base::logError("%s: %s.", gt_.name(), what);
+  dumpLog(what);
+  if (onFailure) {
+    onFailure(what);
+  }
+}
+
+void Guc::stop() {
+  submissionEnabled_ = false;
+  invalidationsDone_ = invalidationsSent_;
+  invalidated_.notify();
+  if (transport_) {
+    transport_->setEnabled(false);
+  }
+  captures_.clear();
 }
 
 void Guc::interrupt(uint16_t bits) {
@@ -809,12 +825,10 @@ void Guc::handleMessage(std::span<const uint32_t> message) {
     // it, as it does under xe.
     return;
   case guc::kNoticeCrashDumpPosted:
-    base::logError("%s: the GuC posted a crash dump.", gt_.name());
-    dumpLog("the GuC posted a crash dump");
+    fail("the GuC posted a crash dump");
     return;
   case guc::kNoticeException:
-    base::logError("%s: the GuC took an exception.", gt_.name());
-    dumpLog("the GuC took an exception");
+    fail("the GuC took an exception");
     return;
   default:
     break;

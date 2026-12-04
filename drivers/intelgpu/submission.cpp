@@ -13,6 +13,7 @@
 #include <base/log.h>
 #include <base/timer.h>
 #include <bit>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -55,6 +56,12 @@ constexpr uint32_t kMaxJobsInFlight = lrc::kRingSize / (74 * 4);
 constexpr auto kJobLimit = 1000ms;
 constexpr auto kNoticeLimit = 5000ms;
 
+// xe's job timeout (job_timeout_ms): how long a job may run, in its context's time, and how often
+// the watchdog checks it once it is the oldest unfinished job of its queue. The watchdog looks
+// every kWatchPeriod.
+constexpr auto kJobTimeout = 5000ms;
+constexpr auto kWatchPeriod = 1000ms;
+
 constexpr uint32_t kGtUserInterrupt = 1u << 0;
 
 // What the driver's batches in a VM are mapped with: write-back, coherent one way, as Mesa maps
@@ -93,10 +100,10 @@ std::string ringName(const gt::Setup &setup, const gt::Engine &engine) {
 
 Queue::Queue(Submission &submission, const gt::Engine &engine, Vm *vm,
              std::unique_ptr<Buffer> context, std::unique_ptr<Buffer> seqnos, uint16_t gucId,
-             uint32_t priority, std::string owner)
+             uint32_t priority, std::string owner, bool kernel, uint64_t serial)
     : submission_(submission), engine_(engine), vm_(vm), layout_(lrc::layout(engine.engineClass)),
       context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId), priority_(priority),
-      owner_(std::move(owner)) {
+      owner_(std::move(owner)), kernel_(kernel), serial_(serial) {
   if (vm_) {
     vm_->queues_.push_back(this);
   }
@@ -135,6 +142,50 @@ std::span<const uint8_t> Queue::image() const {
   return {context_->bytes() + layout_.statusPage, gt::contextSize(engine_.engineClass)};
 }
 
+std::optional<uint32_t> Queue::ticks() const {
+  auto stored = [this] {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return context_->read32(layout_.registers + lrc::kTimestamp * 4);
+  };
+  auto ticks = stored();
+  if (ticks != lrc::kContextActive) {
+    return ticks;
+  }
+  auto &gt = submission_.gt_;
+  auto domains = Gt::kDomainGt | engine_.domain;
+  if (!gt.wake(domains)) {
+    return std::nullopt;
+  }
+  auto live = gt.read(gt::ringContextTimestamp(engine_.base));
+  gt.release(domains);
+  // A context switched out since then saved a newer value than the register's.
+  ticks = stored();
+  return ticks != lrc::kContextActive ? ticks : live;
+}
+
+void Queue::forget() {
+  registered_ = false;
+  enabled_ = false;
+  pendingEnable_ = false;
+  pendingDisable_ = false;
+  deregistered_ = false;
+  watched_ = 0;
+  sampledTicks_.reset();
+}
+
+void Queue::rewind() {
+  // A context that never ran keeps its ring's first command, which enables arbitration.
+  if (!seqno_) {
+    return;
+  }
+  auto *registers = context_->at<uint32_t>(layout_.registers);
+  registers[lrc::kRingHead] = tail_;
+  registers[lrc::kRingTail] = tail_;
+  registers[lrc::kTimestamp] = accountedTicks_;
+  registers[lrc::kTimestampUpper] = 0;
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
 // xe_lrc_write_ring: the commands at the tail, wrapping at the ring's end, padded to a quadword
 // with a no-op.
 void Queue::writeRing(std::span<const uint32_t> dwords) {
@@ -154,6 +205,11 @@ void Queue::writeRing(std::span<const uint32_t> dwords) {
 }
 
 std::optional<uint32_t> Queue::submit(uint64_t batch) {
+  if (submission_.resetting_) {
+    base::logError("%s: the GT is being reset; not submitting to %s's context %u.",
+                   submission_.gt_.name(), engine_.name, gucId_);
+    return std::nullopt;
+  }
   if (lost_ || deregistered_) {
     base::logError("%s: %s's context %u is lost; not submitting.", submission_.gt_.name(),
                    engine_.name, gucId_);
@@ -259,9 +315,13 @@ base::Async<bool> Queue::retire() {
   }
   auto deadline = base::MonotonicClock::now() + kNoticeLimit;
   submission.executor_.spawn(submission.wakeAt(deadline));
-  // A context whose enabling is still unanswered is disabled once it is.
-  while (pendingEnable_ && (base::MonotonicClock::now() < deadline)) {
+  // A context whose enabling is still unanswered is disabled once it is. A GT reset while waiting
+  // forgets the registration, which leaves nothing to ask.
+  while (registered_ && pendingEnable_ && (base::MonotonicClock::now() < deadline)) {
     co_await submission.changed_;
+  }
+  if (!registered_) {
+    co_return true;
   }
   if (enabled_) {
     uint32_t disable[] = {kActionSchedContextModeSet, gucId_, kContextDisable};
@@ -270,21 +330,28 @@ base::Async<bool> Queue::retire() {
     if (!submission.post(disable, "disable a context's scheduling")) {
       co_return false;
     }
-    while (pendingDisable_ && (base::MonotonicClock::now() < deadline)) {
-      co_await submission.changed_;
-    }
-    if (pendingDisable_) {
-      base::logError("%s: the GuC did not confirm %s's context %u stopped.", submission.gt_.name(),
-                     engine_.name, gucId_);
-      co_return false;
-    }
+  }
+  // Disabled here, or by the watchdog taking a hung context off its engine.
+  while (registered_ && pendingDisable_ && (base::MonotonicClock::now() < deadline)) {
+    co_await submission.changed_;
+  }
+  if (!registered_) {
+    co_return true;
+  }
+  if (pendingDisable_) {
+    base::logError("%s: the GuC did not confirm %s's context %u stopped.", submission.gt_.name(),
+                   engine_.name, gucId_);
+    co_return false;
   }
   uint32_t deregister[] = {kActionDeregisterContext, gucId_};
   if (!submission.post(deregister, "deregister a context")) {
     co_return false;
   }
-  while (!deregistered_ && (base::MonotonicClock::now() < deadline)) {
+  while (registered_ && !deregistered_ && (base::MonotonicClock::now() < deadline)) {
     co_await submission.changed_;
+  }
+  if (!registered_) {
+    co_return true;
   }
   if (!deregistered_) {
     base::logError("%s: the GuC did not confirm it forgot %s's context %u.", submission.gt_.name(),
@@ -340,7 +407,7 @@ void Submission::release(Queue &queue) {
 }
 
 std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm, uint32_t priority,
-                                               std::string owner) {
+                                               std::optional<std::string> client) {
   auto engineClass = engine.engineClass;
   auto layout = lrc::layout(engineClass);
   auto context = memory_.allocate(layout.size, "context");
@@ -382,8 +449,9 @@ std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm,
   } else {
     id = nextId_++;
   }
-  auto queue = std::unique_ptr<Queue>(new Queue(*this, engine, vm, std::move(context),
-                                                std::move(seqnos), id, priority, std::move(owner)));
+  auto queue = std::unique_ptr<Queue>(
+      new Queue(*this, engine, vm, std::move(context), std::move(seqnos), id, priority,
+                client.value_or(std::string()), !client, nextSerial_++));
   // A new context's ring starts by allowing arbitration.
   uint32_t start[] = {lrc::arbitrationEnable()};
   queue->writeRing(start);
@@ -546,6 +614,199 @@ void Submission::started(const Queue &queue) {
   auto &engine = use(queue.engine_);
   engine.use.submitted(queue.owner_, gpuservice::RingUse::Clock::now());
   engine.busy = true;
+  if (!watching_) {
+    watching_ = true;
+    executor_.spawn(watch());
+  }
+}
+
+Queue *Submission::find(uint16_t gucId, uint64_t serial) const {
+  auto found = queues_.find(gucId);
+  return ((found != queues_.end()) && (found->second->serial_ == serial)) ? found->second : nullptr;
+}
+
+base::Task Submission::watch() {
+  while (true) {
+    auto timer = base::Timer::create();
+    timer.set(base::MonotonicClock::now() + kWatchPeriod);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    // Checking may lose a queue or ask for a reset, so the queues to check are found first.
+    std::vector<std::pair<uint16_t, uint64_t>> holding;
+    for (const auto &[id, queue] : queues_) {
+      if (!queue->lost_ && (queue->seqno_ != queue->completed())) {
+        holding.emplace_back(id, queue->serial_);
+      }
+    }
+    if (holding.empty()) {
+      watching_ = false;
+      co_return;
+    }
+    if (resetting_) {
+      continue;
+    }
+    auto now = base::MonotonicClock::now();
+    for (auto [id, serial] : holding) {
+      if (auto *queue = find(id, serial); queue && !resetting_) {
+        check(*queue, now);
+      }
+    }
+  }
+}
+
+// xe's check_timeout, from guc_exec_queue_timedout_job: a job the GuC never started means the GuC
+// has stopped scheduling, which a GT reset recovers; one whose context's timestamp did not move
+// since the last check, or that ran for the timeout (less 5% for the GuC's latency, as xe allows),
+// hung. A hung job of the driver's own needs a reset too; a client's loses its queue.
+void Submission::check(Queue &queue, base::MonotonicClock::time_point now) {
+  auto oldest = queue.completed() + 1;
+  if (oldest != queue.watched_) {
+    queue.watched_ = oldest;
+    queue.checkAt_ = now + kJobTimeout;
+    queue.sampledTicks_.reset();
+    return;
+  }
+  if (now < queue.checkAt_) {
+    return;
+  }
+  queue.checkAt_ = now + kJobTimeout;
+  char what[160];
+  snprintf(what, sizeof(what), "%s's context %u%s%s, job %u", queue.engine_.name, queue.gucId_,
+           queue.owner_.empty() ? "" : " of ", queue.owner_.c_str(), oldest);
+  if (static_cast<int32_t>(queue.seqnos_->read32(lrc::kStartSeqno) - oldest) < 0) {
+    needReset(std::string("the GuC did not start ") + what + " in 5 s");
+    return;
+  }
+  auto ticks = queue.ticks();
+  if (!ticks) {
+    return;
+  }
+  std::string why;
+  if (queue.sampledTicks_ && (*queue.sampledTicks_ == *ticks)) {
+    why = std::string(what) + ", made no progress in 5 s";
+  } else {
+    queue.sampledTicks_ = *ticks;
+    auto start = queue.context_->read32(queue.layout_.statusPage + lrc::kJobTimestamp);
+    auto running = uint64_t{*ticks - start} * 1000 / referenceHz_;
+    if (running * 105 / 100 < static_cast<uint64_t>(kJobTimeout.count())) {
+      return;
+    }
+    why = std::string(what) + ", ran for " + std::to_string(running) + " ms";
+  }
+  if (queue.kernel_) {
+    needReset(why);
+    return;
+  }
+  base::logError("%s: %s; taking it off the engine.", gt_.name(), why.c_str());
+  logEngine(queue);
+  queue.lost_ = true;
+  settle();
+  changed_.notify();
+  if (onHang) {
+    onHang(queue.owner_);
+  }
+  executor_.spawn(ban(queue.gucId_, queue.serial_));
+}
+
+// The rest of guc_exec_queue_timedout_job: the context's scheduling disabled with the shortest
+// preemption timeout (set_min_preemption_timeout), so the GuC preempts it at once and resets the
+// engine where it will not yield. A GuC that does not answer within 5 s needs a GT reset.
+base::Task Submission::ban(uint16_t gucId, uint64_t serial) {
+  auto deadline = base::MonotonicClock::now() + kNoticeLimit;
+  executor_.spawn(wakeAt(deadline));
+  auto *queue = find(gucId, serial);
+  while (queue && !resetting_ && queue->registered_ && queue->pendingEnable_ &&
+         (base::MonotonicClock::now() < deadline)) {
+    co_await changed_;
+    queue = find(gucId, serial);
+  }
+  if (!queue || resetting_ || !queue->registered_) {
+    co_return;
+  }
+  if (queue->pendingEnable_) {
+    needReset("the GuC did not answer enabling context " + std::to_string(gucId));
+    co_return;
+  }
+  if (queue->enabled_) {
+    uint32_t policy[] = {kActionUpdateContextPolicies, gucId, guc::klv(kPolicyPreemptionTimeout, 1),
+                         1};
+    uint32_t disable[] = {kActionSchedContextModeSet, gucId, kContextDisable};
+    queue->enabled_ = false;
+    queue->pendingDisable_ = true;
+    if (!post(policy, "shorten a context's preemption timeout") ||
+        !post(disable, "disable a context's scheduling")) {
+      needReset("could not ask the GuC to stop context " + std::to_string(gucId));
+      co_return;
+    }
+  }
+  while (queue && !resetting_ && queue->registered_ && queue->pendingDisable_ &&
+         (base::MonotonicClock::now() < deadline)) {
+    co_await changed_;
+    queue = find(gucId, serial);
+  }
+  if (queue && !resetting_ && queue->registered_ && queue->pendingDisable_) {
+    needReset("the GuC did not stop context " + std::to_string(gucId) + " in 5 s");
+  }
+}
+
+void Submission::logEngine(const Queue &queue) {
+  const auto &engine = queue.engine_;
+  auto domains = Gt::kDomainGt | engine.domain;
+  if (!gt_.wake(domains)) {
+    return;
+  }
+  capture::Captured captured{.type = capture::kTypeInstance,
+                             .captureClass = capture::captureClass(engine.engineClass),
+                             .instance = engine.instance,
+                             .gucId = queue.gucId_};
+  for (const auto &reg : capture::list(capture::kTypeInstance, captured.captureClass)) {
+    captured.values.emplace_back(engine.base + reg.offset, gt_.read(engine.base + reg.offset));
+  }
+  gt_.release(domains);
+  base::logInfo("%s: %s now: %s", gt_.name(), engine.name, capture::describe(captured).c_str());
+}
+
+void Submission::needReset(std::string why) {
+  if (resetting_) {
+    return;
+  }
+  base::logError("%s: %s; the GT needs a reset.", gt_.name(), why.c_str());
+  if (onResetNeeded) {
+    onResetNeeded(std::move(why));
+  }
+}
+
+size_t Submission::stop() {
+  resetting_ = true;
+  account();
+  size_t lost = 0;
+  for (auto &[id, queue] : queues_) {
+    if (!queue->lost_ && (queue->seqno_ != queue->completed())) {
+      base::logWarning("%s: %s's context %u%s%s loses %u unfinished jobs to the reset.", gt_.name(),
+                       queue->engine_.name, queue->gucId_, queue->owner_.empty() ? "" : " of ",
+                       queue->owner_.c_str(), queue->seqno_ - queue->completed());
+      queue->lost_ = true;
+      ++lost;
+    }
+    queue->forget();
+  }
+  settle();
+  changed_.notify();
+  return lost;
+}
+
+bool Submission::restart() {
+  for (auto &[id, queue] : queues_) {
+    queue->rewind();
+  }
+  for (unsigned engineClass = 0; engineClass < defaults_.size(); ++engineClass) {
+    if (!defaults_[engineClass].empty() &&
+        !guc_.writeGoldenContext(engineClass, defaults_[engineClass])) {
+      return false;
+    }
+  }
+  resetting_ = false;
+  changed_.notify();
+  return true;
 }
 
 void Submission::count(Queue &queue) {
@@ -685,7 +946,12 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
       for (const auto &line : captured) {
         base::logInfo("%s: %s", gt_.name(), line.c_str());
       }
+      // A context lost already, to a memory fault or the watchdog, is not counted again.
+      bool hung = !q->lost_;
       q->lost_ = true;
+      if (hung && !q->kernel_ && onHang) {
+        onHang(q->owner_);
+      }
     }
     break;
   case kNoticeMemoryCatError:
@@ -698,11 +964,20 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
   case kNoticePageFault:
     pageFault(data);
     return true;
-  case kNoticeEngineFailure:
-    base::logError("%s: the GuC could not reset engine class %u instance %u (reason %x).",
-                   gt_.name(), data.size() > 0 ? data[0] : 0, data.size() > 1 ? data[1] : 0,
-                   data.size() > 2 ? data[2] : 0);
+  case kNoticeEngineFailure: {
+    // xe_guc_exec_queue_reset_failure_handler, which resets the GT.
+    auto gucClass = data.size() > 0 ? data[0] : 0;
+    auto instance = data.size() > 1 ? data[1] : 0;
+    const char *name = "an unknown engine";
+    for (const auto &engine : setup_.engines) {
+      if ((engine.gucClass == gucClass) && (engine.instance == instance)) {
+        name = engine.name;
+      }
+    }
+    needReset(std::string("the GuC could not reset ") + name + " (reason " +
+              std::to_string(data.size() > 2 ? data[2] : 0) + ")");
     break;
+  }
   default:
     return false;
   }

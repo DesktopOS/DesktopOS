@@ -181,6 +181,8 @@ uint32_t timestampHz(uint32_t rpmConfig0);
 // An engine's timestamp (RING_TIMESTAMP and its upper half), from its base.
 constexpr uint32_t ringTimestamp(uint32_t base) { return base + 0x358; }
 constexpr uint32_t ringTimestampUpper(uint32_t base) { return base + 0x35c; }
+// RING_CTX_TIMESTAMP: the running context's time, at the reference clock.
+constexpr uint32_t ringContextTimestamp(uint32_t base) { return base + 0x3a8; }
 
 // The global MOCS (GLOB_MOCS, 16 entries from 0x4000), as xe_mocs_init writes Xe2's table, and
 // the index its uncached entry has, which the GuC and the engines' defaults use.
