@@ -2,9 +2,7 @@
 # The Compositor serves this interface and links the schema separately.
 # Text is drawn by libdrawing.so through Skia. See services/windows.md.
 
-window_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+window_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 window_shared_libraries = {}
 foreach build, options : library_builds

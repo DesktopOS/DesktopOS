@@ -60,6 +60,8 @@ def main() -> int:
         DESKTOP_LIBC_SOURCE=os.path.join(options.sdk, "share", "rust", "libc"),
         # The vendored crates carry DesktopOS's libc in place of crates.io's.
         DESKTOP_CARGO_VENDORED_LIBC="1",
+        # Files named relative to the repository, as the rest of the system's are (building.md#file-names).
+        DESKTOP_SOURCE_ROOT=toolchain.ROOT,
     )
     for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET"):
         environment.pop(name, None)

@@ -3,9 +3,7 @@
 # <media/extension.h>'s Provider; Previewer links it for client.h, which gives what an extension
 # reads and decodes as the media engine's own interfaces. It carries the protocol's schema.
 
-media_extension_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+media_extension_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 media_extension_shared_libraries = {}
 foreach build, options : library_builds

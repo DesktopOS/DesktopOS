@@ -217,13 +217,25 @@ def prepare(source: Path, output: Path, arch: str, compiler: str) -> None:
     output.mkdir(parents=True, exist_ok=True)
     stamp.unlink(missing_ok=True)
     # The compiler is named for the perlasm scripts, which ask its assembler which instructions
-    # it accepts; nothing is compiled here. The build date is fixed so buildinf.h is reproducible.
-    environment = dict(os.environ, CC=compiler, SOURCE_DATE_EPOCH="0")
+    # it accepts; nothing is compiled here. It is found on the path so that the line buildinf.h
+    # keeps for `openssl version -f` names it without the build machine's directories, and the
+    # build date is fixed, so that buildinf.h is reproducible.
+    environment = dict(
+        os.environ,
+        CC=os.path.basename(compiler),
+        PATH=os.pathsep.join([os.path.dirname(os.path.abspath(compiler)), os.environ.get("PATH", "")]),
+        SOURCE_DATE_EPOCH="0",
+    )
     run(["perl", str(source / "Configure"), *arguments], output, environment)
     description = describe(source, output)
     # With the version scripts that limit each library's exports to its public API, from upstream's
-    # ordinals without the symbols of features configured out.
-    run(["make", "build_generated", "libcrypto.ld", "libssl.ld", *description["generated"]], output, environment)
+    # ordinals without the symbols of features configured out. Each is made afresh: the Makefile's
+    # rules name the scripts that write them, not the configuration, so a file such as buildinf.h,
+    # which quotes the compiler, would otherwise outlive a change to it.
+    products = ["libcrypto.ld", "libssl.ld", *description["generated"]]
+    for name in products:
+        (output / name).unlink(missing_ok=True)
+    run(["make", "build_generated", *products], output, environment)
 
     (output / "port.json").write_text(json.dumps(description, indent=1))
     stamp.write_text(fingerprint)

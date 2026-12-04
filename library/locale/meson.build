@@ -40,9 +40,7 @@ locale_archive = custom_target(
 # The generated schema, checked as settings-test checks those in the tree.
 test('region settings', settings_test, args: [region_schema])
 
-locale_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + icu_public_flags + [
-  '-fmacro-prefix-map=../library/=',
-]
+locale_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + icu_public_flags
 
 locale_shared_libraries = {}
 foreach build, options : library_builds

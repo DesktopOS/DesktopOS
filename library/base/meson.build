@@ -9,7 +9,6 @@ base_arch = host_machine.cpu_family()
 base_arch_dir = meson.current_source_dir() / 'arch' / base_arch
 
 base_library_flags = user_flags + user_visibility_flags + user_include + [
-  '-fmacro-prefix-map=../library/=',
   '-I' + base_arch_dir,
 ]
 
@@ -76,7 +75,6 @@ base_port_c_flags = mlibc_libc_c_flags + [
   '-I' + src_root / 'common-include',
   '-I' + generated_include,
   '-I' + src_root / 'user-include',
-  '-fmacro-prefix-map=../library/=',
 ]
 
 # crt1.S is assembly, which Meson passes c_args; the rest is C++.

@@ -3,9 +3,7 @@
 # types. The watcher follows files through libbase-cpp, and application.cpp reads what libbase
 # recorded at startup, so those are the sources the host test build leaves out.
 
-settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + [
-  '-fmacro-prefix-map=../library/=',
-]
+settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include
 
 settings_shared_libraries = {}
 foreach build, options : library_builds

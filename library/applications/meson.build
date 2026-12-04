@@ -6,7 +6,6 @@
 
 applications_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + [
   '-I' + src_root / 'services' / 'loader',
-  '-fmacro-prefix-map=../library/=',
 ]
 
 applications_shared_libraries = {}

@@ -319,6 +319,9 @@ RUST_SETTINGS = {
         "lld": False,
         "jemalloc": False,
         "deny-warnings": False,
+        # The standard library's file names, in its panics and debug data, as /rustc/<commit>/library/..., as Rust's
+        # own releases give them, rather than the directory this machine extracted the source to.
+        "remap-debuginfo": True,
     },
     "target": {"llvm-libunwind": "no"},
 }

@@ -57,6 +57,8 @@ def main() -> int:
         GOENV="off",
         GOPROXY="off",
         GOFLAGS="-mod=mod",
+        # cgo's files named relative to the repository, as the rest of the system's are (building.md#file-names).
+        DESKTOP_SOURCE_ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     )
     # go builds in the module's directory, so every path it is given is absolute.
     builds = [(options.output, {})]

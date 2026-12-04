@@ -3,9 +3,7 @@
 # services/open.md. The schema's code is here rather than in each, as libwindow.so carries the
 # window schema.
 
-open_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+open_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 open_shared_libraries = {}
 foreach build, options : library_builds

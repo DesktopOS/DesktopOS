@@ -1198,7 +1198,22 @@ def build_host_tools(
     return tools_file
 
 
-def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list[str]:
+def file_prefix_flags(root: pathlib.Path, work: pathlib.Path) -> list[str]:
+    """meson.build's file_prefix_flags for a build that compiles in work/build from sources in work/source:
+    __FILE__ names a Mesa source from Mesa's tree and anything else from the repository, and debug data names
+    every file relative to the repository, as the rest of the system's do (building.md#file-names)."""
+    source = work / "source"
+    build = work / "build"
+    return [
+        f"-fmacro-prefix-map={source}/=",
+        f"-fmacro-prefix-map={os.path.relpath(source, build)}/=",
+        f"-fmacro-prefix-map={root}/=",
+        f"-fdebug-prefix-map={root}/={os.path.relpath(root, build)}/",
+        "-fdebug-compilation-dir=" + os.path.relpath(build, root),
+    ]
+
+
+def cross_flags(root: pathlib.Path, root_build: pathlib.Path, work: pathlib.Path, arch: str) -> list[str]:
     target = arch + "-unknown-desktopos"
     arch_flag = "-march=armv8-a" if arch == "aarch64" else "-march=x86-64"
     paths = [
@@ -1241,11 +1256,14 @@ def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list
         "-D_LIBUNWIND_IS_NATIVE_ONLY",
         "-D__managarm__=1",
         "-D_GNU_SOURCE",
+        *file_prefix_flags(root, work),
     ] + ["-I" + str(path) for path in paths]
 
 
-def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib.Path, arch: str) -> None:
-    flags = cross_flags(root, root_build, arch)
+def write_cross_file(
+    path: pathlib.Path, root: pathlib.Path, root_build: pathlib.Path, work: pathlib.Path, arch: str
+) -> None:
+    flags = cross_flags(root, root_build, work, arch)
     libraries = [
         root_build / "library/gpu/libgpu.so",
         root_build / "library/window/libwindow.so",
@@ -1368,10 +1386,14 @@ def main() -> int:
     copy_source(args.root, source, args.ports, radv, anv, args.libva_version_header)
     cross = args.work / "desktop-cross.ini"
     args.work.mkdir(parents=True, exist_ok=True)
-    write_cross_file(cross, args.root, args.root_build, args.arch)
+    write_cross_file(cross, args.root, args.root_build, args.work, args.arch)
 
     drivers = ["virtio"] + (["amd"] if radv else []) + (["intel"] if anv else [])
     options = [
+        # Where the system keeps what the drivers read at run time, such as libdrm's amdgpu.ids
+        # (meson.build installs it), rather than the prefix of the Meson that runs the build.
+        "--prefix=/Desktop",
+        "--datadir=Data",
         "-Dplatforms=[]",
         "-Dvulkan-drivers=" + ",".join(drivers),
         "-Dgallium-drivers=[]",

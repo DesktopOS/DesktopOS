@@ -1,6 +1,4 @@
-gpu_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+gpu_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 gpu_schema_headers = []
 foreach schema : ['device', 'display', 'gpu', 'service_registry']

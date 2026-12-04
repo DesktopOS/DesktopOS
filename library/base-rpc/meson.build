@@ -2,9 +2,7 @@
 # Included in libbase-cpp.so and retained as an archive for the static Loader.
 # tools/capnpc-desktop.py generates only schema-specific methods and handle fields.
 
-base_rpc_library_flags = user_flags + user_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+base_rpc_library_flags = user_flags + user_visibility_flags + user_include + capnp_include + capnp_defines
 
 base_rpc_libraries = {}
 foreach build, options : library_builds

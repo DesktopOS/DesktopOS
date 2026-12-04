@@ -22,7 +22,8 @@ Desktop/Libraries, under build/<arch>/debug-root, hold links to each program and
 debug file beside it, which the object's GNU debug link names. A program or library with both a production build and a
 test build keeps the latter under the name it installs as in a tree of its own, debug-root/test, which --mode test
 chooses. Nothing there is copied, so the tree is current as soon as the build is. The server names the loaded libraries
-by their paths on the machine, which lldb maps into the tree. See ports/lldb/README.md.
+by their paths on the machine, which lldb maps into the tree. lldb runs in the repository, since the debug files name
+sources relative to it (building.md#file-names). See ports/lldb/README.md.
 
 A minidump is read from a file on this machine, or by name from /State/CrashReporter on the user volume of a run in
 QEMU (out/<arch>/<mode>/Data.img), which is copied to out/<arch>/<mode>/crashes first. Its objects are found in both
@@ -125,7 +126,7 @@ def fetch_dump(architecture: str, mode: str | None, wanted: str) -> str | None:
     """A minidump on this machine: `wanted` itself if it is a file, or the one of that name, or the newest, on the user
     volume of the newest run in QEMU, or of `mode`'s."""
     if wanted != "newest" and os.path.isfile(wanted):
-        return wanted
+        return os.path.abspath(wanted)
 
     images = [os.path.join(output_directory(architecture, each), "Data.img") for each in ((mode,) if mode else MODES)]
     images = sorted((path for path in images if os.path.isfile(path)), key=os.path.getmtime, reverse=True)
@@ -186,7 +187,9 @@ def main() -> int:
         print(f"{os.path.relpath(build, ROOT)} has not been built.", file=sys.stderr)
         return 1
     root = make_debug_root(build)
-    lldb = [options.lldb] if options.lldb else choose_lldb()
+    lldb = (
+        [os.path.abspath(options.lldb) if os.sep in options.lldb else options.lldb] if options.lldb else choose_lldb()
+    )
 
     if options.dump:
         dump = fetch_dump(options.architecture, options.mode, options.dump)
@@ -207,7 +210,7 @@ def main() -> int:
         arguments = [*lldb]
         for command in commands:
             arguments += ["-o", command]
-        return subprocess.run(arguments).returncode
+        return subprocess.run(arguments, cwd=ROOT).returncode
 
     testing = options.mode == "test"
     program = os.path.join(root, "Desktop", "Apps", options.program)
@@ -233,7 +236,7 @@ def main() -> int:
     arguments = [*lldb]
     for command in commands:
         arguments += ["-o", command]
-    return subprocess.run(arguments).returncode
+    return subprocess.run(arguments, cwd=ROOT).returncode
 
 
 if __name__ == "__main__":

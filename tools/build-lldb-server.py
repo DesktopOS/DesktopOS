@@ -125,6 +125,9 @@ def main() -> int:
     for name in ("sdk", "stamp", "build", "output"):
         setattr(options, name, os.path.abspath(getattr(options, name)))
 
+    # Files named relative to the repository, as the rest of the system's are (building.md#file-names).
+    os.environ["DESKTOP_SOURCE_ROOT"] = toolchain.ROOT
+
     reason = toolchain.lldb_stale_reason()
     if reason:
         sys.stderr.write(f"build-lldb-server: {reason}\n  Prepare it with:  tools/toolchain.py prepare\n")
@@ -151,13 +154,17 @@ def main() -> int:
 
     # Configured again from nothing when the configuration changes, since CMake keeps what it found in its cache. That
     # includes what CMake cannot see: the compiler, which a rebuilt toolchain replaces at the same path and whose
-    # precompiled headers a new one refuses, and the flags the driver adds to every compile and link.
+    # precompiled headers a new one refuses, and the flags the SDK and the driver add to every compile and link.
     cmake = os.path.join(options.build, "cmake")
+    with open(os.path.join(options.sdk, "bin", "desktop-cc"), "rb") as handle:
+        driver = hashlib.sha256(handle.read()).hexdigest()
     identity = {
         "definitions": definitions,
         "toolchain": toolchain.read_json(toolchain.INSTALL_STAMP),
         "compile": description["compile"],
         "link": description["link"],
+        "driver": driver,
+        "source root": toolchain.ROOT,
     }
     configuration = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     configured_marker = os.path.join(cmake, "configuration")

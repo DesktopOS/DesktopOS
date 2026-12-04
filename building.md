@@ -46,6 +46,27 @@ run always starts with a new `UsbTest.img`. The next build stages a removed `out
 again. The SDK is written straight into `out/<arch>/sdk`, so after removing it, the next
 `tools/run.py` run, or deleting `build/<arch>/sdk.stamp`, has the build write it again.
 
+## File names
+
+No file name the build compiles into an object names a directory of the machine that built it,
+so an image says nothing about where it was built and is the same from any checkout. Files are
+named relative to the repository:
+
+- `__FILE__`, which assertions and panics print: `library/base/memory.cpp`. The kernel names
+  its own files from `kernel/` and the runtime libraries' as `libcxx/...`
+  ([kernel/meson.build](kernel/meson.build)).
+- Debug data: each compile records the build directory relative to the repository
+  (`build/<arch>`) and its sources relative to that. lldb and `llvm-symbolizer` run from the
+  repository find the sources; [tools/lldb.py](tools/lldb.py) runs lldb there, and
+  [tools/faults.py](tools/faults.py) reads the names against it.
+
+[meson.build](meson.build)'s `file_prefix_flags` do this for everything Meson compiles, and
+[tools/mesa-port.py](tools/mesa-port.py) the same for Mesa. What the tree builds against the SDK,
+such as Intel's media driver and lldb-server, names the repository as its source root, which
+`desktop-cc` and `desktop-cargo` name files relative to; the SDK's own files are `/sdk/...`
+([library/sdk.md](library/sdk.md#file-names)). Rust's standard library names its files
+`/rustc/<commit>/...` ([toolchain/README.md](toolchain/README.md#rust)).
+
 ## Undefined behavior checks
 
 First-party code on the test media, the kernel, the programs and the libraries in `library/`, is

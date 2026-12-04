@@ -13,13 +13,21 @@ can be moved:
   as a [patch]. A lock file that already names an earlier libc keeps it until
   `desktop-cargo update -p libc` moves it to the patch. Cargo applies no [patch] to vendored
   crates, so a vendored build replaces the vendored libc with the SDK's copy instead, and sets
-  DESKTOP_CARGO_VENDORED_LIBC to leave the patch out.
+  DESKTOP_CARGO_VENDORED_LIBC to leave the patch out;
+- path remapping, so file!(), panics and debug data name the SDK's files /sdk/..., cargo's home
+  /cargo/..., and when the environment names a DESKTOP_SOURCE_ROOT, that directory's files
+  relative to it, as desktop-cc does for C (library/sdk.md#file-names). The standard library's
+  are /rustc/<commit>/..., as the toolchain built it.
 
-All but the patch are environment variables (CARGO_BUILD_TARGET, RUSTC, the linker's and the cc
-crate's), which cargo merges with its configuration files and command line, so the caller's
-`--config` and `--target` still apply. The patch can only be cargo configuration on the command
-line, and `--config` given after the subcommand replaces any given before it, so the patch and
-any `--config` the caller put before the subcommand are passed after it.
+All but the patch and the remapping are environment variables (CARGO_BUILD_TARGET, RUSTC, the
+linker's and the cc crate's), which cargo merges with its configuration files and command line,
+so the caller's `--config` and `--target` still apply. The patch can only be cargo configuration
+on the command line, and `--config` given after the subcommand replaces any given before it, so
+the patch and any `--config` the caller put before the subcommand are passed after it. The
+remapping is added to the caller's RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS when one is set, which
+cargo takes in place of any configured rustflags, and is otherwise the target's rustflags in
+configuration, which cargo merges with the target's rustflags in configuration files but takes
+in place of their build.rustflags.
 It refuses to run when Rust has been rebuilt since the SDK was exported, as desktop-cc does
 for the C toolchain. See library/sdk.md."""
 
@@ -68,10 +76,32 @@ def main(argv: list[str]) -> int:
     )
 
     configuration = []
+    remapping = remap_flags(root)
+    if "CARGO_ENCODED_RUSTFLAGS" in os.environ:
+        encoded = os.environ["CARGO_ENCODED_RUSTFLAGS"]
+        environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(([encoded] if encoded else []) + remapping)
+    elif "RUSTFLAGS" in os.environ:
+        # RUSTFLAGS is split at spaces, which a path may hold, so the two are passed encoded.
+        environment.pop("RUSTFLAGS")
+        environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(os.environ["RUSTFLAGS"].split() + remapping)
+    else:
+        configuration += ["--config", f"target.{triple}.rustflags = {json.dumps(remapping)}"]
     if not os.environ.get("DESKTOP_CARGO_VENDORED_LIBC"):
         libc = os.path.join(root, "share", "rust", "libc")
         configuration += ["--config", f"patch.crates-io.libc.path = {json.dumps(libc)}"]
     return subprocess.run([rust["cargo"], *with_configuration(argv[1:], configuration)], env=environment).returncode
+
+
+def remap_flags(sdk: str) -> list[str]:
+    """rustc's --remap-path-prefix for the SDK, cargo's home and the source root. rustc applies the last that
+    matches, so the more specific come last."""
+    home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    maps = [(os.path.realpath(home), "/cargo"), (sdk, "/sdk")]
+    source = os.environ.get("DESKTOP_SOURCE_ROOT")
+    if source:
+        maps += [(root, "") for root in sorted({os.path.abspath(source), os.path.realpath(source)})]
+    maps.sort(key=lambda item: len(item[0]))
+    return [f"--remap-path-prefix={path}={replacement}" for path, replacement in maps]
 
 
 # Cargo's options before a subcommand that take the next argument as their value.

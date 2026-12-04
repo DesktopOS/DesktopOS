@@ -136,6 +136,8 @@ class DebugFiles:
 
 
 def describe(tool: str, debug: str, address: str) -> str:
+    """The function and source line at `address` in `debug`, whose source files are named relative to the
+    repository (building.md#file-names)."""
     result = subprocess.run([tool, "--obj=" + debug, address], capture_output=True, text=True, check=False)
 
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
@@ -144,7 +146,7 @@ def describe(tool: str, debug: str, address: str) -> str:
 
     def where(location: str) -> str:
         path, line = location.split(":")[:2]
-        return os.path.relpath(path, ROOT) + ":" + line
+        return os.path.relpath(os.path.join(ROOT, path), ROOT) + ":" + line
 
     # A failed undefined behavior check: the compiler records the check it was in a frame of its own at line zero,
     # whose caller is the code that failed it.

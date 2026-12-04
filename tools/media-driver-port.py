@@ -3,15 +3,18 @@
 lays out surfaces with, against the SDK with their own CMake builds, from patched copies of the
 submodules. See ports/media-driver/README.md.
 
-    media-driver-port.py --sdk SDK --stamp STAMP --work DIR --intel-virtio LIB --objcopy OBJCOPY
-                         --driver FILE --gmm FILE
+    media-driver-port.py --sdk SDK --stamp STAMP --root DIR --work DIR --intel-virtio LIB
+                         --objcopy OBJCOPY --driver FILE --gmm FILE
 
 The copies are made again on every run, as hard links to the submodules' files except where a patch
 rewrites one; a rewritten file that comes out as the last run's did keeps that run's time, so each
 CMake build is configured once and then left to track its sources. A build is configured again from
 nothing when the toolchain or the SDK's flags change, which CMake does not see, and in place when
 its definitions do. The driver is linked again whenever the SDK was exported, Mesa's Intel virtio
-layer built or gmmlib installed since it was last linked, which CMake does not track either."""
+layer built or gmmlib installed since it was last linked, which CMake does not track either.
+
+The repository is the SDK's source root (library/sdk.md#file-names), so the libraries name their
+files as the rest of the system does, relative to it (building.md#file-names)."""
 
 from __future__ import annotations
 
@@ -520,20 +523,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sdk", required=True, type=pathlib.Path, help="the SDK directory")
     parser.add_argument("--stamp", required=True, type=pathlib.Path, help="the SDK export's stamp")
+    parser.add_argument("--root", required=True, type=pathlib.Path, help="the repository")
     parser.add_argument("--work", required=True, type=pathlib.Path, help="the directory to build in")
     parser.add_argument("--intel-virtio", required=True, type=pathlib.Path, help="Mesa's libintel_virtio.so")
     parser.add_argument("--objcopy", required=True)
     parser.add_argument("--driver", required=True, type=pathlib.Path, help="where to copy iHD_drv_video.so")
     parser.add_argument("--gmm", required=True, type=pathlib.Path, help="where to copy gmmlib")
     options = parser.parse_args()
-    for name in ("sdk", "stamp", "work", "intel_virtio", "driver", "gmm"):
+    for name in ("sdk", "stamp", "root", "work", "intel_virtio", "driver", "gmm"):
         setattr(options, name, getattr(options, name).resolve())
+    os.environ["DESKTOP_SOURCE_ROOT"] = str(options.root)
 
     description = json.loads((options.sdk / "share" / "desktop-sdk.json").read_text())
     identity = {
         "toolchain": toolchain.read_json(toolchain.INSTALL_STAMP),
         "compile": description["compile"],
         "link": description["link"],
+        # The driver adds flags of its own, such as the file prefix maps, which CMake does not see change.
+        "driver": hashlib.sha256((options.sdk / "bin" / "desktop-cc").read_bytes()).hexdigest(),
+        "source root": str(options.root),
     }
     options.work.mkdir(parents=True, exist_ok=True)
     common = {

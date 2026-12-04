@@ -7,18 +7,22 @@
 kernel_src = meson.current_source_dir()
 kernel_build = meson.current_build_dir()
 
-# Meson compiles from the build directory, so __FILE__ would expand to
-# "../kernel/machine/pc/main.cpp" in every DbgPrintf line. Rewrite the macro
-# (not the debug info paths, which gdb and clangd need) to "machine/pc/main.cpp".
-# The submodule entries do the same for the runtime libraries, so assert() and
-# __libcpp_verbose_abort strings say "libcxx/locale.cpp" rather than the full
-# path; the long paths measurably inflate .rodata.
-kernel_file_prefix = [
-  '-fmacro-prefix-map=../kernel/=',
-  '-fmacro-prefix-map=../external/llvm-project/libcxx/src/=libcxx/',
-  '-fmacro-prefix-map=../external/llvm-project/libcxxabi/src/=libcxxabi/',
-  '-fmacro-prefix-map=../external/llvm-project/libunwind/src/=libunwind/',
-]
+# __FILE__, in every DbgPrintf line, names a kernel source from the kernel's directory:
+# "machine/pc/main.cpp" rather than the "kernel/machine/pc/main.cpp" the top-level map would leave
+# (meson.build's file_prefix_flags; these more specific maps win over it). The submodule entries do
+# the same for the runtime libraries, so assert() and __libcpp_verbose_abort strings say
+# "libcxx/locale.cpp"; the long paths measurably inflate .rodata. A source is named relative to the
+# build directory or, through an absolute include path, by its absolute path, so each map is given
+# in both forms. Debug data keeps the paths the top-level flags give it.
+kernel_file_prefix = []
+foreach root : [build_to_source + '/', meson.project_source_root() + '/']
+  kernel_file_prefix += [
+    '-fmacro-prefix-map=' + root + 'kernel/=',
+    '-fmacro-prefix-map=' + root + 'external/llvm-project/libcxx/src/=libcxx/',
+    '-fmacro-prefix-map=' + root + 'external/llvm-project/libcxxabi/src/=libcxxabi/',
+    '-fmacro-prefix-map=' + root + 'external/llvm-project/libunwind/src/=libunwind/',
+  ]
+endforeach
 
 #############################################################
 # Machine and architecture selection

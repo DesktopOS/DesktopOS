@@ -2,9 +2,7 @@
 # Formats implement user-include/filesystem/format.h. ArchiveFs uses its existing
 # in-memory pageset without this pager/reader library. See services/files.md.
 
-filesystem_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+filesystem_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 filesystem_shared_libraries = {}
 foreach build, options : library_builds

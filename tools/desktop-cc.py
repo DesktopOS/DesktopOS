@@ -9,6 +9,11 @@ caller's, so the caller's own flags win. Anything else links: sources are compil
 temporary objects first, then clang links them, as a program or, with -shared, a shared
 library. Each image gets a .dbg companion, as in-tree images do.
 
+Every compile names the SDK's files /sdk/... and the toolchain's /toolchain/... in __FILE__ and
+debug data, and when the environment names a DESKTOP_SOURCE_ROOT, that directory's files
+relative to it, so an image names no directory of the machine that built it
+(library/sdk.md#file-names).
+
 Everything it needs is in share/desktop-sdk.json beside it; see library/sdk.md."""
 
 from __future__ import annotations
@@ -208,9 +213,39 @@ class Sdk:
             )
             raise SystemExit(1)
 
+    def path_flags(self) -> list[str]:
+        """The file prefix maps library/sdk.md#file-names describes. Debug data names a file under the source
+        root relative to it: the compile's directory is recorded relative to the root, and the root as seen from
+        that directory. A compile run outside the root records its own directory as `.`, and the root as seen
+        from there when it is below it; when it is elsewhere, the way there would name the machine's directories,
+        and its files are named relative to it."""
+        flags = ["-ffile-prefix-map=" + self.root + "/=/sdk/"]
+        toolchains = set()
+        for name in ("clang", "clang++"):
+            tool = self.description["tools"][name]
+            for path in (os.path.normpath(tool["path"]), tool["resolved"]):
+                toolchains.add(os.path.dirname(os.path.dirname(path)))
+        flags += ["-ffile-prefix-map=" + directory + "/=/toolchain/" for directory in sorted(toolchains)]
+
+        source = os.environ.get("DESKTOP_SOURCE_ROOT")
+        if source:
+            here = os.getcwd()
+            roots = sorted({os.path.abspath(source), os.path.realpath(source)})
+            inside = [root for root in roots if os.path.commonpath([root, here]) == root]
+            for root in roots:
+                way = os.path.relpath(root, here)
+                if root not in inside and way.startswith(os.pardir):
+                    way = ""
+                flags += [
+                    "-fmacro-prefix-map=" + root + "/=",
+                    "-fdebug-prefix-map=" + root + "/=" + (way + "/" if way else ""),
+                ]
+            flags.append("-fdebug-compilation-dir=" + (os.path.relpath(here, inside[0]) if inside else "."))
+        return flags
+
     def compile_flags(self, language: str, user_args: list[str]) -> list[str]:
         flags = self.description["compile"]
-        result = self.target_flags() + list(flags["common"]) + list(flags[language])
+        result = self.target_flags() + list(flags["common"]) + list(flags[language]) + self.path_flags()
         # Clang refuses whole-program vtables without LTO, so a caller turning LTO off drops it too.
         if "-fno-lto" in user_args:
             result = [flag for flag in result if flag != "-fwhole-program-vtables"]

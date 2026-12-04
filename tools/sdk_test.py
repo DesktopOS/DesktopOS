@@ -5,10 +5,14 @@ include flags, the parts of each that run without a toolchain. The in-tree SDK c
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 def load(name: str):
@@ -88,6 +92,73 @@ class DriverTest(unittest.TestCase):
         self.assertTrue(driver.has_soname(["-soname", "libz.so"]))
         self.assertTrue(driver.has_soname(["--soname=libz.so"]))
         self.assertFalse(driver.has_soname(["a.o"]))
+
+
+class FileNameTest(unittest.TestCase):
+    """The prefix maps of library/sdk.md#file-names."""
+
+    def sdk(self):
+        sdk = driver.Sdk.__new__(driver.Sdk)
+        sdk.root = "/os/out/x86_64/sdk"
+        tool = {
+            "path": "/os/cross/../build/toolchain/install/bin/clang",
+            "resolved": "/os/build/toolchain/install/bin/clang-23",
+        }
+        sdk.description = {"tools": {"clang": tool, "clang++": tool}}
+        return sdk
+
+    def test_sdk_and_toolchain(self) -> None:
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DESKTOP_SOURCE_ROOT", None)
+            flags = self.sdk().path_flags()
+        self.assertEqual(
+            flags,
+            [
+                "-ffile-prefix-map=/os/out/x86_64/sdk/=/sdk/",
+                "-ffile-prefix-map=/os/build/toolchain/install/=/toolchain/",
+            ],
+        )
+
+    def test_source_root(self) -> None:
+        with tempfile.TemporaryDirectory() as made:
+            root = os.path.realpath(made)
+            build = os.path.join(root, "build", "x86_64")
+            os.makedirs(build)
+            with mock.patch.dict(os.environ, {"DESKTOP_SOURCE_ROOT": root}), contextlib.chdir(build):
+                inside = self.sdk().path_flags()
+            with mock.patch.dict(os.environ, {"DESKTOP_SOURCE_ROOT": build}), contextlib.chdir(root):
+                outside = self.sdk().path_flags()
+            elsewhere = os.path.join(root, "elsewhere")
+            os.makedirs(elsewhere)
+            with mock.patch.dict(os.environ, {"DESKTOP_SOURCE_ROOT": build}), contextlib.chdir(elsewhere):
+                apart = self.sdk().path_flags()
+        # Under the root: its files by their names in it, and debug data relative to the root.
+        self.assertEqual(
+            inside[2:],
+            [
+                f"-fmacro-prefix-map={root}/=",
+                f"-fdebug-prefix-map={root}/=../../",
+                "-fdebug-compilation-dir=build/x86_64",
+            ],
+        )
+        # Outside it, the compile's own directory is ".".
+        self.assertEqual(
+            outside[2:],
+            [
+                f"-fmacro-prefix-map={build}/=",
+                f"-fdebug-prefix-map={build}/=build/x86_64/",
+                "-fdebug-compilation-dir=.",
+            ],
+        )
+        # Beside it, the way there would name directories above both, so its files are named within it.
+        self.assertEqual(
+            apart[2:],
+            [
+                f"-fmacro-prefix-map={build}/=",
+                f"-fdebug-prefix-map={build}/=",
+                "-fdebug-compilation-dir=.",
+            ],
+        )
 
 
 class ExportTest(unittest.TestCase):

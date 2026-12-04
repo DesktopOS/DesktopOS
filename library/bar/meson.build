@@ -2,9 +2,7 @@
 # their items with; see README.md. The schema's code is here rather than in each service and the
 # Shell, as libopen.so carries the open schema.
 
-bar_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+bar_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 bar_shared_libraries = {}
 foreach build, options : library_builds

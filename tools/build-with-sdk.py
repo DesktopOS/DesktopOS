@@ -39,6 +39,8 @@ def main() -> int:
     parser.add_argument("--build", required=True, help="the project's build directory")
     parser.add_argument("outputs", nargs="+", help="BUILT=COPY: a file in the project's build and where to copy it")
     options = parser.parse_args()
+    # Files named relative to the repository, as the rest of the system's are (building.md#file-names).
+    os.environ["DESKTOP_SOURCE_ROOT"] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     meson = find("meson")
     ninja = find("ninja")

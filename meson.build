@@ -9,7 +9,7 @@ project(
   'c',
   'cpp',
   version: '0.1',
-  meson_version: '>= 1.1',
+  meson_version: '>= 1.3',
   default_options: [
     'buildtype=plain',
     'warning_level=0',
@@ -347,6 +347,24 @@ arch_baseline_flags = {
 # independent of the driver's defaults. The SDK passes them on to the ports.
 frame_pointer_flags = ['-fno-omit-frame-pointer', '-mno-omit-leaf-frame-pointer']
 
+# No file name compiled into an object names a directory of the build machine, so an image says
+# nothing about where it was built and is the same from any checkout. Files are named relative to
+# the repository (building.md#file-names). Meson names the sources relative to the build directory
+# (../../kernel/...), and an absolute include path names headers by the checkout's directory, so
+# __FILE__, which asserts and panics print, loses either prefix. Debug data records the build
+# directory relative to the repository (build/<arch>) and the repository relative to the build
+# directory, so a debugger or llvm-symbolizer run from the repository finds the sources. A more
+# specific map, such as the kernel's, wins over these. The SDK does not pass them on: desktop-cc
+# maps the SDK's directory and the port's (library/sdk.md#file-names).
+fs = import('fs')
+build_to_source = fs.relative_to(meson.project_source_root(), meson.project_build_root())
+file_prefix_flags = [
+  '-fmacro-prefix-map=' + meson.project_source_root() + '/=',
+  '-fmacro-prefix-map=' + build_to_source + '/=',
+  '-fdebug-prefix-map=' + meson.project_source_root() + '/=' + build_to_source + '/',
+  '-fdebug-compilation-dir=' + fs.relative_to(meson.project_build_root(), meson.project_source_root()),
+]
+
 standard_flags = [
   '-integrated-as',
   '-O3',
@@ -355,7 +373,7 @@ standard_flags = [
   '-ffunction-sections',
   '-fdata-sections',
   '-fwhole-program-vtables',
-] + frame_pointer_flags + arch_baseline_flags[arch]
+] + frame_pointer_flags + arch_baseline_flags[arch] + file_prefix_flags
 
 # The kernel is compiled for bare-metal ELF. User space is compiled for the DesktopOS target, which
 # the toolchain's patches add (toolchain/README.md#the-target): the same ABI, with the system's
@@ -839,10 +857,7 @@ subdir('apps')
 subdir('ports/jq')
 subdir('ports/rsync')
 
-program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
-  '-fmacro-prefix-map=../services/=',
-  '-fmacro-prefix-map=../apps/=',
-]
+program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include
 
 # Generate each schema once, shared by its clients and server. --src-prefix keeps outputs at the
 # target directory root. Consumers need the same CAPNP_LITE define as the runtime so declarations
@@ -1047,9 +1062,7 @@ subdir('library')
 # See apps/testsuite/plugin.cpp for what the suite does with it.
 #############################################################
 
-test_plugin_flags = user_flags + user_type_visibility_flags + user_include + [
-  '-fmacro-prefix-map=../apps/=',
-]
+test_plugin_flags = user_flags + user_type_visibility_flags + user_include
 
 test_plugin_object = static_library(
   'testplugin',
@@ -1259,7 +1272,7 @@ sdk_directory = out_root / 'sdk'
 # tree's include roots.
 sdk_compile_flags = []
 foreach flag : user_flags + user_type_visibility_flags + capnp_defines
-  if flag not in ['-nostdlibinc'] + user_target_flags
+  if flag not in ['-nostdlibinc'] + user_target_flags + file_prefix_flags
     sdk_compile_flags += flag
   endif
 endforeach
@@ -1290,6 +1303,7 @@ sdk_command = [
   '--tool=ar=' + find_program('ar').full_path(),
   '--tool=objcopy=' + cross_tools['objcopy'].full_path(),
   '--tool=strip=' + find_program('strip').full_path(),
+  '--tool=nm=' + toolchain_bin / 'llvm-nm',
   '--driver',
   src_root / 'tools' / 'desktop-cc.py',
   '--link-tool',

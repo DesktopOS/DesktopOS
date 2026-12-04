@@ -504,6 +504,7 @@ def main() -> int:
         ("ranlib", tools["ar"], " --format=gnu s"),
         ("objcopy", tools["objcopy"], ""),
         ("strip", tools["strip"], ""),
+        ("nm", tools["nm"], ""),
     )
     for name, tool, extra in wrappers:
         export.write(os.path.join("bin", name), f'#!/bin/sh\nexec "{tool}"{extra} "$@"\n', executable=True)

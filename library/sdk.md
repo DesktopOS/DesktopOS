@@ -26,7 +26,7 @@ of the program loop), so the two describe one build. It is the same for both mod
 | `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, `libcapnp-<schema>.a` for each interface no shared library carries, and empty `libm.a`, `libpthread.a`, `libdl.a` and `librt.a`, since `libbase.so` is all of the C library, for builds that link those unconditionally |
 | `lib/pkgconfig/` | A package per library and per interface; see below |
-| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), [`desktop-go`](#go), [`desktop-pkg-config`](#pkg-config), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
+| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), [`desktop-go`](#go), [`desktop-pkg-config`](#pkg-config), and `ar`, `ranlib`, `nm`, `objcopy` and `strip` wrappers naming the build's tools |
 | `share/desktop-sdk.json` | Architecture, target triple, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, Rust's cargo, rustc and stamp, and Go's root and stamp |
 | `share/rust/libc/` | The libc crate with DesktopOS's module, the one the toolchain's standard library was built with |
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
@@ -59,8 +59,9 @@ link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
 
 - **Compiling** (`-c`, `-E`, `-S`, `-M`, `-MM`, `-fsyntax-only`) and queries
   (`--version`, `-dumpmachine`, `-print-*`) run the recorded clang, or clang++ for
-  `desktop-c++`, with the target, the SDK as sysroot and the SDK's flags before the
-  caller's arguments, so the caller's own `-O`, `-std` or `-fPIC` wins.
+  `desktop-c++`, with the target, the SDK as sysroot, the SDK's flags and the
+  [file name maps](#file-names) before the caller's arguments, so the caller's own `-O`,
+  `-std` or `-fPIC` wins.
 - **Linking** is anything else. Sources among the inputs are compiled to temporary
   objects first. clang then links them as its DesktopOS driver links any program or,
   with `-shared`, shared library: a position-independent executable, the startup archive
@@ -159,6 +160,32 @@ the release `desktop-sdk.json`'s `go.x-sys` names. Crates.io's libc has no Deskt
 [port](#ports) puts this copy in place of the release it vendors. Other modules that need a change
 for DesktopOS, such as `golang.org/x/term` with its list of operating systems, are patched in the
 ports repository.
+
+## File names
+
+A port's image names no directory of the machine that built it, provided its build names its
+source root. `__FILE__`, which assertions print, Rust's `file!()` and panic locations, and debug
+data name:
+
+- the SDK's files `/sdk/...`, such as `/sdk/include/c++/v1/vector`, and the toolchain's, such
+  as clang's own headers, `/toolchain/...` (`desktop-cc`); `desktop-cargo` names the SDK's
+  `/sdk/...` and cargo's home `/cargo/...`;
+- the Rust standard library's `/rustc/<commit>/library/...`, as the toolchain built it;
+- with `DESKTOP_SOURCE_ROOT` set to a directory, that directory's files relative to it, for
+  `desktop-cc` and `desktop-cargo` alike. Debug data records the directory each compile ran in
+  relative to the root, and the root relative to that directory, so a debugger or
+  `llvm-symbolizer` run from the root finds the sources. A compile run outside the root records
+  its directory as `.`, and the root's files relative to that directory when the root is below
+  it, or else relative to the root.
+
+Without `DESKTOP_SOURCE_ROOT`, a port's own files keep the names its build system gives them,
+often absolute. The ports repository's `ports.py` sets it to its checkout, and the tree's own
+builds against the SDK to the repository ([building.md](../building.md#file-names)). A Go build
+names its own files by module path with `-trimpath`, which the ports and the tree's Go fixture
+pass; the C that cgo compiles goes through `desktop-cc`.
+
+A debugger finds files under `/sdk` with a source map to the SDK's directory, such as lldb's
+`settings set target.source-map /sdk out/x86_64/sdk`.
 
 ## pkg-config
 

@@ -1,9 +1,7 @@
 # Virtio transports and split virtqueues. PCI transport uses libpci;
 # individual drivers define their own RPC interfaces.
 
-virtio_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
-  '-fmacro-prefix-map=../library/=',
-]
+virtio_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include
 
 virtio_shared_libraries = {}
 foreach build, options : library_builds

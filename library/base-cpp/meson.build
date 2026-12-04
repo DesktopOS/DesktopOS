@@ -3,9 +3,7 @@
 # constructors install file and log operations into libbase. The archives
 # remain available for the statically linked Loader. See library/README.md.
 
-base_cpp_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
-  '-fmacro-prefix-map=../library/=',
-]
+base_cpp_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines
 
 # The generated headers the four clients include, as edges rather than as
 # sources: Ninja cannot compile a file against a header it has still to write.

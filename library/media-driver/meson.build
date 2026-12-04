@@ -24,6 +24,8 @@ if media_driver_built
       sdk_directory,
       '--stamp',
       '@INPUT0@',
+      '--root',
+      meson.project_source_root(),
       '--work',
       meson.current_build_dir() / 'work',
       '--intel-virtio',

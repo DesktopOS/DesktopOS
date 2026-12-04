@@ -1,9 +1,7 @@
 # Shared PCI helpers for memory/DMA enablement and MSI-X/MSI programming.
 # Public headers are in user-include/pci.
 
-pci_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
-  '-fmacro-prefix-map=../library/=',
-]
+pci_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include
 
 pci_shared_libraries = {}
 foreach build, options : library_builds

@@ -171,7 +171,10 @@ library themselves, as [Chromium's](#for-chromium) does.
   toolchain's `llvm-objcopy`.
 - **Build.** Two stages, from `build/toolchain/rust/bootstrap.toml`, which `tools/toolchain.py`
   writes, as Rust's own releases are built: the previous release compiles a compiler, which
-  compiles the compiler that is installed. Cargo and `rustc-dev` are the tools.
+  compiles the compiler that is installed. Cargo and `rustc-dev` are the tools. With
+  `remap-debuginfo`, the standard library names its files `/rustc/<commit>/library/...` in its
+  panics and debug data, as Rust's releases do, rather than by where the source was extracted
+  ([file names](../library/sdk.md#file-names)).
 
 What it built from is recorded in `build/toolchain/install/rust.json`, apart from
 `toolchain.json`, so building Rust or changing its patches leaves build directories
