@@ -35,8 +35,10 @@ public:
   virtual uint32_t height() const = 0;
 
   // Flips to `image` from the next frame, once any flip in flight has landed, and returns once it
-  // is written. `done` runs once the plane scans it out. kNotReady while the panel is dark, and
-  // kNoCall where the display shows nothing of the GPU's.
+  // is written. `done` runs once the plane scans it out. While the machine is suspended to idle it
+  // is kept instead, and `done` runs once waking lights the panel with it, or once something
+  // replaces it first. kNotReady while the panel is blanked or could not be lit, and kNoCall where
+  // the display shows nothing of the GPU's.
   virtual base::Async<SystemCallError> present(Image image, std::function<void()> done) = 0;
 
   // Returns once nothing of `owner`'s is shown or on its way, flipping back to the panel's own

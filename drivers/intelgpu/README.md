@@ -246,8 +246,13 @@ and with pipe A's well and PG2 off the DMC can enter it.
 A suspend to idle, the XPS 13's only sleep, keeps the display engine powered and as it was. The
 driver darkens the panel as [Blanking](#blanking) does, as Linux turns the display off for
 s2idle, so the engine reads no memory while the machine sleeps, with DC6 allowed. Flushes
-meanwhile only gather their rectangles. Waking lights the panel again with the whole frame,
-unless it was blanked, about 0.7 seconds as unblanking takes. Firmware's lighting, kept by the
+meanwhile only gather their rectangles. A buffer the GPU service presents meanwhile is held, as a
+suspended driver holds requests rather than failing them: the compositor does not know the
+machine is going to sleep, and a pass it began just before, as Chromium draws a frame, would
+otherwise fail its present and leave the GPU. The present is answered once waking has lit the
+panel with that buffer, and a later present or a flush takes its place. Waking lights the panel
+again with the whole frame, or the buffer held, unless it was blanked, about 0.7 seconds as
+unblanking takes. Firmware's lighting, kept by the
 fallback, stays as it is through a suspend to idle. A suspend to RAM is refused.
 
 ## The display microcontroller
@@ -703,8 +708,9 @@ waits for one in flight to land first. The plane's [present.h](present.h) interf
 the buffer's memory while the plane may read it, until another flip has landed, so a client that
 frees a shown buffer or exits frees nothing being scanned out. Closing a context whose buffer is
 shown flips back to the driver's own surface, which shows what was last flushed through
-`Output.flush`. While the panel is dark a present is refused with `kNotReady`, and lighting shows
-the buffer last presented again. The log names the application and layout whenever either changes
+`Output.flush`. While the panel is blanked a present is refused with `kNotReady`, and lighting shows
+the buffer last presented again; while the machine is suspended to idle one is held until waking
+([Suspending](#suspending)). The log names the application and layout whenever either changes
 from the last present: "GPU: the panel shows Compositor's buffers, compressed Tile4."
 
 ### Watching the GPU

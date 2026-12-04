@@ -532,7 +532,8 @@ public:
 
   // Suspending to idle darkens the panel as blanking does, as Linux turns the display off for
   // s2idle, so the engine reads no memory until the machine wakes; flushes meanwhile only gather
-  // their rectangles. Waking lights it again with the whole frame unless it was blanked.
+  // their rectangles, and a client's buffer presented meanwhile waits, as present says. Waking
+  // lights it again with the whole frame, or that buffer, unless it was blanked.
   base::Async<bool> suspend() override {
     auto held = co_await lock_.lock();
     co_await settle();
@@ -546,12 +547,24 @@ public:
   base::Async<bool> resume() override {
     auto held = co_await lock_.lock();
     suspended_ = false;
+    // A buffer presented while asleep is what the panel shows from now on: it lands once the panel
+    // lights with it, or at once where the panel stays dark.
+    std::function<void()> landed;
+    if (waiting_) {
+      shown_ = std::move(waiting_->image);
+      landed = std::move(waiting_->done);
+      waiting_.reset();
+      showing_.imageShown(shown_->owner);
+    }
     if (!blanked_ && !lit_) {
       lit_ = co_await engine_.light(plan_, shownSurface(), duty(), variable_);
       if (!lit_) {
         base::logError("The panel did not light again after the machine woke.");
       }
       placeCursor();
+    }
+    if (landed) {
+      landed();
     }
     co_return true;
   }
@@ -590,6 +603,7 @@ public:
         front_ = back;
       }
       shown_.reset();
+      letWaitingGo();
     }
     showing_.flushed(server);
     context.reply();
@@ -736,9 +750,20 @@ public:
   // Written now, and landed once the watcher sees the plane scan it out, which is when the image
   // it replaces is let go of. Kept through blanking and suspending, and shown again by the next
   // lighting.
+  //
+  // While the machine suspends to idle, a present waits for waking, which lights the panel with
+  // it, as a suspended driver holds requests rather than failing them: its caller, a compositor
+  // finishing a pass it began as the machine went to sleep, does not know the panel is dark, and
+  // would take a refusal as a present that failed. A later one takes its place, and it lands
+  // unshown. While blanked the caller knows, and is refused.
   base::Async<SystemCallError> present(Image image, std::function<void()> done) override {
     auto held = co_await lock_.lock();
     co_await settle();
+    if (suspended_ && !blanked_) {
+      letWaitingGo();
+      waiting_.emplace(InFlight{std::move(image), std::move(done)});
+      co_return SystemCallError::kSuccess;
+    }
     if (!lit_ || blanked_ || suspended_) {
       co_return SystemCallError::kNotReady;
     }
@@ -759,6 +784,9 @@ public:
   base::Async<bool> release(const void *owner) override {
     auto held = co_await lock_.lock();
     co_await settle();
+    if (waiting_ && (waiting_->image.owner == owner)) {
+      letWaitingGo();
+    }
     if (!shown_ || (shown_->owner != owner)) {
       co_return true;
     }
@@ -805,6 +833,16 @@ private:
     damage(Damage{0, 0, layout_.width, layout_.height});
     copyPending(front_);
     return own(front_);
+  }
+
+  // A client's buffer waiting for waking lands unshown, as when a later present or a flush replaced
+  // it, or its context closes.
+  void letWaitingGo() {
+    if (waiting_) {
+      auto replaced = std::move(*waiting_);
+      waiting_.reset();
+      replaced.done();
+    }
   }
 
   // Waits for a client's buffer in flight to land, under the lock, so nothing flips over it.
@@ -904,9 +942,11 @@ private:
   base::AsyncMutex lock_;
   // One cursor picture at a time, apart from lock_, so moving the cursor never waits for a flip.
   base::AsyncMutex cursorLock_;
-  // The client's buffer the plane shows, if it shows one, and the one flipped to and not yet seen.
+  // The client's buffer the plane shows, if it shows one, the one flipped to and not yet seen, and
+  // one presented while the machine suspends to idle, which waking shows.
   std::optional<Image> shown_;
   std::optional<InFlight> inFlight_;
+  std::optional<InFlight> waiting_;
   base::Waiters landed_;
   FramebufferLayout layout_{};
   base::Pageset frame_;

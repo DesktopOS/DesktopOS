@@ -283,6 +283,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
 | HID touchpad | Nothing | Selects the touchpad input mode again |
 | AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
+| IntelGpu | To idle only, refusing a suspend to RAM: darkens the panel as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights the panel again with the whole frame, or the buffer held, unless it was blanked; see [intelgpu/README.md](intelgpu/README.md#suspending) |
 | Firmware framebuffer | Refuse | |
 
 The firmware framebuffer refuses because waking leaves the display engine unprogrammed
