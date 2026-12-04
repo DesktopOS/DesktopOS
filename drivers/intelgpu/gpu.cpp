@@ -543,7 +543,9 @@ std::optional<uint64_t> Gpu::timestamp(unsigned gt, const gt::Engine &engine) {
 // through its page tables to a buffer mapped high in the 48-bit space, to a range mapped to
 // nothing and to an unmapped one (both of which drop the write rather than fault), and the buffer
 // is read back. The buffer is then unmapped, which invalidates both GTs' translations, and mapped
-// elsewhere, and a write to its old address must not reach it.
+// elsewhere, and a write to its old address must not reach it. Last, a 2 MiB buffer is mapped as
+// one 2 MiB page and written at both ends, then a page is unmapped from its middle, which splits
+// it into hinted 4 KiB entries: a write there must be dropped and its neighbors' must land.
 base::Async<bool> Gpu::checkVm() {
   constexpr uint64_t kTarget = 0x0000'0008'0000'0000;
   constexpr uint64_t kMoved = 0x0000'7fff'f000'0000;
@@ -609,9 +611,57 @@ base::Async<bool> Gpu::checkVm() {
   if (!(co_await vm->unmap(kMoved, kTargetSize))) {
     co_return false;
   }
-  base::logInfo("GPU: VM %u's page tables took writes from %s, dropped those to nothing, and "
-                "followed its buffer's move.",
-                vm->asid(), report.c_str());
+  ++index;
+
+  constexpr uint64_t kLarge = 0x0000'0020'0000'0000;
+  constexpr size_t kLargeSize = 2 << 20;
+  constexpr size_t kMiddle = kLargeSize / 2;
+  auto large = memory_.allocateContiguous(kLargeSize, "VM check", false);
+  if (!large) {
+    co_return false;
+  }
+  const char *pages = "";
+  if (large->deviceAddress(0) % kLargeSize) {
+    pages = " (its 2 MiB buffer was not 2 MiB-aligned, so 2 MiB pages went unchecked)";
+  } else {
+    if (!vm->map(kLarge, *large, 0, kLargeSize, kCachedCoherent, false)) {
+      co_return false;
+    }
+    batch.clear();
+    lrc::storeThroughVm(batch, kLarge, 0x1a560000);
+    lrc::storeThroughVm(batch, kLarge + kLargeSize - 4, 0x1a560001);
+    batch.push_back(lrc::kBatchBufferEnd);
+    ran = co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index++ * 0x10000);
+    if (!ran || (large->read32(0) != 0x1a560000) || (large->read32(kLargeSize - 4) != 0x1a560001)) {
+      base::logError("GPU: VM %u's 2 MiB page took %08x and %08x at its ends.", vm->asid(),
+                     large->read32(0), large->read32(kLargeSize - 4));
+      co_return false;
+    }
+    if (!(co_await vm->unmap(kLarge + kMiddle, ppgtt::kPage))) {
+      co_return false;
+    }
+    batch.clear();
+    lrc::storeThroughVm(batch, kLarge + kMiddle, 0x1a560002);
+    lrc::storeThroughVm(batch, kLarge + kMiddle + ppgtt::kPage, 0x1a560003);
+    lrc::storeThroughVm(batch, kLarge + kMiddle - ppgtt::kPage, 0x1a560004);
+    batch.push_back(lrc::kBatchBufferEnd);
+    ran = co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index * 0x10000);
+    if (!ran || large->read32(kMiddle) || (large->read32(kMiddle + ppgtt::kPage) != 0x1a560003) ||
+        (large->read32(kMiddle - ppgtt::kPage) != 0x1a560004)) {
+      base::logError("GPU: after a page was unmapped from VM %u's 2 MiB page, it took %08x, and "
+                     "its neighbors %08x and %08x.",
+                     vm->asid(), large->read32(kMiddle), large->read32(kMiddle + ppgtt::kPage),
+                     large->read32(kMiddle - ppgtt::kPage));
+      co_return false;
+    }
+    if (!(co_await vm->unmap(kLarge, kLargeSize))) {
+      co_return false;
+    }
+    pages = ", and split a 2 MiB page";
+  }
+  base::logInfo("GPU: VM %u's page tables took writes from %s, dropped those to nothing, "
+                "followed its buffer's move%s.",
+                vm->asid(), report.c_str(), pages);
   co_return true;
 }
 

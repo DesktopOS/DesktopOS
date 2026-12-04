@@ -111,12 +111,24 @@ base::Async<bool> Vm::unmap(uint64_t address, uint64_t size) {
       co_return false;
     }
   }
-  tree_.unmap(address, size);
+  auto unmapped = tree_.unmap(address, size);
+  if (!unmapped.split) {
+    base::logError("GPU: VM %u had no memory to split a larger page at %llx, so all of it is "
+                   "unmapped.",
+                   asid_, static_cast<unsigned long long>(address));
+  }
   std::atomic_thread_fence(std::memory_order_seq_cst);
   bool invalidated = true;
   for (auto *guc : gucs_) {
-    if (guc && !(co_await guc->invalidateVm(asid_, address, address + size))) {
+    if (guc && !(co_await guc->invalidateVm(asid_, unmapped.start, unmapped.end))) {
       invalidated = false;
+    }
+  }
+  // The tables the unmapping emptied, once no walk can go through them; where a GT may still hold
+  // translations through them, they stay until the VM goes.
+  if (invalidated) {
+    for (const auto &page : unmapped.retired) {
+      pages_->free(page);
     }
   }
   co_return invalidated;

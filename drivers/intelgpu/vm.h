@@ -44,18 +44,19 @@ public:
   uint32_t flushes() const { return flushes_; }
 
   // Maps `size` bytes of `buffer` from `offset` at `address`, all page multiples, with PAT index
-  // `pat`, read-only where `readOnly`. Any index the hardware has will do: what clients may map
-  // with is checked where they bind (ppgtt::patProblem). False after logging, as for a reserved
-  // index.
+  // `pat`, read-only where `readOnly`, in the largest pages the buffer's memory allows
+  // (ppgtt::Tree::map). Any index the hardware has will do: what clients may map with is checked
+  // where they bind (ppgtt::patProblem). False after logging, as for a reserved index.
   bool map(uint64_t address, const Buffer &buffer, size_t offset, size_t size, unsigned pat,
            bool readOnly);
   // Maps `size` bytes from `address` to nothing: reads give zeros and writes are dropped
   // (DRM_XE_VM_BIND_FLAG_NULL). False after logging.
   bool mapNull(uint64_t address, uint64_t size);
   // Waits for the jobs the VM's contexts had queued, then empties the range and has each GT
-  // invalidate its translations of it, as xe's unbind waits on the VM's work before its page table
-  // update and invalidation. Once this answers true, memory mapped only there may be freed. False
-  // after logging, leaving the mapping where the jobs did not finish.
+  // invalidate its translations of it, and of any larger page or 64 KiB run the range covers part
+  // of, as xe's unbind waits on the VM's work before its page table update and invalidation. Page
+  // tables left empty are freed after that. Once this answers true, memory mapped only there may be
+  // freed. False after logging, leaving the mapping where the jobs did not finish.
   base::Async<bool> unmap(uint64_t address, uint64_t size);
 
 private:

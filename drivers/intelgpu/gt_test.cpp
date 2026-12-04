@@ -776,6 +776,84 @@ public:
   size_t limit = 0;
 };
 
+// `count` pages running on from `first`.
+std::vector<uint64_t> run(uint64_t first, size_t count) {
+  std::vector<uint64_t> pages(count);
+  for (size_t page = 0; page < count; ++page) {
+    pages[page] = first + page * ppgtt::kPage;
+  }
+  return pages;
+}
+
+// Mappings in 1 GiB, 2 MiB and hinted 4 KiB entries, as xe_pt_stage_bind chooses them, and
+// unmappings that split a larger page, break a hinted run and take out the tables they empty.
+void testLargePages() {
+  constexpr uint64_t k2M = 2 << 20;
+  constexpr uint64_t k1G = 1 << 30;
+  FakePages pages;
+  ppgtt::Tree tree(pages, false);
+  auto huge = run(0x40000000, k2M / ppgtt::kPage);
+  check(tree.map(k2M, huge, 4, false), "a 2 MiB mapping");
+  equal(*tree.leaf(k2M), ppgtt::pte(0x40000000, 4, 1), "is one 2 MiB entry");
+  equal(*tree.leaf(k2M + 0x1000), ppgtt::pte(0x40000000, 4, 1), "for all of it");
+  equal(tree.tables(), size_t{4}, "in the root and the three tables down to 2 MiB entries");
+
+  auto unmapped = tree.unmap(k2M + 0x1000, 0x1000);
+  equal(*tree.leaf(k2M + 0x1000), uint64_t{0}, "a page unmapped from a 2 MiB entry");
+  equal(*tree.leaf(k2M), ppgtt::pte(0x40000000, 4, 0),
+        "splits it, keeping PAT index 4, its 64 KiB run unhinted");
+  equal(*tree.leaf(k2M + 0x10000), ppgtt::pte(0x40010000, 4, 0) | ppgtt::kHint64K,
+        "and the other runs hinted");
+  equal(*tree.leaf(2 * k2M - 0x1000), ppgtt::pte(0x401ff000, 4, 0) | ppgtt::kHint64K, "to its end");
+  check(unmapped.split && (unmapped.start == k2M) && (unmapped.end == 2 * k2M) &&
+            unmapped.retired.empty(),
+        "and the 2 MiB entry it split is invalidated whole");
+  equal(tree.tables(), size_t{5}, "the split takes a table");
+  unmapped = tree.unmap(k2M, k2M);
+  equal(tree.tables(), size_t{1}, "unmapping the rest leaves the root");
+  check(unmapped.retired.size() == 4, "with four tables to free");
+  equal(*tree.leaf(k2M), uint64_t{0}, "and nothing mapped");
+
+  auto unaligned = run(0x40001000, k2M / ppgtt::kPage);
+  check(tree.map(k2M, unaligned, 2, false), "a mapping from memory not 2 MiB-aligned");
+  equal(*tree.leaf(k2M), ppgtt::pte(0x40001000, 2, 0), "takes 4 KiB entries, unhinted");
+  tree.unmap(k2M, k2M);
+
+  // 20 pages from a 64 KiB-aligned address: the first run whole and hinted, the next only in part.
+  auto twenty = run(0x90000, 20);
+  check(tree.map(0x400000, twenty, 2, false), "a mapping of 20 pages");
+  equal(*tree.leaf(0x40f000), ppgtt::pte(0x9f000, 2, 0) | ppgtt::kHint64K, "a run it holds whole");
+  equal(*tree.leaf(0x410000), ppgtt::pte(0xa0000, 2, 0), "and one it holds in part");
+  auto one = run(0x200000, 1);
+  check(tree.map(0x404000, one, 2, false), "a page mapped over the run");
+  equal(*tree.leaf(0x400000), ppgtt::pte(0x90000, 2, 0), "takes its hint off");
+  equal(*tree.leaf(0x404000), ppgtt::pte(0x200000, 2, 0), "and replaces its page");
+
+  // A 2 MiB range a table already holds takes 4 KiB entries.
+  check(tree.map(0x600000 + 0x1000, one, 2, false), "a page in a 2 MiB range");
+  check(tree.map(0x600000, huge, 2, false), "and the range mapped over it");
+  equal(*tree.leaf(0x600000), ppgtt::pte(0x40000000, 2, 0) | ppgtt::kHint64K,
+        "takes hinted 4 KiB entries");
+
+  check(tree.mapNull(4 * k2M, k2M + 0x1000), "a NULL mapping of 2 MiB and a page");
+  equal(*tree.leaf(4 * k2M), ppgtt::empty(1, true), "is a NULL 2 MiB entry");
+  equal(*tree.leaf(5 * k2M), ppgtt::empty(0, true), "and a NULL page");
+  unmapped = tree.unmap(4 * k2M + 0x1000, 0x1000);
+  equal(*tree.leaf(4 * k2M), ppgtt::empty(0, true), "a NULL 2 MiB entry splits as NULL pages");
+  equal(*tree.leaf(4 * k2M + 0x1000), uint64_t{0}, "less the one unmapped");
+
+  auto gigabyte = run(0x80000000, k1G / ppgtt::kPage);
+  check(tree.map(k1G, gigabyte, 2, true), "a 1 GiB mapping");
+  equal(*tree.leaf(k1G + 0x12345000), ppgtt::pte(0x80000000, 2, 2, true), "is one 1 GiB entry");
+  unmapped = tree.unmap(k1G + k2M, 0x1000);
+  equal(*tree.leaf(k1G), ppgtt::pte(0x80000000, 2, 1, true), "splits into 2 MiB entries");
+  equal(*tree.leaf(k1G + k2M + 0x1000), ppgtt::pte(0x80201000, 2, 0, true),
+        "and the one unmapped from into pages, unhinted in the run unmapped from");
+  equal(*tree.leaf(k1G + k2M + 0x10000), ppgtt::pte(0x80210000, 2, 0, true) | ppgtt::kHint64K,
+        "and hinted in the others");
+  check((unmapped.start == k1G) && (unmapped.end == 2 * k1G), "invalidating the 1 GiB whole");
+}
+
 // The page tables' entries as xe encodes them (xelp_pte_encode_addr, xelp_pde_encode_bo,
 // __xe_pt_empty_pte), the PAT indices a mapping may use, and selective invalidations' ranges.
 void testPageTables() {
@@ -857,11 +935,15 @@ void testPageTables() {
     check(tree.mapNull(kHigh + 0x2000, 0x1000), "a NULL mapping");
     equal(*tree.leaf(kHigh + 0x2000), ppgtt::empty(0, true), "a NULL entry");
     pages.flushed.clear();
-    tree.unmap(kHigh, 0x2000);
-    equal(*tree.leaf(kHigh), ppgtt::empty(0, true), "an unmapped page reads scratch");
-    check(pages.flushed == std::vector<uint64_t>{0x10006000},
-          "unmapping writes back the leaf table once");
-    equal(tree.tables(), size_t{7}, "unmapping keeps the tables");
+    // The NULL page reads as scratch does, so unmapping the two pages leaves the four tables empty.
+    auto unmapped = tree.unmap(kHigh, 0x2000);
+    equal(*tree.leaf(kHigh), ppgtt::empty(2, true), "an unmapped page reads scratch");
+    check(pages.flushed == std::vector<uint64_t>{0x10000000},
+          "unmapping writes back only the root, whose entry changed");
+    equal(tree.tables(), size_t{3}, "unmapping takes out the tables it emptied");
+    check(unmapped.retired.size() == 4, "and gives them back to free");
+    check(unmapped.split && (unmapped.start == kHigh) && (unmapped.end == kHigh + 0x10000),
+          "an unmapping invalidates the 64 KiB run it ends within");
     check(!tree.map(kHigh + 0x800, addresses, 1, false), "an unaligned mapping is refused");
     check(!tree.map(ppgtt::kAddressLimit - 0x1000, addresses, 1, false),
           "a mapping past 48 bits is refused");
@@ -884,6 +966,7 @@ void testPageTables() {
     check(!tree.valid(), "a tree without room for its scratch tables");
     equal(pages.live, size_t{0}, "a failed tree frees what it had");
   }
+  testLargePages();
 
   std::vector<uint32_t> store;
   lrc::storeThroughVm(store, 0x0000'7fff'f000'1000, 0x600d0000);

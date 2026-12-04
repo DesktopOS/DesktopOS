@@ -544,29 +544,43 @@ selects PPGTT mode.
   is mapped: empty entries are NULL entries of their level up to the 1 GiB one, and above it point
   at shared scratch tables, one a level, ending in NULL 1 GiB entries, as `xe_vm_create_scratch`
   makes them. Mapping to nothing
-  (`DRM_XE_VM_BIND_FLAG_NULL`) writes NULL 4 KiB entries.
-- Mappings are 4 KiB pages with the PAT index the mapping gives. A client's may not take an
-  index the hardware reserves or one the GPU does not snoop through (the processor caches every
-  page it maps write-back, so these would read stale data), which leaves one compressed index,
-  16, under the rules in [Compression](#compression). The driver's own mappings may take any
-  index the hardware has.
+  (`DRM_XE_VM_BIND_FLAG_NULL`) writes NULL entries, as large as the range allows.
+- Mappings carry the PAT index the mapping gives. A client's may not take an index the hardware
+  reserves or one the GPU does not snoop through (the processor caches every page it maps
+  write-back, so these would read stale data), which leaves one compressed index, 16, under the
+  rules in [Compression](#compression). The driver's own mappings may take any index the
+  hardware has.
+- Each part of a mapping takes the largest entry it can, as `xe_pt_stage_bind` chooses: a 1 GiB
+  or 2 MiB leaf where the mapping covers that aligned span, its memory runs on unbroken from an
+  address aligned alike, and no table holds the place; otherwise 4 KiB entries, each marked as
+  one of a 64 KiB run (`XE_PTE_PS64`) where its aligned 64 KiB lies within the mapping and its
+  memory runs on from a 64 KiB-aligned address, so the GPU can hold the run as one translation.
+  A buffer's pages come from the kernel one at a time, sorted by address, so how much of it runs
+  on depends on how fragmented memory is. xe's compact tables of 64 KiB entries are not used.
+- A mapping or unmapping that covers part of a larger leaf splits it into a table of its pieces,
+  and one that covers part of a hinted 64 KiB run takes the hint off the rest of it.
 - Mapping needs no invalidation: a job in a VM with scratch pages invalidates the engine's
   translations in its ring commands first, as xe does for such VMs, and one in another VM does so
   after the VM was mapped since that context's last job.
 - Unmapping waits for the jobs the VM's contexts had queued, empties the entries, and has both
   GuCs invalidate that range of the VM's translations (`TLB_INVALIDATION`, page-selective by
-  ASID, rounded out as xe rounds it), waiting for their answers; only then may the memory go.
-- Tables stay until their VM goes, and ASIDs are not reused.
+  ASID, rounded out as xe rounds it), widened to any leaf it split and any 64 KiB run it broke,
+  waiting for their answers; only then may the memory go. Tables it left empty come out of the
+  tree, and are freed once both GuCs answered, or else kept until the VM goes. ASIDs are not
+  reused.
 - A fault the GuC reports (`REPORT_PAGE_FAULT_REQ_DESC`) is logged with its engine, address,
   access and VM, and answered as one the driver does not service, since no VM is in fault mode:
   the engine then raises a memory error for the context, which the GuC resets, as xe's reply does.
   Unanswered, the context would wait until its preemption timeout.
 
 After both GTs, the log shows "GPU: VM 1's page tables took writes from rcs0, bcs0, bcs8,
-ccs0, vcs0, vecs0, dropped those to nothing, and followed its buffer's move": every engine wrote
-through the page tables to a buffer at 32 GiB, and to a range mapped to nothing and an unmapped
-one without faulting, then the buffer was unmapped and mapped near the top of the space, and a
-write to its old address did not reach it.
+ccs0, vcs0, vecs0, dropped those to nothing, followed its buffer's move, and split a 2 MiB
+page": every engine wrote through the page tables to a buffer at 32 GiB, and to a range mapped
+to nothing and an unmapped one without faulting, then the buffer was unmapped and mapped near the
+top of the space, and a write to its old address did not reach it. Then a 2 MiB buffer mapped as
+one 2 MiB entry took writes at both ends, and once a page was unmapped from its middle, a write
+there was dropped while those to the pages either side of it landed. The large pages, hints and
+splitting have not run on the laptop.
 
 Messages over the registers wait for the answer as `xe_guc_mmio_send_recv` does, including the
 GuC's busy and retry answers. Requests over the command transport carry a fence their answer
@@ -753,7 +767,6 @@ authenticated by the GuC, and vainfo succeeds with
 
 ## Limitations
 
-- Mappings are 4 KiB pages, without 64 KiB or huge pages.
 - The GT reset has not run ([Hangs](#hangs)). The driver resets an engine only through the GuC.
 - The GSC's firmware is not loaded, so there is no protected content, HDCP or GSC engine for
   clients ([The HuC](#the-huc)).

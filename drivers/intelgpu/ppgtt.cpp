@@ -31,6 +31,27 @@ constexpr unsigned shift(unsigned level) { return 12 + 9 * level; }
 constexpr unsigned index(uint64_t address, unsigned level) {
   return static_cast<unsigned>((address >> shift(level)) & (kEntries - 1));
 }
+
+// The PAT index a leaf at `level` names.
+unsigned patOf(uint64_t leaf, unsigned level) {
+  return ((leaf & kPat0) ? 1 : 0) | ((leaf & kPat1) ? 2 : 0) |
+         ((leaf & (level ? kPat2Directory : kPat2Leaf)) ? 4 : 0) | ((leaf & kPat3) ? 8 : 0) |
+         ((leaf & kPat4) ? 16 : 0);
+}
+
+// Entry `which` of the table a leaf at `level` splits into: a leaf a level down with the same PAT
+// index and access, mapping its part of the same memory, or nothing where the leaf is NULL. A 2 MiB
+// page's 4 KiB pieces run on from 64 KiB-aligned addresses, so they carry the hint.
+uint64_t splitEntry(uint64_t leaf, unsigned level, unsigned which) {
+  auto pat = patOf(leaf, level);
+  bool readOnly = !(leaf & kWritable);
+  if (leaf & kNull) {
+    return pte(0, pat, level - 1, readOnly) | kNull;
+  }
+  auto address = (leaf & kAddressMask & ~(span(level) - 1)) + which * span(level - 1);
+  auto entry = pte(address, pat, level - 1, readOnly);
+  return (level == 1) ? (entry | kHint64K) : entry;
+}
 } // namespace
 
 struct Tree::Table {
@@ -200,7 +221,10 @@ void Tree::release(Table &table) {
 
 uint64_t Tree::descriptor() const { return root_ ? pde(root_->page.address) : 0; }
 
-// The table `parent`'s entry `index` points at, made empty and linked in where there was none.
+bool Tree::isLeaf(uint64_t entry, unsigned level) const {
+  return (level <= kHugeLevels) && (entry & kPresent) && (entry != emptyEntry(level));
+}
+
 Tree::Table *Tree::table(Table &parent, unsigned index, unsigned level) {
   auto &child = (*parent.children)[index];
   if (child) {
@@ -217,8 +241,10 @@ Tree::Table *Tree::table(Table &parent, unsigned index, unsigned level) {
   if (level) {
     child->children = std::make_unique<std::array<std::unique_ptr<Table>, kEntries>>();
   }
-  for (unsigned entry = 0; entry < kEntries; ++entry) {
-    page->entries[entry] = emptyEntry(level);
+  auto entry = parent.page.entries[index];
+  auto split = isLeaf(entry, level + 1);
+  for (unsigned which = 0; which < kEntries; ++which) {
+    page->entries[which] = split ? splitEntry(entry, level + 1, which) : emptyEntry(level);
   }
   // The new table in memory before the entry pointing at it.
   pages_.flush(*page);
@@ -236,58 +262,177 @@ void Tree::flushTouched() {
   touched_.clear();
 }
 
-template <typename Write> bool Tree::walk(uint64_t address, uint64_t size, Write write) {
-  if (!root_ || (address & (kPage - 1)) || (size & (kPage - 1)) || (address >= kAddressLimit) ||
-      (size > kAddressLimit - address)) {
-    return false;
-  }
+bool Tree::inRange(uint64_t address, uint64_t size) const {
+  return root_ && !(address & (kPage - 1)) && !(size & (kPage - 1)) && (address < kAddressLimit) &&
+         (size <= kAddressLimit - address);
+}
+
+template <typename Leaf> bool Tree::place(uint64_t address, uint64_t size, Leaf leaf) {
   Table *last = nullptr;
-  for (uint64_t offset = 0; offset < size; offset += kPage) {
-    auto at = address + offset;
+  for (uint64_t offset = 0; offset < size;) {
     auto *table = root_.get();
-    for (unsigned level = kLevels - 1; level > 0; --level) {
-      table = this->table(*table, index(at, level), level - 1);
+    for (unsigned level = kLevels - 1;; --level) {
+      auto slot = index(address + offset, level);
+      if ((level <= kHugeLevels) && !(level && (*table->children)[slot])) {
+        if (auto entry = leaf(offset, level)) {
+          table->page.entries[slot] = *entry;
+          if (table != last) {
+            touched_.push_back(table);
+            last = table;
+          }
+          offset += span(level);
+          break;
+        }
+      }
+      table = this->table(*table, slot, level - 1);
       if (!table) {
-        flushTouched();
         return false;
       }
     }
-    write(table->page.entries[index(at, 0)], offset / kPage);
-    if (table != last) {
-      touched_.push_back(table);
-      last = table;
-    }
   }
-  flushTouched();
   return true;
 }
 
+void Tree::breakHint(uint64_t address) {
+  if (!(address & (kRun - 1)) || (address >= kAddressLimit)) {
+    return;
+  }
+  auto *table = root_.get();
+  for (unsigned level = kLevels - 1; level > 0; --level) {
+    table = (*table->children)[index(address, level)].get();
+    if (!table) {
+      return;
+    }
+  }
+  auto first = index(address & ~(kRun - 1), 0);
+  for (auto which = first; which < first + kRun / kPage; ++which) {
+    table->page.entries[which] &= ~kHint64K;
+  }
+  touched_.push_back(table);
+}
+
 bool Tree::map(uint64_t address, std::span<const uint64_t> pages, unsigned pat, bool readOnly) {
-  return walk(address, pages.size() * kPage,
-              [&](uint64_t &entry, uint64_t page) { entry = pte(pages[page], pat, 0, readOnly); });
+  auto size = pages.size() * kPage;
+  if (!inRange(address, size)) {
+    return false;
+  }
+  auto end = address + size;
+  // Whether `count` pages from the `first` run on from an address aligned to their size.
+  auto runs = [&](uint64_t first, uint64_t count) {
+    if (pages[first] & (count * kPage - 1)) {
+      return false;
+    }
+    for (uint64_t page = 1; page < count; ++page) {
+      if (pages[first + page] != pages[first] + page * kPage) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // The 64 KiB run last looked at, and whether its entries carry the hint.
+  uint64_t run = ~uint64_t{0};
+  bool hinted = false;
+  auto placed =
+      place(address, size, [&](uint64_t offset, unsigned level) -> std::optional<uint64_t> {
+        auto at = address + offset;
+        auto first = offset / kPage;
+        if (level) {
+          auto bytes = span(level);
+          if ((at & (bytes - 1)) || (size - offset < bytes) || !runs(first, bytes / kPage)) {
+            return std::nullopt;
+          }
+          return pte(pages[first], pat, level, readOnly);
+        }
+        if ((at & ~(kRun - 1)) != run) {
+          run = at & ~(kRun - 1);
+          hinted = (run >= address) && (end - run >= kRun) &&
+                   runs((run - address) / kPage, kRun / kPage);
+        }
+        return pte(pages[first], pat, 0, readOnly) | (hinted ? kHint64K : 0);
+      });
+  breakHint(address);
+  breakHint(end);
+  flushTouched();
+  return placed;
 }
 
 bool Tree::mapNull(uint64_t address, uint64_t size) {
-  return walk(address, size,
-              [](uint64_t &entry, uint64_t) { entry = pte(0, kNullPat, 0) | kNull; });
+  if (!inRange(address, size)) {
+    return false;
+  }
+  auto placed =
+      place(address, size, [&](uint64_t offset, unsigned level) -> std::optional<uint64_t> {
+        auto bytes = span(level);
+        if (((address + offset) & (bytes - 1)) || (size - offset < bytes)) {
+          return std::nullopt;
+        }
+        return pte(0, kNullPat, level) | kNull;
+      });
+  breakHint(address);
+  breakHint(address + size);
+  flushTouched();
+  return placed;
 }
 
-void Tree::unmap(uint64_t address, uint64_t size) {
-  if (!root_) {
-    return;
-  }
-  for (uint64_t offset = 0; offset < size; offset += kPage) {
-    auto at = address + offset;
-    const Table *table = root_.get();
-    for (unsigned level = kLevels - 1; table && (level > 0); --level) {
-      table = (*table->children)[index(at, level)].get();
+bool Tree::clear(Table &table, uint64_t base, uint64_t start, uint64_t end, Unmapped &unmapped) {
+  auto level = table.level;
+  auto bytes = span(level);
+  bool changed = false;
+  for (auto at = start; at < end;) {
+    auto slot = index(at, level);
+    auto slotStart = base + slot * bytes;
+    auto slotEnd = slotStart + bytes;
+    auto stop = std::min(end, slotEnd);
+    auto &entry = table.page.entries[slot];
+    Table *child = level ? (*table.children)[slot].get() : nullptr;
+    if (!child && isLeaf(entry, level) && ((at != slotStart) || (stop != slotEnd))) {
+      // A larger page the range covers part of, split; the GPU may hold a translation of it whole.
+      unmapped.start = std::min(unmapped.start, slotStart);
+      unmapped.end = std::max(unmapped.end, slotEnd);
+      child = this->table(table, slot, level - 1);
+      if (!child) {
+        unmapped.split = false;
+      }
     }
-    if (table) {
-      table->page.entries[index(at, 0)] = empty(0, scratch_);
-      touched_.push_back(const_cast<Table *>(table));
+    if (child) {
+      if (clear(*child, slotStart, at, stop, unmapped)) {
+        // Left empty: out of the tree, its page the caller's to free.
+        entry = emptyEntry(level);
+        changed = true;
+        unmapped.retired.push_back(child->page);
+        std::erase(touched_, child);
+        (*table.children)[slot].reset();
+        --tables_;
+      }
+    } else if (entry != emptyEntry(level)) {
+      entry = emptyEntry(level);
+      changed = true;
+    }
+    at = stop;
+  }
+  if (changed) {
+    touched_.push_back(&table);
+  }
+  auto empty = emptyEntry(level);
+  return std::all_of(table.page.entries, table.page.entries + kEntries,
+                     [empty](uint64_t entry) { return entry == empty; });
+}
+
+Tree::Unmapped Tree::unmap(uint64_t address, uint64_t size) {
+  Unmapped unmapped{.start = address, .end = address + size};
+  if (!inRange(address, size) || !size) {
+    return unmapped;
+  }
+  clear(*root_, 0, address, address + size, unmapped);
+  for (auto edge : {address, address + size}) {
+    if (edge & (kRun - 1)) {
+      breakHint(edge);
+      unmapped.start = std::min(unmapped.start, edge & ~(kRun - 1));
+      unmapped.end = std::max(unmapped.end, (edge & ~(kRun - 1)) + kRun);
     }
   }
   flushTouched();
+  return unmapped;
 }
 
 std::optional<uint64_t> Tree::leaf(uint64_t address) const {
