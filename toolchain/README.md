@@ -173,8 +173,9 @@ library themselves, as [Chromium's](#for-chromium) does.
   writes, as Rust's own releases are built: the previous release compiles a compiler, which
   compiles the compiler that is installed. Cargo and `rustc-dev` are the tools. With
   `remap-debuginfo`, the standard library names its files `/rustc/<commit>/library/...` in its
-  panics and debug data, as Rust's releases do, rather than by where the source was extracted
-  ([file names](../library/sdk.md#file-names)).
+  panics and debug data, as Rust's releases do, rather than by where the source was extracted.
+  What a crate compiles from it names the sysroot's copy of the source instead, unless that
+  directory is remapped, as `desktop-cargo` does ([file names](../library/sdk.md#file-names)).
 
 What it built from is recorded in `build/toolchain/install/rust.json`, apart from
 `toolchain.json`, so building Rust or changing its patches leaves build directories

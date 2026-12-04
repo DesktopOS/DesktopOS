@@ -170,7 +170,12 @@ data name:
 - the SDK's files `/sdk/...`, such as `/sdk/include/c++/v1/vector`, and the toolchain's, such
   as clang's own headers, `/toolchain/...` (`desktop-cc`); `desktop-cargo` names the SDK's
   `/sdk/...` and cargo's home `/cargo/...`;
-- the Rust standard library's `/rustc/<commit>/library/...`, as the toolchain built it;
+- the Rust standard library's `/rustc/<commit>/library/...`, as the toolchain built it. The
+  toolchain's sysroot holds the library's source as well, in `lib/rustlib/src/rust`, and rustc
+  names its files by their path there in what a crate compiles from the library's generic and
+  inline functions, such as their panic locations, unless a `--remap-path-prefix` maps that
+  directory. `desktop-cargo` maps it to `/rustc/<commit>`, which the SDK's description records
+  as `rust.source`;
 - with `DESKTOP_SOURCE_ROOT` set to a directory, that directory's files relative to it, for
   `desktop-cc` and `desktop-cargo` alike. Debug data records the directory each compile ran in
   relative to the root, and the root relative to that directory, so a debugger or

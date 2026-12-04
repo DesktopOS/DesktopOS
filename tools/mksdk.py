@@ -201,6 +201,18 @@ def commit(source_root: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else "unknown"
 
 
+def rust_source(rustc: str) -> dict[str, str]:
+    """The standard library's source in rustc's sysroot, and the name the prebuilt standard library gives it,
+    `/rustc/<commit>`, which desktop-cargo maps the source back to (library/sdk.md#file-names)."""
+    sysroot = subprocess.run([rustc, "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
+    report = subprocess.run([rustc, "-vV"], capture_output=True, text=True, check=True).stdout
+    for line in report.splitlines():
+        if line.startswith("commit-hash: "):
+            name = "/rustc/" + line.removeprefix("commit-hash: ").strip()
+            return {"path": os.path.join(sysroot, "lib", "rustlib", "src", "rust"), "name": name}
+    raise SystemExit(f"mksdk: {rustc} -vV reports no commit, which names the standard library's source")
+
+
 def meson_cross(description: dict) -> str:
     return f"""# Meson cross file for DesktopOS {description["architecture"]}, written by `ninja sdk`.
 #
@@ -529,6 +541,7 @@ def main() -> int:
             "rustc": tools["rustc"],
             "stamp": os.path.realpath(options.rust_stamp),
             "identity": rust_identity,
+            "source": rust_source(tools["rustc"]),
         },
         "go": {
             "root": os.path.realpath(options.go_root),

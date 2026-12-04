@@ -15,9 +15,9 @@ can be moved:
   crates, so a vendored build replaces the vendored libc with the SDK's copy instead, and sets
   DESKTOP_CARGO_VENDORED_LIBC to leave the patch out;
 - path remapping, so file!(), panics and debug data name the SDK's files /sdk/..., cargo's home
-  /cargo/..., and when the environment names a DESKTOP_SOURCE_ROOT, that directory's files
-  relative to it, as desktop-cc does for C (library/sdk.md#file-names). The standard library's
-  are /rustc/<commit>/..., as the toolchain built it.
+  /cargo/..., the standard library's source in the toolchain's sysroot /rustc/<commit>/..., as
+  the prebuilt standard library names it, and when the environment names a DESKTOP_SOURCE_ROOT,
+  that directory's files relative to it, as desktop-cc does for C (library/sdk.md#file-names).
 
 All but the patch and the remapping are environment variables (CARGO_BUILD_TARGET, RUSTC, the
 linker's and the cc crate's), which cargo merges with its configuration files and command line,
@@ -76,7 +76,7 @@ def main(argv: list[str]) -> int:
     )
 
     configuration = []
-    remapping = remap_flags(root)
+    remapping = remap_flags(root, rust["source"])
     if "CARGO_ENCODED_RUSTFLAGS" in os.environ:
         encoded = os.environ["CARGO_ENCODED_RUSTFLAGS"]
         environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(([encoded] if encoded else []) + remapping)
@@ -92,11 +92,15 @@ def main(argv: list[str]) -> int:
     return subprocess.run([rust["cargo"], *with_configuration(argv[1:], configuration)], env=environment).returncode
 
 
-def remap_flags(sdk: str) -> list[str]:
-    """rustc's --remap-path-prefix for the SDK, cargo's home and the source root. rustc applies the last that
-    matches, so the more specific come last."""
+def remap_flags(sdk: str, standard: dict[str, str]) -> list[str]:
+    """rustc's --remap-path-prefix for the SDK, cargo's home, the standard library's source and the source root.
+    rustc applies the last that matches, so the more specific come last.
+
+    rustc names the prebuilt standard library's files /rustc/<commit>/..., but while the sysroot holds their
+    source, it names them by their path there in code it compiles from the standard library's generic and inline
+    functions, such as their panic locations, unless a --remap-path-prefix maps that path."""
     home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
-    maps = [(os.path.realpath(home), "/cargo"), (sdk, "/sdk")]
+    maps = [(os.path.realpath(home), "/cargo"), (sdk, "/sdk"), (standard["path"], standard["name"])]
     source = os.environ.get("DESKTOP_SOURCE_ROOT")
     if source:
         maps += [(root, "") for root in sorted({os.path.abspath(source), os.path.realpath(source)})]

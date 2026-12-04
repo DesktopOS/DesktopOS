@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Test the SDK's compiler driver's reading of command lines and the export's rewriting of
-include flags, the parts of each that run without a toolchain. The in-tree SDK consumer
-(apps/testsuite/sdk) checks the rest by building with them."""
+"""Test the SDK's compiler driver's reading of command lines, the file names it and the cargo driver
+give, and the export's rewriting of include flags, the parts of each that run without a toolchain.
+The in-tree SDK consumer (apps/testsuite/sdk) checks the rest by building with them."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def load(name: str):
 
 
 driver = load("desktop-cc.py")
+cargo = load("desktop-cargo.py")
 mksdk = load("mksdk.py")
 
 
@@ -157,6 +158,22 @@ class FileNameTest(unittest.TestCase):
                 f"-fmacro-prefix-map={build}/=",
                 f"-fdebug-prefix-map={build}/=",
                 "-fdebug-compilation-dir=.",
+            ],
+        )
+
+    def test_cargo(self) -> None:
+        standard = {"path": "/os/build/toolchain/install/lib/rustlib/src/rust", "name": "/rustc/0123abcd"}
+        environment = {"CARGO_HOME": "/home/cargo", "DESKTOP_SOURCE_ROOT": "/os"}
+        with mock.patch.dict(os.environ, environment), mock.patch.object(os.path, "realpath", lambda path: path):
+            flags = cargo.remap_flags("/os/out/x86_64/sdk", standard)
+        # The standard library's source, inside the source root, is named as the prebuilt library names it.
+        self.assertEqual(
+            flags,
+            [
+                "--remap-path-prefix=/os=",
+                "--remap-path-prefix=/home/cargo=/cargo",
+                "--remap-path-prefix=/os/out/x86_64/sdk=/sdk",
+                "--remap-path-prefix=/os/build/toolchain/install/lib/rustlib/src/rust=/rustc/0123abcd",
             ],
         )
 
