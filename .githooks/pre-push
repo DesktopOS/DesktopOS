@@ -1,0 +1,11 @@
+#!/bin/sh
+#############################################################
+#   Desktop Operating System
+#
+#   Pre-push hook: refuse to publish private keys, access tokens, files
+#   GitHub refuses or warns about, and strings on a private deny list.
+#   tools/pushcheck.py says what it reads and how to get past it.
+#
+#   Enabled with the other hooks by tools/setup-hooks.sh.
+#############################################################
+exec "$(git rev-parse --show-toplevel)/tools/pushcheck.py" "$@"

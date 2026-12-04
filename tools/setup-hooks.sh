@@ -9,7 +9,8 @@
 #
 #       tools/setup-hooks.sh
 #
-#   After this, tools/format.py runs over staged files on every commit.
+#   After this, tools/format.py runs over staged files on every commit, and
+#   tools/pushcheck.py over what each push would publish.
 #############################################################
 set -e
 
@@ -24,6 +25,7 @@ git -C "$root" config blame.ignoreRevsFile .git-blame-ignore-revs
 echo "hooks: core.hooksPath -> .githooks"
 echo "hooks: blame.ignoreRevsFile -> .git-blame-ignore-revs"
 echo "hooks: staged files will be formatted on commit (bypass with --no-verify)"
+echo "hooks: pushes will be checked for keys, tokens and large files (bypass with --no-verify)"
 
 missing=""
 for tool in clang-format ruff meson; do

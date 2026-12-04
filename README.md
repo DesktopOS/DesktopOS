@@ -384,8 +384,9 @@ alike.
 
 Pull requests are welcome, though I am not actively looking for contributors.
 [CONTRIBUTING.md](CONTRIBUTING.md) says what to expect and how to send a change or report a bug.
-Run `tools/setup-hooks.sh` once to format staged files on every commit. The hook uses clang-format
-from Homebrew's `llvm`, meson's own formatter, and `ruff` for Python, which needs
+Run `tools/setup-hooks.sh` once to format staged files on every commit and check each push for
+private keys and access tokens ([tools/pushcheck.py](tools/pushcheck.py)). The formatting uses
+clang-format from Homebrew's `llvm`, meson's own formatter, and `ruff` for Python, which needs
 `brew install ruff`.
 
 ## License

@@ -15,7 +15,8 @@ than after it, and the part you want to change may be about to be replaced.
 [AGENTS.md](AGENTS.md) holds the conventions for working in the tree, for people and coding agents
 alike: documentation, commits, submodules, testing and C++ style. In short:
 
-- Run `tools/setup-hooks.sh` once, so each commit is formatted.
+- Run `tools/setup-hooks.sh` once, so each commit is formatted and each push is checked for
+  private keys and access tokens.
 - Keep each change to one purpose, and explain in its commit message what it does and why.
 - Update the Markdown beside the code you change, so it still describes what the code does.
 - Run the test suite on both architectures, and say in the pull request that you did:
