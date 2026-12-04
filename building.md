@@ -67,6 +67,20 @@ such as Intel's media driver and lldb-server, names the repository as its source
 ([library/sdk.md](library/sdk.md#file-names)). Rust's standard library names its files
 `/rustc/<commit>/...` ([toolchain/README.md](toolchain/README.md#rust)).
 
+## Releases
+
+[tools/release.py](tools/release.py) builds both architectures' production media from a clean
+checkout at a tag and packages them in `out/release/<tag>`: the PC's boot stick as an `.img.xz`
+that is written to a USB stick or booted in QEMU, the virt board's files as a `.tar.xz`, a QEMU
+script for each, and `SHA256SUMS`. It takes the media from `build/<arch>`, since runs write to
+the data volume in `out/`, and publishes nothing: it prints the commands that would. `--trial`
+packages a commit without a tag.
+
+Before packaging, [tools/releasecheck.py](tools/releasecheck.py) reads every file on the media,
+the volumes' files decompressed, for what [tools/pushcheck.py](tools/pushcheck.py) refuses in a
+push and for names of the machine that built them: the checkout's directory, the home directory,
+the host's names and the like. It runs on its own over any image or directory.
+
 ## Undefined behavior checks
 
 First-party code on the test media, the kernel, the programs and the libraries in `library/`, is
