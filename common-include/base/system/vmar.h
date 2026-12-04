@@ -155,10 +155,10 @@ SystemCall SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t
 
 // Lazily frees the pages behind a range of anonymous memory: madvise's MADV_FREE, and the reset of
 // a reservation's allocator. The pages leave the process's resident, private and owned counts at
-// once and are counted as lazily freed (ProcessMemoryInfo.lazyPages), but stay mapped with their
-// contents until the system needs memory, when it frees them before anything else. A read sees
-// either the old contents or, once the system has taken the page, zeroes. A write takes the page
-// back with whatever it held, so memory reused before the system needed it costs one fault a page
+// once and are counted as lazily freed (ProcessMemoryInfo.lazyPages), but keep their contents until
+// the system needs memory, when it frees them before anything else. A read sees either the old
+// contents or, once the system has taken the page, zeroes. A write takes the page back with
+// whatever it held, so memory reused before the system needed it costs one fault a page
 // rather than a fresh page. See "Lazily freed memory" in kernel/memory/memory.md.
 //
 // Compressed pages in the range are freed outright. The start must be page aligned and the size may

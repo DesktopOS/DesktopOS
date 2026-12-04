@@ -165,6 +165,9 @@ void invalidateLocalTlb() {
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
 }
 
+// The processor already dropped the translation when it raised the fault.
+void dropStaleTranslation(void *) {}
+
 void invalidateTlb(void *address) {
   if (processorCount() == 0) {
     asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
@@ -390,16 +393,15 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
     first = std::min(first, at);
     last = at;
 
-    if (permissions == MemoryPermissions::kNoAccess) {
+    // A lazily freed page stays protected whatever the protection allows, so its first access still
+    // faults: a write to take it back, a read to show it.
+    if ((permissions == MemoryPermissions::kNoAccess) || lazy) {
       pte.update(Pte(Pte::Type::kProtected, physical).copied(copied).lazy(lazy));
       return;
     }
 
-    // A lazily freed page stays read-only whatever the protection allows, so the first write still
-    // faults and takes it back.
     auto applied = effectivePermissions(permissions, copyOnWrite, copied);
-    auto entry = Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied);
-    pte.update(lazy ? entry.readOnly().lazy(true) : entry);
+    pte.update(Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied));
   });
 
   if (first < end) {
@@ -774,18 +776,20 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
 
     ++released.lazy;
 
-    // A kNoAccess page faults on every access already, and keeps the mark until it is unprotected.
+    // A kNoAccess page is already invalid to the processor.
     if (pte.protectedPage()) {
       pte.update(Pte(pte).lazy(true));
       return;
     }
 
-    pte.update(Pte(pte).readOnly().lazy(true));
+    // Invalid rather than read-only, as on aarch64, where a read-only translation the TLB holds
+    // would have to be invalidated when a write took the page back.
+    pte.update(Pte(Pte::Type::kProtected, pte.physicalAddress()).copied(pte.copied()).lazy(true));
     first = std::min(first, at);
     last = at;
   });
 
-  // Before returning, so every write the program makes after the call faults. One that another of
+  // Before returning, so every access the program makes after the call faults. A write another of
   // its threads makes through a stale translation before this completes is a write to memory it is
   // freeing, and is lost if the page is taken.
   if (first < end) {
@@ -798,15 +802,29 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
 bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
                           MemoryCache cache) {
   auto pte = findUserPte(root, address);
-  if (!pte || !pte->present() || !pte->lazy()) {
+  if (!pte || (!pte->present() && !pte->protectedPage()) || !pte->lazy()) {
     return false;
   }
 
-  // No invalidation: the entry only gains write access. Another processor still holding the
-  // read-only translation faults on a write, finds the entry allowing it, and returns, and the
-  // fault drops that translation.
+  // No invalidation: the entry was invalid, or, for a page a read showed, only gains write access.
+  // Another processor still holding the read-only translation faults on a write, finds the entry
+  // allowing it, and returns, and the fault drops that translation.
   pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache).user(true));
   return true;
+}
+
+void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+                      MemoryCache cache) {
+  auto pte = findUserPte(root, address);
+  if (!pte || !pte->protectedPage() || !pte->lazy()) {
+    return;
+  }
+
+  // The entry was invalid, so nothing holds a translation of it.
+  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache)
+                  .user(true)
+                  .readOnly()
+                  .lazy(true));
 }
 
 PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_t wanted,

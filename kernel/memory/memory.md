@@ -327,7 +327,7 @@ crossed.
 | Resident pages | Pages mapped into an address space, except lazily freed ones; shared pages count in each mapper |
 | Private pages | Resident pages owned by that address space, including copy-on-write copies |
 | Compressed pages/bytes | Logical pages held compressed and their charged store occupancy |
-| Lazily freed pages | Pages an address space [lazily freed](#lazily-freed-memory) that are still mapped; also kept system-wide |
+| Lazily freed pages | Pages an address space [lazily freed](#lazily-freed-memory) and still holds; also kept system-wide |
 | Pageset pages | Resident and compressed pages of the pagesets charged to a process's account |
 | Owned pages | Private, compressed, table and pageset pages: what a page limit counts |
 | Kernel bytes | An estimate of the kernel memory held on a process's behalf; see above |
@@ -389,8 +389,9 @@ cache trimming, victim priorities and swap are possible extensions.
 `vmarLazyFree` ([vmar.h](../../common-include/base/system/vmar.h)) gives back anonymous
 memory a program may soon use again: madvise's `MADV_FREE`, and the purge of the C library's
 heap ([library/README.md](../../library/README.md#allocation)). Each resident page in the
-range stays mapped read-only, with its contents, and its entry is marked lazily freed
-(`Pte::lazy`). Compressed pages in the range are freed outright. Nothing else is freed or
+range keeps its frame and contents behind an entry the processor cannot use
+(`Pte::Type::kProtected`), marked lazily freed (`Pte::lazy`), and the range's translations
+are invalidated. Compressed pages in the range are freed outright. Nothing else is freed or
 zeroed until memory runs short:
 
 - The pages leave the address space's resident, private and owned counts at once, and are
@@ -399,7 +400,9 @@ zeroed until memory runs short:
   as it does the cache. Linux keeps `MADV_FREE` pages in a process's resident count until
   they are taken; these leave it at once, as macOS's `MADV_FREE_REUSABLE` pages do, so a
   process's figures show what it uses.
-- A read sees what the page held, or zeroes once the kernel has taken it.
+- The first read or fetch faults and shows the page (`showLazyUserPage`): the entry becomes
+  present and read-only and stays lazily freed, so later reads see what the page held
+  without faulting, or zeroes once the kernel has taken it.
 - A write faults and takes the page back as it is (`takeBackLazyUserPage`): it returns to
   the resident and private counts with its contents, so memory reused before anything
   needed it costs one fault per page rather than a zeroed page. A debugger's write through
@@ -409,8 +412,22 @@ zeroed until memory runs short:
   reclaims. Each entry is removed and its frame freed once no processor can still reach it,
   so the next touch produces a zero page.
 
-The mark survives `vmarProtect`: a lazily freed page stays read-only whatever protection
-its range is given, and a kNoAccess entry keeps the mark, so the first write still faults.
+Taking back a page no read has shown makes an invalid entry valid, which needs no TLB
+maintenance. Taking back a shown page only adds write access, but the processor that
+faulted may still hold the read-only translation and fault again on aarch64, so it drops
+its own (`dropStaleTranslation`, a TLBI that waits for no other processor); x86-64 drops a
+translation when it faults through it. Another processor holding the read-only
+translation faults on its next write, finds the entry allowing it, and drops its own the
+same way. A valid read-only entry would let reads go on without faulting, but then every
+take-back would have to invalidate the translation the faulting processor holds. With
+`tools/run.py test aarch64 --headless --tests measureHeapChurn --command-line measure=heap`
+under HVF on an M4 Mac mini (one run, 2026-12-04), writing 16 MiB back took 722 µs from
+invalid entries, 2310 µs from read-only ones each invalidated on every processor, and
+1408 µs for 16 MiB decommitted and faulted in as zero pages.
+
+The mark survives `vmarProtect`: a lazily freed page stays invalid whatever protection
+its range is given, and a shown one is made invalid again, so its first access still
+faults.
 Releasing or decommitting a range frees its lazily freed pages with the rest and stops
 counting them. Only anonymous memory can be lazily freed: a copy-on-write span's copied
 page, once taken, would show the pageset's page again rather than zero, and a pageset's
@@ -421,13 +438,15 @@ kept in each, and frees at most 256 pages per hold of the region lock. It walks 
 anonymous spans' tables, so its cost follows what those spans have mapped rather than
 how many of their pages are lazily freed; `Vmar::compressSome` skips the marked pages.
 
-The mark is a write protection, so a write another thread makes through a stale
-writable translation before `vmarLazyFree` has finished invalidating is lost if the page
-is taken. Only a write to memory the program is freeing can race this way.
+A write another thread makes through a stale writable translation before `vmarLazyFree`
+has finished invalidating is lost if the page is taken. Only a write to memory the
+program is freeing can race this way.
 
 `freesMemoryLazily` in the suite covers the counts, the contents kept, a write taking a
 page back, a protection change in between, releasing, the refusals, and the sweep taking
-the rest under a simulated shortage.
+the rest under a simulated shortage. `measureHeapChurn` (`measure=heap`, see
+[commandline.md](../../library/commandline.md)) times freeing and reusing memory lazily
+against decommitting it, and the C library's heap under each purge.
 
 ## User memory
 

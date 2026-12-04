@@ -159,10 +159,11 @@ public:
   }
 
   // A lazily freed page: the program has said it no longer needs the contents, and the kernel may
-  // take the frame whenever memory runs short. The entry stays present and read-only, so reads go
-  // on seeing the old contents until the frame is taken, and the first write faults to take the
-  // page back. Kept on a kNoAccess page too, so a protection change in between does not lose it.
-  // See "Lazily freed memory" in kernel/memory/memory.md.
+  // take the frame whenever memory runs short. The entry is kProtected, keeping the frame where the
+  // processor cannot use it, so the first access faults: a write takes the page back, and a read
+  // makes the entry present and read-only, still marked, so reads see the old contents until the
+  // frame is taken and the first write still faults. See "Lazily freed memory" in
+  // kernel/memory/memory.md.
   constexpr Pte &lazy(bool lazy) {
     assert(present() || protectedPage());
     hardware.mLazy = lazy;

@@ -179,6 +179,16 @@ void invalidateTlbRange(void *address, size_t pages) {
                    : "memory");
 }
 
+// The non-shareable TLBI, which waits for this processor alone rather than every processor in the
+// domain.
+void dropStaleTranslation(void *address) {
+  asm volatile("dsb nshst\n"
+               "tlbi vaae1, %0\n"
+               "dsb nsh\n"
+               "isb" ::"r"(reinterpret_cast<uintptr_t>(address) >> 12)
+               : "memory");
+}
+
 // TLBI broadcasts in hardware and costs every processor nothing to receive, so user addresses need
 // no narrower path.
 void invalidateUserTlb(physaddr_t, void *address) { invalidateTlb(address); }
@@ -494,18 +504,18 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
 
   // Invalid-to-valid needs no further maintenance: table walks may not cache invalid entries, and
   // every live entry was invalidated above.
+  //
+  // A lazily freed page stays protected whatever the protection allows, so its first access still
+  // faults: a write to take it back, a read to show it.
   walkUserRange(root, start, end, [&](Pte &pte, uintptr_t) {
-    if (!pte.protectedPage()) {
+    if (!pte.protectedPage() || pte.lazy()) {
       return;
     }
 
-    // A lazily freed page stays read-only whatever the protection allows, so the first write still
-    // faults and takes it back.
     auto copied = pte.copied();
     auto applied = effectivePermissions(permissions, copyOnWrite, copied);
-    auto entry =
-        Pte(Pte::Type::kPhysical, pte.physicalAddress(), applied, cache).user(true).copied(copied);
-    pte.update(pte.lazy() ? entry.readOnly().lazy(true) : entry);
+    pte.update(
+        Pte(Pte::Type::kPhysical, pte.physicalAddress(), applied, cache).user(true).copied(copied));
   });
 }
 
@@ -803,7 +813,7 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
   PageRelease released = {};
 
-  // The first and last entries made read-only, which is all the invalidation needs to cover.
+  // The first and last entries made invalid, which is all the invalidation needs to cover.
   auto first = end;
   uintptr_t last = 0;
 
@@ -825,21 +835,21 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
 
     ++released.lazy;
 
-    // A kNoAccess page faults on every access already, and keeps the mark until it is unprotected.
+    // A kNoAccess page is already invalid to the processor.
     if (pte.protectedPage()) {
       pte.update(Pte(pte).lazy(true));
       return;
     }
 
-    // Without break-before-make, which the architecture does not require for a change of
-    // permissions alone: an invalid window would make every concurrent read fault on a page whose
-    // contents are not changing.
-    pte.update(Pte(pte).readOnly().lazy(true));
+    // Invalid rather than read-only, so taking the page back is invalid-to-valid, which needs no
+    // invalidation: a write would otherwise find a read-only translation in the TLB and have to
+    // invalidate it before it could stop faulting.
+    pte.update(Pte(Pte::Type::kProtected, pte.physicalAddress()).copied(pte.copied()).lazy(true));
     first = std::min(first, at);
     last = at;
   });
 
-  // Before returning, so every write the program makes after the call faults. One that another of
+  // Before returning, so every access the program makes after the call faults. A write another of
   // its threads makes through a stale translation before this completes is a write to memory it is
   // freeing, and is lost if the page is taken.
   if (first < end) {
@@ -852,15 +862,34 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
 bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
                           MemoryCache cache) {
   auto pte = findUserPte(root, address);
-  if (!pte || !pte->present() || !pte->lazy()) {
+  if (!pte || (!pte->present() && !pte->protectedPage()) || !pte->lazy()) {
     return false;
   }
 
-  // Only the permissions change, so no break-before-make. The read-only translation is invalidated
-  // anyway: one held in the TLB may go on faulting after the entry allows the write.
+  // An invalid entry made valid needs nothing more. One a read showed only gains write access, so
+  // needs no break-before-make, but this processor's read-only translation of it is dropped, since
+  // it would go on faulting. Another processor holding one faults on a write, finds the entry
+  // allowing it, and drops its own (Vmar::fault).
+  auto shown = pte->present();
   pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache).user(true));
-  invalidateTlb(address);
+  if (shown) {
+    dropStaleTranslation(address);
+  }
   return true;
+}
+
+void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+                      MemoryCache cache) {
+  auto pte = findUserPte(root, address);
+  if (!pte || !pte->protectedPage() || !pte->lazy()) {
+    return;
+  }
+
+  // Invalid to valid, which needs no maintenance.
+  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache)
+                  .user(true)
+                  .readOnly()
+                  .lazy(true));
 }
 
 PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_t wanted,

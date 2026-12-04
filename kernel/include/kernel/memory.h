@@ -265,10 +265,10 @@ PageRelease unmapUserPages(physaddr_t root, void *address, size_t size);
 PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 
 // Lazily frees the anonymous pages backing [address, address + size): each resident page, kNoAccess
-// ones included, stays mapped read-only with its contents and is marked lazily freed (Pte::lazy),
-// and the range's translations are invalidated, so the next write to any of them faults. A
-// compressed page is freed outright, since nothing needs its contents. See "Lazily freed memory" in
-// kernel/memory/memory.md.
+// ones included, keeps its frame and contents behind an entry the processor cannot use
+// (Pte::Type::kProtected) marked lazily freed (Pte::lazy), and the range's translations are
+// invalidated, so the next access to any of them faults. A compressed page is freed outright, since
+// nothing needs its contents. See "Lazily freed memory" in kernel/memory/memory.md.
 //
 // Returns the pages newly marked in `lazy`, and the compressed pages freed in `compressed` and
 // `compressedBytes`. Pages already lazily freed are left as they are and not counted.
@@ -276,9 +276,16 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size);
 
 // Takes back one lazily freed page that a write faulted on: the entry keeps its frame and contents,
 // loses its mark, and is given `permissions` and `cache`, the mapping's. False if the entry is not
-// a present lazily freed page.
+// a lazily freed page.
 bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
                           MemoryCache cache);
+
+// Shows one lazily freed page that a read or fetch faulted on: the entry is made present, with
+// `permissions` and `cache` but read-only, and stays lazily freed, so reads see what the page holds
+// without taking it back and the first write still faults. Does nothing to an entry that is not a
+// lazily freed page the processor cannot use.
+void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+                      MemoryCache cache);
 
 // Frees lazily freed pages in [address, address + size), in address order, until `wanted` have
 // gone: each entry is removed, the run's translations invalidated, and the frames freed, so the
@@ -438,6 +445,12 @@ void invalidateTlb(void *address = nullptr);
 
 // Invalidates a run of addresses at once. Above a threshold it flushes everything instead.
 void invalidateTlbRange(void *address, size_t pages);
+
+// Drops this processor's own translation of one page, for a fault that finds the entry already
+// allowing the access because it gained a permission since the processor cached it. x86-64 drops a
+// translation when it faults through it, so this does nothing there; aarch64 may keep it and fault
+// again, so this invalidates it on this processor alone, which no other processor waits for.
+void dropStaleTranslation(void *address);
 
 // The same for user addresses in the address space whose top-level table is `root`, and only on the
 // processors that can hold its translations. On x86-64 those are the processors running it now:

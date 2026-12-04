@@ -219,22 +219,30 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   auto pte = findUserPte(space_->root(), address);
   auto present = pte && pte->present();
 
-  // A lazily freed page being written again. The write takes it back as it is, contents and all:
-  // until the kernel takes the frame, the page holds what the program last wrote, and a program may
-  // count on that, as an allocator reusing memory it freed does. See "Lazily freed memory" in
-  // memory.md.
-  if (present && write && pte->lazy()) {
-    if (takeBackLazyUserPage(space_->root(), address, record.permissions, record.cache)) {
-      space_->tookBackLazyPage();
+  // A lazily freed page touched again. A write takes it back as it is, contents and all: until the
+  // kernel takes the frame, the page holds what the program last wrote, and a program may count on
+  // that, as an allocator reusing memory it freed does. A read or fetch shows it read-only and
+  // still lazily freed, so reading memory it freed does not take the page back. See "Lazily freed
+  // memory" in memory.md.
+  if (pte && (present || pte->protectedPage()) && pte->lazy()) {
+    if (write) {
+      if (takeBackLazyUserPage(space_->root(), address, record.permissions, record.cache)) {
+        space_->tookBackLazyPage();
+      }
+    } else {
+      showLazyUserPage(space_->root(), address, record.permissions, record.cache);
     }
     return {FaultAnswer::Kind::kResolved};
   }
 
-  // The entry already allows the access, because another processor handled the same fault first. A
-  // read-only entry under a write does not count: it is a copy-on-write page or a file cache page
-  // whose first write needs approval. (Mappings that forbid writing were rejected above, and
-  // anonymous memory is mapped read-only only while lazily freed, which is handled above.)
+  // The entry already allows the access, because another processor handled the same fault first, or
+  // took back a lazily freed page a read had shown without invalidating this processor's read-only
+  // translation of it, which this one may still hold. A read-only entry under a write does not
+  // count: it is a copy-on-write page or a file cache page whose first write needs approval.
+  // (Mappings that forbid writing were rejected above, and anonymous memory is mapped read-only
+  // only while lazily freed, which is handled above.)
   if (present && (!write || pte->writable())) {
+    dropStaleTranslation(address);
     return {FaultAnswer::Kind::kResolved};
   }
 

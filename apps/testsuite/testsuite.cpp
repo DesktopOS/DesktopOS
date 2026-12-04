@@ -1182,11 +1182,12 @@ static int offersVolatileMemory() {
 // Lazily freeing memory: vmarLazyFree, and the kernel taking the pages under a shortage.
 //
 // The pages leave this process's resident and private counts at once and are counted as lazily
-// freed, while still holding what was written; a write takes one back as it is; a protection change
-// in between does not quietly make one writable; releasing one stops counting it; and a simulated
-// shortage, as in purgesVolatileUnderPressure, has the sweep take the rest, which then read as
-// zero. The counts are this process's, and nothing else in it allocates or frees while they are
-// read, but the C library's heap frees lazily too, so each comparison is made up to three times.
+// freed, while still holding what was written; reading them leaves them lazily freed; a write takes
+// one back as it is; a protection change in between does not quietly make one writable; releasing
+// one stops counting it; and a simulated shortage, as in purgesVolatileUnderPressure, has the sweep
+// take the rest, which then read as zero. The counts are this process's, and nothing else in it
+// allocates or frees while they are read, but the C library's heap frees lazily too, so each
+// comparison is made up to three times.
 // See "Lazily freed memory" in kernel/memory/memory.md.
 static int freesMemoryLazily() {
   constexpr size_t kPageSize = 0x1000;
@@ -1260,15 +1261,26 @@ static int freesMemoryLazily() {
   }
 
   // Nothing needs memory, so the pages still hold what was written, unless the kernel took some,
-  // which the count would show.
+  // which the count would show. Reading them shows them without taking them back.
   desktop::ProcessMemoryInfo held = {};
-  failures += !mine(held);
   auto kept = true;
-  for (size_t page = 0; page < kPages; ++page) {
-    kept = kept && (bytes[page * kPageSize] == page + 1);
+  auto readLeft = false;
+  for (int attempt = 0; (attempt < kAttempts) && !readLeft; ++attempt) {
+    desktop::ProcessMemoryInfo read = {};
+    failures += !mine(held);
+    kept = true;
+    for (size_t page = 0; page < kPages; ++page) {
+      kept = kept && (bytes[page * kPageSize] == page + 1);
+    }
+    failures += !mine(read);
+    readLeft = read.lazyPages == held.lazyPages;
   }
   if (!kept && (held.lazyPages >= kPages)) {
     debugf("  lazily freed pages changed while the kernel still counted them.\n");
+    ++failures;
+  }
+  if (!readLeft) {
+    debugf("  reading lazily freed pages took them back.\n");
     ++failures;
   }
 
