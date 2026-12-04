@@ -96,6 +96,7 @@ base::Task readMemoryFrom(base::Executor &executor, rpc::Stats::Client &stats, M
   into.kernelTablePages = memory.getKernelTablePages();
   into.kernelDevicePages = memory.getKernelDevicePages();
   into.reservedPages = memory.getReservedPages();
+  into.lazyPages = memory.getLazyPages();
   into.pressure = pressureOf(memory.getPressure());
 
   ok = true;
@@ -178,6 +179,7 @@ base::Task readProcessesFrom(base::Executor &executor, rpc::Stats::Client &stats
           .pagesetCompressedPages = entry.getPagesetCompressedPages(),
           .ownedPages = entry.getOwnedPages(),
           .kernelBytes = entry.getKernelBytes(),
+          .lazyPages = entry.getLazyPages(),
       });
     }
 

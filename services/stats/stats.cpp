@@ -160,6 +160,7 @@ public:
     answer.setKernelTablePages(info.kernelTablePages);
     answer.setKernelDevicePages(info.kernelDevicePages);
     answer.setReservedPages(info.reservedPages);
+    answer.setLazyPages(info.lazyPages);
 
     context.reply();
     co_return;
@@ -294,6 +295,7 @@ public:
       listed[index].setPagesetCompressedPages(entry.pagesetCompressedPages);
       listed[index].setOwnedPages(entry.ownedPages);
       listed[index].setKernelBytes(entry.kernelBytes);
+      listed[index].setLazyPages(entry.lazyPages);
     }
 
     // One past the last identity reported, since zero is a real identity (the kernel), so a cursor

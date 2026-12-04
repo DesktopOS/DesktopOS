@@ -126,15 +126,28 @@ rewritten where this system has no POSIX equivalent underneath
   case, and `strcasecmp`, `strncasecmp` and `strcasecmp_l` order it by its value.
 - **Allocation.** `malloc` and its relatives are mimalloc, with a
   [sample of allocations](guarded-allocation.md) taken from guarded memory instead. Freed memory
-  goes back to the system through `vmarDecommit` ([mimalloc_prim.c](base/mlibc/mimalloc_prim.c)):
-  a freed range of 1 MiB or more at once, as the Windows heap frees its blocks of about that size,
-  and a smaller one at mimalloc's first collect after its purge delay of four seconds. A collect
-  runs every 10,000 allocations that take mimalloc's slow path, so in a process that goes idle,
-  smaller ranges freed just before it stays private until it allocates again. Code that frees and
-  allocates a buffer of 1 MiB or more every frame faults its pages back in each time; keep such a
-  buffer instead. The C library's startup starts mimalloc ([dynamic.cpp](base/mlibc/dynamic.cpp)),
-  without which it treats the process as still loading and returns nothing. The suite's
-  `useHeapRelease` checks both kinds of range go back.
+  goes back to the system as mimalloc frees it to its arenas, through `vmarLazyFree`
+  ([mimalloc_prim.c](base/mlibc/mimalloc_prim.c)): its purge delay is zero and it purges by a
+  reset, which [lazily frees](../kernel/memory/memory.md#lazily-freed-memory) the range. The pages
+  leave the process's private and owned figures at once, and keep their contents until memory runs
+  short, when the system takes them before anything else; a page written before then
+  is the process's again, at the cost of a fault, rather than a fresh zeroed page. A freed page
+  goes back once it holds no allocation, but mimalloc keeps up to three emptied pages of each size
+  class for reuse, and a large block's range goes back when it is freed. The C library's startup
+  starts mimalloc ([dynamic.cpp](base/mlibc/dynamic.cpp)), without which it treats the process as
+  still loading and returns nothing. The suite's `useHeapRelease` checks that large and small
+  blocks go back as they are freed, and are counted as lazily freed. `measure=heap` times rounds
+  of allocating, writing and freeing 16 MiB under each purge; on aarch64 under HVF on an M4 Mac
+  mini (`tools/run.py test aarch64 --headless --tests measureHeapChurn --command-line
+  measure=heap`, one run, 2026-12-04):
+
+  | Round of 16 MiB | Purged lazily at once | Decommitted at once | Delayed a second |
+  | --- | --- | --- | --- |
+  | 256-byte blocks, allocating / freeing | 1543 / 951 µs | 1980 / 1210 µs | 585 / 573 µs |
+  | 1 MiB blocks, allocating / freeing | 613 / 44 µs | 1097 / 318 µs | 36 / 1 µs |
+
+  The delayed purge's rounds reuse pages it has not yet given back, so they show what reuse costs
+  when nothing is given back at all.
 - **Memory and string functions.** `memcpy`, `memmove`, `memset`, `memcmp`, `memchr` and `strlen`
   are llvm-libc's, the kernel's too, which choose for the architecture with vector registers and
   overlapping loads and stores, in place of mlibc's portable ones, which go a byte or a word at a

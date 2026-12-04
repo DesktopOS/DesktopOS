@@ -3,11 +3,14 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
 #include <base/log.h>
+#include <base/memory.h>
 #include <base/system/object.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -27,9 +30,14 @@
 #include <utility>
 #include <vector>
 
-// mimalloc's, which the C library exports: frees the calling thread's empty heap pages and, with
-// `force`, purges every freed range at once rather than after the purge delay.
+// mimalloc's, which the C library exports, so measureHeapChurn can change how it purges. The
+// options are mi_option_purge_decommits and mi_option_purge_delay, numbered as in mimalloc.h's
+// mi_option_e; a forced collect runs the purges a delay scheduled.
+extern "C" void mi_option_set(int option, long value);
+extern "C" long mi_option_get(int option);
 extern "C" void mi_collect(bool force);
+constexpr int kPurgeDecommitsOption = 5;
+constexpr int kPurgeDelayOption = 15;
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
@@ -41,6 +49,7 @@ int useStackBounds();
 int useStackRelease();
 int useThreadRelease();
 int useHeapRelease();
+int measureHeapChurn();
 int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
@@ -302,6 +311,12 @@ uint64_t privatePages() {
   base::processMemoryInfo(kCurrentProcess, &info);
   return info.privatePages;
 }
+
+uint64_t lazyPages() {
+  ProcessMemoryInfo info{};
+  base::processMemoryInfo(kCurrentProcess, &info);
+  return info.lazyPages;
+}
 } // namespace
 
 int useStackRelease() {
@@ -466,10 +481,12 @@ int useThreadRelease() {
   return checks.failures;
 }
 
-// Freed heap memory goes back to the system: a range of 1 MiB or more as it is freed, and smaller
-// pages at the allocator's next collect, here forced rather than waiting for its purge delay. Each
-// phase touches every page it allocates, frees it all, and checks the process's private pages fall
-// back to within a few of where they started.
+// Freed heap memory goes back to the system as it is freed, large blocks and pages of small ones
+// alike, lazily (vmarLazyFree). Each phase touches every page it allocates, frees it all, and
+// checks the process's private pages fall back to within a few of where they started, and that
+// freeing counted the pages as lazily freed. Allocating can take back pages an earlier free gave,
+// so the count is read once the blocks are touched, and the system could take some meanwhile, so
+// the check asks for only half.
 int useHeapRelease() {
   Checks checks{"Heap release"};
   constexpr size_t kLargeBlock = 4 << 20;
@@ -501,6 +518,7 @@ int useHeapRelease() {
   auto grown = static_cast<int64_t>(privatePages() - before);
   checks.check(grown >= static_cast<int64_t>(kTouched) - kSlack,
                "touching large blocks did not add private pages");
+  auto lazyBefore = lazyPages();
   for (auto *block : blocks) {
     free(block);
   }
@@ -509,6 +527,11 @@ int useHeapRelease() {
   if (!checks.check(kept < kSlack, "freed large blocks were not returned at once")) {
     base::logError("Heap release: %lld of %lld pages kept after freeing large blocks.",
                    static_cast<long long>(kept), static_cast<long long>(grown));
+  }
+  auto freed = static_cast<int64_t>(lazyPages() - lazyBefore);
+  if (!checks.check(freed >= grown / 2, "freed large blocks were not lazily freed")) {
+    base::logError("Heap release: %lld of %lld pages lazily freed after freeing large blocks.",
+                   static_cast<long long>(freed), static_cast<long long>(grown));
   }
 
   before = privatePages();
@@ -522,17 +545,124 @@ int useHeapRelease() {
     blocks.push_back(block);
   }
   grown = static_cast<int64_t>(privatePages() - before);
+  lazyBefore = lazyPages();
   for (auto *block : blocks) {
     free(block);
   }
   std::vector<void *>().swap(blocks);
-  mi_collect(true);
   kept = static_cast<int64_t>(privatePages() - before);
-  if (!checks.check(kept < kSlack, "freed small blocks were not returned by a collect")) {
+  if (!checks.check(kept < kSlack, "freed small blocks were not returned at once")) {
     base::logError("Heap release: %lld of %lld pages kept after freeing small blocks.",
                    static_cast<long long>(kept), static_cast<long long>(grown));
   }
+  freed = static_cast<int64_t>(lazyPages() - lazyBefore);
+  if (!checks.check(freed >= grown / 2, "freed small blocks were not lazily freed")) {
+    base::logError("Heap release: %lld of %lld pages lazily freed after freeing small blocks.",
+                   static_cast<long long>(freed), static_cast<long long>(grown));
+  }
   return checks.failures;
+}
+
+// What churning the heap costs: rounds that allocate blocks, touching every page of them, and then
+// free them all, timed apart, under three purges: the one the C library sets, at once and lazily,
+// so a reused page costs a fault that takes it back; at once by decommitting, so a reused page
+// costs a fault and a zeroed page; and none between rounds, with a purge delay of a second. Small
+// blocks fill and empty mimalloc's pages; large ones are a range each. measure=heap.
+int measureHeapChurn() {
+  struct Load {
+    const char *name;
+    size_t block;
+  };
+  struct Purge {
+    const char *name;
+    long delay;
+    long decommits;
+  };
+  constexpr Load kLoads[] = {{"256-byte blocks", 256}, {"1 MiB blocks", 1 << 20}};
+  constexpr Purge kPurges[] = {
+      {"lazily at once", 0, 0}, {"decommitted at once", 0, 1}, {"delayed a second", 1000, 0}};
+  constexpr size_t kBytes = 16 << 20;
+  constexpr int kRounds = 32;
+  using Clock = std::chrono::steady_clock;
+  auto microseconds = [](Clock::duration duration) {
+    return static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::microseconds>(duration).count());
+  };
+
+  std::vector<void *> blocks;
+  blocks.reserve(kBytes / kLoads[0].block);
+  Clock::duration allocating{};
+  Clock::duration freeing{};
+  auto round = [&](size_t block) {
+    auto start = Clock::now();
+    for (size_t i = 0; i < kBytes / block; ++i) {
+      auto *bytes = static_cast<volatile char *>(malloc(block));
+      for (size_t at = 0; at < block; at += std::min<size_t>(block, kPageSize)) {
+        bytes[at] = 1;
+      }
+      blocks.push_back(const_cast<char *>(bytes));
+    }
+    auto allocated = Clock::now();
+    for (auto *allocation : blocks) {
+      free(allocation);
+    }
+    blocks.clear();
+    allocating += allocated - start;
+    freeing += Clock::now() - allocated;
+  };
+
+  // The kernel's part, without the allocator: giving a range back and writing every page of it
+  // again, which takes back each page lazily freed and faults in a zero page for each decommitted.
+  uintptr_t range = 0;
+  if (base::allocate(0, kBytes, MemoryPermissions::kReadWrite, &range) ==
+      SystemCallError::kSuccess) {
+    auto *bytes = reinterpret_cast<volatile char *>(range);
+    for (auto lazily : {true, false}) {
+      Clock::duration giving{};
+      Clock::duration writing{};
+      for (int i = 0; i <= kRounds; ++i) {
+        auto start = Clock::now();
+        for (size_t at = 0; at < kBytes; at += kPageSize) {
+          bytes[at] = 1;
+        }
+        auto written = Clock::now();
+        lazily ? base::lazyFree(range, kBytes) : base::decommit(range, kBytes);
+        if (i) {
+          writing += written - start;
+          giving += Clock::now() - written;
+        }
+      }
+      base::logInfo(
+          "Heap churn: a range %s: %lld us writing it and %lld us giving it back, %zu MiB",
+          lazily ? "lazily freed" : "decommitted", microseconds(writing) / kRounds,
+          microseconds(giving) / kRounds, kBytes >> 20);
+    }
+    base::release(range, kBytes);
+  }
+
+  auto delay = mi_option_get(kPurgeDelayOption);
+  auto decommits = mi_option_get(kPurgeDecommitsOption);
+  for (const auto &load : kLoads) {
+    for (const auto &purge : kPurges) {
+      mi_option_set(kPurgeDelayOption, purge.delay);
+      mi_option_set(kPurgeDecommitsOption, purge.decommits);
+      round(load.block);
+      allocating = freeing = {};
+      for (int i = 0; i < kRounds; ++i) {
+        round(load.block);
+      }
+      base::logInfo("Heap churn: %s, purged %s: %lld us allocating and %lld us freeing a round of "
+                    "%zu MiB",
+                    load.name, purge.name, microseconds(allocating) / kRounds,
+                    microseconds(freeing) / kRounds, kBytes >> 20);
+
+      // Purges a delay scheduled, which no longer run once the delay is zero again.
+      mi_collect(true);
+    }
+  }
+  mi_option_set(kPurgeDelayOption, delay);
+  mi_option_set(kPurgeDecommitsOption, decommits);
+  return 0;
 }
 
 namespace {

@@ -55,6 +55,7 @@ Snapshot sample() {
       .compressedPages = 60,
       .storePages = 8,
       .decompressions = 21,
+      .lazyPages = 30,
       .pressure = Pressure::kWarning,
   };
   from.upMicroseconds = 10000000;
@@ -263,9 +264,11 @@ void checkSummary() {
   check("total", std::to_string(summary.totalBytes), std::to_string(1000ull * 4096));
   check("free", std::to_string(summary.freeBytes), std::to_string(400ull * 4096));
   check("cached", std::to_string(summary.cachedBytes), std::to_string(100ull * 4096));
+  check("lazy", std::to_string(summary.lazyBytes), std::to_string(30ull * 4096));
 
-  // The cache is not counted as used, since the machine can reclaim it on demand.
-  check("used", std::to_string(summary.usedBytes), std::to_string(500ull * 4096));
+  // Neither the cache nor lazily freed memory is counted as used, since the machine can reclaim
+  // both on demand.
+  check("used", std::to_string(summary.usedBytes), std::to_string(470ull * 4096));
 
   // A cache larger than the machine cannot happen, but a reader that wrapped rather than clamped
   // would report eighteen exabytes rather than zero if it did.
@@ -278,7 +281,7 @@ void checkSummary() {
   check("compressed", std::to_string(summary.compressedBytes), std::to_string(60ull * 4096));
   check("store", std::to_string(summary.storeBytes), std::to_string(8ull * 4096));
   check("naming the store moved nothing", std::to_string(summary.usedBytes),
-        std::to_string(500ull * 4096));
+        std::to_string(470ull * 4096));
 
   // The kernel's parts add up to its total, and the heap's allocated bytes are not counted again.
   check("kernel parts add up",
@@ -483,8 +486,8 @@ void checkEnumeration() {
       ++failures;
     }
   });
-  // Sixteen names each, and process.count.
-  check("both processes are enumerated", underProcess == (2 * 16) + 1, true);
+  // Seventeen names each, and process.count.
+  check("both processes are enumerated", underProcess == (2 * 17) + 1, true);
 
   size_t underMount = 0;
   text::eachNamedValue(from, "mount", [&](const std::string &name, const std::string &) {

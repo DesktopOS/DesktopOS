@@ -118,9 +118,16 @@ Free memory is the allocator's current count, not a guarantee for future allocat
 The system overcommits. Cache pages are reported separately, but dirty cache is not
 immediately reclaimable. See [memory.md](../kernel/memory/memory.md).
 
-Used memory is what is neither free nor cache. Besides what processes are charged
-for, it holds the kernel's own memory and the boot reservation, which `free` lists
-and `sysctl` names:
+Lazily freed memory is what programs have given back with `vmarLazyFree`, as the C
+library's heap does with every range it frees, and the kernel has not yet taken; it
+takes it before anything else when memory runs short
+([memory.md](../kernel/memory/memory.md#lazily-freed-memory)). `free` shows it as its
+own column, `sysctl` as `memory.lazy`, and Activity and the Meters bar as Lazily
+freed; `top` counts it as free, since a column of its own would not fit its line.
+
+Used memory is what is neither free, cache nor lazily freed. Besides what processes
+are charged for, it holds the kernel's own memory and the boot reservation, which
+`free` lists and `sysctl` names:
 
 | Figure | `sysctl` name | What it is |
 |---|---|---|
@@ -141,10 +148,11 @@ Each process reports its pageset pages and owned pages alongside its resident an
 private pages. Pageset pages are those of the pagesets charged to it, whoever maps
 them, so they are not a subset of its resident pages; owned pages are what its page
 limit counts. Kernel bytes estimate the kernel memory held on its behalf, and are
-part of the kernel figure above rather than the process's owned pages. `ps` and
-`top` show resident, private and owned pages as RESIDENT, PRIVATE and OWNED, and
-`sysctl` names each figure, along with `memory.unattributed` for pageset pages no
-process pays for. The rules are in
+part of the kernel figure above rather than the process's owned pages. A process's
+lazily freed pages are counted in none of its other figures. `ps` and `top` show
+resident, private and owned pages as RESIDENT, PRIVATE and OWNED, and `sysctl` names
+each figure, the lazily freed pages as `lazy`, along with `memory.unattributed` for
+pageset pages no process pays for. The rules are in
 [memory.md](../kernel/memory/memory.md#pageset-charges).
 
 `regionInfo` and `poolInfo` supply both user-space statistics and kernel allocator

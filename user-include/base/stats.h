@@ -63,6 +63,9 @@ struct Memory {
   uint64_t storePages = 0;
   uint64_t decompressions = 0;
   uint64_t unattributedPages = 0;
+
+  // Lazily freed by programs and not yet taken; see services/stats/stats.capnp.
+  uint64_t lazyPages = 0;
   Pressure pressure = Pressure::kNormal;
 };
 
@@ -157,6 +160,9 @@ struct Process {
   // What a page limit counts; see ProcessMemoryInfo in <base/system/process.h>.
   uint64_t ownedPages = 0;
   uint64_t kernelBytes = 0;
+
+  // Lazily freed and not yet taken, and part of none of the figures above.
+  uint64_t lazyPages = 0;
 };
 
 // One mount, as the namespace made it.

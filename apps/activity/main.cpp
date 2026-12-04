@@ -842,6 +842,7 @@ private:
                       ui::spacer("gap")}),
         figure("free", "Free", bytes(summary.freeBytes)),
         figure("cache", "Cache", bytes(summary.cachedBytes)),
+        figure("lazy", "Lazily freed", bytes(summary.lazyBytes)),
         figure("kernel", "Kernel", bytes(summary.kernelBytes)),
         figure("heap", "Kernel heap",
                bytes(summary.heapBytes) + ", " + bytes(summary.heapInUseBytes) + " allocated"),

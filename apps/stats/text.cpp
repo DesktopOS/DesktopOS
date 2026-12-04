@@ -129,6 +129,7 @@ constexpr Named kNames[] = {
     {"memory.free", [](const Snapshot &from) { return decimal(summarise(from.memory).freeBytes); }},
     {"memory.cached",
      [](const Snapshot &from) { return decimal(summarise(from.memory).cachedBytes); }},
+    {"memory.lazy", [](const Snapshot &from) { return decimal(summarise(from.memory).lazyBytes); }},
     {"memory.kernel",
      [](const Snapshot &from) { return decimal(summarise(from.memory).kernelBytes); }},
     {"memory.kernel.heap",
@@ -324,6 +325,7 @@ constexpr NamedProcess kProcessNames[] = {
     {"tables", [](const Process &of, uint64_t page) { return decimal(of.tablePages * page); }},
     {"compressed",
      [](const Process &of, uint64_t page) { return decimal(of.compressedPages * page); }},
+    {"lazy", [](const Process &of, uint64_t page) { return decimal(of.lazyPages * page); }},
     {"pagesets", [](const Process &of, uint64_t page) { return decimal(of.pagesetPages * page); }},
     {"pagesets.compressed",
      [](const Process &of, uint64_t page) { return decimal(of.pagesetCompressedPages * page); }},
@@ -575,6 +577,7 @@ MemorySummary summarise(const Memory &memory) {
   summary.totalBytes = memory.totalPages * memory.pageSize;
   summary.freeBytes = memory.freePages * memory.pageSize;
   summary.cachedBytes = memory.cachedPages * memory.pageSize;
+  summary.lazyBytes = memory.lazyPages * memory.pageSize;
   summary.kernelBytes = memory.kernelPages * memory.pageSize;
   summary.heapBytes = memory.kernelHeapPages * memory.pageSize;
   summary.heapInUseBytes = memory.kernelHeapBytesInUse;
@@ -588,7 +591,7 @@ MemorySummary summarise(const Memory &memory) {
   // Memory neither free nor reclaimable. Clamped rather than allowed to wrap: the counters are read
   // together, but cache can be released between the kernel building the answer and this summing it,
   // and a used figure of eighteen exabytes is worse than zero.
-  auto spare = summary.freeBytes + summary.cachedBytes;
+  auto spare = summary.freeBytes + summary.cachedBytes + summary.lazyBytes;
   summary.usedBytes = (summary.totalBytes > spare) ? (summary.totalBytes - spare) : 0;
   return summary;
 }

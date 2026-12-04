@@ -154,7 +154,7 @@ void openInaccessible(Checks &checks) {
 }
 
 // Discarding pages while keeping their addresses and protection: madvise(MADV_DONTNEED) and
-// vmarDecommit.
+// vmarDecommit, and madvise(MADV_FREE), which frees them lazily.
 void discard(Checks &checks) {
   constexpr size_t kPages = 4;
   auto region = static_cast<char *>(
@@ -197,6 +197,14 @@ void discard(Checks &checks) {
   errno = 0;
   checks.check((madvise(region + 1, kPageSize, MADV_DONTNEED) == -1) && (errno == EINVAL),
                "discarding at an unaligned address is EINVAL");
+
+  // A lazily freed page reads what it held until the system takes it, which only a shortage makes
+  // it do, and zero after; a write makes it the process's again. freesMemoryLazily checks the rest.
+  checks.check(!madvise(region + kPageSize, kPageSize, MADV_FREE), "lazily freeing with madvise");
+  checks.check((region[kPageSize] == 5) || !region[kPageSize],
+               "a lazily freed page reads neither what it held nor zero");
+  region[kPageSize] = 6;
+  checks.check(region[kPageSize] == 6, "a lazily freed page took no write");
   munmap(region, kPages * kPageSize);
 
   // A pageset's pages are only unmapped, so a pageset mapping shows them again, and a

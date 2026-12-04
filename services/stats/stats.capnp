@@ -167,6 +167,10 @@ struct MemoryInfo {
   # Pages reserved at boot and never returned: the kernel image, the page database and the boot
   # archive. Part of totalPages, and not of kernelPages.
   reservedPages @16 :UInt64;
+
+  # Pages programs have lazily freed that the system has not yet taken; see
+  # SystemMemoryInfo.lazyPages. Free in all but name: the system takes them before anything else.
+  lazyPages @17 :UInt64;
 }
 
 enum PressureLevel {
@@ -212,6 +216,10 @@ struct ProcessInfo {
 
   # Kernel memory held on its behalf, in bytes; see ProcessMemoryInfo.kernelBytes.
   kernelBytes @15 :UInt64;
+
+  # Pages it lazily freed that the system has not yet taken, counted in none of the figures above;
+  # see ProcessMemoryInfo.lazyPages.
+  lazyPages @17 :UInt64;
 
   enum Lifecycle {
     running @0;

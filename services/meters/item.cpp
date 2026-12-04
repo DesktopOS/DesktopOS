@@ -86,6 +86,7 @@ bar::State memoryState(const activity::Model &model) {
   std::vector<bar::Entry> figures;
   figures.push_back(figure("use", "In use", used));
   figures.push_back(figure("cache", "Cache", stats::text::formatBytes(summary.cachedBytes)));
+  figures.push_back(figure("lazy", "Lazily freed", stats::text::formatBytes(summary.lazyBytes)));
   figures.push_back(figure("free", "Free", stats::text::formatBytes(summary.freeBytes)));
   if (summary.compressedBytes) {
     figures.push_back(figure("compressed", "Compressed",

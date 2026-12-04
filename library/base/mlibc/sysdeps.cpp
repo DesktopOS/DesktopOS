@@ -1703,24 +1703,32 @@ int Sysdeps<Msync>::operator()(void *pointer, size_t size, int flags) {
   return error;
 }
 
+namespace {
+enum class Advice { kHint, kDiscard, kLazyFree };
+} // namespace
+
 // Advice is a hint, and only discarding has an effect: the rest are accepted and ignored, as they
-// would be by a system with nothing to prefetch. MADV_FREE discards at once, like MADV_DONTNEED,
-// rather than when memory runs short. A range with a hole is ENOMEM, as on Linux.
-static int advise(void *pointer, size_t size, bool discard) {
+// would be by a system with nothing to prefetch. MADV_DONTNEED discards at once, and MADV_FREE
+// lazily frees (vmarLazyFree), so the pages go only when memory runs short and a write before then
+// keeps them; as on Linux, it takes only private anonymous memory, and other mappings are EINVAL.
+// A range with a hole is ENOMEM, as on Linux.
+static int advise(void *pointer, size_t size, Advice advice) {
   if (reinterpret_cast<uintptr_t>(pointer) % 0x1000) {
     return EINVAL;
   }
 
-  if (!discard || !size) {
+  if ((advice == Advice::kHint) || !size) {
     return 0;
   }
 
   auto start = reinterpret_cast<uintptr_t>(pointer);
-  auto result = desktop::base::decommit(start, size);
+  auto lazy = (advice == Advice::kLazyFree);
+  auto result = lazy ? desktop::base::lazyFree(start, size) : desktop::base::decommit(start, size);
   desktop::VmarHandle lent;
   if ((result == desktop::SystemCallError::kOutOfBounds) &&
       !failed(desktop::base::lentReservation(start, size, &lent))) {
-    result = desktop::base::vmarDecommit(lent, start, size);
+    result = lazy ? desktop::base::vmarLazyFree(lent, start, size)
+                  : desktop::base::vmarDecommit(lent, start, size);
   }
   if (result == desktop::SystemCallError::kNotFound) {
     return ENOMEM;
@@ -1735,10 +1743,11 @@ int Sysdeps<Madvise>::operator()(void *pointer, size_t size, int advice) {
   case MADV_RANDOM:
   case MADV_SEQUENTIAL:
   case MADV_WILLNEED:
-    return advise(pointer, size, false);
+    return advise(pointer, size, Advice::kHint);
   case MADV_DONTNEED:
+    return advise(pointer, size, Advice::kDiscard);
   case MADV_FREE:
-    return advise(pointer, size, true);
+    return advise(pointer, size, Advice::kLazyFree);
   default:
     return EINVAL;
   }
@@ -1753,7 +1762,7 @@ int Sysdeps<PosixMadvise>::operator()(void *pointer, size_t size, int advice) {
   case POSIX_MADV_SEQUENTIAL:
   case POSIX_MADV_WILLNEED:
   case POSIX_MADV_DONTNEED:
-    return advise(pointer, size, false);
+    return advise(pointer, size, Advice::kHint);
   default:
     return EINVAL;
   }

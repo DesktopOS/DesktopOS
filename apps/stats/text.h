@@ -56,14 +56,18 @@ std::optional<uint32_t> busyMegahertz(const Processor &before, const Processor &
 
 // Memory figures, computed once.
 //
-// `used` is memory neither free nor reclaimable. The cache is counted separately, since the machine
-// can reclaim all of it on demand, and counting it as used makes a healthy machine look out of
-// memory.
+// `used` is memory neither free nor reclaimable. The cache and lazily freed memory are counted
+// separately, since the machine can reclaim all of either on demand, and counting them as used
+// makes a healthy machine look out of memory.
 struct MemorySummary {
   uint64_t totalBytes = 0;
   uint64_t usedBytes = 0;
   uint64_t freeBytes = 0;
   uint64_t cachedBytes = 0;
+
+  // What programs have lazily freed and the system has not yet taken: free in all but name, since
+  // the system takes it before anything else.
+  uint64_t lazyBytes = 0;
 
   // What the kernel holds for itself, part of usedBytes, and what that is made of; the parts sum to
   // kernelBytes. heapInUseBytes is the part of the heap allocated, not a further part.

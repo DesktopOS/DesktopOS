@@ -170,10 +170,12 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
     printf("\n");
   }
 
+  // Free includes what programs have lazily freed, which the system takes before anything else:
+  // a figure of its own would wrap an 80-column line, and free shows it apart.
   printf("memory %s total, %s used, %s free, %s cached (%s)\n",
          formatBytes(summary.totalBytes).c_str(), formatBytes(summary.usedBytes).c_str(),
-         formatBytes(summary.freeBytes).c_str(), formatBytes(summary.cachedBytes).c_str(),
-         pressureName(now.memory.pressure));
+         formatBytes(summary.freeBytes + summary.lazyBytes).c_str(),
+         formatBytes(summary.cachedBytes).c_str(), pressureName(now.memory.pressure));
 
   // What the kernel's row holds, broken down. The boot reservation, the rest of used that no row
   // accounts for, is left to free: it never changes, and adding it would wrap an 80-column line.

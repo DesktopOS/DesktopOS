@@ -219,6 +219,7 @@ int useStackBounds();
 int useStackRelease();
 int useThreadRelease();
 int useHeapRelease();
+int measureHeapChurn();
 int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
@@ -11829,9 +11830,9 @@ static int useStatsUtilities() {
     }
   }
 
-  expect(
-      {"free"}, 0,
-      {"total", "used", "free", "cached", "memory:", "kernel:", "heap:", "reserved:", "pressure:"});
+  expect({"free"}, 0,
+         {"total", "used", "free", "cached", "lazy",
+          "memory:", "kernel:", "heap:", "reserved:", "pressure:"});
   expect({"uptime"}, 0, {"up ", "processor", "cpu "});
 
   // TestSuite is running this, so ps must see it, and Vfs is running since the program was loaded
@@ -34497,6 +34498,11 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (measuring("reservations")) {
     if (auto result = runTest("measureReservations", measureReservations)) {
+      return result;
+    }
+  }
+  if (measuring("heap")) {
+    if (auto result = runTest("measureHeapChurn", desktop::measureHeapChurn)) {
       return result;
     }
   }

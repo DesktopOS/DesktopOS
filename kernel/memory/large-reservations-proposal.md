@@ -50,7 +50,7 @@ operations. On POSIX systems they are written as follows
 | Reserve | `mmap(PROT_NONE)`; aligned by reserving the size plus the alignment and unmapping both ends | Costs no pages and no page tables; may become accessible later | Works, with a read/write ceiling ([1](#1-inaccessible-memory-and-its-ceiling)); `vmarReserve` and `vmarAlloc` also align directly ([5](#5-aligned-placement)). Within libc's 1 TB reservation, which is smaller than the sandbox ([gap 8](#8-one-libc-reservation)) |
 | Commit | `mprotect(PROT_READ \| PROT_WRITE)` | Pages are zero-filled on first touch | Works |
 | Change permissions | `mprotect`, including RW to RX and RWX for code | Within what the process may do | Works for a program declaring `jit` ([executable memory](../../library/loader.md#executable-memory)) |
-| Discard | `madvise(MADV_DONTNEED)` or `MADV_FREE` | Frees the pages but keeps the mapping and its protection | `vmarDecommit` ([2](#2-discard-and-atomic-replacement)) |
+| Discard | `madvise(MADV_DONTNEED)` or `MADV_FREE` | Frees the pages but keeps the mapping and its protection | `vmarDecommit`, and `vmarLazyFree` for `MADV_FREE` ([2](#2-discard-and-atomic-replacement)) |
 | Decommit | `mmap(MAP_FIXED, PROT_NONE)` over committed memory | Atomically replaces the range with inaccessible, zero-filled memory | `vmarAlloc` with `kVmarReplace` ([2](#2-discard-and-atomic-replacement)) |
 | Free | `munmap` | | Works, in time following what is mapped ([3](#3-cost-proportional-to-the-range)) |
 
@@ -91,10 +91,9 @@ Closed, with two calls rather than the one first proposed:
   and their compressed blocks are freed, and a pageset's pages are only unmapped, so the
   next touch reads zero or the pageset's page again. It needs `kWrite`, since it replaces
   what memory holds, and refuses a range with a hole. libc's `madvise` gives `MADV_DONTNEED`
-  and `MADV_FREE` to it; `MADV_FREE` discards at once rather than when memory runs short,
-  and a lazy version, like a [volatile pageset](memory.md#volatile-memory-and-pressure), is
-  an optimization to measure later. `posix_madvise(POSIX_MADV_DONTNEED)` discards nothing,
-  since POSIX advice may not change what memory holds; glibc does the same.
+  to it, and `MADV_FREE` to `vmarLazyFree`, which leaves the pages until memory runs short
+  ([lazily freed memory](memory.md#lazily-freed-memory)). `posix_madvise(POSIX_MADV_DONTNEED)`
+  discards nothing, since POSIX advice may not change what memory holds; glibc does the same.
 - `vmarAlloc` with `kVmarReplace` releases whatever is in a range and makes it new anonymous
   memory in the same hold of the lock, so the addresses are never free for another thread
   to take. libc's `MAP_FIXED` uses it whatever the range holds, pageset mappings included.
@@ -345,6 +344,6 @@ Each phase is testable on its own with `tools/run.py test aarch64 --headless` an
    512 GB reservation and checks that `tablePages()` returns to its earlier value after a
    decommit and after a release.
 3. **Scale:** done, and measured under [measuring](#measuring).
-4. **With V8 running:** measure region-lock contention, a lazy `MADV_FREE`, large pages, and
+4. **With V8 running:** measure region-lock contention, large pages, and
    whether V8's own randomized hints sit well with the kernel's randomized placement, described
    in [address-randomization.md](../../library/address-randomization.md).

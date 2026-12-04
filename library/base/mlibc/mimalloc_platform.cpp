@@ -23,6 +23,10 @@ long __desktop_mimalloc_decommit(uintptr_t address, size_t size) {
   return static_cast<long>(desktop::base::decommit(address, size));
 }
 
+long __desktop_mimalloc_lazy_free(uintptr_t address, size_t size) {
+  return static_cast<long>(desktop::base::lazyFree(address, size));
+}
+
 uint64_t __desktop_mimalloc_clock_millis(void) {
   uint64_t nanoseconds = 0;
   if (desktop::base::clockGet(desktop::Clock::kMonotonic, &nanoseconds) !=

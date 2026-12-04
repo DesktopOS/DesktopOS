@@ -27,10 +27,12 @@ int main(int, char *[], char *[]) {
   using desktop::stats::text::formatBytes;
   auto summary = desktop::stats::text::summarise(memory);
 
-  printf("%-10s %10s %10s %10s %10s\n", "", "total", "used", "free", "cached");
-  printf("%-10s %10s %10s %10s %10s\n", "memory:", formatBytes(summary.totalBytes).c_str(),
+  // Lazily freed memory is what programs gave back and the system has not yet taken, which it does
+  // before anything else, so it is apart from used, as the cache is.
+  printf("%-10s %10s %10s %10s %10s %10s\n", "", "total", "used", "free", "cached", "lazy");
+  printf("%-10s %10s %10s %10s %10s %10s\n", "memory:", formatBytes(summary.totalBytes).c_str(),
          formatBytes(summary.usedBytes).c_str(), formatBytes(summary.freeBytes).c_str(),
-         formatBytes(summary.cachedBytes).c_str());
+         formatBytes(summary.cachedBytes).c_str(), formatBytes(summary.lazyBytes).c_str());
 
   // What the kernel holds, and what for. Both it and the boot reservation are part of used; they
   // are what used contains besides what processes are charged for.
