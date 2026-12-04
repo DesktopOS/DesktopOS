@@ -8381,6 +8381,30 @@ desktop::compositor::Drawn Screen::drawn(const desktop::compositor::WindowMemory
     return {memory.texture, memory.keep};
   }
 
+  // Drawn on the GPU by the client and attached through a device before this one, as when the
+  // compositor fell back to the CPU and opened another device to compose on the GPU again: imported
+  // into this one as well, the first time it draws it, since a client presenting through a
+  // swapchain goes on committing the buffers it attached and never attaches them again. One this
+  // device cannot import shows nothing, and is not tried again on it.
+  if (memory.source) {
+    if (memory.reimportTried.lock().get() != gpu.maker()) {
+      memory.reimportTried = gpu.device().shared_from_this();
+      memory.reimported.reset();
+      std::string why;
+      auto error = desktop::SystemCallError::kSuccess;
+      if (auto again = gpu.device().reimport(*memory.source, why, error)) {
+        memory.reimported = std::make_shared<desktop::compositor::WindowMemory>(std::move(*again));
+      } else {
+        desktop::base::logWarning("A window's GPU buffer could not be imported again: %s.",
+                                  why.c_str());
+      }
+    }
+    if (!memory.reimported) {
+      return {};
+    }
+    return {memory.reimported->texture, memory.reimported};
+  }
+
   // Drawn on a GPU before this one, with no pages the CPU could copy: nothing is shown until its
   // client commits another buffer.
   auto pixels = desktop::compositor::pixelsOf(memory);

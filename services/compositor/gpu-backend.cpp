@@ -286,31 +286,34 @@ sk_sp<SkImage> GpuDevice::sampled(SkISize size, const Samples &samples, sk_sp<Sk
   return SkImages::TextureFromYUVAImages(recorder_.get(), info, planes, nullptr);
 }
 
-int GpuDevice::opened(desktop::base::Channel resource, uint64_t &available, std::string &why,
-                      desktop::SystemCallError &error) {
-  // Vulkan imports a descriptor, which the C library makes of the channel.
+namespace {
+// A descriptor standing for a client's channel, as Vulkan imports one, made by the C library; -1 if
+// it could not make one.
+int wrapped(desktop::base::Channel channel) {
   const auto *files = desktop::base::fileOperations();
   int descriptor = -1;
   if (!files || !files->wrapHandle ||
-      files->wrapHandle(resource.release(), desktop::HandleRights(desktop::ChannelRights::kAll),
+      files->wrapHandle(channel.release(), desktop::HandleRights(desktop::ChannelRights::kAll),
                         &descriptor)) {
-    why = "no descriptor could stand for the resource";
-    error = desktop::SystemCallError::kNoMemory;
     return -1;
   }
+  return descriptor;
+}
+} // namespace
 
+bool GpuDevice::probed(int descriptor, uint64_t &available, std::string &why,
+                       desktop::SystemCallError &error) {
   // The memory's size is the driver's, through the compositor's own connection, which also says
   // whether the resource is this GPU's at all.
   auto *probe = desktop_gpu_resource_import(gpu_, descriptor);
   if (!probe) {
-    ::close(descriptor);
     why = "the resource is not this GPU's";
     error = desktop::SystemCallError::kNotFound;
-    return -1;
+    return false;
   }
   available = desktop_gpu_resource_size(probe);
   desktop_gpu_resource_destroy(probe);
-  return descriptor;
+  return true;
 }
 
 std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
@@ -318,6 +321,33 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
                                               const GpuLayout &layout,
                                               std::span<const SkISize> showable, std::string &why,
                                               desktop::SystemCallError &error) {
+  // Kept with the memory as descriptors, so a device opened later can import it too (reimport).
+  auto source = std::make_shared<GpuSource>();
+  source->layout = layout;
+  auto apart = chroma.valid();
+  source->resource = wrapped(std::move(resource));
+  source->chroma = apart ? wrapped(std::move(chroma)) : -1;
+  if ((source->resource < 0) || (apart && (source->chroma < 0))) {
+    why = "no descriptor could stand for the resource";
+    error = desktop::SystemCallError::kNoMemory;
+    return std::nullopt;
+  }
+  auto memory = imported(*source, showable, why, error);
+  if (memory) {
+    memory->source = std::move(source);
+  }
+  return memory;
+}
+
+std::optional<WindowMemory> GpuDevice::reimport(const GpuSource &source, std::string &why,
+                                                desktop::SystemCallError &error) {
+  return imported(source, {}, why, error);
+}
+
+std::optional<WindowMemory> GpuDevice::imported(const GpuSource &source,
+                                                std::span<const SkISize> showable, std::string &why,
+                                                desktop::SystemCallError &error) {
+  const auto &layout = source.layout;
   // Linear, or one of the display's own layouts, so a buffer in one could later be scanned out
   // directly. Those may carry compression metadata, which the client resolves before committing,
   // as Vulkan's present layout does, and which sampling never changes (importImage).
@@ -334,9 +364,16 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
     return std::nullopt;
   }
 
+  // Each import takes a descriptor of its own, so the source's stay open for the next device.
   uint64_t available = 0;
-  auto descriptor = opened(std::move(resource), available, why, error);
+  auto descriptor = ::dup(source.resource);
   if (descriptor < 0) {
+    why = "no descriptor could stand for the resource";
+    error = desktop::SystemCallError::kNoMemory;
+    return std::nullopt;
+  }
+  if (!probed(descriptor, available, why, error)) {
+    ::close(descriptor);
     return std::nullopt;
   }
 
@@ -365,15 +402,17 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
         false,
         tenBits ? Texels::kTwo16 : Texels::kTwo8};
     auto chromaAvailable = available;
-    auto apart = chroma.valid();
-    auto second =
-        apart ? opened(std::move(chroma), chromaAvailable, why, error) : ::dup(descriptor);
+    auto apart = source.chroma >= 0;
+    auto second = ::dup(apart ? source.chroma : descriptor);
     if (second < 0) {
       ::close(descriptor);
-      if (!apart) {
-        why = "no second descriptor could stand for the resource";
-        error = desktop::SystemCallError::kNoMemory;
-      }
+      why = "no second descriptor could stand for the resource";
+      error = desktop::SystemCallError::kNoMemory;
+      return std::nullopt;
+    }
+    if (apart && !probed(second, chromaAvailable, why, error)) {
+      ::close(descriptor);
+      ::close(second);
       return std::nullopt;
     }
     auto lumaImage = context_->importImage(*recorder_, descriptor, luma, available, why);

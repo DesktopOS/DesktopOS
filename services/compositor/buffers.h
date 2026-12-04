@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "samples.h"
@@ -27,6 +28,10 @@ struct Scanout;
 
 // A copy of a buffer that the GPU composing now cannot sample; see Mirror below.
 struct Mirror;
+
+// A buffer the client drew on the GPU as Window.attach gave it, kept so a GPU device opened later
+// can import it again; see GpuSource below.
+struct GpuSource;
 
 // What one output draws; see scene.h.
 class Scene;
@@ -68,6 +73,15 @@ struct WindowMemory {
   // buffer, since a client takes turns between its buffers. Mutable, since the buffer is the
   // client's and only this is the compositor's to change as it draws.
   mutable std::shared_ptr<Mirror> mirror;
+
+  // For a buffer the client drew on the GPU: what it was attached from, and its import into the
+  // device the Screen composes on now where that is not the one that made `texture`, as after the
+  // compositor falls back to the CPU and opens another device to compose on the GPU again. Made
+  // the first time that device draws it, and tried once there (`reimportTried`), so a buffer whose
+  // client's context has gone is not tried at every pass. Mutable, as `mirror` is.
+  std::shared_ptr<GpuSource> source;
+  mutable std::shared_ptr<WindowMemory> reimported;
+  mutable std::weak_ptr<void> reimportTried;
 
   // The image last drawn from it in a window's color space (WindowService::sceneBuffer), the image
   // it was made from and the space, kept so a raster image is not uploaded again at every commit.
@@ -175,6 +189,27 @@ struct GpuLayout {
   // For video samples rather than pixels, how they become colors; `stride` and `offset` are then
   // the luma plane's, and the layout linear.
   std::optional<Samples> samples;
+};
+
+// A buffer the client drew on the GPU: descriptors standing for its GpuResource and, for video
+// samples given apart, the chroma plane's, kept open while the buffer lasts, and its layout, so any
+// device can import it as Window.attach did. Keeping them holds nothing the import did not: the
+// compositor's own import keeps the client's memory alive for as long.
+struct GpuSource {
+  GpuSource() = default;
+  ~GpuSource() {
+    for (auto descriptor : {resource, chroma}) {
+      if (descriptor >= 0) {
+        ::close(descriptor);
+      }
+    }
+  }
+  GpuSource(const GpuSource &) = delete;
+  GpuSource &operator=(const GpuSource &) = delete;
+
+  int resource = -1;
+  int chroma = -1;
+  GpuLayout layout;
 };
 
 // Makes window buffers and says which image the Scene draws each with. The Screen's is the
