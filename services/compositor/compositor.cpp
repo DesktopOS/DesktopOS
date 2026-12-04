@@ -54,6 +54,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/system.h>
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
@@ -1654,6 +1655,14 @@ public:
   // Damages the whole screen, and answers `context` once a pass has presented it.
   void redraw(desktop::rpc::Compositor::RedrawContext context);
 
+  // What the compositor holds in GPU memory, for Compositor.memory: the device's, and each output
+  // composing on the GPU's, by its identifier. Nothing when none does.
+  struct GpuMemory {
+    std::optional<desktop::compositor::GpuDevice::Memory> device;
+    std::vector<std::pair<uint32_t, desktop::drawing::VulkanDisplay::Memory>> outputs;
+  };
+  GpuMemory gpuMemory() const;
+
   // Drops the redraws and brightness waits a caller asked for, before its server is destroyed.
   void forget(const desktop::base::rpc::Server &caller);
 
@@ -1805,6 +1814,21 @@ private:
 
   // The display draws an output's cursor where it can, so a pointer moving costs no pass.
   void startCursorPlane(Output &output);
+
+  // Gives back GPU memory nothing uses, as Chromium's GPU process does; see services/windows.md,
+  // GPU memory. gpuWorked follows each pass on the GPU: at most once a second it frees what
+  // nothing has used for kGpuUnused, and it starts trimGpuWhenIdle, which frees everything nothing
+  // uses kGpuIdle after the last pass, and again kGpuIdle after that, since Graphite counts what
+  // it learns was let go as used when it learns it. trimGpuUnderPressure frees everything nothing
+  // uses when memory comes under pressure, and at the critical level atlases and uploads too.
+  static constexpr uint64_t kGpuUnused = 5'000'000; // Microseconds.
+  static constexpr uint64_t kGpuIdle = 1'000'000;
+  void gpuWorked();
+  void trimGpu(std::chrono::milliseconds unused);
+  void freeUnusedGpu();
+  uint64_t gpuKept() const;
+  desktop::base::Task trimGpuWhenIdle();
+  desktop::base::Task trimGpuUnderPressure();
 
   // After an output left the GPU, tries it again when its recovery says, until it comes back or
   // recovery gives up, then redraws everything on it.
@@ -2206,6 +2230,15 @@ private:
   // they can, as chooseBackend decides. See desktop::compositor::GpuDevice.
   std::shared_ptr<desktop::compositor::GpuDevice> gpuDevice_;
   bool gpuWanted_ = false;
+
+  // When a pass last drew on the GPU and when the GPU was last trimmed after one, in microseconds
+  // on the monotonic clock; whether trimGpuWhenIdle runs, with its timer; and whether
+  // trimGpuUnderPressure does.
+  uint64_t gpuWorkedAt_ = 0;
+  uint64_t gpuTrimmedAt_ = 0;
+  bool gpuIdleTrimming_ = false;
+  desktop::base::Timer gpuIdleTimer_;
+  bool gpuPressureWatched_ = false;
 
   // Whether the last output to stop composing on the GPU was reopening (Leaving::kReopening), so
   // the next openGpu keeps the device, and the buffers made through it are still sampled rather
@@ -8312,6 +8345,9 @@ bool Screen::openGpu(Output &output, uint32_t width, uint32_t height, std::strin
   output.onScreen.reset();
   output.scanning = 0;
   executor_.spawn(watchPresents(output));
+  if (!std::exchange(gpuPressureWatched_, true)) {
+    executor_.spawn(trimGpuUnderPressure());
+  }
 
   // A window committed at another scale uses hardware linear texture filtering on the GPU.
   // The CPU path keeps the nearest pixel rather than filtering it in software.
@@ -8689,6 +8725,147 @@ desktop::base::Task Screen::paceTo(Output &output, uint64_t start) {
   }
 }
 
+Screen::GpuMemory Screen::gpuMemory() const {
+  GpuMemory memory;
+  if (!gpuDevice_ || !anyOnGpu()) {
+    return memory;
+  }
+  memory.device = gpuDevice_->memory();
+  for (const auto &output : outputs_) {
+    if (onGpu(*output)) {
+      memory.outputs.emplace_back(output->identifier, output->gpu->memory());
+    }
+  }
+  return memory;
+}
+
+void Screen::gpuWorked() {
+  auto now = monotonicNow();
+  gpuWorkedAt_ = now;
+  if (now - gpuTrimmedAt_ >= kGpuIdle) {
+    gpuTrimmedAt_ = now;
+    trimGpu(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::microseconds(kGpuUnused)));
+  }
+  if (!std::exchange(gpuIdleTrimming_, true)) {
+    executor_.spawn(trimGpuWhenIdle());
+  }
+}
+
+void Screen::trimGpu(std::chrono::milliseconds unused) {
+  // The device first: its context's cleanup lets go of what finished GPU work held, which the
+  // outputs' recorders keep.
+  if (gpuDevice_) {
+    gpuDevice_->trim(unused);
+  }
+  for (auto &output : outputs_) {
+    if (onGpu(*output)) {
+      output->gpu->trim(unused);
+    }
+  }
+}
+
+void Screen::freeUnusedGpu() {
+  if (gpuDevice_) {
+    gpuDevice_->freeUnused();
+  }
+  for (auto &output : outputs_) {
+    if (onGpu(*output)) {
+      output->gpu->freeUnused();
+    }
+  }
+}
+
+uint64_t Screen::gpuKept() const {
+  uint64_t kept = 0;
+  if (gpuDevice_) {
+    auto memory = gpuDevice_->memory();
+    kept += memory.context.kept + memory.wrapping.kept;
+  }
+  for (const auto &output : outputs_) {
+    if (onGpu(*output)) {
+      kept += output->gpu->memory().recorder.kept;
+    }
+  }
+  return kept;
+}
+
+desktop::base::Task Screen::trimGpuWhenIdle() {
+  if (!gpuIdleTimer_.valid()) {
+    try {
+      gpuIdleTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("GPU memory nothing uses is kept while idle: %s.", thrown.what());
+      co_return;
+    }
+  }
+
+  // The last pass the first idle trim followed, zero before it.
+  uint64_t trimmedAfter = 0;
+  auto due = gpuWorkedAt_ + kGpuIdle;
+  for (;;) {
+    gpuIdleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(due)));
+    if (co_await desktop::base::Awaitable(executor_, gpuIdleTimer_.handle()) !=
+        desktop::SystemCallError::kSuccess) {
+      break;
+    }
+    auto now = monotonicNow();
+    if (now < gpuWorkedAt_ + kGpuIdle) {
+      trimmedAfter = 0;
+      due = gpuWorkedAt_ + kGpuIdle;
+      continue;
+    }
+    trimGpu(std::chrono::milliseconds(0));
+    if (trimmedAfter == gpuWorkedAt_) {
+      break;
+    }
+    trimmedAfter = gpuWorkedAt_;
+    due = now + kGpuIdle;
+  }
+  gpuIdleTrimming_ = false;
+}
+
+desktop::base::Task Screen::trimGpuUnderPressure() {
+  desktop::PressureHandle pressure;
+  if (desktop::base::systemPressureObject(&pressure) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("The memory pressure object could not be had, so GPU memory nothing "
+                              "uses is kept however short memory is.");
+    co_return;
+  }
+  desktop::base::OwnedHandle held(pressure);
+
+  // Each level entered frees once: warning what nothing uses, critical the atlases and uploads
+  // too. The level stays set while it lasts, so each wait is for another level.
+  auto wanted = desktop::kSignalPressureWarning | desktop::kSignalPressureCritical;
+  for (;;) {
+    desktop::base::Awaitable change(executor_, pressure, wanted);
+    if (co_await change != desktop::SystemCallError::kSuccess) {
+      co_return;
+    }
+    auto level = change.observed();
+    if (level & desktop::kSignalPressureNormal) {
+      wanted = desktop::kSignalPressureWarning | desktop::kSignalPressureCritical;
+      continue;
+    }
+    auto critical = (level & desktop::kSignalPressureCritical) != 0;
+    wanted = desktop::kSignalPressureNormal | (critical ? 0 : desktop::kSignalPressureCritical);
+    if (!anyOnGpu()) {
+      continue;
+    }
+    auto before = gpuKept();
+    if (critical) {
+      freeUnusedGpu();
+    } else {
+      trimGpu(std::chrono::milliseconds(0));
+    }
+    auto after = gpuKept();
+    desktop::base::logInfo(
+        "Memory is %s: freed %llu KiB of GPU memory nothing used.",
+        critical ? "critically short" : "short",
+        static_cast<unsigned long long>((before - std::min(before, after)) / 1024));
+  }
+}
+
 std::optional<std::vector<Screen::Pass>> Screen::passesSince(uint32_t identifier, uint64_t since) {
   auto *output = (identifier == kPrimaryOutput) ? &outputAt(primaryKey()) : outputFor(identifier);
   if (!output) {
@@ -8904,6 +9081,7 @@ desktop::base::Task Screen::present(Output &output) {
         if (auto id = output.gpu->finish()) {
           output.presentsQueued.push_back(
               {id, pass.sequence, composited, pass, refresh, monotonicNow() - began});
+          gpuWorked();
           output.onScreen.reset();
           if (std::exchange(output.scanning, 0)) {
             desktop::base::logDebug("Composing the screen again.");
@@ -9970,6 +10148,34 @@ public:
 
   desktop::base::rpc::Handled redraw(RedrawContext context) override {
     screen_.redraw(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled memory(MemoryContext context) override {
+    auto found = screen_.gpuMemory();
+    auto memory = context.results().initMemory();
+    auto graphite = [](::GraphiteMemory::Builder into,
+                       const desktop::drawing::GraphiteMemory &from) {
+      into.setKept(from.kept);
+      into.setUnused(from.unused);
+      into.setBudget(from.budget);
+    };
+    memory.setOnGpu(found.device.has_value());
+    if (found.device) {
+      graphite(memory.initContext(), found.device->context);
+      graphite(memory.initWrapping(), found.device->wrapping);
+    }
+    auto outputs = memory.initOutputs(static_cast<unsigned>(found.outputs.size()));
+    for (unsigned index = 0; index < outputs.size(); ++index) {
+      const auto &[identifier, display] = found.outputs[index];
+      auto entry = outputs[index];
+      entry.setOutput(identifier);
+      entry.setSwapchain(display.swapchain);
+      graphite(entry.initRecorder(), display.recorder);
+      entry.setUploads(display.uploads);
+      entry.setUploadCount(display.uploadCount);
+    }
+    context.reply();
     co_return;
   }
 

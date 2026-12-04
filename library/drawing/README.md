@@ -213,12 +213,23 @@ Where the device offers `timestampComputeAndGraphics`, each frame's recording is
 the GPU with Graphite's elapsed-time statistic, which brackets its command buffer with
 timestamp queries; each recording is submitted on its own, as that requires.
 
-The display's recorder has an image provider. It uploads an image that is not on the
-GPU the first time it is drawn, and draws the upload afterwards. It keys uploads by
-the image's unique ID and keeps the last 1,024. Graphite drops a draw of such an image
-otherwise, which is what the compositor's cached raster glyphs are. An image drawn
-this way must not change afterwards. Changing pixels need a texture, such as a
-shared image.
+The display's recorder has an image provider, `VulkanUploads`. It uploads an image that is not
+on the GPU the first time it is drawn, and draws the upload afterwards. Graphite drops a draw of
+such an image otherwise, which is what the compositor's cached raster glyphs are. It keys uploads
+by the image's unique ID, so an image drawn this way must not change afterwards; changing pixels
+need a texture, such as a shared image. Each upload holds its image, and lasts while anything
+besides the display holds it too; `trim` lets go of the rest, and past 64 MiB of uploads the
+least recently drawn go at once.
+
+Graphite keeps what it drew with to use again: textures drawn into and buffers, up to
+`VulkanContext::kBudget` (96 MiB, Chromium's figure for a machine with less than 4 GB) of them
+unused for the context and for each recorder made with `recorderOptions()` or by a display. It
+frees none of it on its own while under the budget. `memory()` gives what each keeps,
+`trim(unused)` frees what nothing has used for that long, and `freeUnused()` everything nothing
+uses, a display's atlases, glyphs and uploads included. Graphite counts a resource as used when
+it learns it was let go, which a trim may be the first to learn, so a program that stops drawing
+should trim twice, a little apart; see [GPU memory](../../services/windows.md#gpu-memory) for the
+compositor's policy.
 `finishedFrames` gives the count of frames finished and the last one's GPU time. The time
 starts at the command buffer's first command, so it does not include waiting on the acquire
 semaphore, which the DesktopOS WSI signals at once anyway.

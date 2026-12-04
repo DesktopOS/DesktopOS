@@ -98,7 +98,8 @@ std::shared_ptr<GpuDevice> GpuDevice::open(std::string &why) {
   if (!device->context_) {
     return nullptr;
   }
-  device->recorder_ = device->context_->graphite().makeRecorder();
+  device->recorder_ =
+      device->context_->graphite().makeRecorder(drawing::VulkanContext::recorderOptions());
   if (!device->recorder_) {
     why = "Graphite made no recorder for window buffers";
     return nullptr;
@@ -116,6 +117,38 @@ GpuDevice::~GpuDevice() {
 }
 
 const std::string &GpuDevice::name() const { return context_->deviceName(); }
+
+GpuDevice::Memory GpuDevice::memory() const {
+  return {context_->memory(),
+          {recorder_->currentBudgetedBytes(), recorder_->currentPurgeableBytes(),
+           recorder_->maxBudgetedBytes()}};
+}
+
+void GpuDevice::trim(std::chrono::milliseconds unused) {
+  context_->trim(unused);
+  recorder_->performDeferredCleanup(unused);
+}
+
+void GpuDevice::freeUnused() {
+  context_->freeUnused();
+  recorder_->freeGpuResources();
+}
+
+drawing::VulkanDisplay::Memory GpuBackend::memory() const {
+  return display_ ? display_->memory() : drawing::VulkanDisplay::Memory{};
+}
+
+void GpuBackend::trim(std::chrono::milliseconds unused) {
+  if (display_) {
+    display_->trim(unused);
+  }
+}
+
+void GpuBackend::freeUnused() {
+  if (display_) {
+    display_->freeUnused();
+  }
+}
 
 const sk_sp<SkColorSpace> &GpuBackend::space() const { return display_->space(); }
 

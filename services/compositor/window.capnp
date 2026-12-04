@@ -421,6 +421,44 @@ struct CompositionPass {
 
 # One form of what the clipboard holds: its format, a MIME type such as "text/plain", and its
 # bytes. See Window.writeClipboard.
+# What Graphite keeps in GPU memory for a context or a recorder, in bytes: its resources counted
+# against its budget, in use or not, the part of them nothing uses, which a trim frees, and the
+# budget, past which it frees what nothing uses as it goes.
+struct GraphiteMemory {
+  kept @0 :UInt64;
+  unused @1 :UInt64;
+  budget @2 :UInt64;
+}
+
+# What the compositor holds in GPU memory, without the driver's own; see services/windows.md, GPU
+# memory.
+struct CompositorMemory {
+  # Whether any output composes on the GPU. When none does, the rest is zero and empty.
+  onGpu @0 :Bool;
+
+  # What Graphite keeps for the GPU device's context, and for the recorder that wraps window
+  # buffers.
+  context @1 :GraphiteMemory;
+  wrapping @2 :GraphiteMemory;
+
+  # One for each output composing on the GPU.
+  outputs @3 :List(OutputMemory);
+
+  struct OutputMemory {
+    # The identifier Compositor.outputs gives.
+    output @0 :UInt32;
+
+    # Its swapchain's images: their pixels, without the driver's rounding.
+    swapchain @1 :UInt64;
+
+    # What Graphite keeps for the output's recorder, and of that, the uploads of images drawn that
+    # were not on the GPU, and how many there are.
+    recorder @2 :GraphiteMemory;
+    uploads @3 :UInt64;
+    uploadCount @4 :UInt32;
+  }
+}
+
 struct ClipboardItem {
   format @0 :Text;
 
@@ -1013,6 +1051,9 @@ interface Compositor {
 
   # Forgets every entry but the pinned ones and the one the clipboard holds.
   clearClipboardHistory @36 () -> ();
+
+  # What the compositor holds in GPU memory, for measuring it; see services/windows.md, GPU memory.
+  memory @37 () -> (memory :CompositorMemory);
 }
 
 # One entry of the clipboard's history (Compositor.clipboardHistory).

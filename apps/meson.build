@@ -533,6 +533,12 @@ program_schemas += {'passes': ['window', 'keyboard', 'pointer', 'service_registr
 tool_programs += ['passes']
 package_manifests += files('displays/passes.json')
 
+# What the compositor holds in GPU memory; see services/windows.md, GPU memory.
+program_sources += {'gpumemory': files('displays/gpumemory.cpp')}
+program_schemas += {'gpumemory': ['window', 'keyboard', 'pointer', 'service_registry', 'logger']}
+tool_programs += ['gpumemory']
+package_manifests += files('displays/gpumemory.json')
+
 # What of the AMD GPU is powered and how it is clocked; see drivers/amdgpu/README.md.
 program_sources += {'gpupower': files('power/gpupower.cpp')}
 program_schemas += {'gpupower': ['stats', 'service_registry', 'terminal', 'logger']}

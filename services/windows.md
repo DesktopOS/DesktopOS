@@ -210,6 +210,41 @@ display took about 70 ms in `graphitepresent`), and window buffers count against
 context's limits, though each in system memory is charged to its client. A client that changes its buffer while it is sampled garbles only its own
 window, as on the CPU path.
 
+### GPU memory
+
+On the GPU the compositor holds GPU memory of its own, beyond the window buffers it passes to
+their clients. On the Intel GPU that is system memory charged to the compositor, so it is most of
+what `ps` shows as owned beyond private; on the AMD GPU it is mostly VRAM, which counts against no
+process. It is:
+
+- each output's swapchain, three images the output's size;
+- what Graphite keeps for the device's context and for each output's recorder
+  ([vulkan.h](../user-include/drawing/vulkan.h)): textures drawn into, such as a translucent
+  window's layer, a workspace snapshot and the frame caches, and buffers of vertices, uniforms
+  and uploads, which it keeps once drawn with to use again, up to `VulkanContext::kBudget`,
+  96 MiB, of them unused for each;
+- each output's uploads of images that were not on the GPU, such as the wallpaper and cached
+  raster glyphs, which its recorder's budget counts;
+- and the driver's own: its state pools, the pipelines Graphite compiles, which it never frees,
+  and the [mirrors](#backends) of buffers it cannot sample.
+
+The compositor gives back what nothing uses as Chromium's GPU process does
+(`Screen::trimGpu` in [compositor.cpp](compositor/compositor.cpp)). After a pass on the GPU, at
+most once a second, Graphite frees what nothing has used for five seconds. A second after the
+last pass, it frees everything nothing uses, and again a second after that: Graphite counts a
+resource as used when it learns it was let go, which the first trim may be the first to learn,
+so what the last passes let go of goes with the second. Each trim also lets go of an output's
+uploads whose image nothing besides the display holds, so a replaced wallpaper's goes, while
+the shown one is never uploaded again however long windows cover it; past 64 MiB of uploads the
+least recently drawn go at once. When memory comes under pressure
+([`systemPressureObject`](../kernel/memory/memory.md#volatile-memory-and-pressure)), everything
+nothing uses goes at once, and at the critical level also each recorder's atlases and glyphs and
+every upload, which later passes make again; the log says how much went.
+
+`Compositor.memory` gives these figures, without the driver's own, and
+`gpumemory [seconds]` ([gpumemory.cpp](../apps/displays/gpumemory.cpp)) prints them, once or once
+a second. The trimming has not yet been measured on the laptop.
+
 ### GPU desktop effects
 
 The GPU backend enables [Scene's effects](compositor/scene.h). Floating windows, including
@@ -1379,9 +1414,6 @@ Limitations:
   last. How long has not been measured.
 - A file changed in place under the same path shows only once the setting next changes or the
   Compositor restarts.
-- On the GPU, the recorder uploads each composed image once and keeps its last 1,024 uploads
-  ([vulkan.cpp](../library/drawing/vulkan.cpp)), so a replaced wallpaper's texture stays in GPU
-  memory until newer uploads push it out.
 
 ## Input
 

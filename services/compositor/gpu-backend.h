@@ -13,6 +13,7 @@
 #include <atomic>
 #include <base/delivery.h>
 #include <base/executor.h>
+#include <chrono>
 #include <coroutine>
 #include <deque>
 #include <memory>
@@ -92,6 +93,21 @@ public:
   // A buffer the client maps and the GPU samples, which the CPU can also read.
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
                                    std::string &why);
+
+  // What Graphite keeps for the device's context and for the recorder that wraps window buffers;
+  // each output's backend keeps its own. See services/windows.md, GPU memory.
+  struct Memory {
+    drawing::GraphiteMemory context;
+    drawing::GraphiteMemory wrapping;
+  };
+  Memory memory() const;
+
+  // Frees what the context and that recorder keep that nothing has used for `unused`, the context
+  // first, since its cleanup learns which GPU work finished and lets go of what that work held.
+  void trim(std::chrono::milliseconds unused);
+
+  // Frees everything they keep that nothing uses now.
+  void freeUnused();
 
   // A buffer of video samples the same way: two planes, which Graphite samples as one image,
   // converting them to colors as it does.
@@ -253,6 +269,12 @@ public:
   // monotonic clock, or zero before any has. The flip completes at a refresh, so this is a refresh
   // plus the thread's latency.
   uint64_t shownAt() const;
+
+  // What the output's display holds in GPU memory, as drawing::VulkanDisplay::memory gives it, and
+  // its trims, as VulkanDisplay's; nothing once closed. See services/windows.md, GPU memory.
+  drawing::VulkanDisplay::Memory memory() const;
+  void trim(std::chrono::milliseconds unused);
+  void freeUnused();
 
   // How long the GPU took to draw the newest frame that has finished, in microseconds, or zero
   // where the device cannot time its work or no frame finished since the last call. Runs Graphite's

@@ -61,11 +61,18 @@ VkFormat formatOf(Texels texels, bool tenBits, std::string &name) {
   return tenBits ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM;
 }
 
+} // namespace
+
 // Uploads each image drawn on a recorder that is not already on the GPU, once, and draws the upload
 // from then on. Graphite drops a draw of such an image otherwise. Keyed by the image's unique ID,
 // so an image must not change once drawn: a raster image over memory that is written again is drawn
-// as it was first uploaded. The last kKept uploads are kept.
-class UploadingImageProvider final : public skgpu::graphite::ImageProvider {
+// as it was first uploaded.
+//
+// Each upload holds its image, so it lasts while anything else holds the image too, however long
+// ago it was drawn, and trim() lets it go once nothing does: a replaced wallpaper's goes with it,
+// and the one shown is not uploaded again however long windows cover it. Past kKeptBytes the least
+// recently drawn go at once, the newest always kept.
+class VulkanUploads final : public skgpu::graphite::ImageProvider {
 public:
   sk_sp<SkImage> findOrCreate(skgpu::graphite::Recorder *recorder, const SkImage *image,
                               SkImage::RequiredProperties required) override {
@@ -75,37 +82,65 @@ public:
       if (!required.fMipmapped || found->second->mipmapped) {
         return found->second->texture;
       }
-      order_.erase(found->second);
-      index_.erase(found);
+      erase(found->second);
     }
 
     auto texture = SkImages::TextureFromImage(recorder, image, required);
     if (!texture) {
       return nullptr;
     }
-    order_.push_back({id, texture, required.fMipmapped});
+    auto bytes = static_cast<uint64_t>(texture->textureSize());
+    order_.push_back({id, sk_ref_sp(image), texture, required.fMipmapped, bytes});
     index_[id] = std::prev(order_.end());
-    while (order_.size() > kKept) {
-      index_.erase(order_.front().id);
-      order_.pop_front();
+    bytes_ += bytes;
+    while ((bytes_ > kKeptBytes) && (order_.size() > 1)) {
+      erase(order_.begin());
     }
     return texture;
   }
 
+  // Lets go of the uploads of images nothing else holds.
+  void trim() {
+    for (auto upload = order_.begin(); upload != order_.end();) {
+      auto next = std::next(upload);
+      if (upload->source->unique()) {
+        erase(upload);
+      }
+      upload = next;
+    }
+  }
+
+  void clear() {
+    order_.clear();
+    index_.clear();
+    bytes_ = 0;
+  }
+
+  uint64_t bytes() const { return bytes_; }
+  uint32_t count() const { return static_cast<uint32_t>(order_.size()); }
+
 private:
-  static constexpr size_t kKept = 1024;
+  static constexpr uint64_t kKeptBytes = 64 * 1024 * 1024;
 
   struct Upload {
     uint32_t id;
+    sk_sp<const SkImage> source;
     sk_sp<SkImage> texture;
     bool mipmapped;
+    uint64_t bytes;
   };
+
+  void erase(std::list<Upload>::iterator upload) {
+    bytes_ -= upload->bytes;
+    index_.erase(upload->id);
+    order_.erase(upload);
+  }
 
   // Least recently drawn first.
   std::list<Upload> order_;
   std::unordered_map<uint32_t, std::list<Upload>::iterator> index_;
+  uint64_t bytes_ = 0;
 };
-} // namespace
 
 // The Vulkan objects under a Graphite context, destroyed after it.
 class VulkanDevice {
@@ -463,6 +498,7 @@ std::unique_ptr<VulkanContext> VulkanContext::create(std::string &why, Use use, 
   }
 
   skgpu::graphite::ContextOptions options;
+  options.fGpuBudgetInBytes = kBudget;
   if (paths == Paths::kAtlas) {
     options.fInternalMultisampleCount = decltype(options.fInternalMultisampleCount)::k1;
   }
@@ -491,6 +527,23 @@ VulkanContext::~VulkanContext() {
 }
 
 const std::string &VulkanContext::deviceName() const { return device_->name; }
+
+skgpu::graphite::RecorderOptions VulkanContext::recorderOptions() {
+  skgpu::graphite::RecorderOptions options;
+  options.fGpuBudgetInBytes = kBudget;
+  return options;
+}
+
+GraphiteMemory VulkanContext::memory() const {
+  return {graphite_->currentBudgetedBytes(), graphite_->currentPurgeableBytes(),
+          graphite_->maxBudgetedBytes()};
+}
+
+void VulkanContext::trim(std::chrono::milliseconds unused) {
+  graphite_->performDeferredCleanup(unused);
+}
+
+void VulkanContext::freeUnused() { graphite_->freeGpuResources(); }
 
 bool VulkanContext::readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface,
                                const SkPixmap &into) {
@@ -1271,8 +1324,10 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
   auto result = std::unique_ptr<VulkanDisplay>(new VulkanDisplay(context, size));
   result->tenBits_ = format->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
   result->space_ = space ? std::move(space) : SkColorSpace::MakeSRGB();
-  skgpu::graphite::RecorderOptions recorderOptions;
-  recorderOptions.fImageProvider = sk_make_sp<UploadingImageProvider>();
+  auto recorderOptions = VulkanContext::recorderOptions();
+  auto uploads = sk_make_sp<VulkanUploads>();
+  result->uploads_ = uploads.get();
+  recorderOptions.fImageProvider = std::move(uploads);
   result->recorder_ = context.graphite().makeRecorder(recorderOptions);
   result->swapchain_ = std::move(swapchain);
   if (!result->recorder_) {
@@ -1464,4 +1519,27 @@ VulkanDisplay::Wait VulkanDisplay::waitForPresent(uint64_t id, uint64_t timeout)
 }
 
 void VulkanDisplay::checkFinished() { context_.graphite().checkAsyncWorkCompletion(); }
+
+VulkanDisplay::Memory VulkanDisplay::memory() const {
+  Memory memory;
+  memory.swapchain = uint64_t{4} * static_cast<uint64_t>(size_.width()) *
+                     static_cast<uint64_t>(size_.height()) * imageCount();
+  memory.recorder = {recorder_->currentBudgetedBytes(), recorder_->currentPurgeableBytes(),
+                     recorder_->maxBudgetedBytes()};
+  memory.uploads = uploads_->bytes();
+  memory.uploadCount = uploads_->count();
+  return memory;
+}
+
+void VulkanDisplay::trim(std::chrono::milliseconds unused) {
+  // An upload let go of is a texture nothing uses, which Graphite counts as used when this cleanup
+  // learns of it, so a later trim frees it.
+  uploads_->trim();
+  recorder_->performDeferredCleanup(unused);
+}
+
+void VulkanDisplay::freeUnused() {
+  uploads_->clear();
+  recorder_->freeGpuResources();
+}
 } // namespace desktop::drawing

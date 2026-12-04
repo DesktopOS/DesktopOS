@@ -4,6 +4,8 @@
 #include "include/core/SkSurface.h"
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/Recorder.h"
+#include <chrono>
+#include <cstdint>
 #include <desktop/export.h>
 #include <memory>
 #include <string>
@@ -12,7 +14,19 @@
 namespace desktop::drawing {
 class VulkanDevice;
 class VulkanSharedImage;
+class VulkanUploads;
 struct VulkanSwapchain;
+
+// What Graphite keeps in GPU memory for a context or a recorder, in bytes. `kept` is its resources
+// counted against the budget, in use or not: textures drawn into, such as layers and snapshots,
+// and buffers of vertices, uniforms and uploads. `unused` is the part of that nothing uses, which a
+// trim frees. Textures that are wrapped rather than made, such as a swapchain's images and shared
+// images, are not counted.
+struct GraphiteMemory {
+  uint64_t kept = 0;
+  uint64_t unused = 0;
+  uint64_t budget = 0;
+};
 
 // What an image's texels hold: four bytes a pixel, BGRA; or for a plane of video samples, one or
 // two channels of eight or sixteen bits each, unsigned and normalized.
@@ -65,6 +79,11 @@ public:
     kAtlas,
   };
 
+  // How much Graphite keeps for the context and for each recorder made with recorderOptions() or
+  // by VulkanDisplay: past it, what nothing uses goes, least recently used first. What is in use
+  // may exceed it. Chromium's figure for a machine with less than 4 GB; Skia's default is 256 MiB.
+  static constexpr uint64_t kBudget = 96 * 1024 * 1024;
+
   // Null when there is no Vulkan device Skia can use, with `why` saying what was missing.
   static std::unique_ptr<VulkanContext> create(std::string &why, Use use = Use::kOffscreen,
                                                Paths paths = Paths::kMultisampled);
@@ -74,6 +93,19 @@ public:
   VulkanContext &operator=(const VulkanContext &) = delete;
 
   skgpu::graphite::Context &graphite() { return *graphite_; }
+
+  // Options for a recorder of this context's with the budget above.
+  static skgpu::graphite::RecorderOptions recorderOptions();
+
+  // What the context keeps, apart from its recorders'.
+  GraphiteMemory memory() const;
+
+  // Frees what the context keeps that nothing has used for `unused`. Its recorders keep their own;
+  // see VulkanDisplay::trim, and Recorder::performDeferredCleanup for another recorder.
+  void trim(std::chrono::milliseconds unused);
+
+  // Frees everything the context keeps that nothing uses now.
+  void freeUnused();
 
   // The physical device's name, as Vulkan reports it.
   const std::string &deviceName() const;
@@ -174,7 +206,13 @@ private:
 //
 // An image drawn through recorder() that is not on the GPU, such as a cached raster glyph, is
 // uploaded the first time it is drawn and the upload drawn from then on, so it must not change
-// afterwards. Draw changing pixels from a texture, such as a VulkanSharedImage.
+// afterwards. Draw changing pixels from a texture, such as a VulkanSharedImage. An upload lasts
+// while anything besides the display holds its image: trim() lets go of the rest, and past 64 MiB
+// of uploads the least recently drawn go at once.
+//
+// Graphite keeps what it drew with for reuse, up to VulkanContext::kBudget of it unused, until
+// trim() or freeUnused() frees it. A program that draws now and then should trim a few seconds
+// after drawing, and free the rest when memory is short; see library/drawing/README.md.
 //
 // Not thread-safe, and must be destroyed before its context.
 class Export VulkanDisplay {
@@ -229,6 +267,24 @@ public:
   // Runs Graphite's callbacks for work the GPU has finished, which updates finishedFrames().
   void checkFinished();
 
+  // What the display holds in GPU memory, in bytes: its swapchain's images (their pixels, without
+  // the driver's rounding), what its recorder keeps, and of that the images it uploaded and keeps.
+  struct Memory {
+    uint64_t swapchain = 0;
+    GraphiteMemory recorder;
+    uint64_t uploads = 0;
+    uint32_t uploadCount = 0;
+  };
+  Memory memory() const;
+
+  // Frees what the recorder keeps that nothing has used for `unused`, and the uploads of images
+  // nothing besides the display holds. What the recorder's atlases hold stays.
+  void trim(std::chrono::milliseconds unused);
+
+  // Frees everything the recorder keeps that nothing uses now, its atlases' textures and glyphs
+  // included, and every upload; later frames make again what they draw with.
+  void freeUnused();
+
   // Whether the device can time a frame's drawing on the GPU.
   bool timesFrames() const;
 
@@ -251,6 +307,8 @@ private:
   bool tenBits_ = false;
   sk_sp<SkColorSpace> space_;
   std::unique_ptr<skgpu::graphite::Recorder> recorder_;
+  // The recorder's image provider, which the recorder keeps.
+  VulkanUploads *uploads_ = nullptr;
   std::unique_ptr<VulkanSwapchain> swapchain_;
 };
 } // namespace desktop::drawing
