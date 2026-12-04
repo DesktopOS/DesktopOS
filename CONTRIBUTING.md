@@ -39,8 +39,8 @@ Say which mode (`test` or `production`) and architecture you ran, whether in QEM
 hardware, the commit, and what you did. Attach the console log: a headless run writes it to
 `out/<arch>/<mode>/run.log`.
 
-DesktopOS's security model is only partly built (see [Security](README.md#security)), so a
-security problem can be reported as an ordinary issue.
+DesktopOS makes no security guarantees (see [security.md](security.md)), so a security problem can
+be reported as an ordinary issue.
 
 ## License
 
