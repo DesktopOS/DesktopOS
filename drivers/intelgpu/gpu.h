@@ -21,6 +21,7 @@
 #include "vm.h"
 
 #include <array>
+#include <base/clock.h>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/pageset.h>
@@ -28,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace desktop::intel_gpu {
@@ -93,6 +95,9 @@ private:
   base::Async<bool> startCompression();
   base::Async<bool> checkNative();
   void onInterrupt(const Interrupts::Source &source);
+  // Gpu.powerSample's answer and Gpu.powerReport's text, once clients are served.
+  void powerSample(::Gpu::PowerSampleResults::Builder results);
+  std::string powerReport();
 
   base::Executor &executor_;
   const Mmio &mmio_;
@@ -132,5 +137,12 @@ private:
   // Each engine's hardware status page, which RING_HWS_PGA names.
   std::vector<std::unique_ptr<Buffer>> statusPages_;
   unsigned loggedEngineInterrupts_ = 0;
+  // Each GT's sleep counter (gt::kRc6Residency, kMediaMc6Residency) as powerReport last read it,
+  // first when clients were first served.
+  struct Slept {
+    uint32_t counter = 0;
+    base::MonotonicClock::time_point at;
+  };
+  std::array<Slept, 2> slept_;
 };
 } // namespace desktop::intel_gpu

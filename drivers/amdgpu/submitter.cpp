@@ -9,29 +9,8 @@
 #include "submitter.h"
 
 #include <algorithm>
-#include <iterator>
 
 namespace desktop::amdgpu {
-namespace {
-
-// Where each of IdleTimes::lengths ends, in microseconds; the last has no end.
-constexpr uint64_t kIdleLengthEnds[Submitter::kIdleLengths - 1] = {100,  500,   1000, 2000,
-                                                                   5000, 10000, 20000};
-
-uint64_t microseconds(std::chrono::steady_clock::duration duration) {
-  return static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::microseconds>(duration).count());
-}
-
-// The entry for `key`, made if there is none, without making a string to look it up.
-template <typename Map> typename Map::mapped_type &entry(Map &map, std::string_view key) {
-  auto found = map.find(key);
-  if (found == map.end()) {
-    found = map.emplace(std::string(key), typename Map::mapped_type{}).first;
-  }
-  return found->second;
-}
-} // namespace
 
 const char *Submitter::describe(Refused refused) {
   switch (refused) {
@@ -105,17 +84,7 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
   }
 
   auto now = std::chrono::steady_clock::now();
-  if (pending_.empty() && idleSince_) {
-    auto length = microseconds(now - *idleSince_);
-    auto &times = entry(entry(idleTimes_, idleAfter_), context.owner());
-    ++times.count;
-    times.microseconds += length;
-    auto bucket = static_cast<size_t>(
-        std::upper_bound(std::begin(kIdleLengthEnds), std::end(kIdleLengthEnds), length) -
-        std::begin(kIdleLengthEnds));
-    ++times.lengths[bucket];
-  }
-  idleSince_.reset();
+  use_.submitted(context.owner(), now);
 
   auto sequence = context.nextSequence(timeline);
   auto fence = ring_.submit(submission);
@@ -142,13 +111,10 @@ void Submitter::retire() {
     any = true;
     retiredPointer_ = done.end;
     auto now = std::chrono::steady_clock::now();
-    auto &work = entry(workTimes_, done.context->owner());
-    ++work.submissions;
-    work.microseconds += microseconds(now - std::max(done.submitted, lastRetired_));
+    use_.worked(done.context->owner(), 1, now - std::max(done.submitted, lastRetired_));
     lastRetired_ = now;
     if (pending_.empty()) {
-      idleSince_ = now;
-      idleAfter_ = done.context->owner();
+      use_.emptied(done.context->owner(), now);
     }
     if (done.retired) {
       done.retired();
@@ -160,13 +126,6 @@ void Submitter::retire() {
   }
 }
 
-std::optional<Submitter::IdleNow> Submitter::idleNow() const {
-  if (!pending_.empty() || !idleSince_) {
-    return std::nullopt;
-  }
-  return IdleNow{std::chrono::steady_clock::now() - *idleSince_, &idleAfter_};
-}
-
 std::chrono::steady_clock::duration Submitter::stalled() const {
   if (pending_.empty()) {
     return {};
@@ -176,7 +135,7 @@ std::chrono::steady_clock::duration Submitter::stalled() const {
 }
 
 size_t Submitter::abandon() {
-  idleSince_.reset();
+  use_.forget();
   auto lost = pending_.size();
   for (auto &entry : pending_) {
     entry.context->lose();

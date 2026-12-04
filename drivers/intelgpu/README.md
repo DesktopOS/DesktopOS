@@ -401,15 +401,17 @@ laptop.
   per-process status page, the register state and the engine state: 16 KiB for render, 12 KiB
   for compute, 8 KiB for the others) and a page for the workaround batch the engine runs after
   restoring it, which records which engine runs the context (`setup_utilization_wa`). A page beside
-  it takes the sequence numbers jobs write as they start and finish. The register state comes
+  it takes the sequence numbers jobs write as they start and finish, and the context's timestamp
+  as its last job finished ([Watching the GPU](#watching-the-gpu)). The register state comes
   from the class's default context, or before that is recorded from xe's offsets table for the
   class, with restoring the engine state inhibited.
 - The first job registers the context with the GuC (`REGISTER_CONTEXT`, the KMD's high priority,
   a 1 ms time slice, a 640 ms preemption timeout) and enables its scheduling; later ones only ask
   the GuC to schedule it. A job is the commands xe's ring ops write for the engine's class: the
   context timestamp copied, caches invalidated on render and compute, the start sequence number,
-  the batch, a flush with the finish sequence number, and the user interrupt, which wakes whoever
-  waits on the queue. Its ring holds up to 55 jobs.
+  the batch, a flush that waits for its work, the context timestamp stored again, the finish
+  sequence number, and the user interrupt, which wakes whoever waits on the queue. Its ring holds
+  up to 55 jobs.
 - A queue is retired by disabling its scheduling and deregistering it, each answered by the GuC.
   Contexts the GuC reset, or whose memory access it refused, are lost and take no more jobs.
 - Each class's default context is the first engine's context after running the class's context
@@ -589,6 +591,36 @@ shown flips back to the driver's own surface, which shows what was last flushed 
 `Output.flush`. While the panel is dark a present is refused with `kNotReady`, and lighting shows
 the buffer last presented again. The log names the application and layout whenever either changes
 from the last present: "GPU: the panel shows Compositor's buffers, compressed Tile4."
+
+### Watching the GPU
+
+`Gpu.powerSample` ([gpu.capnp](../gpu.capnp)), which `Stats.gpus`, Activity and `gpupower watch`
+read, gives the primary GT's frequency now (`MTL_MIRROR_TARGET_WP1`, zero while it sleeps) and
+whether it is running rather than in C6. There is no fabric clock, and no busy percent: the GuC
+keeps none the driver reads, so Activity counts the graphics ring's work instead.
+
+Each engine is a ring, named by its class as the AMD driver names its own: "graphics ring" (rcs0),
+"compute ring", "copy ring" and "copy ring 2" (bcs0 and bcs8), "video decode ring" and "video
+enhancement ring". A ring's pending jobs are those its queues hold that have not finished, less
+those of queues the GuC reset. The engine's queues are its ring's work, which the GuC switches
+between ([submission.cpp](submission.cpp)'s `Submission::rings`):
+
+- A job is counted when the driver sees its finishing sequence number, at the engine's interrupt
+  or when sampled, as the context time it took: each job stores the context's timestamp
+  (`RING_CTX_TIMESTAMP`, which counts at the reference clock only while the context runs) once its
+  work is done and before its sequence number, and the difference from the queue's last counted
+  job is its time. Time a job waited for the GuC to switch to it is not counted, nor time the GuC
+  ran another context. The timestamp's low 32 bits are kept, so a context running more than 2^32
+  ticks (224 s at 19.2 MHz) between two counts is undercounted.
+- The engine is empty from the moment the driver counts its queues' last job to the next job
+  submitted to any of them, by the application whose job was counted last and the one whose job
+  ended the stretch. A queue's application is its client's, and the driver's own queues have none.
+
+`Gpu.powerReport`, which `gpupower` prints, gives a line for each GT: whether it runs, its
+frequency and fused range, how much of the time since the last report it slept (RC6 and MC6
+residency, which wraps after about 92 minutes, so a longer gap says it is unknown) and what limits
+its frequency (`GT0_PERF_LIMIT_REASONS` and the media GT's); then each ring holding jobs, and how
+many contexts clients hold.
 
 ### On the laptop
 

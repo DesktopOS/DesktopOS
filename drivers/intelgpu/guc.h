@@ -82,6 +82,9 @@ public:
   // the base power profile. Then xe_guc_rc_enable: RC6 under the GuC's control. False after
   // logging.
   base::Async<bool> startPowerManagement();
+  // The GT's fused lowest and highest frequencies, as ratios of 50/3 MHz, once SLPC runs.
+  unsigned rpn() const { return rpn_; }
+  unsigned rp0() const { return rp0_; }
 
   // xe_guc_auth_huc: the GuC asked to check the HuC's signature at GGTT address `signature`, which
   // it answers once it has started checking. False after logging.

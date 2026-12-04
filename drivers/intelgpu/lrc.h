@@ -76,10 +76,13 @@ inline constexpr uint32_t kFlushScratch = 0x34 * 4; // LRC_PPHWSP_FLUSH_INVAL_SC
 inline constexpr uint32_t kJobTimestamp = 512;
 inline constexpr uint32_t kEngineId = 1024;
 
-// A separate page holds each context's sequence numbers: the last job finished, and the last
-// started.
+// A separate page holds each context's sequence numbers, the last job finished and the last
+// started, and the low half of the context's timestamp (RING_CTX_TIMESTAMP, which counts while the
+// context runs, at the GT's reference clock) as its last job finished, written just before its
+// sequence number.
 inline constexpr uint32_t kSeqno = 0;
 inline constexpr uint32_t kStartSeqno = 8;
+inline constexpr uint32_t kEndTimestamp = 16;
 
 // empty_lrc_data's register state for an engine of `engineClass` at `base`: the
 // MI_LOAD_REGISTER_IMM headers and register offsets of xe's offsets table for the class
@@ -115,6 +118,7 @@ struct Job {
   uint32_t seqnoAddress = 0;
   uint32_t startSeqnoAddress = 0;
   uint32_t jobTimestampAddress = 0;
+  uint32_t endTimestampAddress = 0;
   // Whether the job's page tables changed since the context last ran, so its TLBs are invalidated
   // first; and whether the GT has no render engine, which limits what PIPE_CONTROL may ask.
   bool flushTlb = false;
@@ -123,7 +127,8 @@ struct Job {
 
 // The ring commands xe's ring ops emit for a job on an engine of `engineClass` on graphics 30.03
 // or media 30.02, which have flat CCS and no AuxCCS table: record the start, invalidate (on render
-// and compute), start the batch, flush, record the end, and interrupt.
+// and compute), start the batch, flush, record the context's timestamp once the batch's work is
+// done and then the end, and interrupt.
 std::vector<uint32_t> emitJob(unsigned engineClass, const Job &job);
 
 // The MI_ARB_ON_OFF a new context's ring starts with.

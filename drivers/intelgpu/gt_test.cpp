@@ -582,12 +582,13 @@ void testContexts() {
                .seqno = 7,
                .seqnoAddress = 0x6000,
                .startSeqnoAddress = 0x6008,
-               .jobTimestampAddress = 0x7200};
-  constexpr std::pair<unsigned, size_t> kLengths[] = {{gt::kClassRender, 35},
-                                                      {gt::kClassCompute, 35},
-                                                      {gt::kClassCopy, 19},
-                                                      {gt::kClassVideoDecode, 21},
-                                                      {gt::kClassVideoEnhance, 21}};
+               .jobTimestampAddress = 0x7200,
+               .endTimestampAddress = 0x6010};
+  constexpr std::pair<unsigned, size_t> kLengths[] = {{gt::kClassRender, 39},
+                                                      {gt::kClassCompute, 39},
+                                                      {gt::kClassCopy, 27},
+                                                      {gt::kClassVideoDecode, 29},
+                                                      {gt::kClassVideoEnhance, 29}};
   for (auto [engineClass, length] : kLengths) {
     auto dwords = lrc::emitJob(engineClass, job);
     equal(dwords.size(), length, "a job's length");
@@ -600,18 +601,23 @@ void testContexts() {
               dwords[dwords.size() - 2] == 0x04000001 && dwords.back() == 0x02800000,
           "a job ends with the user interrupt");
   }
-  // Render's end of job: the seqno written by a PIPE_CONTROL with a CS stall.
+  // Render's end of job: the context's timestamp stored once the cache flush's CS stall is done,
+  // then the seqno written by a PIPE_CONTROL with a CS stall.
   auto renderJob = lrc::emitJob(gt::kClassRender, job);
-  const std::vector<uint32_t> kRenderSeqno = {0x7a000004, 0x01104080, 0x6000, 0, 7, 0};
+  const std::vector<uint32_t> kRenderSeqno = {0x12480002, 0x3a8,  0x6010, 0, 0x7a000004,
+                                              0x01104080, 0x6000, 0,      7, 0};
   check(std::search(renderJob.begin(), renderJob.end(), kRenderSeqno.begin(), kRenderSeqno.end()) !=
             renderJob.end(),
-        "render's job writes its seqno with a PIPE_CONTROL");
-  // Copy's: by MI_FLUSH_DW.
+        "render's job stores its end timestamp, then writes its seqno with a PIPE_CONTROL");
+  // Copy's: a flush with no write to wait for the work, the timestamp, then the seqno by
+  // MI_FLUSH_DW.
   auto copyJob = lrc::emitJob(gt::kClassCopy, job);
-  const std::vector<uint32_t> kCopySeqno = {0x13004002, 0x6004, 0, 7};
+  const std::vector<uint32_t> kCopySeqno = {0x13000002, 0, 0,          0,      0x12480002, 0x3a8,
+                                            0x6010,     0, 0x13004002, 0x6004, 0,          7};
   check(std::search(copyJob.begin(), copyJob.end(), kCopySeqno.begin(), kCopySeqno.end()) !=
             copyJob.end(),
-        "copy's job writes its seqno with MI_FLUSH_DW");
+        "copy's job waits for its work, stores its end timestamp, then writes its seqno with "
+        "MI_FLUSH_DW");
 
   // Clearing 1500 pages' flat CCS: a copy of 1024 pages and one of 476, each as xe's emit_copy_ccs
   // encodes it with the uncached MOCS index, then MI_FLUSH_DW with MI_FLUSH_DW_CCS.

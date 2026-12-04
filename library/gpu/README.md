@@ -22,8 +22,9 @@ way (`tools/run.py test aarch64 --headless --graphics vulkan`, UTM 5.0.6).
 a few lines of text for a person, which [gpupower](../../apps/power/gpupower.cpp) prints; a driver
 with nothing to report gives none. `desktop_gpu_power_sample` gives the same driver's clocks and
 load as numbers, with counts of what each of its rings has done since it started, which
-`gpupower watch` samples ten times a second and differences; see
-[the AMD driver](../../drivers/amdgpu/README.md#watching-the-gpu).
+`gpupower watch` samples ten times a second and differences; see the
+[AMD](../../drivers/amdgpu/README.md#watching-the-gpu) and
+[Intel](../../drivers/intelgpu/README.md#watching-the-gpu) drivers.
 
 `desktop_gpu_submit` returns once the command is queued.
 `desktop_gpu_completed` reads the context's progress page, sending no message, and

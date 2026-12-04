@@ -207,10 +207,11 @@ and how long they held it. Stats opens each GPU through the Device Manager, whic
 and stamps each reading with the uptime it was taken at, so a caller differences two readings' ring times against the uptimes between them.
 
 A submission is counted once it retires, so a ring's time trails the work it is running, and a
-program is named as the driver knows the maker of its context. Only the
-[AMD driver](../drivers/amdgpu/README.md) reports; any other GPU is listed with `reports` false and
-nothing else, and `gpupower` reads the same accounting from the driver directly, with each ring's
-idle stretches as well.
+program is named as the driver knows the maker of its context. The
+[AMD](../drivers/amdgpu/README.md#watching-the-gpu) and
+[Intel](../drivers/intelgpu/README.md#watching-the-gpu) drivers report; any other GPU is listed
+with `reports` false and nothing else, and `gpupower` reads the same accounting from the driver
+directly, with each ring's idle stretches as well.
 
 `sysctl` names a GPU by position, `gpu.N.name`, `.driver` and `.device`, and where its driver reports,
 `gpu.N.clock.graphics` and `clock.fabric` in MHz, `gpu.N.busy` where the firmware counts it,

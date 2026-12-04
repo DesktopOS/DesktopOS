@@ -56,8 +56,8 @@ cache, as everywhere ([text.h](../stats/text.h)).
 ([services/stats.md](../../services/stats.md#gpus)): how busy it has been, by its firmware's count
 where it keeps one and otherwise by the work its graphics ring retired, its clocks, whether its
 graphics engine is powered, each ring's share of the last interval and the submissions it holds,
-and the programs whose work it ran, busiest first, as the driver names them. Only the AMD driver
-reports; another GPU says its driver does not, and a machine whose display has no GPU serving
+and the programs whose work it ran, busiest first, as the driver names them. The AMD and Intel
+drivers report; another GPU says its driver does not, and a machine whose display has no GPU serving
 programs, as QEMU's has not, says there is no GPU use to show.
 
 **Power** shows each battery the firmware describes: its charge, whether it is charging or

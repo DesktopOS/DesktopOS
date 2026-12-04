@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../gpuservice/usage.h"
 #include "gt.h"
 #include "gt_setup.h"
 #include "guc.h"
@@ -24,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace desktop::intel_gpu {
@@ -62,6 +64,9 @@ public:
   bool lost() const { return lost_; }
 
   const gt::Engine &engine() const { return engine_; }
+  // The program whose work the queue runs, as BackendContext::owner names it; empty for the
+  // driver's own.
+  const std::string &owner() const { return owner_; }
   uint16_t gucId() const { return gucId_; }
   Vm *vm() const { return vm_; }
   // The context image, from its status page, as the hardware last saved it.
@@ -70,7 +75,7 @@ public:
 private:
   friend class Submission;
   Queue(Submission &submission, const gt::Engine &engine, Vm *vm, std::unique_ptr<Buffer> context,
-        std::unique_ptr<Buffer> seqnos, uint16_t gucId, uint32_t priority);
+        std::unique_ptr<Buffer> seqnos, uint16_t gucId, uint32_t priority, std::string owner);
   void writeRing(std::span<const uint32_t> dwords);
   uint32_t statusPage() const;
   uint32_t registers() const;
@@ -86,8 +91,12 @@ private:
   uint16_t gucId_;
   // The GuC's priority for the context (GUC_CLIENT_PRIORITY_*).
   uint32_t priority_;
+  std::string owner_;
   uint32_t tail_ = 0;
   uint32_t seqno_ = 0;
+  // The last job Submission::account counted, and the context's timestamp as it finished.
+  uint32_t accounted_ = 0;
+  uint32_t accountedTicks_ = 0;
   bool registered_ = false;
   bool enabled_ = false;
   bool pendingEnable_ = false;
@@ -114,7 +123,7 @@ public:
   static constexpr uint32_t kPriorityNormal = 3;
 
   std::unique_ptr<Queue> createQueue(const gt::Engine &engine, Vm *vm = nullptr,
-                                     uint32_t priority = kPriorityKmdHigh);
+                                     uint32_t priority = kPriorityKmdHigh, std::string owner = {});
 
   // Runs `dwords` once on `engine` in `vm`: copied into pages mapped read-only at `address`, run by
   // a queue made for it, and unmapped once it finished. False after logging.
@@ -133,6 +142,18 @@ public:
 
   // An engine's interrupt, with the bits it raised.
   void engineInterrupt(unsigned engineClass, unsigned instance, uint16_t bits);
+
+  // Each engine's ring as Gpu.powerSample names it ("graphics ring", "copy ring 2"), the jobs its
+  // queues hold that have not finished, and what it did, counted up to now. An engine's ring is the
+  // work of every queue on it, which the GuC switches between. Each job is counted as the context
+  // time it took (RING_CTX_TIMESTAMP's, as lrc::kEndTimestamp holds it), so work the GuC switched
+  // away from is not counted, nor time a job waited behind another context's.
+  struct Ring {
+    const char *name;
+    uint32_t pending;
+    const gpuservice::RingUse *use;
+  };
+  std::vector<Ring> rings();
   // A message from the GuC; true where it was one about submission.
   bool handleMessage(std::span<const uint32_t> message);
 
@@ -140,6 +161,13 @@ private:
   friend class Queue;
   bool post(std::span<const uint32_t> action, const char *what);
   void release(Queue &queue);
+  // A job went to `queue`'s engine.
+  void started(const Queue &queue);
+  // Counts the jobs each queue finished since it was last counted, then marks the engines whose
+  // queues all emptied.
+  void account();
+  void count(Queue &queue);
+  void settle();
   base::Task wakeAt(base::MonotonicClock::time_point when);
   void pageFault(std::span<const uint32_t> descriptor);
   // Copies `bytes` into a new GGTT buffer for a batch. Null after logging.
@@ -160,6 +188,18 @@ private:
   // Each class's default context image, from its status page; empty until recorded.
   std::array<std::vector<uint8_t>, 6> defaults_;
   std::vector<std::unique_ptr<Buffer>> kept_;
+  // What each of the setup's engines did, in its order: its ring's name, whether its queues held
+  // work when last counted, and whose work was counted last.
+  struct EngineUse {
+    std::string name;
+    gpuservice::RingUse use;
+    bool busy = false;
+    std::string last;
+  };
+  std::vector<EngineUse> uses_;
+  EngineUse &use(const gt::Engine &engine) { return uses_[&engine - setup_.engines.data()]; }
+  // The rate RING_CTX_TIMESTAMP counts at.
+  uint32_t referenceHz_ = 0;
   static constexpr unsigned kLoggedFaults = 16;
   unsigned loggedFaults_ = 0;
 };

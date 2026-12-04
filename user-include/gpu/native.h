@@ -92,8 +92,7 @@ typedef struct desktop_gpu_ring_idle {
 } desktop_gpu_ring_idle;
 
 // How many submissions one program made to the ring at `ring` in the reading's `rings` since its
-// driver started, and how long they held it, each from reaching the head of the ring to the driver
-// learning it had completed.
+// driver started, and how long they held it, as the driver measures it.
 typedef struct desktop_gpu_ring_work {
   uint32_t ring;
   char application[64];

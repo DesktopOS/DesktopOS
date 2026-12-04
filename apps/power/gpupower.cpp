@@ -201,7 +201,7 @@ struct Summary {
   }
 
   // "graphics 200-428 MHz (mean 348), fabric 400-1200 MHz (mean 610), busy 94%, on 100%, queued
-  // 90% (at most 5)"
+  // 90% (at most 5)", without the fabric where the driver gives no fabric clock.
   std::string describe() const {
     if (!count) {
       return "no samples";
@@ -211,12 +211,15 @@ struct Summary {
       snprintf(busy, sizeof(busy), "busy %llu%%",
                static_cast<unsigned long long>(busySum / busyCount));
     }
+    char fabric[64] = "";
+    if (fabricHigh) {
+      snprintf(fabric, sizeof(fabric), ", fabric %u-%u MHz (mean %llu)", fabricLow, fabricHigh,
+               static_cast<unsigned long long>(fabricSum / count));
+    }
     char text[256];
     snprintf(text, sizeof(text),
-             "graphics %u-%u MHz (mean %llu), fabric %u-%u MHz (mean %llu), %s, on %u%%, queued "
-             "%u%% (at most %u)",
-             graphicsLow, graphicsHigh, static_cast<unsigned long long>(graphicsSum / count),
-             fabricLow, fabricHigh, static_cast<unsigned long long>(fabricSum / count), busy,
+             "graphics %u-%u MHz (mean %llu)%s, %s, on %u%%, queued %u%% (at most %u)", graphicsLow,
+             graphicsHigh, static_cast<unsigned long long>(graphicsSum / count), fabric, busy,
              on * 100 / count, queued * 100 / count, queuedMost);
     return text;
   }
@@ -294,7 +297,7 @@ bool printRing(const Ring &first, const Ring &last) {
     printf("  never\n");
   }
 
-  printf("Work on the %s, from reaching its head to completing:\n", name.c_str());
+  printf("Work on the %s, as its driver counts it:\n", name.c_str());
   for (const auto &[application, times] : last.work) {
     auto found = first.work.find(application);
     auto submissions =
@@ -370,11 +373,14 @@ int watch(desktop_gpu *gpu, unsigned seconds) {
   for (auto [clock, count] : graphics) {
     printf(" %u: %u%%", clock, count * 100 / whole.count);
   }
-  printf("\nFabric clock:");
-  for (auto [clock, count] : fabric) {
-    printf(" %u: %u%%", clock, count * 100 / whole.count);
-  }
   printf("\n");
+  if (whole.fabricHigh) {
+    printf("Fabric clock:");
+    for (auto [clock, count] : fabric) {
+      printf(" %u: %u%%", clock, count * 100 / whole.count);
+    }
+    printf("\n");
+  }
   auto ran = false;
   for (const auto &each : previous.rings) {
     ran = printRing(first.ring(each.state.name), each) || ran;
@@ -386,14 +392,17 @@ int watch(desktop_gpu *gpu, unsigned seconds) {
 }
 } // namespace
 
-// Prints what the AMD GPU driver says is powered, what keeps it on and how it is clocked, to tell
+// Prints what the GPU's driver says is powered, what keeps it on and how it is clocked, to tell
 // what is drawing power while the processor's cores are idle (battery --package). `gpupower watch
-// [seconds]` samples the clocks and load instead, for ten seconds unless told otherwise. Exits with
-// 2 where no GPU speaks the driver's protocol, as under QEMU.
+// [seconds]` samples the clocks and load instead, for ten seconds unless told otherwise. Reads the
+// first GPU the AMD or Intel driver serves, and exits with 2 where there is none, as under QEMU.
 int main(int argc, char *argv[], char *[]) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   if (!gpu) {
-    fprintf(stderr, "gpupower: no AMD GPU is being served.\n");
+    gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_XE_NATIVE);
+  }
+  if (!gpu) {
+    fprintf(stderr, "gpupower: no AMD or Intel GPU is being served.\n");
     return 2;
   }
 

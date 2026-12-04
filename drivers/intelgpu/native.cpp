@@ -922,9 +922,9 @@ int XeContext::execQueueCreate(const gpuservice::VdrmRequest &header, const uint
       response.ret = -EINVAL;
       return 0;
     }
-    entry.queue =
-        gpu_.submission(found->first)
-            .createQueue(*found->second, vm->second.vm.get(), gucPriority(request.priority));
+    entry.queue = gpu_.submission(found->first)
+                      .createQueue(*found->second, vm->second.vm.get(),
+                                   gucPriority(request.priority), client_.application);
     if (!entry.queue) {
       response.ret = -ENOMEM;
       return 0;

@@ -13,6 +13,7 @@
 
 #include <drm-uapi/xe_drm.h>
 
+#include <algorithm>
 #include <base/clock.h>
 #include <base/commandline.h>
 #include <base/log.h>
@@ -24,6 +25,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 
 namespace desktop::intel_gpu {
 namespace {
@@ -55,6 +57,30 @@ uint32_t allDomains(const gt::Setup &setup) {
 // xe's stepping names, from GMD_ID's revision: A0 is 0, majors four apart.
 std::string stepping(unsigned revision) {
   return std::string(1, static_cast<char>('A' + revision / 4)) + std::to_string(revision % 4);
+}
+
+// How long a GT's sleep counter takes to wrap.
+constexpr auto kResidencyWrap = std::chrono::nanoseconds(uint64_t{gt::kResidencyNanoseconds} << 32);
+
+// What a GT's frequency is limited by now, as xe_gt_throttle names the reasons (the bits of
+// GT0_PERF_LIMIT_REASONS_MASK), or "nothing".
+std::string limits(uint32_t reasons) {
+  static constexpr std::pair<uint32_t, const char *> kReasons[] = {
+      {1u << 0, "PROCHOT"},          {1u << 1, "thermal"},       {1u << 5, "average thermal"},
+      {1u << 6, "VR thermal alert"}, {1u << 7, "VR current"},    {1u << 8, "power limit 4"},
+      {1u << 10, "power limit 1"},   {1u << 11, "power limit 2"}};
+  std::string text;
+  for (auto [bit, name] : kReasons) {
+    if (reasons & bit) {
+      text += std::string(text.empty() ? "" : ", ") + name;
+    }
+  }
+  return text.empty() ? "nothing" : text;
+}
+
+// Whether a GT is running, from its C-state (gt::coreState).
+bool running(unsigned state) {
+  return (state != gt::kCoreStateC6) && (state != gt::kCoreStateReset);
 }
 } // namespace
 
@@ -177,6 +203,13 @@ base::Async<bool> Gpu::start() {
     server_.reset();
     co_return false;
   }
+  for (unsigned index = 0; index < 2; ++index) {
+    slept_[index] = {primary_.read(index ? gt::kMediaMc6Residency : gt::kRc6Residency),
+                     base::MonotonicClock::now()};
+  }
+  server_->onPowerSample(
+      [this](::Gpu::PowerSampleResults::Builder results) { powerSample(results); });
+  server_->onPowerReport([this] { return powerReport(); });
   base::logInfo("GPU: serving the xe native context; each client's context may hold %llu MB of "
                 "system memory.",
                 static_cast<unsigned long long>(backend_->memoryLimit() >> 20));
@@ -843,5 +876,85 @@ void Gpu::onInterrupt(const Interrupts::Source &source) {
     backend_->retire(*server_);
     server_->retired();
   }
+}
+
+// The primary GT's clock and whether it runs; no fabric clock or firmware's count of how busy it
+// is, which the GuC does not give; and each engine's ring, the primary GT's first.
+void Gpu::powerSample(::Gpu::PowerSampleResults::Builder results) {
+  auto actual = primary_.read(gt::kActualFrequency);
+  results.setGraphicsClock(gt::ratioMhz(gt::actualRatio(actual)));
+  results.setFabricClock(0);
+  results.setBusy(-1);
+  results.setGraphicsOn(running(gt::coreState(actual)));
+
+  std::vector<Submission::Ring> rings;
+  for (auto &submission : submissions_) {
+    if (submission) {
+      auto more = submission->rings();
+      rings.insert(rings.end(), more.begin(), more.end());
+    }
+  }
+  auto list = results.initRings(static_cast<unsigned>(rings.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    rings[index].use->sample(list[index], rings[index].name, rings[index].pending);
+  }
+}
+
+// A line for each GT: its C-state and clock, its fused range, how much of the time since the last
+// report it slept and what limits its frequency; then each engine's ring that holds work, and how
+// many contexts clients hold.
+std::string Gpu::powerReport() {
+  std::string report;
+  auto now = base::MonotonicClock::now();
+  for (unsigned index = 0; index < 2; ++index) {
+    auto &gt = index ? media_ : primary_;
+    auto *guc = index ? mediaGuc_.get() : primaryGuc_.get();
+    // The sleep counters and limit reasons are outside the media GT's window, so both are read
+    // through the primary GT's.
+    auto counter = primary_.read(index ? gt::kMediaMc6Residency : gt::kRc6Residency);
+    auto reasons = primary_.read(index ? gt::kMediaPerfLimitReasons : gt::kPerfLimitReasons);
+    auto actual = gt.read(gt::kActualFrequency);
+    auto state = gt::coreState(actual);
+
+    auto elapsed = now - slept_[index].at;
+    char slept[96];
+    if (elapsed >= kResidencyWrap) {
+      snprintf(slept, sizeof(slept), "%s unknown, its counter having wrapped since the last report",
+               index ? "MC6" : "RC6");
+    } else {
+      auto asleep =
+          static_cast<double>(counter - slept_[index].counter) * gt::kResidencyNanoseconds;
+      auto total = static_cast<double>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+      snprintf(slept, sizeof(slept), "%s %.0f%% of the %.1f s since the last report",
+               index ? "MC6" : "RC6", total > 0 ? std::min(100.0, asleep * 100 / total) : 0.0,
+               total / 1e9);
+    }
+    slept_[index] = {counter, now};
+
+    char line[256];
+    snprintf(line, sizeof(line), "%s (%s): %s, %u MHz of %u-%u; %s; limited by %s\n", gt.name(),
+             index ? "media" : "graphics", running(state) ? "running" : "asleep",
+             gt::ratioMhz(gt::actualRatio(actual)), guc ? gt::ratioMhz(guc->rpn()) : 0,
+             guc ? gt::ratioMhz(guc->rp0()) : 0, slept,
+             limits(reasons & gt::kPerfLimitReasonsMask).c_str());
+    report += line;
+  }
+
+  std::string rings;
+  for (auto &submission : submissions_) {
+    if (!submission) {
+      continue;
+    }
+    for (const auto &ring : submission->rings()) {
+      if (ring.pending) {
+        rings += std::string(rings.empty() ? "" : ", ") + ring.name + " (" +
+                 std::to_string(ring.pending) + " pending)";
+      }
+    }
+  }
+  report += "Rings: " + (rings.empty() ? std::string("all empty") : rings) + "\n";
+  report += "Contexts: " + std::to_string(server_ ? server_->contextCount() : 0) + "\n";
+  return report;
 }
 } // namespace desktop::intel_gpu

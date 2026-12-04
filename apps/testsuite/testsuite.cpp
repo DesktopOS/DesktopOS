@@ -7332,8 +7332,8 @@ static int runProgram(const char *program, long expected, std::vector<std::strin
 // Checks VA-API: that the installed VA drivers load, and that vainfo, which sets up decoding with
 // every profile the driver decodes, succeeds where the AMD or Intel GPU driver serves a GPU and
 // otherwise reports no driver. Only x86-64 installs them, radeonsi's and Intel's media driver; see
-// drivers/video.md. gpupower's report and a second of its watch must succeed where the AMD GPU
-// driver serves a GPU and fail elsewhere.
+// drivers/video.md. gpupower's report and a second of its watch must succeed where either driver
+// serves a GPU and fail elsewhere.
 static int useVaapi() {
   int failures = 0;
 #if defined(__x86_64__)
@@ -7364,7 +7364,7 @@ static int useVaapi() {
   auto decodes = amd || intel;
   debugf("Running vainfo, %s:\n", decodes ? "expecting a driver" : "expecting no driver");
   failures += runProgram("vainfo", decodes ? 0 : kNoDriver);
-  auto reports = amd ? 0 : kNoDriver;
+  auto reports = decodes ? 0 : kNoDriver;
   failures += runProgram("gpupower", reports);
   return failures + runProgram("gpupower", reports, {"watch", "1"});
 }

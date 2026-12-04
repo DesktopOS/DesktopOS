@@ -2943,43 +2943,7 @@ private:
     auto list = results.initRings(static_cast<unsigned>(all.size()));
     for (unsigned at = 0; at < list.size(); ++at) {
       const auto &[name, ring] = all[at];
-      auto into = list[at];
-      into.setName(name);
-      into.setPending(static_cast<uint32_t>(ring->pending()));
-      if (auto now = ring->idleNow()) {
-        into.setIdleNow(static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(now->since).count()));
-        into.setIdleAfter(now->after->c_str());
-      }
-
-      size_t pairs = 0;
-      for (const auto &[before, afters] : ring->idle()) {
-        pairs += afters.size();
-      }
-      auto idle = into.initIdle(static_cast<unsigned>(pairs));
-      unsigned index = 0;
-      for (const auto &[before, afters] : ring->idle()) {
-        for (const auto &[after, times] : afters) {
-          auto entry = idle[index++];
-          entry.setBefore(before.c_str());
-          entry.setAfter(after.c_str());
-          entry.setCount(times.count);
-          entry.setMicroseconds(times.microseconds);
-          auto lengths = entry.initLengths(static_cast<unsigned>(times.lengths.size()));
-          for (unsigned bucket = 0; bucket < lengths.size(); ++bucket) {
-            lengths.set(bucket, times.lengths[bucket]);
-          }
-        }
-      }
-
-      auto work = into.initWork(static_cast<unsigned>(ring->work().size()));
-      index = 0;
-      for (const auto &[application, times] : ring->work()) {
-        auto entry = work[index++];
-        entry.setApplication(application.c_str());
-        entry.setSubmissions(times.submissions);
-        entry.setMicroseconds(times.microseconds);
-      }
+      ring->use().sample(list[at], name, static_cast<uint32_t>(ring->pending()));
     }
   }
 

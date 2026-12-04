@@ -153,6 +153,22 @@ inline constexpr uint32_t kActualFrequency = 0xc60; // MTL_MIRROR_TARGET_WP1
 constexpr unsigned actualRatio(uint32_t value) { return value & 0x1ff; }
 // A frequency ratio in MHz, rounded as xe's decode_freq rounds it.
 constexpr unsigned ratioMhz(unsigned ratio) { return (ratio * 50 + 1) / 3; }
+// The GT's C-state, in the same register (MTL_CC_MASK): C0 running, C6 asleep, and the reset
+// value in the deeper states only reached from C6, which xe_guc_pc_c_status counts as C6.
+constexpr unsigned coreState(uint32_t value) { return (value >> 9) & 0xf; }
+inline constexpr unsigned kCoreStateC0 = 0;
+inline constexpr unsigned kCoreStateC6 = 3;
+inline constexpr unsigned kCoreStateReset = 0xf;
+
+// How long each GT has slept, in 1.28 µs units, wrapping at 32 bits (GT_GFX_RC6, MTL_MEDIA_MC6),
+// and what limits its frequency now (GT0_PERF_LIMIT_REASONS, MTL_MEDIA_PERF_LIMIT_REASONS). None
+// is in the media GT's window: each GT has its own address.
+inline constexpr uint32_t kRc6Residency = 0x138108;
+inline constexpr uint32_t kMediaMc6Residency = 0x138048;
+inline constexpr unsigned kResidencyNanoseconds = 1280;
+inline constexpr uint32_t kPerfLimitReasons = 0x1381a8;
+inline constexpr uint32_t kMediaPerfLimitReasons = 0x138030;
+inline constexpr uint32_t kPerfLimitReasonsMask = 0xde3;
 
 inline constexpr uint32_t kPmInterruptMask = 0xa168; // PMINTRMSK
 inline constexpr uint32_t kAratExpiredMask = 1u << 9;

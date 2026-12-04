@@ -12,6 +12,7 @@
 #include <base/clock.h>
 #include <base/log.h>
 #include <base/timer.h>
+#include <bit>
 #include <cstring>
 #include <string>
 
@@ -77,13 +78,26 @@ const char *className(unsigned engineClass) {
     return "other";
   }
 }
+
+// What Gpu.powerSample calls an engine's ring: by its class, as the AMD driver names its own
+// ("graphics ring"), and numbered where the GT has more than one engine of the class.
+std::string ringName(const gt::Setup &setup, const gt::Engine &engine) {
+  auto name = std::string(engine.engineClass == gt::kClassRender ? "graphics"
+                                                                 : className(engine.engineClass)) +
+              " ring";
+  if (std::popcount(setup.mask(engine.engineClass)) > 1) {
+    name += " " + std::to_string(engine.logicalInstance + 1);
+  }
+  return name;
+}
 } // namespace
 
 Queue::Queue(Submission &submission, const gt::Engine &engine, Vm *vm,
              std::unique_ptr<Buffer> context, std::unique_ptr<Buffer> seqnos, uint16_t gucId,
-             uint32_t priority)
+             uint32_t priority, std::string owner)
     : submission_(submission), engine_(engine), vm_(vm), layout_(lrc::layout(engine.engineClass)),
-      context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId), priority_(priority) {
+      context_(std::move(context)), seqnos_(std::move(seqnos)), gucId_(gucId), priority_(priority),
+      owner_(std::move(owner)) {
   if (vm_) {
     vm_->queues_.push_back(this);
   }
@@ -159,14 +173,15 @@ std::optional<uint32_t> Queue::submit(uint64_t batch) {
   if (vm_) {
     flushes_ = vm_->flushes();
   }
-  auto commands =
-      lrc::emitJob(engine_.engineClass, {.batch = batch,
-                                         .ppgtt = vm_ != nullptr,
-                                         .seqno = seqno,
-                                         .seqnoAddress = seqnos_->ggtt() + lrc::kSeqno,
-                                         .startSeqnoAddress = seqnos_->ggtt() + lrc::kStartSeqno,
-                                         .jobTimestampAddress = status + lrc::kJobTimestamp,
-                                         .flushTlb = flushTlb});
+  auto commands = lrc::emitJob(engine_.engineClass,
+                               {.batch = batch,
+                                .ppgtt = vm_ != nullptr,
+                                .seqno = seqno,
+                                .seqnoAddress = seqnos_->ggtt() + lrc::kSeqno,
+                                .startSeqnoAddress = seqnos_->ggtt() + lrc::kStartSeqno,
+                                .jobTimestampAddress = status + lrc::kJobTimestamp,
+                                .endTimestampAddress = seqnos_->ggtt() + lrc::kEndTimestamp,
+                                .flushTlb = flushTlb});
   writeRing(commands);
   // The ring's commands before the tail that publishes them, and the tail before the GuC hears.
   std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -215,6 +230,7 @@ std::optional<uint32_t> Queue::submit(uint64_t batch) {
       return std::nullopt;
     }
   }
+  submission.started(*this);
   return seqno;
 }
 
@@ -281,10 +297,20 @@ base::Async<bool> Queue::retire() {
 
 Submission::Submission(base::Executor &executor, Gt &gt, Guc &guc, Memory &memory,
                        const gt::Setup &setup)
-    : executor_(executor), gt_(gt), guc_(guc), memory_(memory), setup_(setup), changed_(executor) {
+    : executor_(executor), gt_(gt), guc_(guc), memory_(memory), setup_(setup), changed_(executor),
+      referenceHz_(gt::timestampHz(gt.read(gt::kRpmConfig0))) {
   guc_.onSubmissionMessage = [this](std::span<const uint32_t> message) {
     return handleMessage(message);
   };
+  for (const auto &engine : setup_.engines) {
+    uses_.push_back({.name = ringName(setup_, engine)});
+  }
+  if (!referenceHz_) {
+    base::logWarning("%s: RPM_CONFIG0 names no reference clock; counting the engines' work at "
+                     "19.2 MHz.",
+                     gt_.name());
+    referenceHz_ = 19200000;
+  }
 }
 
 Submission::~Submission() { guc_.onSubmissionMessage = nullptr; }
@@ -305,15 +331,17 @@ base::Task Submission::wakeAt(base::MonotonicClock::time_point when) {
 }
 
 void Submission::release(Queue &queue) {
+  count(queue);
   queues_.erase(queue.gucId_);
+  settle();
   // An ID the GuC may still hold is not handed out again.
   if (!queue.registered_ || queue.deregistered_) {
     freeIds_.push_back(queue.gucId_);
   }
 }
 
-std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm,
-                                               uint32_t priority) {
+std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm, uint32_t priority,
+                                               std::string owner) {
   auto engineClass = engine.engineClass;
   auto layout = lrc::layout(engineClass);
   auto context = memory_.allocate(layout.size, "context");
@@ -355,8 +383,8 @@ std::unique_ptr<Queue> Submission::createQueue(const gt::Engine &engine, Vm *vm,
   } else {
     id = nextId_++;
   }
-  auto queue = std::unique_ptr<Queue>(
-      new Queue(*this, engine, vm, std::move(context), std::move(seqnos), id, priority));
+  auto queue = std::unique_ptr<Queue>(new Queue(*this, engine, vm, std::move(context),
+                                                std::move(seqnos), id, priority, std::move(owner)));
   // A new context's ring starts by allowing arbitration.
   uint32_t start[] = {lrc::arbitrationEnable()};
   queue->writeRing(start);
@@ -510,8 +538,71 @@ void Submission::engineInterrupt(unsigned engineClass, unsigned instance, uint16
   (void)engineClass;
   (void)instance;
   if (bits & kGtUserInterrupt) {
+    account();
     changed_.notify();
   }
+}
+
+void Submission::started(const Queue &queue) {
+  auto &engine = use(queue.engine_);
+  engine.use.submitted(queue.owner_, gpuservice::RingUse::Clock::now());
+  engine.busy = true;
+}
+
+void Submission::count(Queue &queue) {
+  auto done = queue.completed();
+  if (done == queue.accounted_) {
+    return;
+  }
+  // The timestamp is written before the sequence number; one newer than the job read finished is
+  // counted with it, and the next job with what is left.
+  auto ticks = queue.seqnos_->read32(lrc::kEndTimestamp);
+  auto held = std::chrono::nanoseconds(uint64_t{ticks - queue.accountedTicks_} * 1000000000ull /
+                                       referenceHz_);
+  auto &engine = use(queue.engine_);
+  engine.use.worked(queue.owner_, done - queue.accounted_,
+                    std::chrono::duration_cast<gpuservice::RingUse::Clock::duration>(held));
+  engine.last = queue.owner_;
+  queue.accounted_ = done;
+  queue.accountedTicks_ = ticks;
+}
+
+void Submission::settle() {
+  std::vector<bool> holding(uses_.size(), false);
+  for (const auto &[id, queue] : queues_) {
+    if (!queue->lost_ && (queue->seqno_ != queue->completed())) {
+      holding[&queue->engine_ - setup_.engines.data()] = true;
+    }
+  }
+  auto now = gpuservice::RingUse::Clock::now();
+  for (size_t index = 0; index < uses_.size(); ++index) {
+    if (uses_[index].busy && !holding[index]) {
+      uses_[index].use.emptied(uses_[index].last, now);
+      uses_[index].busy = false;
+    }
+  }
+}
+
+void Submission::account() {
+  for (auto &[id, queue] : queues_) {
+    count(*queue);
+  }
+  settle();
+}
+
+std::vector<Submission::Ring> Submission::rings() {
+  account();
+  std::vector<uint32_t> pending(uses_.size(), 0);
+  for (const auto &[id, queue] : queues_) {
+    if (!queue->lost_) {
+      pending[&queue->engine_ - setup_.engines.data()] += queue->seqno_ - queue->completed();
+    }
+  }
+  std::vector<Ring> all;
+  for (size_t index = 0; index < uses_.size(); ++index) {
+    all.push_back({uses_[index].name.c_str(), pending[index], &uses_[index].use});
+  }
+  return all;
 }
 
 // A page fault the GuC reports (xe_guc_pagefault_desc): the driver's VMs are not in fault mode, so
@@ -612,6 +703,7 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
   default:
     return false;
   }
+  account();
   changed_.notify();
   return true;
 }

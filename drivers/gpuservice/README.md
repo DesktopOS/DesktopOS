@@ -33,6 +33,11 @@ with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
   use them; the AMD driver checks they match.
 - **Memory charges** ([client.h](client.h)). `charge` charges a context's system memory to the
   client's payer.
+- **Ring accounting** ([usage.h](usage.h)). `RingUse` keeps what `Gpu.powerSample` reports of a
+  ring: the stretches it sat empty, by the program whose work ran last and the one whose
+  submission ended the stretch, and each program's submissions and time, which it fills a
+  `GpuRingSample` with. The driver tells it when the ring takes work and empties and how long work
+  held it, by whatever its hardware lets it measure.
 
 ## What a backend gives
 
@@ -54,4 +59,5 @@ The driver wires it up in four places:
 3. `Server::retired` when a ring retires work, `hold` and `release` around a suspend or reset,
    `bar` and `fail` when it gives up on a program or on the device, and `visit` to find
    contexts a fault or a failed ring loses.
-4. `onPowerReport` and `onPowerSample` for the power calls, which only the driver can answer.
+4. `onPowerReport` and `onPowerSample` for the power calls, which only the driver can answer,
+   with a `RingUse` for each ring.

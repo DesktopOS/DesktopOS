@@ -205,10 +205,13 @@ void pipeControl(std::vector<uint32_t> &out, uint32_t flags0, uint32_t flags1, u
   append(out, {pipeControl(6) | flags0, flags1, offset, 0, value, 0});
 }
 
-void copyTimestamp(std::vector<uint32_t> &out, const Job &job) {
-  append(out, {kStoreRegisterMem | kSrmGgtt | kSrmAddCsOffset, kContextTimestampRegister,
-               job.jobTimestampAddress, 0});
+void copyTimestamp(std::vector<uint32_t> &out, uint32_t address) {
+  append(out,
+         {kStoreRegisterMem | kSrmGgtt | kSrmAddCsOffset, kContextTimestampRegister, address, 0});
 }
+
+// MI_FLUSH_DW with no write, which waits for the engine's work before the commands after it.
+void flush(std::vector<uint32_t> &out) { append(out, {kFlushDw | kFlushDwImmediate, 0, 0, 0}); }
 
 // emit_pipe_invalidate.
 void pipeInvalidate(std::vector<uint32_t> &out, uint32_t maskFlags, bool invalidateTlb) {
@@ -318,7 +321,7 @@ std::vector<uint32_t> workaroundBatch(uint32_t engineIdAddress, uint32_t timesta
 
 std::vector<uint32_t> emitJob(unsigned engineClass, const Job &job) {
   std::vector<uint32_t> out;
-  copyTimestamp(out, job);
+  copyTimestamp(out, job.jobTimestampAddress);
   switch (engineClass) {
   case gt::kClassRender:
   case gt::kClassCompute: {
@@ -329,8 +332,9 @@ std::vector<uint32_t> emitJob(unsigned engineClass, const Job &job) {
     out.push_back(preparserDisable(false));
     storeImmediate(out, job.startSeqnoAddress, job.seqno);
     batchStart(out, job.batch, job.ppgtt);
-    out.push_back(kArbOnOff); // don't preempt the fence's signaling
-    renderCacheFlush(out, compute, job.lacksRender);
+    out.push_back(kArbOnOff);                        // don't preempt the fence's signaling
+    renderCacheFlush(out, compute, job.lacksRender); // stalls until the batch's work is done
+    copyTimestamp(out, job.endTimestampAddress);
     pipeControl(out, 0,
                 kPcGlobalGtt | kPcQwordWrite | (job.lacksRender ? 0 : kPcFlushEnable) | kPcCsStall,
                 job.seqnoAddress, job.seqno);
@@ -348,6 +352,8 @@ std::vector<uint32_t> emitJob(unsigned engineClass, const Job &job) {
     }
     batchStart(out, job.batch, job.ppgtt);
     out.push_back(kArbOnOff);
+    flush(out);
+    copyTimestamp(out, job.endTimestampAddress);
     flushImmediate(out, job.seqnoAddress, job.seqno, 0);
     break;
   default: // copy, and the GSC's
@@ -360,6 +366,8 @@ std::vector<uint32_t> emitJob(unsigned engineClass, const Job &job) {
     }
     batchStart(out, job.batch, job.ppgtt);
     out.push_back(kArbOnOff);
+    flush(out);
+    copyTimestamp(out, job.endTimestampAddress);
     flushImmediate(out, job.seqnoAddress, job.seqno, 0);
     break;
   }

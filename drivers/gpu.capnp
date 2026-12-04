@@ -67,8 +67,9 @@ interface Gpu {
                         rings :List(GpuRingSample));
 }
 
-# What one of a GPU's rings has done since the driver started. `pending` is how many submissions
-# it holds. `idleNow` is how long it has been empty, in microseconds, zero while it holds work,
+# What one of a GPU's rings has done since the driver started, where a GPU whose engines switch
+# between many contexts' rings counts each engine as one. `pending` is how many submissions it
+# holds. `idleNow` is how long it has been empty, in microseconds, zero while it holds work,
 # since the work of `idleAfter` finished; a stretch is counted in `idle` only once it ends.
 struct GpuRingSample {
   # What the driver calls the ring, such as "graphics ring" or "video decode ring".
@@ -92,8 +93,8 @@ struct GpuRingIdle {
   lengths @4 :List(UInt64);
 }
 
-# How long one program's submissions held a ring since the driver started, each from reaching the
-# head of the ring to retiring, which is when the driver learns it completed.
+# How long one program's submissions held a ring since the driver started, as its driver measures
+# it: drivers/amdgpu/README.md and drivers/intelgpu/README.md, "Watching the GPU", say how.
 struct GpuRingWork {
   application @0 :Text;
   submissions @1 :UInt64;

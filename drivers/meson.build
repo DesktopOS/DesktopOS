@@ -78,6 +78,7 @@ gpuservice_sources = files(
   'gpuservice/connections.cpp',
   'gpuservice/progress.cpp',
   'gpuservice/server.cpp',
+  'gpuservice/usage.cpp',
   'gpuservice/vdrm.cpp',
 )
 
