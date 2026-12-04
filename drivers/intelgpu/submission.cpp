@@ -33,7 +33,6 @@ constexpr uint32_t kNoticeDeregisterContextDone = 0x4600;
 constexpr uint32_t kNoticeMemoryCatError = 0x6000;
 constexpr uint32_t kNoticePageFault = 0x6002;      // REPORT_PAGE_FAULT_REQ_DESC
 constexpr uint32_t kActionPageFaultReply = 0x6003; // PAGE_FAULT_RES_DESC
-constexpr uint32_t kNoticeStateCapture = 0x8002;   // STATE_CAPTURE_NOTIFICATION
 
 constexpr uint32_t kContextDisable = 0;
 constexpr uint32_t kContextEnable = 1;
@@ -676,9 +675,16 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
     break;
   case kNoticeContextReset:
     if (auto *q = queue("a context reset")) {
-      base::logError("%s: the GuC reset %s's context %u (job %u started, %u finished).", gt_.name(),
-                     q->engine_.name, q->gucId_, q->seqnos_->read32(lrc::kStartSeqno),
-                     q->completed());
+      base::logError("%s: the GuC reset %s's context %u%s%s (job %u started, %u finished).",
+                     gt_.name(), q->engine_.name, q->gucId_, q->owner_.empty() ? "" : " of ",
+                     q->owner_.c_str(), q->seqnos_->read32(lrc::kStartSeqno), q->completed());
+      auto captured = guc_.takeCapture(q->gucId_);
+      if (captured.empty()) {
+        base::logInfo("%s: the GuC captured nothing of context %u.", gt_.name(), q->gucId_);
+      }
+      for (const auto &line : captured) {
+        base::logInfo("%s: %s", gt_.name(), line.c_str());
+      }
       q->lost_ = true;
     }
     break;
@@ -691,9 +697,6 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
     break;
   case kNoticePageFault:
     pageFault(data);
-    return true;
-  case kNoticeStateCapture:
-    // The GuC captured nothing, having no capture lists; the reset that follows says what failed.
     return true;
   case kNoticeEngineFailure:
     base::logError("%s: the GuC could not reset engine class %u instance %u (reason %x).",

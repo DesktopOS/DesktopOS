@@ -155,6 +155,7 @@ if arch == 'x86_64'
     'IntelGpu': files(
       'intelgpu/intelgpu.cpp',
       'intelgpu/aux.cpp',
+      'intelgpu/capture.cpp',
       'intelgpu/ccs.cpp',
       'intelgpu/dmc.cpp',
       'intelgpu/ct.cpp',
@@ -554,6 +555,7 @@ intelgpu_gt_test = executable(
   'intelgpu-gt-test',
   files(
     'intelgpu/gt_test.cpp',
+    'intelgpu/capture.cpp',
     'intelgpu/gt_setup.cpp',
     'intelgpu/guc_firmware.cpp',
     'intelgpu/lrc.cpp',

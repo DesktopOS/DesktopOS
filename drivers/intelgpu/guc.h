@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "capture.h"
 #include "ct.h"
 #include "gt.h"
 #include "gt_setup.h"
@@ -20,6 +21,7 @@
 #include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -112,6 +114,15 @@ public:
   // submission's.
   std::function<bool(std::span<const uint32_t> message)> onSubmissionMessage;
 
+  // What the GuC captured of the engines as it reset the context with `gucId`, a line for each
+  // capture of its group (the global registers, each engine class's, each engine's), taken so it is
+  // reported once. Empty where it captured nothing for the context.
+  std::vector<std::string> takeCapture(uint16_t gucId);
+
+  // Logs the GuC's log once per boot, its state page and then its event and crash dump buffers in
+  // base64, for Intel's decoder, saying `why`. Later calls do nothing.
+  void dumpLog(const char *why);
+
   const std::vector<uint32_t> &hwconfig() const { return hwconfig_; }
   CommandTransport &transport() { return *transport_; }
 
@@ -130,6 +141,13 @@ private:
   base::Async<bool> selfConfig(uint16_t key, uint16_t length, uint64_t value);
   void handleScratchMessage();
   void handleMessage(std::span<const uint32_t> message);
+  // guc_capture_prep_lists: the PF's capture lists in the ADS's capture area.
+  void writeCaptureLists(const AdsLayout &layout);
+  // __guc_capture_process_output: the capture buffer's groups between its read and sampled write
+  // pointers kept, the read pointer moved past them, and the buffer given back to the GuC.
+  void readCaptures(uint32_t status);
+  // The engine a capture names, by its capture class and hardware instance.
+  const char *engineName(unsigned captureClass, unsigned instance) const;
   base::Async<bool> slpcState(uint32_t state, std::chrono::milliseconds limit);
   bool slpcParameter(uint32_t id, uint32_t value);
   uint32_t nextInvalidation();
@@ -156,6 +174,11 @@ private:
   unsigned rp0_ = 0;
   unsigned rpn_ = 0;
   unsigned loggedMessages_ = 0;
+  // The groups the GuC captured that no reset took yet, the newest last; its capture buffer's full
+  // count when last read; and whether its log was dumped.
+  std::deque<capture::Group> captures_;
+  uint32_t captureFullCount_ = 0;
+  bool logDumped_ = false;
   // Whether the GuC schedules contexts (xe_guc_submit_enable), and the GGTT invalidations sent to
   // it and answered.
   bool submissionEnabled_ = false;

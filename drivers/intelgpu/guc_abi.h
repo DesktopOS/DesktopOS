@@ -88,6 +88,9 @@ inline constexpr uint32_t kWorkaroundTscCheckOnRc6 = 1u << 22;
 inline constexpr uint32_t kWorkaroundSaveRestoreMcfgAtMc6 = 1u << 25;
 inline constexpr uint32_t kFeatureSlpc = 1u << 2;
 inline constexpr uint32_t kFeatureLiteRestore = 1u << 4;
+// GUC_CTL_DEBUG: the verbose log's level (0 to 3), or with GUC_LOG_DISABLED only the GuC's
+// default entries.
+constexpr uint32_t debugLogVerbosity(uint32_t level) { return level & 0x3; }
 inline constexpr uint32_t kDebugLogDisabled = 1u << 6;
 constexpr uint32_t adsParameter(uint32_t ggtt) { return ((ggtt >> 12) & 0x1fffff) << 1; }
 
@@ -96,6 +99,39 @@ inline constexpr size_t kLogEventData = 64 * 1024;
 inline constexpr size_t kLogCrashDump = 16 * 1024;
 inline constexpr size_t kLogStateCapture = 1024 * 1024;
 inline constexpr size_t kLogSize = 4096 + kLogEventData + kLogCrashDump + kLogStateCapture;
+inline constexpr size_t kLogEventDataOffset = 4096;
+inline constexpr size_t kLogCrashDumpOffset = kLogEventDataOffset + kLogEventData;
+inline constexpr size_t kLogStateCaptureOffset = kLogCrashDumpOffset + kLogCrashDump;
+
+// The log's first page: a guc_log_buffer_state for each buffer, in the order the buffers follow it.
+// The GuC moves the write pointer as it writes, and, as a buffer fills or a capture is ready,
+// copies it to the sampled one and sets the flush flag; the driver moves the read pointer after
+// reading and clears the flag. The full count goes up each time the buffer overflowed.
+inline constexpr unsigned kLogTypeEventData = 0;
+inline constexpr unsigned kLogTypeCrashDump = 1;
+inline constexpr unsigned kLogTypeStateCapture = 2;
+struct LogBufferState {
+  uint32_t marker[2];
+  uint32_t readPointer;
+  uint32_t writePointer;
+  uint32_t size;
+  uint32_t sampledWritePointer;
+  uint32_t wrapOffset;
+  uint32_t flags;
+  uint32_t version;
+};
+static_assert(sizeof(LogBufferState) == 36);
+inline constexpr uint32_t kLogFlushToFile = 1u << 0;
+constexpr uint32_t logFullCount(uint32_t flags) { return (flags >> 1) & 0xf; }
+
+// LOG_BUFFER_FILE_FLUSH_COMPLETE: a buffer read, given by its type. The GuC's notices about its
+// log: a capture is ready (its status in the first dword), the event buffer is half full, it
+// posted a crash dump, and it took an exception.
+inline constexpr uint32_t kActionLogBufferFlushComplete = 0x30;
+inline constexpr uint32_t kNoticeStateCapture = 0x8002;
+inline constexpr uint32_t kNoticeFlushLogToFile = 0x8003;
+inline constexpr uint32_t kNoticeCrashDumpPosted = 0x8004;
+inline constexpr uint32_t kNoticeException = 0x8005;
 
 // GUC_STATUS's microkernel and boot ROM states, as xe_guc's load reads them.
 inline constexpr unsigned kLoadReady = 0xf0;

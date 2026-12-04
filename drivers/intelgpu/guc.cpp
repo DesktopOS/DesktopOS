@@ -12,12 +12,15 @@
 #include "huc.h"
 #include "ppgtt.h"
 
+#include <algorithm>
 #include <atomic>
 #include <base/clock.h>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <base/timer.h>
 #include <bit>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -46,6 +49,39 @@ constexpr uint32_t kNoticeTlbInvalidationDone = 0x7001;
 constexpr uint32_t kInvalidateTypePageSelective = 0x1;
 constexpr uint32_t kInvalidateTypeGuc = 0x3;
 constexpr uint32_t kInvalidateFlushCaches = 1u << 31;
+
+// GUC_CAPTURE_LIST_INDEX_PF: the lists for the driver's own contexts, rather than a VF's.
+constexpr unsigned kCaptureListsPf = 0;
+// What STATE_CAPTURE_NOTIFICATION says when the GuC ran out of room.
+constexpr uint32_t kCaptureNoSpace = 1;
+// How many captured groups are kept for resets to take; older ones are dropped.
+constexpr size_t kKeptCaptures = 8;
+
+// The option that turns the GuC's verbose log on, at a level from 0 to 3.
+constexpr const char *kLogOption = "intelgpu.guclog";
+// How many bytes of the log each line of a dump carries: 960 characters of base64.
+constexpr size_t kDumpLine = 720;
+
+std::string base64(const uint8_t *bytes, size_t size) {
+  static constexpr char kDigits[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string text;
+  text.reserve((size + 2) / 3 * 4);
+  for (size_t at = 0; at < size; at += 3) {
+    uint32_t group = uint32_t{bytes[at]} << 16;
+    if (at + 1 < size) {
+      group |= uint32_t{bytes[at + 1]} << 8;
+    }
+    if (at + 2 < size) {
+      group |= bytes[at + 2];
+    }
+    text += kDigits[(group >> 18) & 0x3f];
+    text += kDigits[(group >> 12) & 0x3f];
+    text += (at + 1 < size) ? kDigits[(group >> 6) & 0x3f] : '=';
+    text += (at + 2 < size) ? kDigits[group & 0x3f] : '=';
+  }
+  return text;
+}
 
 // The engine class of each GuC class, in the GuC's order.
 constexpr unsigned kEngineClassOf[] = {gt::kClassRender,       gt::kClassVideoDecode,
@@ -173,9 +209,8 @@ void Guc::populateMinimalAds() {
 
 // xe_guc_ads_populate for this GT's engines: the policies, which engines there are and their GuC
 // numbering, each engine's register list for the GuC to restore after resetting it, the places of
-// the golden contexts (filled once Submission records them), the capture lists (empty: the GuC
-// captures nothing at a hang), the page fault queues, the doorbells, the workaround KLVs and the
-// private data.
+// the golden contexts (filled once Submission records them), the registers the GuC captures at a
+// hang, the page fault queues, the doorbells, the workaround KLVs and the private data.
 void Guc::populateAds() {
   AdsLayout layout(firmware_.privateDataSize);
   std::memset(ads_->bytes(), 0, ads_->size());
@@ -248,15 +283,7 @@ void Guc::populateAds() {
     golden += static_cast<uint32_t>(gt::contextSize(engineClass));
   }
 
-  // guc_capture_prep_lists with every list the empty one at the capture area's start.
-  auto none = base + static_cast<uint32_t>(layout.captureLists);
-  for (unsigned index = 0; index < guc::kCaptureListIndexes; ++index) {
-    for (unsigned klass = 0; klass < guc::kEngineClasses; ++klass) {
-      blob->ads.captureClass[index][klass] = none;
-      blob->ads.captureInstance[index][klass] = none;
-    }
-    blob->ads.captureGlobal[index] = none;
-  }
+  writeCaptureLists(layout);
 
   // guc_um_init_params: Xe2's graphics IP can take page faults, so xe gives each GuC its page
   // fault, fault response and access counter queues, by physical and GGTT address.
@@ -285,6 +312,54 @@ void Guc::populateAds() {
   blob->ads.schedulerPolicies = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, policies));
   blob->ads.gtSystemInfo = base + static_cast<uint32_t>(offsetof(guc::AdsBlob, systemInfo));
   blob->ads.privateData = base + static_cast<uint32_t>(layout.privateData);
+}
+
+// The empty list, its header's count zero, takes the capture area's first page; then, for each
+// capture class with an engine, its class list and its instance list, and last the global list,
+// each padded to a page as xe pads them. A list xe leaves empty, every VF's, and any for a class
+// without engines is the empty one.
+void Guc::writeCaptureLists(const AdsLayout &layout) {
+  constexpr size_t kPage = 4096;
+  auto *blob = ads_->at<guc::AdsBlob>(0);
+  auto base = ads_->ggtt();
+  auto none = base + static_cast<uint32_t>(layout.captureLists);
+  for (unsigned index = 0; index < guc::kCaptureListIndexes; ++index) {
+    for (unsigned klass = 0; klass < guc::kEngineClasses; ++klass) {
+      blob->ads.captureClass[index][klass] = none;
+      blob->ads.captureInstance[index][klass] = none;
+    }
+    blob->ads.captureGlobal[index] = none;
+  }
+  auto at = layout.captureLists + kPage;
+  auto end = layout.captureLists + AdsLayout::kCaptureLists;
+  auto place = [&](std::span<const capture::Register> registers) -> uint32_t {
+    if (registers.empty()) {
+      return none;
+    }
+    auto list = capture::encode(registers);
+    auto size = (list.size() * 4 + kPage - 1) & ~(kPage - 1);
+    if (at + size > end) {
+      base::logError("%s: the ADS has no room for another capture list.", gt_.name());
+      return none;
+    }
+    std::memcpy(ads_->bytes() + at, list.data(), list.size() * 4);
+    auto address = base + static_cast<uint32_t>(at);
+    at += size;
+    return address;
+  };
+  unsigned classes = 0;
+  for (const auto &engine : setup_->engines) {
+    classes |= 1u << capture::captureClass(engine.engineClass);
+  }
+  for (unsigned klass = 0; klass < capture::kClasses; ++klass) {
+    if (classes & (1u << klass)) {
+      blob->ads.captureClass[kCaptureListsPf][klass] =
+          place(capture::list(capture::kTypeClass, klass));
+      blob->ads.captureInstance[kCaptureListsPf][klass] =
+          place(capture::list(capture::kTypeInstance, klass));
+    }
+  }
+  blob->ads.captureGlobal[kCaptureListsPf] = place(capture::list(capture::kTypeGlobal, 0));
 }
 
 // xe_guc_pc_raise_unslice: the GT at its fused maximum while the GuC starts, asked for in manual
@@ -424,6 +499,11 @@ base::Async<bool> Guc::upload(bool full) {
                            .revision = revision_,
                            .full = full,
                            .workarounds = full ? gt::gucWorkarounds(*facts_, *setup_) : 0};
+  auto verbosity = base::commandLineOption(kLogOption);
+  if (verbosity && (verbosity->size() == 1) && ((*verbosity)[0] >= '0') &&
+      ((*verbosity)[0] <= '3')) {
+    parameters.logVerbosity = static_cast<uint32_t>((*verbosity)[0] - '0');
+  }
   writeParameters(parameters);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (!(co_await transfer())) {
@@ -604,9 +684,11 @@ void Guc::handleScratchMessage() {
   gt_.write(gt::softScratch(15), 0);
   if (message & kCrashDumpPosted) {
     base::logError("%s: the GuC posted a crash dump.", gt_.name());
+    dumpLog("the GuC posted a crash dump");
   }
   if (message & kException) {
     base::logError("%s: the GuC took an exception.", gt_.name());
+    dumpLog("the GuC took an exception");
   }
 }
 
@@ -719,11 +801,20 @@ void Guc::handleMessage(std::span<const uint32_t> message) {
     return;
   }
   switch (action) {
-  case 0x8004:
-    base::logError("%s: the GuC posted a crash dump.", gt_.name());
+  case guc::kNoticeStateCapture:
+    readCaptures(message.size() > 1 ? message[1] : 0);
     return;
-  case 0x8005:
+  case guc::kNoticeFlushLogToFile:
+    // The event buffer is half full; it is read only when dumped, so the GuC goes on overwriting
+    // it, as it does under xe.
+    return;
+  case guc::kNoticeCrashDumpPosted:
+    base::logError("%s: the GuC posted a crash dump.", gt_.name());
+    dumpLog("the GuC posted a crash dump");
+    return;
+  case guc::kNoticeException:
     base::logError("%s: the GuC took an exception.", gt_.name());
+    dumpLog("the GuC took an exception");
     return;
   default:
     break;
@@ -736,6 +827,136 @@ void Guc::handleMessage(std::span<const uint32_t> message) {
     base::logInfo("%s: the GuC sent action %04x (%zu dwords)%s.", gt_.name(), action,
                   message.size(), data.c_str());
   }
+}
+
+void Guc::readCaptures(uint32_t status) {
+  constexpr size_t kStateOffset = sizeof(guc::LogBufferState) * guc::kLogTypeStateCapture;
+  if ((status & 0xff) == kCaptureNoSpace) {
+    base::logWarning("%s: the GuC ran out of room to capture the engines' state.", gt_.name());
+  }
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  guc::LogBufferState state;
+  std::memcpy(&state, log_->bytes() + kStateOffset, sizeof(state));
+  auto read = state.readPointer;
+  auto write = state.sampledWritePointer;
+  auto full = guc::logFullCount(state.flags);
+  // An overflow, or pointers past the buffer, leave only the whole buffer to read.
+  if (full != captureFullCount_) {
+    base::logWarning("%s: the GuC's capture buffer overflowed.", gt_.name());
+    captureFullCount_ = full;
+    read = 0;
+    write = guc::kLogStateCapture;
+  } else if ((read > guc::kLogStateCapture) || (write > guc::kLogStateCapture)) {
+    base::logError("%s: the GuC's capture buffer is in an invalid state (read %x, write %x).",
+                   gt_.name(), read, write);
+    read = 0;
+    write = guc::kLogStateCapture;
+  }
+  auto groups = capture::parse({log_->bytes() + guc::kLogStateCaptureOffset, guc::kLogStateCapture},
+                               read, write);
+  for (auto &group : groups) {
+    size_t engines = 0;
+    for (const auto &captured : group.captures) {
+      engines += captured.type == capture::kTypeInstance;
+    }
+    base::logInfo("%s: the GuC captured %zu engine%s state%s.", gt_.name(), engines,
+                  engines == 1 ? "'s" : "s'", group.partial ? ", partly" : "");
+    captures_.push_back(std::move(group));
+    if (captures_.size() > kKeptCaptures) {
+      captures_.pop_front();
+    }
+  }
+  log_->write32(kStateOffset + offsetof(guc::LogBufferState, readPointer), write);
+  log_->write32(kStateOffset + offsetof(guc::LogBufferState, flags),
+                state.flags & ~guc::kLogFlushToFile);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  uint32_t done[] = {guc::kActionLogBufferFlushComplete, guc::kLogTypeStateCapture};
+  if (!transport_->post(done)) {
+    base::logError("%s: could not give the GuC its capture buffer back.", gt_.name());
+  }
+}
+
+const char *Guc::engineName(unsigned captureClass, unsigned instance) const {
+  if (setup_) {
+    for (const auto &engine : setup_->engines) {
+      if ((capture::captureClass(engine.engineClass) == captureClass) &&
+          (engine.instance == instance)) {
+        return engine.name;
+      }
+    }
+  }
+  return "an unknown engine";
+}
+
+std::vector<std::string> Guc::takeCapture(uint16_t gucId) {
+  static constexpr const char *kClassNames[] = {
+      "render and compute", "video decode", "video enhancement", "copy", "GSC", "paging"};
+  std::vector<std::string> lines;
+  for (auto group = captures_.begin(); group != captures_.end(); ++group) {
+    auto matches = std::any_of(group->captures.begin(), group->captures.end(),
+                               [gucId](const capture::Captured &c) {
+                                 return (c.type == capture::kTypeInstance) && (c.gucId == gucId);
+                               });
+    if (!matches) {
+      continue;
+    }
+    for (const auto &captured : group->captures) {
+      std::string what;
+      if (captured.type == capture::kTypeGlobal) {
+        what = "the GT";
+      } else if (captured.type == capture::kTypeClass) {
+        what = std::string("the ") +
+               (captured.captureClass < std::size(kClassNames) ? kClassNames[captured.captureClass]
+                                                               : "unknown") +
+               " engines";
+      } else {
+        what = std::string(engineName(captured.captureClass, captured.instance)) + ", context " +
+               std::to_string(captured.gucId);
+      }
+      lines.push_back(what + (group->partial ? " (partly)" : "") + ": " +
+                      capture::describe(captured));
+    }
+    captures_.erase(group);
+    break;
+  }
+  return lines;
+}
+
+void Guc::dumpLog(const char *why) {
+  if (logDumped_ || !log_) {
+    return;
+  }
+  logDumped_ = true;
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  std::string states;
+  for (unsigned type = 0; type < 3; ++type) {
+    guc::LogBufferState state;
+    std::memcpy(&state, log_->bytes() + type * sizeof(state), sizeof(state));
+    char text[160];
+    snprintf(text, sizeof(text),
+             "%s%s read %x, write %x, sampled %x, wrap %x, flags %x, version %x", type ? "; " : "",
+             type == 0 ? "event" : (type == 1 ? "crash dump" : "capture"), state.readPointer,
+             state.writePointer, state.sampledWritePointer, state.wrapOffset, state.flags,
+             state.version);
+    states += text;
+  }
+  base::logError("%s: the GuC's log, since %s (%s); its event and crash dump buffers follow in "
+                 "base64, %zu bytes to a line:",
+                 gt_.name(), why, states.c_str(), kDumpLine);
+  struct Part {
+    const char *name;
+    size_t offset;
+    size_t size;
+  };
+  for (const auto &part : {Part{"event", guc::kLogEventDataOffset, guc::kLogEventData},
+                           Part{"crash", guc::kLogCrashDumpOffset, guc::kLogCrashDump}}) {
+    for (size_t at = 0; at < part.size; at += kDumpLine) {
+      auto size = std::min(kDumpLine, part.size - at);
+      base::logError("%s: GuC log %s %05zx %s", gt_.name(), part.name, at,
+                     base64(log_->bytes() + part.offset + at, size).c_str());
+    }
+  }
+  base::logError("%s: the GuC's log ends.", gt_.name());
 }
 
 // xe_guc_post_load_init's requests, after Submission has given the GuC the golden contexts: the

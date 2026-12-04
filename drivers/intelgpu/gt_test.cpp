@@ -6,6 +6,7 @@
  *   Intel GT host test
  *   Desktop Drivers
  **********************************************************/
+#include "capture.h"
 #include "gt_registers.h"
 #include "gt_setup.h"
 #include "guc_abi.h"
@@ -34,7 +35,8 @@
 // GuC's parameters for the addresses xe chose, and its messages; what xe's rules (as of 7.4-rc5)
 // make of the laptop's fuses: its engines, the save-restore and context lists, given what xe read
 // before each write, the steering, the GuC's workarounds and power gating; the engines'
-// interrupts, idle delays and MOCS; and the vendored GuC firmware's header.
+// interrupts, idle delays and MOCS; and the vendored GuC firmware's header. The GuC's capture lists
+// and output follow xe's source and its ABI header, having no capture from the laptop.
 using namespace desktop::intel_gpu;
 
 namespace {
@@ -52,6 +54,14 @@ template <typename T> void equal(T actual, T expected, const char *what) {
     std::fprintf(stderr, "FAIL: %s: %llx, expected %llx\n", what,
                  static_cast<unsigned long long>(actual),
                  static_cast<unsigned long long>(expected));
+    ++failures;
+  }
+}
+
+void same(const std::string &actual, const std::string &expected, const char *what) {
+  if (actual != expected) {
+    std::fprintf(stderr, "FAIL: %s: \"%s\", expected \"%s\"\n", what, actual.c_str(),
+                 expected.c_str());
     ++failures;
   }
 }
@@ -122,6 +132,93 @@ void testParameters() {
   equal(values[guc::kParameterWorkarounds], uint32_t{0}, "GT1's workarounds");
   equal(values[guc::kParameterFeatures], uint32_t{0x14}, "GT1's features");
   equal(values[guc::kParameterAds], uint32_t{0x3e50}, "GT1's ADS parameter");
+  media.logVerbosity = 2;
+  equal(media.values()[guc::kParameterDebug], uint32_t{2}, "the verbose log's level");
+}
+
+// The capture lists as xe's guc_capture_getlist writes them for graphics 30, and the GuC's output
+// as guc_capture_extract_reglists reads it, laid out as its ABI header describes.
+void testCapture() {
+  equal(capture::captureClass(gt::kClassRender), capture::kClassRenderCompute, "render's class");
+  equal(capture::captureClass(gt::kClassCompute), capture::kClassRenderCompute, "compute's class");
+  equal(capture::captureClass(gt::kClassVideoDecode), capture::kClassVideo, "decode's class");
+  equal(capture::captureClass(gt::kClassVideoEnhance), capture::kClassVideoEnhance,
+        "enhancement's class");
+  equal(capture::captureClass(gt::kClassCopy), capture::kClassBlitter, "copy's class");
+  equal(capture::list(capture::kTypeGlobal, 0).size(), size_t{1}, "the global list");
+  equal(capture::list(capture::kTypeClass, capture::kClassRenderCompute).size(), size_t{1},
+        "the render and compute class list");
+  equal(capture::list(capture::kTypeClass, capture::kClassVideoEnhance).size(), size_t{4},
+        "the enhancement class list");
+  check(capture::list(capture::kTypeClass, capture::kClassVideo).empty(), "no decode class list");
+  check(capture::list(capture::kTypeClass, capture::kClassBlitter).empty(), "no copy class list");
+  for (unsigned klass = 0; klass < capture::kClasses; ++klass) {
+    equal(capture::list(capture::kTypeInstance, klass).size(), size_t{27}, "an instance list");
+  }
+  auto global = capture::encode(capture::list(capture::kTypeGlobal, 0));
+  check(global == std::vector<uint32_t>{1, 0xa188, 0xdeadf00d, 0, 0}, "the encoded global list");
+  auto instance = capture::encode(capture::list(capture::kTypeInstance, capture::kClassVideo));
+  equal(instance.size(), size_t{1 + 27 * 4}, "the encoded instance list's length");
+  equal(instance[1 + 15 * 4], uint32_t{0x74}, "ACTHD's low half");
+  equal(instance[1 + 16 * 4], uint32_t{0x5c}, "ACTHD's high half");
+
+  // A group of three captures, then a fourth of a type past the instance one, written so the
+  // second capture straddles the ring's end.
+  std::vector<uint32_t> stream = {
+      0,         3, // full, three captures
+      0,         0,
+      ~0u,       ~0u,
+      1,         0xa188,
+      0x10001,   0,
+      0, // global: FORCEWAKE_GT
+      0,         1 | (0 << 4),
+      ~0u,       ~0u,
+      1,         0x14800,
+      0x8,       0,
+      0, // render and compute class
+      0,         2 | (0 << 4) | (0 << 8),
+      0x1234000, 7,
+      4, // rcs0, context 7
+      0x74,      0x4a0c8,
+      0,         0,
+      0x5c,      0x1,
+      0,         0, // ACTHD
+      0x68,      0x7a000004,
+      0,         0,
+      0x999,     0x5,
+      0,         0, // IPEHR, an unnamed register
+  };
+  std::vector<uint32_t> skipped = {0, (1u << 8) | 1, 0, 3, ~0u, ~0u, 1, 0x1, 0x2, 0, 0};
+  auto all = stream;
+  all.insert(all.end(), skipped.begin(), skipped.end());
+  std::vector<uint8_t> ring(256);
+  uint32_t start = 200;
+  for (size_t index = 0; index < all.size(); ++index) {
+    auto at = (start + index * 4) % ring.size();
+    std::memcpy(ring.data() + at, &all[index], 4);
+  }
+  auto end = static_cast<uint32_t>((start + all.size() * 4) % ring.size());
+  auto groups = capture::parse(ring, start, end);
+  equal(groups.size(), size_t{2}, "the captured groups");
+  if (groups.size() == 2) {
+    check(!groups[0].partial && groups[1].partial, "which groups are partial");
+    equal(groups[0].captures.size(), size_t{3}, "the first group's captures");
+    check(groups[1].captures.empty(), "the capture of an unknown type is skipped");
+  }
+  if (!groups.empty() && (groups[0].captures.size() == 3)) {
+    const auto &rcs = groups[0].captures[2];
+    equal(rcs.type, capture::kTypeInstance, "the instance capture's type");
+    equal(rcs.gucId, uint32_t{7}, "the reset context");
+    equal(rcs.lrca, uint32_t{0x1234000}, "the reset context's LRCA");
+    same(capture::describe(groups[0].captures[0]), "FORCEWAKE_GT 0x00010001", "the global capture");
+    same(capture::describe(groups[0].captures[1]), "RCU_MODE 0x00000008", "the class capture");
+    same(capture::describe(rcs), "ACTHD 0x000000010004a0c8, IPEHR 0x7a000004, 0x999 0x00000005",
+         "the instance capture");
+  }
+  // A group cut short is left for the next read.
+  auto cut = static_cast<uint32_t>((start + (stream.size() - 2) * 4) % ring.size());
+  check(capture::parse(ring, start, cut).empty(), "a group cut short");
+  check(capture::parse(ring, start, start).empty(), "an empty buffer");
 }
 
 // The first dwords of the messages xe sent through VF_SW_FLAG.
@@ -943,6 +1040,7 @@ int main() {
   testPat();
   testParameters();
   testMessages();
+  testCapture();
   testStatus();
   testFirmware();
   testHucFirmware();

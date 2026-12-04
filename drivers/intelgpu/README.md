@@ -344,7 +344,8 @@ alone.
 8. The GuC's full load: reset (waiting first for a running GuC's SRAM handling, where
    Wa_14025883347 applies), on the media GT the HuC's upload, then the full ADS: the engines and their GuC numbering, each engine's
    register list for the GuC to restore after resetting it (multicast registers with their
-   steering), the golden contexts' places, empty capture lists, the page fault, fault response and
+   steering), the golden contexts' places, the registers the GuC captures at a hang
+   ([Hangs](#hangs)), the page fault, fault response and
    access counter queues (64 KiB each), the doorbells, and the workaround KLVs xe's rules give for
    the GT and the firmware's version; and the parameters with SLPC, lite restore and the
    workaround bits xe's rules give (the dual queue, on the GT with compute engines).
@@ -413,7 +414,8 @@ laptop.
   sequence number, and the user interrupt, which wakes whoever waits on the queue. Its ring holds
   up to 55 jobs.
 - A queue is retired by disabling its scheduling and deregistering it, each answered by the GuC.
-  Contexts the GuC reset, or whose memory access it refused, are lost and take no more jobs.
+  Contexts the GuC reset ([Hangs](#hangs)), or whose memory access it refused, are lost and take
+  no more jobs.
 - Each class's default context is the first engine's context after running the class's context
   settings (`emit_wa_job`: masked and whole registers by one `MI_LOAD_REGISTER_IMM`, the others
   read, modified and written through the command streamer's GPRs, steered where multicast), saved
@@ -421,6 +423,31 @@ laptop.
 
 A queue without a VM (the driver's kernel queues) runs its batches from GGTT addresses; one in a
 VM runs them through the VM's page tables.
+
+### Hangs
+
+A context that does not give up its engine within its preemption timeout (640 ms) is reset by the
+GuC: it resets the engine, puts back the engine's other contexts and tells the driver
+(`CONTEXT_RESET`), which loses the context. Just before, it captures registers, as it does for xe:
+
+- The ADS lists what it captures, xe's lists for graphics 30 ([capture.cpp](capture.cpp)):
+  `FORCEWAKE_GT` for the GT; `RCU_MODE` for render and compute and `SFC_DONE` for video
+  enhancement; and for each engine its ring's head, tail, start and control, `ACTHD`, the batch
+  address, `IPEHR` and `INSTDONE`, the error and interrupt registers, the execlist status and the
+  current context. xe's steered `INSTDONE` copies for each DSS are left out.
+- The GuC writes the values into its log's capture buffer and says so
+  (`STATE_CAPTURE_NOTIFICATION`). The driver reads the groups between the buffer's read and
+  sampled write pointers, moves the read pointer past them and gives the buffer back
+  (`LOG_BUFFER_FILE_FLUSH_COMPLETE`), keeping the last eight groups. With the reset notice it logs
+  the group holding the reset context, a line each for the GT, the engine class and the engine:
+  "GT0: rcs0, context 7: HWSTAM 0x..., RING_HWS_PGA 0x..., ...", 64-bit registers whole.
+
+The GuC's own log runs at xe's default level, so its 64 KiB event buffer holds only the entries it
+always makes, and nothing reads it while the GuC runs. When the GuC posts a crash dump or takes an
+exception, the driver logs the log, once a boot: the state of its three buffers, then the event and
+crash dump buffers in base64, 720 bytes to a line ("GT0: GuC log event 002d0 ..."), which only
+Intel's tools decode. `intelgpu.guclog=N` on the command line turns on the verbose log at level N,
+0 to 3 (xe's `guc_log_level` N + 2).
 
 ### Page tables
 
@@ -655,8 +682,7 @@ authenticated by the GuC, and vainfo succeeds with
 
 - Mappings are 4 KiB pages, without 64 KiB or huge pages. A hung context is reset by the GuC and
   lost; the driver does not reset an engine or the GT itself, so a hang the GuC cannot recover
-  from leaves the GT unusable until the driver restarts. The GuC captures no registers at a hang,
-  and its log is off.
+  from leaves the GT unusable until the driver restarts.
 - The GSC's firmware is not loaded, so there is no protected content, HDCP or GSC engine for
   clients ([The HuC](#the-huc)).
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the

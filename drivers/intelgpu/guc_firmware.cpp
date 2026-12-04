@@ -175,7 +175,8 @@ std::array<uint32_t, guc::kParameterCount> GucParameters::values() const {
                                guc::logStateCapture(guc::kLogStateCapture / (1024 * 1024) - 1);
   values[guc::kParameterWorkarounds] = full ? workarounds : 0;
   values[guc::kParameterFeatures] = full ? guc::kFeatureSlpc | guc::kFeatureLiteRestore : 0;
-  values[guc::kParameterDebug] = guc::kDebugLogDisabled;
+  values[guc::kParameterDebug] =
+      logVerbosity ? guc::debugLogVerbosity(*logVerbosity) : guc::kDebugLogDisabled;
   values[guc::kParameterAds] = guc::adsParameter(adsAddress);
   values[guc::kParameterDevice] = (uint32_t{deviceId} << 16) | revision;
   return values;

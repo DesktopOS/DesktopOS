@@ -76,6 +76,9 @@ struct GucParameters {
   bool full = false;
   // The workaround parameter's bits, for the full load (guc_ctl_wa_flags).
   uint32_t workarounds = 0;
+  // The verbose log's level, 0 to 3, or none for only the GuC's default entries (xe's guc_log_level
+  // of 2 to 5, or 1).
+  std::optional<uint32_t> logVerbosity;
 
   std::array<uint32_t, guc::kParameterCount> values() const;
 };
