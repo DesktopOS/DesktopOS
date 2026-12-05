@@ -522,10 +522,10 @@ static int wsi_window_present_thread(void *argument) {
     VkResult result = chain->base.wsi->WaitForFences(
         chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
-      int committed = desktop_window_surface_commit(chain->connection, image->buffer, chain->scale,
-                                                    chain->generation, chain->width, chain->height,
-                                                    present.damage, present.damage_count, released,
-                                                    ARRAY_SIZE(released), &released_count);
+      int committed = desktop_window_surface_commit(
+          chain->connection, image->buffer, chain->scale, chain->generation, chain->width,
+          chain->height, present.damage, present.damage_count, NULL, released, ARRAY_SIZE(released),
+          &released_count);
       if (committed == DESKTOP_WINDOW_RECONFIGURED)
         result = VK_ERROR_OUT_OF_DATE_KHR;
       else if (committed)

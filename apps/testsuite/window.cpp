@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <time.h>
 #include <ui/settings/window.h>
 #include <unistd.h>
 #include <window/fence.h>
@@ -919,6 +920,208 @@ base::Task rawTests(Harness &test) {
   test.check((co_await dispose(drawn)).ok(), "a buffer answered before its frame is shown can be "
                                              "disposed");
   test.executor.stop();
+}
+
+// A window's configuration carries its output's refresh rates; a commit's answer says when the
+// commit before it reached the screen; and a commit asking for a time waits for it. See
+// services/windows.md, Showing a frame at a time.
+base::Task timingTests(Harness &test) {
+  auto stop = [&] { test.executor.stop(); };
+  std::vector<base::Pageset> pages;
+  std::vector<uint32_t> buffers;
+  for (int index = 0; index < 2; ++index) {
+    auto request = test.raw.acquireRequest();
+    request.setWidth(40);
+    request.setHeight(30);
+    auto acquired = co_await request.send();
+    test.check(acquired.ok(), "a buffer to commit at times");
+    if (!acquired.ok()) {
+      stop();
+      co_return;
+    }
+    pages.emplace_back(acquired.handles.pages.release());
+    buffers.push_back(acquired.results().getBuffer());
+  }
+  struct Timing {
+    uint64_t target = 0;
+    bool relative = false;
+    bool nearest = false;
+  };
+  auto commit = [&](uint32_t buffer, Timing timing = {}) {
+    auto request = test.raw.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(test.service.generation());
+    request.setTarget(timing.target);
+    request.setRelative(timing.relative);
+    request.setNearest(timing.nearest);
+    return request.send();
+  };
+  // A round trip, after which a commit sent before it has been taken.
+  auto configure = [&] {
+    auto request = test.raw.configureRequest();
+    request.setSince(UINT32_MAX);
+    return request.send();
+  };
+  auto now = [] {
+    timespec time{};
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return static_cast<uint64_t>(time.tv_sec) * 1'000'000 +
+           static_cast<uint64_t>(time.tv_nsec) / 1'000;
+  };
+
+  test.presentedAt = 1'000'000;
+  auto first = co_await commit(buffers[0]);
+  test.check(first.ok() && first.results().getShown() == 0,
+             "a window's first commit follows nothing shown");
+  test.presentedAt = 1'100'000;
+  auto second = co_await commit(buffers[1]);
+  test.check(second.ok() && second.results().getShown() == 1'000'000,
+             "a commit's answer says when the one before it reached the screen");
+
+  auto generation = test.service.generation();
+  auto commits = test.commits;
+  compositor::WindowService::Composition composition;
+  composition.refreshMillihertz = 120'000;
+  composition.slowestRefreshMillihertz = 48'000;
+  test.service.compose(composition);
+  auto configured = co_await configure();
+  test.check(configured.ok() && configured.results().getRefreshMillihertz() == 120'000 &&
+                 configured.results().getSlowestRefreshMillihertz() == 48'000,
+             "a window's configuration carries its output's refresh rates");
+  test.check(test.service.generation() != generation && test.commits == commits,
+             "another refresh rate is a new configuration, and redraws nothing");
+
+  // Answered once its pass is drawn, before its frame is shown: the commit after it learns when.
+  test.hold = true;
+  auto early = commit(buffers[0]);
+  test.submitted.signaled = false;
+  co_await test.submitted;
+  ++test.pass;
+  test.service.carry(0, test.pass);
+  test.service.composed(0, test.pass);
+  auto answered = co_await early;
+  test.check(answered.ok() && answered.results().getShown() == 1'100'000,
+             "a commit answered before its frame is shown says when the one before was");
+  test.service.presented(0, test.pass, 1'200'000);
+  test.hold = false;
+  test.presentedAt = 0;
+  auto after = co_await commit(buffers[1]);
+  test.check(after.ok() && after.results().getShown() == 1'200'000,
+             "and the commit after it when it was");
+  test.presentedAt = 1'300'000;
+  auto hidden = co_await commit(buffers[0]);
+  test.check(hidden.ok() && hidden.results().getShown() == 0,
+             "a commit after one not shown is told none was");
+
+  unsigned timed = 0;
+  test.service.setTimed([&timed] { ++timed; });
+
+  // A commit for a time waits, outstanding, until it is released.
+  commits = test.commits;
+  auto target = now() + 500'000;
+  auto waiting = commit(buffers[1], {target, false, true});
+  (void)co_await configure();
+  auto due = test.service.due();
+  test.check(timed == 1 && due && due->target == target && due->nearest,
+             "a commit for a time says when it is due");
+  test.check(test.commits == commits && !waiting.await_ready(),
+             "a commit for a time is not shown before it is released");
+  auto overlap = co_await commit(buffers[0]);
+  test.check(!overlap.ok() && overlap.status() == SystemCallError::kNotReady,
+             "a commit for a time is outstanding");
+  auto keep = test.raw.releaseRequest();
+  keep.setBuffer(buffers[1]);
+  auto kept = co_await keep.send();
+  test.check(!kept.ok() && kept.status() == SystemCallError::kNotReady,
+             "a buffer waiting for its time stays");
+  test.presentedAt = 2'000'000;
+  test.service.release();
+  auto released = co_await waiting;
+  test.check(released.ok() && released.results().getReleased().size() == 1 &&
+                 released.results().getReleased()[0] == buffers[0] && !test.service.due(),
+             "a released commit is shown");
+
+  auto far = commit(buffers[0], {now() + 10'000'000});
+  (void)co_await configure();
+  due = test.service.due();
+  test.check(due && due->target <= now() + 1'000'000 && !due->nearest,
+             "a time more than a second away is a second away");
+  test.presentedAt = 2'100'000;
+  test.service.release();
+  (void)co_await far;
+
+  auto counted = commit(buffers[1], {20'000, true});
+  (void)co_await configure();
+  due = test.service.due();
+  test.check(due && due->target == 2'120'000,
+             "a relative time counts from when the commit before was shown");
+  test.service.release();
+  (void)co_await counted;
+
+  // One after a commit not yet shown waits to learn when it was.
+  test.hold = true;
+  auto unshown = commit(buffers[0]);
+  test.submitted.signaled = false;
+  co_await test.submitted;
+  ++test.pass;
+  test.service.carry(0, test.pass);
+  test.service.composed(0, test.pass);
+  (void)co_await unshown;
+  timed = 0;
+  auto learning = commit(buffers[1], {30'000, true});
+  (void)co_await configure();
+  test.check(!test.service.due() && timed == 0,
+             "a relative time waits for the commit before to be shown");
+  test.service.presented(0, test.pass, 2'500'000);
+  due = test.service.due();
+  test.check(timed == 1 && due && due->target == 2'530'000, "and then counts from when it was");
+  test.hold = false;
+  test.presentedAt = 0;
+  test.service.release();
+  (void)co_await learning;
+
+  auto before = now();
+  auto fromNow = commit(buffers[0], {40'000, true});
+  (void)co_await configure();
+  due = test.service.due();
+  test.check(due && due->target >= before + 40'000 && due->target <= now() + 40'000,
+             "after a commit not shown, a relative time counts from the commit");
+  test.service.release();
+  (void)co_await fromNow;
+
+  // Its ready fence and its time are both waited for, in either order.
+  auto fenced = [&](uint32_t buffer, base::Event ready) {
+    auto request = test.raw.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(test.service.generation());
+    request.setTarget(now() + 300'000);
+    request.handles.ready = std::move(ready);
+    return request.send();
+  };
+  commits = test.commits;
+  auto ready = base::EventRef::create();
+  auto timeFirst = fenced(buffers[1], std::move(ready.second));
+  (void)co_await configure();
+  test.service.release();
+  test.check(test.commits == commits && !timeFirst.await_ready(),
+             "a commit whose time has come waits for its fence");
+  test.submitted.signaled = false;
+  ready.first.signalPeer(0, window::kFrameReady);
+  co_await test.submitted;
+  test.check((co_await timeFirst).ok(), "and is shown once its fence is ready");
+
+  commits = test.commits;
+  auto drawn = base::EventRef::create();
+  auto fenceFirst = fenced(buffers[0], std::move(drawn.second));
+  drawn.first.signalPeer(0, window::kFrameReady);
+  (void)co_await configure();
+  test.check(test.commits == commits && test.service.due() && !fenceFirst.await_ready(),
+             "a commit whose fence is ready waits for its time");
+  test.service.release();
+  test.check((co_await fenceFirst).ok(), "and is shown once it is released");
+  stop();
 }
 
 void paint(window::Frame &frame, uint32_t color) {
@@ -2939,6 +3142,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(rawTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(timingTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

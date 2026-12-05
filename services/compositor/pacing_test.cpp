@@ -191,6 +191,51 @@ int main() {
     check("no refresh rate is 60 Hz's period", variable.period() == Pacing::kPeriod);
   }
 
+  // A commit asking for a time enters the scene for the pass that aims at the refresh it wants.
+  {
+    constexpr uint64_t kPeriod = Pacing::kPeriod;
+    Pacing unknown;
+    check("with nothing shown a commit enters at its target",
+          unknown.release(kShown + 50'000, false, kShown) == kShown + 50'000);
+    check("or half a period before it for the nearest refresh",
+          unknown.release(kShown + 50'000, true, kShown) == kShown + 50'000 - kPeriod / 2);
+    check("and never before now", unknown.release(kShown, false, kShown + 10) == kShown + 10);
+
+    Pacing pacing;
+    pacing.shown(kShown);
+    auto margin = pacing.margin();
+    auto wanted = kShown + 3 * kPeriod;
+    auto at = pacing.release(kShown + 2 * kPeriod + 1, false, kShown + 1);
+    check("a commit enters half a period before the pass for the first refresh after its target",
+          at == wanted - margin - kPeriod / 2);
+    check("which aims at that refresh", pacing.plan(at).refresh == wanted);
+    check("after the pass for the refresh before it has started", wanted - kPeriod - margin < at);
+    check("a commit for a refresh exactly enters for that refresh",
+          pacing.plan(pacing.release(wanted, false, kShown + 1)).refresh == wanted);
+    check(
+        "the nearest refresh may be the one before the target",
+        pacing.plan(pacing.release(kShown + 2 * kPeriod + kPeriod / 3, true, kShown + 1)).refresh ==
+            kShown + 2 * kPeriod);
+    check("or the one after it",
+          pacing.plan(pacing.release(kShown + 2 * kPeriod + 2 * kPeriod / 3, true, kShown + 1))
+                  .refresh == wanted);
+    check("a target already shown enters at once",
+          pacing.release(kShown - 1, false, kShown + 5) == kShown + 5);
+    check("one too near to wait for enters at once",
+          pacing.release(kShown + kPeriod, false, kShown + kPeriod - 100) ==
+              kShown + kPeriod - 100);
+
+    Pacing variable;
+    variable.setRefresh(120'000, true);
+    variable.shown(kShown);
+    check("with variable refresh and no pass measured a commit enters at its target",
+          variable.release(kShown + 20'000, true, kShown) == kShown + 20'000);
+    drawMany(variable, 5'000, 1);
+    check("and once one is, what passes cost before it",
+          variable.release(kShown + 20'000, false, kShown) == kShown + 20'000 - variable.cost());
+    check("which is the costliest recent pass", variable.cost() == 5'000);
+  }
+
   if (failures) {
     printf("%d pacing checks failed\n", failures);
     return 1;

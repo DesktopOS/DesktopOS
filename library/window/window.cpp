@@ -591,7 +591,9 @@ base::Async<bool> Window::configure(uint32_t since) {
                       results.getLargestWidth(),
                       results.getLargestHeight(),
                       results.getResized(),
-                      primariesOf(results.getColor())};
+                      primariesOf(results.getColor()),
+                      results.getRefreshMillihertz(),
+                      results.getSlowestRefreshMillihertz()};
   }
   co_return true;
 }
@@ -1488,6 +1490,7 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
   }
   buffer->ownership.present(++commits_, configuration.generation);
   deadline_ = shown.results().getDeadline();
+  shown_ = shown.results().getShown();
   std::vector<uint32_t> identifiers;
   for (auto identifier : shown.results().getReleased()) {
     identifiers.push_back(identifier);
@@ -1531,6 +1534,7 @@ base::Async<CommitResult> Window::commit(uint32_t attached, const Rectangle *dam
   // through.
   ++commits_;
   deadline_ = shown.results().getDeadline();
+  shown_ = shown.results().getShown();
   std::vector<uint32_t> identifiers;
   for (auto identifier : shown.results().getReleased()) {
     identifiers.push_back(identifier);

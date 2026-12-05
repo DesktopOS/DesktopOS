@@ -2028,6 +2028,13 @@ private:
   bool carries(Entry &entry, const Output &output, uint64_t now);
   desktop::base::Task wakeHidden(uint64_t due);
 
+  // Puts each commit whose time has come in the scene, which is half a period before the pass for
+  // the refresh it wants starts (Pacing::release), and arms a wakeup for the next. Called when a
+  // commit's time becomes known, and by that wakeup. See services/windows.md, Showing a frame at a
+  // time.
+  void releaseTimed();
+  desktop::base::Task wakeTimed();
+
   // Logs each commit that has waited longer than kStaleCommit for its answer, once.
   void noteStaleCommits();
 
@@ -2511,6 +2518,10 @@ private:
   // Wakes a pass for a hidden tab's commit held back by carries().
   desktop::base::Timer hiddenTimer_;
   bool hiddenArmed_ = false;
+  // Wakes releaseTimed for the next commit asking for a time, and when it is armed for.
+  desktop::base::Timer timedTimer_;
+  bool timedArmed_ = false;
+  uint64_t timedDue_ = 0;
 
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
@@ -3358,6 +3369,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         });
   }
   service->setClipboardGate([this, identifier] { return focusedProgram(identifier); });
+  service->setTimed([this] { releaseTimed(); });
   service->setFileCheck([this, identifier](std::vector<std::string> paths, bool write) {
     return offers(identifier, std::move(paths), write);
   });
@@ -3921,6 +3933,7 @@ desktop::ChannelHandle Screen::embedSurface(uint32_t identifier, Payer payer, ui
         executor_, output.scene, *this, [this] { wake(); }, id, std::string());
     service->serveEmbedded();
     service->setPayer(std::move(payer));
+    service->setTimed([this] { releaseTimed(); });
     service->compose(compositionOf(output));
     auto server =
         std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -8063,6 +8076,11 @@ desktop::compositor::WindowService::Composition Screen::compositionOf(const Outp
     composition.named = output.color.named;
     composition.primaries = output.color.primaries;
   }
+  // A mode reports its slowest rate only where it is lit with variable refresh.
+  composition.refreshMillihertz = output.mode.refreshMillihertz;
+  composition.slowestRefreshMillihertz = output.mode.minimumRefreshMillihertz
+                                             ? output.mode.minimumRefreshMillihertz
+                                             : output.mode.refreshMillihertz;
   return composition;
 }
 
@@ -9205,7 +9223,9 @@ void Screen::noteStaleCommits() {
       if (!stale) {
         return;
       }
-      std::string state = stale->held      ? "held for its ready fence"
+      std::string state = (stale->fenced && stale->timed) ? "held for its ready fence and its time"
+                          : stale->fenced                 ? "held for its ready fence"
+                          : stale->timed                  ? "held for its time"
                           : stale->carried ? "carried by pass " + std::to_string(stale->carried) +
                                                  ", which has not been answered"
                                            : "not carried by a pass";
@@ -9221,6 +9241,66 @@ void Screen::noteStaleCommits() {
           output.dark ? "dark" : "lit", onGpu(output) ? "GPU" : "CPU");
     });
   }
+}
+
+void Screen::releaseTimed() {
+  auto now = monotonicNow();
+  uint64_t next = 0;
+  for (auto &entry : windows_) {
+    const auto &pacing = outputAt(entry.placedOn).pacing;
+    services(entry, [&](WindowService &service) {
+      auto due = service.due();
+      if (!due) {
+        return;
+      }
+      auto at = pacing.release(due->target, due->nearest, now);
+      if (at <= now) {
+        service.release();
+      } else {
+        next = next ? std::min(next, at) : at;
+      }
+    });
+  }
+  if (!next || (timedArmed_ && (timedDue_ == next))) {
+    return;
+  }
+
+  // Without a timer, each is shown at once.
+  if (!timedTimer_.valid()) {
+    try {
+      timedTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning(
+          "Could not make the timer for commits asking for a time (%s); they are shown at once.",
+          thrown.what());
+      for (auto &entry : windows_) {
+        services(entry, [](WindowService &service) {
+          if (service.due()) {
+            service.release();
+          }
+        });
+      }
+      return;
+    }
+  }
+
+  // Arming the timer again moves the wakeup already waiting for it.
+  timedDue_ = next;
+  timedTimer_.set(desktop::base::Deadline(std::chrono::microseconds(next)));
+  if (!timedArmed_) {
+    timedArmed_ = true;
+    executor_.spawn(wakeTimed());
+  }
+}
+
+desktop::base::Task Screen::wakeTimed() {
+  auto status = co_await desktop::base::Awaitable(executor_, timedTimer_.handle());
+  timedArmed_ = false;
+  if (status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("Waiting to show a commit at its time failed with %ld.",
+                              static_cast<long>(status));
+  }
+  releaseTimed();
 }
 
 desktop::base::Task Screen::wakeHidden(uint64_t due) {
@@ -11456,6 +11536,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         known->modes = std::move(offered);
         known->mode = mode;
         known->pacing.setRefresh(mode.refreshMillihertz, mode.minimumRefreshMillihertz != 0);
+        composeWindows(*known);
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
         if (auto identity = identityOf(described);
             identity != known->identity || builtIn != known->builtIn) {

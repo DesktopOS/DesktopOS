@@ -498,6 +498,13 @@ fit it there itself, keeping its proportions. It changes with the screen or the 
 client to stop sizing it, as a [preview](../library/ui/files.md#previews) keeps the size
 a person gave it.
 
+It gives the fastest and slowest the window's output refreshes (`refreshMillihertz` and
+`slowestRefreshMillihertz`, in thousandths of a hertz), so a client can pace its drawing to the
+display: equal at a fixed rate, and apart where the output is lit with
+[variable refresh](#coordinates-and-scaling), as seldom as the mode's slowest rate. Both are zero
+where the output reports no rate. Either changing, as when the window moves to another output or
+its display is lit at another mode, is a new configuration.
+
 `acquire(width, height, format)` allocates a buffer in the compositor and returns its ID,
 pageset and stride. `PixelFormat` is opaque `xrgb8888`, the default, or premultiplied
 `argb8888` for a [translucent window](#translucent-windows); `xrgb2101010` is for
@@ -512,8 +519,10 @@ in its pixels; the compositor redraws only that much of the window. A window's f
 and one whose buffer differs in size or scale from the one it replaces, redraws all of it
 whatever the list says. A stale generation or zero scale returns `kInvalid` before
 changing the scene. One commit may be outstanding per window; another returns
-`kNotReady`. The reply identifies replaced buffers that are now safe to reuse, and gives the
-deadline for the next commit; see [Backends](#backends) for when it comes.
+`kNotReady`. The reply identifies replaced buffers that are now safe to reuse, gives the
+deadline for the next commit, and says when the commit before reached the screen; see
+[Backends](#backends) for when it comes and [Showing a frame at a time](#showing-a-frame-at-a-time)
+for the last.
 
 A commit outstanding when its channel closes, as when the program drawing through a
 [`connect`](#buffers-drawn-on-a-gpu) channel ends, no longer holds back the window's other
@@ -598,6 +607,47 @@ have tied the compositor to libgpu's progress page and to futex waits outside it
 The window library passes no fence: its frames are drawn on the CPU before commit. The
 suite's raw-protocol test covers a held commit, its release once signaled and an
 abandoned fence.
+
+### Showing a frame at a time
+
+A commit's answer gives `shown`: when the window's previous commit reached the screen, in
+microseconds on the monotonic clock. On the GPU that is when the display reported the flip that
+showed it; on the CPU, when the driver's flush returned. It is zero where that commit was not
+shown, as for a window off the screen or a dark display, and for a window's first commit. A
+frame's own time comes with the next commit's answer rather than its own, since the GPU path
+answers a commit once its pass is queued, before the frame is on the screen (see
+[Backends](#backends)), and by the next answer every earlier pass has reached it.
+
+A commit may also carry `target`: the earliest it is to be shown, on the same clock, or with
+`relative`, how long after the window's previous commit was shown. The compositor makes the
+checks above at the call, then holds the commit as it holds one for its
+[ready fence](#ready-fences): the previous buffer stays on screen, the commit is the window's
+outstanding one and its buffer cannot be released. A commit may carry both, and enters the scene
+once its fence is set and its time has come. A time more than a second away is taken as a second
+away.
+
+The compositor puts the commit in the scene where the pass for the first refresh at or after the
+target takes it, or with `nearest`, the refresh nearest it (`Pacing::release` in
+[pacing.h](compositor/pacing.h)): halfway between the start of the pass for the refresh before
+that one and the start of the pass for that one, so the time the timer wakes late and the
+prediction moving do not change the refresh it makes. Where nothing predicts refreshes, as on
+the CPU or when nothing has been shown for a while, it enters at its target, or half a period
+before it with `nearest`, and is shown by the next pass. On an output lit with variable refresh
+there are no refreshes to choose among: a pass starts at once and is shown as it is drawn, so
+the commit enters what recent passes cost before the target, and is shown about at it, no sooner
+than the output's fastest rate allows.
+
+A relative time counts from the time the next answer would give. Where the commit before has
+been answered but its frame is not on the screen yet, the commit waits to learn when it gets
+there; after a commit that was not shown, and for a window's first, it counts from when the
+compositor knows that. One timer serves every window, armed for the earliest commit due
+(`Screen::releaseTimed`).
+
+This is what Vulkan's `VK_EXT_present_timing` asks of a window system. The suite's window test
+checks a commit held for its time, for its time and its fence in either order, times counted
+from a frame shown, not yet shown and not shown, and `shown` in each answer; `useWindows`
+checks, through the compositor, that a commit for a time is neither answered nor shown much
+before it.
 
 ### Client frames
 

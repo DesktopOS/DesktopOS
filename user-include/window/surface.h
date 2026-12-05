@@ -15,12 +15,16 @@ extern "C" {
 // GPU.
 typedef struct desktop_window_surface desktop_window_surface;
 
-// A window's configuration, in pixels: its logical size at its scale, which is in 120ths.
+// A window's configuration, in pixels: its logical size at its scale, which is in 120ths; and the
+// fastest and slowest its output refreshes, in thousandths of a hertz, equal at a fixed rate, apart
+// with variable refresh, and both zero where the output reports none.
 typedef struct desktop_window_configuration {
   uint32_t width;
   uint32_t height;
   uint32_t scale;
   uint32_t generation;
+  uint32_t refresh_millihertz;
+  uint32_t slowest_refresh_millihertz;
 } desktop_window_configuration;
 
 // A connection to the window `channel` reaches, made with Window.connect on it. The channel stays
@@ -101,18 +105,40 @@ typedef struct desktop_window_rectangle {
 // The most rectangles a commit passes on as they are; more become the one that bounds them all.
 #define DESKTOP_WINDOW_MOST_DAMAGE 16
 
+// When a commit is to be shown, and when the one before it was. Times are microseconds on the
+// monotonic clock, CLOCK_MONOTONIC's.
+//
+// `target` is the earliest the buffer is to be shown, or with DESKTOP_WINDOW_TIMING_RELATIVE in
+// `flags`, how long after the window's previous commit was shown; zero for as soon as it can be.
+// It is shown at the first refresh at or after that time, or with DESKTOP_WINDOW_TIMING_NEAREST, at
+// the refresh nearest it; with variable refresh, about at it. See Window.commit's `target`.
+//
+// The commit sets `shown`, when the window's previous commit reached the screen, zero where it was
+// not shown, and `deadline`, the latest the next commit can arrive to make the next refresh, zero
+// where nothing predicts one.
+#define DESKTOP_WINDOW_TIMING_RELATIVE 1
+#define DESKTOP_WINDOW_TIMING_NEAREST 2
+typedef struct desktop_window_timing {
+  uint64_t target;
+  uint32_t flags;
+  uint64_t shown;
+  uint64_t deadline;
+} desktop_window_timing;
+
 // Shows a buffer, whose pixels must be finished, drawn at `scale` for configuration `generation`,
 // `width` by `height` pixels, and waits until the compositor has drawn it for the screen, or until
 // it is on the screen where a buffer it replaced may be read until then (see Window.commit). The
 // `damage_count` rectangles in `damage` are where it differs from the buffer the window showed
-// before, clipped to the buffer; with none, all of it does. Up to `capacity` buffers the compositor
-// no longer reads are written to `released`, and how many to `released_count`; a commit releases at
-// most the buffer it replaced. 0 on success, DESKTOP_WINDOW_RECONFIGURED, or -1 if the window has
-// gone or refused it.
+// before, clipped to the buffer; with none, all of it does. `timing`, which may be null, says when
+// it is to be shown and is told when the previous commit was. Up to `capacity` buffers the
+// compositor no longer reads are written to `released`, and how many to `released_count`; a commit
+// releases at most the buffer it replaced. 0 on success, DESKTOP_WINDOW_RECONFIGURED, or -1 if the
+// window has gone or refused it.
 Export int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer,
                                          uint32_t scale, uint32_t generation, uint32_t width,
                                          uint32_t height, const desktop_window_rectangle *damage,
-                                         size_t damage_count, uint32_t *released, size_t capacity,
+                                         size_t damage_count, desktop_window_timing *timing,
+                                         uint32_t *released, size_t capacity,
                                          size_t *released_count);
 
 #ifdef __cplusplus

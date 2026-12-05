@@ -1106,11 +1106,17 @@ interface Window {
   # `color` is the description the window's output prefers, the space it composes in, which a
   # window drawing in it is shown in without conversion (see setColor).
   #
+  # `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
+  # output refreshes, in thousandths of a hertz: equal where it refreshes at a fixed rate, and
+  # apart where it is lit with variable refresh, which shows each frame as it is drawn, as often as
+  # the fastest and as seldom as the slowest. Both zero where the output reports no rate.
+  #
   # Answers immediately if `since` differs from the current generation; otherwise
   # waits for a change. Pass the last received generation to avoid missed updates.
   configure @0 (since :UInt32)
       -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32, fullscreen :Bool,
-          largestWidth :UInt32, largestHeight :UInt32, resized :Bool, color :ColorDescription);
+          largestWidth :UInt32, largestHeight :UInt32, resized :Bool, color :ColorDescription,
+          refreshMillihertz :UInt32, slowestRefreshMillihertz :UInt32);
 
   # Memory to draw into: `width` by `height` pixels in `format`, mapped writable by its holder.
   #
@@ -1160,12 +1166,27 @@ interface Window {
   # first frame to carry a time is the one that showed that input, and the compositor measures from
   # the time to the frame's presentation; see library/trace.md#input-to-photon.
   #
-  # `deadline` is the latest, on the monotonic clock, that the window's next commit can arrive and
-  # still be drawn for the next refresh, so a client can start drawing as late as it dares. A commit
-  # arriving later is shown a refresh after. The time is a prediction from recent passes, and moves
-  # from answer to answer. Zero where the compositor does not pace its passes, as on the CPU, for a
-  # window that is not shown, and while nothing predicts a refresh. See services/windows.md,
-  # Backends.
+  # `target`, when not zero, is the earliest the frame is to be shown, in microseconds on the
+  # monotonic clock, or with `relative`, in microseconds after the window's previous commit was
+  # shown. The compositor holds the commit until the pass that is shown at the first refresh at or
+  # after the target, or with `nearest`, at the refresh nearest it; on an output with variable
+  # refresh, which has no refreshes to choose among, the frame is shown about at the target. Until
+  # then the previous buffer stays on screen and the commit is outstanding, as for `ready`, which it
+  # may be given with. A target more than a second away is taken as a second away. See
+  # services/windows.md, Showing a frame at a time.
+  #
+  # `deadline` is the latest, in microseconds on the monotonic clock, that the window's next commit
+  # can arrive and still be drawn for the next refresh, so a client can start drawing as late as it
+  # dares. A commit arriving later is shown a refresh after. The time is a prediction from recent
+  # passes, and moves from answer to answer. Zero where the compositor does not pace its passes, as
+  # on the CPU, for a window that is not shown, and while nothing predicts a refresh. See
+  # services/windows.md, Backends.
+  #
+  # `shown` is when the window's previous commit reached the screen, in microseconds on the
+  # monotonic clock, as near as the compositor can tell: when the display reported the frame shown,
+  # or on the CPU when its driver finished putting it there. Zero where that commit was not shown,
+  # as for a window off the screen, and for a window's first commit. A frame's own time comes with
+  # the answer to the commit after it, which arrives once that frame is on the screen.
   #
   # `opaqueAround`, for a translucent (argb8888) buffer, says it is translucent only where surfaces
   # embedded in this window are placed beneath it (embed): everywhere else its pixels are drawn as
@@ -1174,8 +1195,9 @@ interface Window {
   # surfaces says so. It applies to this commit's buffer, and is ignored for an opaque one and on an
   # embedded surface's own channel. See services/windows.md, Embedded surfaces.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage),
-             ready :UInt32 $Rpc.handle(event), input :UInt64, opaqueAround :Bool)
-      -> (released :List(UInt32), deadline :UInt64);
+             ready :UInt32 $Rpc.handle(event), input :UInt64, opaqueAround :Bool,
+             target :UInt64, relative :Bool, nearest :Bool)
+      -> (released :List(UInt32), deadline :UInt64, shown :UInt64);
 
   # Events since the last call.
   #

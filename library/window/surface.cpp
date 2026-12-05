@@ -81,6 +81,8 @@ int desktop_window_surface_configuration(desktop_window_surface *surface,
     configuration->width = window::pixelsFor(results.getWidth(), configuration->scale);
     configuration->height = window::pixelsFor(results.getHeight(), configuration->scale);
     configuration->generation = results.getGeneration();
+    configuration->refresh_millihertz = results.getRefreshMillihertz();
+    configuration->slowest_refresh_millihertz = results.getSlowestRefreshMillihertz();
     return 0;
   } catch (const std::exception &) {
     return -1;
@@ -203,7 +205,8 @@ int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buf
 int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer, uint32_t scale,
                                   uint32_t generation, uint32_t width, uint32_t height,
                                   const desktop_window_rectangle *damage, size_t damage_count,
-                                  uint32_t *released, size_t capacity, size_t *released_count) {
+                                  desktop_window_timing *timing, uint32_t *released,
+                                  size_t capacity, size_t *released_count) {
   if (!surface || (damage_count && !damage) || (capacity && !released) || !released_count) {
     return -1;
   }
@@ -221,6 +224,11 @@ int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buff
       list[index].setWidth(rectangles[index].width);
       list[index].setHeight(rectangles[index].height);
     }
+    if (timing) {
+      request.setTarget(timing->target);
+      request.setRelative((timing->flags & DESKTOP_WINDOW_TIMING_RELATIVE) != 0);
+      request.setNearest((timing->flags & DESKTOP_WINDOW_TIMING_NEAREST) != 0);
+    }
     auto answer = request.send().wait();
     if (!answer.ok()) {
       return (answer.status() == SystemCallError::kInvalid) ? DESKTOP_WINDOW_RECONFIGURED : -1;
@@ -229,6 +237,10 @@ int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buff
       if (*released_count < capacity) {
         released[(*released_count)++] = identifier;
       }
+    }
+    if (timing) {
+      timing->shown = answer.results().getShown();
+      timing->deadline = answer.results().getDeadline();
     }
     return 0;
   } catch (const std::exception &) {

@@ -18510,6 +18510,78 @@ static int useWindows() {
       ++failures;
     }
 
+    // The configuration's refresh rates go together, and a commit asking for a time is not shown
+    // before it: where nothing predicts refreshes, as on the CPU, its answer comes no sooner, and
+    // the answer after it says when it was shown, which is no sooner either. Where refreshes are
+    // predicted it enters the scene for the first refresh at or after its time, a margin and half a
+    // period before that refresh, and is answered once drawn, so up to two periods sooner; and the
+    // refresh is predicted, so shown up to a period sooner. See services/windows.md, Showing a
+    // frame at a time.
+    std::string timing;
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      std::string &timing) -> desktop::base::Task {
+      auto configuration = window.configuration();
+      if ((configuration.slowestRefreshMillihertz > configuration.refreshMillihertz) ||
+          ((configuration.refreshMillihertz == 0) !=
+           (configuration.slowestRefreshMillihertz == 0))) {
+        timing = "the configuration's refresh rates do not go together";
+      }
+      uint64_t period = configuration.refreshMillihertz
+                            ? 1'000'000'000ull / configuration.refreshMillihertz
+                            : 16'667;
+      desktop::base::rpc::Client transport(executor, co_await window.connect(),
+                                           desktop::rpc::Window::kInterfaceId);
+      desktop::rpc::Window::Client other(transport);
+      transport.start();
+      auto acquire = other.acquireRequest();
+      acquire.setWidth(configuration.pixelWidth());
+      acquire.setHeight(configuration.pixelHeight());
+      auto acquired = co_await acquire.send();
+      if (!acquired.ok()) {
+        timing = "no buffer to commit at a time";
+        transport.stop();
+        executor.stop();
+        co_return;
+      }
+      desktop::base::Pageset pages{acquired.handles.pages.release()};
+      auto commit = [&](uint64_t target, bool relative) {
+        auto request = other.commitRequest();
+        request.setBuffer(acquired.results().getBuffer());
+        request.setScale(configuration.scale);
+        request.setGeneration(configuration.generation);
+        request.setTarget(target);
+        request.setRelative(relative);
+        return request.send();
+      };
+      auto target = nowMicroseconds() + 100'000;
+      auto absolute = co_await commit(target, false);
+      if (!absolute.ok() || (nowMicroseconds() + 2 * period < target)) {
+        timing = "a commit for a time was answered before it";
+      }
+      auto sent = nowMicroseconds();
+      auto relative = co_await commit(50'000, true);
+      auto shown = relative.ok() ? relative.results().getShown() : 0;
+      if (!relative.ok() || (shown && (shown + period < target))) {
+        timing = "a commit for a time was shown before it";
+      }
+      auto from = (shown ? shown : sent) + 50'000;
+      if (nowMicroseconds() + 2 * period < from) {
+        timing = "a commit for a time after the one before was answered before it";
+      }
+      auto last = co_await commit(0, false);
+      if (!last.ok() ||
+          (last.results().getShown() && (last.results().getShown() + period < from))) {
+        timing = "a commit for a time after the one before was shown before it";
+      }
+      transport.stop();
+      executor.stop();
+    }(executor, window, timing));
+    executor.run();
+    if (!timing.empty()) {
+      debugf("  %s.\n", timing.c_str());
+      ++failures;
+    }
+
     constexpr auto kFilms = 3 * desktop::window::kMaximumEmbedded;
     size_t embedded = 0;
     executor.spawn(embedInTurn(executor, window, kFilms, embedded));

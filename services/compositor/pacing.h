@@ -103,6 +103,7 @@ public:
 
   // A pass cost `cost` from its start until it was submitted and drawn.
   void drew(uint64_t cost) {
+    measured_ = true;
     costs_[next_++ % kWindow] = cost;
     uint64_t peak = 0;
     for (auto recent : costs_) {
@@ -158,6 +159,34 @@ public:
     return next.refresh ? next.start : 0;
   }
 
+  // When a commit that is not to be shown before `target` should enter the scene, as it is at
+  // `now`, so that it is shown at the first refresh at or after the target, or with `nearest`, at
+  // the refresh nearest it. The pass aiming at the refresh before that one starts a margin before
+  // it, and the pass aiming at the one wanted a margin before that, a period later; the commit
+  // enters halfway between, clear of both. With nothing predicting refreshes the commit enters at
+  // the target, and its pass is shown at the refresh after it, or with `nearest` half a period
+  // before it. With variable refresh a pass starts at once and is shown as it is drawn, so the
+  // commit enters what recent passes cost before the target. Never before `now`.
+  uint64_t release(uint64_t target, bool nearest, uint64_t now) const {
+    auto at = target;
+    if (variable_) {
+      at = target - std::min(target, cost());
+    } else if (refresh_ && (now >= refresh_) && (now - refresh_ <= kTrusted)) {
+      auto aim = nearest ? target - std::min(target, period_ / 2) : target;
+      if (aim <= refresh_) {
+        return now;
+      }
+      auto refresh = refresh_ + (aim - refresh_ + period_ - 1) / period_ * period_;
+      at = refresh - std::min(refresh, margin_ + period_ / 2);
+    } else if (nearest) {
+      at = target - std::min(target, period_ / 2);
+    }
+    return std::max(at, now);
+  }
+
+  // What recent passes cost at most from their start until they were drawn, or zero before any.
+  uint64_t cost() const { return (measured_ && margin_ > kGuard) ? margin_ - kGuard : 0; }
+
   uint64_t margin() const { return margin_; }
 
 private:
@@ -165,6 +194,7 @@ private:
   bool variable_ = false;
   uint64_t refresh_ = 0;
   uint64_t margin_ = kInitialMargin;
+  bool measured_ = false;
   std::array<uint64_t, kWindow> costs_{};
   size_t next_ = 0;
   uint32_t quiet_ = 0;

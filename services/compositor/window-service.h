@@ -612,28 +612,36 @@ public:
     sk_sp<SkColorSpace> preferred;
     std::optional<desktop::display::color::Named> named = desktop::display::color::Named::kSrgb;
     desktop::display::color::Primaries primaries = desktop::display::color::kSrgb;
+    // The fastest and slowest the output refreshes, in thousandths of a hertz, as configure reports
+    // them.
+    uint32_t refreshMillihertz = 0;
+    uint32_t slowestRefreshMillihertz = 0;
   };
 
-  // The window's output composes as `composition` says. A change of what it prefers is a new
-  // configuration, and a window drawing in the preferred space is drawn in the new one.
+  // The window's output composes as `composition` says. A change of what it prefers or how fast it
+  // refreshes is a new configuration, and a window drawing in the preferred space is drawn in the
+  // new one.
   void compose(Composition composition) {
     auto preferredChanged = !sameSpace(composition.preferred, composition_.preferred) ||
                             (composition.named != composition_.named) ||
                             (composition.primaries != composition_.primaries);
     auto spaceChanged = !sameSpace(composition.space, composition_.space);
-    if (!preferredChanged && !spaceChanged) {
+    auto refreshChanged =
+        (composition.refreshMillihertz != composition_.refreshMillihertz) ||
+        (composition.slowestRefreshMillihertz != composition_.slowestRefreshMillihertz);
+    if (!preferredChanged && !spaceChanged && !refreshChanged) {
       return;
     }
     composition_ = std::move(composition);
     if (colorPreferred_ && preferredChanged) {
       color_ = composition_.preferred;
     }
-    if (const auto *buffer = find(showing_)) {
+    if (const auto *buffer = find(showing_); buffer && (preferredChanged || spaceChanged)) {
       scene_->show(identifier_, sceneBuffer(buffer->memory));
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
       wake_();
     }
-    if (preferredChanged) {
+    if (preferredChanged || refreshChanged) {
       ++generation_;
       auto waiting = std::move(configuring_);
       configuring_.clear();
@@ -699,10 +707,10 @@ public:
 
   // Marks the commits whose damage pass `pass` of output `output` has taken, which no earlier pass
   // carried. A commit arriving afterward belongs to a later pass; answering it with this one would
-  // answer it before its frame is drawn. A commit waiting for its ready fence is not in the scene
-  // yet, so no pass carries it. Each output counts its passes from 1, and answers only the commits
-  // its own passes carried, so a window moving to another output is answered for what it committed
-  // before as the output that drew it reaches the screen.
+  // answer it before its frame is drawn. A commit waiting for its ready fence or its time is not in
+  // the scene yet, so no pass carries it. Each output counts its passes from 1, and answers only
+  // the commits its own passes carried, so a window moving to another output is answered for what
+  // it committed before as the output that drew it reaches the screen.
   void carry(uint32_t output, uint64_t pass) {
     for (auto &pending : committing_) {
       if (!pending.carried && !pending.held) {
@@ -732,8 +740,9 @@ public:
     std::chrono::milliseconds waited;
     // The pass that carried it, or zero for none yet.
     uint64_t carried;
-    // Waiting for its ready fence; its channel has closed.
-    bool held;
+    // Waiting for its ready fence; for its time; its channel has closed.
+    bool fenced;
+    bool timed;
     bool abandoned;
   };
 
@@ -744,11 +753,46 @@ public:
       if (!pending.reported && (now - pending.since > limit)) {
         pending.reported = true;
         return Stale{std::chrono::duration_cast<std::chrono::milliseconds>(now - pending.since),
-                     pending.carried, pending.held, pending.abandoned};
+                     pending.carried, pending.fenced, pending.timed, pending.abandoned};
       }
     }
     return std::nullopt;
   }
+
+  // When the window's commit waiting for its time is to be shown, in microseconds on the monotonic
+  // clock, and whether at the refresh nearest that time rather than the first at or after it. None
+  // while there is no such commit, or while its time counts from a frame not yet shown.
+  struct Due {
+    uint64_t target;
+    bool nearest;
+  };
+  std::optional<Due> due() const {
+    for (const auto &pending : committing_) {
+      if (pending.timed && pending.target) {
+        return Due{pending.target, pending.nearest};
+      }
+    }
+    return std::nullopt;
+  }
+
+  // The commit waiting for its time enters the scene, or once its ready fence is, if it is still
+  // waiting for that.
+  void release() {
+    for (auto &pending : committing_) {
+      if (pending.timed && pending.target) {
+        pending.timed = false;
+        if (!pending.fenced) {
+          pending.held = false;
+          show(pending);
+        }
+        return;
+      }
+    }
+  }
+
+  // Called when a commit's time becomes known, so the caller can release it when that time comes
+  // (due, release). Without one, a commit asking for a time is shown at once.
+  void setTimed(std::function<void()> timed) { timed_ = std::move(timed); }
 
   // Asks the client to close, once. A request, not an order: the window belongs to the client until
   // its channel closes, and nothing forces an unresponsive client. A client that ignores it keeps
@@ -833,11 +877,11 @@ public:
   // A channel from connect, or an embedded surface's, has closed: the calls it left waiting for a
   // configuration, input or an automation channel, which nothing would answer, go now, so its
   // server can become idle (base::rpc::Server::idle) and be reaped; and the buffers it acquired or
-  // attached go now, or once nothing shows them. A commit of its still held for its ready fence
-  // goes too, never shown. One already shown is answered by the pass that carries it, as anyone's
-  // is, which keeps the buffer it replaced until nothing reads it; but it no longer holds back the
-  // window's other channels, so a program that ended mid-commit cannot leave the window refusing
-  // every commit until a pass comes.
+  // attached go now, or once nothing shows them. A commit of its still held for its ready fence or
+  // its time goes too, never shown. One already shown is answered by the pass that carries it, as
+  // anyone's is, which keeps the buffer it replaced until nothing reads it; but it no longer holds
+  // back the window's other channels, so a program that ended mid-commit cannot leave the window
+  // refusing every commit until a pass comes.
   void disconnected(const desktop::base::rpc::Server *channel) {
     auto from = [channel](const auto &context) { return context.replyTarget().server == channel; };
     std::erase_if(configuring_, from);
@@ -849,7 +893,9 @@ public:
       if (!from(pending->context)) {
         ++pending;
       } else if (pending->held) {
-        dropFence();
+        if (pending->fenced) {
+          dropFence();
+        }
         pending = committing_.erase(pending);
       } else {
         pending->abandoned = true;
@@ -873,18 +919,29 @@ public:
 
   // The passes up to `pass` of output `output` reached the display at `at`, or zero if this
   // window's frames were not shown. Answers the commits they carried that composed() did not, with
-  // `deadline`.
+  // `deadline`. Each commit's time is kept for the answer to the one after it, which composed()
+  // gives no sooner than this, since a pass that answers early starts once every earlier one is on
+  // the screen.
   //
   // The first frame carrying an input time newer than any before it is the one that showed that
   // input, so it is measured, from the input reaching the machine to the frame reaching the
   // display, as a ui span named "input to photon". See library/trace.md#input-to-photon.
   void presented(uint32_t output, uint64_t pass, uint64_t at, uint64_t deadline = 0) {
+    auto shown = [&](const Answered &frame) {
+      if (frame.output == output && frame.pass <= pass && frame.serial > shownSerial_) {
+        shownSerial_ = frame.serial;
+        shownAt_ = at;
+      }
+    };
+    // Those composed() answered first, so the commits answered now are told when they were shown.
+    std::ranges::for_each(answered_, shown);
     answerCarried(output, pass, deadline);
     for (auto frame = answered_.begin(); frame != answered_.end();) {
       if (frame->output != output || frame->pass > pass) {
         ++frame;
         continue;
       }
+      shown(*frame);
       if (at && (frame->input > measured_) && (frame->input <= at)) {
         measured_ = frame->input;
         desktop::base::traceInterval(desktop::TraceCategory::kUi, "input to photon", frame->input,
@@ -892,6 +949,7 @@ public:
       }
       frame = answered_.erase(frame);
     }
+    timeFromShown();
     sweep();
   }
 
@@ -1889,32 +1947,69 @@ public:
 
     Pending pending{std::move(context), wanted};
     pending.since = desktop::base::MonotonicClock::now();
+    pending.serial = ++serial_;
 
     // A fence already ready, as one whose producer finished before committing, is no fence.
     if (pending.context.paramHandles.ready.valid()) {
       desktop::base::Event ready(pending.context.paramHandles.ready.take());
       if (!(ready.signals() & window::kFrameReady)) {
-        pending.held = true;
+        pending.held = pending.fenced = true;
         fence_ = std::make_shared<Fence>(std::move(ready), this);
         executor_.spawn(awaitReady(executor_, fence_));
       }
     }
 
+    // A time counted from the frame before is known once that frame is shown, unless there is none
+    // to wait for: this is the window's first commit, or the one before it was never shown.
+    auto target = pending.context.params().getTarget();
+    if (target && timed_) {
+      pending.held = pending.timed = true;
+      pending.nearest = pending.context.params().getNearest();
+      if (!pending.context.params().getRelative()) {
+        pending.target = std::min(target, microsecondsNow() + kFurthestTarget);
+      } else {
+        pending.after = std::min(target, kFurthestTarget);
+        auto before = pending.serial - 1;
+        auto waits =
+            std::ranges::any_of(
+                answered_, [before](const Answered &frame) { return frame.serial == before; }) ||
+            std::ranges::any_of(
+                committing_, [before](const Pending &earlier) { return earlier.serial == before; });
+        if (!waits) {
+          auto from = (shownSerial_ == before && shownAt_) ? shownAt_ : microsecondsNow();
+          pending.target = std::min(from + pending.after, microsecondsNow() + kFurthestTarget);
+        }
+      }
+    }
+
     committing_.push_back(std::move(pending));
-    if (!committing_.back().held) {
-      show(committing_.back());
+    auto &added = committing_.back();
+    if (!added.held) {
+      show(added);
+    } else if (added.timed && added.target) {
+      timed_();
     }
     co_return;
   }
 
 private:
-  // A commit answered before its pass reached the display: the pass, and the input time it
-  // carried, which presented() measures.
+  // A commit answered before its pass reached the display: the pass, the input time it carried,
+  // which presented() measures, and the commit's number.
   struct Answered {
     uint32_t output;
     uint64_t pass;
     uint64_t input;
+    uint64_t serial;
   };
+
+  // How far ahead a commit may ask to be shown; one asking for later is shown this far ahead.
+  static constexpr uint64_t kFurthestTarget = 1'000'000;
+
+  static uint64_t microsecondsNow() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     desktop::base::MonotonicClock::now().time_since_epoch())
+                                     .count());
+  }
 
   struct Pending {
     CommitContext context;
@@ -1923,14 +2018,39 @@ private:
     // The pass that carried it, or zero before one has, and its output.
     uint64_t carried = 0;
     uint32_t output = 0;
-    // Waiting for its ready fence, and not yet shown.
+    // Not yet shown: waiting for its ready fence, for its time, or both.
     bool held = false;
+    bool fenced = false;
+    bool timed = false;
+    // When a commit waiting for its time is to be shown, in microseconds on the monotonic clock,
+    // and whether at the refresh nearest it; zero while that counts from when the commit before was
+    // shown, which is not yet known, and `after` is how long after that.
+    uint64_t target = 0;
+    uint64_t after = 0;
+    bool nearest = false;
     // Its channel has closed, and it no longer holds back another commit (disconnected).
     bool abandoned = false;
     // When it arrived, and whether takeStale has reported it.
     desktop::base::Deadline since;
     bool reported = false;
+    // The window's commits are numbered from 1 as they arrive, so its answer can say when the one
+    // before it was shown.
+    uint64_t serial = 0;
   };
+
+  // A commit waiting for a time counted from when the one before it was shown learns that time,
+  // or now, if that one was not shown.
+  void timeFromShown() {
+    for (auto &pending : committing_) {
+      if (pending.timed && !pending.target && (pending.serial == shownSerial_ + 1)) {
+        auto now = microsecondsNow();
+        pending.target =
+            std::min((shownAt_ ? shownAt_ : now) + pending.after, now + kFurthestTarget);
+        timed_();
+        return;
+      }
+    }
+  }
 
   // Stops waiting for the held commit's fence, as the window does when it goes.
   void dropFence() {
@@ -1968,25 +2088,28 @@ private:
     }
   }
 
-  // Ends the wait for the held commit's fence: shows it, or fails it when the producer went away
-  // without saying its buffer was drawn.
+  // Ends the wait for the held commit's fence: shows it, unless it is still waiting for its time,
+  // or fails it when the producer went away without saying its buffer was drawn.
   void settle(bool ready) {
     fence_.reset();
 
-    auto held =
-        std::ranges::find_if(committing_, [](const Pending &pending) { return pending.held; });
-    if (held == committing_.end()) {
+    auto fenced =
+        std::ranges::find_if(committing_, [](const Pending &pending) { return pending.fenced; });
+    if (fenced == committing_.end()) {
       return;
     }
 
     if (!ready) {
-      held->context.fail(desktop::SystemCallError::kPeerClosed);
-      committing_.erase(held);
+      fenced->context.fail(desktop::SystemCallError::kPeerClosed);
+      committing_.erase(fenced);
       return;
     }
 
-    held->held = false;
-    show(*held);
+    fenced->fenced = false;
+    if (!fenced->timed) {
+      fenced->held = false;
+      show(*fenced);
+    }
   }
 
   // Answers the commits carried by passes of `output` up to `pass`, giving back the buffers they
@@ -2004,8 +2127,9 @@ private:
         released.set(index, pending->released[index]);
       }
       pending->context.results().setDeadline(deadline);
-      answered_.push_back(
-          {pending->output, pending->carried, pending->context.params().getInput()});
+      pending->context.results().setShown((shownSerial_ + 1 == pending->serial) ? shownAt_ : 0);
+      answered_.push_back({pending->output, pending->carried, pending->context.params().getInput(),
+                           pending->serial});
 
       pending->context.reply();
       pending = committing_.erase(pending);
@@ -2077,7 +2201,7 @@ private:
   }
 
   // Whether a buffer must stay: displayed, about to be displayed by a commit waiting for its ready
-  // fence, or replaced by a commit not yet answered, so possibly still read.
+  // fence or its time, or replaced by a commit not yet answered, so possibly still read.
   bool inUse(uint32_t identifier) const {
     if (identifier == showing_) {
       return true;
@@ -2221,6 +2345,8 @@ private:
     context.results().setLargestWidth(bounds_.largestWidth);
     context.results().setLargestHeight(bounds_.largestHeight);
     context.results().setResized(bounds_.resized);
+    context.results().setRefreshMillihertz(composition_.refreshMillihertz);
+    context.results().setSlowestRefreshMillihertz(composition_.slowestRefreshMillihertz);
     // What the output prefers, by name or chromaticities, with sRGB's curve.
     auto described = context.results().initColor().initDescribed();
     if (composition_.named) {
@@ -2401,6 +2527,13 @@ private:
   uint64_t measured_ = 0;
   // The held commit's fence, while one is awaited.
   std::shared_ptr<Fence> fence_;
+  // Told when a commit's time is known (setTimed).
+  std::function<void()> timed_;
+  // The last commit's number, and the newest whose pass reached the display, with when, or zero
+  // if it was not shown.
+  uint64_t serial_ = 0;
+  uint64_t shownSerial_ = 0;
+  uint64_t shownAt_ = 0;
 
   std::deque<desktop::compositor::Event> input_;
   std::vector<InputContext> reading_;

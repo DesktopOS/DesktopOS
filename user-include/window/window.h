@@ -233,8 +233,12 @@ struct DragIcon {
 //
 // `colorPrimaries` are those of the space the window's output composes in, with sRGB's curve:
 // pixels drawn in it and described as Color::kPreferred (Window::setColor) are shown as they are,
-// and others are converted into it. sRGB's where the output composes in sRGB. See Window.configure
-// in services/compositor/window.capnp.
+// and others are converted into it. sRGB's where the output composes in sRGB.
+//
+// `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
+// output refreshes, in thousandths of a hertz: equal at a fixed rate, apart with variable refresh,
+// and both zero where the output reports none. See Window.configure in
+// services/compositor/window.capnp.
 struct Configuration {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -245,6 +249,8 @@ struct Configuration {
   uint32_t largestHeight = 0;
   bool resized = false;
   display::color::Primaries colorPrimaries = display::color::kSrgb;
+  uint32_t refreshMillihertz = 0;
+  uint32_t slowestRefreshMillihertz = 0;
 
   uint32_t pixelWidth() const { return pixelsFor(width, scale); }
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }
@@ -743,6 +749,11 @@ public:
   // Window.commit.
   uint64_t deadline() const { return deadline_; }
 
+  // When the frame before the last one committed reached the screen, in microseconds on the
+  // monotonic clock, as the last commit's answer said, or zero where it was not shown. A frame's
+  // own time comes with the next commit's answer. See Window.commit.
+  uint64_t shown() const { return shown_; }
+
   // Updates configuration without allocating buffers or invalidating held memory.
   base::Async<bool> reconfigured();
   base::Async<bool> input(std::vector<Event> &into);
@@ -768,9 +779,10 @@ private:
   std::vector<std::shared_ptr<Frame::Storage>> buffers_;
   // Commits presented on this connection, numbering them for Frame::age.
   uint64_t commits_ = 0;
-  // The newest input time input() returned, and the last commit's deadline.
+  // The newest input time input() returned, and the last commit's deadline and shown time.
   uint64_t input_ = 0;
   uint64_t deadline_ = 0;
+  uint64_t shown_ = 0;
   bool acquiring_ = false;
   bool stopped_ = false;
   bool translucent_ = false;
