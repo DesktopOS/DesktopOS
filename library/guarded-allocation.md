@@ -49,6 +49,21 @@ The summary's `description` says the same, and the text report has it all
 ([the log](../services/crashreporter.md#the-log)). A double free, which faults in the allocator
 rather than in the program, is reported the same way.
 
+### Overflows only QEMU's TCG makes
+
+On x86_64 under QEMU's TCG, an overflow by up to 12 bytes past an allocation's end may be the
+emulator's. TCG gives the scalar FMA instructions (`vfmadd132ss` and the rest of
+`vf[n]m{add,sub}{132,213,231}s{s,d}`) a 16-byte memory operand where a processor reads 4 or 8
+bytes, so one that reads the last float or double of a sampled allocation runs onto the
+inaccessible page. The report names a buffer overflow, and the faulting instruction is one of
+these. HVF and KVM run the instruction on the processor and see no fault.
+
+On 2026-12-05, under QEMU 11.1.4, a read of the last 4 bytes of a page before an unmapped one
+faulted with `vfmsub132ss` and not with `vmovss` or `vaddss`. QEMU's master decodes these
+instructions the same way (`target/i386/tcg/decode-new.c.inc`, read on 2026-12-05). The overflow
+the suite's `usePreviews` once reported in PDFium's `CPDF_ProgressiveRenderer::Continue` was this:
+a `vfmsub132ss` reading a page's transform matrix from a one-element vector.
+
 ## What it costs
 
 Sampling costs a thread-local counter on every allocation and one address comparison on every free.
