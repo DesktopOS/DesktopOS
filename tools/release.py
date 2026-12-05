@@ -9,17 +9,26 @@ Both architectures' production media are built, as tools/run.py builds them, and
 rather than out/, where runs change the data volume. They are checked with tools/releasecheck.py before anything is
 packaged, and the release is refused if it finds anything. The release is:
 
-    DesktopOS-<name>-x86_64.img.xz     the PC's boot stick, Desktop.usb: written to a USB stick, it boots a PC through
-                                       its UEFI firmware, with Secure Boot off; run-x86_64.sh boots it in QEMU
-    run-x86_64.sh                      that QEMU command, which looks for QEMU's UEFI firmware where it is installed
-    DesktopOS-<name>-aarch64.tar.xz    the virt board's kernel, boot archive and volumes, and run.sh, which boots them
-                                       in QEMU
+    DesktopOS-<name>-x86_64.img.xz      the PC's boot stick, Desktop.usb: written to a USB stick, it boots a PC through
+                                        its UEFI firmware, with Secure Boot off
+    DesktopOS-<name>-x86_64-vm.tar.xz   the same disk as a virtual machine's, DesktopOS.qcow2, and run.sh, which boots
+                                        it in QEMU with virtio devices
+    DesktopOS-<name>-aarch64.zip        DesktopOS.utm, a virtual machine UTM opens on an Apple silicon Mac, and run.sh,
+                                        which boots the same files in QEMU on the virt board
     SHA256SUMS
 
-The QEMU commands are the build's own, without the display and stop-at-exit options tools/run.py uses, and with an
-accelerator chosen where the script runs: HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG.
-run-x86_64.sh takes the firmware QEMU installs with itself, as Homebrew's QEMU does, or else a Linux distribution's
-OVMF package at its usual path; only Homebrew's has been tried.
+Each disk's data volume takes the rest of the disk at its first boot (services/storage.md#a-first-boot): the stick it
+is written to, and the virtual machines' 64 GiB disks, which the qcow2 images hold sparsely.
+
+The QEMU commands are the build's own for its one-disk virtio machine (qemu-command-disk.txt), with 4 GiB of memory,
+without the display and stop-at-exit options tools/run.py uses, and with an accelerator chosen where the script runs:
+HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG. The x86_64 script takes the UEFI firmware QEMU
+installs with itself, as Homebrew's QEMU does, or else a Linux distribution's OVMF package at its usual path; only
+Homebrew's has been tried. `run.sh --gpu` there gives the guest a Venus GPU, for Linux with virglrenderer 1.0 and
+kernel 6.13 or later, and has not been tried. The aarch64 script needs QEMU 11.0 or later, whose virt board takes
+msi=gicv2m, which gives its PCI devices message interrupts under HVF; the UTM bundle has no PCI devices
+(tools/utm_bundle.py). Making the qcow2 images needs qemu-img, which Homebrew's QEMU has.
+
 Archives hold no owner, permissions beyond 644 and 755, or time but the commit's, and no macOS metadata."""
 
 from __future__ import annotations
@@ -32,20 +41,33 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
+import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import releasecheck
 import run
+import utm_bundle
 from layout import OUT, ROOT, build_directory, target
 
 MODE = "production"
 
-# What each architecture's release holds, by the name the build gives the mode's file and the name it is released as.
-X86_64_IMAGE = "Desktop.usb"
-AARCH64_FILES = ["Kernel.img", "Boot.img", "Boot.disk", "Desktop.img", "Data.img"]
+# What each architecture's release is made from, by the name the build gives the mode's file. On the PC the virtual
+# machine's disk is the stick's.
+X86_64_DISK = "Desktop.usb"
+AARCH64_KERNEL = "Kernel.img"
+AARCH64_INITRD = "Boot.img"
+AARCH64_DISK = "Desktop.disk"
+
+# A virtual machine's disk, as qemu-img sizes it, of which its data volume takes what the system does not at its first
+# boot; and the memory the scripts give the machine, in MiB.
+VM_DISK_SIZE = "64G"
+VM_MEMORY = "4096"
 
 # GitHub refuses a release asset of 2 GiB or more.
 ASSET_LIMIT = 2 << 30
@@ -142,46 +164,71 @@ def accelerator(native: str, linux: str, choose_cpu: bool) -> str:
     )
 
 
+def with_memory(command: list[str]) -> list[str]:
+    """`command` with the machine's memory VM_MEMORY."""
+    if command.count("-m") != 1:
+        raise SystemExit("release: the build's QEMU command does not set the memory once")
+    result = list(command)
+    result[result.index("-m") + 1] = VM_MEMORY
+    return result
+
+
 def aarch64_script(build: str) -> str:
-    command = released_command(os.path.join(build, "qemu-command.txt"))
+    command = with_memory(released_command(os.path.join(build, "qemu-command-disk.txt")))
     command = replace_once(command, r"\baccel=\w+", "accel=@ACCEL@")
     command = replace_once(command, r"^host$", "@CPU@")
+    command = replace_once(command, r"^Kernel\.img$", f"DesktopOS.utm/Data/{utm_bundle.KERNEL}")
+    command = replace_once(command, r"^Boot\.img$", f"DesktopOS.utm/Data/{utm_bundle.INITRD}")
+    command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
     return (
         "#!/bin/sh\n"
-        "# Boots DesktopOS on QEMU's arm64 virt board, from the files beside this script. Needs qemu-system-aarch64\n"
-        "# on PATH. The console is this terminal; the desktop is QEMU's window.\n"
+        "# Boots DesktopOS on QEMU's arm64 virt board, from the files of the UTM virtual machine beside this\n"
+        "# script. Needs qemu-system-aarch64 on PATH, of a version whose virt board takes msi=gicv2m (QEMU 11.0\n"
+        "# or later). The console is this terminal; the desktop is QEMU's window. Its disk is the virtual\n"
+        "# machine's, so the two share one data volume; run one at a time.\n"
         "#\n"
         "#     ./run.sh [QEMU OPTION ...]     the options are added to QEMU's, such as -display none\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
+        f"disk=DesktopOS.utm/Data/{utm_bundle.DISK}\n"
         + accelerator("Darwin-arm64", "aarch64", choose_cpu=True)
         + "exec "
-        + shell_command(command, {"@ACCEL@": "accel", "@CPU@": "cpu"})
+        + shell_command(command, {"@ACCEL@": "accel", "@CPU@": "cpu", "@DISK@": "disk"})
         + ' "$@"\n'
     )
 
 
-def x86_64_script(build: str, image: str) -> str:
-    command = released_command(os.path.join(build, "qemu-command-usb.txt"))
-    command = replace_once(command, r"^q35$", "q35,accel=@ACCEL@")
+def x86_64_vm_script(build: str) -> str:
+    built = with_memory(released_command(os.path.join(build, "qemu-command-disk.txt")))
+    # The build's display device, which --gpu replaces.
+    gpu = next((argument for argument in built if argument.startswith("virtio-gpu-pci")), "")
+    venus = gpu.replace("virtio-gpu-pci", "virtio-gpu-gl-pci", 1) + ",hostmem=4G,blob=true,venus=true"
+    command = replace_once(built, r"^q35(,|$)", r"q35,accel=@ACCEL@\1")
     command = replace_once(command, r"file=[^,]*edk2-x86_64-code\.fd", "file=@CODE@")
     command = replace_once(command, r"file=Uefi-vars\.fd", "file=@VARS@")
-    command = replace_once(command, r"filename=Desktop\.usb", "filename=@IMAGE@")
+    command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
+    command = replace_once(command, r"^virtio-gpu-pci\b.*", "@GPU@")
     return (
         "#!/bin/sh\n"
-        "# Boots DesktopOS's PC boot stick in QEMU, as a USB stick on a PC with UEFI firmware. Needs\n"
-        "# qemu-system-x86_64 on PATH and QEMU's edk2 firmware, which this looks for where QEMU keeps its data,\n"
-        "# or OVMF_CODE and OVMF_VARS naming the firmware and its variable store's template. The firmware's\n"
-        "# variables are kept beside the image. The console is this terminal; the desktop is QEMU's window.\n"
+        "# Boots DesktopOS on a PC in QEMU, from DesktopOS.qcow2 beside this script, with virtio devices and UEFI\n"
+        "# firmware. Needs qemu-system-x86_64 on PATH and QEMU's edk2 firmware, which this looks for where QEMU\n"
+        "# keeps its data, or OVMF_CODE and OVMF_VARS naming the firmware and its variable store's template. The\n"
+        "# firmware's variables are kept beside the disk. The console is this terminal; the desktop is QEMU's window.\n"
         "#\n"
-        f"#     ./run-x86_64.sh [IMAGE] [QEMU OPTION ...]     IMAGE is {image} beside this script unless\n"
-        "#                                                   named; the options are added to QEMU's\n"
+        "#     ./run.sh [--gpu] [QEMU OPTION ...]     the options are added to QEMU's\n"
+        "#\n"
+        "# --gpu gives the guest a GPU that passes Vulkan to the host's through Venus, shown in a GTK window\n"
+        "# drawn with OpenGL: for Linux with a kernel of 6.13 or later and QEMU built with virglrenderer 1.0 or\n"
+        "# later. Without it the guest draws its desktop with the CPU.\n"
         "set -e\n"
-        f'image="$(dirname "$0")/{image}"\n'
-        'case "${1:-}" in\n'
-        "  ''|-*) ;;\n"
-        "  *) image=$1; shift ;;\n"
-        "esac\n"
+        'cd "$(dirname "$0")"\n'
+        f"disk=DesktopOS.qcow2\n"
+        f"gpu={shlex.quote(gpu)}\n"
+        'if [ "${1:-}" = --gpu ]; then\n'
+        f"  gpu={shlex.quote(venus)}\n"
+        "  shift\n"
+        '  set -- -display gtk,gl=on "$@"\n'
+        "fi\n"
         "code=${OVMF_CODE:-}\n"
         "template=${OVMF_VARS:-}\n"
         'if [ -z "$code" ]; then\n'
@@ -200,14 +247,32 @@ def x86_64_script(build: str, image: str) -> str:
         '  echo "No UEFI firmware for QEMU was found; name it with OVMF_CODE and OVMF_VARS." >&2\n'
         "  exit 1\n"
         "fi\n"
-        "vars=${image%.img}-vars.fd\n"
+        "vars=DesktopOS-vars.fd\n"
         '[ -f "$vars" ] || cp "$template" "$vars"\n'
         # The build's processor model, which every accelerator offers.
         + accelerator("Darwin-x86_64", "x86_64", choose_cpu=False)
         + "exec "
-        + shell_command(command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@IMAGE@": "image"})
+        + shell_command(
+            command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@DISK@": "disk", "@GPU@": "gpu"}
+        )
         + ' "$@"\n'
     )
+
+
+def qemu_img(build: str) -> str:
+    """qemu-img beside the QEMU the build found, or else on PATH."""
+    with open(os.path.join(build, "qemu-command-disk.txt"), encoding="utf-8") as source:
+        beside = os.path.join(os.path.dirname(source.readline().strip()), "qemu-img")
+    found = beside if os.access(beside, os.X_OK) else shutil.which("qemu-img")
+    if not found:
+        raise SystemExit("release: qemu-img is needed to make the virtual machines' disks; Homebrew's QEMU has it.")
+    return found
+
+
+def make_qcow2(tool: str, source: str, destination: str) -> None:
+    """`source`, a raw disk, as a qcow2 image of VM_DISK_SIZE, which holds only the clusters the disk uses."""
+    subprocess.run([tool, "convert", "-q", "-f", "raw", "-O", "qcow2", source, destination], check=True)
+    subprocess.run([tool, "resize", "-q", "-f", "qcow2", destination, VM_DISK_SIZE], check=True)
 
 
 def compress(source: str, destination: str) -> None:
@@ -238,6 +303,35 @@ def package_tar(destination: str, folder: str, files: list[tuple[str, str]], scr
                 archive.addfile(tar_entry(f"{folder}/{name}", os.path.getsize(path), False, when), source)
 
 
+def zip_entry(name: str, executable: bool, when: int) -> zipfile.ZipInfo:
+    # A zip's own times are local and from 1980. The commit's, read as UTC, says no more about where it was made; the
+    # extended timestamp field, which unzip reads in its place but the Finder does not, gives the time itself.
+    entry = zipfile.ZipInfo(name, time.gmtime(max(when, 315532800))[:6])
+    entry.extra = struct.pack("<HHBl", 0x5455, 5, 1, when)
+    entry.create_system = 3
+    mode = 0o40755 if name.endswith("/") else (0o100755 if executable else 0o100644)
+    entry.external_attr = mode << 16
+    entry.compress_type = zipfile.ZIP_STORED if name.endswith("/") else zipfile.ZIP_DEFLATED
+    return entry
+
+
+def package_zip(destination: str, folder: str, entries: list[tuple[str, str | bytes]], script: str, when: int) -> None:
+    """A zip of `entries`, (name, path or contents) pairs, and run.sh, in a folder named `folder`, with an entry for
+    each directory, as the Finder's Archive Utility makes them."""
+    with zipfile.ZipFile(destination, "w", compresslevel=9) as archive:
+        directories = sorted({f"{folder}/{os.path.dirname(name)}/".replace("//", "/") for name, _ in entries})
+        for directory in [f"{folder}/", *(each for each in directories if each != f"{folder}/")]:
+            archive.writestr(zip_entry(directory, False, when), b"")
+        archive.writestr(zip_entry(f"{folder}/run.sh", True, when), script.encode())
+        for name, content in entries:
+            entry = zip_entry(f"{folder}/{name}", False, when)
+            if isinstance(content, bytes):
+                archive.writestr(entry, content)
+                continue
+            with open(content, "rb") as source, archive.open(entry, "w", force_zip64=True) as writer:
+                shutil.copyfileobj(source, writer, 16 << 20)
+
+
 def sha256(path: str) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as source:
@@ -257,25 +351,28 @@ def main() -> int:
     when = int(git("log", "-1", "--format=%ct", "HEAD"))
 
     if not options.no_build:
-        run.prepare(MODE, "x86_64", X86_64_IMAGE)
-        run.prepare(MODE, "aarch64")
+        run.prepare(MODE, "x86_64", "Desktop.disk")
+        run.prepare(MODE, "aarch64", "Desktop.disk")
     # The build reads only tracked files, but one that changed while it ran would not be the commit's.
     require_clean()
 
     x86_64 = build_directory("x86_64")
     aarch64 = build_directory("aarch64")
-    usb = os.path.join(x86_64, target(MODE, X86_64_IMAGE))
-    files = [(each, os.path.join(aarch64, target(MODE, each))) for each in AARCH64_FILES]
-    missing = [path for path in [usb, *(path for _, path in files)] if not os.path.exists(path)]
+    usb = os.path.join(x86_64, target(MODE, X86_64_DISK))
+    kernel, initrd, disk = (
+        os.path.join(aarch64, target(MODE, each)) for each in (AARCH64_KERNEL, AARCH64_INITRD, AARCH64_DISK)
+    )
+    missing = [path for path in (usb, kernel, initrd, disk) if not os.path.exists(path)]
     if missing:
         raise SystemExit("release: the build has not made " + ", ".join(os.path.relpath(p, ROOT) for p in missing))
 
-    image = f"DesktopOS-{name}-x86_64.img"
-    scripts = {"run-x86_64.sh": x86_64_script(x86_64, image), "run.sh": aarch64_script(aarch64)}
+    machine = f"DesktopOS {name}"
+    configuration = utm_bundle.plist(machine)
+    scripts = {"x86_64-vm/run.sh": x86_64_vm_script(x86_64), "aarch64/run.sh": aarch64_script(aarch64)}
     print("Checking the media for anything that names this machine.", flush=True)
     checks = releasecheck.rules()
-    found = releasecheck.check([usb, *(path for _, path in files)], checks)
-    for label, text in scripts.items():
+    found = releasecheck.check([usb, kernel, initrd, disk], checks)
+    for label, text in [*scripts.items(), ("DesktopOS.utm/config.plist", configuration.decode())]:
         releasecheck.scan(text.encode(), label, found, checks)
     if found:
         print("release: refused; these would be published:", file=sys.stderr)
@@ -286,16 +383,33 @@ def main() -> int:
     output = os.path.join(OUT, "release", name)
     shutil.rmtree(output, ignore_errors=True)
     os.makedirs(output)
-    assets = [image + ".xz", "run-x86_64.sh", f"DesktopOS-{name}-aarch64.tar.xz"]
+    image = f"DesktopOS-{name}-x86_64.img"
+    vm = f"DesktopOS-{name}-x86_64-vm"
+    utm = f"DesktopOS-{name}-aarch64"
+    assets = [image + ".xz", vm + ".tar.xz", utm + ".zip"]
 
     print(f"Compressing {image}.", flush=True)
     compress(usb, os.path.join(output, assets[0]))
-    script = os.path.join(output, assets[1])
-    with open(script, "w", encoding="utf-8") as writer:
-        writer.write(scripts["run-x86_64.sh"])
-    os.chmod(script, 0o755)
-    print(f"Packaging {assets[2]}.", flush=True)
-    package_tar(os.path.join(output, assets[2]), f"DesktopOS-{name}-aarch64", files, scripts["run.sh"], when)
+
+    tool = qemu_img(x86_64)
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
+        print(f"Packaging {assets[1]}.", flush=True)
+        x86_64_qcow2 = os.path.join(scratch, "x86_64.qcow2")
+        make_qcow2(tool, usb, x86_64_qcow2)
+        package_tar(
+            os.path.join(output, assets[1]), vm, [("DesktopOS.qcow2", x86_64_qcow2)], scripts["x86_64-vm/run.sh"], when
+        )
+
+        print(f"Packaging {assets[2]}.", flush=True)
+        aarch64_qcow2 = os.path.join(scratch, "aarch64.qcow2")
+        make_qcow2(tool, disk, aarch64_qcow2)
+        bundle = [
+            ("DesktopOS.utm/config.plist", configuration),
+            (f"DesktopOS.utm/Data/{utm_bundle.KERNEL}", kernel),
+            (f"DesktopOS.utm/Data/{utm_bundle.INITRD}", initrd),
+            (f"DesktopOS.utm/Data/{utm_bundle.DISK}", aarch64_qcow2),
+        ]
+        package_zip(os.path.join(output, assets[2]), utm, bundle, scripts["aarch64/run.sh"], when)
 
     for asset in assets:
         if os.path.getsize(os.path.join(output, asset)) >= ASSET_LIMIT:

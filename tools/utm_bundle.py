@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Write a UTM virtual machine that boots DesktopOS on the arm64 virt board: a .utm bundle UTM opens with a double
+click, holding config.plist and, in Data/, the kernel, the boot archive and the disk.
+
+    tools/utm_bundle.py --output DesktopOS.utm --kernel Kernel.img --initrd Boot.img --disk DesktopOS.qcow2
+
+The configuration is UTM's QEMU backend at configuration version 4, the format of UTM 5.0, in the keys and values its
+Configuration/UTMQemuConfiguration*.swift read. Its devices are the build's virtio device set (qemu-command-disk.txt):
+the transport is virtio-mmio throughout, display included, so nothing needs message interrupts, which QEMU's virt
+board offers PCI devices under HVF only through a GICv2m frame UTM's machine options do not ask for. UTM adds a device
+for each drive with an interface, display and network adapter, so the disk is given no interface and its device, the
+keyboard, the tablet and the entropy device are additional arguments. USB is off, so UTM adds no USB tablet.
+
+The display is the plain virtio GPU; the guest draws its desktop with the CPU. Venus on a Mac is the development
+runtime's (tools/utm/README.md), which runs UTM's QEMU without UTM.app.
+
+On 2026-12-05 UTM 5.0.8's QEMU, on an Apple M4 with macOS 27.2, booted a bundle to the desktop given the arguments UTM
+makes of its configuration (Configuration/UTMQemuConfiguration+Arguments.swift at v5.0.8), with user networking in place
+of the shared network's vmnet, which needs UTM's entitlement. UTM.app itself has not yet opened one."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import plistlib
+import shutil
+import sys
+import uuid
+
+# The files in the bundle's Data directory.
+KERNEL = "Kernel.img"
+INITRD = "Boot.img"
+DISK = "DesktopOS.qcow2"
+
+# The configuration version UTM 5.0 writes and reads (UTMQemuConfiguration's currentVersion and oldestVersion).
+CONFIGURATION_VERSION = 4
+
+# What the machine is given, as the build's own virt board command gives it.
+DEFAULT_MEMORY = 4096
+DEFAULT_PROCESSORS = 4
+
+# A locally administered unicast address, so it is no manufacturer's; the same in every bundle, which matters only to
+# two copies of one machine on a bridged network, and UTM's shared network is not one.
+MAC_ADDRESS = "56:44:54:4f:50:00"
+
+
+def drive_identifier(name: str, role: str) -> str:
+    """The identifier UTM names a drive by (drive<identifier> in QEMU's arguments), the same for every bundle of one
+    name, as an archive of the bundle is the same from one packaging to the next."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"desktopos:utm:{name}:{role}")).upper()
+
+
+def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEFAULT_PROCESSORS) -> dict:
+    """The bundle's config.plist, as a dictionary, for a machine named `name`."""
+    disk = drive_identifier(name, "disk")
+    return {
+        "Backend": "QEMU",
+        "ConfigurationVersion": CONFIGURATION_VERSION,
+        "Information": {
+            "Name": name,
+            "IconCustom": False,
+            "UUID": str(uuid.uuid5(uuid.NAMESPACE_URL, f"desktopos:utm:{name}")).upper(),
+        },
+        "System": {
+            "Architecture": "aarch64",
+            "Target": "virt",
+            # With the hypervisor, UTM gives the default processor as the host's.
+            "CPU": "default",
+            "CPUFlagsAdd": [],
+            "CPUFlagsRemove": [],
+            "CPUCount": processors,
+            "ForceMulticore": False,
+            "MemorySize": memory,
+            "JITCacheSize": 0,
+        },
+        "QEMU": {
+            "DebugLog": False,
+            # The kernel takes the devicetree QEMU builds; there is no firmware between them.
+            "UEFIBoot": False,
+            # UTM's entropy device is on PCI; the virtio-mmio one is among the additional arguments.
+            "RNGDevice": False,
+            "BalloonDevice": False,
+            "TPMDevice": False,
+            "Hypervisor": True,
+            "TSO": False,
+            "RTCLocalTime": False,
+            "PS2Controller": False,
+            "AdditionalArguments": [
+                "-global",
+                "virtio-mmio.force-legacy=false",
+                "-device",
+                "virtio-rng-device",
+                "-device",
+                f"virtio-blk-device,drive=drive{disk}",
+                "-device",
+                "virtio-keyboard-device",
+                "-device",
+                "virtio-tablet-device",
+            ],
+        },
+        "Input": {"UsbBusSupport": "Disabled", "UsbSharing": False, "MaximumUsbShare": 3},
+        "Sharing": {"DirectoryShareMode": "None", "DirectoryShareReadOnly": False, "ClipboardSharing": False},
+        "Display": [
+            {
+                "Hardware": "virtio-gpu-device",
+                "DynamicResolution": False,
+                "UpscalingFilter": "Linear",
+                "DownscalingFilter": "Linear",
+                "NativeResolution": False,
+            }
+        ],
+        "Drive": [
+            {
+                "ImageName": KERNEL,
+                "ImageType": "LinuxKernel",
+                "Identifier": drive_identifier(name, "kernel"),
+                "ReadOnly": True,
+            },
+            {
+                "ImageName": INITRD,
+                "ImageType": "LinuxInitrd",
+                "Identifier": drive_identifier(name, "initrd"),
+                "ReadOnly": True,
+            },
+            {
+                "ImageName": DISK,
+                "ImageType": "Disk",
+                "Interface": "None",
+                "InterfaceVersion": 1,
+                "Identifier": disk,
+                "ReadOnly": False,
+            },
+        ],
+        "Network": [
+            {
+                "Mode": "Shared",
+                "Hardware": "virtio-net-device",
+                "MacAddress": MAC_ADDRESS,
+                "IsolateFromHost": False,
+                "PortForward": [],
+            }
+        ],
+        "Serial": [],
+        "Sound": [],
+    }
+
+
+def plist(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEFAULT_PROCESSORS) -> bytes:
+    """config.plist's bytes: XML, as UTM writes it, with keys in a fixed order."""
+    return plistlib.dumps(configuration(name, memory, processors), fmt=plistlib.FMT_XML, sort_keys=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--output", required=True, help="the bundle to write, a directory ending in .utm")
+    parser.add_argument("--name", default="DesktopOS", help="the machine's name in UTM (default: %(default)s)")
+    parser.add_argument("--kernel", required=True, help="the kernel image, Kernel.img")
+    parser.add_argument("--initrd", required=True, help="the boot archive, Boot.img")
+    parser.add_argument("--disk", required=True, help="the disk, a qcow2 image of Desktop.disk")
+    parser.add_argument("--memory", type=int, default=DEFAULT_MEMORY, help="MiB (default: %(default)s)")
+    parser.add_argument("--processors", type=int, default=DEFAULT_PROCESSORS, help="(default: %(default)s)")
+    options = parser.parse_args()
+
+    if not options.output.endswith(".utm"):
+        parser.error("--output must end in .utm, which is how UTM knows a bundle")
+    if os.path.exists(options.output):
+        raise SystemExit(f"utm_bundle: {options.output} exists; remove it first.")
+
+    data = os.path.join(options.output, "Data")
+    os.makedirs(data)
+    with open(os.path.join(options.output, "config.plist"), "wb") as writer:
+        writer.write(plist(options.name, options.memory, options.processors))
+    for source, name in ((options.kernel, KERNEL), (options.initrd, INITRD), (options.disk, DISK)):
+        shutil.copyfile(source, os.path.join(data, name))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

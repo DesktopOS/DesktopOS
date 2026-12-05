@@ -6,6 +6,8 @@ macOS. It builds its own small QEMU launcher, with a library the launcher links
 CocoaSpice viewer in the selected build directory. It does not modify the
 installed application. The build-local render-server copy tracks the bundled
 binary's content so an application upgrade refreshes it.
+A release's virtual machine for UTM.app itself is written by
+[utm_bundle.py](../utm_bundle.py).
 
 The host path uses `virtio-gpu-gl-pci` with Venus, blob resources and a 1 GB host
 memory aperture. QEMU sends display updates through a local SPICE socket. The

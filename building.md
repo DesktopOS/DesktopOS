@@ -73,11 +73,21 @@ such as Intel's media driver and lldb-server, names the repository as its source
 ## Releases
 
 [tools/release.py](tools/release.py) builds both architectures' production media from a clean
-checkout at a tag and packages them in `out/release/<tag>`: the PC's boot stick as an `.img.xz`
-that is written to a USB stick or booted in QEMU, the virt board's files as a `.tar.xz`, a QEMU
-script for each, and `SHA256SUMS`. It takes the media from `build/<arch>`, since runs write to
-the data volume in `out/`, and publishes nothing: it prints the commands that would. `--trial`
-packages a commit without a tag.
+checkout at a tag and packages them in `out/release/<tag>`:
+
+- `DesktopOS-<tag>-x86_64.img.xz`, the PC's boot stick, to write to a USB stick.
+- `DesktopOS-<tag>-x86_64-vm.tar.xz`, the same disk as a qcow2 image, and a script that boots it
+  in QEMU with virtio devices.
+- `DesktopOS-<tag>-aarch64.zip`, a virtual machine for UTM on an Apple silicon Mac, written by
+  [tools/utm_bundle.py](tools/utm_bundle.py), and a script that boots its files in QEMU on the
+  virt board.
+- `SHA256SUMS`.
+
+Each disk's data volume takes the rest of its disk at its first boot
+([A first boot](services/storage.md#a-first-boot)). The script takes the media from
+`build/<arch>`, since runs write to the data volume in `out/`, and publishes nothing: it prints
+the commands that would. `--trial` packages a commit without a tag. Its docstring says what each
+QEMU script needs of its host.
 
 Before packaging, [tools/releasecheck.py](tools/releasecheck.py) reads every file on the media,
 the volumes' files decompressed, for what [tools/pushcheck.py](tools/pushcheck.py) refuses in a
