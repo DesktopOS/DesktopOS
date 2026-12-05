@@ -184,6 +184,10 @@ public:
     // services/files.md#boot-partitions.
     bool boot = false;
 
+    // Marked as made to hold a person's files: one the namespace may choose as the user volume at
+    // boot. As its format reported it, or as Vfs.setUserVolume has marked it since.
+    bool userVolume = false;
+
     // For a snapshot mounted as a volume (Vfs.mountSnapshot), its name and the source of the
     // volume it is a snapshot of, which it is withdrawn with.
     std::string snapshot;
@@ -321,6 +325,14 @@ public:
     for (auto &point : points_) {
       if (point.active && (point.source == source)) {
         point.locked = false;
+      }
+    }
+  }
+
+  void markedUser(const std::string &source, bool userVolume) {
+    for (auto &point : points_) {
+      if (point.active && (point.source == source)) {
+        point.userVolume = userVolume;
       }
     }
   }
@@ -529,6 +541,7 @@ public:
       volumes.back().seal = found.seal;
       volumes.back().locked = found.locked;
       volumes.back().boot = found.boot;
+      volumes.back().userVolume = found.marked;
     }
 
     std::vector<Mounts::Point> roots;
@@ -830,6 +843,7 @@ public:
       answer[index].setIdentifier(point.identifier.c_str());
       answer[index].setSeal(point.seal.c_str());
       answer[index].setLocked(point.locked);
+      answer[index].setUserVolume(point.userVolume);
       answer[index].setUser(point.snapshot.empty() && !point.source.empty() &&
                             ((point.source == userSource_) ||
                              (lockedUser_ && (point.source == lockedUser_->source))));
@@ -1119,6 +1133,42 @@ public:
     std::fill(key.begin(), key.end(), 0);
     auto answer = co_await request.send();
     co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
+  }
+
+  // Vfs.setUserVolume. Asked here, directly or through a GrantedNamespace, only for a connection
+  // whose view is the whole namespace, which view::guarded gives only to one holding vfs:boot, as
+  // mounts() takes it to; ViewedNamespace asks the same of the rest. The Loader's connections and
+  // attaching ones do not pass it on.
+  base::rpc::Handled setUserVolume(SetUserVolumeContext context) override {
+    std::string target = context.params().getTarget().cStr();
+    auto userVolume = context.params().getUserVolume();
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto request = formats_[format]->client->setUserVolumeRequest();
+    request.setSource(source.c_str());
+    request.setUserVolume(userVolume);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      // A format without the call answers as it does for a source it does not know.
+      auto status = answer.status();
+      context.fail((status == SystemCallError::kNotFound) ? SystemCallError::kNoCall : status);
+      co_return;
+    }
+
+    volumes_->markedUser(source, userVolume);
+    desktop::base::logInfo("%s is %s a user volume, from the next boot.", target.c_str(),
+                           userVolume ? "now" : "no longer");
+    context.reply();
+    co_return;
   }
 
   // The source and format of the mount whose target this is, found as mounts() builds them. Paths
@@ -1649,6 +1699,7 @@ private:
     point.seal = found.seal;
     point.locked = found.locked;
     point.boot = found.boot;
+    point.userVolume = found.marked;
     volumes_->add(std::move(point));
 
     // Guarded before anything can reach it, since nothing else runs until this waits.
@@ -3078,6 +3129,17 @@ public:
     return unlocking_->convert(std::move(context));
   }
 
+  // Only with vfs:boot, and of a mount the view can see.
+  base::rpc::Handled setUserVolume(SetUserVolumeContext context) override {
+    if (!boots_) {
+      return deny(std::move(context));
+    }
+    if (!filesystem::view::visible(*view_, tree_.resolve(context.params().getTarget().cStr()))) {
+      return refuse(std::move(context));
+    }
+    return tree_.setUserVolume(std::move(context));
+  }
+
   // Adds grants to the view, which every directory served from it reads, so a walk from the root
   // sees them at once. A directory already handed out whole keeps the rights it was given with.
   void widen(const std::vector<filesystem::FileGrant> &grants) {
@@ -3379,6 +3441,12 @@ public:
   }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
+  }
+
+  // Answered only for a connection whose view is the whole namespace, as Namespace::setUserVolume
+  // says.
+  base::rpc::Handled setUserVolume(SetUserVolumeContext context) override {
+    return tree_.setUserVolume(std::move(context));
   }
 
   base::rpc::Handled unlock(UnlockContext context) override {

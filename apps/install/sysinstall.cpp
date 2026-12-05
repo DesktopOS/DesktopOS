@@ -150,6 +150,10 @@ struct Options {
   std::string from;
   std::optional<std::string> commandLine;
   std::optional<std::string> setCommandLine;
+
+  // The volume --set-user-volume marks, or --clear-user-volume unmarks, and which.
+  std::optional<std::string> markVolume;
+  bool marking = false;
 };
 
 // Everything an install decides before it writes anything, so --dry-run and --list can print it.
@@ -1285,6 +1289,50 @@ bool setCommandLine(const Plan &plan, const std::string &line) {
   return true;
 }
 
+// Marks the volume `named` names, by mount point, partition or unique GUID, as a user volume, which
+// the next boot may link /User to without user=, or takes the mark away: Vfs.setUserVolume, which
+// only a program given vfs:boot may ask. See services/storage.md#marking-a-user-volume.
+desktop::base::Async<bool> markUserVolume(Services &services, const Plan &plan,
+                                          const std::string &named, bool marking) {
+  const auto *partition = desktop::partitions::find(plan, named);
+  const auto *mount = partition ? partition->mount : nullptr;
+  if (!mount || !mount->target.starts_with("/Volumes/")) {
+    fprintf(stderr, "sysinstall: %s is %s.\n", named.c_str(),
+            mount ? "the running system volume" : "no partition holding a mounted volume");
+    co_return false;
+  }
+
+  auto request = services.vfs().setUserVolumeRequest();
+  request.setTarget(mount->target.c_str());
+  request.setUserVolume(marking);
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    auto status = answer.status();
+    fprintf(stderr, "sysinstall: %s could not be %s: %s.\n", mount->target.c_str(),
+            marking ? "marked" : "unmarked",
+            (status == desktop::SystemCallError::kAccessDenied)
+                ? "this program was not given vfs:boot; run it from the launcher's Run row"
+            : (status == desktop::SystemCallError::kNoCall)
+                ? "only a desktopfs volume the system writes can be marked, not a sealed one, a "
+                  "snapshot, a replica or a locked one"
+                : "it failed; the log says why");
+    co_return false;
+  }
+
+  printf("%s is %s a user volume, from the next boot.\n", mount->target.c_str(),
+         marking ? "now" : "no longer");
+  for (const auto &other : plan.mounts) {
+    if (marking && other.userVolume && (&other != mount)) {
+      printf("%s is marked too.\n", other.target.c_str());
+    }
+  }
+  if (auto user = desktop::base::commandLineOption("user")) {
+    printf("This boot's command line names user=%s; while a boot's does, it reads no mark.\n",
+           user->c_str());
+  }
+  co_return true;
+}
+
 // Sets result to the exit status, and installed once a build has been written and flushed.
 desktop::base::Task run(desktop::base::Executor &executor, const Options &options, int &result,
                         bool &installed) {
@@ -1312,6 +1360,12 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
 
   if (options.setCommandLine) {
     result = setCommandLine(plan, *options.setCommandLine) ? 0 : 1;
+    executor.stop();
+    co_return;
+  }
+
+  if (options.markVolume) {
+    result = co_await markUserVolume(services, plan, *options.markVolume, options.marking) ? 0 : 1;
     executor.stop();
     co_return;
   }
@@ -1467,6 +1521,7 @@ int usage(int status) {
       "usage: sysinstall --list\n"
       "       sysinstall --confirm\n"
       "       sysinstall --set-command-line TEXT\n"
+      "       sysinstall --set-user-volume VOLUME | --clear-user-volume VOLUME\n"
       "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--esp PARTITION]\n"
       "                  [--command-line TEXT] [--removable] [--force] [--reinstall] [--reboot]\n"
       "                  [--dry-run]\n"
@@ -1480,6 +1535,12 @@ int usage(int status) {
       "  --set-command-line TEXT\n"
       "                  change the command line beside the loader that started this boot,\n"
       "                  which its next boot reads, and install nothing\n"
+      "  --set-user-volume VOLUME\n"
+      "                  mark the volume, by its mount point, partition or unique GUID, as a\n"
+      "                  user volume, which /User may link to from the next boot when the\n"
+      "                  command line has no user=, and install nothing\n"
+      "  --clear-user-volume VOLUME\n"
+      "                  take that mark away\n"
       "  --from SOURCE   fetch the build from an http or https URL, or a directory, holding\n"
       "                  %s, as tools/publish.py serves it, and record SOURCE beside it\n"
       "  --update        fetch the build from the source recorded beside the installed one\n"
@@ -1532,6 +1593,10 @@ int main(int argc, char *argv[], char *[]) {
       options.commandLine = argv[++index];
     } else if ((argument == "--set-command-line") && (index + 1 < argc)) {
       options.setCommandLine = argv[++index];
+    } else if (((argument == "--set-user-volume") || (argument == "--clear-user-volume")) &&
+               (index + 1 < argc)) {
+      options.marking = argument == "--set-user-volume";
+      options.markVolume = argv[++index];
     } else if ((argument == "-h") || (argument == "--help")) {
       return usage(0);
     } else {
@@ -1540,12 +1605,18 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
 
-  if (options.setCommandLine &&
-      (options.list || options.confirm || options.update || !options.from.empty() ||
-       options.commandLine || options.reboot || options.dryRun || options.removable ||
-       !options.slot.empty() || !options.esp.empty())) {
+  // What --set-command-line, --set-user-volume and --clear-user-volume do alone.
+  auto anythingElse = options.list || options.confirm || options.update || !options.from.empty() ||
+                      options.commandLine || options.reboot || options.dryRun ||
+                      options.removable || !options.slot.empty() || !options.esp.empty();
+  if (options.setCommandLine && (anythingElse || options.markVolume)) {
     fprintf(stderr, "sysinstall: --set-command-line changes the command line alone; to install "
                     "with one, --command-line gives it.\n");
+    return usage(1);
+  }
+  if (options.markVolume && anythingElse) {
+    fprintf(stderr, "sysinstall: --set-user-volume and --clear-user-volume change a volume's mark "
+                    "alone.\n");
     return usage(1);
   }
   if (options.update && !options.from.empty()) {

@@ -3128,28 +3128,17 @@ base::Async<bool> DesktopFormat::verify(Reader &reader) {
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::renewIdentity(Reader &reader) {
+bool DesktopFormat::superblockWritable(const Reader &reader) const {
   // Not for a locked volume, whose probe stops before it would commit.
-  if (!committing_ || locked_ || superblock_.sealed() || snapshotOf_ || replica_ || halted_ ||
-      reader.readOnly()) {
-    co_return false;
-  }
+  return committing_ && !locked_ && !superblock_.sealed() && !snapshotOf_ && !replica_ &&
+         !halted_ && !reader.readOnly();
+}
 
-  // A random UUID, version 4 in RFC 9562's terms, as tools/mkdesktopfs.py --uuid random makes.
-  auto renewed = superblock_;
-  if (getentropy(renewed.uuid, sizeof(renewed.uuid))) {
-    co_return false;
-  }
-  renewed.uuid[6] = static_cast<uint8_t>((renewed.uuid[6] & 0x0f) | 0x40);
-  renewed.uuid[8] = static_cast<uint8_t>((renewed.uuid[8] & 0x3f) | 0x80);
-  renewed.identifier = "desktopfs:" + desktopfs::formatUuid(renewed.uuid);
-
-  // The copy at the end, then block 0, which is what a probe reads, each behind a barrier, so a
-  // stop between them leaves the volume as it was. Under committing_, so no commit or grow writes
-  // them meanwhile.
+base::Async<bool> DesktopFormat::replaceSuperblock(Reader &reader,
+                                                   desktopfs::Superblock replacement) {
   auto turn = co_await committing_->lock();
   uint8_t superblock[desktopfs::kBlockSize];
-  desktopfs::writeSuperblock(superblock, renewed);
+  desktopfs::writeSuperblock(superblock, replacement);
   for (auto end : {true, false}) {
     auto held = co_await reader.claim();
     if (!held) {
@@ -3161,10 +3150,49 @@ base::Async<bool> DesktopFormat::renewIdentity(Reader &reader) {
       co_return false;
     }
   }
+  superblock_ = std::move(replacement);
+  co_return true;
+}
 
-  superblock_ = std::move(renewed);
+base::Async<bool> DesktopFormat::renewIdentity(Reader &reader) {
+  if (!superblockWritable(reader)) {
+    co_return false;
+  }
+
+  // A random UUID, version 4 in RFC 9562's terms, as tools/mkdesktopfs.py --uuid random makes.
+  auto renewed = superblock_;
+  if (getentropy(renewed.uuid, sizeof(renewed.uuid))) {
+    co_return false;
+  }
+  renewed.uuid[6] = static_cast<uint8_t>((renewed.uuid[6] & 0x0f) | 0x40);
+  renewed.uuid[8] = static_cast<uint8_t>((renewed.uuid[8] & 0x3f) | 0x80);
+  renewed.identifier = "desktopfs:" + desktopfs::formatUuid(renewed.uuid);
+  if (!co_await replaceSuperblock(reader, std::move(renewed))) {
+    co_return false;
+  }
+
   identifier_ = superblock_.identifier;
   desktop::base::logInfo("%s is now %s.", superblock_.label.c_str(), identifier_.c_str());
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::setUserVolume(Reader &reader, bool userVolume) {
+  if (!superblockWritable(reader)) {
+    co_return false;
+  }
+  if (((superblock_.flags & desktopfs::kVolumeUser) != 0) == userVolume) {
+    co_return true;
+  }
+
+  auto marked = superblock_;
+  marked.flags = static_cast<uint16_t>(userVolume ? (marked.flags | desktopfs::kVolumeUser)
+                                                  : (marked.flags & ~desktopfs::kVolumeUser));
+  if (!co_await replaceSuperblock(reader, std::move(marked))) {
+    co_return false;
+  }
+
+  desktop::base::logInfo("%s is %s a user volume.", superblock_.label.c_str(),
+                         userVolume ? "now" : "no longer");
   co_return true;
 }
 

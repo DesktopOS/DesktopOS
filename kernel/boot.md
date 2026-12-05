@@ -343,10 +343,14 @@ sudo efibootmgr --create --disk /dev/nvme0n1 --part 1 --label DesktopOS \
 ```
 
 `sysinstall --list` shows every partition, what it holds and which is the running
-system volume, the user volume, an EFI system partition or a slot, and the directory
-of the loader that started this boot with the command line beside it, and writes
-nothing. `sysinstall --set-command-line` changes that command line alone
-([on an installed system](../library/commandline.md#on-an-installed-system)).
+system volume, the user volume, a volume marked as one, an EFI system partition or
+a slot, and the directory of the loader that started this boot with the command
+line beside it, and writes nothing. `sysinstall --set-command-line` changes that
+command line alone
+([on an installed system](../library/commandline.md#on-an-installed-system)), and
+`--set-user-volume` and `--clear-user-volume` which volumes the next boot may
+choose as the user volume
+([marking a user volume](../services/storage.md#marking-a-user-volume)).
 An install:
 
 1. Takes the system volume from the mount at `/Desktop`, and the boot files from

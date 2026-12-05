@@ -231,6 +231,13 @@ interface FileSystem {
   # identity the build gave it. See services/storage.md#a-first-boot. kNotFound for an unknown
   # source, and kNoCall for a format with no identity it can change or a volume it would not write.
   renewIdentity @19 (source :Text) -> (identifier :Text);
+
+  # Marks the volume as one made to hold a person's files, which probe then reports as userVolume,
+  # or no longer one, in the volume itself: what Vfs.setUserVolume asks for. See
+  # services/storage.md#marking-a-user-volume. kNotFound for an unknown source, and kNoCall for a
+  # format with no such mark or a volume it would not write, which a locked volume is until it is
+  # unlocked.
+  setUserVolume @20 (source :Text, userVolume :Bool) -> ();
 }
 
 # One snapshot of a volume, as FileSystem.snapshots lists it.

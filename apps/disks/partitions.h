@@ -43,6 +43,10 @@ struct Mount {
   std::string identifier;
   std::string seal;
   bool readOnly = false;
+
+  // Marked as a user volume, which the next boot may link /User to without user=; see
+  // services/storage.md#marking-a-user-volume.
+  bool userVolume = false;
 };
 
 // One partition, as the partition layer describes it, and what is mounted from it.

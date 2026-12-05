@@ -264,6 +264,22 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setUserVolume(SetUserVolumeContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!co_await known->volume->setUserVolume(context.params().getUserVolume())) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled convert(ConvertContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

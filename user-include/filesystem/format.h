@@ -481,6 +481,15 @@ public:
     co_return false;
   }
 
+  // Marks the volume as made to hold a person's files, or no longer, and writes that to the volume,
+  // so userVolume() answers it from then on and the namespace reads it at the next boot
+  // (services/storage.md#marking-a-user-volume). True if it is so already. False for a format with
+  // no such mark, and for a volume it would not write, which a locked one is until it is unlocked.
+  virtual base::Async<bool> setUserVolume(Reader &reader, bool userVolume) {
+    (void)reader, (void)userVolume;
+    co_return false;
+  }
+
   // Whether writeback is likely to hand file data to sending(), so it keeps a copy of what it
   // collected from the start. What decides is the key each run is placed under.
   virtual bool encrypts() const { return false; }

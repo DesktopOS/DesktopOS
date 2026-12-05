@@ -3872,6 +3872,11 @@ base::Async<bool> Volume::renewIdentity() {
   co_return !state_->reader->readOnly() && co_await state_->format->renewIdentity(*state_->reader);
 }
 
+base::Async<bool> Volume::setUserVolume(bool userVolume) {
+  co_return !state_->reader->readOnly() &&
+      co_await state_->format->setUserVolume(*state_->reader, userVolume);
+}
+
 base::Async<bool> Volume::open() {
   // The most this volume can allow: what the device and the volume itself permit. A mount wanting
   // less uses restrict().

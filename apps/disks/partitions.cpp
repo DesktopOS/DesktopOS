@@ -112,7 +112,7 @@ base::Async<bool> survey(Services &services, Survey &into) {
     into.mounts.push_back({mount.getTarget().cStr(), mount.getSource().cStr(),
                            mount.getFormat().cStr(), mount.getLabel().cStr(),
                            mount.getIdentifier().cStr(), lower(mount.getSeal().cStr()),
-                           mount.getReadOnly()});
+                           mount.getReadOnly(), mount.getUserVolume()});
   }
 
   // /User is a link to the user volume's mount point.
@@ -182,7 +182,10 @@ void printPartitions(const Survey &survey,
       notes += " [running system]";
     }
     if (survey.user && (partition.name == survey.user->source)) {
-      notes += " [user]";
+      notes += " [/User]";
+    }
+    if (partition.mount && partition.mount->userVolume) {
+      notes += " [user volume]";
     }
     if (partition.gpt && (partition.typeGuid == kEspType)) {
       notes += " [EFI system]";

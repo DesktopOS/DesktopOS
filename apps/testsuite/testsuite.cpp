@@ -33227,6 +33227,70 @@ static int convertsEncryption(const char *mount) {
   return failures;
 }
 
+// sysinstall marks the volume mounted at `target` as a user volume, which its superblock then says
+// when it is mounted again, and takes the mark away, while /User stays where it was; and refuses
+// the system volume. See services/storage.md#marking-a-user-volume.
+static int marksUserVolumes(const char *target) {
+  constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
+  int failures = 0;
+  long code = 0;
+
+  // Whether `sysinstall --list` notes the volume as marked, as it was read when it was last
+  // mounted; nullopt if no partition's line holds it.
+  auto listedMarked = [&]() -> std::optional<bool> {
+    auto listed = runToybox({kProgram, "--list"}, code, failures);
+    logOutput("sysinstall --list", listed);
+    auto held = std::string(" at ") + target;
+    for (size_t at = 0; at < listed.size();) {
+      auto end = listed.find('\n', at);
+      auto line = listed.substr(at, (end == std::string::npos) ? std::string::npos : end - at);
+      auto found = line.find(held);
+      if ((found != std::string::npos) &&
+          ((found + held.size() == line.size()) || (line[found + held.size()] == ' '))) {
+        return line.find(" [user volume]") != std::string::npos;
+      }
+      at = (end == std::string::npos) ? listed.size() : end + 1;
+    }
+    return std::nullopt;
+  };
+
+  std::error_code error;
+  auto user = std::filesystem::canonical("/User", error);
+  if (listedMarked() != false) {
+    desktop::base::logError("Formatting: sysinstall did not list %s as unmarked.", target);
+    ++failures;
+  }
+
+  for (auto marking : {true, false}) {
+    auto option = marking ? "--set-user-volume" : "--clear-user-volume";
+    auto said = runToybox({kProgram, option, target}, code, failures);
+    logOutput(option, said);
+    if ((code != 0) || !withdrawMount(target)) {
+      desktop::base::logError("Formatting: sysinstall %s %s failed.", option, target);
+      return failures + 1;
+    }
+    if (listedMarked() != marking) {
+      desktop::base::logError("Formatting: %s was not %s once mounted again.", target,
+                              marking ? "marked" : "unmarked");
+      ++failures;
+    }
+  }
+
+  std::error_code since;
+  if ((std::filesystem::canonical("/User", since) != user) || (since != error)) {
+    desktop::base::logError("Formatting: /User changed with a volume's mark.");
+    ++failures;
+  }
+
+  auto refused = runToybox({kProgram, "--set-user-volume", "/Desktop"}, code, failures);
+  logOutput("sysinstall --set-user-volume /Desktop", refused);
+  if ((code == 0) || (refused.find("the running system volume") == std::string::npos)) {
+    desktop::base::logError("Formatting: sysinstall marked the system volume.");
+    ++failures;
+  }
+  return failures;
+}
+
 // mkdesktopfs on the partition tools/run.py attaches for it, which formattest= names by its unique
 // GUID, and which starts with an ext2 superblock's magic number. --list shows that, and it is
 // refused without --force.
@@ -33315,6 +33379,7 @@ static int useFormatting() {
   failures += keepsSnapshots(kMount);
   failures += keepsReplicas(kMount);
   failures += readsFromCopies(kMount, *partition);
+  failures += marksUserVolumes(kMount);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
   logOutput("mkdesktopfs", again);

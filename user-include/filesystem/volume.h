@@ -69,6 +69,9 @@ public:
   // Gives the volume a new identity; see Format::renewIdentity.
   base::Async<bool> renewIdentity();
 
+  // Marks the volume as a user volume, or no longer one; see Format::setUserVolume.
+  base::Async<bool> setUserVolume(bool userVolume);
+
   // Starts converting the volume to key generation `generation` under `key`, or to the clear with
   // generation zero and no key, and goes on with it in the background once whatever was being
   // written when it started has been written back; and how the volume is encrypted now. See

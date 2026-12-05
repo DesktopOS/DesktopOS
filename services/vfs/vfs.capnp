@@ -139,6 +139,16 @@ interface Vfs {
   # for the system and user volumes. See services/storage.md#sending-and-receiving.
   receive @20 (target :Text, stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream")) ->
       (snapshot :Text);
+
+  # Marks the volume mounted at `target` under /Volumes as a user volume, which the namespace may
+  # choose as the user volume at boot without user= naming it, or no longer one, as
+  # FileSystem.setUserVolume does; `userVolume` in the mount table says which it is. Nothing changes
+  # until the next boot: /User stays as it is. Only a caller given `vfs:boot` may ask, since what
+  # the next boot links /User to is the boot configuration's to say, as user= is; kAccessDenied for
+  # any other. kNotFound if no volume is mounted there, and kNoCall for a volume whose format has no
+  # such mark or that it would not write: sealed, a snapshot, a replica, locked or read-only. See
+  # services/storage.md#marking-a-user-volume.
+  setUserVolume @21 (target :Text, userVolume :Bool) -> ();
 }
 
 # One snapshot, as Vfs.snapshots lists it; see Snapshot in services/filesystem.capnp, whose name
@@ -208,4 +218,10 @@ struct Mount {
   # read only to a caller not given vfs:boot, and `readOnly` says so. See
   # services/files.md#boot-partitions.
   boot @13 :Bool;
+
+  # Whether the volume is marked as one made to hold a person's files, which the namespace may
+  # choose as the user volume at boot without user= naming it: one of the candidates
+  # services/storage.md#the-system-and-user-volumes describes, as its format reported it, or as
+  # Vfs.setUserVolume has marked it since.
+  userVolume @14 :Bool;
 }

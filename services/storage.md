@@ -1634,9 +1634,9 @@ identity is the user volume, whatever it is:
   copies of one person's files that have diverged.
 
 Without `user=`, the user volume is chosen from the volumes found at boot that
-were made to be one: desktopfs volumes [formatted](#formatting-a-partition) as
-user volumes, which a flag in the superblock marks, and which are neither sealed
-nor [replicas](#replicas). The build's data volume is one. Those that came with
+were made to be one: desktopfs volumes [formatted](#formatting-a-partition) or
+[marked](#marking-a-user-volume) as user volumes, which a flag in the superblock
+says, and which are neither sealed nor [replicas](#replicas). The build's data volume is one. Those that came with
 the system come first: on the system volume's disk, or for a system on a RAM disk,
 on another RAM disk, as a network boot brings its data volume. So a stick, a
 virtual machine and a network boot each find their one data volume with nothing
@@ -1805,15 +1805,45 @@ of its own:
   USB storage or virtio. A system on the internal disk is
   [installed](../kernel/boot.md#installing-to-a-disk) from a network boot.
 
-  Formatted as a user volume, with `--user` here or `--user-volume` from Linux, a
-  volume on the disk the system boots from is found
-  [without `user=`](#the-system-and-user-volumes); `user=` still pins it.
+  Formatted as a user volume, with `--user` here or `--user-volume` from Linux, or
+  [marked](#marking-a-user-volume) as one since, a volume on the disk the system
+  boots from is found [without `user=`](#the-system-and-user-volumes); `user=`
+  still pins it.
 
 A network boot, whose own data volume comes first, names either with `tools/netboot.py serve production
 --command-line "user=desktopfs:…"`; see
 [kernel/boot.md](../kernel/boot.md#network-boot). The volume is formatted for
 this build's desktopfs version, and a later version refuses it until it is
 formatted again.
+
+### Marking a user volume
+
+`sysinstall --set-user-volume` marks a volume as a user volume, and
+`--clear-user-volume` takes the mark away. Each names the volume as `sysinstall`'s
+other options name a partition: by mount point, partition layer name or unique
+GUID. `sysinstall --list` notes each marked volume as `[user volume]`, and the one
+`/User` links to as `[/User]`:
+
+```sh
+sysinstall --set-user-volume /Volumes/Data
+```
+
+The mark is the superblock's flag, written to both copies of the superblock as
+[a first boot](#a-first-boot) writes a new identity: the copy at the end, then
+block 0, each flushed, so a stop part way leaves the volume as it was. Only a
+desktopfs volume the system writes can be marked, not a sealed one, a snapshot or
+a replica, and not a locked one until `lock unlock` unlocks it. Nothing changes
+until the next boot: the mount table's `userVolume` says what is marked, and
+`/User` stays as it is, as it does for a volume plugged in. While `user=` is on
+the command line, no mark is read.
+
+Marking is `Vfs.setUserVolume` ([vfs.capnp](vfs/vfs.capnp)), which only a program
+given `vfs:boot` may ask, since which volume the next boot trusts as `/User` is
+the boot configuration's to say, as `user=` on an installed system's command line
+is ([commandline.md](../library/commandline.md#on-an-installed-system)); so
+`sysinstall` is run from the launcher's Run row. `marksUserVolumes`, in the
+suite's `useFormatting`, marks `Format.disk`'s volume and takes the mark away, and
+reads each back from the volume mounted again.
 
 ## Mount point names
 
