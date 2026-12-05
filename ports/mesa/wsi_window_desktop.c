@@ -18,7 +18,12 @@
  * for the compositor's answer, which comes once it has drawn the frame for the screen and says
  * which buffer that frame replaced and so may be drawn again. Presenting is FIFO, paced by the
  * compositor. A commit refused because the window's configuration changed since the swapchain was
- * made puts the swapchain out of date. */
+ * made puts the swapchain out of date.
+ *
+ * VK_EXT_present_timing: the refresh rates are the window's configuration's, a present's time is
+ * its commit's target, which the compositor holds it for, and when a present reached the screen
+ * comes with the answer to the commit after it (services/windows.md, Showing a frame at a time).
+ * Times are CLOCK_MONOTONIC's, the compositor's clock. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -172,6 +177,17 @@ static VkResult wsi_window_surface_get_capabilities2(VkIcdSurfaceBase *icd_surfa
       compatible->presentModeCount = 1;
       break;
     }
+    /* The time a commit's answer gives is the flip that showed it, the first pixel out. The common
+     * code adds the queue's own stage, and withdraws all of it where the GPU cannot calibrate its
+     * timestamps against CLOCK_MONOTONIC. */
+    case VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT: {
+      VkPresentTimingSurfaceCapabilitiesEXT *timing = (void *)ext;
+      timing->presentTimingSupported = VK_TRUE;
+      timing->presentAtAbsoluteTimeSupported = VK_TRUE;
+      timing->presentAtRelativeTimeSupported = VK_TRUE;
+      timing->presentStageQueries = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT;
+      break;
+    }
     default:
       break;
     }
@@ -314,6 +330,8 @@ struct wsi_window_present {
   uint64_t id;
   uint32_t damage_count;
   desktop_window_rectangle damage[DESKTOP_WINDOW_MOST_DAMAGE];
+  /* VK_EXT_present_timing's for it: its serial, zero for none, and when it is to be shown. */
+  struct wsi_image_timing_request timing;
 };
 
 struct wsi_window_swapchain {
@@ -351,6 +369,14 @@ struct wsi_window_swapchain {
   uint32_t head;
   uint32_t count;
   struct wsi_window_present *queue;
+
+  /* The timing request set_timing_request gave for the present about to be queued. The
+   * application's, so not guarded by lock. */
+  struct wsi_image_timing_request timing_request;
+  /* The present thread's own: the timing serial of the last present it committed, and its image,
+   * whose time comes with the next commit's answer. */
+  uint64_t previous_serial;
+  struct wsi_image *previous_image;
 
   struct wsi_window_image images[0];
 };
@@ -482,10 +508,12 @@ static VkResult wsi_window_queue_present(struct wsi_swapchain *drv_chain, uint32
     image->queued = true;
     struct wsi_window_present *present =
         &chain->queue[(chain->head + chain->count) % chain->base.image_count];
-    *present = (struct wsi_window_present){.image = image_index, .id = present_id};
+    *present = (struct wsi_window_present){
+        .image = image_index, .id = present_id, .timing = chain->timing_request};
     wsi_window_keep_damage(present, damage);
     chain->count++;
   }
+  memset(&chain->timing_request, 0, sizeof(chain->timing_request));
   u_cnd_monotonic_broadcast(&chain->changed);
   mtx_unlock(&chain->lock);
   return status;
@@ -499,6 +527,21 @@ static struct wsi_window_image *wsi_window_image_for(struct wsi_window_swapchain
       return &chain->images[i];
   }
   return NULL;
+}
+
+/* A present's VK_EXT_present_timing request as its commit's target: CLOCK_MONOTONIC nanoseconds
+ * as the compositor's microseconds, rounded up so that the first refresh at or after the time is
+ * still the one wanted, or as long after the window's previous commit was shown. */
+static desktop_window_timing wsi_window_timing_of(const struct wsi_image_timing_request *request) {
+  desktop_window_timing timing = {0};
+  if (!request->serial || !request->time)
+    return timing;
+  timing.target = request->time / 1000 + (request->time % 1000 != 0);
+  if (request->flags & VK_PRESENT_TIMING_INFO_PRESENT_AT_RELATIVE_TIME_BIT_EXT)
+    timing.flags |= DESKTOP_WINDOW_TIMING_RELATIVE;
+  if (request->flags & VK_PRESENT_TIMING_INFO_PRESENT_AT_NEAREST_REFRESH_CYCLE_BIT_EXT)
+    timing.flags |= DESKTOP_WINDOW_TIMING_NEAREST;
+  return timing;
 }
 
 /* Commits queued images in order, each once its rendering has finished, and returns from each once
@@ -519,17 +562,29 @@ static int wsi_window_present_thread(void *argument) {
 
     uint32_t released[4];
     size_t released_count = 0;
+    desktop_window_timing timing = wsi_window_timing_of(&present.timing);
     VkResult result = chain->base.wsi->WaitForFences(
         chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
       int committed = desktop_window_surface_commit(
           chain->connection, image->buffer, chain->scale, chain->generation, chain->width,
-          chain->height, present.damage, present.damage_count, NULL, released, ARRAY_SIZE(released),
-          &released_count);
+          chain->height, present.damage, present.damage_count, &timing, released,
+          ARRAY_SIZE(released), &released_count);
       if (committed == DESKTOP_WINDOW_RECONFIGURED)
         result = VK_ERROR_OUT_OF_DATE_KHR;
       else if (committed)
         result = VK_ERROR_SURFACE_LOST_KHR;
+    }
+
+    /* The answer says when the present before this one reached the screen, zero where it did not,
+     * as for a window off the screen. Reported before present waits are woken, so an application
+     * waiting for a present and then asking for its timings finds the one before complete. */
+    if (result == VK_SUCCESS) {
+      if (chain->previous_serial && chain->base.present_timing.active)
+        wsi_swapchain_present_timing_notify_completion(&chain->base, chain->previous_serial,
+                                                       timing.shown * 1000, chain->previous_image);
+      chain->previous_serial = present.timing.serial;
+      chain->previous_image = &image->base;
     }
 
     mtx_lock(&chain->lock);
@@ -650,6 +705,33 @@ static VkResult wsi_window_image_init(struct wsi_window_swapchain *chain,
   return VK_SUCCESS;
 }
 
+/* The timing for the present about to be queued, which wsi_common_queue_present gives before it
+ * queues the image. */
+static void wsi_window_set_timing_request(struct wsi_swapchain *drv_chain,
+                                          const struct wsi_image_timing_request *request) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  chain->timing_request = *request;
+}
+
+/* The window's output's refresh period, from its fastest rate; the interval is the same at a fixed
+ * rate and UINT64_MAX with variable refresh. Zero for both where the output reports no rate. A
+ * change of rate is a new configuration, which puts the swapchain out of date, so the next one
+ * asks again. */
+static uint64_t wsi_window_poll_refresh(struct wsi_swapchain *drv_chain, uint64_t *interval) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  desktop_window_configuration configuration;
+  *interval = 0;
+  if (desktop_window_surface_configuration(chain->connection, &configuration) ||
+      !configuration.refresh_millihertz)
+    return 0;
+  uint64_t duration =
+      (1000000000000ull + configuration.refresh_millihertz / 2) / configuration.refresh_millihertz;
+  *interval = (configuration.slowest_refresh_millihertz < configuration.refresh_millihertz)
+                  ? UINT64_MAX
+                  : duration;
+  return duration;
+}
+
 static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device,
                                                     struct wsi_device *wsi_device,
                                                     const VkSwapchainCreateInfoKHR *pCreateInfo,
@@ -708,6 +790,9 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   chain->base.release_images = wsi_window_release_images;
   chain->base.queue_present = wsi_window_queue_present;
   chain->base.wait_for_present = wsi_window_wait_for_present;
+  chain->base.set_timing_request = wsi_window_set_timing_request;
+  chain->base.poll_early_refresh = wsi_window_poll_refresh;
+  chain->base.present_timing.time_domain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
   chain->base.present_mode = VK_PRESENT_MODE_FIFO_KHR;
   chain->base.image_count = count;
   chain->width = pCreateInfo->imageExtent.width;

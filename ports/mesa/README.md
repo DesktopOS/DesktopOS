@@ -324,7 +324,23 @@ swapchain made for a size the window no longer has starts out of date, so the ap
 makes another at the new size. Closing a swapchain's connection releases its buffers once
 nothing shows them.
 
-[vkwindow](../../apps/vulkan/vkwindow.cpp) presents through it, and has run on the laptop.
+The surface offers `VK_EXT_present_timing` where the driver offers it, which needs the driver's
+timestamps calibrated against `CLOCK_MONOTONIC`, the compositor's clock: ANV does, and RADV leaves
+it out on Raven's family, Picasso among them, so not on the GPUs the
+[AMD GPU driver](../../drivers/amdgpu/README.md) serves. A swapchain's refresh duration is
+the window's output's fastest rate's period, its interval the same at a fixed rate and
+`UINT64_MAX` with variable refresh, and both zero where the output reports no rate (the
+configuration's `refresh_millihertz` and `slowest_refresh_millihertz`); another rate is another
+configuration, which puts the swapchain out of date. A present at an absolute or relative time
+commits with that time as its target, which the compositor holds the commit for, at the first
+refresh at or after it or the nearest one. A present's first-pixel-out time is when the compositor
+saw it reach the screen, which comes with the answer to the commit after it, so the last present's
+record completes only once another follows; one that was not shown, as in a window off the screen,
+gets a time of zero ([Showing a frame at a time](../../services/windows.md#showing-a-frame-at-a-time)).
+
+[vkwindow](../../apps/vulkan/vkwindow.cpp) presents through it, and has run on the laptop. Where the
+device offers present timing, it then asks each of 120 frames to be shown two refreshes after the
+one before and reports how far apart they reached the screen; no GPU here has run those yet.
 
 ## C library
 

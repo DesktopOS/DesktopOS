@@ -10,6 +10,7 @@
 #include <base/executor.h>
 #include <base/process.h>
 #include <chrono>
+#include <cstring>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -26,11 +27,18 @@
 // loader at run time, as vkinfo does, so it runs where Vulkan cannot present into windows and says
 // so.
 //
+// Where the device offers VK_EXT_present_timing, it then presents kTimedFrames more, each asked to
+// be shown two refreshes after the one before, and reports the refresh the swapchain gives and how
+// far apart the frames reached the screen. See services/windows.md, Showing a frame at a time.
+//
 // Exits 0 when every frame was presented, 2 when Vulkan cannot present into a window here, and 1
 // on any failure. See services/windows.md, Buffers drawn on a GPU.
 namespace {
 constexpr int kNoWindows = 2;
 constexpr uint32_t kFrames = 240;
+constexpr uint32_t kTimedFrames = 120;
+// How many refreshes apart each timed frame asks to be shown.
+constexpr uint64_t kTimedRefreshes = 2;
 
 PFN_vkGetInstanceProcAddr getInstanceProcAddr;
 
@@ -67,11 +75,13 @@ struct Device {
 
 #define VK_DEVICE(device, name) (device).proc<PFN_##name>(#name)
 
-// A swapchain the window's size, which the surface says, and its images.
+// A swapchain the window's size, which the surface says, and its images; made for present timing
+// where `timing` says.
 struct Swapchain {
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkExtent2D extent{};
   std::vector<VkImage> images;
+  bool timing = false;
 };
 
 VkResult makeSwapchain(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface,
@@ -88,21 +98,23 @@ VkResult makeSwapchain(VkInstance instance, VkPhysicalDevice physical, VkSurface
   }
 
   auto old = chain.swapchain;
-  VkSwapchainCreateInfoKHR info{.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-                                .surface = surface,
-                                .minImageCount = capabilities.minImageCount,
-                                .imageFormat = VK_FORMAT_B8G8R8A8_UNORM,
-                                .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-                                .imageExtent = capabilities.currentExtent,
-                                .imageArrayLayers = 1,
-                                .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-                                .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                                .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-                                .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-                                .presentMode = VK_PRESENT_MODE_FIFO_KHR,
-                                .clipped = VK_TRUE,
-                                .oldSwapchain = old};
+  VkSwapchainCreateInfoKHR info{
+      .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+      .flags =
+          chain.timing ? VkSwapchainCreateFlagsKHR{VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT} : 0,
+      .surface = surface,
+      .minImageCount = capabilities.minImageCount,
+      .imageFormat = VK_FORMAT_B8G8R8A8_UNORM,
+      .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+      .imageExtent = capabilities.currentExtent,
+      .imageArrayLayers = 1,
+      .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+      .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+      .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+      .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+      .clipped = VK_TRUE,
+      .oldSwapchain = old};
   result = VK_DEVICE(device, vkCreateSwapchainKHR)(device.device, &info, nullptr, &chain.swapchain);
   if (old) {
     VK_DEVICE(device, vkDestroySwapchainKHR)(device.device, old, nullptr);
@@ -118,12 +130,75 @@ VkResult makeSwapchain(VkInstance instance, VkPhysicalDevice physical, VkSurface
   chain.images.resize(count);
   getImages(device.device, chain.swapchain, &count, chain.images.data());
   printf("Swapchain of %u %ux%u images.\n", count, chain.extent.width, chain.extent.height);
+  // Room for every timed frame's record, so none is refused for a full queue.
+  if (chain.timing) {
+    return VK_DEVICE(device, vkSetSwapchainPresentTimingQueueSizeEXT)(
+        device.device, chain.swapchain, kTimedFrames + 8);
+  }
   return VK_SUCCESS;
 }
 
-// The frames: acquire, clear to a color that changes each frame, present. Returns the exit code.
+// What the timed frames showed: the swapchain's refresh, and the intervals between the times its
+// frames reached the screen, from the records the swapchain kept.
+void reportTiming(const Device &device, const Swapchain &chain, uint64_t asked) {
+  VkSwapchainTimingPropertiesEXT properties{.sType =
+                                                VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT};
+  VK_DEVICE(device, vkGetSwapchainTimingPropertiesEXT)(device.device, chain.swapchain, &properties,
+                                                       nullptr);
+  printf("The swapchain refreshes every %llu ns, %s.\n",
+         static_cast<unsigned long long>(properties.refreshDuration),
+         (properties.refreshInterval == UINT64_MAX) ? "with variable refresh"
+         : properties.refreshInterval               ? "at a fixed rate"
+                                                    : "not known to be fixed or variable");
+
+  auto past = VK_DEVICE(device, vkGetPastPresentationTimingEXT);
+  VkPastPresentationTimingInfoEXT info{.sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT,
+                                       .swapchain = chain.swapchain};
+  VkPastPresentationTimingPropertiesEXT results{
+      .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT};
+  if (past(device.device, &info, &results) != VK_SUCCESS || !results.presentationTimingCount) {
+    printf("No timed frame has a record yet.\n");
+    return;
+  }
+  // One stage a record: the first pixel out.
+  std::vector<VkPresentStageTimeEXT> stages(results.presentationTimingCount);
+  std::vector<VkPastPresentationTimingEXT> timings(
+      results.presentationTimingCount,
+      VkPastPresentationTimingEXT{.sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT});
+  for (size_t index = 0; index < timings.size(); ++index) {
+    timings[index].presentStageCount = 1;
+    timings[index].pPresentStages = &stages[index];
+  }
+  results.pPresentationTimings = timings.data();
+  past(device.device, &info, &results);
+
+  std::vector<long long> apart;
+  uint64_t before = 0;
+  uint32_t unshown = 0;
+  for (uint32_t index = 0; index < results.presentationTimingCount; ++index) {
+    auto shown = stages[index].time;
+    if (!shown) {
+      ++unshown;
+    } else if (before) {
+      apart.push_back(static_cast<long long>(shown - before) / 1000);
+    }
+    before = shown;
+  }
+  printf("%u timed frames have records, %u not shown.\n", results.presentationTimingCount, unshown);
+  if (apart.empty()) {
+    return;
+  }
+  std::sort(apart.begin(), apart.end());
+  printf("Asked to be %llu us apart, they reached the screen %lld to %lld us apart, median %lld "
+         "us.\n",
+         static_cast<unsigned long long>(asked / 1000), apart.front(), apart.back(),
+         apart[apart.size() / 2]);
+}
+
+// The frames: acquire, clear to a color that changes each frame, present; then, with `timing`, the
+// timed ones. Returns the exit code.
 int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface,
-            const Device &device) {
+            const Device &device, bool timing) {
   auto acquire = VK_DEVICE(device, vkAcquireNextImageKHR);
   auto queuePresent = VK_DEVICE(device, vkQueuePresentKHR);
   auto reset = VK_DEVICE(device, vkResetCommandBuffer);
@@ -169,6 +244,7 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
 
   // The window gets its size from the compositor shortly after it opens.
   Swapchain chain;
+  chain.timing = timing;
   for (int tries = 0; !status && (tries < 100); ++tries) {
     result = makeSwapchain(instance, physical, surface, device, chain);
     if (result != VK_NOT_READY) {
@@ -184,7 +260,11 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
   uint32_t remade = 0;
   auto last = std::chrono::steady_clock::now();
   auto started = last;
-  for (uint32_t frame = 0; !status && (frame < kFrames);) {
+  auto frames = kFrames + (timing ? kTimedFrames : 0);
+  // What each timed frame asks: to be shown kTimedRefreshes after the one before, which the
+  // swapchain's refresh gives once it is made.
+  uint64_t asked = 0;
+  for (uint32_t frame = 0; !status && (frame < frames);) {
     uint32_t index = 0;
     result =
         acquire(device.device, chain.swapchain, 1'000'000'000ull, acquired, VK_NULL_HANDLE, &index);
@@ -204,7 +284,7 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
 
     // Undefined to transfer, cleared, then to presentation. A new color each frame: red and blue
     // sweep in opposite directions.
-    float shade = static_cast<float>(frame) / kFrames;
+    float shade = static_cast<float>(frame % kFrames) / kFrames;
     VkClearColorValue color{.float32 = {shade, 0.5f, 1.0f - shade, 1.0f}};
     VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageMemoryBarrier toTransfer{.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -246,7 +326,25 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
       break;
     }
 
+    if ((frame == kFrames) && !asked) {
+      VkSwapchainTimingPropertiesEXT properties{
+          .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT};
+      VK_DEVICE(device, vkGetSwapchainTimingPropertiesEXT)(device.device, chain.swapchain,
+                                                           &properties, nullptr);
+      asked =
+          kTimedRefreshes * (properties.refreshDuration ? properties.refreshDuration : 16'666'667);
+    }
+    VkPresentTimingInfoEXT timed{
+        .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT,
+        .flags = VK_PRESENT_TIMING_INFO_PRESENT_AT_RELATIVE_TIME_BIT_EXT,
+        .targetTime = asked,
+        .presentStageQueries = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT,
+        .targetTimeDomainPresentStage = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT};
+    VkPresentTimingsInfoEXT timings{.sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT,
+                                    .swapchainCount = 1,
+                                    .pTimingInfos = &timed};
     VkPresentInfoKHR presentInfo{.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                                 .pNext = (frame >= kFrames) ? &timings : nullptr,
                                  .waitSemaphoreCount = 1,
                                  .pWaitSemaphores = &rendered,
                                  .swapchainCount = 1,
@@ -263,9 +361,12 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
       break;
     }
 
-    auto now = std::chrono::steady_clock::now();
-    intervals.push_back(std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
-    last = now;
+    if (frame < kFrames) {
+      auto now = std::chrono::steady_clock::now();
+      intervals.push_back(
+          std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+      last = now;
+    }
     ++frame;
   }
 
@@ -281,6 +382,9 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
   }
 
   VK_DEVICE(device, vkDeviceWaitIdle)(device.device);
+  if (!status && timing && chain.swapchain) {
+    reportTiming(device, chain, asked);
+  }
   if (done) {
     VK_DEVICE(device, vkDestroyFence)(device.device, done, nullptr);
   }
@@ -297,6 +401,48 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
     VK_DEVICE(device, vkDestroySwapchainKHR)(device.device, chain.swapchain, nullptr);
   }
   return status;
+}
+
+// The device extensions present timing needs.
+const char *const kTimingExtensions[] = {VK_EXT_PRESENT_TIMING_EXTENSION_NAME,
+                                         VK_KHR_PRESENT_ID_2_EXTENSION_NAME,
+                                         VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME};
+
+// Whether the device offers present timing at relative times, and the surface presents with it.
+bool timingOffered(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface) {
+  auto enumerate = VK_LOOKUP(instance, vkEnumerateDeviceExtensionProperties);
+  uint32_t count = 0;
+  enumerate(physical, nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> offered(count);
+  enumerate(physical, nullptr, &count, offered.data());
+  for (const auto *name : kTimingExtensions) {
+    if (std::none_of(offered.begin(), offered.end(), [name](const VkExtensionProperties &each) {
+          return strcmp(each.extensionName, name) == 0;
+        })) {
+      return false;
+    }
+  }
+
+  VkPhysicalDevicePresentId2FeaturesKHR id2{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR};
+  VkPhysicalDevicePresentTimingFeaturesEXT features{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT, .pNext = &id2};
+  VkPhysicalDeviceFeatures2 all{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                .pNext = &features};
+  VK_LOOKUP(instance, vkGetPhysicalDeviceFeatures2)(physical, &all);
+  if (!features.presentTiming || !features.presentAtRelativeTime || !id2.presentId2) {
+    return false;
+  }
+
+  VkPresentTimingSurfaceCapabilitiesEXT timing{
+      .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT};
+  VkSurfaceCapabilities2KHR capabilities{.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
+                                         .pNext = &timing};
+  VkPhysicalDeviceSurfaceInfo2KHR info{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, .surface = surface};
+  return (VK_LOOKUP(instance, vkGetPhysicalDeviceSurfaceCapabilities2KHR)(
+              physical, &info, &capabilities) == VK_SUCCESS) &&
+         timing.presentTimingSupported && timing.presentAtRelativeTimeSupported;
 }
 
 // The first device with a graphics queue that can present to the surface, and the frames. Returns
@@ -327,12 +473,27 @@ int run(VkInstance instance, VkSurfaceKHR surface) {
                                         .queueFamilyIndex = family,
                                         .queueCount = 1,
                                         .pQueuePriorities = &priority};
-      const char *extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+      std::vector<const char *> extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+      VkPhysicalDevicePresentId2FeaturesKHR id2{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR,
+          .presentId2 = VK_TRUE};
+      VkPhysicalDevicePresentTimingFeaturesEXT presentTiming{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT,
+          .pNext = &id2,
+          .presentTiming = VK_TRUE,
+          .presentAtRelativeTime = VK_TRUE};
+      auto timing = timingOffered(instance, physical, surface);
+      if (timing) {
+        extensions.insert(extensions.end(), std::begin(kTimingExtensions),
+                          std::end(kTimingExtensions));
+      }
       VkDeviceCreateInfo deviceInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                                    .pNext = timing ? &presentTiming : nullptr,
                                     .queueCreateInfoCount = 1,
                                     .pQueueCreateInfos = &queueInfo,
-                                    .enabledExtensionCount = 1,
-                                    .ppEnabledExtensionNames = extensions};
+                                    .enabledExtensionCount =
+                                        static_cast<uint32_t>(extensions.size()),
+                                    .ppEnabledExtensionNames = extensions.data()};
       Device device;
       device.family = family;
       if (auto result =
@@ -342,7 +503,7 @@ int run(VkInstance instance, VkSurfaceKHR surface) {
       }
       device.getDeviceProcAddr = VK_LOOKUP(instance, vkGetDeviceProcAddr);
       VK_DEVICE(device, vkGetDeviceQueue)(device.device, family, 0, &device.queue);
-      auto status = present(instance, physical, surface, device);
+      auto status = present(instance, physical, surface, device, timing);
       VK_DEVICE(device, vkDestroyDevice)(device.device, nullptr);
       return status;
     }
@@ -369,11 +530,14 @@ int main(int, char *[], char *[]) {
   VkApplicationInfo application{.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                                 .pApplicationName = "vkwindow",
                                 .apiVersion = VK_API_VERSION_1_1};
+  // Surface capabilities 2 asks whether a surface presents with timing; every driver presenting
+  // into windows has it.
   const char *extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME,
-                              VK_DESKTOP_WINDOW_SURFACE_EXTENSION_NAME};
+                              VK_DESKTOP_WINDOW_SURFACE_EXTENSION_NAME,
+                              VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME};
   VkInstanceCreateInfo instanceInfo{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                     .pApplicationInfo = &application,
-                                    .enabledExtensionCount = 2,
+                                    .enabledExtensionCount = 3,
                                     .ppEnabledExtensionNames = extensions};
   VkInstance instance;
   if (auto result = createInstance(&instanceInfo, nullptr, &instance); result != VK_SUCCESS) {

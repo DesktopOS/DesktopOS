@@ -643,7 +643,8 @@ there; after a commit that was not shown, and for a window's first, it counts fr
 compositor knows that. One timer serves every window, armed for the earliest commit due
 (`Screen::releaseTimed`).
 
-This is what Vulkan's `VK_EXT_present_timing` asks of a window system. The suite's window test
+This is what Vulkan's `VK_EXT_present_timing` asks of a window system, which Mesa's window
+surface offers with it ([the Mesa port](../ports/mesa/README.md#windows)). The suite's window test
 checks a commit held for its time, for its time and its fence in either order, times counted
 from a frame shown, not yet shown and not shown, and `shown` in each answer; `useWindows`
 checks, through the compositor, that a commit for a time is neither answered nor shown much
@@ -789,7 +790,9 @@ frame's rendering on the CPU and then commits; a ready fence the GPU driver sets
 would save the client that wakeup and is not implemented. The commit's answer is the frame
 callback, so a swapchain presents first in first out at the compositor's pace, with three or
 four images: one shown, one committed, one being drawn. FIFO is the only present mode; others
-would need a commit to replace an outstanding one.
+would need a commit to replace an outstanding one. With `VK_EXT_present_timing`, a present's time
+is its commit's [target](#showing-a-frame-at-a-time), and when it reached the screen comes with the
+answer to the commit after it.
 
 The suite's window test checks `connect`, `attach`, commits through a second channel and
 release on close with a stand-in for the GPU's buffers, on every machine.
