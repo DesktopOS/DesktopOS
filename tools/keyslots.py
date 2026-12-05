@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The slots of an encrypted desktopfs volume's key area, as services/lock/slots.cpp writes and reads them.
 
 A version, then records, each a kind, a length and its bytes, little-endian. A password slot and a recovery slot wrap

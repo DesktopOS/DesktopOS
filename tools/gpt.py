@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Partition tables: the master boot record, and the GUID partition table over it.
 
 Shared by tools/mkfatimage.py, which writes a disk holding one FAT volume,

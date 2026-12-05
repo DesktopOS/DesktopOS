@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The cryptography the host tools share with the running system, over OpenSSL's libcrypto through ctypes.
 
 desktopfs's cipher, AES-256-XTS with a block's number as its tweak (services/desktopfs/cipher.cpp), and what the

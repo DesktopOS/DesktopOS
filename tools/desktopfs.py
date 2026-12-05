@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Shared desktopfs encoding for the image writer and checker.
 Values are little-endian; block addresses use BLOCK_SIZE bytes.
 See services/storage.md for the format."""
