@@ -997,6 +997,18 @@ base::Async<base::Channel> Window::connect() {
   co_return answer.handles.window.take();
 }
 
+base::Async<std::optional<Window::Refreshed>> Window::refreshed() {
+  if (!valid()) {
+    co_return std::nullopt;
+  }
+  auto answer = co_await state_->window.refreshedRequest().send();
+  if (!answer.ok()) {
+    co_return std::nullopt;
+  }
+  auto results = answer.results();
+  co_return Refreshed{results.getRefresh(), results.getRefreshMillihertz()};
+}
+
 base::Async<Window::Embedding> Window::embed() {
   if (!valid()) {
     co_return Embedding{};

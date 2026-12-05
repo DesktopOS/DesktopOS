@@ -794,6 +794,10 @@ public:
   // (due, release). Without one, a commit asking for a time is shown at once.
   void setTimed(std::function<void()> timed) { timed_ = std::move(timed); }
 
+  // Gives the latest refresh of the window's output that `refreshed` answers with, zero for none.
+  // Without one, `refreshed` answers zero.
+  void setRefreshed(std::function<uint64_t()> refreshed) { refreshed_ = std::move(refreshed); }
+
   // Asks the client to close, once. A request, not an order: the window belongs to the client until
   // its channel closes, and nothing forces an unresponsive client. A client that ignores it keeps
   // its window.
@@ -1471,6 +1475,14 @@ public:
       context.fail(error);
       co_return;
     }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled refreshed(RefreshedContext context) override {
+    auto results = context.results();
+    results.setRefresh(refreshed_ ? refreshed_() : 0);
+    results.setRefreshMillihertz(composition_.refreshMillihertz);
     context.reply();
     co_return;
   }
@@ -2529,6 +2541,8 @@ private:
   std::shared_ptr<Fence> fence_;
   // Told when a commit's time is known (setTimed).
   std::function<void()> timed_;
+  // Gives the latest refresh of the window's output (setRefreshed).
+  std::function<uint64_t()> refreshed_;
   // The last commit's number, and the newest whose pass reached the display, with when, or zero
   // if it was not shown.
   uint64_t serial_ = 0;

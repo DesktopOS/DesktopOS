@@ -754,6 +754,17 @@ public:
   // own time comes with the next commit's answer. See Window.commit.
   uint64_t shown() const { return shown_; }
 
+  // The latest refresh of the window's output, in microseconds on the monotonic clock, and how
+  // often the output refreshes at fastest, in thousandths of a hertz: for drawing by a clock of the
+  // caller's own, kept in step with the refreshes. `refresh` is zero where the compositor knows of
+  // none, and `refreshMillihertz` where the output reports no rate. None if the window could not
+  // ask. See Window.refreshed.
+  struct Refreshed {
+    uint64_t refresh = 0;
+    uint32_t refreshMillihertz = 0;
+  };
+  base::Async<std::optional<Refreshed>> refreshed();
+
   // Updates configuration without allocating buffers or invalidating held memory.
   base::Async<bool> reconfigured();
   base::Async<bool> input(std::vector<Event> &into);

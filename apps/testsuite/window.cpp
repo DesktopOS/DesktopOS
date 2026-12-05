@@ -922,9 +922,9 @@ base::Task rawTests(Harness &test) {
   test.executor.stop();
 }
 
-// A window's configuration carries its output's refresh rates; a commit's answer says when the
-// commit before it reached the screen; and a commit asking for a time waits for it. See
-// services/windows.md, Showing a frame at a time.
+// A window's configuration carries its output's refresh rates, and the window can ask when the
+// output last refreshed; a commit's answer says when the commit before it reached the screen; and
+// a commit asking for a time waits for it. See services/windows.md, Showing a frame at a time.
 base::Task timingTests(Harness &test) {
   auto stop = [&] { test.executor.stop(); };
   std::vector<base::Pageset> pages;
@@ -991,6 +991,17 @@ base::Task timingTests(Harness &test) {
              "a window's configuration carries its output's refresh rates");
   test.check(test.service.generation() != generation && test.commits == commits,
              "another refresh rate is a new configuration, and redraws nothing");
+
+  // When the window's output last refreshed, as the compositor knows it, with its rate.
+  auto unknown = co_await test.raw.refreshedRequest().send();
+  test.check(unknown.ok() && unknown.results().getRefresh() == 0 &&
+                 unknown.results().getRefreshMillihertz() == 120'000,
+             "a window's output has refreshed at no known time until the compositor says");
+  test.service.setRefreshed([] { return uint64_t{1'150'000}; });
+  auto refreshed = co_await test.raw.refreshedRequest().send();
+  test.check(refreshed.ok() && refreshed.results().getRefresh() == 1'150'000 &&
+                 refreshed.results().getRefreshMillihertz() == 120'000,
+             "a window learns when its output last refreshed, and at what rate");
 
   // Answered once its pass is drawn, before its frame is shown: the commit after it learns when.
   test.hold = true;

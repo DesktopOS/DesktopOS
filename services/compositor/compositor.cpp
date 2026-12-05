@@ -2035,6 +2035,10 @@ private:
   void releaseTimed();
   desktop::base::Task wakeTimed();
 
+  // The latest refresh of the output window `identifier` is on, zero for none (Window.refreshed):
+  // only a GPU pass sees its present reach the screen.
+  uint64_t refreshOf(uint32_t identifier);
+
   // Logs each commit that has waited longer than kStaleCommit for its answer, once.
   void noteStaleCommits();
 
@@ -3370,6 +3374,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
   service->setClipboardGate([this, identifier] { return focusedProgram(identifier); });
   service->setTimed([this] { releaseTimed(); });
+  service->setRefreshed([this, identifier] { return refreshOf(identifier); });
   service->setFileCheck([this, identifier](std::vector<std::string> paths, bool write) {
     return offers(identifier, std::move(paths), write);
   });
@@ -3934,6 +3939,8 @@ desktop::ChannelHandle Screen::embedSurface(uint32_t identifier, Payer payer, ui
     service->serveEmbedded();
     service->setPayer(std::move(payer));
     service->setTimed([this] { releaseTimed(); });
+    // An embedded surface is shown on its window's output.
+    service->setRefreshed([this, identifier] { return refreshOf(identifier); });
     service->compose(compositionOf(output));
     auto server =
         std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -9241,6 +9248,11 @@ void Screen::noteStaleCommits() {
           output.dark ? "dark" : "lit", onGpu(output) ? "GPU" : "CPU");
     });
   }
+}
+
+uint64_t Screen::refreshOf(uint32_t identifier) {
+  auto *entry = entryFor(identifier);
+  return entry ? outputAt(entry->placedOn).pacing.refresh() : 0;
 }
 
 void Screen::releaseTimed() {

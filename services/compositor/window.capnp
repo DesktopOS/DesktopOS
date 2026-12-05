@@ -1601,4 +1601,14 @@ interface Window {
   # release. kNotFound for a placement this window's program does not hold, and kNoCall for the
   # panel, an overlay or a dialog. See services/windows.md, Carrying a window.
   place @35 (placement :UInt32) -> ();
+
+  # The latest refresh of the window's output the compositor knows the time of, in microseconds on
+  # the monotonic clock, and how often the output refreshes at fastest, in thousandths of a hertz as
+  # `configure` gives it: for a client that times its drawing by a clock of its own to keep that
+  # clock in step with the output's refreshes, which follow `refresh` a period apart while the
+  # output refreshes at a fixed rate. With variable refresh `refresh` is when the output last showed
+  # a frame. The time may be old, from when the compositor last presented on the output. Zero where
+  # it knows of none, as where it composes on the CPU, whose presents it does not see reach the
+  # screen. See services/windows.md, Keeping in step with the refreshes.
+  refreshed @36 () -> (refresh :UInt64, refreshMillihertz :UInt32);
 }

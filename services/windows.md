@@ -650,6 +650,31 @@ from a frame shown, not yet shown and not shown, and `shown` in each answer; `us
 checks, through the compositor, that a commit for a time is neither answered nor shown much
 before it.
 
+### Keeping in step with the refreshes
+
+A client that times its frames by a clock of its own, as Chromium's begin frames are, asks
+`refreshed` for the latest refresh of its window's output that the compositor knows the time of,
+with the output's fastest rate in thousandths of a hertz as the window's configuration gives it.
+While the output refreshes at a fixed rate the refreshes after it come a period apart, so the
+client can start each frame a fixed time before one. With variable refresh it is when the output
+last showed a frame, and the next refresh comes with the next present, no sooner than the fastest
+rate allows. An embedded surface is answered for its window's output.
+
+The time is when the compositor last saw one of its presents reach the output
+(`Pacing::refresh` in [pacing.h](compositor/pacing.h)): the refresh it predicted from the one
+before where the display's report came at most a millisecond and a half after it, and otherwise
+the report's own time. It can be old, since the compositor presents only when something changed:
+a client drawing every frame keeps it current with its own, and after the output has been idle a
+client gets the last. Times extrapolated from it move away from the real refreshes by however far
+the configured rate is from the output's real one, which over a second is a tenth of a
+millisecond for a rate a hundred parts per million off. It is zero before the compositor has shown
+anything on the output, after the output stops composing on the GPU, and wherever it composes on
+the CPU, where a flush returning says nothing of when the screen refreshes.
+
+The suite's window test checks that `refreshed` answers what the compositor gives and the
+configuration's rate; `useWindows` checks, through the compositor, that the rate is the
+configuration's and the time not yet to come.
+
 ### Client frames
 
 [`Window`](../user-include/window/window.h) opens a window by title or takes an

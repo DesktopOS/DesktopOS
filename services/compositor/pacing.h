@@ -83,6 +83,12 @@ public:
   }
 
   uint64_t period() const { return period_; }
+
+  // When the latest present was shown: the refresh predicted from the one before where its report
+  // came within kLatency after it, and otherwise the report's time. Zero before any and after
+  // clear. It may be older than kTrusted.
+  uint64_t refresh() const { return refresh_; }
+
   uint64_t maximumMargin() const { return std::max(period_ - kMaximumMarginShort, kMinimumMargin); }
 
   // A present reached the screen, as reported at `at`.

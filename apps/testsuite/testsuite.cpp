@@ -18517,7 +18517,7 @@ static int useWindows() {
     // predicted it enters the scene for the first refresh at or after its time, a margin and half a
     // period before that refresh, and is answered once drawn, so up to two periods sooner; and the
     // refresh is predicted, so shown up to a period sooner. See services/windows.md, Showing a
-    // frame at a time.
+    // frame at a time. And the window learns when its output last refreshed.
     std::string timing;
     executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
                       std::string &timing) -> desktop::base::Task {
@@ -18573,6 +18573,13 @@ static int useWindows() {
       if (!last.ok() ||
           (last.results().getShown() && (last.results().getShown() + period < from))) {
         timing = "a commit for a time after the one before was shown before it";
+      }
+      // The output's latest refresh comes with the configuration's rate, and is not yet to come.
+      // Zero where the compositor composes on the CPU, which sees no refreshes.
+      auto refreshed = co_await window.refreshed();
+      if (!refreshed || (refreshed->refreshMillihertz != configuration.refreshMillihertz) ||
+          (refreshed->refresh > nowMicroseconds())) {
+        timing = "the output's latest refresh is not at the configuration's rate, or is to come";
       }
       transport.stop();
       executor.stop();
