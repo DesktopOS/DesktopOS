@@ -16,7 +16,8 @@ runtime's (tools/utm/README.md), which runs UTM's QEMU without UTM.app.
 
 On 2026-12-05 UTM 5.0.8's QEMU, on an Apple M4 with macOS 27.2, booted a bundle to the desktop given the arguments UTM
 makes of its configuration (Configuration/UTMQemuConfiguration+Arguments.swift at v5.0.8), with user networking in place
-of the shared network's vmnet, which needs UTM's entitlement. UTM.app itself has not yet opened one."""
+of the shared network's vmnet, which needs UTM's entitlement. The display was 2560x1600, and the desktop a 1280x800
+screen at twice the scale. UTM.app itself has not yet opened one, so how its window shows that is untried."""
 
 from __future__ import annotations
 
@@ -38,6 +39,10 @@ CONFIGURATION_VERSION = 4
 # What the machine is given, as the build's own virt board command gives it.
 DEFAULT_MEMORY = 4096
 DEFAULT_PROCESSORS = 4
+
+# The display's size in pixels, which with UTM's Retina mode (NativeResolution) is a window of half as many points
+# on a Mac's Retina screen, so that each of the guest's pixels is one of the screen's.
+DISPLAY_SIZE = (2560, 1600)
 
 # A locally administered unicast address, so it is no manufacturer's; the same in every bundle, which matters only to
 # two copies of one machine on a bridged network, and UTM's shared network is not one.
@@ -96,6 +101,11 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
                 "virtio-keyboard-device",
                 "-device",
                 "virtio-tablet-device",
+                # UTM's display device takes no properties of its own, so its size is the device type's default.
+                "-global",
+                f"virtio-gpu-device.xres={DISPLAY_SIZE[0]}",
+                "-global",
+                f"virtio-gpu-device.yres={DISPLAY_SIZE[1]}",
             ],
         },
         "Input": {"UsbBusSupport": "Disabled", "UsbSharing": False, "MaximumUsbShare": 3},
@@ -106,7 +116,7 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
                 "DynamicResolution": False,
                 "UpscalingFilter": "Linear",
                 "DownscalingFilter": "Linear",
-                "NativeResolution": False,
+                "NativeResolution": True,
             }
         ],
         "Drive": [
