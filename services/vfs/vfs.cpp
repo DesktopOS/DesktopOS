@@ -481,6 +481,7 @@ public:
     // candidate for the user volume, in the same order.
     std::vector<Mounts::Point> volumes;
     std::vector<UserCandidate> candidates;
+    std::vector<::Medium> media;
 
     // Whether another volume named here has the same label, which decides whether each says what
     // it is on. Asked only of those that share one, since answering costs a message each.
@@ -519,6 +520,7 @@ public:
           (!found.disk.empty() && (found.disk == systemFound.disk)) ||
           ((systemFound.medium == ::Medium::MEMORY) && (found.medium == ::Medium::MEMORY));
       candidates.push_back({found.identifier, found.marked, booted});
+      media.push_back(found.medium);
 
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
       volumes.back().formatName = found.formatName;
@@ -550,7 +552,23 @@ public:
     case UserChoice::Outcome::kChosen: {
       // Recorded under the volume's mount point name as mountPointName chose it, not its label, so
       // a second volume with the same label does not confuse the link.
-      const auto &user = volumes[choice.index];
+      auto &user = volumes[choice.index];
+
+      // A disk image's data volume, on the disk the system came from, booted for the first time:
+      // given an identity of its own before it is mounted, so copies of one image differ, and
+      // user= can name this one. Not one user= names, which would then be missing, nor a RAM
+      // disk's, which is gone when the machine stops. See services/storage.md#a-first-boot.
+      if (!namedUser_ && !user.locked && !firstBootVolume_.empty() &&
+          (user.identifier == firstBootVolume_) && candidates[choice.index].booted &&
+          (media[choice.index] != ::Medium::MEMORY)) {
+        auto renewed = co_await renewIdentity(user.source, user.format);
+        if (!renewed.empty()) {
+          desktop::base::logInfo("/%s/%s is a disk image's data volume booted for the first time, "
+                                 "and is now %s.",
+                                 kVolumesMount, user.name.c_str(), renewed.c_str());
+          user.identifier = std::move(renewed);
+        }
+      }
       chosenUser_ = user.identifier;
       if (user.locked) {
         // Encrypted: the links wait for Vfs.unlock, and the Loader holds the initial program until
@@ -1794,6 +1812,19 @@ private:
     return links;
   }
 
+  // A new identity for a volume, from its format, or empty if it would not give it one.
+  base::Async<std::string> renewIdentity(const std::string &source, size_t format) {
+    auto request = formats_[format]->client->renewIdentityRequest();
+    request.setSource(source.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      desktop::base::logError("Giving %s an identity of its own failed with %ld.", source.c_str(),
+                              static_cast<long>(answer.status()));
+      co_return std::string();
+    }
+    co_return std::string(answer.results().getIdentifier().cStr());
+  }
+
   // Ensures the user volume has the directory /Home names, and returns whether it does.
   //
   // Mounted writable, which fixes the volume's mode for everything after it, since
@@ -2004,6 +2035,13 @@ private:
                                namedUser_->empty() ? "none" : namedUser_->c_str());
       }
 
+      // The identity the build gives its disk images' data volume, which every copy of an image
+      // shares until its first boot gives it one of its own. See services/storage.md#a-first-boot.
+      if (const auto *found = settings.if_contains("firstBootVolume");
+          found && found->is_string()) {
+        firstBootVolume_ = std::string(found->as_string());
+      }
+
       for (const auto &payload : archive.filesIn(kManifestDirectory)) {
         if ((payload.name.size() <= 5) ||
             (payload.name.substr(payload.name.size() - 5) != ".json")) {
@@ -2160,6 +2198,10 @@ private:
   // What user= says the user volume is: absent with no user=, empty for user=none, else an
   // identity. See uservolume.h.
   std::optional<std::string> namedUser_;
+
+  // The identity of the build's disk images' data volume, from system.boot. See
+  // services/storage.md#a-first-boot.
+  std::string firstBootVolume_;
 
   // The identity of the volume chosen as the user volume at assembly without user=, which becomes
   // the user volume again if it is removed and comes back. It also appears under /Volumes; the

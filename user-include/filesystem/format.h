@@ -472,6 +472,15 @@ public:
     co_return false;
   }
 
+  // Gives the volume a new random identity and writes it to the volume, so identifier() names it
+  // from then on, as the namespace does to a first boot's data volume, whose identity every copy of
+  // its image shares (services/storage.md#a-first-boot). False for a format with no identity it can
+  // change, and for a volume it would not write.
+  virtual base::Async<bool> renewIdentity(Reader &reader) {
+    (void)reader;
+    co_return false;
+  }
+
   // Whether writeback is likely to hand file data to sending(), so it keeps a copy of what it
   // collected from the start. What decides is the key each run is placed under.
   virtual bool encrypts() const { return false; }

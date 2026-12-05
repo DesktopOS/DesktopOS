@@ -30,6 +30,7 @@ def sdk_directory(architecture: str) -> str:
 
 
 def target(mode: str, name: str) -> str:
-    """The Ninja target that stages `name` for `mode`: system for the media every run uses, or usb, ramdisk or
-    netboot for the PC's other boot media, which are not built by default."""
+    """The Ninja target that stages `name` for `mode`: system for the media every run uses, disk for the one disk a
+    virtual machine is given, or usb, ramdisk or netboot for the PC's other boot media, which are not built by default.
+    """
     return f"{mode}-{name}"

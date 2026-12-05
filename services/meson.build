@@ -43,7 +43,7 @@ program_sources += {
     'logger/keeper.cpp',
     'loader/json.cpp',
   ) + boot_archive_source,
-  'Volumes': files('volumes/volumes.cpp'),
+  'Volumes': files('volumes/volumes.cpp', 'volumes/guidtable.cpp'),
   'Terminal': files('terminal/terminal.cpp', 'terminal/screen.cpp', 'terminal/findbar.cpp') + terminal_input_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
   # tested on the build machine, like the terminal's line discipline.
@@ -795,6 +795,23 @@ uservolume_test = executable(
   ] + first_party_warning_flags,
 )
 test('user volume choice', uservolume_test)
+
+# What the partition layer writes to a GUID partition table, done to an image on the build machine
+# for tools/guidtable_test.py to check against tools/gpt.py.
+guidtable_tool = executable(
+  'guidtable-tool',
+  files('volumes/guidtable_test.cpp', 'volumes/guidtable.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'volumes',
+  ] + first_party_warning_flags,
+)
+test(
+  'partition tables taken and restored',
+  libc_python,
+  args: [files('../tools/guidtable_test.py'), guidtable_tool],
+)
 
 # The empty volume mkdesktopfs writes on the running system, written here on the build machine for
 # tools/emptyvolume_test.py to compare with what tools/mkdesktopfs.py writes and to check with its

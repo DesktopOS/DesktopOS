@@ -225,6 +225,12 @@ interface FileSystem {
   encryption @14 (source :Text) ->
       (key :UInt16, converting :Bool, from :UInt16, done :UInt64, total :UInt64,
        rewritten :UInt64, stopped :Text);
+
+  # Gives the volume a new random identity, written to it, and answers it: what the namespace does
+  # to a first boot's data volume before mounting it, since every copy of a disk image shares the
+  # identity the build gave it. See services/storage.md#a-first-boot. kNotFound for an unknown
+  # source, and kNoCall for a format with no identity it can change or a volume it would not write.
+  renewIdentity @19 (source :Text) -> (identifier :Text);
 }
 
 # One snapshot of a volume, as FileSystem.snapshots lists it.

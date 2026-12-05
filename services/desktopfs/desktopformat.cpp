@@ -3128,6 +3128,46 @@ base::Async<bool> DesktopFormat::verify(Reader &reader) {
   co_return true;
 }
 
+base::Async<bool> DesktopFormat::renewIdentity(Reader &reader) {
+  // Not for a locked volume, whose probe stops before it would commit.
+  if (!committing_ || locked_ || superblock_.sealed() || snapshotOf_ || replica_ || halted_ ||
+      reader.readOnly()) {
+    co_return false;
+  }
+
+  // A random UUID, version 4 in RFC 9562's terms, as tools/mkdesktopfs.py --uuid random makes.
+  auto renewed = superblock_;
+  if (getentropy(renewed.uuid, sizeof(renewed.uuid))) {
+    co_return false;
+  }
+  renewed.uuid[6] = static_cast<uint8_t>((renewed.uuid[6] & 0x0f) | 0x40);
+  renewed.uuid[8] = static_cast<uint8_t>((renewed.uuid[8] & 0x3f) | 0x80);
+  renewed.identifier = "desktopfs:" + desktopfs::formatUuid(renewed.uuid);
+
+  // The copy at the end, then block 0, which is what a probe reads, each behind a barrier, so a
+  // stop between them leaves the volume as it was. Under committing_, so no commit or grow writes
+  // them meanwhile.
+  auto turn = co_await committing_->lock();
+  uint8_t superblock[desktopfs::kBlockSize];
+  desktopfs::writeSuperblock(superblock, renewed);
+  for (auto end : {true, false}) {
+    auto held = co_await reader.claim();
+    if (!held) {
+      co_return false;
+    }
+    memcpy(held.data(), superblock, desktopfs::kBlockSize);
+    auto at = desktopfs::rootBlock(superblock_.blockCount, desktopfs::kSuperblockBlock, end);
+    if (!co_await reader.write(deviceBlock(at), perBlock_, held) || !co_await reader.flush()) {
+      co_return false;
+    }
+  }
+
+  superblock_ = std::move(renewed);
+  identifier_ = superblock_.identifier;
+  desktop::base::logInfo("%s is now %s.", superblock_.label.c_str(), identifier_.c_str());
+  co_return true;
+}
+
 base::Async<bool> DesktopFormat::grow(Reader &reader) {
   // Asked again, since the partition may have been extended since the probe described it.
   if (halted_ || locked_ || converting_ || !co_await reader.describe() || reader.readOnly()) {

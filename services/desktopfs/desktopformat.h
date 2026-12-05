@@ -62,6 +62,9 @@ public:
   // only receive() writes. See Format::readOnly.
   bool readOnly() const override { return superblock_.sealed() || snapshotOf_ || replica_; }
 
+  // A new random identity, in both copies of the superblock. See Format::renewIdentity.
+  base::Async<bool> renewIdentity(Reader &reader) override;
+
   // A volume formatted as a user volume (kVolumeUser) that it would write.
   bool userVolume() const override {
     return (superblock_.flags & desktopfs::kVolumeUser) && !readOnly();

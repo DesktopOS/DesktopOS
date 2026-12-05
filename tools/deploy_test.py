@@ -242,8 +242,8 @@ class ArgumentTest(unittest.TestCase):
                 mock.patch.object(deploy, "confirm"),
                 mock.patch.object(deploy, "quiesce"),
                 mock.patch.object(deploy, "copy_region") as copy_region,
-                mock.patch.object(deploy, "renew_user", return_value=USER_IDENTITY) as renew_user,
-                mock.patch.object(deploy, "esp", return_value=contextlib.nullcontext(directory)),
+                mock.patch.object(deploy, "renew_user") as renew_user,
+                mock.patch.object(deploy, "esp", return_value=contextlib.nullcontext(directory)) as esp,
                 mock.patch.object(deploy.subprocess, "run"),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -251,7 +251,10 @@ class ArgumentTest(unittest.TestCase):
 
             prepare.assert_not_called()
             copy_region.assert_called_once_with(str(image), 0, "/dev/rdisk4", 0, 1024 * 1024)
-            renew_user.assert_called_once_with("disk4", PARTITIONS[2])
+            # The stick's data volume takes an identity of its own when it first boots, and its command line is the
+            # image's.
+            renew_user.assert_not_called()
+            esp.assert_not_called()
 
     def test_a_saved_image_updates_boot_files_and_arguments_without_rebuilding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -351,19 +354,18 @@ class CommandLineTest(unittest.TestCase):
             for line in ("log=debug keeplog=/Volumes/Data/log.txt", ""):
                 with self.subTest(action=action, line=line):
                     content, events, _reads, _output = self.deploy_action(action, line)
-                    # A written stick's data volume is new, so its user= comes with it rather than from the line.
-                    expected = deploy.with_user(line, USER_IDENTITY) if action == "write" else line
-                    self.assertEqual(content, (expected + "\n").encode())
+                    self.assertEqual(content, (line + "\n").encode())
                     self.assertEqual(events.count("mount"), 1)
                     self.assertEqual(events[-2:], ["unmount", "eject"])
+                    self.assertNotIn("renew", events)
                     if action == "write":
-                        self.assertEqual(events[:5], ["copy", "sync", "renew", "sync", "mount"])
+                        self.assertEqual(events[:3], ["copy", "sync", "mount"])
                     if action == "system":
                         self.assertEqual(events[:3], ["copy", "sync", "mount"])
 
     def test_omitting_arguments_keeps_each_actions_default(self) -> None:
         for action, expected in (
-            ("write", f"image arguments user={USER_IDENTITY}\n".encode()),
+            ("write", b"image arguments\n"),
             ("update", b"existing arguments\n"),
             ("system", b"existing arguments\n"),
             ("boot-args", b"\n"),
@@ -377,8 +379,7 @@ class CommandLineTest(unittest.TestCase):
             for line in ("log=debug", ""):
                 with self.subTest(action=action, line=line):
                     content, _events, reads, output = self.deploy_action(action, line, saved_image=True)
-                    expected = deploy.with_user(line, USER_IDENTITY) if action == "write" else line
-                    self.assertEqual(content, (expected + "\n").encode())
+                    self.assertEqual(content, (line + "\n").encode())
                     self.assertNotIn(deploy.COMMAND_LINE_PATH, reads)
                     self.assertNotIn("boot files and boot arguments are from", output)
 

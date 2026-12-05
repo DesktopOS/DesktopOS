@@ -144,7 +144,9 @@ system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 boot_volume_serial = '424f4f54'
 
 # The data volume's identity. Every build's data volume has this one; it is marked as a user volume,
-# which is how the namespace finds it (services/storage.md#the-system-and-user-volumes).
+# which is how the namespace finds it (services/storage.md#the-system-and-user-volumes). On the disk
+# the system booted from, the namespace gives it one of its own (services/storage.md#a-first-boot),
+# so it reaches the boot settings as firstBootVolume.
 data_volume_uuid = '44415441-0000-4000-8000-000000000001'
 
 # The initial screen size.
@@ -196,6 +198,7 @@ foreach mode : build_modes
 
   boot_configuration_data = configuration_data()
   boot_configuration_data.set('INITIAL_PROGRAM', initial_programs[mode])
+  boot_configuration_data.set('FIRST_BOOT_VOLUME', 'desktopfs:' + data_volume_uuid)
   boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
 
   # Trace categories. A configuration key rather than a compiled-in constant, like the log level,
@@ -3205,6 +3208,15 @@ if machine == 'pc'
     'usb-storage,id=stick,bus=xhci.0,port=5,drive=stick,bootindex=0',
   ]
 
+  # One disk holding everything, as a virtual machine is given (see Desktop.disk below), which the
+  # firmware boots. It passes discards on, as the data volume's drive does.
+  qemu_disk_storage_args = [
+    '-drive',
+    'if=none,format=raw,id=disk0,discard=unmap,file=Desktop.disk',
+    '-device',
+    'virtio-blk-pci,drive=disk0,bootindex=0',
+  ]
+
   # The RAM disk boot disk alone: the volumes are in memory, so no other drive is attached.
   qemu_ram_disk_storage_args = [
     '-drive',
@@ -3357,6 +3369,14 @@ else
     'ide-hd,drive=data0,bus=ahci.2',
   ]
 
+  # The one disk, as on the PC; QEMU still passes the kernel and archive.
+  qemu_disk_storage_args = [
+    '-drive',
+    'if=none,format=raw,id=disk0,discard=unmap,file=Desktop.disk',
+    '-device',
+    'virtio-blk-device,drive=disk0',
+  ]
+
   # The PC's two networks, the virtio one on this board's transport.
   qemu_virtio_network_args = ['-netdev', 'user,id=net0', '-device', 'virtio-net-device,netdev=net0']
   qemu_hardware_network_args = ['-nic', 'user,model=e1000e']
@@ -3437,6 +3457,16 @@ if qemu.found()
       'qemu-command-hardware.txt',
       output: 'qemu-command-hardware.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_hardware_arguments,
+      build_by_default: true,
+    ),
+    # The virtio device set with the one disk, as a virtual machine is given. See tools/run.py's
+    # --disk.
+    custom_target(
+      'qemu-command-disk.txt',
+      output: 'qemu-command-disk.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_disk_storage_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
+      ),
       build_by_default: true,
     ),
   ]
@@ -3739,7 +3769,8 @@ foreach mode : build_modes
     # One disk with everything the machine needs: the EFI system partition it boots, and the two
     # volumes it mounts afterward. A physical PC is given one stick, and the drivers that reach it
     # after boot (Xhci and UsbStorage) are in the boot archive, so --usb-image exercises the path a
-    # real machine takes. tools/deploy.py writes it to a stick.
+    # real machine takes. tools/deploy.py writes it to a stick. The data volume's partition takes
+    # the rest of a larger stick at its first boot (services/storage.md#a-first-boot).
     usb_image = custom_target(
       mode + '-Desktop.usb',
       output: [mode + '-Desktop.usb', mode + '-Desktop.usb.map.json'],
@@ -3764,9 +3795,11 @@ foreach mode : build_modes
         '@INPUT3@',
         '--volume',
         '@INPUT4@',
+        '--first-boot',
       ],
       build_by_default: false,
     )
+    disk_image = usb_image
 
     alias_target(
       mode + '-usb',
@@ -3941,5 +3974,60 @@ foreach mode : build_modes
         build_by_default: false,
       ),
     )
+  else
+    # The virt board's one disk, made as the PC's stick is: a boot partition holding the kernel and
+    # archive, as Boot.disk does, though QEMU is given them directly, then the system volume's slot
+    # and the data volume, whose partition takes the rest of a larger disk at its first boot.
+    disk_image = custom_target(
+      mode + '-Desktop.disk',
+      output: [mode + '-Desktop.disk', mode + '-Desktop.disk.map.json'],
+      input: [arm64_image, boot_archive, desktop_image, data_image],
+      depend_files: mkimage_sources + mkdisk_source,
+      command: [
+        mkdiskimage_tool,
+        '--output',
+        '@OUTPUT0@',
+        '--map',
+        '@OUTPUT1@',
+        '--entry',
+        '/Kernel.img',
+        '@INPUT0@',
+        '--entry',
+        '/Boot.img',
+        '@INPUT1@',
+        '--volume',
+        '@INPUT2@',
+        '--volume',
+        '@INPUT3@',
+        '--first-boot',
+      ],
+      build_by_default: false,
+    )
   endif
+
+  # The one disk a virtual machine is given, which the release packages and tools/run.py --disk
+  # boots: Desktop.usb on the PC, and the image above on the virt board. Staged as a volume, since
+  # the machine writes to it, so it is made again only when the build makes a new one, which a
+  # change to the system volume does.
+  alias_target(
+    mode + '-disk',
+    custom_target(
+      mode + '-disk.stamp',
+      output: mode + '-disk.stamp',
+      input: disk_image[0],
+      command: [
+        stage_tool,
+        '--directory',
+        mode_out,
+        '--state',
+        meson.current_build_dir() / mode + '-disk.json',
+        '--stamp',
+        '@OUTPUT@',
+        '--volume',
+        'Desktop.disk=@INPUT0@',
+      ],
+      build_always_stale: true,
+      build_by_default: false,
+    ),
+  )
 endforeach

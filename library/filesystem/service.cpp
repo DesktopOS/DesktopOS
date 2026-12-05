@@ -247,6 +247,23 @@ public:
     co_return;
   }
 
+  base::rpc::Handled renewIdentity(RenewIdentityContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!co_await known->volume->renewIdentity()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.results().setIdentifier(known->volume->identifier().c_str());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled convert(ConvertContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

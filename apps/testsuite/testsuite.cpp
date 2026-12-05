@@ -28606,6 +28606,16 @@ static int discardsFreedBlocks() {
 static int overwritesOnAFullVolume() {
   debugf("Overwriting a file on a nearly full volume, then filling it:\n");
 
+  // The build's data volume is 64 MiB. One that took the rest of a disk at its first boot is
+  // gigabytes, which would take most of a run to fill, and more than the machine's memory to hold
+  // while writeback catches up, since nothing holds back a writer while it does.
+  constexpr uint64_t kLargest = uint64_t{256} * 1024 * 1024;
+  if (auto free = freeBytes(onTestData("")); free > kLargest) {
+    debugf("  %llu bytes are free, more than this fills, so nothing is checked.\n",
+           static_cast<unsigned long long>(free));
+    return 0;
+  }
+
   const std::string directory = onTestData("/full");
   const std::string target = directory + "/target";
   const std::string filler = directory + "/filler";
@@ -31583,6 +31593,211 @@ static int useVolumeClaim() {
   executor.run();
 
   volumesTransport.close();
+  vfsTransport.close();
+  return failures;
+}
+
+// A disk image the machine boots from whole, as tools/run.py --disk and the release images are,
+// once it has booted: its data partition took the rest of the disk and its volume the whole
+// partition and an identity of its own (services/storage.md#a-first-boot). Every boot finds the
+// same, so a run that kept the disk checks it again. tools/run.py --disk asks for this with
+// firstboottest=1; without it nothing is checked, since a disk laid out by hand need not end with
+// its user volume.
+static desktop::base::Async<int> checkFirstBoot(desktop::base::Executor &executor,
+                                                desktop::rpc::VolumeRegistry::Client &volumes,
+                                                desktop::rpc::DeviceRegistry::Client &devices,
+                                                desktop::rpc::Vfs::Client &vfs) {
+  constexpr const char *kFirstBootGuid = "7b1b55ce-913a-474c-b991-946c57f7f26e";
+  constexpr uint64_t kAlignment = 1024 * 1024;
+  constexpr uint32_t kVolumeBlock = 4096;
+
+  // The identity the build gives every image's data volume, which the first boot replaces.
+  desktop::settings::Diagnostic error;
+  auto boot = desktop::settings::domain::open({}, "system.boot", error);
+  const auto *built = boot ? boot->get("firstBootVolume") : nullptr;
+  if (!built || !built->isString() || built->asString().empty()) {
+    debugf("  system.boot.firstBootVolume could not be read.\n");
+    co_return 1;
+  }
+  int failures = 0;
+  if (testDataIdentifier == built->asString()) {
+    debugf("  the user volume %s still has the identity the build gave it.\n",
+           testDataSource.c_str());
+    ++failures;
+  }
+
+  // The user volume's partition is on the disk the system volume's is.
+  std::string system;
+  auto mounted = co_await vfs.mountsRequest().send();
+  if (mounted.ok()) {
+    for (auto mount : mounted.results().getMounts()) {
+      if (std::string_view(mount.getTarget().cStr()) == "/Desktop") {
+        system = mount.getSource().cStr();
+      }
+    }
+  }
+  auto dataRequest = volumes.describeRequest();
+  dataRequest.setName(testDataSource.c_str());
+  auto data = co_await dataRequest.send();
+  auto systemRequest = volumes.describeRequest();
+  systemRequest.setName(system.c_str());
+  auto own = co_await systemRequest.send();
+  if (!data.ok() || !own.ok()) {
+    debugf("  describing %s and the system volume's partition, \"%s\", failed with %ld and %ld.\n",
+           testDataSource.c_str(), system.c_str(), static_cast<long>(data.status()),
+           static_cast<long>(own.status()));
+    co_return failures + 1;
+  }
+  auto place = data.results().getDescription();
+  std::string diskName = place.getDisk().cStr();
+  if ((diskName != own.results().getDescription().getDisk().cStr()) ||
+      (place.getScheme() != ::Scheme::GPT) || (place.getMedium() == ::Medium::MEMORY)) {
+    debugf("  %s is not a GUID partition on the system volume's disk.\n", testDataSource.c_str());
+    co_return failures + 1;
+  }
+  if (std::string_view(place.getUniqueGuid().cStr()) == kFirstBootGuid) {
+    debugf("  %s's partition still has the first-boot GUID.\n", testDataSource.c_str());
+    ++failures;
+  }
+
+  // The backup table is at the disk's end, and the partition ends on the last megabyte boundary
+  // before it.
+  auto openDisk = devices.openRequest();
+  openDisk.setName(diskName.c_str());
+  auto opened = co_await openDisk.send();
+  if (!opened.ok()) {
+    debugf("  opening %s failed with %ld.\n", diskName.c_str(), static_cast<long>(opened.status()));
+    co_return failures + 1;
+  }
+  desktop::base::rpc::Client diskTransport(executor, opened.handles.device.take(),
+                                           desktop::rpc::Block::kInterfaceId);
+  desktop::rpc::Block::Client disk(diskTransport);
+  diskTransport.start();
+  auto described = co_await disk.infoRequest().send();
+  uint32_t blockSize = described.ok() ? described.results().getBlockSize() : 0;
+  uint64_t diskBlocks = described.ok() ? described.results().getBlockCount() : 0;
+  LentBuffer header;
+  if (!blockSize || !diskBlocks || !co_await borrowBuffer(disk, blockSize, header) ||
+      !co_await readBlocks(disk, diskBlocks - 1, 1, header)) {
+    debugf("  reading the last block of %s failed.\n", diskName.c_str());
+    diskTransport.close();
+    co_return failures + 1;
+  }
+  uint64_t myBlock = 0;
+  uint64_t lastUsable = 0;
+  uint32_t entryCount = 0;
+  uint32_t entrySize = 0;
+  memcpy(&myBlock, header.bytes + 24, sizeof(myBlock));
+  memcpy(&lastUsable, header.bytes + 48, sizeof(lastUsable));
+  memcpy(&entryCount, header.bytes + 80, sizeof(entryCount));
+  memcpy(&entrySize, header.bytes + 84, sizeof(entrySize));
+  auto arrayBlocks = (uint64_t{entryCount} * entrySize + blockSize - 1) / blockSize;
+  diskTransport.close();
+  if (memcmp(header.bytes, "EFI PART", 8) || (myBlock != diskBlocks - 1) ||
+      (lastUsable + 2 + arrayBlocks != diskBlocks)) {
+    debugf("  the last block of %s, %llu, is not the backup header of a table that reaches it.\n",
+           diskName.c_str(), static_cast<unsigned long long>(diskBlocks - 1));
+    co_return failures + 1;
+  }
+  auto alignment = std::max<uint64_t>(1, kAlignment / blockSize);
+  auto end = (lastUsable + 1) / alignment * alignment;
+  if (place.getFirstBlock() + place.getBlockCount() != end) {
+    debugf("  %s ends at block %llu of %s, and the last megabyte boundary before the backup table "
+           "is %llu.\n",
+           testDataSource.c_str(),
+           static_cast<unsigned long long>(place.getFirstBlock() + place.getBlockCount()),
+           diskName.c_str(), static_cast<unsigned long long>(end));
+    ++failures;
+  }
+
+  // The volume fills its partition and is still marked as a user volume: the block count at 16 of
+  // its superblock and the flags at 106 (services/desktopfs/desktopfs.h).
+  auto openVolume = volumes.openRequest();
+  openVolume.setName(testDataSource.c_str());
+  auto volume = co_await openVolume.send();
+  if (!volume.ok() || (kVolumeBlock % blockSize)) {
+    debugf("  opening %s failed with %ld.\n", testDataSource.c_str(),
+           static_cast<long>(volume.status()));
+    co_return failures + 1;
+  }
+  desktop::base::rpc::Client volumeTransport(executor, volume.handles.volume.take(),
+                                             desktop::rpc::Block::kInterfaceId);
+  desktop::rpc::Block::Client partition(volumeTransport);
+  volumeTransport.start();
+  LentBuffer superblock;
+  auto read = co_await borrowBuffer(partition, kVolumeBlock, superblock) &&
+              co_await readBlocks(partition, 0, kVolumeBlock / blockSize, superblock);
+  volumeTransport.close();
+  uint64_t volumeBlocks = 0;
+  uint16_t flags = 0;
+  if (read) {
+    memcpy(&volumeBlocks, superblock.bytes + 16, sizeof(volumeBlocks));
+    memcpy(&flags, superblock.bytes + 106, sizeof(flags));
+  }
+  auto fills = place.getBlockCount() * blockSize / kVolumeBlock;
+  if (!read || memcmp(superblock.bytes, "DTOPFS\0\0", 8) || (volumeBlocks != fills) ||
+      !(flags & 1)) {
+    debugf("  the volume on %s is %llu blocks with flags %#x, and its partition holds %llu.\n",
+           testDataSource.c_str(), static_cast<unsigned long long>(volumeBlocks), flags,
+           static_cast<unsigned long long>(fills));
+    ++failures;
+  }
+
+  debugf("  %s is %s, %llu of %llu blocks of %s.\n", testDataSource.c_str(),
+         testDataIdentifier.c_str(), static_cast<unsigned long long>(place.getBlockCount()),
+         static_cast<unsigned long long>(diskBlocks), diskName.c_str());
+  co_return failures;
+}
+
+static desktop::base::Task firstBootCaller(desktop::base::Executor &executor,
+                                           desktop::rpc::VolumeRegistry::Client &volumes,
+                                           desktop::rpc::DeviceRegistry::Client &devices,
+                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
+  failures += co_await checkFirstBoot(executor, volumes, devices, vfs);
+  executor.stop();
+}
+
+static int useFirstBoot() {
+  debugf("A disk image after its first boot:\n");
+  if (!desktop::base::commandLineOption("firstboottest")) {
+    debugf("  the machine did not boot a disk image, so nothing is checked.\n");
+    return 0;
+  }
+
+  desktop::base::Channel volumesChannel;
+  desktop::base::Channel devicesChannel;
+  desktop::base::Channel vfsChannel;
+  if (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess ||
+      openService("devices", devicesChannel) != desktop::SystemCallError::kSuccess ||
+      openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"volumes\", \"devices\" or \"vfs\" failed.\n");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
+                                              desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
+  desktop::base::rpc::Client devicesTransport(executor, std::move(devicesChannel),
+                                              desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(devicesTransport);
+  desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
+                                          desktop::rpc::Vfs::kInterfaceId);
+  desktop::rpc::Vfs::Client vfs(vfsTransport);
+
+  volumesTransport.start();
+  devicesTransport.start();
+  vfsTransport.start();
+  executor.spawn(firstBootCaller(executor, volumes, devices, vfs, failures));
+  executor.run();
+
+  volumesTransport.close();
+  devicesTransport.close();
   vfsTransport.close();
   return failures;
 }
@@ -35432,6 +35647,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVolumeClaim", useVolumeClaim)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFirstBoot", useFirstBoot)) {
     return result;
   }
 

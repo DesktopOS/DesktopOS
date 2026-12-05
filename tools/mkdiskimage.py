@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from desktopfs import BLOCK_SIZE, MAGIC, SUPERBLOCK
 from gpt import (
+    GPT_FIRST_BOOT,
     GPT_RESERVED_SECTORS,
     GPT_TYPE_DATA,
     GPT_TYPE_ESP,
@@ -116,6 +117,12 @@ def main() -> int:
         help="an empty partition of SIZE bytes with this GPT name, after the volumes, as a system slot is made"
         " before anything is installed in it",
     )
+    parser.add_argument(
+        "--first-boot",
+        action="store_true",
+        help="give the last volume's partition the first-boot GUID, so that it takes the rest of a larger disk the"
+        " image is written to when the system first finds it (services/storage.md#a-first-boot)",
+    )
     parser.add_argument("--volume-offset", type=int, default=DEFAULT_VOLUME_OFFSET, help="(default: %(default)d)")
     parser.add_argument(
         "--slot-size",
@@ -185,11 +192,25 @@ def main() -> int:
         extra.append(Volume(options.output, at, label, serial))
         at += options.esp_size
 
-    for volume in volumes:
+    if options.first_boot and (not volumes or volumes[-1].sealed or options.empty):
+        sys.stderr.write("mkdiskimage: --first-boot needs a writable volume last, with no empty partition after it\n")
+        return 1
+
+    for index, volume in enumerate(volumes):
         at = align(at)
         size = options.slot_size if volume.sealed else volume.size
         sectors = (size + SECTOR_SIZE - 1) // SECTOR_SIZE
-        partitions.append(Partition(at // SECTOR_SIZE, sectors, GPT_TYPE_DATA, volume.label, volume.serial))
+        first_boot = options.first_boot and index == len(volumes) - 1
+        partitions.append(
+            Partition(
+                at // SECTOR_SIZE,
+                sectors,
+                GPT_TYPE_DATA,
+                volume.label,
+                volume.serial,
+                unique=GPT_FIRST_BOOT if first_boot else None,
+            )
+        )
         layout.append(
             {
                 "label": volume.label,

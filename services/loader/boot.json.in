@@ -6,6 +6,12 @@
   "additionalProperties": false,
   "readOnly": true,
   "properties": {
+    "firstBootVolume": {
+      "type": "string",
+      "title": "First-boot volume",
+      "description": "The identity of the data volume on this build's disk images. Booted for the first time from the disk the system came from, a volume with it is given one of its own.",
+      "default": "@FIRST_BOOT_VOLUME@"
+    },
     "initialProgram": {
       "type": "string",
       "title": "Initial program",

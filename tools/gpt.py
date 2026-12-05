@@ -44,6 +44,11 @@ GPT_TYPE_ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 # themselves.
 GPT_TYPE_DATA = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
 
+# The unique GUID of a partition that takes the rest of its disk the first time the system finds it, as a disk image's
+# data volume does when written to a larger disk; the system gives it a random one as it does. See
+# services/storage.md#a-first-boot, and kFirstBootGuid in services/volumes/guidtable.h, which must match.
+GPT_FIRST_BOOT = uuid.UUID("7b1b55ce-913a-474c-b991-946c57f7f26e")
+
 # The namespace for deriving disk and partition GUIDs. They must be stable across builds, since a rebuilt image with new
 # GUIDs is a different disk to firmware that recorded a boot entry for it, so they derive from the volume serial.
 GPT_NAMESPACE = uuid.UUID("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
@@ -63,7 +68,8 @@ class Partition:
     """One partition to place: its start, length and name.
 
     `kind` is a GUID for GPT or a type byte for MBR; a caller writing both supplies both. `serial` distinguishes this
-    partition from others on the disk when deriving its identifier, so it must be unique among them.
+    partition from others on the disk when deriving its identifier, so it must be unique among them. `unique`, when
+    given, is the identifier instead, such as GPT_FIRST_BOOT.
     """
 
     def __init__(
@@ -75,6 +81,7 @@ class Partition:
         serial: str,
         bootable: bool = False,
         mbr_kind: int = PARTITION_TYPE_FAT32_LBA,
+        unique: uuid.UUID | None = None,
     ) -> None:
         self.first_lba = first_lba
         self.sectors = sectors
@@ -83,6 +90,7 @@ class Partition:
         self.serial = serial
         self.bootable = bootable
         self.mbr_kind = mbr_kind
+        self.unique = unique
 
 
 def chs(lba: int) -> bytes:
@@ -199,7 +207,7 @@ def guid_partition_table(disk_sectors: int, entries: list[Partition], serial: st
     array = b"".join(
         gpt_entry(
             entry.kind,
-            stable_guid("partition", entry.serial),
+            entry.unique or stable_guid("partition", entry.serial),
             entry.first_lba,
             entry.first_lba + entry.sectors - 1,
             entry.label,

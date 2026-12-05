@@ -66,6 +66,9 @@ public:
   base::Async<bool> readKeyArea(std::vector<uint8_t> &into);
   base::Async<bool> writeKeyArea(const std::vector<uint8_t> &from);
 
+  // Gives the volume a new identity; see Format::renewIdentity.
+  base::Async<bool> renewIdentity();
+
   // Starts converting the volume to key generation `generation` under `key`, or to the clear with
   // generation zero and no key, and goes on with it in the background once whatever was being
   // written when it started has been written back; and how the volume is encrypted now. See

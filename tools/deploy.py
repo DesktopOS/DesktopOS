@@ -33,10 +33,11 @@ ejecting. See library/commandline.md for command-line defaults and overrides.
 
 Only `write` writes the data volume, so /User survives a refresh.
 
-A stick's data volume is its own, not the build's: `write` gives it a new identity and puts user= naming it on the
-stick's command line, so the stick's /User is its data volume whatever else is attached, and a network boot can name it
-the same way. `user` does that to a stick written before, keeping what is on it. Setting the command line keeps an
-existing user= unless the new line names one. See services/storage.md for how /User is chosen."""
+A written stick's data volume takes the rest of the stick and an identity of its own the first time the stick boots
+(services/storage.md#a-first-boot), and with no user= on its command line /User is the data volume on the disk it
+booted from. `user` gives a stick's data volume a new identity and puts user= naming it on the stick's command line, so
+its /User is that volume whatever else is attached, and a network boot can name it the same way. Setting the command
+line keeps an existing user= unless the new line names one. See services/storage.md for how /User is chosen."""
 
 from __future__ import annotations
 
@@ -571,12 +572,10 @@ def main() -> int:
         quiesce(identifier)
         copy_region(image, 0, raw(identifier), 0, size)
         subprocess.run(["sync"], check=False)
-        quiesce(identifier)
-        user = renew_user(identifier, partition(directory, "desktopfs", "Data"))
-        subprocess.run(["sync"], check=False)
-        with esp(identifier) as point:
-            line = read_command_line(point) if options.command_line is None else options.command_line
-            put_command_line(point, with_user(line, user))
+        if options.command_line is not None:
+            quiesce(identifier)
+            with esp(identifier) as point:
+                put_command_line(point, options.command_line)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         print("deploy: written and ejected.")
         return 0

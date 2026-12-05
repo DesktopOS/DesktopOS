@@ -1515,7 +1515,10 @@ than off a disk. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
 system partition and both volumes on one GPT disk, `Desktop.usb`, for a PC booting
 from a single stick; it gives the sealed system volume a partition larger than
 itself, so [tools/deploy.py](../tools/deploy.py) can write a later build's into it.
-See [kernel/boot.md](../kernel/boot.md).
+The virt board's `Desktop.disk` is made the same way, its boot partition holding the
+kernel and archive QEMU is also given; on the PC, `Desktop.disk` is `Desktop.usb`.
+Either takes the rest of a larger disk at [its first boot](#a-first-boot). See
+[kernel/boot.md](../kernel/boot.md).
 
 ## Formatting a partition
 
@@ -1732,17 +1735,61 @@ copy's files; `ports.py install` in the ports repository does that (see
 was added, only when it makes a new image, which is when the image's own inputs change (see
 [building.md](../building.md#the-build-directories)).
 
+### A first boot
+
+A disk image the system boots from whole is smaller than what it is written to, and every copy has
+the build's data volume under the build's identity: `Desktop.usb` on a stick, and `Desktop.disk`,
+which `tools/run.py --disk` boots as a virtual machine is given it. The first time the system boots
+from one, its data volume takes the rest of the disk and an identity of its own, before `/User` is
+mounted and without a restart:
+
+1. **The partition.** The build gives the data volume's partition the unique GUID
+   `7b1b55ce-913a-474c-b991-946c57f7f26e` and places it last on the disk
+   ([mkdiskimage.py](../tools/mkdiskimage.py) `--first-boot`). Volumes, reading a GPT disk's table
+   before it carves the disk into partitions, looks at the partition reaching furthest; on a
+   writable disk that is not a RAM disk, if it has that GUID, Volumes ends it on the last megabyte
+   boundary before the disk's backup table and gives it a random GUID. It writes the backup array
+   and header at the disk's end and flushes, then the protective MBR, the primary header and array,
+   and flushes. A disk with no megabyte to spare past the partition is left alone, GUID and all.
+2. **The identity.** The VFS gives the chosen user volume a random identity
+   (`FileSystem.renewIdentity`) when its identity is the build's, which it reads from the boot
+   settings as `system.boot.firstBootVolume`, no `user=` named a volume, it is not locked, and it is
+   on the system volume's disk, which is not a RAM disk. DesktopFs writes the new UUID to the
+   superblock's copy at the volume's end, flushes, writes block 0, and flushes.
+3. **The volume.** Mounting it then [grows](#growing) it to fill the partition.
+
+Each step is decided by what is on the disk, so one a stop cut short is done at the next boot.
+Volumes also makes the primary table again from the backup when the primary does not check and
+the backup at the disk's last block does, which is how a stop during the primary's write finishes.
+Neither step changes which volume is `/User`, since it is [chosen](#the-system-and-user-volumes)
+by its flag rather than its identity. Where a step does not belong, nothing calls for it:
+
+- A network boot's RAM disks are a memory medium, so its data volume keeps the build's identity
+  and size.
+- The data volume `tools/run.py` boots by default, `Data.img`, is a disk of its own, with a master
+  boot record, so it is neither on the system's disk nor extended.
+- A disk partitioned by hand has no partition with the GUID, and a volume
+  [formatted](#formatting-a-partition) on it has an identity of its own.
+
+[guidtable.cpp](volumes/guidtable.cpp) is the table rule, tested on the build machine with images
+[tools/gpt.py](../tools/gpt.py) makes. The suite's `useFirstBoot` checks a disk after its first
+boot when `tools/run.py test --disk` runs it, with `--fresh` for a disk that is new.
+
 ### A persistent user volume
 
 The build's data volume has the same UUID in every build and on every medium
-made from one, including a network boot's RAM disk, so it serves as a scratch
-user volume and not as one to keep. One meant to last is a volume with an
-identity of its own, named with `user=`:
+made from one until [a first boot](#a-first-boot) gives a disk image's copy one of
+its own. A network boot's RAM disk and `tools/run.py`'s `Data.img` keep it, and are
+scratch user volumes rather than ones to keep. One meant to last has an identity
+of its own:
 
-- **A USB stick.** `tools/deploy.py write` gives the stick's data volume a new
-  UUID and writes `user=` naming it to the stick's command line; `tools/deploy.py
-  user` does the same to a stick written before, keeping its contents. Changing
-  the stick's command line with `deploy.py` keeps its `user=`.
+- **A USB stick.** `tools/deploy.py write` writes the image, whose data volume
+  takes the rest of the stick and an identity of its own when the stick first
+  boots, and is its `/User` without `user=`. `tools/deploy.py user` gives a
+  stick's data volume a new UUID and writes `user=` naming it to the stick's
+  command line, so its `/User` is that volume whatever else is attached, and a
+  network boot can name it the same way. Changing the stick's command line with
+  `deploy.py` keeps its `user=`.
 - **A partition of a disk**, such as one beside Linux on the internal SSD. Create
   an empty partition of any type with the partitioning tool of your choice, then
   [format it](#formatting-a-partition) from this system with `mkdesktopfs`, or

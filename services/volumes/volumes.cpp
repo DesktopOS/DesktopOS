@@ -6,6 +6,8 @@
  *   Volumes
  *   Desktop Core Program
  **********************************************************/
+#include "guidtable.h"
+
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -28,6 +30,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <volume.capnp.h>
@@ -46,8 +49,7 @@ constexpr unsigned kMostReadSegments = 256;
 // Both partitioning schemes are read, since both are used: UEFI machines boot from a GUID partition
 // table, and the test media and many removable disks carry a master boot record. A GPT is
 // identified by a protective MBR whose single entry covers the disk; any other MBR is read as an
-// MBR. See kernel/boot.md.
-constexpr size_t kRecordSize = 512;
+// MBR. See kernel/boot.md. The record is kRecordSize bytes.
 constexpr size_t kTableOffset = 446;
 constexpr size_t kEntrySize = 16;
 constexpr unsigned kEntryCount = 4;
@@ -66,35 +68,7 @@ constexpr uint8_t kTypeEmpty = 0x00;
 // understands MBR sees no free space.
 constexpr uint8_t kTypeProtective = 0xee;
 
-// The GUID partition table, starting in the block after the MBR. Its header gives the entry array's
-// location and entry size, but only the standard layout is supported: the array directly after the
-// header, within what one read returns.
-constexpr size_t kGptHeaderBlock = 1;
-constexpr size_t kGptHeaderSize = 92;
-constexpr size_t kGptSignatureSize = 8;
-constexpr uint8_t kGptSignature[kGptSignatureSize] = {'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T'};
-
-// Within the header.
-constexpr size_t kGptHeaderSizeOffset = 12;
-constexpr size_t kGptHeaderChecksumOffset = 16;
-constexpr size_t kGptEntryBlockOffset = 72;
-constexpr size_t kGptEntryCountOffset = 80;
-constexpr size_t kGptEntrySizeOffset = 84;
-constexpr size_t kGptEntryChecksumOffset = 88;
-
-// Within one entry. An all-zero type is an unused slot, as a zero type byte is in an MBR; most of
-// the array is unused, since it is sized once.
-constexpr size_t kGptTypeSize = 16;
-constexpr size_t kGptUniqueOffset = 16;
-constexpr size_t kGptFirstBlockOffset = 32;
-constexpr size_t kGptLastBlockOffset = 40;
-constexpr size_t kGptNameOffset = 56;
-constexpr size_t kGptNameUnits = 36;
-
-// The layout accepted, which every partitioning tool writes: 128 entries of 128 bytes after the
-// header. The bound keeps the read below fixed in size.
-constexpr uint32_t kGptMaxEntryCount = 128;
-constexpr uint32_t kGptMaxEntrySize = 128;
+// The GUID partition table is read and written by the rules in guidtable.h.
 
 // The block sizes whose partition tables are read. Both tables count in the device's own blocks, so
 // the MBR is the first 512 bytes of block 0, the GPT header begins block 1 and its array block 2;
@@ -107,37 +81,15 @@ constexpr size_t frontBytes(uint32_t blockSize) {
   return (kGptHeaderBlock + 1) * blockSize + kGptMaxEntryCount * kGptMaxEntrySize;
 }
 
-// A buffer for the front of a disk at the largest block size, rounded up to pages. One read rather
-// than three, since the array is checksummed as a whole.
-constexpr size_t kBufferSize = 0x6000;
-static_assert(kBufferSize >= frontBytes(kLargestBlock),
+// A buffer for the front of a disk at the largest block size, rounded up to pages, read at once
+// rather than in three, since the array is checksummed as a whole; and after it, room for the
+// backup copy at the disk's end, a header and an array.
+constexpr size_t kBackOffset = 0x6000;
+constexpr size_t kBufferSize = 0xc000;
+static_assert(kBackOffset >= frontBytes(kLargestBlock),
               "the front of a disk has to fit in the buffer it is read into");
-
-uint32_t readLittle(const uint8_t *from) {
-  return static_cast<uint32_t>(from[0]) | (static_cast<uint32_t>(from[1]) << 8) |
-         (static_cast<uint32_t>(from[2]) << 16) | (static_cast<uint32_t>(from[3]) << 24);
-}
-
-uint64_t readLittle64(const uint8_t *from) {
-  return static_cast<uint64_t>(readLittle(from)) |
-         (static_cast<uint64_t>(readLittle(from + 4)) << 32);
-}
-
-// A GUID as a GPT stores it, in the canonical lowercase form Linux prints: the first three fields
-// are little-endian on disk and the last two are bytes in order.
-std::string guidText(const uint8_t *guid) {
-  static constexpr unsigned kOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
-  static constexpr char kDigits[] = "0123456789abcdef";
-  std::string text;
-  for (unsigned at = 0; at < 16; ++at) {
-    if (at == 4 || at == 6 || at == 8 || at == 10) {
-      text += '-';
-    }
-    text += kDigits[guid[kOrder[at]] >> 4];
-    text += kDigits[guid[kOrder[at]] & 0xf];
-  }
-  return text;
-}
+static_assert(kBufferSize - kBackOffset >= kLargestBlock + kGptMaxEntryCount * kGptMaxEntrySize,
+              "the back of a disk has to fit in the buffer it is read into");
 
 // A GPT partition name, UTF-16LE up to its first NUL, as UTF-8. A unit that is half of a surrogate
 // pair becomes U+FFFD, since partitioning tools do not write characters outside the first plane.
@@ -163,20 +115,6 @@ std::string gptName(const uint8_t *from) {
     }
   }
   return text;
-}
-
-// The standard CRC-32 a GPT uses for its header and entry array, computed bitwise: it covers 17 KB
-// once per disk at boot, so a lookup table would cost more than it saves.
-uint32_t checksum(const uint8_t *from, size_t size) {
-  uint32_t value = 0xffffffff;
-  for (size_t at = 0; at < size; ++at) {
-    value ^= from[at];
-    for (unsigned bit = 0; bit < 8; ++bit) {
-      value = (value >> 1) ^ (0xedb88320 & -(value & 1));
-    }
-  }
-
-  return ~value;
 }
 
 // One block device, held open for the life of the process: the volumes carved from it forward to
@@ -845,8 +783,9 @@ private:
       auto buffer = allocated.results().getBuffer();
       base::Pageset pages = allocated.handles.pages.take();
       auto vmar = base::Vmar::reserve(kCurrentAddressSpace, kBufferSize);
-      auto record = reinterpret_cast<const uint8_t *>(vmar.map(
-          pages, kBufferSize, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, vmar.start()));
+      auto *record =
+          reinterpret_cast<uint8_t *>(vmar.map(pages, kBufferSize, MemoryPermissions::kReadWrite,
+                                               MemoryCache::kWriteBack, 0, vmar.start()));
 
       // The start of the disk rather than its first block, since a GPT is a header and an array
       // after the MBR, and the array is checksummed as a whole. A shorter disk is read as far as it
@@ -867,6 +806,9 @@ private:
         co_return false;
       }
 
+      if (isProtective(record)) {
+        (void)co_await mendGuidTable(*disk, buffer, record, blocks);
+      }
       cut(*disk, record, blocks);
 
       auto release = disk->block->releaseRequest();
@@ -878,6 +820,128 @@ private:
     }
 
     disks_.push_back(std::move(disk));
+    co_return true;
+  }
+
+  // Moves `count` blocks at `block` between the disk and the buffer at `offset`, all of them or
+  // false.
+  base::Async<bool> transfer(Disk &disk, bool writing, uint32_t buffer, size_t offset,
+                             uint64_t block, uint32_t count) {
+    uint32_t transferred = 0;
+    auto ok = false;
+    if (writing) {
+      auto request = disk.block->writeRequest();
+      request.setBlock(block);
+      request.setCount(count);
+      request.setBuffer(buffer);
+      request.setOffset(offset);
+      auto answer = co_await request.send();
+      ok = answer.ok();
+      transferred = ok ? answer.results().getTransferred() : 0;
+    } else {
+      auto request = disk.block->readRequest();
+      request.setBuffer(buffer);
+      auto segment = request.initSegments(1)[0];
+      segment.setBlock(block);
+      segment.setCount(count);
+      segment.setOffset(offset);
+      auto answer = co_await request.send();
+      ok = answer.ok();
+      transferred = ok ? answer.results().getTransferred() : 0;
+    }
+    co_return ok && (transferred == count);
+  }
+
+  // Writes `count` blocks at `block` from the buffer at `offset` and waits for the device to have
+  // them.
+  base::Async<bool> writeThrough(Disk &disk, uint32_t buffer, size_t offset, uint64_t block,
+                                 uint32_t count) {
+    co_return co_await transfer(disk, true, buffer, offset, block, count) &&
+        (co_await disk.block->flushRequest().send()).ok();
+  }
+
+  // Before a GPT disk is carved, as far as the device allows writing: a primary table that does not
+  // check is made again from the backup at the disk's end, which UEFI firmware also reads, and a
+  // first-boot image's last partition takes the rest of the disk it was written to
+  // (services/storage.md#a-first-boot). `front` is the first `blocks` blocks, read into the start
+  // of the lent `buffer`, which it changes to what it writes; its back half is room for the backup.
+  // The backup is written first, behind a barrier, so a stop before the primary is whole leaves a
+  // backup that this reads.
+  base::Async<bool> mendGuidTable(Disk &disk, uint32_t buffer, uint8_t *front, uint32_t blocks) {
+    auto blockSize = disk.blockSize;
+    auto *back = front + kBackOffset;
+    auto *header = front + kGptHeaderBlock * blockSize;
+    ArrayShape shape;
+    auto primary = checkHeader(header, blockSize, disk.blockCount, kGptHeaderBlock, shape) &&
+                   (shape.block + shape.blocks(blockSize) <= blocks) &&
+                   checkArray(header, front + shape.block * blockSize, shape);
+    if (!primary) {
+      // A header that checks, of a layout this does not read, is another tool's: cut() says so.
+      ArrayShape layout;
+      if (headerChecks(header, blockSize) &&
+          !checkHeader(header, blockSize, disk.blockCount, kGptHeaderBlock, layout)) {
+        co_return false;
+      }
+
+      // The backup header in the disk's last block, and the array it names after it in the buffer.
+      ArrayShape backup;
+      if (!co_await transfer(disk, false, buffer, kBackOffset, disk.blockCount - 1, 1) ||
+          !checkHeader(back, blockSize, disk.blockCount, disk.blockCount - 1, backup) ||
+          (kGptHeaderBlock + 1 + backup.blocks(blockSize) > blocks) ||
+          !co_await transfer(disk, false, buffer, kBackOffset + blockSize, backup.block,
+                             static_cast<uint32_t>(backup.blocks(blockSize))) ||
+          !checkArray(back, back + blockSize, backup)) {
+        co_return false;
+      }
+
+      restoreFront(front, back, back + blockSize, backup, blockSize, disk.blockCount);
+      desktop::base::logWarning("%s's partition table did not check, and was made again from the "
+                                "copy at the disk's end.",
+                                disk.name.c_str());
+      if (!disk.readOnly &&
+          !co_await writeThrough(disk, buffer, kGptHeaderBlock * blockSize, kGptHeaderBlock,
+                                 static_cast<uint32_t>(1 + backup.blocks(blockSize)))) {
+        desktop::base::logError("Writing %s's partition table again failed.", disk.name.c_str());
+      }
+      shape = backup;
+      shape.block = kGptHeaderBlock + 1;
+    }
+
+    // Not a RAM disk, which is gone when the machine stops, and whose length is the image's.
+    if (disk.readOnly || (disk.medium == ::Medium::MEMORY)) {
+      co_return true;
+    }
+
+    // A random GUID, version 4 in RFC 9562's terms, with the first three fields little-endian.
+    uint8_t fresh[16];
+    if (getentropy(fresh, sizeof(fresh)) != 0) {
+      co_return false;
+    }
+    fresh[7] = static_cast<uint8_t>((fresh[7] & 0x0f) | 0x40);
+    fresh[8] = static_cast<uint8_t>((fresh[8] & 0x3f) | 0x80);
+
+    auto arrayBlocks = static_cast<uint32_t>(shape.blocks(blockSize));
+    std::vector<uint8_t> was(front, front + (kGptHeaderBlock + 1 + arrayBlocks) * blockSize);
+    if (!takeDisk(front, back, blockSize, disk.blockCount, fresh)) {
+      co_return true;
+    }
+
+    // The backup, then the primary and the protective MBR. Should either fail, the disk is carved
+    // as it was, which every table it may now hold agrees with as far as the old partition goes.
+    if (!co_await writeThrough(disk, buffer, kBackOffset, disk.blockCount - 1 - arrayBlocks,
+                               arrayBlocks + 1) ||
+        !co_await writeThrough(disk, buffer, 0, 0,
+                               static_cast<uint32_t>(kGptHeaderBlock + 1) + arrayBlocks)) {
+      desktop::base::logError("Writing %s's partition table failed, so its last partition keeps "
+                              "its length.",
+                              disk.name.c_str());
+      memcpy(front, was.data(), was.size());
+      co_return false;
+    }
+
+    desktop::base::logInfo("%s holds a first-boot image, whose last partition now reaches the end "
+                           "of the disk.",
+                           disk.name.c_str());
     co_return true;
   }
 
@@ -992,52 +1056,34 @@ private:
 
     const size_t blockSize = disk.blockSize;
     const auto *header = front + kGptHeaderBlock * blockSize;
-    if (memcmp(header, kGptSignature, kGptSignatureSize)) {
+    if (memcmp(header, kGptSignature, kGptSignatureSize) != 0) {
       desktop::base::logWarning("%s has a protective MBR but no GUID partition table.",
                                 disk.name.c_str());
       return;
     }
 
-    auto headerSize = readLittle(header + kGptHeaderSizeOffset);
-    if ((headerSize < kGptHeaderSize) || (headerSize > kRecordSize)) {
-      desktop::base::logWarning("%s has an invalid %u-byte partition table header.",
-                                disk.name.c_str(), headerSize);
-      return;
-    }
-
-    // The header checksum covers the header with that field zeroed, so it is computed over a copy.
     // A header that fails its checksum is not used, since the device may be wrong about it.
-    uint8_t checked[kRecordSize];
-    memcpy(checked, header, headerSize);
-    memset(checked + kGptHeaderChecksumOffset, 0, sizeof(uint32_t));
-    if (checksum(checked, headerSize) != readLittle(header + kGptHeaderChecksumOffset)) {
-      desktop::base::logWarning("%s has a partition table header with a bad checksum.",
+    ArrayShape shape;
+    if (!checkHeader(header, disk.blockSize, disk.blockCount, kGptHeaderBlock, shape)) {
+      desktop::base::logWarning("%s has a partition table header that does not check, or of a "
+                                "layout this does not read.",
                                 disk.name.c_str());
       return;
     }
 
-    auto entryBlock = readLittle64(header + kGptEntryBlockOffset);
-    auto entryCount = readLittle(header + kGptEntryCountOffset);
-    auto entrySize = readLittle(header + kGptEntrySizeOffset);
-    if ((entryBlock != kGptHeaderBlock + 1) || (entryCount > kGptMaxEntryCount) ||
-        (entrySize < kGptFirstBlockOffset + 2 * sizeof(uint64_t)) ||
-        (entrySize > kGptMaxEntrySize)) {
-      desktop::base::logWarning("%s has an unsupported partition table layout.", disk.name.c_str());
-      return;
-    }
-
-    size_t arraySize = static_cast<size_t>(entryCount) * entrySize;
-    if (entryBlock * blockSize + arraySize > static_cast<size_t>(blocks) * blockSize) {
+    if ((shape.block + shape.blocks(disk.blockSize)) > blocks) {
       desktop::base::logWarning("%s is too short for its partition table.", disk.name.c_str());
       return;
     }
 
-    const auto *entries = front + entryBlock * blockSize;
-    if (checksum(entries, arraySize) != readLittle(header + kGptEntryChecksumOffset)) {
+    const auto *entries = front + shape.block * blockSize;
+    if (!checkArray(header, entries, shape)) {
       desktop::base::logWarning("%s has a partition table with a bad checksum.", disk.name.c_str());
       return;
     }
 
+    auto entryCount = shape.count;
+    auto entrySize = shape.size;
     for (uint32_t index = 0; index < entryCount; ++index) {
       const auto *entry = entries + static_cast<size_t>(index) * entrySize;
 
