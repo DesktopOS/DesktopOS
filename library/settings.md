@@ -117,7 +117,7 @@ line and column.
 ## Read-only domains
 
 `system.boot` and `system.log` are read by services that run before any volume is mounted: the
-Loader and the VFS read `system.boot` for the first program and the user volume, and
+Loader reads `system.boot` for the first program, and
 the Logger reads `system.log` for its thresholds. They cannot reach `/Desktop/Settings` or `/User`,
 so the build puts both schemas in the boot archive at the same paths as on the system volume, and
 [`settings/archived.h`](../user-include/settings/archived.h) reads each schema's top-level
@@ -125,8 +125,8 @@ defaults with Boost.JSON. None of the three uses this library: the Loader is sta
 `libsettings.so` is not in the boot archive.
 
 `services/logger/log.schema.json` is installed as it is. `meson.build` fills in the defaults of
-the boot schema from `services/loader/boot.json.in`: the volume identities, the initial program and
-environment, and the `trace_categories` option.
+the boot schema from `services/loader/boot.json.in`: the initial program and environment, and the
+`trace_categories` option.
 
 Because those readers see only the defaults, both schemas carry `"readOnly": true`. A `readOnly`
 node applies to everything below it. `Store` refuses any layer -- system file, user file or runtime

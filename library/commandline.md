@@ -17,7 +17,7 @@ the log and trace settings to child environments.
 | `hybrid=0` | none | On a machine with two kinds of processor, place threads without regard to kind, as on any other machine; see [kernel/scheduling.md](../kernel/scheduling.md#placement) |
 | `watchdog=0` | none | Seconds the hardware watchdog waits for the kernel's next sign of life before resetting the machine, at least 45; `0` leaves it off. Absent is 60. See [kernel/watchdog.md](../kernel/watchdog.md#the-hardware-watchdog) |
 | `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
-| `user=desktopfs:<uuid>` | none | The volume `/User` links to, in place of the build's `userVolume`; `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
+| `user=desktopfs:<uuid>` | none | The volume `/User` links to, in place of the one chosen from the volumes marked as user volumes; `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |
 | `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound |
 | `audiodevices=N` | 1 | Set by `tools/run.py test --audio` with more than one `--audio-device`; with two or more, the audio suite chooses between their outputs |

@@ -139,8 +139,12 @@ interface FileSystem {
   #
   # locked says the volume is encrypted and has not been given its key: it is not mounted until
   # unlock gives it one. See services/encryption-proposal.md#unlocking-at-boot.
+  #
+  # userVolume says the volume was made to hold a person's files, and the volume itself would write
+  # it, which makes it one the namespace may choose as the user volume without user= naming it. See
+  # services/storage.md#the-system-and-user-volumes.
   probe @1 (source :Text) -> (recognised :Bool, label :Text, identifier :Text, format :Text,
-                              seal :Text, locked :Bool);
+                              seal :Text, locked :Bool, userVolume :Bool);
 
   # Reports capacity in format blocks. kNotFound means an unknown source; kNoCall
   # means the format cannot report capacity. freeBlocks includes neither COW metadata

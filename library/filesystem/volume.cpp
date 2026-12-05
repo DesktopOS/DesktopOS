@@ -3822,6 +3822,8 @@ base::Async<bool> Volume::mount() {
 
 bool Volume::locked() const { return state_->format->locked(); }
 
+bool Volume::userVolume() const { return state_->format->userVolume(); }
+
 base::Async<bool> Volume::unlock(uint16_t generation, const std::vector<uint8_t> &key) {
   if (!state_->format->locked()) {
     co_return false;

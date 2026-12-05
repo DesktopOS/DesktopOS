@@ -6,12 +6,6 @@
   "additionalProperties": false,
   "readOnly": true,
   "properties": {
-    "userVolume": {
-      "type": "string",
-      "title": "User volume",
-      "description": "The identity of the writable volume /User names, with /Home in its Home directory. Empty means neither.",
-      "default": "@USER_VOLUME_IDENTIFIER@"
-    },
     "initialProgram": {
       "type": "string",
       "title": "Initial program",

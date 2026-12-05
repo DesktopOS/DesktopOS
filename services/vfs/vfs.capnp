@@ -195,8 +195,8 @@ struct Mount {
   # volume's mount point opens nothing until then, failing with kAccessDenied.
   locked @9 :Bool;
 
-  # Whether it is the user volume the boot configuration names (user=), which /User links to once it
-  # is unlocked, if it is encrypted. See services/storage.md#the-system-and-user-volumes.
+  # Whether it is the user volume: the one /User links to, or, if it is encrypted, links to once it
+  # is unlocked. See services/storage.md#the-system-and-user-volumes.
   user @10 :Bool;
 
   # For a snapshot mounted as a volume (Vfs.mountSnapshot), its name, and the target of the volume

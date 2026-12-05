@@ -115,6 +115,7 @@ constexpr size_t kSuperBlockCount = 16;
 constexpr size_t kSuperUuid = 24;
 constexpr size_t kSuperLabel = 40;
 constexpr size_t kSuperChecks = 104;
+constexpr size_t kSuperFlags = 106;
 constexpr size_t kSuperMirror = 112;
 constexpr size_t kSuperCheck = kSuperCheckOffset;
 constexpr size_t kSuperDigest = kSuperDigestOffset;
@@ -482,7 +483,12 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
 
   into.blockCount = read64(block + kSuperBlockCount);
   into.checks = read16(block + kSuperChecks);
+  into.flags = read16(block + kSuperFlags);
   into.mirror = read64(block + kSuperMirror);
+
+  if (into.flags & ~kKnownVolumeFlags) {
+    return false;
+  }
 
   // Both root areas, and something between them.
   if (into.blockCount <= 2 * kRootAreaBlocks) {
@@ -881,6 +887,7 @@ void writeSuperblock(uint8_t *block, const Superblock &from) {
   memcpy(block + kSuperLabel, from.label.data(),
          from.label.size() < kLabelSize ? from.label.size() : kLabelSize);
   write16(block + kSuperChecks, from.checks);
+  write16(block + kSuperFlags, from.flags);
   write64(block + kSuperMirror, from.mirror);
   memcpy(block + kSuperDigest, from.digest, kDigestSize);
   writeCheck(block + kSuperCheck, check(block));
@@ -998,7 +1005,8 @@ uint64_t mirrorDistance(uint64_t blockCount) {
 }
 
 bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
-                         uint64_t time, const Cipher *cipher, const std::vector<uint8_t> &keys) {
+                         uint64_t time, const Cipher *cipher, const std::vector<uint8_t> &keys,
+                         uint16_t volumeFlags) {
   cipher_ = cipher;
   key_ = cipher ? kFirstKey : 0;
   keyArea_.clear();
@@ -1039,6 +1047,7 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   superblock_.blockCount = blockCount;
   superblock_.label = std::string(label.substr(0, kLabelSize));
   superblock_.mirror = mirrorDistance(blockCount);
+  superblock_.flags = volumeFlags;
   memcpy(superblock_.uuid, uuid, kUuidSize);
 
   // Every block it uses past the root area is mirrored, if any is.

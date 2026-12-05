@@ -177,6 +177,7 @@ public:
     context.results().setSeal(known ? known->volume->seal().c_str() : "");
     context.results().setFormat(known ? known->volume->format() : "");
     context.results().setLocked(known && known->volume->locked());
+    context.results().setUserVolume(known && known->volume->userVolume());
     context.reply();
     co_return;
   }

@@ -143,13 +143,9 @@ system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 # it is mounted under /Volumes like any other volume.
 boot_volume_serial = '424f4f54'
 
-# The data volume's identity, which must differ: the namespace refuses to start when two volumes
-# claim the system identity.
+# The data volume's identity. Every build's data volume has this one; it is marked as a user volume,
+# which is how the namespace finds it (services/storage.md#the-system-and-user-volumes).
 data_volume_uuid = '44415441-0000-4000-8000-000000000001'
-
-# The user volume: the data volume, the only writable one. Named by identity like the others, since
-# a label is a display name and enumeration order depends on the machine.
-user_volume_identifier = 'desktopfs:' + data_volume_uuid
 
 # The initial screen size.
 #
@@ -199,7 +195,6 @@ foreach mode : build_modes
   endforeach
 
   boot_configuration_data = configuration_data()
-  boot_configuration_data.set('USER_VOLUME_IDENTIFIER', user_volume_identifier)
   boot_configuration_data.set('INITIAL_PROGRAM', initial_programs[mode])
   boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
 
@@ -2853,9 +2848,9 @@ boot_disk_command = [
   boot_volume_serial,
 ]
 
-# Writable Data volume, the user volume named by system.boot.userVolume. Seed the user's .zshrc in
-# its Home directory when creating the image and, in the test media, a file for write tests and the
-# bundles below.
+# Writable Data volume, marked as a user volume, which the namespace links /User to. Seed the user's
+# .zshrc in its Home directory when creating the image and, in the test media, a file for write
+# tests and the bundles below.
 data_command = [
   mkdesktopfs_tool,
   '--output',
@@ -2864,6 +2859,7 @@ data_command = [
   'Data',
   '--uuid',
   data_volume_uuid,
+  '--user-volume',
   '--partition-offset',
   '1048576',
   '--entry',

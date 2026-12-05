@@ -94,13 +94,14 @@ program_sources += {
   # /dev and /etc, the names POSIX programs look for, made from services' state or forwarded to
   # fixed files on the system volume. See services/files.md#posix-names.
   'PosixFs': files('posixfs/posixfs.cpp'),
-  # The naming rule is a separate file so mount point naming can be tested on the build machine,
+  # The naming and user volume rules are separate files so they can be tested on the build machine,
   # like manifest policy. The Loader's manifest parser is compiled again here, as the Device Manager
   # does, since the namespace needs to know which programs declare a file system, which each
   # program's manifest says.
   'Vfs': files(
     'vfs/vfs.cpp',
     'vfs/naming.cpp',
+    'vfs/uservolume.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
   ) + boot_archive_source,
@@ -782,6 +783,18 @@ naming_test = executable(
   ] + first_party_warning_flags,
 )
 test('mount point naming', naming_test)
+
+# Choosing the user volume, the same way.
+uservolume_test = executable(
+  'uservolume-test',
+  files('vfs/uservolume_test.cpp', 'vfs/uservolume.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'vfs',
+  ] + first_party_warning_flags,
+)
+test('user volume choice', uservolume_test)
 
 # The empty volume mkdesktopfs writes on the running system, written here on the build machine for
 # tools/emptyvolume_test.py to compare with what tools/mkdesktopfs.py writes and to check with its

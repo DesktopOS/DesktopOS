@@ -59,6 +59,7 @@ from desktopfs import (
     KEY_AREA_BLOCKS,
     KEY_AREA_FIRST,
     KNOWN_FEATURES,
+    KNOWN_VOLUME_FLAGS,
     LABEL_SIZE,
     LOG_CHECK_OFFSET,
     LOG_HEADER,
@@ -85,6 +86,7 @@ from desktopfs import (
     TYPE_NONE,
     TYPE_SYMLINK,
     VERSION,
+    VOLUME_USER,
     Header,
     algorithm_of,
     check,
@@ -573,9 +575,11 @@ def build(
     cipher=None,
     key: int = 1,
     keys: bytes = b"",
+    flags: int = 0,
 ) -> tuple[SparseImage, bytearray]:
     """With a cipher, every block but the superblock, the key area and the checkpoint's first 32 bytes is encrypted
-    under it, as key generation `key`, and the key area holds `keys`. See services/storage.md#encryption."""
+    under it, as key generation `key`, and the key area holds `keys`. See services/storage.md#encryption. `flags` are
+    the superblock's, such as VOLUME_USER."""
     mirror = 0 if sealed or not bounded else mirror_distance(blocks)
     builder = Builder(blocks, occupancy, bounded, sealed, cipher, key, mirror)
     objects = number_objects(root)
@@ -656,7 +660,7 @@ def build(
             identity.bytes,
             label.encode()[:LABEL_SIZE].ljust(LABEL_SIZE, b"\0"),
             CHECKS_SHA256 if sealed else CHECKS_XXH3,
-            0,
+            flags,
             0,
             mirror,
             bytes(8),
@@ -798,8 +802,10 @@ class Volume:
         if superblock is None:
             raise SystemExit("mkdesktopfs: not a desktopfs volume")
 
-        (_, _, _, self.blocks, identity, label, checks, _, _, self.mirror, _, _, digest) = superblock
+        (_, _, _, self.blocks, identity, label, checks, self.flags, _, self.mirror, _, _, digest) = superblock
         self.sealed = digest if any(digest) else b""
+        if self.flags & ~KNOWN_VOLUME_FLAGS:
+            raise SystemExit(f"mkdesktopfs: flags {self.flags:#x} are not ones this understands")
 
         # A mirrored block's copy is at its partner, a power of two away inside the volume; a sealed volume has none.
         if self.mirror and (self.sealed or self.mirror & (self.mirror - 1) or self.mirror >= self.blocks):
@@ -1655,6 +1661,13 @@ def main() -> int:
         f" one, else {DEFAULT_SIZE})",
     )
     parser.add_argument(
+        "--user-volume",
+        action="store_true",
+        help="mark the volume as one made to hold a person's files, which the namespace may choose as /User without"
+        " user= naming it; see services/storage.md#the-system-and-user-volumes. With --update, marks a volume that"
+        " was not, and a volume marked before stays marked either way",
+    )
+    parser.add_argument(
         "--seal",
         action="store_true",
         help="record a SHA-256 of the volume in its superblock. A sealed volume may not be written"
@@ -1798,6 +1811,7 @@ def main() -> int:
         kept = len(volume.snapshots())
         held = f", {kept} snapshot(s)" if kept else ""
         held += ", sealed" if volume.sealed else ""
+        held += ", a user volume" if volume.flags & VOLUME_USER else ""
         held += ", encrypted" if volume.checkpoint_key else ""
         print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}{held}, sound")
         return 0
@@ -1818,6 +1832,9 @@ def main() -> int:
         options.partition_offset is not None or options.seal or options.uuid != parser.get_default("uuid")
     ):
         sys.stderr.write("mkdesktopfs: --update keeps the volume's layout, identity and seal\n")
+        return 1
+    if options.seal and options.user_volume:
+        sys.stderr.write("mkdesktopfs: a sealed volume cannot be written, so it holds no one's files\n")
         return 1
     if options.remove and not options.update:
         sys.stderr.write("mkdesktopfs: --remove needs --update\n")
@@ -1890,6 +1907,7 @@ def main() -> int:
         options.uuid = str(existing.uuid)
         options.label = existing.label
         options.size = existing.blocks * BLOCK_SIZE
+        options.user_volume = options.user_volume or bool(existing.flags & VOLUME_USER)
 
     try:
         identity = uuidlib.uuid4() if options.uuid == "random" else uuidlib.UUID(options.uuid)
@@ -2007,7 +2025,7 @@ def main() -> int:
         cipher = crypto.Xts(volume_key)
 
     # Twice, for the reason Builder gives: the free map describes the volume containing it.
-    shared = (options.seal, options.compress, True, cipher, key, keys)
+    shared = (options.seal, options.compress, True, cipher, key, keys, VOLUME_USER if options.user_volume else 0)
     _, occupancy = build(blocks, root, options.label, identity, when, None, *shared)
     image, settled = build(blocks, root, options.label, identity, when, occupancy, *shared)
     if settled != occupancy:

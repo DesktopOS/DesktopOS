@@ -248,10 +248,12 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height);
 // logger.
 static void debugf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-// The build's scratch data volume is found by the identity in its boot settings. A physical PC
-// can also have a persistent volume labeled Data, so its mount point need not be /Volumes/Data.
+// The volume the suite writes to is the user volume, which useNamespace finds through Vfs.mounts:
+// its mount point, its source and its identity. A physical PC can also have a persistent volume
+// labeled Data, so its mount point need not be /Volumes/Data.
 static std::string testDataRoot;
 static std::string testDataSource;
+static std::string testDataIdentifier;
 
 static std::string onTestData(std::string_view suffix) {
   return testDataRoot + std::string(suffix);
@@ -12032,8 +12034,8 @@ static int useSettingsCommand() {
 
   // One key from each other installed domain, and an interior one, rather than the whole list,
   // which grows with every setting.
-  for (const char *key :
-       {"system.boot.userVolume", "system.display.scale", "system.log.level", "system.log.tags"}) {
+  for (const char *key : {"system.boot.initialProgram", "system.display.scale", "system.log.level",
+                          "system.log.tags"}) {
     if (std::find(listed.begin(), listed.end(), key) == listed.end()) {
       desktop::base::logError("  Settings list printed no %s: %s", key, keys.c_str());
       ++failures;
@@ -25653,8 +25655,7 @@ static int useFileSystem() {
 // caller knowing which format serves them. Every walk starts from a handle, so nothing here can
 // reach outside what it was given.
 static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
-                                           desktop::rpc::Vfs::Client &vfs,
-                                           const std::string &dataIdentifier, int &failures) {
+                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
   auto got = co_await vfs.rootRequest().send();
   if (!got.ok()) {
     debugf("  asking for the root failed with %ld.\n", static_cast<long>(got.status()));
@@ -25876,15 +25877,16 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
            static_cast<long>(mountedVolumes.status()));
     ++failures;
   } else {
+    // The data volume the suite writes to is the user volume, whichever volume and identity the
+    // namespace chose.
     bool ambiguous = false;
     for (auto mount : mountedVolumes.results().getMounts()) {
-      if (std::string_view(mount.getIdentifier().cStr()) != dataIdentifier ||
+      if (!mount.getUser() ||
           !std::string_view(mount.getTarget().cStr()).starts_with("/Volumes/")) {
         continue;
       }
       if (!testDataRoot.empty()) {
-        debugf("  more than one volume has the build's data identity %s.\n",
-               dataIdentifier.c_str());
+        debugf("  more than one volume is marked as the user volume.\n");
         ++failures;
         testDataRoot.clear();
         ambiguous = true;
@@ -25892,10 +25894,15 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       }
       testDataRoot = mount.getTarget().cStr();
       testDataSource = mount.getSource().cStr();
+      testDataIdentifier = mount.getIdentifier().cStr();
     }
     if (testDataRoot.empty() && !ambiguous) {
-      debugf("  /Volumes has no unique volume with the build's data identity %s.\n",
-             dataIdentifier.c_str());
+      debugf("  /Volumes has no volume marked as the user volume.\n");
+      ++failures;
+    }
+    if (!testDataRoot.empty() && (testDataRoot != userTarget)) {
+      debugf("  /User names %s, and the user volume is %s.\n", userTarget.c_str(),
+             testDataRoot.c_str());
       ++failures;
     }
   }
@@ -26049,16 +26056,6 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 static int useNamespace() {
   debugf("Walking the namespace:\n");
 
-  desktop::settings::Diagnostic diagnostic;
-  auto boot = desktop::settings::domain::open({}, "system.boot", diagnostic);
-  const auto *userVolume = boot ? boot->get("userVolume") : nullptr;
-  if (!userVolume || !userVolume->isString() || userVolume->asString().empty()) {
-    desktop::base::logError("The installed boot settings have no user volume identity: %s.",
-                            diagnostic.format().c_str());
-    return 1;
-  }
-  const std::string dataIdentifier = userVolume->asString();
-
   desktop::base::Channel channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
@@ -26076,7 +26073,7 @@ static int useNamespace() {
   desktop::rpc::Vfs::Client vfs(transport);
 
   transport.start();
-  executor.spawn(namespaceCaller(executor, vfs, dataIdentifier, failures));
+  executor.spawn(namespaceCaller(executor, vfs, failures));
   executor.run();
 
   transport.close();
@@ -26621,7 +26618,7 @@ static int usePosixFiles() {
 static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
                                           int &failures) {
-  constexpr const char *kIdentifier = "desktopfs:44415441-0000-4000-8000-000000000001";
+  const auto &identifier = testDataIdentifier;
   constexpr unsigned kVolumesLookedAt = 8;
   constexpr const char *kKept = "before-the-writing";
 
@@ -26634,15 +26631,15 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     probeRequest.setSource(name);
 
     auto probed = co_await probeRequest.send();
-    if (probed.ok() && probed.results().getRecognised() &&
-        !strcmp(probed.results().getIdentifier().cStr(), kIdentifier)) {
+    if (probed.ok() && probed.results().getRecognised() && !identifier.empty() &&
+        (probed.results().getIdentifier().cStr() == identifier)) {
       source = name;
       break;
     }
   }
 
   if (source.empty()) {
-    debugf("  no volume answers to the data identity %s.\n", kIdentifier);
+    debugf("  no volume answers to the data identity %s.\n", identifier.c_str());
     ++failures;
     executor.stop();
     co_return;
@@ -28055,7 +28052,7 @@ static int appendsWithinAPage() {
 static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
                                           const char *keep, int &failures) {
-  constexpr const char *kIdentifier = "desktopfs:44415441-0000-4000-8000-000000000001";
+  const auto &identifier = testDataIdentifier;
   constexpr unsigned kVolumesLookedAt = 8;
 
   std::string source;
@@ -28067,15 +28064,15 @@ static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
     probeRequest.setSource(name);
 
     auto probed = co_await probeRequest.send();
-    if (probed.ok() && probed.results().getRecognised() &&
-        !strcmp(probed.results().getIdentifier().cStr(), kIdentifier)) {
+    if (probed.ok() && probed.results().getRecognised() && !identifier.empty() &&
+        (probed.results().getIdentifier().cStr() == identifier)) {
       source = name;
       break;
     }
   }
 
   if (source.empty()) {
-    debugf("  no volume answers to the data identity %s.\n", kIdentifier);
+    debugf("  no volume answers to the data identity %s.\n", identifier.c_str());
     ++failures;
     executor.stop();
     co_return;

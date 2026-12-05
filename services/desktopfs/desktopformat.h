@@ -61,6 +61,11 @@ public:
   // only receive() writes. See Format::readOnly.
   bool readOnly() const override { return superblock_.sealed() || snapshotOf_ || replica_; }
 
+  // A volume formatted as a user volume (kVolumeUser) that it would write.
+  bool userVolume() const override {
+    return (superblock_.flags & desktopfs::kVolumeUser) && !readOnly();
+  }
+
   // An encrypted volume, whose newest checkpoint is under a key: everything but the superblock,
   // the key area and the checkpoints' clear part. See services/encryption-proposal.md.
   bool locked() const override { return locked_; }

@@ -50,28 +50,29 @@ class EmptyVolumeTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.directory.cleanup()
 
-    def written(self, blocks: int, label: str, encrypted: bool) -> str:
+    def written(self, blocks: int, label: str, encrypted: bool, flags: int) -> str:
         output = os.path.join(self.directory.name, "volume")
         subprocess.run(
-            [PROGRAM, output, str(blocks), label, IDENTITY.hex, str(WHEN)] + ([KEY.hex()] if encrypted else []),
+            [PROGRAM, output, str(blocks), label, IDENTITY.hex, str(WHEN), str(flags)]
+            + ([KEY.hex()] if encrypted else []),
             check=True,
         )
         return output
 
-    def expected(self, blocks: int, label: str, encrypted: bool):
+    def expected(self, blocks: int, label: str, encrypted: bool, flags: int):
         # As mkdesktopfs.py's main makes a volume: twice, since the free map describes the volume holding it.
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
         cipher = crypto.Xts(KEY) if encrypted else None
-        shared = (False, False, True, cipher, 1, KEYS)
+        shared = (False, False, True, cipher, 1, KEYS, flags)
         _, occupancy = writer.build(blocks, root, label, IDENTITY, WHEN, None, *shared)
         image, settled = writer.build(blocks, root, label, IDENTITY, WHEN, occupancy, *shared)
         self.assertEqual(settled, occupancy)
         return image
 
-    def check(self, blocks: int, label: str = "FORMATTED", encrypted: bool = False) -> None:
-        output = self.written(blocks, label, encrypted)
+    def check(self, blocks: int, label: str = "FORMATTED", encrypted: bool = False, flags: int = 0) -> None:
+        output = self.written(blocks, label, encrypted, flags)
         records = Path(output).read_bytes()
-        expected = self.expected(blocks, label, encrypted)
+        expected = self.expected(blocks, label, encrypted, flags)
 
         # The C++ side writes each block the volume uses as its number, eight bytes, then its contents; the writer here
         # writes the same blocks, the root areas' unused slots among them.
@@ -119,6 +120,7 @@ class EmptyVolumeTest(unittest.TestCase):
                 self.assertEqual(reader.label, label)
                 self.assertEqual(reader.blocks_used, len(written))
                 self.assertEqual(reader.mirror, distance)
+                self.assertEqual(reader.flags, flags)
                 del reader
 
     def test_the_smallest_volume(self) -> None:
@@ -139,6 +141,9 @@ class EmptyVolumeTest(unittest.TestCase):
         self.check(writer.MINIMUM_BLOCKS, encrypted=True)
         self.check(32768 + 5, encrypted=True)
 
+    def test_a_user_volume(self) -> None:
+        self.check(16384, flags=desktopfs.VOLUME_USER)
+
     def test_labels(self) -> None:
         self.check(1024, "")
         self.check(1024, "Ünïcödé")
@@ -152,6 +157,7 @@ class EmptyVolumeTest(unittest.TestCase):
                 str(writer.MINIMUM_BLOCKS - 1),
                 "",
                 IDENTITY.hex,
+                "0",
                 "0",
             ],
             capture_output=True,

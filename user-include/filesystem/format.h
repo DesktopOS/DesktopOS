@@ -536,6 +536,12 @@ public:
   // of a volume that then changed would be meaningless.
   virtual bool readOnly() const { return false; }
 
+  // Whether the volume was made to hold a person's files, which the namespace may choose as the
+  // user volume without being told its identity, and which the volume itself would write: never a
+  // sealed volume, a snapshot or a replica. Read while probing; a locked volume's replica state is
+  // read only once it is unlocked. See services/storage.md#the-system-and-user-volumes.
+  virtual bool userVolume() const { return false; }
+
   // The root directory's inode.
   virtual Inode root() const = 0;
 

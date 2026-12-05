@@ -54,6 +54,9 @@ public:
   // volume was probed but not opened: mount() recognized it and served nothing.
   bool locked() const;
 
+  // Whether the volume was made to hold a person's files; see Format::userVolume.
+  bool userVolume() const;
+
   // Gives a locked volume the key of one of its generations, and once it has the one that opens
   // it, opens it as mount() opens an unlocked one. False if the key does not open it, or it opens
   // and its root cannot be read.

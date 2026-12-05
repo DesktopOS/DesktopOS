@@ -97,6 +97,7 @@ struct Options {
   bool force = false;
   bool dryRun = false;
   bool encrypt = false;
+  bool user = false;
   std::string label;
   std::string uuid;
   std::string partition;
@@ -362,7 +363,9 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
 
   desktopfs::EmptyVolume volume;
   auto blocks = partition->bytes() / desktopfs::kBlockSize;
-  if (!volume.layout(blocks, options.label, uuid, static_cast<uint64_t>(time(nullptr)))) {
+  uint16_t flags = options.user ? desktopfs::kVolumeUser : 0;
+  if (!volume.layout(blocks, options.label, uuid, static_cast<uint64_t>(time(nullptr)), nullptr, {},
+                     flags)) {
     fprintf(stderr, "%s: %s is %s, which is too small for a volume.\n", kProgram, name.c_str(),
             partitions::sizeText(partition->bytes()).c_str());
     executor.stop();
@@ -382,8 +385,9 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
          partitions::sizeText(partition->bytes()).c_str(), partition->disk.c_str(),
          partitions::mediumName(partition->medium), partition->gpt ? ", GPT partition " : "",
          partition->gpt ? partition->uniqueGuid.c_str() : "");
-  printf("  desktopfs, labeled \"%s\", identity %s%s\n", options.label.c_str(),
-         identity(uuid).c_str(), options.encrypt ? ", encrypted" : "");
+  printf("  desktopfs, labeled \"%s\", identity %s%s%s\n", options.label.c_str(),
+         identity(uuid).c_str(), options.encrypt ? ", encrypted" : "",
+         options.user ? ", a user volume" : "");
   if (!held.empty()) {
     printf("  replacing what it holds: it %s\n", joined(held).c_str());
   }
@@ -424,7 +428,7 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
         desktop::lock::makeKeyArea(password, {}, desktopfs::kFirstKey, keys, volumeKey, recovery) &&
         cipher.setKey(volumeKey.data()) &&
         volume.layout(blocks, options.label, uuid, static_cast<uint64_t>(time(nullptr)), &cipher,
-                      keys);
+                      keys, flags);
     std::fill(password.begin(), password.end(), '\0');
     std::fill(again.begin(), again.end(), '\0');
     if (!made) {
@@ -502,8 +506,8 @@ int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out,
           "usage: mkdesktopfs --list\n"
-          "       mkdesktopfs [--label LABEL] [--uuid UUID] [--encrypt] [--force] [--dry-run]\n"
-          "                   PARTITION\n"
+          "       mkdesktopfs [--label LABEL] [--uuid UUID] [--user] [--encrypt] [--force]\n"
+          "                   [--dry-run] PARTITION\n"
           "Formats a partition as an empty desktopfs volume, which is then mounted under\n"
           "/Volumes. PARTITION is a name --list shows, such as volume/2, a GPT partition's\n"
           "unique GUID, or the mount point of the volume it holds.\n"
@@ -511,6 +515,8 @@ int usage(int status) {
           "  --label LABEL  the volume's label, which names its mount point: at most %zu\n"
           "                 bytes of UTF-8 (default: none, which is mounted as Untitled)\n"
           "  --uuid UUID    the volume's identity, which user= names (default: a new one)\n"
+          "  --user         mark it as a user volume, which /User may link to without user=\n"
+          "                 naming it\n"
           "  --encrypt      encrypt it under a password read from standard input, and print\n"
           "                 a recovery key that also unlocks it\n"
           "  --force        format a partition that holds a volume or another system's\n"
@@ -533,6 +539,8 @@ int main(int argc, char *argv[], char *[]) {
       options.dryRun = true;
     } else if (argument == "--encrypt") {
       options.encrypt = true;
+    } else if (argument == "--user") {
+      options.user = true;
     } else if ((argument == "--label") && (index + 1 < argc)) {
       options.label = argv[++index];
     } else if ((argument == "--uuid") && (index + 1 < argc)) {

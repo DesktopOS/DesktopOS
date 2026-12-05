@@ -146,6 +146,13 @@ constexpr size_t kDigestSize = 32;
 constexpr uint16_t kChecksXxh3 = 1;
 constexpr uint16_t kChecksSha256 = 2;
 
+// The superblock's flags, which say what the volume is for. kVolumeUser marks a volume made to hold
+// a person's files, which the namespace may choose as the user volume without being told its
+// identity (services/storage.md#the-system-and-user-volumes). A volume with a flag this version
+// does not know is refused, as one with an unknown feature is.
+constexpr uint16_t kVolumeUser = 1 << 0;
+constexpr uint16_t kKnownVolumeFlags = kVolumeUser;
+
 // The features a volume may use, which the checkpoint records. A build mounts no volume that uses
 // one it does not know, so a fallback to an older build refuses a volume rather than misreading it.
 //
@@ -305,6 +312,9 @@ struct Superblock {
 
   // How every pointer checks its block.
   uint16_t checks = kChecksXxh3;
+
+  // kVolumeUser, or nothing.
+  uint16_t flags = 0;
 
   // The distance between a mirrored block and its copy, a power of two, or zero on a volume that
   // mirrors nothing, as a sealed one does not. See partnerOf().
@@ -646,8 +656,11 @@ public:
   //
   // With a cipher, which must outlive this, the volume is encrypted, and `keys` is what its key
   // area holds; false if that does not fit.
+  //
+  // `volumeFlags` are the superblock's, such as kVolumeUser.
   bool layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
-              uint64_t time, const Cipher *cipher = nullptr, const std::vector<uint8_t> &keys = {});
+              uint64_t time, const Cipher *cipher = nullptr, const std::vector<uint8_t> &keys = {},
+              uint16_t volumeFlags = 0);
 
   uint64_t used() const { return used_; }
 

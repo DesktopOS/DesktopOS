@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../loader/manifest.h"
 #include "naming.h"
+#include "uservolume.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -476,15 +477,10 @@ public:
     system.seal = systemFound.seal;
     systemSource_ = systemName;
 
-    // Everything else, including other copies of the system, is under /Volumes.
+    // Everything else, including other copies of the system, is under /Volumes, and each is a
+    // candidate for the user volume, in the same order.
     std::vector<Mounts::Point> volumes;
-    // Where /User will point, recorded under the volume's mount point name as mountPointName chose
-    // it, not its label, so a second volume with the same label does not confuse the link.
-    std::string userName;
-    std::string userSource;
-    size_t userFormat = 0;
-    size_t userMatches = 0;
-    bool userLocked = false;
+    std::vector<UserCandidate> candidates;
 
     // Whether another volume named here has the same label, which decides whether each says what
     // it is on. Asked only of those that share one, since answering costs a message each.
@@ -512,18 +508,17 @@ public:
       }
 
       auto shared = shares(index);
-      auto qualifier = shared ? mediumName(co_await mediumOf(name)) : "";
+      auto qualifier = shared ? mediumName(found.medium) : "";
       auto point = mountPointName(found.label, qualifier, shared, taken);
       desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
                              name.c_str(), formats_[found.format]->service.c_str());
 
-      if (!userVolume_.empty() && (found.identifier == userVolume_)) {
-        userName = point;
-        userSource = name;
-        userFormat = found.format;
-        userLocked = found.locked;
-        ++userMatches;
-      }
+      // What came with the system: its own disk, or for a system on a RAM disk the loader supplied,
+      // any RAM disk, as a network boot brings its data volume.
+      auto booted =
+          (!found.disk.empty() && (found.disk == systemFound.disk)) ||
+          ((systemFound.medium == ::Medium::MEMORY) && (found.medium == ::Medium::MEMORY));
+      candidates.push_back({found.identifier, found.marked, booted});
 
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
       volumes.back().formatName = found.formatName;
@@ -541,31 +536,62 @@ public:
 
     // The links are published only once /User/Home exists, so /User and /Home are either both
     // writable or both absent. A link to a missing directory would fail one component later and
-    // report the wrong name. Two volumes claiming the user identity are two copies of one person's
-    // files that have gone their own ways, and writing to either makes them differ further. Neither
-    // is chosen; both stay under /Volumes for the person to sort out.
-    if (userMatches > 1) {
-      desktop::base::logError("%llu volumes claim the configured user volume %s; /%s is "
-                              "unavailable.",
-                              static_cast<unsigned long long>(userMatches), userVolume_.c_str(),
-                              kUserMount);
-      userRefused_ = true;
-    } else if (!userSource.empty() && userLocked) {
-      // Encrypted: the links wait for Vfs.unlock, and the Loader holds the initial program until
-      // then. See services/lock.md#unlocking-at-boot.
-      lockedUser_ = LockedUser{userSource, userName, userFormat};
-      desktop::base::logInfo("/%s waits for /%s/%s to be unlocked.", kUserMount, kVolumesMount,
-                             userName.c_str());
-    } else if (!userSource.empty() && co_await ensureHome(userSource, userFormat)) {
-      for (auto &link : userLinks(userName)) {
-        roots.push_back(std::move(link));
+    // report the wrong name. See uservolume.h for the rule.
+    auto names = [&](const std::vector<size_t> &matches) {
+      std::string listed;
+      for (auto index : matches) {
+        listed +=
+            (listed.empty() ? "/" : ", /") + std::string(kVolumesMount) + "/" + volumes[index].name;
       }
-      desktop::base::logInfo("/%s is /%s/%s.", kUserMount, kVolumesMount, userName.c_str());
-      userSource_ = userSource;
-    } else if (!userVolume_.empty() && !userMatches) {
-      desktop::base::logWarning("No volume matches the configured user volume %s; /%s is "
-                                "unavailable.",
-                                userVolume_.c_str(), kUserMount);
+      return listed;
+    };
+    auto choice = chooseUserVolume(namedUser_, candidates);
+    switch (choice.outcome) {
+    case UserChoice::Outcome::kChosen: {
+      // Recorded under the volume's mount point name as mountPointName chose it, not its label, so
+      // a second volume with the same label does not confuse the link.
+      const auto &user = volumes[choice.index];
+      chosenUser_ = user.identifier;
+      if (user.locked) {
+        // Encrypted: the links wait for Vfs.unlock, and the Loader holds the initial program until
+        // then. See services/lock.md#unlocking-at-boot.
+        lockedUser_ = LockedUser{user.source, user.name, user.format};
+        desktop::base::logInfo("/%s waits for /%s/%s to be unlocked.", kUserMount, kVolumesMount,
+                               user.name.c_str());
+      } else if (co_await ensureHome(user.source, user.format)) {
+        for (auto &link : userLinks(user.name)) {
+          roots.push_back(std::move(link));
+        }
+        desktop::base::logInfo("/%s is /%s/%s, %s.", kUserMount, kVolumesMount, user.name.c_str(),
+                               user.identifier.c_str());
+        userSource_ = user.source;
+      }
+      break;
+    }
+    case UserChoice::Outcome::kDuplicated:
+      // Two copies of one person's files that have gone their own ways, and writing to either
+      // makes them differ further. Neither is chosen; both stay under /Volumes for the person to
+      // sort out.
+      desktop::base::logError("%s all claim the user volume %s that user= names; /%s is "
+                              "unavailable.",
+                              names(choice.matches).c_str(), namedUser_->c_str(), kUserMount);
+      userRefused_ = true;
+      break;
+    case UserChoice::Outcome::kAmbiguous:
+      desktop::base::logWarning("%s are all user volumes; /%s is unavailable until user= names "
+                                "one.",
+                                names(choice.matches).c_str(), kUserMount);
+      break;
+    case UserChoice::Outcome::kMissing:
+      desktop::base::logWarning("No volume is the user volume %s that user= names; /%s is "
+                                "unavailable until it is attached.",
+                                namedUser_->c_str(), kUserMount);
+      break;
+    case UserChoice::Outcome::kNone:
+      if (!namedUser_) {
+        desktop::base::logInfo("No volume is a user volume; /%s is unavailable.", kUserMount);
+      }
+      break;
     }
 
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
@@ -786,8 +812,9 @@ public:
       answer[index].setIdentifier(point.identifier.c_str());
       answer[index].setSeal(point.seal.c_str());
       answer[index].setLocked(point.locked);
-      answer[index].setUser(!userVolume_.empty() && !userRefused_ && point.snapshot.empty() &&
-                            (point.identifier == userVolume_));
+      answer[index].setUser(point.snapshot.empty() && !point.source.empty() &&
+                            ((point.source == userSource_) ||
+                             (lockedUser_ && (point.source == lockedUser_->source))));
       if (!point.snapshot.empty()) {
         answer[index].setSnapshot(point.snapshot.c_str());
         if (const auto *of = volumes_->bySource(point.of)) {
@@ -1594,7 +1621,7 @@ private:
       shared = shared || (point.active && !point.source.empty() &&
                           filesystem::sameName(baseName(point.label), baseName(found.label)));
     }
-    auto qualifier = shared ? mediumName(co_await mediumOf(source)) : "";
+    auto qualifier = shared ? mediumName(found.medium) : "";
     auto pointName = mountPointName(found.label, qualifier, shared, volumes_->usedNames());
     Mounts::Point point{pointName, source, found.format, nextDevice_++, false};
     point.inode = nextInode_++;
@@ -1617,15 +1644,15 @@ private:
     // A second volume with the user identity arriving while the first is in use is left under
     // /Volumes: withdrawing /User from under the running session would be worse than ignoring the
     // newcomer.
-    auto isUser = !userVolume_.empty() && (found.identifier == userVolume_);
+    auto isUser = becomesUserVolume(namedUser_, chosenUser_, found.identifier);
     if (isUser && userRefused_) {
-      desktop::base::logWarning("%s claims the configured user volume %s, which others also "
-                                "claimed; /%s stays unavailable.",
-                                source.c_str(), userVolume_.c_str(), kUserMount);
-    } else if (isUser && !userSource_.empty()) {
-      desktop::base::logWarning("%s also claims the configured user volume %s; /%s stays on %s.",
-                                source.c_str(), userVolume_.c_str(), kUserMount,
-                                userSource_.c_str());
+      desktop::base::logWarning("%s claims the user volume %s, which others also claimed; /%s "
+                                "stays unavailable.",
+                                source.c_str(), found.identifier.c_str(), kUserMount);
+    } else if (isUser && (!userSource_.empty() || lockedUser_)) {
+      desktop::base::logWarning("%s also claims the user volume %s; /%s stays on %s.",
+                                source.c_str(), found.identifier.c_str(), kUserMount,
+                                lockedUser_ ? lockedUser_->source.c_str() : userSource_.c_str());
     } else if (isUser && found.locked) {
       lockedUser_ = LockedUser{source, pointName, found.format};
       desktop::base::logInfo("/%s waits for newly attached %s to be unlocked.", kUserMount,
@@ -1912,6 +1939,14 @@ private:
 
     // Whether its partition is an EFI system partition.
     bool boot = false;
+
+    // Whether its format says it was made to hold a person's files; see Format::userVolume.
+    bool marked = false;
+
+    // The disk it is on, by its name in the Device Manager's block class, and what kind of device
+    // that is. Empty and unknown if the partition layer could not say.
+    std::string disk;
+    ::Medium medium = ::Medium::UNKNOWN;
   };
 
   // Every program whose manifest declares a file system, opened by its first service name.
@@ -1960,21 +1995,13 @@ private:
         systemSeal_.pop_back();
       }
 
-      // Where user state goes, also a configuration decision: which of several writable volumes is
-      // this machine's user volume is not something a disk can say. A configuration naming none has
-      // no /User or /Home.
-      auto user = settings.if_contains("userVolume");
-      if (user && user->is_string()) {
-        userVolume_ = user->get_string().c_str();
-      }
-
-      // The build names its own data volume, but a persistent user volume belongs to the person,
-      // not to any build, so the boot command line can name another: user=<identity>, or user=none
-      // for no /User. See library/commandline.md.
+      // Which volume holds the person's files is theirs to say, so the boot command line can name
+      // one: user=<identity>, or user=none for no /User. Otherwise it is chosen from the volumes
+      // made to be one. See library/commandline.md and uservolume.h.
       if (auto named = base::commandLineOption("user")) {
-        userVolume_ = (*named == "none") ? std::string() : *named;
+        namedUser_ = (*named == "none") ? std::string() : std::string(*named);
         desktop::base::logInfo("The command line names the user volume: %s.",
-                               userVolume_.empty() ? "none" : userVolume_.c_str());
+                               namedUser_->empty() ? "none" : namedUser_->c_str());
       }
 
       for (const auto &payload : archive.filesIn(kManifestDirectory)) {
@@ -2040,19 +2067,21 @@ private:
       found.seal = probed.results().getSeal().cStr();
       found.formatName = probed.results().getFormat().cStr();
       found.locked = probed.results().getLocked();
+      found.marked = probed.results().getUserVolume();
       break;
     }
 
     if (found.format != kNoFormat) {
-      found.boot = co_await isBootPartition(source);
+      (void)co_await describe(source, found);
     }
     co_return found;
   }
 
-  // Whether a partition is an EFI system partition, by its type in its disk's partition table:
-  // what UEFI firmware boots from, and so what holds the loader, the kernel, the boot archive and
-  // the command line. A partition that cannot be described is not one.
-  base::Async<bool> isBootPartition(const std::string &name) {
+  // Where a partition is, as its disk's partition table records it: the disk and its medium, and
+  // whether it is an EFI system partition, by its type: what UEFI firmware boots from, and so what
+  // holds the loader, the kernel, the boot archive and the command line. A partition that cannot be
+  // described is on no disk and is not one, and this returns false.
+  base::Async<bool> describe(const std::string &name, Recognised &into) {
     static constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
     static constexpr uint8_t kEspMbrType = 0xef;
     auto request = volumeRegistry_->describeRequest();
@@ -2062,9 +2091,12 @@ private:
       co_return false;
     }
     auto description = described.results().getDescription();
-    co_return (description.getScheme() == ::Scheme::GPT)
-        ? (std::string_view(description.getTypeGuid().cStr()) == kEspType)
-        : (description.getMbrType() == kEspMbrType);
+    into.disk = description.getDisk().cStr();
+    into.medium = description.getMedium();
+    into.boot = (description.getScheme() == ::Scheme::GPT)
+                    ? (std::string_view(description.getTypeGuid().cStr()) == kEspType)
+                    : (description.getMbrType() == kEspMbrType);
+    co_return true;
   }
 
   // Whether a volume is this build's system volume: whether it claims the seal the build recorded
@@ -2081,7 +2113,7 @@ private:
                const std::vector<size_t> &systems) {
     if (systems.size() > 1) {
       for (auto index : systems) {
-        if (co_await mediumOf(recognised[index].first) == ::Medium::MEMORY) {
+        if (recognised[index].second.medium == ::Medium::MEMORY) {
           desktop::base::logInfo("%llu copies of the system volume; using %s, a RAM disk.",
                                  static_cast<unsigned long long>(systems.size()),
                                  recognised[index].first.c_str());
@@ -2095,15 +2127,6 @@ private:
     }
 
     co_return systems.front();
-  }
-
-  // What kind of device a volume is on, asked of the volume itself.
-  base::Async<::Medium> mediumOf(const std::string &name) {
-    auto request = volumeRegistry_->describeRequest();
-    request.setName(name.c_str());
-
-    auto described = co_await request.send();
-    co_return described.ok() ? described.results().getDescription().getMedium() : ::Medium::UNKNOWN;
   }
 
   // What a mount point name says a volume is on, when volumes share a label. An NVMe device is
@@ -2134,9 +2157,14 @@ private:
   // The seal of the system volume this build made, which the boot archive carries.
   std::string systemSeal_;
 
-  // The volume /User links to, if the configuration names one. It also appears under /Volumes;
-  // the link is a second name, not a second mount.
-  std::string userVolume_;
+  // What user= says the user volume is: absent with no user=, empty for user=none, else an
+  // identity. See uservolume.h.
+  std::optional<std::string> namedUser_;
+
+  // The identity of the volume chosen as the user volume at assembly without user=, which becomes
+  // the user volume again if it is removed and comes back. It also appears under /Volumes; the
+  // link is a second name, not a second mount.
+  std::string chosenUser_;
   std::vector<std::unique_ptr<Format>> formats_;
 
   // Held while a format's service is being opened; see reach().

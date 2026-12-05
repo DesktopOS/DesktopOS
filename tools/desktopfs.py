@@ -234,10 +234,17 @@ def unpack_pointer(data: bytes, at: int = 0) -> tuple[int, int, int, int, int]:
     return placed & FIELD_MASK, low | (high << 64), born & FIELD_MASK, placed >> 48, born >> 48
 
 
-# magic, version, blockSize, blockCount, uuid, label, how pointers check their blocks, the distance between a mirrored
-# block and its copy, the check, and the volume's digest as built (all zeros if unsealed).
+# magic, version, blockSize, blockCount, uuid, label, how pointers check their blocks, the volume's flags, the distance
+# between a mirrored block and its copy, the check, and the volume's digest as built (all zeros if unsealed).
 SUPERBLOCK = struct.Struct("<8sIIQ16s64sHHIQ8s16s32s")
 SUPERBLOCK_UUID_OFFSET = 24
+SUPERBLOCK_FLAGS_OFFSET = 106
+
+# The superblock's flags. VOLUME_USER marks a volume made to hold a person's files, which the namespace may choose as
+# the user volume without being told its identity (services/storage.md#the-system-and-user-volumes). A reader refuses
+# a volume with a flag it does not know.
+VOLUME_USER = 1 << 0
+KNOWN_VOLUME_FLAGS = VOLUME_USER
 SUPERBLOCK_CHECK_OFFSET = 128
 DIGEST_SIZE = 32
 SUPERBLOCK_DIGEST_OFFSET = 144
