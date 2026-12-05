@@ -53,7 +53,8 @@ public:
   Inode root() const override { return desktopfs::kObjectRoot; }
   uint16_t rootMode() const override { return rootMode_; }
 
-  // A sealed volume's digest is checked here rather than at probe. See Format::verify.
+  // A sealed volume's digest is checked here rather than at probe, and a writable one grows to fill
+  // its partition. See Format::verify.
   base::Async<bool> verify(Reader &reader) override;
   std::string seal() const override;
 
@@ -742,6 +743,12 @@ private:
   // commit() with committing_ already held.
   base::Async<bool> commitLocked(Reader &reader);
 
+  // Grows the volume to fill its device, with committing_ held, when the device has room past it
+  // for another root area: true, having changed nothing, when it has not. A new root area at the
+  // device's end, a checkpoint there alone naming a map of the new size, then the superblocks
+  // naming it, and a commit to both ends that frees the old one. See services/storage.md#growing.
+  base::Async<bool> grow(Reader &reader);
+
   // Makes an object durable by writing a record of it to the intent log, rather than committing,
   // with committing_ held. False, having written nothing the log reaches, for what a record cannot
   // say, or if the log or the block after it cannot be written; the caller then commits. See
@@ -1120,6 +1127,11 @@ private:
   // either that checkpoint or the one before, and only a mount can tell which, so nothing is
   // written to the volume again until it is mounted again: every change fails.
   bool halted_ = false;
+
+  // The block count the volume had while grow() commits the enlarged volume's first checkpoint,
+  // which goes to the new root area at the end alone, since block 0 names the old size until that
+  // checkpoint is on the device; 0 otherwise.
+  uint64_t growingFrom_ = 0;
 
   // The object map's bytes as the newest checkpoint has them.
   std::vector<uint8_t> objectBits_;

@@ -108,6 +108,18 @@ has, and what changed since a snapshot a volume lacks.
 
 `meson test -C build/aarch64 'desktopfs send and receive'` runs 64 such workloads.
 
+### Growing
+
+`--grow` checks a volume [growing](services/storage.md#growing) to fill a larger partition. Each
+workload takes its steps on a fresh volume and commits it, and the device is then enlarged: by at
+least a root area and to at most four times the volume, or, every fourth workload, to between one and
+three blocks of free map, over 32,768 blocks. Its next mount must grow it to the device's size and
+read as the workload left it, and every stop of that mount, taken as above, must read the same and
+pass the four checks. `--keep DIRECTORY` also writes each grown volume there, for
+`tools/mkdesktopfs.py --check`.
+
+`meson test -C build/aarch64 'desktopfs growing'` runs 16 such workloads.
+
 ### What it does not cover
 
 - **Interleaving.** A workload makes one call at a time, so the races between a commit and the

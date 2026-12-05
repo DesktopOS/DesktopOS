@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <base-cpp/host.h>
 #include <filesystem/memorydevice.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -34,10 +35,12 @@
 // mounted again; and repaired, which must find nothing to do.
 //
 //   desktopfs-crashpoints [--seed N | --random] [--workloads N] [--operations N] [--subsets N]
-//                         [--only STATE] [--keep DIRECTORY] [--verbose]
+//                         [--only STATE] [--keep DIRECTORY] [--verbose] [--send | --grow]
 //
 // Workload k uses seed N + k, and `--seed N+k --workloads 1` repeats it alone; `--only` checks one
-// of its stopped volumes, numbered as a failure reports, with the format's log shown.
+// of its stopped volumes, numbered as a failure reports, with the format's log shown. `--send`
+// checks streams sent and received instead, and `--grow` a workload's volume growing to fill a
+// larger device.
 using namespace desktop;
 using namespace desktop::filesystem;
 
@@ -70,6 +73,7 @@ struct Options {
   uint64_t subsets = 8;
   int64_t only = -1;
   bool send = false;
+  bool grow = false;
   std::string keep;
   bool verbose = false;
 };
@@ -1095,7 +1099,10 @@ bool matches(const Walked &walked, const State &state) {
 
 // Mounts a stopped volume and holds it to what its workload promised. Empty if it passes, or what
 // failed.
-std::string check(Bytes image, const std::vector<State> &states) {
+// Checks a stopped volume four ways: it mounts and reads whole, and `judge` says what is wrong with
+// what it read, if anything; it mounts again with nothing committed and reads the same; it commits,
+// mounts and reads the same; and a repair finds nothing to do.
+std::string checkWith(Bytes image, const std::function<std::string(const Walked &)> &judge) {
   MemoryDevice device(kBlock, std::move(image));
 
   Walked first;
@@ -1108,10 +1115,8 @@ std::string check(Bytes image, const std::vector<State> &states) {
     if (!mounted.walk(mounted.format.root(), "", first, why)) {
       return why;
     }
-    if (std::none_of(states.begin(), states.end(),
-                     [&](const State &state) { return matches(first, state); })) {
-      return "the volume holds what no fsync or commit left it:\n" +
-             describeDifference(first, states);
+    if (auto wrong = judge(first); !wrong.empty()) {
+      return wrong;
     }
   }
 
@@ -1175,6 +1180,17 @@ std::string check(Bytes image, const std::vector<State> &states) {
   return {};
 }
 
+std::string check(Bytes image, const std::vector<State> &states) {
+  return checkWith(std::move(image), [&](const Walked &walked) {
+    if (std::none_of(states.begin(), states.end(),
+                     [&](const State &state) { return matches(walked, state); })) {
+      return "the volume holds what no fsync or commit left it:\n" +
+             describeDifference(walked, states);
+    }
+    return std::string();
+  });
+}
+
 Bytes emptyVolume(uint8_t first = 1) {
   uint8_t uuid[desktopfs::kUuidSize] = {first, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   desktopfs::EmptyVolume layout;
@@ -1192,17 +1208,54 @@ Bytes emptyVolume(uint8_t first = 1) {
   return image;
 }
 
-void keepImage(const Options &options, uint64_t seed, size_t index, const Bytes &image) {
+void keepImage(const Options &options, const std::string &name, const Bytes &image) {
   if (options.keep.empty()) {
     return;
   }
-  auto path =
-      options.keep + "/crash-" + std::to_string(seed) + "-" + std::to_string(index) + ".img";
+  auto path = options.keep + "/" + name + ".img";
   if (auto *file = fopen(path.c_str(), "wb")) {
     fwrite(image.data(), 1, image.size(), file);
     fclose(file);
-    fprintf(stderr, "  The stopped volume is %s.\n", path.c_str());
+    fprintf(stderr, "  The volume is %s.\n", path.c_str());
   }
+}
+
+void keepImage(const Options &options, uint64_t seed, size_t index, const Bytes &image) {
+  keepImage(options, "crash-" + std::to_string(seed) + "-" + std::to_string(index), image);
+}
+
+// Every stop of a record of requests: after each, and where a flush comes next or the record ends,
+// every subset of the writes since the last one that may have reached the device: each with one
+// dropped, a few at random, and one with a block torn.
+std::vector<Stop> stopsOf(const std::vector<MemoryDevice::Event> &events, const Options &options,
+                          uint64_t seed) {
+  std::vector<Stop> stops;
+  std::mt19937_64 random(seed ^ 0x5eedc0de);
+  for (size_t prefix = 0; prefix <= events.size(); ++prefix) {
+    stops.push_back(Stop{.prefix = prefix});
+
+    auto ends = (prefix == events.size()) || (events[prefix].kind == MemoryDevice::Kind::kFlush);
+    auto blocks = unflushed(events, prefix);
+    if (!ends || (blocks.size() < 2)) {
+      continue;
+    }
+    for (size_t drop = 0; drop < blocks.size(); ++drop) {
+      std::vector<bool> kept(blocks.size(), true);
+      kept[drop] = false;
+      stops.push_back(Stop{.prefix = prefix, .kept = kept});
+    }
+    for (uint64_t subset = 0; subset < options.subsets; ++subset) {
+      std::vector<bool> kept(blocks.size());
+      for (size_t index = 0; index < kept.size(); ++index) {
+        kept[index] = random() & 1;
+      }
+      stops.push_back(Stop{.prefix = prefix, .kept = kept});
+    }
+    auto torn = std::uniform_int_distribution<size_t>(0, blocks.size() - 1)(random);
+    auto sectors = std::uniform_int_distribution<uint32_t>(1, kBlock / 512 - 1)(random);
+    stops.push_back(Stop{.prefix = prefix, .torn = std::pair{torn, sectors}});
+  }
+  return stops;
 }
 
 // Runs one workload and checks every stop of it. False if any failed.
@@ -1239,34 +1292,7 @@ bool runWorkload(const Options &options, uint64_t seed) {
   }
 
   const auto &events = device.events();
-  std::vector<Stop> stops;
-  std::mt19937_64 random(seed ^ 0x5eedc0de);
-  for (size_t prefix = 0; prefix <= events.size(); ++prefix) {
-    stops.push_back(Stop{.prefix = prefix});
-
-    // Where a flush comes next, or the record ends, every subset of the writes since the last one
-    // may have reached the device: each with one dropped, and a few at random.
-    auto ends = (prefix == events.size()) || (events[prefix].kind == MemoryDevice::Kind::kFlush);
-    auto blocks = unflushed(events, prefix);
-    if (!ends || (blocks.size() < 2)) {
-      continue;
-    }
-    for (size_t drop = 0; drop < blocks.size(); ++drop) {
-      std::vector<bool> kept(blocks.size(), true);
-      kept[drop] = false;
-      stops.push_back(Stop{.prefix = prefix, .kept = kept});
-    }
-    for (uint64_t subset = 0; subset < options.subsets; ++subset) {
-      std::vector<bool> kept(blocks.size());
-      for (size_t index = 0; index < kept.size(); ++index) {
-        kept[index] = random() & 1;
-      }
-      stops.push_back(Stop{.prefix = prefix, .kept = kept});
-    }
-    auto torn = std::uniform_int_distribution<size_t>(0, blocks.size() - 1)(random);
-    auto sectors = std::uniform_int_distribution<uint32_t>(1, kBlock / 512 - 1)(random);
-    stops.push_back(Stop{.prefix = prefix, .torn = std::pair{torn, sectors}});
-  }
+  auto stops = stopsOf(events, options, seed);
 
   if (options.verbose) {
     fprintf(stderr, "Workload %llu: %zu step(s), %zu call(s), %zu request(s), %zu stop(s)\n",
@@ -1334,6 +1360,122 @@ bool runWorkload(const Options &options, uint64_t seed) {
 
   printf("Workload %llu: %zu step(s), %zu request(s), %zu stop(s) checked, %zu failed.\n",
          static_cast<unsigned long long>(seed), workload.steps().size(), events.size(),
+         options.only >= 0 ? size_t{1} : stops.size(), failed);
+  return !failed;
+}
+
+// A volume whose partition was extended under it: a workload's volume, committed, on a device
+// larger by a random amount, which its first mount grows to fill. Every stop of that mount must
+// read what the workload left, as check() reads it, and the mount that finishes must leave the
+// volume the device's size. With --keep, the grown volume is kept too, for mkdesktopfs.py --check.
+bool runGrowing(const Options &options, uint64_t seed) {
+  Walked expected;
+  Bytes image;
+  {
+    MemoryDevice device(kBlock, emptyVolume());
+    TheLog.lines.clear();
+    Mounted mounted(device);
+    if (!mounted.mount()) {
+      fprintf(stderr, "Growing %llu: the empty volume did not mount.\n",
+              static_cast<unsigned long long>(seed));
+      return false;
+    }
+    device.record(true);
+    Workload workload(mounted, device, seed);
+    std::string why;
+    for (uint64_t step = 0; step < options.operations; ++step) {
+      auto ok = false;
+      try {
+        ok = workload.step();
+      } catch (const Stuck &) {
+      }
+      if (!ok) {
+        fprintf(stderr, "Growing %llu failed at step %llu: %s\n",
+                static_cast<unsigned long long>(seed), static_cast<unsigned long long>(step),
+                workload.failure().c_str());
+        return false;
+      }
+    }
+    if (!finish(mounted.executor, mounted.format.commit(mounted.reader)) ||
+        !mounted.walk(mounted.format.root(), "", expected, why)) {
+      fprintf(stderr, "Growing %llu: the workload's volume did not commit and read: %s\n",
+              static_cast<unsigned long long>(seed), why.c_str());
+      return false;
+    }
+    image = device.contents();
+  }
+
+  // At least a root area more, which is the least it grows by, and up to four times as large; or,
+  // one time in four, past the first block of free map, which then takes two or three.
+  constexpr uint64_t kMapSpan = desktopfs::kBlockSize * 8;
+  std::mt19937_64 random(seed ^ 0x9e0f);
+  auto wide = !(seed % 4);
+  auto blocks = std::uniform_int_distribution<uint64_t>(
+      wide ? kMapSpan + 1 : kVolumeBlocks + desktopfs::kRootAreaBlocks,
+      wide ? 3 * kMapSpan : 4 * kVolumeBlocks)(random);
+  image.resize(blocks * kBlock, 0);
+
+  MemoryDevice device(kBlock, Bytes(image));
+  device.record(true);
+  TheLog.lines.clear();
+  {
+    Mounted mounted(device);
+    Space space;
+    Walked grown;
+    std::string why;
+    if (!mounted.mount() ||
+        !finish(mounted.executor, mounted.format.space(mounted.reader, space)) ||
+        (space.totalBlocks != blocks) || !mounted.walk(mounted.format.root(), "", grown, why) ||
+        !(grown == expected)) {
+      fprintf(stderr, "Growing %llu: the volume did not grow to %llu blocks and read the same.\n",
+              static_cast<unsigned long long>(seed), static_cast<unsigned long long>(blocks));
+      for (const auto &line : TheLog.lines) {
+        fprintf(stderr, "  %s\n", line.c_str());
+      }
+      return false;
+    }
+  }
+  keepImage(options, "grown-" + std::to_string(seed), device.contents());
+
+  const auto &events = device.events();
+  auto stops = stopsOf(events, options, seed);
+  size_t failed = 0;
+  for (size_t index = 0; index < stops.size(); ++index) {
+    if ((options.only >= 0) && (index != static_cast<size_t>(options.only))) {
+      continue;
+    }
+    auto stoppedAt = stopped(image, events, stops[index]);
+    TheLog.lines.clear();
+    TheLog.echo = options.only >= 0;
+    std::string why;
+    try {
+      why = checkWith(stoppedAt, [&](const Walked &walked) {
+        return (walked == expected) ? std::string() : std::string("the volume reads otherwise");
+      });
+    } catch (const Stuck &) {
+      why = "an operation suspended and never finished";
+    }
+    if (why.empty()) {
+      continue;
+    }
+    ++failed;
+    fprintf(stderr, "Growing %llu, stop %zu (%s): %s\n", static_cast<unsigned long long>(seed),
+            index, stops[index].describe().c_str(), why.c_str());
+    if (failed == 1) {
+      for (const auto &line : TheLog.lines) {
+        fprintf(stderr, "    %s\n", line.c_str());
+      }
+      keepImage(options, seed, index, stoppedAt);
+    }
+    if (failed >= 5) {
+      fprintf(stderr, "  ...stopping at five.\n");
+      break;
+    }
+  }
+
+  printf("Growing %llu: %llu to %llu blocks, %zu request(s), %zu stop(s) checked, %zu failed.\n",
+         static_cast<unsigned long long>(seed), static_cast<unsigned long long>(kVolumeBlocks),
+         static_cast<unsigned long long>(blocks), events.size(),
          options.only >= 0 ? size_t{1} : stops.size(), failed);
   return !failed;
 }
@@ -1789,6 +1931,8 @@ bool parse(int argc, char **argv, Options &options) {
       options.verbose = true;
     } else if (argument == "--send") {
       options.send = true;
+    } else if (argument == "--grow") {
+      options.grow = true;
     } else {
       return false;
     }
@@ -1802,7 +1946,7 @@ int main(int argc, char **argv) {
   if (!parse(argc, argv, options)) {
     fprintf(stderr, "usage: desktopfs-crashpoints [--seed N | --random] [--workloads N] "
                     "[--operations N] [--subsets N] [--only STOP] [--keep DIRECTORY] [--verbose] "
-                    "[--send]\n");
+                    "[--send | --grow]\n");
     return 2;
   }
   base::setHostLogSink(Log::sink, &TheLog);
@@ -1810,7 +1954,10 @@ int main(int argc, char **argv) {
   auto passed = true;
   for (uint64_t workload = 0; workload < options.workloads; ++workload) {
     auto seed = options.seed + workload;
-    passed = (options.send ? runSending(options, seed) : runWorkload(options, seed)) && passed;
+    passed = (options.send   ? runSending(options, seed)
+              : options.grow ? runGrowing(options, seed)
+                             : runWorkload(options, seed)) &&
+             passed;
   }
   return passed ? 0 : 1;
 }

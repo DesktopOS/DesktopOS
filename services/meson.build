@@ -854,6 +854,12 @@ test(
   args: ['--send', '--workloads', '64'],
   timeout: 300,
 )
+test(
+  'desktopfs growing',
+  desktopfs_crashpoints,
+  args: ['--grow', '--workloads', '16'],
+  timeout: 300,
+)
 
 test(
   'desktopfs empty volume',

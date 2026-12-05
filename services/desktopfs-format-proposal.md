@@ -190,8 +190,9 @@ both the start and the end of the volume.
 - **The key area** is written at the start, flushed, then written at the end and flushed. Each copy
   is always whole, and a mount takes the newest copy that checks.
 
-Growing a volume, as `mkdesktopfs.py --grow` does, writes the new end's root area before the
-superblock names the new length.
+Growing a volume, as `mkdesktopfs.py --grow` does and a mount does to fill an extended partition
+([storage.md](storage.md#growing)), writes the new end's root area before the superblock names the
+new length.
 
 Today block 0 has one copy, and slots 1 to 4 sit beside it. A slot that goes bad sends a mount to an
 older generation, whose tree names blocks the newer one freed, which may since hold other data.

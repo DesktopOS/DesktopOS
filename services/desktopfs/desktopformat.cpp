@@ -3089,6 +3089,18 @@ base::Async<bool> DesktopFormat::verify(Reader &reader) {
     }
   }
 
+  // Every writable volume fills its partition, so one whose partition was extended grows to fill it
+  // before it serves anything. A volume that started to grow and stopped goes on from where its
+  // device says it got to. See services/storage.md#growing.
+  if (!superblock_.sealed() && !snapshotOf_ && !replica_) {
+    auto held = co_await committing_->lock();
+    if (!co_await grow(reader)) {
+      desktop::base::logError("%s could not grow to fill its partition.",
+                              superblock_.label.c_str());
+      co_return false;
+    }
+  }
+
   if (!superblock_.sealed()) {
     co_return true;
   }
@@ -3114,6 +3126,127 @@ base::Async<bool> DesktopFormat::verify(Reader &reader) {
   desktop::base::logInfo("%s matches the digest it was sealed with, and may not be written to.",
                          superblock_.label.c_str());
   co_return true;
+}
+
+base::Async<bool> DesktopFormat::grow(Reader &reader) {
+  // Asked again, since the partition may have been extended since the probe described it.
+  if (halted_ || locked_ || converting_ || !co_await reader.describe() || reader.readOnly()) {
+    co_return true;
+  }
+
+  // Room for a root area past the old one, so the new one is written over nothing a checkpoint
+  // names, and a block count a pointer can name.
+  auto was = superblock_.blockCount;
+  auto blocks = reader.blockCount() / perBlock_;
+  if ((blocks < was + desktopfs::kRootAreaBlocks) || (blocks > desktopfs::kPointerFieldMask)) {
+    co_return true;
+  }
+
+  // The key area as the newer copy holds it, read while the old geometry says where the end's is,
+  // or zeros for a volume in the clear. An encrypted volume whose key area cannot be read waits
+  // for a mount that can, rather than leave zeros where a copy of its keys belongs.
+  std::vector<uint8_t> area(desktopfs::kKeyAreaBlocks * desktopfs::kBlockSize, 0);
+  uint64_t keyGeneration = 0;
+  std::vector<uint8_t> keys;
+  if (!co_await readKeys(reader, keyGeneration, keys)) {
+    if (!ciphers_.empty()) {
+      co_return true;
+    }
+  } else if (!desktopfs::writeKeyArea(area.data(), keyGeneration, keys)) {
+    co_return false;
+  }
+
+  desktop::base::logInfo("%s grows from %llu to %llu blocks to fill its partition.",
+                         superblock_.label.c_str(), static_cast<unsigned long long>(was),
+                         static_cast<unsigned long long>(blocks));
+
+  // In memory: the map covers the new blocks, free but for the new root area, and the old root
+  // area stays used until the volume no longer ends there, so nothing is written over it while a
+  // mount would still read it. Bits past the old end in its last byte described nothing, and are
+  // cleared with the rest.
+  superblock_.blockCount = blocks;
+  freeMap_.resize(static_cast<size_t>((blocks + 7) / 8), 0);
+  for (auto block = was; (block < blocks) && (block % 8); ++block) {
+    freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+  }
+  for (uint64_t at = 0; at < desktopfs::kRootAreaBlocks; ++at) {
+    auto block = desktopfs::rootBlock(blocks, at, true);
+    freeMap_[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+  }
+  free_ += blocks - was - desktopfs::kRootAreaBlocks;
+
+  // Every map block from the one holding the old end on is written by the next commit, those past
+  // the old map's end for the first time, so none counts anything yet.
+  auto mapBlocks =
+      static_cast<size_t>((freeMap_.size() + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize);
+  mapUsed_.resize(mapBlocks, 0);
+  mapDirty_.resize(mapBlocks, true);
+  mapDirty_[static_cast<size_t>(was / kMapSpan)] = true;
+  if (discards_) {
+    undiscardedAll_ = true;
+  }
+
+  // The new root area's key area and checkpoint slots: zeros in every slot, since whatever the
+  // blocks held before could pass for a checkpoint. A buffer of its own, given back before each
+  // commit, which claims its own.
+  auto held = co_await reader.claim();
+  if (!held) {
+    co_return false;
+  }
+  for (uint32_t which = 0; which < desktopfs::kKeyAreaBlocks; ++which) {
+    auto at = desktopfs::rootBlock(blocks, desktopfs::kKeyAreaFirst + which, true);
+    memcpy(held.data(), area.data() + which * desktopfs::kBlockSize, desktopfs::kBlockSize);
+    if (!co_await reader.write(deviceBlock(at), perBlock_, held)) {
+      co_return false;
+    }
+  }
+  memset(held.data(), 0, desktopfs::kBlockSize);
+  for (uint32_t slot = 0; slot < desktopfs::kCheckpointCount; ++slot) {
+    auto at = desktopfs::rootBlock(blocks, desktopfs::kCheckpointFirst + slot, true);
+    if (!co_await reader.write(deviceBlock(at), perBlock_, held)) {
+      co_return false;
+    }
+  }
+
+  // A checkpoint naming the enlarged map, in the new root area alone, and only then the superblocks
+  // naming the new size: the copy at the end, then block 0, which is what a mount reads, each
+  // behind a barrier. Until block 0 is on the device a mount finds the volume as it was, and after,
+  // that checkpoint, whose map has the old root area free.
+  held = {};
+  growingFrom_ = was;
+  dirty_ = true;
+  auto committed = co_await commitLocked(reader);
+  growingFrom_ = 0;
+  if (!committed) {
+    co_return false;
+  }
+
+  held = co_await reader.claim();
+  if (!held) {
+    co_return false;
+  }
+  uint8_t superblock[desktopfs::kBlockSize];
+  desktopfs::writeSuperblock(superblock, superblock_);
+  for (auto end : {true, false}) {
+    memcpy(held.data(), superblock, desktopfs::kBlockSize);
+    auto at = desktopfs::rootBlock(blocks, desktopfs::kSuperblockBlock, end);
+    if (!co_await reader.write(deviceBlock(at), perBlock_, held) || !co_await reader.flush()) {
+      co_return false;
+    }
+  }
+
+  held = {};
+
+  // The old root area is now inside the volume and holds nothing it reads, so it is free in memory
+  // too, and a commit puts the new checkpoint in both root areas.
+  for (uint64_t at = 0; at < desktopfs::kRootAreaBlocks; ++at) {
+    auto block = desktopfs::rootBlock(was, at, true);
+    freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+    mapDirty_[static_cast<size_t>(block / kMapSpan)] = true;
+    ++free_;
+  }
+  dirty_ = true;
+  co_return co_await commitLocked(reader);
 }
 
 std::string DesktopFormat::seal() const {
@@ -5389,6 +5522,14 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   // indices changed since.
   std::vector<uint64_t> holding;
 
+  // The old root area of a volume growing, which its first checkpoint at the new end publishes as
+  // free, since it holds nothing once the superblocks name the new end; see grow().
+  if (growingFrom_) {
+    for (uint64_t at = 0; at < desktopfs::kRootAreaBlocks; ++at) {
+      holding.push_back(desktopfs::rootBlock(growingFrom_, at, true));
+    }
+  }
+
   // And the blocks of objects this commit publishes as cleared, because no name reached them when
   // it started, whether or not one has since, and those of objects being created since. Not an
   // object orphaned since: this commit publishes it with the name it had when it started, and its
@@ -5574,6 +5715,10 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   transaction.checkpointing = true;
   auto at = desktopfs::kCheckpointFirst + (next.generation % desktopfs::kCheckpointCount);
   for (auto end : {false, true}) {
+    // The volume growing writes its first checkpoint at the new end alone; see grow().
+    if (growingFrom_ && !end) {
+      continue;
+    }
     auto where = desktopfs::rootBlock(superblock_.blockCount, at, end);
     memcpy(held.data(), slot, desktopfs::kBlockSize);
     if (next.key) {
@@ -5887,8 +6032,11 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
   // Nothing awaits until the map's blocks are decided and their contents copied, so nothing
   // allocates or frees meanwhile. The map blocks to rewrite are those changed since the last commit
   // wrote the map, those in which the last commit's map has bits clear that are set here, and those
-  // holding a bit this one clears.
-  auto mapBlocks = map_.blocks.size();
+  // holding a bit this one clears. A map that grew with the volume has blocks past those it was
+  // written with, which grow() marks changed.
+  auto mapBlocks =
+      static_cast<size_t>((freeMap_.size() + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize);
+  auto had = map_.blocks.size();
   std::vector<bool> rewriting(mapBlocks, false);
   for (auto index : mapCleared_) {
     rewriting[static_cast<size_t>(index)] = true;
@@ -5941,8 +6089,10 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
       }
     }
 
-    edit = plan(map_.tree, mapBlocks, changed,
-                [this](uint64_t index) { return map_.blocks[static_cast<size_t>(index)]; });
+    edit = plan(map_.tree, mapBlocks, changed, [this](uint64_t index) {
+      return (index < map_.blocks.size()) ? map_.blocks[static_cast<size_t>(index)]
+                                          : desktopfs::Pointer{};
+    });
 
     auto wanted = changed.size() + edit.nodes.size();
     std::vector<uint64_t> more;
@@ -5957,7 +6107,9 @@ base::Async<bool> DesktopFormat::publishMap(Reader &reader, Transaction &transac
     };
     replacing.clear();
     for (auto index : changed) {
-      replace(map_.blocks[index]);
+      if (index < had) {
+        replace(map_.blocks[index]);
+      }
     }
 
     for (const auto &node : edit.nodes) {

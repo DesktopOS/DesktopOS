@@ -16,7 +16,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 
 | Location | Contents |
 |---|---|
-| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), and optional seal |
+| Block 0 | Superblock: geometry, label, UUID, how pointers check their blocks (XXH3, or SHA-256 on a [sealed](#compression-and-sealing) volume), the [mirror distance](#mirrored-metadata), flags, of which there is one, for a [user volume](#the-system-and-user-volumes), and optional seal |
 | Blocks 1–4 | Rotating checkpoints: generation, check, the features the volume uses, the first block of its [intent log](#the-intent-log), how far a [conversion](#converting) to another key has got, what the newest [snapshot](#snapshots) alone holds and a [revert](#reverting) the next mount makes, the headers of the object table, object map, free-space bitmap, snapshot table, the live volume's dead list, the [kept list](#removed-open-files), and the [shared-block table](#clones), and on a [replica](#sending-and-receiving), the volume it copies and the stream it is part way through receiving |
 | Blocks 5–8 | The key area: what unlocks an [encrypted](#encryption) volume, in the clear, and zeros on any other |
 | The last nine blocks | The same root area reversed: the superblock in the last block, then the checkpoint slots and the key area |
@@ -40,8 +40,8 @@ only receiving writes.
 The root area is kept twice so a bad sector in one copy leaves the other. Probing
 reads block 0, and reads the superblock's copy in the partition's last block only
 when block 0 cannot be read or carries the magic with a check that does not match:
-every writable volume fills its partition, and an earlier volume's copy can outlive
-the partition being formatted as something else. Every commit writes its checkpoint
+every writable volume fills its partition, since mounting one [grows](#growing) it to,
+and an earlier volume's copy can outlive the partition being formatted as something else. Every commit writes its checkpoint
 to the same slot in both copies before one barrier, and a mount takes the highest
 generation whose check matches among all eight slots.
 
@@ -103,6 +103,28 @@ differ only in case; listings report the spelling that was stored. `Directory.cr
 refuses such a name, and the host writer enforces the same rule when it places an
 entry and when `--check` reads an image back, since nothing on a sealed volume takes
 the runtime path.
+
+### Growing
+
+A writable volume on a partition at least a root area longer than the volume grows to fill it when
+it is first mounted, before it is served (`DesktopFormat::grow`, from `verify`). A sealed volume, a
+snapshot, a replica, one part way through [converting](#converting) and one mounted
+[locked](#locked-volumes) do not grow; nor does an encrypted volume whose key area cannot be read.
+
+Growing writes in this order, so a stop anywhere leaves one volume or the other:
+
+1. The new root area's key area, a copy of the newer of the two, and its four checkpoint slots,
+   zeroed, since what the blocks held before could pass for a checkpoint.
+2. A commit whose checkpoint goes to the new root area alone, naming a free map of the new size in
+   which the old root area is free. The old root area stays in use in memory, so the commit writes
+   nothing over it.
+3. The superblock naming the new size: the copy at the new end, a barrier, block 0, and a barrier.
+4. A commit to both root areas, once the old root area is free in memory too.
+
+Until block 0 is on the device, a mount reads the old size, whose root areas the steps before left
+alone, finds the volume as it was, and grows it again; after, it finds the checkpoint at the new
+end. The mirror distance stays as the volume was made. `desktopfs-crashpoints --grow` checks every
+stop of a grow ([fuzzing.md](../fuzzing.md#growing)).
 
 ## Mirrored metadata
 
