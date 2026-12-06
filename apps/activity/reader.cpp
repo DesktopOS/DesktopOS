@@ -80,6 +80,15 @@ Sample Reader::take(const Asked &asked) {
       sample.power = std::move(status);
     }
   }
+  if (asked.package) {
+    stats::readPackage(sample.package);
+  }
+  if (asked.sensors) {
+    std::vector<stats::SensorDevice> sensors;
+    if (stats::readSensors(sensors)) {
+      sample.sensors = std::move(sensors);
+    }
+  }
   return sample;
 }
 } // namespace desktop::activity

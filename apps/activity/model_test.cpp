@@ -40,6 +40,8 @@ Sample first() {
                        {.id = 7, .processorMicroseconds = 1'000'000}};
   sample.energy = {.available = true,
                    .packageMicrojoules = 50'000'000,
+                   .coresMicrojoules = 20'000'000,
+                   .memoryMicrojoules = 5'000'000,
                    .cores = {{.processor = 0, .microjoules = 10'000'000}},
                    .upMicroseconds = 10'000'000};
   sample.gpus = {{.name = "gpu/0",
@@ -78,6 +80,8 @@ Sample second() {
   sample.threads[5][0].processorMicroseconds += 500'000;
   sample.energy.packageMicrojoules += 6'000'000;
   sample.energy.cores[0].microjoules += 2'000'000;
+  *sample.energy.coresMicrojoules += 4'000'000;
+  *sample.energy.memoryMicrojoules += 1'000'000;
   sample.energy.upMicroseconds += 2'000'000;
   sample.gpus[0].upMicroseconds += 1'000'000;
   sample.gpus[0].rings[0].work[0].microseconds += 400'000;
@@ -154,6 +158,10 @@ void memoryAndPower() {
   check(model.packageWatts() && near(*model.packageWatts(), 3) && model.coreWatts().size() == 1 &&
             near(model.coreWatts()[0], 1),
         "watts are the energy used over the counters' own interval");
+  const auto &parts = model.partWatts();
+  check(parts.cores && near(*parts.cores, 2) && parts.memory && near(*parts.memory, 0.5f) &&
+            !parts.graphics && !parts.platform,
+        "and so are those of each part the processor counts");
   check(model.batteries().size() == 1 && model.batteries()[0].watts &&
             near(*model.batteries()[0].watts, 9.3f),
         "a battery's rate in milliwatts is its watts");
@@ -202,6 +210,71 @@ void gpus() {
         "the driver's own work, and a name without a directory");
 }
 
+void package() {
+  auto before = first();
+  before.package = {.available = true, .info = {}, .upMicroseconds = 10'000'000};
+  before.package.info.known = kPackageThrottledTime;
+  before.package.info.throttledMicroseconds = 1'000'000;
+  before.package.info.idleStateCount = 1;
+  before.package.info.idleStates[0] = {.state = 2, .microseconds = 3'000'000};
+  auto after = second();
+  after.package = before.package;
+  after.package.upMicroseconds += 2'000'000;
+  after.package.info.throttledMicroseconds += 500'000;
+  after.package.info.idleStates[0].microseconds += 200'000;
+  after.package.info.idleStateCount = 2;
+  after.package.info.idleStates[1] = {.state = 10, .microseconds = 1'000'000};
+
+  Model model;
+  model.add(before);
+  check(!model.packageUse(), "one reading of the package gives no shares");
+  model.add(after);
+  const auto &use = model.packageUse();
+  check(use && use->heldBack && near(*use->heldBack, 0.25f),
+        "time held back is a share of the package's own interval");
+  check(use && use->idleStates.size() == 2 && near(use->idleStates[0].share, 0.1f) &&
+            use->idleStates[1].state == 10 && near(use->idleStates[1].share, 0.5f),
+        "and so is each idle state's, one first entered now having no time before");
+  model.add(second());
+  check(!model.packageUse(), "a reading without the package has no use of it");
+}
+
+void sensors() {
+  auto reading = [](int64_t drive, int64_t fan) {
+    auto sample = first();
+    sample.sensors = std::vector<stats::SensorDevice>{
+        {.name = "sensors/0", .device = "Drive", .readings = {{.name = "Drive", .value = drive}}},
+        {.name = "sensors/1",
+         .device = "Board",
+         .readings = {{.name = "Fan", .kind = stats::SensorKind::kFan, .value = fan}}}};
+    return sample;
+  };
+  Model model;
+  model.add(first());
+  check(!model.sensors(), "no sensors until a reading asks for them");
+  model.add(reading(40'000, 2000));
+  model.add(reading(45'000, 1500));
+  model.add(reading(42'000, 1800));
+  const auto &listed = model.sensors();
+  check(listed && listed->size() == 2 && (*listed)[0].sensors.size() == 1,
+        "each device is listed with its sensors");
+  const auto &drive = (*listed)[0].sensors[0];
+  check(drive.reading.value == 42'000 && drive.lowest == 40'000 && drive.highest == 45'000,
+        "a sensor keeps its latest, least and most");
+  check((*listed)[1].sensors[0].lowest == 1500 && (*listed)[1].sensors[0].highest == 2000,
+        "each device's apart");
+  check(drive.history.values().size() == 3 && near(drive.history.latest(), 42),
+        "a temperature's history is in degrees");
+  model.add(first());
+  check(listed && (*listed)[0].sensors[0].history.empty() &&
+            (*listed)[0].sensors[0].highest == 45'000,
+        "a reading that does not ask ends the history and leaves the rest");
+  model.add(reading(41'000, 1800));
+  check((*model.sensors())[0].sensors[0].history.values().size() == 1 &&
+            (*model.sensors())[0].sensors[0].highest == 45'000,
+        "which starts again with the next that does");
+}
+
 void histories() {
   History history;
   for (size_t index = 0; index < kHistory + 5; ++index) {
@@ -220,6 +293,8 @@ int main() {
   processors();
   processes();
   memoryAndPower();
+  package();
+  sensors();
   gpus();
   histories();
   std::printf("Activity model: %d failures\n", failures);

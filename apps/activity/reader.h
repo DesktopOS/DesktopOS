@@ -21,12 +21,15 @@
 namespace desktop::activity {
 
 // What a reading asks for besides the processors, memory, energy counters and GPUs, which it always
-// reads: the processes, and the threads of those in `threadsOf`; and the batteries and power
-// adapter.
+// reads: the processes, and the threads of those in `threadsOf`; the batteries and power adapter;
+// the processor package; and the sensors, which waking devices to read makes dear, so for while
+// they are shown (drivers/sensors.md).
 struct Asked {
   bool processes = true;
   std::set<uint64_t> threadsOf;
   bool power = true;
+  bool package = false;
+  bool sensors = false;
 };
 
 // Takes readings on a thread of its own, since the statistics and power clients wait on each

@@ -5,7 +5,7 @@
     "launch": [
       {
         "name": "Activity",
-        "keywords": ["monitor", "task manager", "system monitor", "kill", "end process", "resources", "performance", "processes", "threads", "processor", "cpu", "memory", "gpu", "power", "battery"],
+        "keywords": ["task manager", "system monitor", "kill", "end process", "resources", "performance", "processes", "processor", "cpu", "memory", "gpu", "power", "battery", "sensors", "temperature", "fan"],
         "icon": "activity"
       }
     ],

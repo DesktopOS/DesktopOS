@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <text.h>
 #include <unordered_map>
+#include <utility>
 
 namespace desktop::activity {
 namespace {
@@ -51,6 +52,8 @@ void Model::add(Sample sample) {
       fraction(static_cast<double>(summary.cachedBytes), static_cast<double>(summary.totalBytes)));
 
   energyFrom(previous, next);
+  packageFrom(previous, next);
+  sensorsFrom(next);
   batteries_.clear();
   if (next.power) {
     for (const auto &battery : next.power->batteries) {
@@ -155,23 +158,99 @@ const std::vector<ThreadUse> *Model::threadsOf(uint64_t process) const {
 void Model::energyFrom(const Sample &previous, const Sample &next) {
   packageWatts_.reset();
   coreWatts_.clear();
+  partWatts_ = {};
   const auto &before = previous.energy;
   const auto &after = next.energy;
   if (!before.available || !after.available || after.upMicroseconds <= before.upMicroseconds) {
     return;
   }
   auto elapsed = static_cast<double>(after.upMicroseconds - before.upMicroseconds);
-  packageWatts_ = static_cast<float>(
-      static_cast<double>(advance(before.packageMicrojoules, after.packageMicrojoules)) / elapsed);
+  auto drawn = [&](uint64_t from, uint64_t to) {
+    return static_cast<float>(static_cast<double>(advance(from, to)) / elapsed);
+  };
+  packageWatts_ = drawn(before.packageMicrojoules, after.packageMicrojoules);
   package_.add(*packageWatts_);
   if (before.cores.size() == after.cores.size()) {
     for (size_t index = 0; index < after.cores.size(); ++index) {
-      coreWatts_.push_back(
-          static_cast<float>(static_cast<double>(advance(before.cores[index].microjoules,
-                                                         after.cores[index].microjoules)) /
-                             elapsed));
+      coreWatts_.push_back(drawn(before.cores[index].microjoules, after.cores[index].microjoules));
     }
   }
+  auto part = [&](const std::optional<uint64_t> &from, const std::optional<uint64_t> &to) {
+    return (from && to) ? std::optional(drawn(*from, *to)) : std::nullopt;
+  };
+  partWatts_ = {.cores = part(before.coresMicrojoules, after.coresMicrojoules),
+                .graphics = part(before.graphicsMicrojoules, after.graphicsMicrojoules),
+                .memory = part(before.memoryMicrojoules, after.memoryMicrojoules),
+                .platform = part(before.platformMicrojoules, after.platformMicrojoules)};
+}
+
+// Over the time between the package's own readings. A state first listed in this one had not been
+// entered before, so all its time is the interval's.
+void Model::packageFrom(const Sample &previous, const Sample &next) {
+  packageUse_.reset();
+  const auto &before = previous.package;
+  const auto &after = next.package;
+  if (!before.available || !after.available || after.upMicroseconds <= before.upMicroseconds) {
+    return;
+  }
+  auto elapsed = static_cast<double>(after.upMicroseconds - before.upMicroseconds);
+  PackageUse use;
+  if (before.info.known & after.info.known & kPackageThrottledTime) {
+    use.heldBack = fraction(static_cast<double>(advance(before.info.throttledMicroseconds,
+                                                        after.info.throttledMicroseconds)),
+                            elapsed);
+  }
+  for (uint32_t index = 0; index < after.info.idleStateCount; ++index) {
+    const auto &state = after.info.idleStates[index];
+    uint64_t earlier = 0;
+    for (uint32_t at = 0; at < before.info.idleStateCount; ++at) {
+      if (before.info.idleStates[at].state == state.state) {
+        earlier = before.info.idleStates[at].microseconds;
+      }
+    }
+    use.idleStates.push_back(
+        {state.state,
+         fraction(static_cast<double>(advance(earlier, state.microseconds)), elapsed)});
+  }
+  packageUse_ = std::move(use);
+}
+
+// A reading that did not ask for the sensors leaves what they last read and ends their histories,
+// whose values are an interval apart.
+void Model::sensorsFrom(const Sample &next) {
+  if (!next.sensors) {
+    if (sensors_) {
+      for (auto &device : *sensors_) {
+        for (auto &sensor : device.sensors) {
+          sensor.history = {};
+        }
+      }
+    }
+    return;
+  }
+  auto previous = std::exchange(sensors_, std::nullopt).value_or(std::vector<SensorDeviceUse>());
+  std::vector<SensorDeviceUse> made;
+  for (const auto &device : *next.sensors) {
+    SensorDeviceUse use{device.name, device.device, {}};
+    auto before = std::ranges::find(previous, device.name, &SensorDeviceUse::name);
+    for (const auto &reading : device.readings) {
+      SensorUse sensor{reading, reading.value, reading.value, {}};
+      if (before != previous.end()) {
+        for (const auto &earlier : before->sensors) {
+          if (earlier.reading.name == reading.name) {
+            sensor.lowest = std::min(earlier.lowest, reading.value);
+            sensor.highest = std::max(earlier.highest, reading.value);
+            sensor.history = earlier.history;
+          }
+        }
+      }
+      sensor.history.add(static_cast<float>(reading.value) /
+                         (reading.kind == stats::SensorKind::kTemperature ? 1000.0f : 1.0f));
+      use.sensors.push_back(std::move(sensor));
+    }
+    made.push_back(std::move(use));
+  }
+  sensors_ = std::move(made);
 }
 
 // Each GPU's rings are differenced against the uptimes its two readings were taken at.

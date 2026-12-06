@@ -39,6 +39,10 @@ struct Sample {
 
   // None where there is no power service.
   std::optional<power::Status> power;
+
+  // Unavailable, and none, in a reading that did not ask for them.
+  stats::Package package;
+  std::optional<std::vector<stats::SensorDevice>> sensors;
 };
 
 // The latest values of something, oldest first, the most kHistory of them.
@@ -109,6 +113,39 @@ struct BatteryUse {
   std::optional<float> watts;
 };
 
+// The watts drawn by the parts of the machine the processor counts apart from its package, each
+// none where it does not count it. The platform is the whole machine, as its power supply sees it.
+struct PartWatts {
+  std::optional<float> cores, graphics, memory, platform;
+};
+
+// The processor package over the last interval, as shares from 0 to 1: how long its power limits
+// held it back, where it counts that, and how long it was in each idle state, shallowest first.
+struct PackageUse {
+  std::optional<float> heldBack;
+
+  struct IdleState {
+    uint32_t state = 0;
+    float share = 0;
+  };
+  std::vector<IdleState> idleStates;
+};
+
+// A sensor's latest reading; the least and most it has read, over the readings that asked for the
+// sensors; and its values, in degrees Celsius for a temperature, since the last one that did not.
+struct SensorUse {
+  stats::SensorReading reading;
+  int64_t lowest = 0;
+  int64_t highest = 0;
+  History history;
+};
+struct SensorDeviceUse {
+  // As stats::SensorDevice has them.
+  std::string name;
+  std::string device;
+  std::vector<SensorUse> sensors;
+};
+
 class Model {
 public:
   // Takes a new reading. Shares and rates are over the time since the one before it.
@@ -148,11 +185,20 @@ public:
   std::optional<float> packageWatts() const { return packageWatts_; }
   const History &packageHistory() const { return package_; }
   const std::vector<float> &coreWatts() const { return coreWatts_; }
+  const PartWatts &partWatts() const { return partWatts_; }
+
+  // None until two readings in a row have the package.
+  const std::optional<PackageUse> &packageUse() const { return packageUse_; }
 
   const std::vector<BatteryUse> &batteries() const { return batteries_; }
 
   // The first battery's rate, charging or discharging, in watts.
   const History &batteryHistory() const { return battery_; }
+
+  // ---- Sensors ----
+
+  // None until a reading has asked for them.
+  const std::optional<std::vector<SensorDeviceUse>> &sensors() const { return sensors_; }
 
   // ---- GPUs ----
 
@@ -162,6 +208,8 @@ private:
   void processorsFrom(const Sample &previous, const Sample &next, uint64_t elapsed);
   void processesFrom(const Sample &previous, const Sample &next, uint64_t elapsed);
   void energyFrom(const Sample &previous, const Sample &next);
+  void packageFrom(const Sample &previous, const Sample &next);
+  void sensorsFrom(const Sample &next);
   void gpusFrom(const Sample &previous, const Sample &next);
 
   size_t readings_ = 0;
@@ -180,8 +228,12 @@ private:
   std::optional<float> packageWatts_;
   History package_;
   std::vector<float> coreWatts_;
+  PartWatts partWatts_;
+  std::optional<PackageUse> packageUse_;
   std::vector<BatteryUse> batteries_;
   History battery_;
+
+  std::optional<std::vector<SensorDeviceUse>> sensors_;
 
   std::vector<GpuUse> gpus_;
 };

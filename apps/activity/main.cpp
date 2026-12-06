@@ -33,6 +33,7 @@
 #include <settings/watcher.h>
 #include <string>
 #include <text.h>
+#include <tuple>
 #include <ui/appearance.h>
 #include <ui/host.h>
 #include <ui/launcher/menu.h>
@@ -44,11 +45,9 @@ namespace {
 
 // The pages, in the order of their tabs, by the key the activity: scheme and the commands name them
 // by.
-const std::vector<ui::TabPage> kPages = {{"processes", "Processes"},
-                                         {"processor", "Processor"},
-                                         {"memory", "Memory"},
-                                         {"gpu", "GPU"},
-                                         {"power", "Power"}};
+const std::vector<ui::TabPage> kPages = {{"processes", "Processes"}, {"processor", "Processor"},
+                                         {"memory", "Memory"},       {"gpu", "GPU"},
+                                         {"power", "Power"},         {"sensors", "Sensors"}};
 
 // The scheme that opens Activity on a page: activity:memory.
 constexpr std::string_view kScheme = "activity:";
@@ -92,6 +91,41 @@ std::string watts(float value) {
   return text;
 }
 std::string bytes(uint64_t value) { return stats::text::formatBytes(value); }
+
+// A limit on the watts drawn, and what they are averaged over: "15.0 W over 28 s".
+std::string powerLimit(const SystemPowerLimit &limit) {
+  auto text = watts(static_cast<float>(limit.milliwatts) / 1000.0f);
+  if (limit.windowMilliseconds >= 1000) {
+    char window[32];
+    std::snprintf(window, sizeof(window), " over %.3g s", limit.windowMilliseconds / 1000.0);
+    text += window;
+  } else if (limit.windowMilliseconds) {
+    text += " over " + std::to_string(limit.windowMilliseconds) + " ms";
+  }
+  return text;
+}
+
+// A sensor's value in its unit, or nothing for one that answers in words.
+std::string measured(stats::SensorKind kind, int64_t value) {
+  switch (kind) {
+  case stats::SensorKind::kTemperature:
+    return std::to_string(std::lround(static_cast<double>(value) / 1000)) + " \u00b0C";
+  case stats::SensorKind::kFan:
+    return std::to_string(value) + " RPM";
+  case stats::SensorKind::kDuration:
+    return stats::text::formatDuration(static_cast<uint64_t>(value) * 1'000'000);
+  case stats::SensorKind::kCount:
+    return std::to_string(value);
+  case stats::SensorKind::kState:
+    break;
+  }
+  return {};
+}
+
+// Whether a sensor's value goes up and down, so that its least, its most and a graph say something.
+bool varies(stats::SensorKind kind) {
+  return kind == stats::SensorKind::kTemperature || kind == stats::SensorKind::kFan;
+}
 
 // How long a battery has left, or until it is full: "2 h 34 min", "45 min".
 std::string remaining(uint32_t seconds) {
@@ -234,8 +268,7 @@ public:
   // URL names, if any, and brings the window forward.
   void opened(const open::Opening &opening) {
     if (auto page = pageOf(opening.intent.url); !page.empty()) {
-      page_.set(page);
-      host.invalidate();
+      show(page);
     }
     executor_.spawn(activating());
   }
@@ -282,7 +315,7 @@ private:
   }
 
   // A smoke run draws each page once it has two readings to show, with the first process's threads
-  // shown on the Processes page, and then ends.
+  // shown on the Processes page and the sensors read on theirs, and then ends.
   void presented() {
     if (!smoke_ || !model_.ready()) {
       return;
@@ -299,10 +332,12 @@ private:
     if (page == kPages.front().key && !expanded_.empty() && !model_.threadsOf(*expanded_.begin())) {
       return;
     }
+    if (page == "sensors" && !model_.sensors()) {
+      return;
+    }
     for (size_t index = 0; index + 1 < kPages.size(); ++index) {
       if (kPages[index].key == page) {
-        page_.set(kPages[index + 1].key);
-        host.invalidate();
+        show(kPages[index + 1].key);
         return;
       }
     }
@@ -327,12 +362,17 @@ private:
     Work held(*this);
     timer_ = base::Timer::create();
     while (running_) {
-      auto sample = co_await reader_.read(executor_, {.threadsOf = expanded_});
+      hurried_ = false;
+      auto page = page_.get();
+      auto sample = co_await reader_.read(
+          executor_,
+          {.threadsOf = expanded_, .package = page == "power", .sensors = page == "sensors"});
       if (!running_ || !sample) {
         co_return;
       }
       sampled(std::move(*sample));
-      timer_.setAfter(std::chrono::microseconds(static_cast<int64_t>(interval() * 1e6)));
+      timer_.setAfter(
+          std::chrono::microseconds(hurried_ ? 0 : static_cast<int64_t>(interval() * 1e6)));
       auto outcome = co_await base::Awaitable(executor_, timer_.handle());
       if (!running_ || outcome != SystemCallError::kSuccess) {
         co_return;
@@ -341,8 +381,9 @@ private:
   }
 
   // Takes the next reading now rather than at the end of the interval, as showing a process's
-  // threads does.
+  // threads or another page does, or once the one being taken is done.
   void soon() {
+    hurried_ = true;
     if (running_ && timer_.handle().isValid()) {
       timer_.setAfter(std::chrono::nanoseconds(0));
     }
@@ -357,6 +398,7 @@ private:
     }
     std::erase_if(expanded_, [&](uint64_t process) { return !live.contains(process); });
     arrange();
+    arrangeSensors();
     host.invalidate();
   }
 
@@ -722,11 +764,23 @@ private:
     return element;
   }
 
-  // What a graph of watts reaches at its top, under it.
-  static ui::Element scale(float top) {
-    char text[48];
-    std::snprintf(text, sizeof(text), "The graph's top is %.0f W.", static_cast<double>(top));
-    return ui::label("scale", text, ui::LabelStyle::Secondary);
+  // A caption, a level from 0 to 1 and what it reads, as a row of a grid of figures.
+  static ui::Element level(std::string key, std::string caption, float fraction, std::string value,
+                           float valueWidth) {
+    auto meter = ui::meter("meter", caption, fraction);
+    meter.width = ui::fixed(kMeterWidth);
+    auto text = ui::label("value", std::move(value), ui::LabelStyle::Tabular);
+    text.width = ui::fixed(valueWidth);
+    return ui::labelled(std::move(key), ui::label("caption", std::move(caption)),
+                        {std::move(meter), std::move(text), ui::spacer("gap")});
+  }
+
+  // What a graph reaches at its top, under it.
+  static ui::Element scale(const std::string &top) {
+    return ui::label("scale", "The graph's top is " + top + ".", ui::LabelStyle::Secondary);
+  }
+  static ui::Element scale(float topWatts) {
+    return scale(number(static_cast<uint64_t>(topWatts)) + " W");
   }
 
   // A page that scrolls when its parts do not fit, filling the tab's page.
@@ -828,18 +882,7 @@ private:
     const auto &memory = model_.latest().memory;
     std::vector<ui::Element> rows = {
         figure("total", "Total", bytes(summary.totalBytes)),
-        ui::labelled("used", ui::label("caption", "In use"),
-                     {[&] {
-                        auto meter = ui::meter("meter", "In use", used);
-                        meter.width = ui::fixed(kMeterWidth);
-                        return meter;
-                      }(),
-                      [&] {
-                        auto text = ui::label("value", percent(used), ui::LabelStyle::Tabular);
-                        text.width = ui::fixed(48);
-                        return text;
-                      }(),
-                      ui::spacer("gap")}),
+        level("used", "In use", used, percent(used), 48),
         figure("free", "Free", bytes(summary.freeBytes)),
         figure("cache", "Cache", bytes(summary.cachedBytes)),
         figure("lazy", "Lazily freed", bytes(summary.lazyBytes)),
@@ -898,16 +941,10 @@ private:
       };
       for (size_t at = 0; at < use.rings.size(); ++at) {
         const auto &ring = use.rings[at];
-        auto name = capitalized(ring.name);
-        auto text = ui::label("value",
-                              percent(ring.busy) +
-                                  (ring.pending ? ", " + number(ring.pending) + " queued" : ""),
-                              ui::LabelStyle::Tabular);
-        text.width = ui::fixed(120);
-        auto meter = ui::meter("meter", name, ring.busy);
-        meter.width = ui::fixed(kMeterWidth);
-        rows.push_back(ui::labelled("ring" + number(at), ui::label("caption", name),
-                                    {std::move(meter), std::move(text), ui::spacer("gap")}));
+        rows.push_back(level("ring" + number(at), capitalized(ring.name), ring.busy,
+                             percent(ring.busy) +
+                                 (ring.pending ? ", " + number(ring.pending) + " queued" : ""),
+                             120));
       }
       // The programs whose work it ran, busiest first, in a grid whose captions line up with the
       // figures'.
@@ -939,8 +976,52 @@ private:
     return scrolling(std::move(parts));
   }
 
+  // What the processor says of its package's limits and idle states, where it does.
+  void packageFigures(std::vector<ui::Element> &rows) const {
+    const auto &package = model_.latest().package;
+    if (!package.available) {
+      return;
+    }
+    const auto &info = package.info;
+    const auto &use = model_.packageUse();
+    if (info.known & kPackageLimitReasons) {
+      auto named = [](uint32_t limits) {
+        return limits ? capitalized(stats::limitNames(limits)) : std::string("Nothing");
+      };
+      rows.push_back(figure("limited", "Speed limited by", named(info.limitedBy)));
+      rows.push_back(figure("everLimited", "Limited since power on by", named(info.wasLimitedBy)));
+    }
+    if (info.known & kPackageThrottledTime) {
+      auto since = stats::text::formatDuration(info.throttledMicroseconds) + " since power on";
+      rows.push_back(figure("heldBack", "Held back by power limits",
+                            use && use->heldBack ? percent(*use->heldBack) + ", " + since : since));
+    }
+    if (info.baseMilliwatts) {
+      rows.push_back(
+          figure("base", "Rated power", watts(static_cast<float>(info.baseMilliwatts) / 1000)));
+    }
+    for (auto [key, caption, limit] :
+         {std::tuple{"sustained", "Sustained limit", info.sustained},
+          std::tuple{"burst", "Burst limit", info.burst},
+          std::tuple{"peak", "Peak limit", SystemPowerLimit{info.peakMilliwatts, 0}},
+          std::tuple{"platformSustained", "Whole machine's sustained limit",
+                     info.platformSustained},
+          std::tuple{"platformBurst", "Whole machine's burst limit", info.platformBurst}}) {
+      if (limit.milliwatts) {
+        rows.push_back(figure(key, caption, powerLimit(limit)));
+      }
+    }
+    if (use) {
+      for (const auto &idle : use->idleStates) {
+        auto name = "C" + number(idle.state);
+        rows.push_back(
+            level("idle" + name, "Package idle in " + name, idle.share, percent(idle.share), 48));
+      }
+    }
+  }
+
   ui::Element powerPage() {
-    std::vector<ui::Element> parts;
+    std::vector<ui::Element> sections;
     const auto &batteries = model_.batteries();
     const auto &status = model_.latest().power;
 
@@ -969,14 +1050,14 @@ private:
         state += ", critically low";
       }
       std::vector<ui::Element> rows;
-      auto charge = ui::label("value", known ? number(battery.percent) + "%" : "No reading",
-                              ui::LabelStyle::Tabular);
-      charge.width = ui::fixed(72);
-      auto meter =
-          ui::meter("meter", "Charge", known ? static_cast<float>(battery.percent) / 100 : 0);
-      meter.width = ui::fixed(kMeterWidth);
-      rows.push_back(ui::labelled("charge", ui::label("caption", "Charge"),
-                                  {std::move(meter), std::move(charge), ui::spacer("gap")}));
+      std::string charge = known ? number(battery.percent) + "%" : "No reading";
+      if (auto left = wattHours(battery, battery.remaining); known && left) {
+        char text[24];
+        std::snprintf(text, sizeof(text), ", %.1f Wh", static_cast<double>(*left));
+        charge += text;
+      }
+      rows.push_back(level("charge", "Charge",
+                           known ? static_cast<float>(battery.percent) / 100 : 0, charge, 100));
       rows.push_back(figure("state", "State", state));
       auto full = wattHours(battery, battery.lastFull);
       auto design = wattHours(battery, battery.designCapacity);
@@ -987,6 +1068,14 @@ private:
                       static_cast<double>(*design));
         rows.push_back(figure("capacity", "Holds", text));
       }
+      if (battery.cycles) {
+        rows.push_back(figure("cycles", "Charge cycles", number(battery.cycles)));
+      }
+      if (battery.voltage) {
+        char text[24];
+        std::snprintf(text, sizeof(text), "%.2f V", battery.voltage / 1000.0);
+        rows.push_back(figure("voltage", "Voltage", text));
+      }
       section.push_back(ui::grid("figures", std::move(rows)));
       if (index == 0) {
         auto top = wattsCeiling(model_.batteryHistory().highest());
@@ -994,22 +1083,35 @@ private:
                                   use.watts ? watts(*use.watts) : ""));
         section.push_back(scale(top));
       }
-      parts.push_back(ui::column("battery" + number(index), std::move(section), {.gap = 8}));
+      sections.push_back(ui::column("battery" + number(index), std::move(section), {.gap = 8}));
     }
     if (status && status->acPresent) {
-      parts.push_back(
+      sections.push_back(
           ui::grid("mains", {figure("adapter", "Power adapter",
                                     status->acOnline ? "Plugged in" : "Not plugged in")}));
     }
 
-    if (auto package = model_.packageWatts()) {
+    auto package = model_.packageWatts();
+    if (package || model_.latest().package.available) {
       std::vector<ui::Element> section;
-      section.push_back(headed("summary", "Processor package", watts(*package)));
-      auto top = wattsCeiling(model_.packageHistory().highest());
-      section.push_back(history("graph", "Processor package", model_.packageHistory(), 100, top,
-                                watts(*package)));
-      section.push_back(scale(top));
+      section.push_back(
+          headed("summary", "Processor package", package ? watts(*package) : std::string()));
+      if (package) {
+        auto top = wattsCeiling(model_.packageHistory().highest());
+        section.push_back(history("graph", "Processor package", model_.packageHistory(), 100, top,
+                                  watts(*package)));
+        section.push_back(scale(top));
+      }
       std::vector<ui::Element> rows;
+      const auto &parts = model_.partWatts();
+      for (auto [key, caption, drawn] : {std::tuple{"allCores", "All cores", parts.cores},
+                                         std::tuple{"graphics", "Graphics", parts.graphics},
+                                         std::tuple{"memory", "Memory", parts.memory},
+                                         std::tuple{"platform", "Whole machine", parts.platform}}) {
+        if (drawn) {
+          rows.push_back(figure(key, caption, watts(*drawn)));
+        }
+      }
       const auto &cores = model_.coreWatts();
       const auto &energy = model_.latest().energy;
       for (size_t index = 0; index < cores.size(); ++index) {
@@ -1017,23 +1119,186 @@ private:
         rows.push_back(figure("core" + number(index), "Core " + number(index),
                               watts(cores[index]) + ", processors from " + number(processor)));
       }
-      section.push_back(ui::grid("cores", std::move(rows)));
-      section.push_back(
-          ui::paragraph("covers",
-                        "The package is the processor alone: not the display, memory, storage "
-                        "or radios.",
-                        ui::LabelStyle::Secondary));
-      parts.push_back(ui::column("package", std::move(section), {.gap = 8}));
+      packageFigures(rows);
+      if (!rows.empty()) {
+        section.push_back(ui::grid("figures", std::move(rows)));
+      }
+      if (package) {
+        section.push_back(
+            ui::paragraph("covers",
+                          "The package is the processor alone: not the display, memory, storage "
+                          "or radios.",
+                          ui::LabelStyle::Secondary));
+      }
+      sections.push_back(ui::column("package", std::move(section), {.gap = 8}));
     }
 
-    if (parts.empty()) {
-      parts.push_back(ui::paragraph(
+    if (sections.empty()) {
+      sections.push_back(ui::paragraph(
           "none", model_.ready()
                       ? "This machine reports no power figures: the firmware describes no "
                         "battery, and the processor does not count the energy it uses."
                       : ""));
     }
-    return scrolling(std::move(parts));
+    return scrolling(std::move(sections));
+  }
+
+  // ---- Sensors ----
+
+  // A row of the Sensors page: a device, or beneath it a sensor, and whether that has a graph.
+  struct SensorRow {
+    ui::TableRow shown;
+    std::string device;
+    bool sensor = false;
+    bool graphed = false;
+  };
+
+  static std::string identityOf(const SensorDeviceUse &device, const SensorUse &sensor) {
+    return device.name + "/" + sensor.reading.name;
+  }
+
+  // The rows the Sensors page shows, in the order the devices and their drivers give them. The
+  // selection stays on the row it was on.
+  void arrangeSensors() {
+    sensorRows_.clear();
+    if (!model_.sensors()) {
+      return;
+    }
+    for (const auto &device : *model_.sensors()) {
+      auto closed = closedDevices_.contains(device.name);
+      SensorRow heading;
+      heading.device = device.name;
+      heading.shown.identity = device.name;
+      heading.shown.cells = {device.device, "", "", "", "", ""};
+      heading.shown.disclosure = closed ? ui::Disclosure::Closed : ui::Disclosure::Open;
+      sensorRows_.push_back(std::move(heading));
+      if (closed) {
+        continue;
+      }
+      for (const auto &sensor : device.sensors) {
+        const auto &reading = sensor.reading;
+        auto kind = reading.kind;
+        auto limit = [&](const std::optional<int64_t> &value) {
+          return value ? measured(kind, *value) : std::string();
+        };
+        SensorRow row;
+        row.device = device.name;
+        row.sensor = true;
+        row.graphed = varies(kind);
+        row.shown.identity = identityOf(device, sensor);
+        row.shown.depth = 1;
+        // Words go after the name, which has the room for them.
+        auto words = kind == stats::SensorKind::kState;
+        row.shown.cells = {words ? reading.name + ": " + reading.text : reading.name,
+                           measured(kind, reading.value),
+                           varies(kind) ? measured(kind, sensor.lowest) : std::string(),
+                           varies(kind) ? measured(kind, sensor.highest) : std::string(),
+                           limit(reading.high),
+                           limit(reading.critical)};
+        sensorRows_.push_back(std::move(row));
+      }
+    }
+    std::optional<size_t> selected;
+    for (size_t index = 0; index < sensorRows_.size(); ++index) {
+      if (sensorRows_[index].shown.identity == selectedSensor_) {
+        selected = index;
+      }
+    }
+    sensorSelected_.set(selected);
+  }
+
+  // The selection, by what the row is, and the graph, which follows it to a sensor that has one.
+  void rememberSensor() {
+    selectedSensor_.clear();
+    if (auto index = sensorSelected_.get(); index && *index < sensorRows_.size()) {
+      const auto &row = sensorRows_[*index];
+      selectedSensor_ = row.shown.identity;
+      if (row.graphed) {
+        graphedSensor_ = row.shown.identity;
+      }
+    }
+    host.invalidate();
+  }
+
+  // The graph of the last sensor selected that has one, or of the first that does, so that it stays
+  // while other rows are selected or its own is hidden; under the sensor's name and what it reads.
+  // Its top is 100 degrees, or more for a sensor hotter than that, and for a fan its top speed, or
+  // the next thousand above its fastest.
+  void sensorGraph(std::vector<ui::Element> &parts) const {
+    const SensorDeviceUse *device = nullptr;
+    const SensorUse *sensor = nullptr;
+    for (const auto &each : *model_.sensors()) {
+      for (const auto &candidate : each.sensors) {
+        if (varies(candidate.reading.kind) &&
+            (!sensor || identityOf(each, candidate) == graphedSensor_)) {
+          device = &each;
+          sensor = &candidate;
+        }
+      }
+    }
+    if (!sensor) {
+      return;
+    }
+
+    auto kind = sensor->reading.kind;
+    auto title = device->device + ", " + sensor->reading.name;
+    auto now = measured(kind, sensor->reading.value);
+    auto most = sensor->history.highest();
+    auto heat = kind == stats::SensorKind::kTemperature;
+    auto top = heat ? std::max(100.0f, std::ceil(most / 50.0f) * 50.0f)
+                    : std::max({1000.0f, static_cast<float>(sensor->reading.high.value_or(0)),
+                                std::ceil(most / 1000.0f) * 1000.0f});
+    parts.push_back(headed("summary", title, now));
+    parts.push_back(history("graph", title, sensor->history, 100, top, now));
+    parts.push_back(scale(measured(kind, static_cast<int64_t>(top) * (heat ? 1000 : 1))));
+  }
+
+  ui::Element sensorsPage() {
+    if (model_.sensors() && model_.sensors()->empty()) {
+      return scrolling({ui::paragraph("none", "Nothing in this machine reports a temperature, a "
+                                              "fan's speed or another sensor.")});
+    }
+    std::vector<ui::Element> parts;
+    if (model_.sensors()) {
+      sensorGraph(parts);
+    }
+
+    ui::Table table;
+    table.columns = {
+        {"name", "Sensor", ui::fill()},
+        {"now", "Now", ui::fixed(96), true, true},
+        {"lowest", "Lowest", ui::fixed(72), true, true},
+        {"highest", "Highest", ui::fixed(72), true, true},
+        {"limit", "Limit", ui::fixed(72), true, true},
+        {"critical", "Critical", ui::fixed(72), true, true},
+    };
+    table.count = sensorRows_.size();
+    table.row = [this](size_t index) {
+      return index < sensorRows_.size() ? sensorRows_[index].shown : ui::TableRow{};
+    };
+    table.selected = sensorSelected_.bind();
+    table.widths = sensorWidths_.bind();
+    table.contents = "sensors";
+    table.outline = true;
+    table.disclose = [this](size_t index, bool open) {
+      if (index >= sensorRows_.size() || sensorRows_[index].sensor) {
+        return;
+      }
+      if (open) {
+        closedDevices_.erase(sensorRows_[index].device);
+      } else {
+        closedDevices_.insert(sensorRows_[index].device);
+      }
+      arrangeSensors();
+      host.invalidate();
+    };
+    table.selectionChanged = {lifetime_.token(), [this] { rememberSensor(); }};
+    auto element = ui::table("sensors", std::move(table));
+    element.height = ui::fill();
+    parts.push_back(std::move(element));
+    auto page = ui::column("page", std::move(parts), {.gap = 8});
+    page.height = ui::fill();
+    return page;
   }
 
   ui::Element pageFor(const std::string &page) {
@@ -1049,13 +1314,16 @@ private:
     if (page == "power") {
       return powerPage();
     }
+    if (page == "sensors") {
+      return sensorsPage();
+    }
     return processesPage();
   }
 
   ui::Element view() {
     auto page = page_.get();
     auto tabs = ui::tabs("tabs", kPages, page_.bind(), pageFor(page),
-                         {lifetime_.token(), [this] { commands_.refresh(); }});
+                         {lifetime_.token(), [this] { turned(); }});
     tabs.height = ui::fill();
     tabs.label = "Pages";
     auto body = ui::column("body", {std::move(tabs)}, {.inset = 8});
@@ -1175,8 +1443,15 @@ private:
 
   void show(const std::string &page) {
     page_.set(page);
-    commands_.refresh();
+    turned();
     host.invalidate();
+  }
+
+  // After the page changes: the commands say which is shown, and a reading is taken at once, since
+  // some pages ask for what the others do not.
+  void turned() {
+    commands_.refresh();
+    soon();
   }
   void step(int by) {
     auto page = page_.get();
@@ -1267,6 +1542,8 @@ private:
   Model model_;
   Reader reader_;
   base::Timer timer_;
+  // Whether to take the next reading as soon as this one is done.
+  bool hurried_ = false;
 
   ui::State<std::string> page_{std::string()};
   std::vector<Row> rows_;
@@ -1275,6 +1552,15 @@ private:
   std::string selectedIdentity_;
   ui::State<ui::TableSort> sort_{ui::TableSort{"cpu", true}};
   ui::State<ui::TableWidths> widths_{ui::TableWidths()};
+
+  // The Sensors page's rows, made again with each reading; the devices whose sensors are hidden;
+  // and the row selected and the sensor graphed, by what they are.
+  std::vector<SensorRow> sensorRows_;
+  std::set<std::string> closedDevices_;
+  ui::State<std::optional<size_t>> sensorSelected_{std::optional<size_t>()};
+  std::string selectedSensor_;
+  std::string graphedSensor_;
+  ui::State<ui::TableWidths> sensorWidths_{ui::TableWidths()};
 
   // The process ending asks about, while its question is shown, and why the last end was refused,
   // until dismissed.
