@@ -251,6 +251,86 @@ struct SystemEnergyInfo {
   uint64_t platform;
 };
 
+// SystemPackageInfo::known: which of the figures zero cannot mark as absent the processor has.
+inline constexpr uint32_t kPackageTemperature = 1;
+inline constexpr uint32_t kPackageLimitReasons = 2;
+inline constexpr uint32_t kPackageThrottledTime = 4;
+
+// SystemPackageInfo::limitedBy and wasLimitedBy: what keeps the cores slower than they were asked
+// to run. Several can hold at once.
+//
+// The hot signal is the one parts of the machine raise to slow the processor, such as its voltage
+// regulator or the board's controller, as well as the processor itself.
+inline constexpr uint32_t kLimitedByHotSignal = 1;
+inline constexpr uint32_t kLimitedByTemperature = 2;
+inline constexpr uint32_t kLimitedByAverageTemperature = 4;
+inline constexpr uint32_t kLimitedByRegulatorTemperature = 8;
+inline constexpr uint32_t kLimitedByRegulatorCurrent = 16;
+inline constexpr uint32_t kLimitedBySustainedPower = 32;
+inline constexpr uint32_t kLimitedByBurstPower = 64;
+// The fastest it goes with as many cores busy as there are, which is no fault.
+inline constexpr uint32_t kLimitedByTurbo = 128;
+inline constexpr uint32_t kLimitedByOther = 256;
+
+// An average draw the processor keeps under by slowing down, and how long it is averaged over. Zero
+// milliwatts where there is no such limit or it is off.
+struct SystemPowerLimit {
+  uint32_t milliwatts;
+  uint32_t windowMilliseconds;
+};
+
+// How long the whole package has been in one of its idle states, which it enters only while every
+// core and the GPU are idle: C10 is deeper than C2.
+struct SystemPackageIdleState {
+  uint32_t state;
+  uint64_t microseconds;
+};
+
+inline constexpr size_t kMaxPackageIdleStates = 8;
+
+// The processor package as a whole: how hot it is, what it may draw, what holds it back and how
+// long it has slept. See kernel/package.md.
+struct SystemPackageInfo {
+  uint32_t known;
+
+  // In degrees Celsius: now, and where the processor starts slowing itself down.
+  int32_t celsius;
+  int32_t limitCelsius;
+
+  // kLimitedBy* flags: now, and since the processor was last powered on.
+  uint32_t limitedBy;
+  uint32_t wasLimitedBy;
+
+  // How long the package's power limits have held it back.
+  uint64_t throttledMicroseconds;
+
+  // What the processor is built to sustain, or zero where it does not say.
+  uint32_t baseMilliwatts;
+
+  // The package's limits, over seconds and over milliseconds, and the platform's, which cover the
+  // whole machine as SystemEnergyInfo::platform does.
+  SystemPowerLimit sustained;
+  SystemPowerLimit burst;
+  SystemPowerLimit platformSustained;
+  SystemPowerLimit platformBurst;
+
+  // The most the package may draw even for an instant, or zero where there is no such limit.
+  uint32_t peakMilliwatts;
+
+  // The idle states the package has been in, shallowest first. One it has never entered is left
+  // out. The figures count from power on, and may start again after suspending to RAM.
+  uint32_t idleStateCount;
+  SystemPackageIdleState idleStates[kMaxPackageIdleStates];
+};
+
+// One processor's temperature, and where it starts slowing itself down, in degrees Celsius.
+// Processors sharing a core can share a sensor.
+struct SystemProcessorTemperature {
+  uint32_t processor;
+  int32_t celsius;
+  int32_t limitCelsius;
+};
+
 // The most wired lines systemSuspendToIdle can be asked to leave unmasked.
 inline constexpr size_t kMaxWakeLines = 16;
 
@@ -347,6 +427,29 @@ SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *ent
 SystemCall SystemCallError systemEnergyInfo(desktop::SystemEnergyInfo *info,
                                             desktop::SystemCoreEnergy *cores, size_t *count,
                                             uint64_t *upMicroseconds);
+
+// Reports the processor package's temperature, power limits, what limits its speed, and its idle
+// time, all read during the call, and the uptime, read after them.
+//
+// Returns kNoCall where the processor reports none of these: everywhere but Intel processors with a
+// package temperature sensor, so on every virtual machine here. See kernel/package.md.
+//
+// Unprivileged, like systemEnergyInfo.
+SystemCall SystemCallError systemPackageInfo(desktop::SystemPackageInfo *info,
+                                             uint64_t *upMicroseconds);
+
+// Reports each processor's temperature. `count` is in and out (see systemcall.h), at most
+// kMaxProcessorInfoCount.
+//
+// Only a processor itself can read its sensor, so the call interrupts every one of them, waking
+// those idle. Ask only while someone is looking at the answer; systemPackageInfo gives the hottest
+// point of the whole package without that.
+//
+// Returns kNoCall where the processors have no such sensor, as systemPackageInfo does.
+//
+// Unprivileged, like systemProcessorInfo.
+SystemCall SystemCallError systemProcessorTemperatures(desktop::SystemProcessorTemperature *entries,
+                                                       size_t *count);
 
 // Reports each region of physical memory and its free blocks. `count` is in and out (see
 // systemcall.h), at most kMaxRegionInfoCount.

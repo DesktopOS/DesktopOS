@@ -335,6 +335,101 @@ base::Task readEnergyFrom(base::Executor &executor, rpc::Stats::Client &stats, E
   executor.stop();
 }
 
+base::Task readPackageFrom(base::Executor &executor, rpc::Stats::Client &stats, Package &into,
+                           bool &ok) {
+  auto answer = co_await stats.packageRequest().send();
+  into = {};
+  if (!answer.ok()) {
+    // As for the energy counters.
+    if (answer.status() == SystemCallError::kNoCall) {
+      ok = true;
+    } else {
+      base::logError("Reading the processor package failed with %ld.",
+                     static_cast<long>(answer.status()));
+    }
+    executor.stop();
+    co_return;
+  }
+
+  auto from = answer.results().getPackage();
+  auto limit = [](::PackageInfo::PowerLimit::Reader from) {
+    return SystemPowerLimit{.milliwatts = from.getMilliwatts(),
+                            .windowMilliseconds = from.getWindowMilliseconds()};
+  };
+  into.available = true;
+  into.upMicroseconds = answer.results().getUpMicroseconds();
+  into.info.known = from.getKnown();
+  into.info.celsius = from.getCelsius();
+  into.info.limitCelsius = from.getLimitCelsius();
+  into.info.limitedBy = from.getLimitedBy();
+  into.info.wasLimitedBy = from.getWasLimitedBy();
+  into.info.throttledMicroseconds = from.getThrottledMicroseconds();
+  into.info.baseMilliwatts = from.getBaseMilliwatts();
+  into.info.sustained = limit(from.getSustained());
+  into.info.burst = limit(from.getBurst());
+  into.info.platformSustained = limit(from.getPlatformSustained());
+  into.info.platformBurst = limit(from.getPlatformBurst());
+  into.info.peakMilliwatts = from.getPeakMilliwatts();
+  for (auto state : from.getIdleStates()) {
+    if (into.info.idleStateCount < kMaxPackageIdleStates) {
+      into.info.idleStates[into.info.idleStateCount++] = {.state = state.getState(),
+                                                          .microseconds = state.getMicroseconds()};
+    }
+  }
+
+  ok = true;
+  executor.stop();
+}
+
+SensorKind sensorKindOf(::SensorKind kind) {
+  switch (kind) {
+  case ::SensorKind::TEMPERATURE:
+    return SensorKind::kTemperature;
+  case ::SensorKind::FAN:
+    return SensorKind::kFan;
+  case ::SensorKind::DURATION:
+    return SensorKind::kDuration;
+  case ::SensorKind::COUNT:
+    return SensorKind::kCount;
+  case ::SensorKind::STATE:
+    return SensorKind::kState;
+  }
+
+  return SensorKind::kCount;
+}
+
+base::Task readSensorsFrom(base::Executor &executor, rpc::Stats::Client &stats,
+                           std::vector<SensorDevice> &into, bool &ok) {
+  auto answer = co_await stats.sensorsRequest().send();
+  into.clear();
+  if (!answer.ok()) {
+    base::logError("Reading the sensors failed with %ld.", static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getDevices()) {
+    SensorDevice device{.name = entry.getName().cStr(),
+                        .driver = entry.getDriver().cStr(),
+                        .device = entry.getDevice().cStr(),
+                        .readings = {}};
+    for (auto reading : entry.getReadings()) {
+      device.readings.push_back(
+          {.name = reading.getName().cStr(),
+           .kind = sensorKindOf(reading.getKind()),
+           .value = reading.getValue(),
+           .text = reading.getText().cStr(),
+           .high = reading.getHasHigh() ? std::optional(reading.getHigh()) : std::nullopt,
+           .critical =
+               reading.getHasCritical() ? std::optional(reading.getCritical()) : std::nullopt});
+    }
+    into.push_back(std::move(device));
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 base::Task readDevicesFrom(base::Executor &executor, rpc::Stats::Client &stats,
                            std::vector<Device> &into, std::string deviceClass, bool &ok) {
   auto request = stats.devicesRequest();
@@ -640,6 +735,18 @@ bool readEnergy(Energy &into) {
   });
 }
 
+bool readPackage(Package &into) {
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readPackageFrom(executor, stats, into, ok);
+  });
+}
+
+bool readSensors(std::vector<SensorDevice> &into) {
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readSensorsFrom(executor, stats, into, ok);
+  });
+}
+
 bool readGpus(std::vector<Gpu> &into) {
   return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
     return readGpusFrom(executor, stats, into, ok);
@@ -683,8 +790,16 @@ bool read(Snapshot &into, const Wanted &wanted) {
     ok = readEnergy(into.energy) && ok;
   }
 
+  if (wanted.package) {
+    ok = readPackage(into.package) && ok;
+  }
+
   if (wanted.gpus) {
     ok = readGpus(into.gpus) && ok;
+  }
+
+  if (wanted.sensors) {
+    ok = readSensors(into.sensors) && ok;
   }
 
   return ok;

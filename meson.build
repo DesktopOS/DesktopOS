@@ -1035,6 +1035,7 @@ base_cpp_schemas = [
   'filesystem',
   'terminal',
   'stats',
+  'sensors',
   'power',
   # spawn.cpp starts programs through the Loader and serves the started program's streams through
   # the terminal's Stream.

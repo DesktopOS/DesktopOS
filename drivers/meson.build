@@ -300,6 +300,7 @@ capnp_schemas += {
   'pointer': 'drivers/pointer.capnp',
   'touchpad': 'drivers/touchpad.capnp',
   'ps2': 'drivers/ps2.capnp',
+  'sensors': 'drivers/sensors.capnp',
   'serial': 'drivers/serial.capnp',
   'tpm': 'drivers/tpm.capnp',
   'usb': 'drivers/usb.capnp',

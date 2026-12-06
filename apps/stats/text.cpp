@@ -306,6 +306,101 @@ std::vector<std::pair<std::string, std::string>> gpuValues(const std::vector<Gpu
   return values;
 }
 
+// The processor package's figures: package.temperature and .temperature.limit in degrees Celsius;
+// package.limited and .limited.ever, what limits its speed now and has since it was powered on;
+// package.throttled, the microseconds its power limits have held it back; package.power.base,
+// .sustained, .burst, .peak, .platform.sustained and .platform.burst in milliwatts, each limit with
+// its .window in milliseconds; and package.idle.cN, the microseconds in each idle state. Only those
+// the processor has.
+std::vector<std::pair<std::string, std::string>> packageValues(const Package &of) {
+  std::vector<std::pair<std::string, std::string>> values;
+  if (!of.available) {
+    return values;
+  }
+
+  const auto &info = of.info;
+  if (info.known & kPackageTemperature) {
+    values.emplace_back("package.temperature", std::to_string(info.celsius));
+    values.emplace_back("package.temperature.limit", std::to_string(info.limitCelsius));
+  }
+  if (info.known & kPackageLimitReasons) {
+    values.emplace_back("package.limited", limitNames(info.limitedBy));
+    values.emplace_back("package.limited.ever", limitNames(info.wasLimitedBy));
+  }
+  if (info.known & kPackageThrottledTime) {
+    values.emplace_back("package.throttled", decimal(info.throttledMicroseconds));
+  }
+
+  if (info.baseMilliwatts) {
+    values.emplace_back("package.power.base", decimal(info.baseMilliwatts));
+  }
+  for (const auto &[name, limit] :
+       {std::pair{"package.power.sustained", &info.sustained},
+        std::pair{"package.power.burst", &info.burst},
+        std::pair{"package.power.platform.sustained", &info.platformSustained},
+        std::pair{"package.power.platform.burst", &info.platformBurst}}) {
+    if (limit->milliwatts) {
+      values.emplace_back(name, decimal(limit->milliwatts));
+      values.emplace_back(std::string(name) + ".window", decimal(limit->windowMilliseconds));
+    }
+  }
+  if (info.peakMilliwatts) {
+    values.emplace_back("package.power.peak", decimal(info.peakMilliwatts));
+  }
+
+  for (size_t index = 0; index < info.idleStateCount; ++index) {
+    values.emplace_back("package.idle.c" + decimal(info.idleStates[index].state),
+                        decimal(info.idleStates[index].microseconds));
+  }
+  return values;
+}
+
+const char *unitName(SensorKind kind) {
+  switch (kind) {
+  case SensorKind::kTemperature:
+    return "millidegrees";
+  case SensorKind::kFan:
+    return "rpm";
+  case SensorKind::kDuration:
+    return "seconds";
+  case SensorKind::kCount:
+    return "count";
+  case SensorKind::kState:
+    return "state";
+  }
+
+  return "unknown";
+}
+
+// What the processor and the devices measure: sensors.N.name, .driver and .device, then per reading
+// sensors.N.reading.M.name, .unit and .value, and .high and .critical where the device has them.
+std::vector<std::pair<std::string, std::string>> sensorValues(const std::vector<SensorDevice> &of) {
+  std::vector<std::pair<std::string, std::string>> values;
+  for (size_t index = 0; index < of.size(); ++index) {
+    const auto &device = of[index];
+    auto prefix = "sensors." + decimal(index) + ".";
+    values.emplace_back(prefix + "name", device.name);
+    values.emplace_back(prefix + "driver", device.driver);
+    values.emplace_back(prefix + "device", device.device);
+    for (size_t at = 0; at < device.readings.size(); ++at) {
+      const auto &reading = device.readings[at];
+      auto readingPrefix = prefix + "reading." + decimal(at) + ".";
+      values.emplace_back(readingPrefix + "name", reading.name);
+      values.emplace_back(readingPrefix + "unit", unitName(reading.kind));
+      values.emplace_back(readingPrefix + "value", (reading.kind == SensorKind::kState)
+                                                       ? reading.text
+                                                       : std::to_string(reading.value));
+      if (reading.high) {
+        values.emplace_back(readingPrefix + "high", std::to_string(*reading.high));
+      }
+      if (reading.critical) {
+        values.emplace_back(readingPrefix + "critical", std::to_string(*reading.critical));
+      }
+    }
+  }
+  return values;
+}
+
 struct NamedProcess {
   const char *name;
   std::string (*read)(const Process &of, uint64_t pageSize);
@@ -633,7 +728,9 @@ Wanted wantedFor(const char *name) {
                    .allocator = false,
                    .network = false,
                    .energy = false,
-                   .gpus = false};
+                   .package = false,
+                   .gpus = false,
+                   .sensors = false};
   if (!name || !*name) {
     return {.memory = true,
             .processors = true,
@@ -643,7 +740,9 @@ Wanted wantedFor(const char *name) {
             .allocator = true,
             .network = true,
             .energy = true,
-            .gpus = true};
+            .package = true,
+            .gpus = true,
+            .sensors = true};
   }
 
   auto group = firstComponent(name);
@@ -664,8 +763,12 @@ Wanted wantedFor(const char *name) {
     wanted.network = true;
   } else if (group == "energy") {
     wanted.energy = true;
+  } else if (group == "package") {
+    wanted.package = true;
   } else if (group == "gpu") {
     wanted.gpus = true;
+  } else if (group == "sensors") {
+    wanted.sensors = true;
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
@@ -780,17 +883,13 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
     }
   }
 
-  for (const auto &[energy, value] : energyValues(from.energy)) {
-    if (name == energy) {
-      into = value;
-      return true;
-    }
-  }
-
-  for (const auto &[gpu, value] : gpuValues(from.gpus)) {
-    if (name == gpu) {
-      into = value;
-      return true;
+  for (const auto &values : {energyValues(from.energy), packageValues(from.package),
+                             gpuValues(from.gpus), sensorValues(from.sensors)}) {
+    for (const auto &[known, value] : values) {
+      if (name == known) {
+        into = value;
+        return true;
+      }
     }
   }
 
@@ -888,15 +987,12 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
     }
   }
 
-  for (const auto &[name, value] : energyValues(from.energy)) {
-    if (underPrefix(name, prefix)) {
-      to(name, value);
-    }
-  }
-
-  for (const auto &[name, value] : gpuValues(from.gpus)) {
-    if (underPrefix(name, prefix)) {
-      to(name, value);
+  for (const auto &values : {energyValues(from.energy), packageValues(from.package),
+                             gpuValues(from.gpus), sensorValues(from.sensors)}) {
+    for (const auto &[name, value] : values) {
+      if (underPrefix(name, prefix)) {
+        to(name, value);
+      }
     }
   }
 }

@@ -16,6 +16,7 @@
 #include <kernel/idle.h>
 #include <kernel/kernel.h>
 #include <kernel/layout.h>
+#include <kernel/package.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <utility>
@@ -155,6 +156,13 @@ SystemCallError readEnergy(SystemEnergyInfo &, SystemCoreEnergy *, size_t, size_
 }
 
 void energySwitch(bool, uint64_t) {}
+
+// Nor has either registers for its package's temperature, limits or idle time.
+SystemCallError readPackage(SystemPackageInfo &) { return SystemCallError::kNoCall; }
+
+SystemCallError readProcessorTemperatures(SystemProcessorTemperature *, size_t, size_t &) {
+  return SystemCallError::kNoCall;
+}
 
 // Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
 // over the report. Nothing is acknowledged or waited for.

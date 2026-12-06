@@ -18,6 +18,7 @@ kernel_cpp_sources += files(
   'init.cpp',
   'interrupt.cpp',
   'machine_check.cpp',
+  'package.cpp',
   'paging.cpp',
   'performance.cpp',
   'processor.cpp',

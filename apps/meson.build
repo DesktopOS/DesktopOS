@@ -414,6 +414,7 @@ program_schemas += {
     'hid',
     'window',
     'stats',
+    'sensors',
     'power',
     'policy',
     'keys',
@@ -477,6 +478,7 @@ program_schemas += {
     'playback',
     'network',
     'stats',
+    'sensors',
     'open',
     'keys',
     'device',
@@ -504,7 +506,7 @@ test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessp
 
 stats_text_source = files('stats/text.cpp')
 stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
-stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger']
+stats_schemas = ['stats', 'sensors', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger']
 
 # Shutdown, which also restarts and suspends. Not a statistic, so declared separately; it shares
 # only the naming rule with the group below: lowercase, since the shell resolves
@@ -517,7 +519,7 @@ package_manifests += files('power/shutdown.json')
 # Battery readings, the average draw over a period for measuring power changes, and the processor
 # package's power from its energy counters.
 program_sources += {'battery': files('power/battery.cpp')}
-program_schemas += {'battery': ['power', 'stats', 'service_registry', 'terminal', 'logger']}
+program_schemas += {'battery': ['power', 'stats', 'sensors', 'service_registry', 'terminal', 'logger']}
 tool_programs += ['battery']
 package_manifests += files('power/battery.json')
 
@@ -541,7 +543,7 @@ package_manifests += files('displays/gpumemory.json')
 
 # What of the AMD GPU is powered and how it is clocked; see drivers/amdgpu/README.md.
 program_sources += {'gpupower': files('power/gpupower.cpp')}
-program_schemas += {'gpupower': ['stats', 'service_registry', 'terminal', 'logger']}
+program_schemas += {'gpupower': ['stats', 'sensors', 'service_registry', 'terminal', 'logger']}
 program_libraries += {'gpupower': ['gpu']}
 tool_programs += ['gpupower']
 package_manifests += files('power/gpupower.json')

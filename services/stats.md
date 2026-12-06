@@ -9,6 +9,15 @@ The typed [Stats interface](stats/stats.capnp) is the shared API. `sysctl` maps 
 fields to dotted names in `apps/stats/text.cpp`; those textual names are a command
 interface, not a second kernel or service namespace.
 
+## Sensors
+
+`Stats.sensors` lists what the processor and the devices measure, a device at a time.
+The processors' temperatures come from the kernel
+([kernel/package.md](../kernel/package.md)), under the name `processor`. `sysctl
+sensors` prints them all, as `sensors.N.reading.M.name`, `.unit` and `.value`.
+
+Reading them wakes every processor, so ask only while someone is looking.
+
 ## Process and CPU accounting
 
 Process and thread listing calls are unprivileged. They return identities and
@@ -57,6 +66,11 @@ the processor has no counters the call fails with `kNoCall` and `sysctl` lists
 no `energy` names. What the
 figures cover and how current they are is in
 [kernel/energy.md](../kernel/energy.md).
+
+`Stats.package` relays `systemPackageInfo`: the processor package's temperature, its
+power limits, what limits its speed and its time in each idle state, as `sysctl
+package`. It is on Intel processors only, and fails with `kNoCall` elsewhere. See
+[kernel/package.md](../kernel/package.md).
 
 A thread is listed with the name `threadSetName` gave it, which is what
 `pthread_setname_np` sets, or none; `ps -t <pid>` shows it. Names are labels

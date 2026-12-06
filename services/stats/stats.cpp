@@ -26,6 +26,7 @@
 #include <memory>
 #include <network.capnp.h>
 #include <network.rpc.h>
+#include <sensors.capnp.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stats.capnp.h>
@@ -250,6 +251,42 @@ public:
       listed[index].setProcessor(cores[index].processor);
       listed[index].setMicrojoules(cores[index].microjoules);
     }
+
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled package(PackageContext context) override {
+    desktop::SystemPackageInfo info = {};
+    uint64_t up = 0;
+    if (auto error = base::systemPackageInfo(&info, &up); error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    auto into = context.results().initPackage();
+    into.setKnown(info.known);
+    into.setCelsius(info.celsius);
+    into.setLimitCelsius(info.limitCelsius);
+    into.setLimitedBy(info.limitedBy);
+    into.setWasLimitedBy(info.wasLimitedBy);
+    into.setThrottledMicroseconds(info.throttledMicroseconds);
+    into.setBaseMilliwatts(info.baseMilliwatts);
+    into.setPeakMilliwatts(info.peakMilliwatts);
+    auto limit = [](::PackageInfo::PowerLimit::Builder into, const SystemPowerLimit &from) {
+      into.setMilliwatts(from.milliwatts);
+      into.setWindowMilliseconds(from.windowMilliseconds);
+    };
+    limit(into.initSustained(), info.sustained);
+    limit(into.initBurst(), info.burst);
+    limit(into.initPlatformSustained(), info.platformSustained);
+    limit(into.initPlatformBurst(), info.platformBurst);
+    auto states = into.initIdleStates(info.idleStateCount);
+    for (unsigned index = 0; index < states.size(); ++index) {
+      states[index].setState(info.idleStates[index].state);
+      states[index].setMicroseconds(info.idleStates[index].microseconds);
+    }
+    context.results().setUpMicroseconds(up);
 
     context.reply();
     co_return;
@@ -631,6 +668,49 @@ public:
           work[program].setMicroseconds(ring.work[program].microseconds);
         }
       }
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  // The processors' temperatures, from the kernel.
+  base::rpc::Handled sensors(SensorsContext context) override {
+    desktop::SystemPackageInfo package = {};
+    uint64_t up = 0;
+    auto measured = (base::systemPackageInfo(&package, &up) == SystemCallError::kSuccess) &&
+                    ((package.known & kPackageTemperature) != 0);
+    desktop::SystemProcessorTemperature processors[desktop::kMaxProcessorInfoCount];
+    size_t count = desktop::kMaxProcessorInfoCount;
+    if (base::systemProcessorTemperatures(processors, &count) != SystemCallError::kSuccess) {
+      count = 0;
+    }
+    if (!measured && !count) {
+      context.results().initDevices(0);
+      context.reply();
+      co_return;
+    }
+
+    auto device = context.results().initDevices(1)[0];
+    device.setName("processor");
+    device.setDevice("Processor");
+    auto readings = device.initReadings(static_cast<unsigned>(count) + (measured ? 1 : 0));
+    auto temperature = [](::SensorReading::Builder into, const std::string &name, int32_t celsius,
+                          int32_t limit) {
+      into.setName(name.c_str());
+      into.setKind(::SensorKind::TEMPERATURE);
+      into.setValue(int64_t{celsius} * 1000);
+      into.setHasHigh(true);
+      into.setHigh(int64_t{limit} * 1000);
+    };
+    if (measured) {
+      temperature(readings[0], "Package", package.celsius, package.limitCelsius);
+    }
+    for (unsigned index = 0; index < count; ++index) {
+      const auto &processor = processors[index];
+      temperature(readings[index + (measured ? 1 : 0)],
+                  "Processor " + std::to_string(processor.processor), processor.celsius,
+                  processor.limitCelsius);
     }
 
     context.reply();

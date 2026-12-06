@@ -92,6 +92,10 @@ void fold(Counter &counter, uint32_t raw) {
   counter.started = true;
 }
 
+// Whether the counter has ever moved from zero. One that has not belongs to a domain the processor
+// has a register for and does not count, or has not used yet.
+bool counts(const Counter &counter) { return counter.last || counter.units; }
+
 struct Core {
   // What tells this core from the others: CPUID's core ID, or the APIC ID without topology
   // extensions, which treats every processor as a core of its own.
@@ -177,7 +181,8 @@ void energySample(unsigned number, uint64_t now) {
       for (size_t domain = 0; domain < kDomainCount; ++domain) {
         if (DomainRegisters[domain]) {
           fold(Domains[domain], static_cast<uint32_t>(readMsr(DomainRegisters[domain])));
-          domainKnown[domain] = sample(Domains[domain], now, domainPower[domain]);
+          domainKnown[domain] =
+              sample(Domains[domain], now, domainPower[domain]) && counts(Domains[domain]);
         }
       }
     }
@@ -211,8 +216,9 @@ bool sampling(unsigned &number) {
 
 // Whether this Intel processor has RAPL, and which of its domains it counts. CPUID does not say,
 // and a model list would need updating for every new processor, so each register is read with
-// readMsrSafe: a domain counts if its register exists and has moved from zero, as Linux's
-// intel_rapl decides. A virtual machine without the registers faults on the unit register.
+// readMsrSafe. A domain whose register exists is read from then on, and reported once it has moved
+// from zero: the graphics domain's can still be zero this early, while nothing has used the GPU. A
+// virtual machine without the registers faults on the unit register.
 bool probeIntel() {
   uint64_t unit = 0;
   if (!readMsrSafe(kIntelPowerUnit, unit)) {
@@ -220,20 +226,22 @@ bool probeIntel() {
   }
 
   uint32_t found[kDomainCount] = {};
+  bool moved[kDomainCount] = {};
   for (size_t domain = 0; domain < kDomainCount; ++domain) {
     uint64_t value = 0;
-    if (readMsrSafe(kDomains[domain].intelRegister, value) && static_cast<uint32_t>(value)) {
+    if (readMsrSafe(kDomains[domain].intelRegister, value)) {
       found[domain] = kDomains[domain].intelRegister;
+      moved[domain] = static_cast<uint32_t>(value) != 0;
     }
   }
-  if (!found[kPackageDomain]) {
+  if (!moved[kPackageDomain]) {
     return false;
   }
 
   std::copy_n(found, kDomainCount, DomainRegisters);
   EnergyShift = (unit >> 8) & 0x1f;
-  DbgPrintf("RAPL energy counters: package%s%s%s%s, unit 1/%llu J", found[1] ? ", cores" : "",
-            found[2] ? ", graphics" : "", found[3] ? ", memory" : "", found[4] ? ", platform" : "",
+  DbgPrintf("RAPL energy counters: package%s%s%s%s, unit 1/%llu J", moved[1] ? ", cores" : "",
+            moved[2] ? ", graphics" : "", moved[3] ? ", memory" : "", moved[4] ? ", platform" : "",
             static_cast<unsigned long long>(1ull << EnergyShift));
   return true;
 }
@@ -341,8 +349,10 @@ SystemCallError readEnergy(SystemEnergyInfo &info, SystemCoreEnergy *cores, size
   for (size_t domain = 0; domain < kDomainCount; ++domain) {
     if (DomainRegisters[domain]) {
       fold(Domains[domain], static_cast<uint32_t>(readMsr(DomainRegisters[domain])));
-      info.domains |= kDomains[domain].bit;
-      info.*kDomains[domain].field = microjoules(Domains[domain].units);
+      if (counts(Domains[domain])) {
+        info.domains |= kDomains[domain].bit;
+        info.*kDomains[domain].field = microjoules(Domains[domain].units);
+      }
     }
   }
 

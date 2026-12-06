@@ -378,7 +378,9 @@ int main(int argc, char *argv[], char *[]) {
                                        .allocator = false,
                                        .network = false,
                                        .energy = false,
-                                       .gpus = false})) {
+                                       .package = false,
+                                       .gpus = false,
+                                       .sensors = false})) {
     fprintf(stderr, "ps: could not read the process list.\n");
     return 1;
   }

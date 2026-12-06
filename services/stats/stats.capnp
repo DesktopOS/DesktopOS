@@ -1,5 +1,7 @@
 @0xa4efce7c847355c6;
 
+using Sensors = import "/sensors.capnp";
+
 # Typed system statistics collected from the kernel and owning services.
 # Connections are reused, but results are not cached. Clients that refresh own their timers;
 # device and volume membership watches remain in their respective registries.
@@ -63,8 +65,59 @@ interface Stats {
   # Every GPU the Device Manager has bound, and what its driver says of its use: the clocks and load
   # now, and what each ring its clients' work runs on has done since the driver started, by program.
   # Relayed from the drivers (Gpu.powerSample in drivers/gpu.capnp), which count them; a GPU whose
-  # driver has nothing to report, as no driver but AMD's does, is listed with `reports` false.
+  # driver has nothing to report, as the virtual one's has not, is listed with `reports` false.
   gpus @10 () -> (gpus :List(GpuInfo));
+
+  # The processor package's temperature, power limits, what limits its speed and its idle time, and
+  # the uptime they were read at. kNoCall where the processor reports none of it, which is
+  # everywhere but on Intel's. See kernel/package.md.
+  package @11 () -> (package :PackageInfo, upMicroseconds :UInt64);
+
+  # Everything the processor and the devices measure, a device at a time: temperatures, fans and
+  # what else drivers/sensors.md describes. Relayed from the kernel and the drivers.
+  #
+  # Reading wakes every processor and some devices, and can stall the machine for a moment, so ask
+  # only while someone is looking at the answer.
+  sensors @12 () -> (devices :List(SensorDevice));
+}
+
+# One device and what it measures.
+struct SensorDevice {
+  # The Device Manager's name for it, "sensors/0", and the service of its driver; or "processor" and
+  # nothing.
+  name @0 :Text;
+  driver @1 :Text;
+
+  # What to call it.
+  device @2 :Text;
+  readings @3 :List(Sensors.SensorReading);
+}
+
+# SystemPackageInfo (base/system/system.h), whose flags these hold too.
+struct PackageInfo {
+  known @0 :UInt32;
+  celsius @1 :Int32;
+  limitCelsius @2 :Int32;
+  limitedBy @3 :UInt32;
+  wasLimitedBy @4 :UInt32;
+  throttledMicroseconds @5 :UInt64;
+  baseMilliwatts @6 :UInt32;
+  sustained @7 :PowerLimit;
+  burst @8 :PowerLimit;
+  platformSustained @9 :PowerLimit;
+  platformBurst @10 :PowerLimit;
+  peakMilliwatts @11 :UInt32;
+  idleStates @12 :List(PackageIdleState);
+
+  struct PowerLimit {
+    milliwatts @0 :UInt32;
+    windowMilliseconds @1 :UInt32;
+  }
+
+  struct PackageIdleState {
+    state @0 :UInt32;
+    microseconds @1 :UInt64;
+  }
 }
 
 # One GPU and what its driver reports of its use.

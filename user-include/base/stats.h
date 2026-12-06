@@ -134,6 +134,79 @@ struct Energy {
   uint64_t upMicroseconds = 0;
 };
 
+// The processor package's temperature, power limits, what limits its speed and its idle time, as
+// the kernel reports them. Unavailable where the processor reports none of it, which is everywhere
+// but on Intel's. See kernel/package.md.
+struct Package {
+  bool available = false;
+  SystemPackageInfo info = {};
+
+  // When it was read, on the uptime's clock.
+  uint64_t upMicroseconds = 0;
+};
+
+// What a set of kLimitedBy* flags says, for people: "temperature, sustained power", or nothing for
+// none.
+inline std::string limitNames(uint32_t limits) {
+  struct Name {
+    uint32_t flag;
+    const char *name;
+  };
+  constexpr Name kNames[] = {
+      {kLimitedByHotSignal, "hot signal"},
+      {kLimitedByTemperature, "temperature"},
+      {kLimitedByAverageTemperature, "average temperature"},
+      {kLimitedByRegulatorTemperature, "regulator temperature"},
+      {kLimitedByRegulatorCurrent, "regulator current"},
+      {kLimitedBySustainedPower, "sustained power"},
+      {kLimitedByBurstPower, "burst power"},
+      {kLimitedByTurbo, "highest turbo"},
+      {kLimitedByOther, "other"},
+  };
+  std::string names;
+  for (const auto &each : kNames) {
+    if (limits & each.flag) {
+      names += (names.empty() ? "" : ", ") + std::string(each.name);
+    }
+  }
+  return names;
+}
+
+// What a reading measures, and in what unit; see SensorKind in drivers/sensors.capnp.
+enum class SensorKind {
+  kTemperature,
+  kFan,
+  kDuration,
+  kCount,
+  kState,
+};
+
+struct SensorReading {
+  // For people, and unique within the device.
+  std::string name;
+  SensorKind kind = SensorKind::kTemperature;
+
+  // In the kind's unit, or for kState in words.
+  int64_t value = 0;
+  std::string text;
+
+  // Where the device does something about it, or a fan's top speed; and where it turns itself or
+  // the machine off.
+  std::optional<int64_t> high;
+  std::optional<int64_t> critical;
+};
+
+// One device and what it measures; see drivers/sensors.md.
+struct SensorDevice {
+  // "sensors/0" and its driver's service name, or "processor" and nothing.
+  std::string name;
+  std::string driver;
+
+  // What to call it.
+  std::string device;
+  std::vector<SensorReading> readings;
+};
+
 struct Process {
   uint64_t id = 0;
   uint64_t parentId = 0;
@@ -345,7 +418,9 @@ struct Snapshot {
   Allocator allocator;
   Network network;
   Energy energy;
+  Package package;
   std::vector<Gpu> gpus;
+  std::vector<SensorDevice> sensors;
   uint64_t upMicroseconds = 0;
 };
 
@@ -364,8 +439,15 @@ Export bool readNetwork(Network &into);
 // True with `available` false where the processor has no energy counters.
 Export bool readEnergy(Energy &into);
 
+// True with `available` false where the processor does not report its package.
+Export bool readPackage(Package &into);
+
 // Every GPU, with what its driver reports of its use.
 Export bool readGpus(std::vector<Gpu> &into);
+
+// Everything the processor and the devices measure. Wakes every processor and some devices, so for
+// when someone is looking at the answer.
+Export bool readSensors(std::vector<SensorDevice> &into);
 
 // The threads of one process. False if no live process has that ID, including one that exited since
 // it was listed.
@@ -386,7 +468,9 @@ struct Wanted {
   bool allocator = true;
   bool network = true;
   bool energy = true;
+  bool package = true;
   bool gpus = true;
+  bool sensors = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

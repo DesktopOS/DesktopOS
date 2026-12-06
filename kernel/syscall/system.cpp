@@ -18,6 +18,7 @@
 #include <kernel/energy.h>
 #include <kernel/heap.h>
 #include <kernel/idle.h>
+#include <kernel/package.h>
 #include <kernel/placement.h>
 #include <kernel/power.h>
 #include <kernel/pressure.h>
@@ -177,6 +178,50 @@ SystemCallError systemEnergyInfo(desktop::SystemEnergyInfo *info, desktop::Syste
   space.copyIn(cores, staged, written * sizeof(*staged));
   space.copyIn(info, &read, sizeof(read));
   space.copyIn(upMicroseconds, &now, sizeof(now));
+  space.copyIn(count, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemPackageInfo(desktop::SystemPackageInfo *info, uint64_t *upMicroseconds) {
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, info) || !isWritable(space, upMicroseconds)) {
+    return SystemCallError::kFault;
+  }
+
+  desktop::SystemPackageInfo read = {};
+  if (auto error = readPackage(read); error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // Last, like systemEnergyInfo's.
+  auto now = getMonotonicTicks();
+
+  space.copyIn(info, &read, sizeof(read));
+  space.copyIn(upMicroseconds, &now, sizeof(now));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemProcessorTemperatures(desktop::SystemProcessorTemperature *entries,
+                                            size_t *count) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxProcessorInfoCount, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  if (!isWritable(space, entries, capacity * sizeof(*entries))) {
+    return SystemCallError::kFault;
+  }
+
+  desktop::SystemProcessorTemperature staged[desktop::kMaxProcessorInfoCount] = {};
+  size_t written = 0;
+  if (auto error = readProcessorTemperatures(staged, capacity, written);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  space.copyIn(entries, staged, written * sizeof(*staged));
   space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }

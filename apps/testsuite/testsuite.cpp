@@ -2824,6 +2824,63 @@ static int useEnergyInfo() {
   return failures;
 }
 
+// The processor package's state and the processors' temperatures. No virtual machine here has them,
+// so there both calls must say so; on a processor that has them, the statistics service must relay
+// what the kernel reports.
+static int usePackageInfo() {
+  int failures = 0;
+  auto check = [&failures](bool held, const char *what) {
+    if (!held) {
+      ++failures;
+      desktop::base::logError("usePackageInfo: %s.", what);
+    }
+  };
+
+  desktop::SystemPackageInfo info = {};
+  uint64_t uptime = 0;
+  auto error = desktop::base::systemPackageInfo(&info, &uptime);
+  check((error == desktop::SystemCallError::kSuccess) ||
+            (error == desktop::SystemCallError::kNoCall),
+        "systemPackageInfo failed");
+  check(desktop::base::systemPackageInfo(nullptr, &uptime) == desktop::SystemCallError::kFault,
+        "a null package was not refused");
+
+  desktop::stats::Package relayed;
+  check(desktop::stats::readPackage(relayed), "the statistics service did not answer");
+  check(relayed.available == (error == desktop::SystemCallError::kSuccess),
+        "the statistics service disagreed with the kernel about the package");
+  check(!relayed.available || (relayed.info.known == info.known),
+        "the statistics service disagreed with the kernel about what the package reports");
+
+  desktop::SystemProcessorTemperature processors[desktop::kMaxProcessorInfoCount];
+  size_t count = desktop::kMaxProcessorInfoCount;
+  auto measured = desktop::base::systemProcessorTemperatures(processors, &count);
+  if (measured != desktop::SystemCallError::kSuccess) {
+    check(measured == desktop::SystemCallError::kNoCall, "systemProcessorTemperatures failed");
+    count = 0;
+  }
+  size_t none = 0;
+  check(desktop::base::systemProcessorTemperatures(processors, &none) ==
+            desktop::SystemCallError::kInvalid,
+        "asking about no processors was not refused");
+
+  std::vector<desktop::stats::SensorDevice> devices;
+  check(desktop::stats::readSensors(devices), "the statistics service did not read the sensors");
+  size_t temperatures = 0;
+  for (const auto &device : devices) {
+    check(!device.device.empty(), "a sensor device has no name");
+    for (const auto &reading : device.readings) {
+      check(!reading.name.empty(), "a reading has no name");
+      temperatures += reading.name.starts_with("Processor ") ? 1 : 0;
+    }
+  }
+  check(temperatures == count, "the statistics service left out a processor's temperature");
+
+  debugf("  Package %s, %zu processor temperature(s), %zu device(s) with sensors.\n",
+         relayed.available ? "reported" : "not reported", count, devices.size());
+  return failures;
+}
+
 // The page allocator's accounting, which has an exact invariant.
 //
 // For each region, the free blocks of each order, weighted by the order's size, sum to exactly the
@@ -34908,6 +34965,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("energy counters", useEnergyInfo)) {
+    return result;
+  }
+
+  if (auto result = runTest("package and sensors", usePackageInfo)) {
     return result;
   }
 

@@ -5,7 +5,8 @@ energy they use. The battery's fuel gauge reports in coarse steps, so comparing
 two configurations through it takes half an hour of sampling (see
 [services/power.md](../services/power.md#measuring-power-draw)). The processor's
 counters resolve the package's power within a second. The kernel reads them in
-[arch/x86_64/energy.cpp](arch/x86_64/energy.cpp).
+[arch/x86_64/energy.cpp](arch/x86_64/energy.cpp). The package's temperature and
+power limits are in [package.md](package.md).
 
 ## What is read
 
@@ -43,10 +44,11 @@ CPUID does not say which of these a processor has, and a list of models would
 need updating for every new processor. So on an Intel processor the boot
 processor reads each with `readMsrSafe`, which returns failure instead of
 faulting on a register the processor lacks (see
-[exceptions.md](exceptions.md#what-raises-an-exception)). A domain is counted if
-its register exists and has moved from zero, as Linux's `intel_rapl` decides;
-without the unit and the package registers, nothing is. A virtual machine faults
-on the unit register.
+[exceptions.md](exceptions.md#what-raises-an-exception)). Every register that exists
+is read from then on, and its domain reported once it has moved from zero: the
+graphics domain's can still be zero at boot, before anything has used the GPU.
+Without the unit register and a package register that has moved, nothing is counted.
+A virtual machine faults on the unit register.
 
 ### Wrapping
 
@@ -122,10 +124,8 @@ tools/run.py production x86_64 --trace=power,sched
   0.34 W and the platform 18.6 W.
 - On the XPS 13 the platform read below the package at idle, which it includes,
   and above it under load. Why has not been found.
-- The graphics register is not counted on the XPS 13: it had not moved from zero
-  when the kernel looked at boot. Nothing runs that GPU's engines yet, and once
-  something does, a domain looked for only at boot would still be missed. Linux
-  counted it, its driver loading after the GPU's.
+- The XPS 13's graphics domain, whose register is zero at boot, has not been read
+  there since a domain could start counting later.
 
 ## Proposal: an energy view
 

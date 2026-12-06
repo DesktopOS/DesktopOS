@@ -114,6 +114,31 @@ Snapshot sample() {
                  .platformMicrojoules = 180000000,
                  .cores = {{.processor = 0, .microjoules = 9000000},
                            {.processor = 2, .microjoules = 7000000}}};
+  from.package = {
+      .available = true,
+      .info = {.known = desktop::kPackageTemperature | desktop::kPackageLimitReasons,
+               .celsius = 34,
+               .limitCelsius = 100,
+               .limitedBy = 0,
+               .wasLimitedBy = desktop::kLimitedByTemperature | desktop::kLimitedByBurstPower,
+               .sustained = {.milliwatts = 15000, .windowMilliseconds = 32000},
+               .idleStateCount = 1,
+               .idleStates = {{.state = 10, .microseconds = 12000000}}}};
+  from.sensors = {{.name = "sensors/0",
+                   .driver = "acpi",
+                   .device = "Board",
+                   .readings = {{.name = "Ambient",
+                                 .kind = SensorKind::kTemperature,
+                                 .value = 31500,
+                                 .text = {},
+                                 .high = 60000,
+                                 .critical = {}},
+                                {.name = "Limited by",
+                                 .kind = SensorKind::kState,
+                                 .value = 0,
+                                 .text = "temperature",
+                                 .high = {},
+                                 .critical = {}}}}};
   from.gpus = {
       {.name = "gpu/0",
        .driver = "driver.amdgpu",
@@ -382,6 +407,24 @@ void checkNames() {
   check("its microjoules", value, "180000000");
   check("a domain the processor does not count", text::namedValue(from, "energy.graphics", value),
         false);
+
+  check("the package's temperature", text::namedValue(from, "package.temperature", value), true);
+  check("its value", value, "34");
+  check("what has limited it", text::namedValue(from, "package.limited.ever", value), true);
+  check("their names", value, "temperature, burst power");
+  check("a limit's window", text::namedValue(from, "package.power.sustained.window", value), true);
+  check("in milliseconds", value, "32000");
+  check("a limit that is off", text::namedValue(from, "package.power.burst", value), false);
+  check("time throttled it does not count", text::namedValue(from, "package.throttled", value),
+        false);
+  check("an idle state", text::namedValue(from, "package.idle.c10", value), true);
+  check("its time", value, "12000000");
+  check("a sensor", text::namedValue(from, "sensors.0.reading.0.value", value), true);
+  check("in its unit", value, "31500");
+  check("where it warns", text::namedValue(from, "sensors.0.reading.0.high", value), true);
+  check("no critical limit", text::namedValue(from, "sensors.0.reading.0.critical", value), false);
+  check("a state", text::namedValue(from, "sensors.0.reading.1.value", value), true);
+  check("in words", value, "temperature");
 
   // Without energy counters there are no names, rather than zeros that would look measured.
   auto without = from;
