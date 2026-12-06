@@ -91,8 +91,9 @@ struct SpawnRequest {
   const char *directory = nullptr;
 
   // Descriptors in this process, or -1 to pass on this process's descriptor of the same number. One
-  // that is still the stream this process was given is passed as that stream, so a terminal stays
-  // a terminal.
+  // that is still the stream this process was given is passed as a new channel to that stream's
+  // service, or served if it makes none, and one given no stream, which writes to the debug port,
+  // leaves the child with none either.
   int input = -1;
   int output = -1;
   int error = -1;

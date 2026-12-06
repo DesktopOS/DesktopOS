@@ -3,6 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
 #include <base/channel.h>
 #include <base/event.h>
 #include <base/files.h>
@@ -365,6 +366,73 @@ void relayed(Checks &checks) {
                 "the child did not read what it was given once its number was reused");
 }
 
+// A stream a child was given goes to its own children as a channel of each one's own: AccessProbe,
+// given its input as a stream this process relays, finds its child's is another channel to it.
+//
+// So a child and its child reading it at once each get what they asked for. Shared, one could take
+// the other's replies, since each process numbers its calls itself. Here zsh's input is relayed by
+// this process, and two cats read it together, each through a clone the relay serves.
+void sharedByChildren(Checks &checks) {
+  std::string bytes(128 * 1024, 's');
+  for (size_t index = 0; index < bytes.size(); index += 512) {
+    bytes[index] = static_cast<char>('a' + (index / 512) % 26);
+  }
+  const auto *files = base::fileOperations();
+  int input = -1;
+  int ends[2] = {-1, -1};
+  if (!checks.expect(files && files->openMemory &&
+                         !files->openMemory(bytes.data(), bytes.size(), &input) && !pipe(ends),
+                     "the shared bytes or the pipe for them was not made")) {
+    return;
+  }
+
+  int probed = -1;
+  if (checks.expect(!files->openMemory("probe", 5, &probed), "the probe's input was not made")) {
+    checks.expect(withStreams({"stream"}, probed, -1) == kAllowed,
+                  "a child's child was not given a channel of its own to the child's input");
+    close(probed);
+  }
+
+  // <&0 keeps the background cat's input, which a shell without job control would make /dev/null.
+  const char *arguments[] = {"zsh", "-f", "-c",
+                             "/Desktop/Tools/cat <&0 & /Desktop/Tools/cat; wait"};
+  const char *environment[] = {nullptr};
+  base::SpawnRequest request;
+  request.name = "/Desktop/Tools/zsh";
+  request.arguments = arguments;
+  request.argumentCount = 4;
+  request.environment = environment;
+  request.input = input;
+  request.output = ends[1];
+  uint64_t child = 0;
+  auto started = !base::spawn(request, &child);
+  close(input);
+  close(ends[1]);
+  if (!checks.expect(started, "zsh could not be started")) {
+    close(ends[0]);
+    return;
+  }
+
+  std::string read;
+  char buffer[4096];
+  for (ssize_t got = 0; (got = ::read(ends[0], buffer, sizeof(buffer))) > 0;) {
+    read.append(buffer, static_cast<size_t>(got));
+  }
+  close(ends[0]);
+  uint64_t ended = 0;
+  int status = 0;
+  checks.expect(!base::waitFor(child, true, &ended, &status) && WIFEXITED(status) &&
+                    !WEXITSTATUS(status),
+                "zsh did not exit cleanly");
+
+  // Each cat reads a part, so the parts arrive in either order, but every byte arrives once.
+  auto sorted = bytes;
+  std::sort(sorted.begin(), sorted.end());
+  std::sort(read.begin(), read.end());
+  checks.expect(read == sorted,
+                "two children reading one stream did not read it once between them");
+}
+
 // The probe's exit code under `restriction`, or a negated errno if spawn refused it.
 int restricted(Restriction restriction, std::vector<const char *> arguments) {
   int code = -1;
@@ -498,5 +566,6 @@ int useLaunchHandles() {
   placed(checks);
   givenItself(checks);
   relayed(checks);
+  sharedByChildren(checks);
   return checks.failures;
 }

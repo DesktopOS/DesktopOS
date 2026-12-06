@@ -16,6 +16,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/spawn.h>
+#include <base/system/object.h>
 #include <base/system/process.h>
 #include <base/system/vmar.h>
 #include <cerrno>
@@ -102,6 +103,10 @@
 //                                checks that standard descriptor <n> is a regular file at
 //                                <position>, or a character device, rather than a stream relayed
 //                                to it, and writes kDescriptorMessage to it
+//   AccessProbe stream [<id>]    starts itself as `stream <id>`, passing on its standard input, the
+//                                Stream it was given, where <id> is that channel's object; the
+//                                child checks its own is another channel to the same stream, a
+//                                clone rather than a duplicate, and reads from it
 //   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] [--temporary <name>]
 //                      [--memory <bytes>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
@@ -404,6 +409,51 @@ int probeGiven(int descriptor, const char *kind, const char *position) {
 
   auto wrote = write(descriptor, kDescriptorMessage, sizeof(kDescriptorMessage));
   return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
+}
+
+// The object id of the Stream channel this process was given as its standard input, or zero.
+uint64_t givenInput() {
+  desktop::ObjectInfo described{};
+  auto given = desktop::base::standardInChannel();
+  return (given.isValid() &&
+          (desktop::base::objectInfo(given, &described) == desktop::SystemCallError::kSuccess))
+             ? described.id
+             : 0;
+}
+
+// The parent passes its standard input on to the child, which must be given a channel of its own
+// to the same stream: two processes calling on one channel could take each other's replies.
+int probeStream(const char *self, const char *parent) {
+  auto own = givenInput();
+  if (!own) {
+    return kFailed;
+  }
+
+  if (parent) {
+    char byte = 0;
+    return ((own != strtoull(parent, nullptr, 10)) && (read(0, &byte, 1) == 1)) ? kAllowed
+                                                                                : kFailed;
+  }
+
+  auto id = std::to_string(own);
+  const char *arguments[] = {self, "stream", id.c_str()};
+  const char *environment[] = {nullptr};
+  desktop::base::SpawnRequest request;
+  request.name = self;
+  request.arguments = arguments;
+  request.argumentCount = 3;
+  request.environment = environment;
+  uint64_t child = 0;
+  uint64_t ended = 0;
+  int status = 0;
+  if (desktop::base::spawn(request, &child) ||
+      desktop::base::waitFor(child, true, &ended, &status) || !WIFEXITED(status)) {
+    return kFailed;
+  }
+
+  // Still this process's own to read once the child is done with its.
+  char byte = 0;
+  return (WEXITSTATUS(status) == kAllowed) && (read(0, &byte, 1) == 1) ? kAllowed : kFailed;
 }
 
 // `text` split at its commas.
@@ -1361,6 +1411,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (((argc == 4) || (argc == 5)) && !strcmp(argv[1], "given")) {
     return probeGiven(atoi(argv[2]), argv[3], (argc == 5) ? argv[4] : "0");
+  }
+  if (((argc == 2) || (argc == 3)) && !strcmp(argv[1], "stream")) {
+    return probeStream(argv[0], (argc == 3) ? argv[2] : nullptr);
   }
   if ((argc >= 3) && !strcmp(argv[1], "launch")) {
     int next = 2;

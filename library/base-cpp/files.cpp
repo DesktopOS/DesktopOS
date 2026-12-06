@@ -493,6 +493,9 @@ public:
   int passDescriptor(int descriptor, PassedDescriptor &into);
   int placePassed(PassedDescriptor &&passed, int *descriptor);
 
+  // A new channel to the standard stream this process was given. See localsockets.h.
+  int cloneStream(int stream, base::Channel &into);
+
   // The pageset a file description's position is kept in once it is shared, as a new handle for
   // another process: made, with the position moved into it, the first time the description is
   // passed. Returns an errno.
@@ -4751,6 +4754,22 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   return EOPNOTSUPP;
 }
 
+int Files::cloneStream(int stream, base::Channel &into) {
+  auto *client = streamFor(stream);
+  if (!client) {
+    return ENOENT;
+  }
+  auto cloned = client->cloneRequest().send().wait();
+  if (!cloned.ok()) {
+    return ((cloned.status() == SystemCallError::kNoCall) ||
+            (cloned.status() == SystemCallError::kNotFound))
+               ? EOPNOTSUPP
+               : EIO;
+  }
+  into = cloned.handles.stream.take();
+  return into.valid() ? 0 : EIO;
+}
+
 int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
   std::shared_ptr<OpenFile> opened;
   if (auto error = openPassed(std::move(passed), opened)) {
@@ -5661,6 +5680,8 @@ int passDescriptor(int descriptor, PassedDescriptor &into) {
 int placePassed(PassedDescriptor &&passed, int *descriptor) {
   return files().placePassed(std::move(passed), descriptor);
 }
+
+int cloneStream(int stream, base::Channel &into) { return files().cloneStream(stream, into); }
 
 namespace {
 // Designated initializers, since the table is function pointers of similar types: inserting a

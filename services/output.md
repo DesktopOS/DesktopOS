@@ -233,11 +233,12 @@ other streams.
   pass, such as a here-document's, or a test's capture. It rejects seeking with `ESPIPE` and is
   never a terminal, so asking costs no message.
 
-Launchers forward the channels they were given, give pipe and pseudoterminal ends and whatever
+Launchers give pipe and pseudoterminal ends and whatever
 [passes over a local socket](local-sockets.md#what-can-be-passed), files and devices among them,
-as they are, and serve any other redirected descriptor as a stream to their children; `spawn` and
-`posix_spawn` pass a descriptor that is still the stream the caller was given as a duplicate of
-that channel. A file given as itself shares its position with the launcher
+as they are, and serve any other redirected descriptor as a stream to their children. `spawn` and
+`posix_spawn` pass a descriptor that is still the stream the caller was given as a new channel to
+the same service (`Stream.clone`), since two processes calling on one channel could each take the
+other's replies, and serve it themselves when its service makes none: a test's capture, say. A file given as itself shares its position with the launcher
 ([libc descriptors](files.md#libc-descriptors-and-concurrency)).
 See the [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 

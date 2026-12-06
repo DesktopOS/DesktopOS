@@ -52,8 +52,8 @@
 // Children receive channels and rings (see services/loader/loader.capnp) while POSIX callers have
 // descriptors, so a pipe or pseudoterminal end passed to a child is given to it as a ring, one that
 // can pass over a local socket (a local socket, a file, a device or a handle descriptor) as itself,
-// and any other descriptor is served to it as a Stream from this side, which a child never takes
-// for a terminal.
+// a Stream this process was given as a new channel to the same service, and any other descriptor
+// is served to it as a Stream from this side, which a child never takes for a terminal.
 namespace desktop::base {
 namespace {
 
@@ -69,16 +69,38 @@ bool waitedFor(int descriptor, short events) {
   return ::poll(&entry, 1, -1) > 0;
 }
 
-// Serves one of this process's descriptors to a child as a Stream.
+// Serves one of this process's descriptors to a child as a Stream, and to whoever the child gives
+// it to.
 //
 // Uses the C library's read and write rather than the file table directly, so whatever the
 // descriptor is (a network socket, a here-document's bytes, an event counter) behaves as it would
 // for this process, except that a non-blocking one is waited on as a blocking one would be: a
 // program may make what it hands a child non-blocking, such as a network socket. Nothing that can
 // be given to the child itself is served.
+//
+// Each channel is served by a server of its own, all on one executor: the child's, and one for each
+// clone, which the child asks for when it gives the stream to a child of its own.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
-  explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
+  DescriptorStream(base::Executor &executor, int descriptor)
+      : executor_(executor), descriptor_(descriptor) {}
+
+  // Serves `channel` from now on. False if it could not be.
+  bool serve(base::Channel channel) {
+    try {
+      auto &server = servers_.emplace_back(
+          std::make_unique<::desktop::rpc::Stream::Server>(executor_, std::move(channel), *this));
+      server->onEnded(&DescriptorStream::ended, this);
+      server->start();
+      ++serving_;
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
+
+  // The first channel's server, the child's.
+  ::desktop::rpc::Stream::Server &first() { return *servers_.front(); }
 
   base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -132,17 +154,47 @@ public:
     co_return;
   }
 
+  base::rpc::Handled clone(CloneContext context) override {
+    auto pair = base::Channel::create();
+    if (!pair.first.valid() || !serve(std::move(pair.first))) {
+      context.fail(SystemCallError::kNoMemory);
+      co_return;
+    }
+
+    context.handles.stream = std::move(pair.second);
+    context.reply();
+    co_return;
+  }
+
 private:
+  // A server's loop ended: its caller closed the channel, or the child exited (endWhenChildDoes).
+  // The last stops the executor, ending the thread. Called on the executor's thread.
+  static void ended(void *state) {
+    auto &self = *static_cast<DescriptorStream *>(state);
+    if (!--self.serving_) {
+      self.executor_.stop();
+    }
+  }
+
+  base::Executor &executor_;
   int descriptor_;
+
+  // Destroyed only once the executor has stopped. No handler suspends, so a server whose loop has
+  // ended is answering nothing.
+  std::vector<std::unique_ptr<::desktop::rpc::Stream::Server>> servers_;
+  size_t serving_ = 0;
 };
 
-// Stops the serving thread's loop when its child exits.
+// Closes the child's channel when the child exits, which also ends the thread if nothing it gave
+// the stream to is still using a clone.
 //
-// Runs on that thread's executor, since stopping it from outside would not wake it: it waits on its
-// port for the child's next request, and Executor::stop only takes effect between packets.
-base::Task endWhenChildDoes(base::Executor &executor, ProcessHandle process) {
+// The child's channel is closed rather than left to close itself, since a handle to it may outlive
+// the child elsewhere. Runs on the serving thread's executor, since closing it from outside would
+// race the loop reading it.
+base::Task endWhenChildDoes(base::Executor &executor, ProcessHandle process,
+                            ::desktop::rpc::Stream::Server &server) {
   co_await base::Awaitable(executor, process);
-  executor.stop();
+  server.close();
 }
 
 // One thread per served descriptor, which is why this uses threads rather than one loop.
@@ -151,20 +203,14 @@ base::Task endWhenChildDoes(base::Executor &executor, ProcessHandle process) {
 // the same thread served the child's standard output, that output would go unserviced meanwhile,
 // and a child that writes before reading would deadlock with it.
 void serve(base::Channel channel, int descriptor, ProcessHandle process) {
-  base::Executor executor;
-  if (!executor.valid()) {
-    base::handleClose(process);
-    (void)::close(descriptor);
-    return;
+  {
+    base::Executor executor;
+    DescriptorStream service(executor, descriptor);
+    if (executor.valid() && service.serve(std::move(channel))) {
+      executor.spawn(endWhenChildDoes(executor, process, service.first()));
+      executor.run();
+    }
   }
-
-  DescriptorStream service(descriptor);
-  ::desktop::rpc::Stream::Server server(executor, std::move(channel), service);
-  server.start();
-  executor.spawn(endWhenChildDoes(executor, process));
-  executor.run();
-
-  server.stop();
   base::handleClose(process);
 
   // This thread's duplicate may be the last descriptor on what it served, such as a network socket
@@ -490,12 +536,11 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     launched.name = name.c_str();
   }
 
-  // -1 passes on what this process's descriptor of the same number is now. Still the stream this
-  // process was given, it is passed as a duplicate of that channel, so a child of a program in a
-  // Terminal writes to that Terminal and is told it is one; none given, the child has none either.
-  // Anything else, such as a file put there by dup2, goes as a descriptor the caller named does.
+  // -1 passes on what this process's descriptor of the same number is now, as a descriptor the
+  // caller named is passed below: the stream this process was given, a file put there by dup2, and
+  // so on. Only a stream this process was not given differs: the child has none either, so it
+  // writes to the debug port as this process does.
   int descriptors[3] = {request.input, request.output, request.error};
-  base::Channel handouts[3];
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] >= 0) {
       continue;
@@ -505,30 +550,33 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     if (!files->streamIndex || files->streamIndex(index, &stream)) {
       continue;
     }
-    if (stream < 0) {
-      descriptors[index] = index;
-      continue;
-    }
-
     const ChannelHandle given = (stream == 0)   ? base::standardInChannel()
                                 : (stream == 1) ? base::standardOutChannel()
-                                                : base::standardErrorChannel();
-    ChannelHandle duplicate;
-    if (given.isValid() && (base::handleDuplicate(given, ChannelRights::kAll, &duplicate) ==
-                            SystemCallError::kSuccess)) {
-      handouts[index] = base::Channel(duplicate);
+                                : (stream == 2) ? base::standardErrorChannel()
+                                                : ChannelHandle();
+    if ((stream < 0) || given.isValid()) {
+      descriptors[index] = index;
     }
   }
 
-  // For each stream that is one of our descriptors, the descriptor itself if it can be: a pipe or
-  // pseudoterminal end as its ring, and one that can pass over a local socket as it would, so a
-  // file shares its position with this process. The child then shares it with whoever else holds
-  // it, and reads, writes and polls it as it is. Otherwise a channel pair: the far end goes to the
-  // child in the launch, and this end is served once the child exists.
+  // For each stream that is one of our descriptors, the descriptor itself if it can be: a stream
+  // this process was given as a channel of the child's own to its service, a pipe or pseudoterminal
+  // end as its ring, and one that can pass over a local socket as it would, so a file shares its
+  // position with this process. The child then shares it with whoever else holds it, and reads,
+  // writes and polls it as it is. Otherwise a channel pair: the far end goes to the child in the
+  // launch, and this end is served once the child exists. So is a given stream whose service makes
+  // no channels, or has gone: sharing this process's own would let either take the other's replies.
+  base::Channel handouts[3];
   RingHandout rings[3];
   base::Channel served[3];
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] < 0) {
+      continue;
+    }
+
+    int stream = -1;
+    if (files->streamIndex && !files->streamIndex(descriptors[index], &stream) && (stream >= 0) &&
+        !files::cloneStream(stream, handouts[index])) {
       continue;
     }
 

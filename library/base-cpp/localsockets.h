@@ -105,6 +105,13 @@ struct PassedDescriptor {
 int passDescriptor(int descriptor, PassedDescriptor &into);
 int placePassed(PassedDescriptor &&passed, int *descriptor);
 
+// Implemented by the descriptor table too: a new channel to standard stream `stream`, the Stream
+// this process was given, which its service makes on a call through this process's own channel
+// (Stream.clone). For a child given the stream: replies are matched by numbers each process
+// counts for itself, so two processes calling on one channel could take each other's. ENOENT if no
+// stream was given, EOPNOTSUPP if its service cannot clone it, and EIO if the call failed.
+int cloneStream(int stream, base::Channel &into);
+
 // The descriptors posix_spawn places in a child, above standard error or as one of its standard
 // streams, travel together on a channel the child is given as kDescriptorsStartupHandle
 // (<base/process.h>), in messages framed as they are over a local socket, whose bytes are the
