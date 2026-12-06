@@ -93,10 +93,19 @@ public:
   void interrupt();
 
   // Messages' primary words, as Linux's include/sound/sof/ipc4/header.h lays them out.
+  // The two targets number their types apart, so 7 is SET_DX only to a module.
+  enum class ModuleType : uint32_t { kGetLargeConfig = 3, kSetLargeConfig = 4, kSetDx = 7 };
+  enum class GlobalType : uint32_t {
+    kLoadLibrary = 24,
+    kLoadLibraryPrepare = 25,
+    kNotification = 27
+  };
   static constexpr uint32_t kModuleTarget = 1u << 30, kReplyBit = 1u << 29;
-  static constexpr uint32_t global(uint32_t type) { return type << 24; }
-  static constexpr uint32_t moduleMessage(uint32_t type, uint16_t module, uint8_t instance) {
-    return kModuleTarget | type << 24 | uint32_t{instance} << 16 | module;
+  static constexpr uint32_t globalMessage(GlobalType type) {
+    return static_cast<uint32_t>(type) << 24;
+  }
+  static constexpr uint32_t moduleMessage(ModuleType type, uint16_t module, uint8_t instance) {
+    return kModuleTarget | static_cast<uint32_t>(type) << 24 | uint32_t{instance} << 16 | module;
   }
   static constexpr uint64_t kTimeout = 500'000;
   static constexpr size_t kMailboxSize = 4096;
@@ -125,6 +134,7 @@ private:
   // The ROM's handshake: the purge request (or, from IMR, none), core 0, and the ROM's answer.
   base::Async<bool> startRom(bool fromImr);
   base::Async<bool> coldBoot();
+  // Boots the copy in IMR until its firmware is ready; false, with the core down, if it does not.
   base::Async<bool> imrBoot();
   base::Async<bool> waitReady();
   base::Async<bool> loadLibrary(unsigned library);
@@ -147,7 +157,10 @@ private:
   // Where the interrupt-enable register's pointer led, and its status beside it.
   size_t interruptEnable_ = 0;
   bool powered_ = false, running_ = false, booted_ = false, imrBroken_ = false;
-  bool contextSaved_ = true, ready_ = false;
+  // Whether the firmware keeps its whole context across a boot from IMR, and, where it does not,
+  // whether its ready notification said the libraries came back.
+  bool contextSaved_ = true, librariesRestored_ = false;
+  bool ready_ = false, saidImr_ = false;
   // The reply being waited for, and the doorbell's acknowledgment.
   bool waiting_ = false, replied_ = false;
   size_t capacity_ = 0;

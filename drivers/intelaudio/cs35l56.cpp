@@ -10,6 +10,7 @@
 
 #include <array>
 #include <base/log.h>
+#include <utility>
 #include <vector>
 
 #include "common.h"
@@ -38,7 +39,7 @@ constexpr uint32_t kReinitialize = 0x0b000003, kPreventHibernate = 0x02000003;
 constexpr uint32_t kAllowHibernate = 0x02000004;
 constexpr uint32_t kShutdown = 0x02000005, kSystemReset = 0x02000007;
 constexpr uint32_t kDevIdValue = 0x35a56, kRevisionB2 = 0xb2, kTuningVersion = 0x040509;
-// IRQ1_EINT_4's event for the OTP having loaded, which a reset sets again.
+// IRQ1_EINT_4's event for the OTP having loaded, after which the registers have their defaults.
 constexpr uint32_t kBootDone = 2;
 // The transducer's power state once its firmware has gone idle.
 constexpr uint32_t kPowerSave3 = 3;
@@ -110,10 +111,8 @@ base::Async<bool> Cs35l56::mailbox(uint32_t command) {
 }
 
 // What Linux's cs35l56_hw_init and cs35l56_init do for an amplifier on SPI: wake it with two
-// transactions, wait for its firmware to boot, identify it, mask the interrupts that default to
-// unmasked, read its unique ID, then keep it from hibernating and set registers its firmware may
-// have changed back to their defaults: SoundWire routing nothing here uses, mute off and 0 dB,
-// the most Linux allows.
+// transactions, wait for its firmware to boot, identify it, read its unique ID, then keep it from
+// hibernating and set its registers.
 base::Async<bool> Cs35l56::start() {
   (void)co_await read(kIrqStatus);
   co_await delay(executor_, kWakeHold);
@@ -130,9 +129,6 @@ base::Async<bool> Cs35l56::start() {
   auto otp = co_await read(kOtpId);
   protection_ = co_await read(kProtection);
   version_ = co_await read(kFirmwareVersion);
-  co_await write(kIrqMask20, 0xffffffff);
-  co_await write(kIrqMask1, co_await read(kIrqMask1) & ~(1u << 31));
-  co_await write(kIrqMask8, co_await read(kIrqMask8) & ~(1u << 31));
   std::array<uint8_t, 12> uid{};
   co_await readBlock(kOtpUid, uid);
   uid_ = halo::siliconId(uid);
@@ -142,6 +138,16 @@ base::Async<bool> Cs35l56::start() {
                 protection_ & kFirmwareMissing ? " from ROM" : "");
   co_await mailbox(kPreventHibernate);
   hibernating_ = false;
+  co_return co_await setRegisters();
+}
+
+// The interrupts that default to unmasked masked, and registers the firmware may have changed set
+// back to their defaults: SoundWire routing nothing here uses, mute off and 0 dB, below the most
+// Linux allows.
+base::Async<bool> Cs35l56::setRegisters() {
+  co_await write(kIrqMask20, 0xffffffff);
+  co_await write(kIrqMask1, co_await read(kIrqMask1) & ~(1u << 31));
+  co_await write(kIrqMask8, co_await read(kIrqMask8) & ~(1u << 31));
   const std::array<std::pair<uint32_t, uint32_t>, 8> defaults{{
       {kSwireDp3Input, 0x18},
       {kSwireDp3Input + 4, 0x19},
@@ -153,6 +159,24 @@ base::Async<bool> Cs35l56::start() {
       {kPosture, 0},
   }};
   for (auto [address, value] : defaults)
+    co_await write(address, value);
+  co_return true;
+}
+
+// The serial port: its slots 16 bits in 32-bit frames clocked by the codec, both channels
+// received, and the amplifier's output answering in its own slot.
+base::Async<bool> Cs35l56::setPort() {
+  const std::array<std::pair<uint32_t, uint32_t>, 8> port{{
+      {kAspControl2, 0x10100244},
+      {kAspControl3, 3},
+      {kAspControl1, 0x21},
+      {kAspFrame1, 0x3f3f0100},
+      {kAspFrame5, 0x003f0100},
+      {kAspData1, 16},
+      {kAspData5, 16},
+      {kAspTx1Input + 4 * slot_, 0x32},
+  }};
+  for (auto [address, value] : port)
     co_await write(address, value);
   co_return true;
 }
@@ -170,7 +194,7 @@ base::Async<bool> Cs35l56::waitForFirmware() {
 }
 
 // As Linux's cs35l56_runtime_suspend_common: the firmware left to reach power state 3, the OTP's
-// boot event cleared so a reset shows, then hibernation allowed, the last access.
+// boot event cleared so that loading again shows, then hibernation allowed, the last access.
 base::Async<bool> Cs35l56::hibernate() {
   if (hibernating_)
     co_return true;
@@ -189,8 +213,10 @@ base::Async<bool> Cs35l56::hibernate() {
 }
 
 // As cs35l56_runtime_resume_common and cs35l56_is_fw_reload_needed: two transactions a wake hold
-// apart, which wake it, the firmware's boot awaited, hibernation prevented, then whether the OTP
-// loaded again (a reset) or the firmware went missing (power lost).
+// apart, which wake it, the firmware's boot awaited, and hibernation prevented. The DSP's memories
+// keep the firmware, its tuning and its calibration through hibernation unless power went, which
+// the protection register tells; its other registers do not survive it, and the OTP having loaded
+// again tells that they need setting.
 base::Async<bool> Cs35l56::wake() {
   (void)co_await read(kIrqStatus);
   co_await delay(executor_, kWakeHold);
@@ -199,14 +225,19 @@ base::Async<bool> Cs35l56::wake() {
   co_await waitForFirmware();
   co_await mailbox(kPreventHibernate);
   hibernating_ = false;
-  if (co_await read(kIrqEvents4) & kBootDone) {
-    base::logInfo("The %s amplifier reset while it hibernated.", name_.c_str());
-    co_return false;
-  }
-  if (co_await read(kProtection) & kFirmwareMissing) {
+  if (co_await read(kProtection) & kFirmwareMissing ||
+      co_await read(kFirmwareVersion) != kTuningVersion) {
     base::logInfo("The %s amplifier lost its firmware while it hibernated.", name_.c_str());
     co_return false;
   }
+  bool reset = co_await read(kIrqEvents4) & kBootDone;
+  if (reset) {
+    co_await setRegisters();
+    co_await setPort();
+  }
+  if (!std::exchange(saidKept_, true))
+    base::logInfo("The %s amplifier kept its firmware while it hibernated%s.", name_.c_str(),
+                  reset ? ", and its registers were set again" : "");
   co_return true;
 }
 
@@ -301,21 +332,7 @@ base::Async<bool> Cs35l56::boot(const halo::Firmware &firmware, std::span<const 
     co_await write(at, control.value);
   }
   co_await mailbox(kReinitialize);
-
-  // The serial port: its slots 16 bits in 32-bit frames clocked by the codec, both channels
-  // received, and the amplifier's output answering in its own slot.
-  const std::array<std::pair<uint32_t, uint32_t>, 8> port{{
-      {kAspControl2, 0x10100244},
-      {kAspControl3, 3},
-      {kAspControl1, 0x21},
-      {kAspFrame1, 0x3f3f0100},
-      {kAspFrame5, 0x003f0100},
-      {kAspData1, 16},
-      {kAspData5, 16},
-      {kAspTx1Input + 4 * slot_, 0x32},
-  }};
-  for (auto [address, value] : port)
-    co_await write(address, value);
+  co_await setPort();
   base::logInfo("The %s amplifier runs its firmware, tuned and calibrated (%.1f s).", name_.c_str(),
                 (now() - began) / 1e6);
   co_return true;

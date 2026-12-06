@@ -8,8 +8,8 @@ laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, the displa
 driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, HWP and
 hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
 running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
-the GPU (G7), and video decoding through Intel's media driver (G8). S1's suspend to idle
-and the speakers (A3-A5) are built and untried there; the rest is a plan.
+the GPU (G7), video decoding through Intel's media driver (G8), and the speakers through the
+audio DSP (A1-A5). S1's suspend to idle is built; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -330,11 +330,11 @@ well.
 
 | Phase | Work | Size |
 |---|---|---|
-| A1 | Built 2026-12-06, untried: SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox, boots from IMR after powering down with the context saved | L |
-| A2 | Built 2026-12-06, untried on the laptop: topology parsing and the speakers' pipelines, with the link stream decoupled from the host's. The messages for the stream Linux played are checked on the build machine against those it sent. The microphones' topology is not used yet | L |
-| A3 | Built 2026-12-05 and 06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop with wake, one stream. The link's power-up, the manager's start and enumeration have worked on the laptop, in a build that polled | L-XL |
-| A4 | Built 2026-12-05 and 06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check. Its MCU's boot has worked on the laptop | M-L |
-| A5 | Built 2026-12-05, untried: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them | L |
+| A1 | Works on the laptop 2026-12-06: SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. Untried there: boots from IMR after powering down with the context saved | L |
+| A2 | Works on the laptop 2026-12-06: topology parsing and the speakers' pipelines, with the link stream decoupled from the host's. The messages for the stream Linux played are checked on the build machine against those it sent. The microphones' topology is not used yet | L |
+| A3 | Works on the laptop 2026-12-06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop, one stream. Untried there: a wake by the codec | L-XL |
+| A4 | Works on the laptop 2026-12-06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check | M-L |
+| A5 | Works on the laptop 2026-12-06: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them. Untried there: waking them with the firmware they kept, rather than downloading it again | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |
 
 A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a

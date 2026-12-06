@@ -75,6 +75,6 @@ private:
   uint32_t pllRaised_ = 0, ampRaised_ = 0;
   // Whether the codec is set up for the speakers, which it is not once it was found to have reset,
   // and whether an interrupt was found raised without an alert.
-  bool ready_ = false, warnedUnalerted_ = false;
+  bool ready_ = false, warnedUnalerted_ = false, saidUp_ = false;
 };
 } // namespace desktop::intelaudio

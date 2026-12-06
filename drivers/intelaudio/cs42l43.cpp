@@ -217,7 +217,7 @@ base::Async<bool> Cs42l43::bootMcu() {
     bool patched = firmware != 0x2001 || bios != 0;
     bool shadow = firmware >= 0x2200 || bios >= 0x1002;
     auto locked = (co_await read(kBootControl)) & kHardwareLocked;
-    if (!step)
+    if (!step && !saidUp_)
       base::logInfo("CS42L43 MCU firmware %x, BIOS %x, boot stage %u%s.", firmware, bios, stage,
                     locked ? ", locked" : "");
     require(patched, "the CS42L43's MCU firmware is unpatched");
@@ -282,7 +282,10 @@ base::Async<bool> Cs42l43::start() {
   co_await takeInterrupts();
   pllRaised_ = ampRaised_ = 0;
   ready_ = true;
-  base::logInfo("CS42L43 revision %02x is up.", revision);
+  if (std::exchange(saidUp_, true))
+    base::logDebug("The CS42L43 reset, and is up again.");
+  else
+    base::logInfo("CS42L43 revision %02x is up.", revision);
   co_return true;
 }
 

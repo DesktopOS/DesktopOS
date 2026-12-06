@@ -9,11 +9,11 @@ stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. 
 [output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, and
 has an identity naming the controller.
 
-Everything here was built on 2026-12-05 and 06. The laptop has run the link's power-up, the
-bus's start, the codec's numbering and its MCU's boot, with a build whose bus polled its
-commands and took no interrupts; the rest, the DSP included, is untried there. QEMU has
-none of these devices. What is tested is on the build machine, against the files the
-driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
+The laptop has played through all of this on 2026-12-06: the DSP booted from its files, the
+bus and its clock stop, the codec, the amplifiers' download and hibernation, and playing
+again after idle and after suspend. Untried there: booting the DSP from IMR, and waking the
+amplifiers without downloading their firmware again. QEMU has none of these devices. What
+is tested is on the build machine, against the files the driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
 `meson test 'SOF files'` parses the DSP's and checks the messages that build the speakers'
 path (see [the path](#the-speakers-path)).
 
@@ -54,10 +54,11 @@ builds the path; a file missing or refused leaves the device dead.
 times), the firmware sent through the controller's first output stream as the code loader,
 the firmware's ready notification, library 1 sent the same way, and the firmware's
 configuration read once, which logs its version and says whether it keeps its context
-across a boot from IMR. Powering down asks the firmware to save its context first, so the
-next boot starts the copy the ROM kept in IMR, with the library sent again only where the
-firmware does not keep it; if that boot fails, or the firmware did not save, the next boot
-is from the files. The DSP boots as the speakers are brought up, after the bus starts, and
+across a boot from IMR. Powering down asks the firmware to save its context first (`SET_DX`
+for core 0), so the next boot starts the copy kept in IMR. The library is sent again only
+where the firmware neither keeps its whole context nor says, as it reports ready, that its
+libraries came back. If the firmware did not save, or does not get ready from IMR, the DSP
+boots from the files instead. The first boot from IMR is logged, with how long it took. The DSP boots as the speakers are brought up, after the bus starts, and
 again as a stream needs it; it powers down after the SoundWire link does when idle, and for
 suspend.
 
@@ -138,8 +139,9 @@ Binding resets the controller and replies; a task of its own then brings the spe
 while holding the controls: the link, the bus, the codec, the DSP and the speakers' path,
 the speaker ID and each amplifier. The output is listed only once all of that has worked. A failure anywhere is
 logged and leaves the device dead, with no output listed. Every byte of the amplifiers'
-firmware crosses SoundWire as a command of its own, at most one a frame, so bringing them
-up is estimated to take about four seconds; the driver logs how long it took.
+firmware crosses SoundWire as a command of its own, at most one a frame: bringing them up
+took the laptop 2.7 seconds at startup on 2026-12-06, about one of them for each amplifier.
+The driver logs how long it took.
 
 ## SoundWire
 
@@ -240,9 +242,11 @@ once bringing them up is done, and 300 ms after a stream stops, which is Linux's
 delay for them. Each waits for its firmware to go idle, marks its boot as seen, and lets the
 firmware hibernate, after which nothing reaches it until it is woken. Waking it, as a stream
 starts, follows Linux's sequence: two reads a millisecond apart to raise it, a wait for its
-firmware, and the mailbox command that keeps it awake. An amplifier that reset or lost its
-firmware while hibernating, which its boot-done status and its protection register tell, has its
-firmware, tuning and calibration downloaded again.
+firmware, and the mailbox command that keeps it awake. The DSP's memories keep the firmware, its
+tuning and its calibration through hibernation, and the other registers go back to their defaults,
+which the boot-done status tells; those are then set again. Only an amplifier that lost its
+firmware, which its protection register and firmware version tell, has its firmware, tuning and
+calibration downloaded again.
 
 ## Suspending
 

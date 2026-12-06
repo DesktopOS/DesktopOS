@@ -13,6 +13,7 @@
 #include <base/vmar.h>
 #include <cstring>
 #include <exception>
+#include <utility>
 
 // The sequences are those of Linux's sound/soc/sof/intel/mtl.c, lnl.c, hda-loader.c and
 // hda-stream.c and of sound/soc/sof/ipc4.c and ipc4-loader.c, which are under the BSD 3-clause
@@ -46,11 +47,10 @@ constexpr size_t kUplink = 0x181000, kDownlink = 0x188000;
 // The ROM's control message: purge and boot the firmware the DMA with an ID brings, or boot what
 // IMR keeps.
 constexpr uint32_t kRomControl = 1u << 24, kPurge = 1u << 14;
-// Messages.
-constexpr uint32_t kSetLargeConfig = 4, kGetLargeConfig = 3, kSetDx = 7;
-constexpr uint32_t kLoadLibrary = 24, kLoadLibraryPrepare = 25, kNotification = 27;
+// A large configuration's blocks; notifications' types, and the bit of the firmware's ready one
+// that says its libraries came back from IMR.
 constexpr uint32_t kFirstBlock = 1u << 29, kLastBlock = 1u << 28;
-constexpr uint32_t kFirmwareReady = 8, kExceptionCaught = 10;
+constexpr uint32_t kFirmwareReady = 8, kExceptionCaught = 10, kLibrariesRestored = 1u << 15;
 constexpr uint8_t kFirmwareConfig = 7;
 constexpr uint32_t kFirmwareVersion = 0, kContextSave = 29;
 // Statuses a reply has for a message the firmware does not take.
@@ -334,8 +334,15 @@ base::Async<bool> Dsp::coldBoot() {
 }
 
 base::Async<bool> Dsp::imrBoot() {
-  if (co_await startRom(true))
-    co_return true;
+  try {
+    if (co_await startRom(true)) {
+      co_await waitReady();
+      co_return true;
+    }
+  } catch (const std::exception &error) {
+    base::logWarning("The DSP did not boot from IMR: %s.", error.what());
+  }
+  ready_ = false;
   co_await enableInterrupts(false);
   co_await powerCoreDown();
   co_return false;
@@ -356,7 +363,7 @@ base::Async<bool> Dsp::loadLibrary(unsigned library) {
   bool loaded = false;
   std::exception_ptr failure;
   try {
-    auto prepared = co_await send(global(kLoadLibraryPrepare) | dma, 0);
+    auto prepared = co_await send(globalMessage(GlobalType::kLoadLibraryPrepare) | dma, 0);
     bool expecting = prepared.status() == 0;
     require(expecting || prepared.status() == kUnsupported || prepared.status() == kUnavailable,
             "the DSP refused to prepare for a library");
@@ -368,7 +375,8 @@ base::Async<bool> Dsp::loadLibrary(unsigned library) {
         base::logWarning("The DSP's loader stream did not get its FIFO for library %u.", library);
     }
     startTransfer();
-    auto reply = co_await send(global(kLoadLibrary) | library << 16 | dma, 0, {}, 0, 3000000);
+    auto reply = co_await send(globalMessage(GlobalType::kLoadLibrary) | library << 16 | dma, 0, {},
+                               0, 3000000);
     if (reply.status())
       base::logError("The DSP did not load library %u (status %u).", library, reply.status());
     loaded = reply.status() == 0;
@@ -405,6 +413,7 @@ base::Async<bool> Dsp::boot() {
   if (running_)
     co_return true;
   ready_ = false;
+  auto began = now();
   co_await powerSubsystem();
   bool fromImr = booted_ && !imrBroken_ && co_await imrBoot();
   std::exception_ptr failure;
@@ -413,10 +422,14 @@ base::Async<bool> Dsp::boot() {
       if (booted_)
         base::logInfo("The DSP boots from its files: it could not boot from IMR.");
       co_await coldBoot();
+      co_await waitReady();
+    } else if (!std::exchange(saidImr_, true)) {
+      base::logInfo("The DSP boots from IMR (%llu ms), its libraries %s.",
+                    static_cast<unsigned long long>((now() - began) / 1000),
+                    contextSaved_ || librariesRestored_ ? "with it" : "from their files");
     }
-    co_await waitReady();
     running_ = true;
-    if (!fromImr || !contextSaved_)
+    if (!fromImr || !(contextSaved_ || librariesRestored_))
       for (unsigned library = 1; library < images_.size(); ++library)
         co_await loadLibrary(library);
     if (!booted_)
@@ -437,15 +450,16 @@ base::Async<bool> Dsp::boot() {
   co_return true;
 }
 
-// As Linux's runtime suspend of the DSP: SET_DX tells the firmware to save its context for IMR,
-// then its interrupts go, and the core and the subsystem power down. A firmware that did not save
-// boots from its files next time.
+// As Linux's runtime suspend of the DSP: SET_DX says that core 0 is going down, for which the
+// firmware saves its context to IMR; then its interrupts go, and the core and the subsystem power
+// down. A firmware that did not save boots from its files next time.
 base::Async<bool> Dsp::powerDown() {
   if (running_) {
     const uint32_t state[] = {1, 0};
     try {
-      auto reply = co_await send(
-          global(kSetDx), 0, std::span(reinterpret_cast<const uint8_t *>(state), sizeof(state)));
+      auto reply =
+          co_await send(moduleMessage(ModuleType::kSetDx, 0, 0), 0,
+                        std::span(reinterpret_cast<const uint8_t *>(state), sizeof(state)));
       if (reply.status()) {
         base::logWarning("The DSP did not save its context (status %u).", reply.status());
         imrBroken_ = true;
@@ -515,8 +529,8 @@ base::Async<bool> Dsp::setLargeConfig(uint16_t module, uint8_t instance, uint8_t
         offset ? static_cast<uint32_t>(offset) : static_cast<uint32_t>(data.size()) | kFirstBlock;
     if (offset + chunk == data.size())
       extension |= kLastBlock;
-    auto reply = co_await send(moduleMessage(kSetLargeConfig, module, instance), extension,
-                               data.subspan(offset, chunk));
+    auto reply = co_await send(moduleMessage(ModuleType::kSetLargeConfig, module, instance),
+                               extension, data.subspan(offset, chunk));
     if (reply.status()) {
       base::logError("The DSP refused parameter %u of module %#x.%u (status %u).", parameter,
                      module, instance, reply.status());
@@ -530,8 +544,8 @@ base::Async<bool> Dsp::setLargeConfig(uint16_t module, uint8_t instance, uint8_t
 base::Async<std::vector<uint8_t>> Dsp::getLargeConfig(uint16_t module, uint8_t instance,
                                                       uint8_t parameter) {
   uint32_t extension = uint32_t{parameter} << 20 | kFirstBlock | kMailboxSize;
-  auto reply =
-      co_await send(moduleMessage(kGetLargeConfig, module, instance), extension, {}, kMailboxSize);
+  auto reply = co_await send(moduleMessage(ModuleType::kGetLargeConfig, module, instance),
+                             extension, {}, kMailboxSize);
   if (reply.status()) {
     base::logError("The DSP did not give parameter %u of module %#x.%u (status %u).", parameter,
                    module, instance, reply.status());
@@ -541,8 +555,7 @@ base::Async<std::vector<uint8_t>> Dsp::getLargeConfig(uint16_t module, uint8_t i
 }
 
 base::Async<bool> Dsp::run(const sof::Message &message) {
-  auto type = (message.primary >> 24) & 0x1f;
-  if ((message.primary & kModuleTarget) && type == kSetLargeConfig)
+  if ((message.primary & 0xff000000) == moduleMessage(ModuleType::kSetLargeConfig, 0, 0))
     co_return co_await setLargeConfig(
         static_cast<uint16_t>(message.primary), static_cast<uint8_t>(message.primary >> 16),
         static_cast<uint8_t>(message.extension >> 20), message.payload);
@@ -591,14 +604,16 @@ void Dsp::interrupt() {
         base::logWarning("The DSP sent a reply no message waited for (%#x|%#x).", primary,
                          extension);
       }
-    } else if (((primary >> 24) & 0x1f) == kNotification) {
+    } else if ((primary & 0x1f000000) == globalMessage(GlobalType::kNotification)) {
       auto type = (primary >> 16) & 0xff;
-      if (type == kFirmwareReady)
+      if (type == kFirmwareReady) {
+        librariesRestored_ = primary & kLibrariesRestored;
         ready_ = true;
-      else if (type == kExceptionCaught)
+      } else if (type == kExceptionCaught) {
         base::logError("The DSP's firmware caught an exception (%#x|%#x).", primary, extension);
-      else
+      } else {
         base::logDebug("The DSP sent notification %u (%#x|%#x).", type, primary, extension);
+      }
     } else {
       base::logWarning("The DSP sent an unknown message (%#x|%#x).", primary, extension);
     }
