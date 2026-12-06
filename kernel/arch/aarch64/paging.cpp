@@ -1202,7 +1202,7 @@ void initializeAddressSpaceTags() {
   // run out, which otherwise takes hundreds or tens of thousands of address spaces.
   most = static_cast<unsigned>(std::min<uint64_t>(commandLineNumber("tlbtags", most), most));
   Asids.limit(most);
-  DbgPrintf("Address space tags: %u ASIDs", most);
+  reportPrintf("Address space tags: %u ASIDs", most);
 }
 
 // Nothing to reserve: the virt board keeps secondary cores off until a PSCI CPU_ON, so no

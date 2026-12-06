@@ -495,7 +495,8 @@ address space before the processor holding them drops them.
 `tlbtags=N` on the [boot command line](../../library/commandline.md) limits how many tags are
 used, for asking whether a fault needs them. On x86-64 it is the PCIDs of each processor, and
 fewer than 2 leaves them off. On aarch64 it is the machine's ASIDs, which are never fewer than
-one more than its processors, so a small number makes them run out constantly.
+one more than its processors, so a small number makes them run out constantly. In every build
+the boot log has a line starting `Address space tags:` that gives the number, or says `off`.
 
 With `tools/run.py test aarch64 --headless --tests launch-benchmark,RPC-benchmark` under HVF on
 an M4 Mac mini (2026-12-06, the median of three boots' medians), a 64-byte round trip between

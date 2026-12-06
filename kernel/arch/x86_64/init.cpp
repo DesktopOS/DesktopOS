@@ -252,9 +252,9 @@ static void enableAddressSpaceTags() {
 
   if (currentPcb()->number == 0) {
     if (count >= 2) {
-      DbgPrintf("Address space tags: %u PCIDs on each processor", count);
+      reportPrintf("Address space tags: %u PCIDs on each processor", count);
     } else {
-      DbgPrintf("Address space tags: off");
+      reportPrintf("Address space tags: off");
     }
   }
 }

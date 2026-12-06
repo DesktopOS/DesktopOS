@@ -40,8 +40,9 @@ void debugPrintf(const char *filename, int line, const char *message, ...)
     __attribute__((format(printf, 3, 4)));
 
 // A line in every build, unlike DbgPrintf, for what someone running a production system needs to
-// see in its log: a program ended by a fault, an exception or the out-of-memory killer. No file and
-// line prefix; the message says what happened. See services/output.md.
+// see in its log, such as a program ended by a fault or the out-of-memory killer, or a processor
+// feature a fault may depend on. No file and line prefix; the message says what happened. See
+// services/output.md.
 void reportPrintf(const char *message, ...) __attribute__((format(printf, 1, 2)));
 
 // Writes text to the debug port as is, without filename, line number or trailing newline.
