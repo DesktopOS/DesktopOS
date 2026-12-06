@@ -24,7 +24,8 @@ publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
 
 The [audio playback contract](audio.md) describes the `audio-output` device class
 and the QEMU virtio sound driver. [HDA playback](hda.md) covers the HP laptop's
-AMD controller and Realtek analog codec.
+AMD controller and Realtek analog codec, and [IntelAudio](intelaudio/README.md) the XPS 13's
+speakers, on SoundWire behind an Intel controller.
 
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
 virtio network driver and the laptop's Realtek RTL8168ep driver.
@@ -278,6 +279,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |
 | HDA | Takes the control lock, stops the stream; queued periods are dropped as played, and a submission arriving meanwhile keeps its buffer and waits for waking | Resets the controller with its command rings from their first entry, waits for the codec to ask for an address, discovers and routes it again, configures the stream and starts it if it was playing |
+| IntelAudio | As HDA, then powers the SoundWire link down | Replies at once; in its own task, resets the controller and brings the link, codec and amplifiers up again, firmware included, then configures the stream and starts it if it was playing; see [intelaudio/README.md](intelaudio/README.md#suspending) |
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |

@@ -1,11 +1,12 @@
 # PCM playback
 
-`VirtioSound` and [Hda](hda.md) publish an `audio-output` device through Device Manager. The
-[Audio service](../services/audio.md) opens that class through `DeviceRegistry`
-and speaks [AudioOutput](audio.capnp); applications submit PCM through the service.
-The sections below describe VirtioSound; [HDA playback](hda.md) describes its native
-controller, routing, and DMA differences. Both use the buffer lease and exclusive
-connection ownership rules below.
+`VirtioSound`, [Hda](hda.md) and [IntelAudio](intelaudio/README.md) publish an
+`audio-output` device through Device Manager. The [Audio service](../services/audio.md)
+opens that class through `DeviceRegistry` and speaks [AudioOutput](audio.capnp);
+applications submit PCM through the service.
+The sections below describe VirtioSound; [HDA playback](hda.md) and
+[IntelAudio](intelaudio/README.md) describe their native controllers, routing, and DMA
+differences. All use the buffer lease and exclusive connection ownership rules below.
 
 The [VirtioSound driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
 and PCI, using the common [virtio transport and split queues](../library/virtio).
@@ -84,7 +85,8 @@ Each output has an `identifier` that `configure` takes, a `name` a person knows 
 an `identity` that names it across restarts so a choice of it can be remembered, and
 whether it is the device's own or a display's. VirtioSound lists one output, `Speakers`,
 the stream it selected, whose identity names the device; [HDA](hda.md#outputs) lists its
-analog codec's one output or a display's for each monitor that takes audio. The
+analog codec's one output or a display's for each monitor that takes audio; IntelAudio
+lists the XPS 13's `Speakers` once its amplifiers are up. The
 [Audio service](../services/audio.md#choosing-the-output) follows every device's list.
 
 ## Errors and device lifetime

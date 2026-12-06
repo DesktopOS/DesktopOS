@@ -1,0 +1,68 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Cirrus Logic CS42L43 codec on SoundWire
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include <base/async.h>
+#include <base/executor.h>
+#include <cstdint>
+#include <span>
+
+#include "soundwire.h"
+
+// The CS42L43 on a SoundWire link: the codec, which plays what the bus sends its data port 6
+// through its own two speaker amplifiers and passes it to the CS35L56 amplifiers on its audio
+// serial port (ASP), and the SPI controller through which those amplifiers are reached. See
+// drivers/intelaudio/README.md#the-codec.
+namespace desktop::intelaudio {
+class Cs42l43 {
+public:
+  // The data port the speakers' samples come in through, and its two channels.
+  static constexpr uint8_t kSpeakerPort = 6, kSpeakerChannels = 3;
+
+  Cs42l43(base::Executor &executor, SoundWire &bus, uint8_t number, uint64_t id)
+      : executor_(executor), bus_(bus), number_(number), id_(id) {}
+
+  // Numbers the codec on the bus, brings its MCU to where the host drives the codec, and sets the
+  // codec up for the speakers. Fails for a codec whose MCU firmware is unpatched, which only a
+  // firmware download Cirrus Logic does not distribute would fix.
+  base::Async<bool> boot();
+
+  // The speaker path's clocks and serial port, then the codec's own amplifiers, as playback
+  // starts; and the same in reverse as it stops.
+  base::Async<bool> startClocks();
+  base::Async<bool> startAmplifiers();
+  base::Async<bool> stopAmplifiers();
+  base::Async<bool> stopClocks();
+
+  // A message to the SPI device on chip select `device`, 0 for the one whose select is the codec's
+  // GPIO 1 and 1 for the codec's own: bytes sent, then, if `received` is not empty, bytes read
+  // into it, with the select held between.
+  base::Async<bool> spi(unsigned device, std::span<const uint8_t> sent,
+                        std::span<uint8_t> received = {});
+
+  uint8_t number() const { return number_; }
+
+private:
+  base::Async<bool> attach(uint64_t patience);
+  base::Async<bool> softReset();
+  base::Async<bool> bootMcu();
+  base::Async<bool> waitInterrupt(uint32_t status, uint32_t shadow, uint32_t mask,
+                                  uint64_t timeout);
+  base::Async<uint32_t> read(uint32_t address) { return bus_.read32(number_, address); }
+  base::Async<bool> write(uint32_t address, uint32_t value) {
+    return bus_.write32(number_, address, value);
+  }
+  base::Async<bool> spiSend(std::span<const uint8_t> bytes);
+  base::Async<bool> spiReceive(std::span<uint8_t> bytes);
+
+  base::Executor &executor_;
+  SoundWire &bus_;
+  uint8_t number_;
+  uint64_t id_;
+};
+} // namespace desktop::intelaudio

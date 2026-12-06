@@ -113,7 +113,8 @@ endif
 # buses are the AMD MP2's (AmdMp2) and Intel's LPSS controllers (LpssI2c), I2cHid is the HID over
 # I2C transport above either, and AmdGpio and IntelGpio the controllers whose pins carry their
 # devices' interrupts; firmware.cpp opens the ACPI service, reads _DSD properties and finds other
-# devices by firmware name. See drivers/i2c.md.
+# devices by firmware name. See drivers/i2c.md. IntelAudio, the speakers an Intel audio controller
+# reaches over SoundWire, reads its description the same way (drivers/intelaudio/README.md).
 if arch == 'x86_64'
   program_sources += {
     'AmdGpio': files('amdgpio/amdgpio.cpp'),
@@ -121,6 +122,14 @@ if arch == 'x86_64'
     'IntelGpio': files('intelgpio/intelgpio.cpp', 'firmware/firmware.cpp'),
     'LpssI2c': files('lpssi2c/lpssi2c.cpp', 'firmware/firmware.cpp'),
     'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'hid/report.cpp', 'hid/functions.cpp'),
+    'IntelAudio': files(
+      'intelaudio/intelaudio.cpp',
+      'intelaudio/soundwire.cpp',
+      'intelaudio/cs42l43.cpp',
+      'intelaudio/cs35l56.cpp',
+      'intelaudio/cirrusdsp.cpp',
+      'firmware/firmware.cpp',
+    ),
   }
   program_schemas += {
     'AmdGpio': ['device', 'gpio', 'service_registry', 'logger'],
@@ -128,15 +137,17 @@ if arch == 'x86_64'
     'IntelGpio': ['device', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'LpssI2c': ['device', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'I2cHid': ['device', 'i2c', 'gpio', 'hid', 'acpi', 'power', 'service_registry', 'logger'],
+    'IntelAudio': ['device', 'audio', 'gpio', 'acpi', 'service_registry', 'logger'],
   }
-  program_libraries += {'AmdMp2': ['pci'], 'LpssI2c': ['pci']}
-  service_programs += ['AmdGpio', 'AmdMp2', 'IntelGpio', 'LpssI2c', 'I2cHid']
+  program_libraries += {'AmdMp2': ['pci'], 'LpssI2c': ['pci'], 'IntelAudio': ['pci']}
+  service_programs += ['AmdGpio', 'AmdMp2', 'IntelGpio', 'LpssI2c', 'I2cHid', 'IntelAudio']
   package_manifests += files(
     'amdgpio/amdgpio.json',
     'amdmp2/amdmp2.json',
     'intelgpio/intelgpio.json',
     'lpssi2c/lpssi2c.json',
     'i2chid/i2chid.json',
+    'intelaudio/intelaudio.json',
   )
 
   # Mesa's headers for a native GPU context's protocol, which drivers include rather than copy so

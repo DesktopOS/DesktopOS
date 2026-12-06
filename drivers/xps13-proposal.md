@@ -9,7 +9,7 @@ driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, H
 hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
 running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
 the GPU (G7), and video decoding through Intel's media driver (G8). S1's suspend to idle
-is built and untried there; the rest is a plan.
+and the speakers (A3-A5) are built and untried there; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -318,20 +318,23 @@ other's firmware, so the Acpi service should own `_RST`.
 ## Sound
 
 The HP's parity is playback through the speakers and HDMI/DP; the Audio service records
-nothing yet. Here that takes the whole SOF stack: Intel's signed DSP firmware
+nothing yet. Linux plays through the whole SOF stack: Intel's signed DSP firmware
 (`sof-ipc4/wcl/sof-wcl.ri` and a module library), topologies, SoundWire, the CS42L43
 and the two CS35L56 amplifiers with their firmware, tuning files and the calibration
-UEFI variable. Linux's SOF and SoundWire code is "GPL-2.0-only OR BSD-3-Clause" and can
-be ported; every Cirrus driver is GPL-only and must be reimplemented. HDMI/DP audio
-needs the display driver as well.
+UEFI variable. Playback needs no DSP: with the controller's processing pipe off, a host
+stream feeds the SoundWire link directly, as SOF's DSPless mode has it, so the speakers
+need A3-A5 alone ([intelaudio/README.md](intelaudio/README.md#without-the-dsp)). Linux's
+SOF and SoundWire code is "GPL-2.0-only OR BSD-3-Clause" and can be ported; every Cirrus
+driver is GPL-only and must be reimplemented. HDMI/DP audio needs the display driver as
+well.
 
 | Phase | Work | Size |
 |---|---|---|
-| A1 | SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox | L |
-| A2 | Topology parsing and pipelines, testable on the build machine against the three topologies | L |
-| A3 | SoundWire: link power, the Cadence manager, enumeration, streams | L-XL |
-| A4 | CS42L43: clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller | M-L |
-| A5 | CS35L56 x2: firmware and tuning loader, calibration, wake and hibernate. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept | L |
+| A1 | SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. Not needed for playback; only if DSP processing or the microphones' pipelines are wanted | L |
+| A2 | Topology parsing and pipelines, testable on the build machine against the three topologies. As A1 | L |
+| A3 | Built 2026-12-05, untried on the laptop: link power, the Cadence manager as the only one, polled, enumeration, one stream | L-XL |
+| A4 | Built 2026-12-05, untried: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller | M-L |
+| A5 | Built 2026-12-05, untried: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They do not hibernate | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |
 
 A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a
@@ -351,8 +354,7 @@ USB-C adapter on both laptops in the meantime.
 4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
 5. **GPU acceleration** (G5-G7), the longest piece; G5a-G6 work.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
-7. **Sound** (A1-A5), starting with an A1 spike since the DSP boot gates everything
-   after it.
+7. **Sound** (A3-A5), built without the DSP, which A1 would have brought up first.
 8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
 9. **The touchscreen.**
 

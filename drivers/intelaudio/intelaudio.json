@@ -1,0 +1,9 @@
+{
+  "program": "IntelAudio",
+  "services": ["driver.intel-audio"],
+  "uses": ["devices:firmware", "devices:gpio"],
+  "devices": ["pci:8086:4d28"],
+  "class": "audio-output",
+  "dma": 131072,
+  "priority": "high"
+}
