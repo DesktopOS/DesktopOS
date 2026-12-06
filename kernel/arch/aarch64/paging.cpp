@@ -132,6 +132,14 @@ bool Pte::install(Pte expected, Pte pte) {
   return true;
 }
 
+// What a TLBI by address takes: the page number in bits 43:0. Masked because a kernel address's
+// high bits would otherwise fill bits 47:44, where a processor with FEAT_TTL expects the entry's
+// granule and level, and one told the wrong ones need not invalidate anything.
+static constexpr uint64_t tlbiPage(uintptr_t address) {
+  return (address >> 12) & ((uint64_t{1} << 44) - 1);
+}
+static_assert(tlbiPage(0xffffffff80001000) == 0xffffff80001);
+
 // TLBI's inner-shareable variants broadcast to every processor in hardware, so there is no
 // equivalent of the x86-64 shootdown IPI here.
 //
@@ -141,7 +149,7 @@ void invalidateTlb(void *address) {
     asm volatile("dsb ishst\n"
                  "tlbi vaae1is, %0\n"
                  "dsb ish\n"
-                 "isb" ::"r"(reinterpret_cast<uintptr_t>(address) >> 12)
+                 "isb" ::"r"(tlbiPage(reinterpret_cast<uintptr_t>(address)))
                  : "memory");
     return;
   }
@@ -171,7 +179,7 @@ void invalidateTlbRange(void *address, size_t pages) {
 
   for (size_t i = 0; i < pages; ++i) {
     asm volatile(
-        "tlbi vaae1is, %0" ::"r"((reinterpret_cast<uintptr_t>(address) + i * kPageSize) >> 12));
+        "tlbi vaae1is, %0" ::"r"(tlbiPage(reinterpret_cast<uintptr_t>(address) + i * kPageSize)));
   }
 
   asm volatile("dsb ish\n"
@@ -185,7 +193,7 @@ void dropStaleTranslation(void *address) {
   asm volatile("dsb nshst\n"
                "tlbi vaae1, %0\n"
                "dsb nsh\n"
-               "isb" ::"r"(reinterpret_cast<uintptr_t>(address) >> 12)
+               "isb" ::"r"(tlbiPage(reinterpret_cast<uintptr_t>(address)))
                : "memory");
 }
 
@@ -210,7 +218,7 @@ void invalidateTlbPages(const uintptr_t *pages, size_t count) {
   asm volatile("dsb ishst" ::: "memory");
 
   for (size_t i = 0; i < count; ++i) {
-    asm volatile("tlbi vaae1is, %0" ::"r"(pages[i] >> 12));
+    asm volatile("tlbi vaae1is, %0" ::"r"(tlbiPage(pages[i])));
   }
 
   asm volatile("dsb ish\n"
