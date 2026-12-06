@@ -156,6 +156,28 @@ bool gpioPins(std::span<const uint8_t> resources, std::string &controller,
   return false;
 }
 
+// An absolute namespace path as the ACPI service names devices: each segment four characters,
+// padded with underscores, as AML stores them, so "\\_SB.GPI4" is "\\_SB_.GPI4". Empty for a
+// relative path or a segment longer than four.
+std::string canonicalPath(const std::string &path) {
+  if (!path.starts_with('\\'))
+    return {};
+  std::string canonical = "\\";
+  size_t at = 1;
+  while (at <= path.size()) {
+    auto end = std::min(path.find('.', at), path.size());
+    auto segment = path.substr(at, end - at);
+    if (segment.empty() || segment.size() > 4)
+      return {};
+    segment.resize(4, '_');
+    if (canonical.size() > 1)
+      canonical += '.';
+    canonical += segment;
+    at = end + 1;
+  }
+  return canonical;
+}
+
 struct BoundDevice {
   explicit BoundDevice(base::Executor &executor)
       : executor(executor), controls(executor), resumed(executor), streamStarted(executor),
@@ -427,9 +449,10 @@ struct BoundDevice {
     std::vector<uint16_t> pins;
     require(gpioPins(std::span(buffer.begin(), buffer.size()), controller, pins),
             "the codec's function describes no speaker ID pins");
-    // GPIO controllers are known by their absolute paths, which this machine's resource names.
-    require(controller.starts_with('\\'),
-            "the speaker ID's GPIO controller is not an absolute path");
+    // GPIO controllers are known by their absolute paths, which this machine's resource gives
+    // without the padding.
+    controller = canonicalPath(controller);
+    require(!controller.empty(), "the speaker ID's GPIO controller is not an absolute path");
     auto channel =
         co_await drivers::openByFirmwareName(executor, "gpio", controller, kGpioPatience);
     require(channel.valid(), "the speaker ID's GPIO controller has no driver");
