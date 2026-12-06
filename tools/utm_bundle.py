@@ -119,16 +119,20 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
                 "NativeResolution": True,
             }
         ],
+        # UTM reads an interface for every drive, though it attaches only disks and CDs by theirs: without one it
+        # refuses the whole configuration as one it cannot import.
         "Drive": [
             {
                 "ImageName": KERNEL,
                 "ImageType": "LinuxKernel",
+                "Interface": "None",
                 "Identifier": drive_identifier(name, "kernel"),
                 "ReadOnly": True,
             },
             {
                 "ImageName": INITRD,
                 "ImageType": "LinuxInitrd",
+                "Interface": "None",
                 "Identifier": drive_identifier(name, "initrd"),
                 "ReadOnly": True,
             },
