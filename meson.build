@@ -3228,13 +3228,17 @@ if machine == 'pc'
     'usb-storage,id=stick,bus=xhci.0,port=5,drive=stick,bootindex=0',
   ]
 
-  # One disk holding everything, as a virtual machine is given (see Desktop.disk below), which the
-  # firmware boots. It passes discards on, as the data volume's drive does.
+  # A virtual machine's two disks (see System.disk and User.disk below): the system disk, which the
+  # firmware boots, and the user disk. Both pass discards on, as the data volume's drive does.
   qemu_disk_storage_args = [
     '-drive',
-    'if=none,format=raw,id=disk0,discard=unmap,file=Desktop.disk',
+    'if=none,format=raw,id=disk0,discard=unmap,file=System.disk',
     '-device',
     'virtio-blk-pci,drive=disk0,bootindex=0',
+    '-drive',
+    'if=none,format=raw,id=disk1,discard=unmap,file=User.disk',
+    '-device',
+    'virtio-blk-pci,drive=disk1',
   ]
 
   # The RAM disk boot disk alone: the volumes are in memory, so no other drive is attached.
@@ -3389,12 +3393,16 @@ else
     'ide-hd,drive=data0,bus=ahci.2',
   ]
 
-  # The one disk, as on the PC; QEMU still passes the kernel and archive.
+  # The two disks, as on the PC; QEMU still passes the kernel and archive.
   qemu_disk_storage_args = [
     '-drive',
-    'if=none,format=raw,id=disk0,discard=unmap,file=Desktop.disk',
+    'if=none,format=raw,id=disk0,discard=unmap,file=System.disk',
     '-device',
     'virtio-blk-device,drive=disk0',
+    '-drive',
+    'if=none,format=raw,id=disk1,discard=unmap,file=User.disk',
+    '-device',
+    'virtio-blk-device,drive=disk1',
   ]
 
   # The PC's two networks, the virtio one on this board's transport.
@@ -3479,7 +3487,7 @@ if qemu.found()
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_hardware_arguments,
       build_by_default: true,
     ),
-    # The virtio device set with the one disk, as a virtual machine is given. See tools/run.py's
+    # The virtio device set with the two disks a virtual machine is given. See tools/run.py's
     # --disk.
     custom_target(
       'qemu-command-disk.txt',
@@ -3819,7 +3827,34 @@ foreach mode : build_modes
       ],
       build_by_default: false,
     )
-    disk_image = usb_image
+
+    # A virtual machine's system disk: the EFI system partition its firmware boots, as on the stick,
+    # then the system volume's slot.
+    system_disk = custom_target(
+      mode + '-System.disk',
+      output: [mode + '-System.disk', mode + '-System.disk.map.json'],
+      input: [efi_loader, kernel_image, boot_archive, desktop_image],
+      depend_files: mkimage_sources + mkdisk_source,
+      command: [
+        mkdiskimage_tool,
+        '--output',
+        '@OUTPUT0@',
+        '--map',
+        '@OUTPUT1@',
+        '--entry',
+        '/EFI/BOOT/BOOTX64.EFI',
+        '@INPUT0@',
+        '--entry',
+        '/EFI/BOOT/Kernel',
+        '@INPUT1@',
+        '--entry',
+        '/EFI/BOOT/Boot.img',
+        '@INPUT2@',
+        '--volume',
+        '@INPUT3@',
+      ],
+      build_by_default: false,
+    )
 
     alias_target(
       mode + '-usb',
@@ -3995,13 +4030,12 @@ foreach mode : build_modes
       ),
     )
   else
-    # The virt board's one disk, made as the PC's stick is: a boot partition holding the kernel and
-    # archive, as Boot.disk does, though QEMU is given them directly, then the system volume's slot
-    # and the data volume, whose partition takes the rest of a larger disk at its first boot.
-    disk_image = custom_target(
-      mode + '-Desktop.disk',
-      output: [mode + '-Desktop.disk', mode + '-Desktop.disk.map.json'],
-      input: [arm64_image, boot_archive, desktop_image, data_image],
+    # A virtual machine's system disk: a boot partition holding the kernel and archive, as Boot.disk
+    # does, though QEMU is given them directly, then the system volume's slot.
+    system_disk = custom_target(
+      mode + '-System.disk',
+      output: [mode + '-System.disk', mode + '-System.disk.map.json'],
+      input: [arm64_image, boot_archive, desktop_image],
       depend_files: mkimage_sources + mkdisk_source,
       command: [
         mkdiskimage_tool,
@@ -4017,24 +4051,47 @@ foreach mode : build_modes
         '@INPUT1@',
         '--volume',
         '@INPUT2@',
-        '--volume',
-        '@INPUT3@',
-        '--first-boot',
       ],
       build_by_default: false,
     )
   endif
 
-  # The one disk a virtual machine is given, which the release packages and tools/run.py --disk
-  # boots: Desktop.usb on the PC, and the image above on the virt board. Staged as a volume, since
-  # the machine writes to it, so it is made again only when the build makes a new one, which a
-  # change to the system volume does.
+  # A virtual machine's user disk, beside its system disk: the data volume alone, on a GPT disk of
+  # its own, whose partition takes the rest of a larger disk at its first boot
+  # (services/storage.md#a-first-boot). Its serial, USER, gives it a GUID other than the system
+  # disk's.
+  user_disk = custom_target(
+    mode + '-User.disk',
+    output: [mode + '-User.disk', mode + '-User.disk.map.json'],
+    input: data_image,
+    depend_files: mkimage_sources + mkdisk_source,
+    command: [
+      mkdiskimage_tool,
+      '--output',
+      '@OUTPUT0@',
+      '--map',
+      '@OUTPUT1@',
+      '--no-esp',
+      '--disk-serial',
+      '55534552',
+      '--volume',
+      '@INPUT@',
+      '--first-boot',
+    ],
+    build_by_default: false,
+  )
+
+  # The two disks a virtual machine is given, which the release packages and tools/run.py --disk
+  # boots. The system disk is staged as a product, so a change to the system replaces it, as a
+  # release replaces a virtual machine's. The user disk is staged as a volume, since the machine
+  # writes to it, so it is made again only when the build makes a new one, which only a change to
+  # the data volume's own inputs does, and a new system keeps /User.
   alias_target(
     mode + '-disk',
     custom_target(
       mode + '-disk.stamp',
       output: mode + '-disk.stamp',
-      input: disk_image[0],
+      input: [system_disk[0], user_disk[0]],
       command: [
         stage_tool,
         '--directory',
@@ -4043,8 +4100,10 @@ foreach mode : build_modes
         meson.current_build_dir() / mode + '-disk.json',
         '--stamp',
         '@OUTPUT@',
+        '--product',
+        'System.disk=@INPUT0@',
         '--volume',
-        'Desktop.disk=@INPUT0@',
+        'User.disk=@INPUT1@',
       ],
       build_always_stale: true,
       build_by_default: false,

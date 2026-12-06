@@ -31677,16 +31677,14 @@ static int useVolumeClaim() {
   return failures;
 }
 
-// A disk image the machine boots from whole, as tools/run.py --disk and the release images are,
-// once it has booted: its data partition took the rest of the disk and its volume the whole
-// partition and an identity of its own (services/storage.md#a-first-boot). Every boot finds the
-// same, so a run that kept the disk checks it again. tools/run.py --disk asks for this with
-// firstboottest=1; without it nothing is checked, since a disk laid out by hand need not end with
-// its user volume.
+// A disk image's data volume, as tools/run.py --disk and the release images give a machine, once it
+// has booted: its partition took the rest of its disk and its volume the whole partition and an
+// identity of its own (services/storage.md#a-first-boot). Every boot finds the same, so a run that
+// kept the disk checks it again. tools/run.py --disk asks for this with firstboottest=1; without it
+// nothing is checked, since a disk laid out by hand need not end with its user volume.
 static desktop::base::Async<int> checkFirstBoot(desktop::base::Executor &executor,
                                                 desktop::rpc::VolumeRegistry::Client &volumes,
-                                                desktop::rpc::DeviceRegistry::Client &devices,
-                                                desktop::rpc::Vfs::Client &vfs) {
+                                                desktop::rpc::DeviceRegistry::Client &devices) {
   constexpr const char *kFirstBootGuid = "7b1b55ce-913a-474c-b991-946c57f7f26e";
   constexpr uint64_t kAlignment = 1024 * 1024;
   constexpr uint32_t kVolumeBlock = 4096;
@@ -31706,33 +31704,19 @@ static desktop::base::Async<int> checkFirstBoot(desktop::base::Executor &executo
     ++failures;
   }
 
-  // The user volume's partition is on the disk the system volume's is.
-  std::string system;
-  auto mounted = co_await vfs.mountsRequest().send();
-  if (mounted.ok()) {
-    for (auto mount : mounted.results().getMounts()) {
-      if (std::string_view(mount.getTarget().cStr()) == "/Desktop") {
-        system = mount.getSource().cStr();
-      }
-    }
-  }
+  // The user volume's partition is in a GUID partition table, on a disk that is not a RAM disk.
   auto dataRequest = volumes.describeRequest();
   dataRequest.setName(testDataSource.c_str());
   auto data = co_await dataRequest.send();
-  auto systemRequest = volumes.describeRequest();
-  systemRequest.setName(system.c_str());
-  auto own = co_await systemRequest.send();
-  if (!data.ok() || !own.ok()) {
-    debugf("  describing %s and the system volume's partition, \"%s\", failed with %ld and %ld.\n",
-           testDataSource.c_str(), system.c_str(), static_cast<long>(data.status()),
-           static_cast<long>(own.status()));
+  if (!data.ok()) {
+    debugf("  describing %s failed with %ld.\n", testDataSource.c_str(),
+           static_cast<long>(data.status()));
     co_return failures + 1;
   }
   auto place = data.results().getDescription();
   std::string diskName = place.getDisk().cStr();
-  if ((diskName != own.results().getDescription().getDisk().cStr()) ||
-      (place.getScheme() != ::Scheme::GPT) || (place.getMedium() == ::Medium::MEMORY)) {
-    debugf("  %s is not a GUID partition on the system volume's disk.\n", testDataSource.c_str());
+  if ((place.getScheme() != ::Scheme::GPT) || (place.getMedium() == ::Medium::MEMORY)) {
+    debugf("  %s is not a GUID partition of a disk.\n", testDataSource.c_str());
     co_return failures + 1;
   }
   if (std::string_view(place.getUniqueGuid().cStr()) == kFirstBootGuid) {
@@ -31832,8 +31816,8 @@ static desktop::base::Async<int> checkFirstBoot(desktop::base::Executor &executo
 static desktop::base::Task firstBootCaller(desktop::base::Executor &executor,
                                            desktop::rpc::VolumeRegistry::Client &volumes,
                                            desktop::rpc::DeviceRegistry::Client &devices,
-                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
-  failures += co_await checkFirstBoot(executor, volumes, devices, vfs);
+                                           int &failures) {
+  failures += co_await checkFirstBoot(executor, volumes, devices);
   executor.stop();
 }
 
@@ -31846,11 +31830,9 @@ static int useFirstBoot() {
 
   desktop::base::Channel volumesChannel;
   desktop::base::Channel devicesChannel;
-  desktop::base::Channel vfsChannel;
   if (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess ||
-      openService("devices", devicesChannel) != desktop::SystemCallError::kSuccess ||
-      openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) {
-    debugf("  opening \"volumes\", \"devices\" or \"vfs\" failed.\n");
+      openService("devices", devicesChannel) != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"volumes\" or \"devices\" failed.\n");
     return 1;
   }
 
@@ -31866,19 +31848,14 @@ static int useFirstBoot() {
   desktop::base::rpc::Client devicesTransport(executor, std::move(devicesChannel),
                                               desktop::rpc::DeviceRegistry::kInterfaceId);
   desktop::rpc::DeviceRegistry::Client devices(devicesTransport);
-  desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
-                                          desktop::rpc::Vfs::kInterfaceId);
-  desktop::rpc::Vfs::Client vfs(vfsTransport);
 
   volumesTransport.start();
   devicesTransport.start();
-  vfsTransport.start();
-  executor.spawn(firstBootCaller(executor, volumes, devices, vfs, failures));
+  executor.spawn(firstBootCaller(executor, volumes, devices, failures));
   executor.run();
 
   volumesTransport.close();
   devicesTransport.close();
-  vfsTransport.close();
   return failures;
 }
 

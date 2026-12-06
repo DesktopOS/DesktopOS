@@ -536,7 +536,7 @@ address in `x0`.
 
 QEMU `virt` is given the image and the archive directly with `-kernel` and
 `-initrd`. The boot disk carries the same two files, as does the boot partition of
-`Desktop.disk`, the one disk `tools/run.py --disk` gives it, but the board reads
+`System.disk`, the system disk `tools/run.py --disk` gives it, but the board reads
 nothing off a disk.
 
 `machine/qemuarm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and

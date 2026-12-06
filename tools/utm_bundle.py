@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Write a UTM virtual machine that boots DesktopOS on the arm64 virt board: a .utm bundle UTM opens with a double
-click, holding config.plist and, in Data/, the kernel, the boot archive and the disk.
+click, holding config.plist and, in Data/, the kernel, the boot archive and the two disks: the system disk, which a
+release replaces, and the user disk, which holds the data volume and is kept.
 
-    tools/utm_bundle.py --output DesktopOS.utm --kernel Kernel.img --initrd Boot.img --disk DesktopOS.qcow2
+    tools/utm_bundle.py --output DesktopOS.utm --kernel Kernel.img --initrd Boot.img \\
+        --system-disk System.qcow2 --user-disk User.qcow2
 
 The configuration is UTM's QEMU backend at configuration version 4, the format of UTM 5.0, in the keys and values its
 Configuration/UTMQemuConfiguration*.swift read. Its devices are the build's virtio device set (qemu-command-disk.txt):
 the transport is virtio-mmio throughout, display included, so nothing needs message interrupts, which QEMU's virt
 board offers PCI devices under HVF only through a GICv2m frame UTM's machine options do not ask for. UTM adds a device
-for each drive with an interface, display and network adapter, so the disk is given no interface and its device, the
-keyboard, the tablet and the entropy device are additional arguments. USB is off, so UTM adds no USB tablet. The sound
-device is UTM's, on virtio-mmio too, with one stream for playback.
+for each drive with an interface, display and network adapter, so the disks are given no interface and their devices,
+the keyboard, the tablet and the entropy device are additional arguments. USB is off, so UTM adds no USB tablet. The
+sound device is UTM's, on virtio-mmio too, with one stream for playback.
 
 The display is the plain virtio GPU; the guest draws its desktop with the CPU. Venus on a Mac is the development
 runtime's (tools/utm/README.md), which runs UTM's QEMU without UTM.app.
@@ -32,7 +34,8 @@ import uuid
 # The files in the bundle's Data directory.
 KERNEL = "Kernel.img"
 INITRD = "Boot.img"
-DISK = "DesktopOS.qcow2"
+SYSTEM_DISK = "System.qcow2"
+USER_DISK = "User.qcow2"
 
 # The configuration version UTM 5.0 writes and reads (UTMQemuConfiguration's currentVersion and oldestVersion).
 CONFIGURATION_VERSION = 4
@@ -58,7 +61,8 @@ def drive_identifier(name: str, role: str) -> str:
 
 def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEFAULT_PROCESSORS) -> dict:
     """The bundle's config.plist, as a dictionary, for a machine named `name`."""
-    disk = drive_identifier(name, "disk")
+    system = drive_identifier(name, "system")
+    user = drive_identifier(name, "user")
     return {
         "Backend": "QEMU",
         "ConfigurationVersion": CONFIGURATION_VERSION,
@@ -97,7 +101,9 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
                 "-device",
                 "virtio-rng-device",
                 "-device",
-                f"virtio-blk-device,drive=drive{disk}",
+                f"virtio-blk-device,drive=drive{system}",
+                "-device",
+                f"virtio-blk-device,drive=drive{user}",
                 "-device",
                 "virtio-keyboard-device",
                 "-device",
@@ -141,11 +147,19 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
                 "ReadOnly": True,
             },
             {
-                "ImageName": DISK,
+                "ImageName": SYSTEM_DISK,
                 "ImageType": "Disk",
                 "Interface": "None",
                 "InterfaceVersion": 1,
-                "Identifier": disk,
+                "Identifier": system,
+                "ReadOnly": False,
+            },
+            {
+                "ImageName": USER_DISK,
+                "ImageType": "Disk",
+                "Interface": "None",
+                "InterfaceVersion": 1,
+                "Identifier": user,
                 "ReadOnly": False,
             },
         ],
@@ -175,7 +189,8 @@ def main() -> int:
     parser.add_argument("--name", default="DesktopOS", help="the machine's name in UTM (default: %(default)s)")
     parser.add_argument("--kernel", required=True, help="the kernel image, Kernel.img")
     parser.add_argument("--initrd", required=True, help="the boot archive, Boot.img")
-    parser.add_argument("--disk", required=True, help="the disk, a qcow2 image of Desktop.disk")
+    parser.add_argument("--system-disk", required=True, help="the system disk, a qcow2 image of System.disk")
+    parser.add_argument("--user-disk", required=True, help="the user disk, a qcow2 image of User.disk")
     parser.add_argument("--memory", type=int, default=DEFAULT_MEMORY, help="MiB (default: %(default)s)")
     parser.add_argument("--processors", type=int, default=DEFAULT_PROCESSORS, help="(default: %(default)s)")
     options = parser.parse_args()
@@ -189,7 +204,12 @@ def main() -> int:
     os.makedirs(data)
     with open(os.path.join(options.output, "config.plist"), "wb") as writer:
         writer.write(plist(options.name, options.memory, options.processors))
-    for source, name in ((options.kernel, KERNEL), (options.initrd, INITRD), (options.disk, DISK)):
+    for source, name in (
+        (options.kernel, KERNEL),
+        (options.initrd, INITRD),
+        (options.system_disk, SYSTEM_DISK),
+        (options.user_disk, USER_DISK),
+    ):
         shutil.copyfile(source, os.path.join(data, name))
     return 0
 

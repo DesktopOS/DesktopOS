@@ -11,6 +11,12 @@ is a disk with one partition at an offset, so the volume inside it is copied.
         --entry /EFI/BOOT/Kernel kernel/Kernel \\
         --volume Desktop.img --volume Data.img
 
+With --no-esp, the disk holds only its volumes, as a virtual machine's disk for
+its data volume does beside the one it boots:
+
+    tools/mkdiskimage.py --output User.disk --no-esp --disk-serial 55534552 \\
+        --volume Data.img --first-boot
+
 A sealed volume, which is only as large as what it holds, is given a partition of
 --slot-size so that a later build's fits in the same place. Writes a JSON
 description of the layout beside the image, which tools/deploy.py uses to rewrite a
@@ -130,9 +136,19 @@ def main() -> int:
         default=DEFAULT_SLOT_SIZE,
         help="the partition each sealed volume is given, which has to hold it (default: %(default)d)",
     )
+    parser.add_argument(
+        "--no-esp",
+        action="store_true",
+        help="give the disk no EFI system partition, so that it holds only its volumes and boots nothing",
+    )
     parser.add_argument("--esp-size", type=int, default=DEFAULT_ESP_SIZE, help="(default: %(default)d)")
     parser.add_argument("--esp-label", default="BOOT")
     parser.add_argument("--esp-serial", default="424f4f54", help="(default: %(default)s, which is BOOT)")
+    parser.add_argument(
+        "--disk-serial",
+        help="the serial the disk's GUID derives from (default: --esp-serial). Two disks one machine is given each need"
+        " their own",
+    )
     parser.add_argument(
         "--extra-esp",
         nargs=2,
@@ -148,6 +164,9 @@ def main() -> int:
     if options.esp_size % ALIGNMENT or options.slot_size % ALIGNMENT:
         sys.stderr.write(f"mkdiskimage: the EFI system partition and slots must be multiples of {ALIGNMENT} bytes\n")
         return 1
+    if options.no_esp and (options.entry or options.extra_esp):
+        sys.stderr.write("mkdiskimage: --entry and --extra-esp need the EFI system partition --no-esp leaves out\n")
+        return 1
 
     volumes = [Volume_(path, options.volume_offset) for path in options.volume]
     for volume in volumes:
@@ -157,31 +176,34 @@ def main() -> int:
             )
             return 1
 
-    # The EFI system partition first: firmware boots the disk, and tools expect the boot partition first.
+    # The EFI system partition first, unless the disk has none: firmware boots the disk, and tools expect the boot
+    # partition first.
     layout = []
+    partitions = []
     at = ALIGNMENT
-    partitions = [
-        Partition(
-            at // SECTOR_SIZE,
-            options.esp_size // SECTOR_SIZE,
-            GPT_TYPE_ESP,
-            options.esp_label,
-            options.esp_serial,
-            bootable=True,
-            mbr_kind=PARTITION_TYPE_ESP,
+    if not options.no_esp:
+        partitions.append(
+            Partition(
+                at // SECTOR_SIZE,
+                options.esp_size // SECTOR_SIZE,
+                GPT_TYPE_ESP,
+                options.esp_label,
+                options.esp_serial,
+                bootable=True,
+                mbr_kind=PARTITION_TYPE_ESP,
+            )
         )
-    ]
-    layout.append(
-        {
-            "label": options.esp_label,
-            "kind": "esp",
-            "offset": at,
-            "size": options.esp_size,
-            "source": None,
-            "sourceOffset": 0,
-        }
-    )
-    at += options.esp_size
+        layout.append(
+            {
+                "label": options.esp_label,
+                "kind": "esp",
+                "offset": at,
+                "size": options.esp_size,
+                "source": None,
+                "sourceOffset": 0,
+            }
+        )
+        at += options.esp_size
 
     extra = []
     for label, serial in options.extra_esp:
@@ -196,6 +218,7 @@ def main() -> int:
         sys.stderr.write("mkdiskimage: --first-boot needs a writable volume last, with no empty partition after it\n")
         return 1
 
+    volume_layout = []
     for index, volume in enumerate(volumes):
         at = align(at)
         size = options.slot_size if volume.sealed else volume.size
@@ -211,7 +234,7 @@ def main() -> int:
                 unique=GPT_FIRST_BOOT if first_boot else None,
             )
         )
-        layout.append(
+        volume_layout.append(
             {
                 "label": volume.label,
                 "kind": "desktopfs",
@@ -222,6 +245,7 @@ def main() -> int:
                 "sourceOffset": volume.offset,
             }
         )
+        layout.append(volume_layout[-1])
         at += size
 
     for index, (name, size_text) in enumerate(options.empty):
@@ -233,7 +257,7 @@ def main() -> int:
 
     # Room after the last partition for the backup header and array, rounded up to a whole megabyte.
     size = align(at + GPT_RESERVED_SECTORS * SECTOR_SIZE + SECTOR_SIZE)
-    table = guid_partition_table(size // SECTOR_SIZE, partitions, options.esp_serial)
+    table = guid_partition_table(size // SECTOR_SIZE, partitions, options.disk_serial or options.esp_serial)
 
     directory = os.path.dirname(options.output)
     if directory:
@@ -246,16 +270,17 @@ def main() -> int:
             handle.seek(lba * SECTOR_SIZE)
             handle.write(data)
 
-    esp = Volume(options.output, ALIGNMENT, options.esp_label, options.esp_serial)
-    esp.format(options.esp_size // SECTOR_SIZE)
-    for image_path, source in options.entry:
-        with open(source, "rb") as handle:
-            esp.write(image_path, handle.read())
+    if not options.no_esp:
+        esp = Volume(options.output, ALIGNMENT, options.esp_label, options.esp_serial)
+        esp.format(options.esp_size // SECTOR_SIZE)
+        for image_path, source in options.entry:
+            with open(source, "rb") as handle:
+                esp.write(image_path, handle.read())
     for volume in extra:
         volume.format(options.esp_size // SECTOR_SIZE)
 
     with open(options.output, "r+b") as handle:
-        for volume, entry in zip(volumes, layout[1 + len(extra) :]):
+        for volume, entry in zip(volumes, volume_layout):
             with open(volume.path, "rb") as source:
                 source.seek(volume.offset)
                 handle.seek(entry["offset"])

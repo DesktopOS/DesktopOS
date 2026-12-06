@@ -11,16 +11,19 @@ packaged, and the release is refused if it finds anything. The release is:
 
     DesktopOS-<name>-x86_64.img.xz      the PC's boot stick, Desktop.usb: written to a USB stick, it boots a PC through
                                         its UEFI firmware, with Secure Boot off
-    DesktopOS-<name>-x86_64-vm.tar.xz   the same disk as a virtual machine's, DesktopOS.qcow2, and run.sh, which boots
-                                        it in QEMU with virtio devices
+    DesktopOS-<name>-x86_64-vm.tar.xz   a virtual machine's two disks, System.qcow2 and User.qcow2, and run.sh, which
+                                        boots them in QEMU with virtio devices
     DesktopOS-<name>-aarch64.zip        DesktopOS.utm, a virtual machine UTM opens on an Apple silicon Mac, and run.sh,
                                         which boots the same files in QEMU on the virt board
     SHA256SUMS
 
-Each disk's data volume takes the rest of the disk at its first boot (services/storage.md#a-first-boot): the stick it
-is written to, and the virtual machines' 64 GiB disks, which the qcow2 images hold sparsely.
+A virtual machine's system disk (System.disk) holds the boot partition and the system volume, and its user disk
+(User.disk) the data volume alone, so that a later release can replace the one and keep the other: each package's
+update.sh copies its system into an earlier copy of the machine and leaves that copy's user disk as it was. Each data
+volume takes the rest of its disk at its first boot (services/storage.md#a-first-boot): the stick it is written to,
+and the virtual machines' 64 GiB user disks, which the qcow2 images hold sparsely.
 
-The QEMU commands are the build's own for its one-disk virtio machine (qemu-command-disk.txt), with 4 GiB of memory,
+The QEMU commands are the build's own for its two-disk virtio machine (qemu-command-disk.txt), with 4 GiB of memory,
 without the display and stop-at-exit options tools/run.py uses, and with an accelerator chosen where the script runs:
 HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG. The x86_64 script takes the UEFI firmware QEMU
 installs with itself, as Homebrew's QEMU does, or else a Linux distribution's OVMF package at its usual path; only
@@ -59,15 +62,21 @@ from layout import OUT, ROOT, build_directory, target
 
 MODE = "production"
 
-# What each architecture's release is made from, by the name the build gives the mode's file. On the PC the virtual
-# machine's disk is the stick's.
-X86_64_DISK = "Desktop.usb"
+# What each architecture's release is made from, by the name the build gives the mode's file: the PC's stick, and each
+# virtual machine's two disks, the system disk a release replaces and the user disk, holding the data volume, that it
+# keeps.
+STICK = "Desktop.usb"
+SYSTEM_DISK = "System.disk"
+USER_DISK = "User.disk"
 AARCH64_KERNEL = "Kernel.img"
 AARCH64_INITRD = "Boot.img"
-AARCH64_DISK = "Desktop.disk"
 
-# A virtual machine's disk, as qemu-img sizes it, of which its data volume takes what the system does not at its first
-# boot; and the memory the scripts give the machine, in MiB.
+# The x86_64 virtual machine's disks in its folder; the aarch64 one's are in its UTM bundle (tools/utm_bundle.py).
+X86_64_SYSTEM = "System.qcow2"
+X86_64_USER = "User.qcow2"
+
+# A virtual machine's user disk, as qemu-img sizes it, all of which its data volume takes at its first boot; and the
+# memory the scripts give the machine, in MiB.
 VM_DISK_SIZE = "64G"
 VM_MEMORY = "4096"
 
@@ -189,22 +198,25 @@ def aarch64_script(build: str) -> str:
     command = replace_once(command, r"^host$", "@CPU@")
     command = replace_once(command, r"^Kernel\.img$", f"DesktopOS.utm/Data/{utm_bundle.KERNEL}")
     command = replace_once(command, r"^Boot\.img$", f"DesktopOS.utm/Data/{utm_bundle.INITRD}")
-    command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
+    command = replace_once(command, r"format=raw,(.*)file=System\.disk", r"format=qcow2,\1file=@SYSTEM@")
+    command = replace_once(command, r"format=raw,(.*)file=User\.disk", r"format=qcow2,\1file=@USER@")
     command += SOUND["aarch64"]
     return (
         "#!/bin/sh\n"
         "# Boots DesktopOS on QEMU's arm64 virt board, from the files of the UTM virtual machine beside this\n"
         "# script. Needs qemu-system-aarch64 on PATH, of a version whose virt board takes msi=gicv2m (QEMU 11.0\n"
-        "# or later). The console is this terminal; the desktop is QEMU's window. Its disk is the virtual\n"
-        "# machine's, so the two share one data volume; run one at a time.\n"
+        "# or later). The console is this terminal; the desktop is QEMU's window. Its disks are the virtual\n"
+        "# machine's, so the two share one data volume; run one at a time. update.sh moves a later release's\n"
+        "# system into an earlier copy, keeping the user disk.\n"
         "#\n"
         "#     ./run.sh [QEMU OPTION ...]     the options are added to QEMU's, such as -display none\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
-        f"disk=DesktopOS.utm/Data/{utm_bundle.DISK}\n"
+        f"system=DesktopOS.utm/Data/{utm_bundle.SYSTEM_DISK}\n"
+        f"user=DesktopOS.utm/Data/{utm_bundle.USER_DISK}\n"
         + accelerator("Darwin-arm64", "aarch64", choose_cpu=True)
         + "exec "
-        + shell_command(command, {"@ACCEL@": "accel", "@CPU@": "cpu", "@DISK@": "disk"})
+        + shell_command(command, {"@ACCEL@": "accel", "@CPU@": "cpu", "@SYSTEM@": "system", "@USER@": "user"})
         + ' "$@"\n'
     )
 
@@ -221,15 +233,17 @@ def x86_64_vm_script(build: str) -> str:
     command = [*built[: machine + 1], "-accel", "@ACCEL@", *built[machine + 1 :]]
     command = replace_once(command, r"file=[^,]*edk2-x86_64-code\.fd", "file=@CODE@")
     command = replace_once(command, r"file=Uefi-vars\.fd", "file=@VARS@")
-    command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
+    command = replace_once(command, r"format=raw,(.*)file=System\.disk", r"format=qcow2,\1file=@SYSTEM@")
+    command = replace_once(command, r"format=raw,(.*)file=User\.disk", r"format=qcow2,\1file=@USER@")
     command = replace_once(command, r"^virtio-gpu-pci\b.*", "@GPU@")
     command += SOUND["x86_64"]
     return (
         "#!/bin/sh\n"
-        "# Boots DesktopOS on a PC in QEMU, from DesktopOS.qcow2 beside this script, with virtio devices and UEFI\n"
-        "# firmware. Needs qemu-system-x86_64 on PATH and QEMU's edk2 firmware, which this looks for where QEMU\n"
-        "# keeps its data, or OVMF_CODE and OVMF_VARS naming the firmware and its variable store's template. The\n"
-        "# firmware's variables are kept beside the disk. The console is this terminal; the desktop is QEMU's window.\n"
+        "# Boots DesktopOS on a PC in QEMU, from System.qcow2 and User.qcow2 beside this script, with virtio\n"
+        "# devices and UEFI firmware. Needs qemu-system-x86_64 on PATH and QEMU's edk2 firmware, which this looks\n"
+        "# for where QEMU keeps its data, or OVMF_CODE and OVMF_VARS naming the firmware and its variable store's\n"
+        "# template. The firmware's variables are kept beside the disks. The console is this terminal; the desktop\n"
+        "# is QEMU's window. update.sh moves a later release's system into an earlier copy, keeping User.qcow2.\n"
         "#\n"
         "#     ./run.sh [--gpu | --no-gpu] [QEMU OPTION ...]     the options are added to QEMU's\n"
         "#\n"
@@ -245,7 +259,8 @@ def x86_64_vm_script(build: str) -> str:
         "# (honor-guest-pat), which needs Linux 6.16 and QEMU 11.0 or later, and says so where they are older.\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
-        f"disk=DesktopOS.qcow2\n"
+        f"system={X86_64_SYSTEM}\n"
+        f"user={X86_64_USER}\n"
         "gpu=auto\n"
         'case "${1:-}" in\n'
         "  --gpu) gpu=yes; shift ;;\n"
@@ -320,9 +335,99 @@ def x86_64_vm_script(build: str) -> str:
         + "fi\n"
         + "exec "
         + shell_command(
-            command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@DISK@": "disk", "@GPU@": "device"}
+            command,
+            {
+                "@ACCEL@": "accel",
+                "@CODE@": "code",
+                "@VARS@": "vars",
+                "@SYSTEM@": "system",
+                "@USER@": "user",
+                "@GPU@": "device",
+            },
         )
         + ' "$@"\n'
+    )
+
+
+# sh that replaces each of the files named in $names in the folder $to with this release's from $from, writing each
+# beside its old one first and renaming it into place, so that a copy cut short leaves the old file whole.
+REPLACE_FILES = 'for name in $names; do\n  cp "$from/$name" "$to/.$name.new"\n  mv "$to/.$name.new" "$to/$name"\ndone\n'
+
+
+def x86_64_update_script() -> str:
+    return (
+        "#!/bin/sh\n"
+        "# Updates an earlier copy of this virtual machine to this release: copies this release's system disk,\n"
+        f"# {X86_64_SYSTEM}, run.sh and this script into OLD, the earlier copy's folder, keeping its user disk,\n"
+        f"# {X86_64_USER}, which holds /User, and its firmware's variables. Stop the machine first.\n"
+        "#\n"
+        "#     ./update.sh OLD\n"
+        "set -e\n"
+        'if [ $# -ne 1 ]; then echo "usage: $0 OLD, the folder of the copy to update" >&2; exit 2; fi\n'
+        'here=$(cd "$(dirname "$0")" && pwd)\n'
+        'old=$(cd "$1" && pwd)\n'
+        f'if [ ! -f "$old/{X86_64_USER}" ]; then\n'
+        f'  echo "update.sh: $old has no {X86_64_USER}, which a release keeping /User on a disk of its own has." >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "$old" = "$here" ]; then echo "update.sh: $old is this release\'s own folder." >&2; exit 1; fi\n'
+        f'from=$here to=$old names="{X86_64_SYSTEM} run.sh update.sh"\n'
+        + REPLACE_FILES
+        + f'echo "Updated $old, whose {X86_64_USER} is as it was. Start it with $old/run.sh."\n'
+    )
+
+
+def aarch64_update_script() -> str:
+    data = "DesktopOS.utm/Data"
+    return (
+        "#!/bin/sh\n"
+        "# Updates an earlier copy of this virtual machine to this release: copies this release's kernel, boot\n"
+        f"# archive, system disk ({utm_bundle.SYSTEM_DISK}) and configuration into its UTM bundle, keeping its user\n"
+        f"# disk, {utm_bundle.USER_DISK}, which holds /User. Of its configuration it keeps its name, identity and\n"
+        "# icon in UTM, and its memory and processors. OLD is the earlier copy's folder, whose run.sh and\n"
+        "# update.sh are replaced too, or its DesktopOS.utm, wherever UTM keeps it (Show in Finder, in the\n"
+        "# machine's menu in UTM). Stop the machine first. Keeping the configuration needs plutil, which macOS\n"
+        "# has; elsewhere this release's replaces it whole.\n"
+        "#\n"
+        "#     ./update.sh OLD\n"
+        "set -e\n"
+        "if [ $# -ne 1 ]; then\n"
+        '  echo "usage: $0 OLD, the folder or DesktopOS.utm of the copy to update" >&2\n'
+        "  exit 2\n"
+        "fi\n"
+        'here=$(cd "$(dirname "$0")" && pwd)\n'
+        'case "${1%/}" in\n'
+        '  *.utm) bundle=$(cd "$1" && pwd) folder= ;;\n'
+        '  *) folder=$(cd "$1" && pwd); bundle=$folder/DesktopOS.utm ;;\n'
+        "esac\n"
+        f'if [ ! -f "$bundle/Data/{utm_bundle.USER_DISK}" ]; then\n'
+        f'  echo "update.sh: $bundle has no Data/{utm_bundle.USER_DISK}, which a release keeping /User on a disk'
+        ' of its own has." >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "$bundle" = "$here/DesktopOS.utm" ]; then\n'
+        '  echo "update.sh: $1 is this release\'s own." >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'config="$bundle/.config.plist.new"\n'
+        'cp "$here/DesktopOS.utm/config.plist" "$config"\n'
+        "if command -v plutil >/dev/null 2>&1; then\n"
+        '  information=$(plutil -extract Information xml1 -o - "$bundle/config.plist")\n'
+        '  plutil -replace Information -xml "$information" "$config"\n'
+        "  for key in System.MemorySize System.CPUCount; do\n"
+        '    if value=$(plutil -extract "$key" raw -o - "$bundle/config.plist" 2>/dev/null); then\n'
+        '      plutil -replace "$key" -integer "$value" "$config"\n'
+        "    fi\n"
+        "  done\n"
+        "fi\n"
+        f'from=$here/{data} to=$bundle/Data names="{utm_bundle.KERNEL} {utm_bundle.INITRD} {utm_bundle.SYSTEM_DISK}"\n'
+        + REPLACE_FILES
+        + 'mv "$config" "$bundle/config.plist"\n'
+        'if [ -n "$folder" ]; then\n'
+        '  from=$here to=$folder names="run.sh update.sh"\n'
+        + "".join("  " + line + "\n" for line in REPLACE_FILES.splitlines())
+        + "fi\n"
+        + f'echo "Updated $bundle, whose {utm_bundle.USER_DISK} is as it was."\n'
     )
 
 
@@ -336,10 +441,12 @@ def qemu_img(build: str) -> str:
     return found
 
 
-def make_qcow2(tool: str, source: str, destination: str) -> None:
-    """`source`, a raw disk, as a qcow2 image of VM_DISK_SIZE, which holds only the clusters the disk uses."""
+def make_qcow2(tool: str, source: str, destination: str, size: str | None = None) -> None:
+    """`source`, a raw disk, as a qcow2 image, which holds only the clusters the disk uses, of `size` if given and
+    otherwise of the disk's own."""
     subprocess.run([tool, "convert", "-q", "-f", "raw", "-O", "qcow2", source, destination], check=True)
-    subprocess.run([tool, "resize", "-q", "-f", "qcow2", destination, VM_DISK_SIZE], check=True)
+    if size:
+        subprocess.run([tool, "resize", "-q", "-f", "qcow2", destination, size], check=True)
 
 
 def compress(source: str, destination: str) -> None:
@@ -357,14 +464,17 @@ def tar_entry(name: str, size: int, executable: bool, when: int) -> tarfile.TarI
     return entry
 
 
-def package_tar(destination: str, folder: str, files: list[tuple[str, str]], script: str, when: int) -> None:
-    """An xz-compressed tar of `files`, (name, path) pairs, and run.sh, in a folder named `folder`."""
+def package_tar(
+    destination: str, folder: str, files: list[tuple[str, str]], scripts: dict[str, str], when: int
+) -> None:
+    """An xz-compressed tar of `files`, (name, path) pairs, and `scripts`, by name, in a folder named `folder`."""
     with (
         lzma.open(destination, "wb", preset=6) as compressed,
         tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive,
     ):
-        data = script.encode()
-        archive.addfile(tar_entry(f"{folder}/run.sh", len(data), True, when), io.BytesIO(data))
+        for name, script in scripts.items():
+            data = script.encode()
+            archive.addfile(tar_entry(f"{folder}/{name}", len(data), True, when), io.BytesIO(data))
         for name, path in files:
             with open(path, "rb") as source:
                 archive.addfile(tar_entry(f"{folder}/{name}", os.path.getsize(path), False, when), source)
@@ -382,14 +492,17 @@ def zip_entry(name: str, executable: bool, when: int) -> zipfile.ZipInfo:
     return entry
 
 
-def package_zip(destination: str, folder: str, entries: list[tuple[str, str | bytes]], script: str, when: int) -> None:
-    """A zip of `entries`, (name, path or contents) pairs, and run.sh, in a folder named `folder`, with an entry for
-    each directory, as the Finder's Archive Utility makes them."""
+def package_zip(
+    destination: str, folder: str, entries: list[tuple[str, str | bytes]], scripts: dict[str, str], when: int
+) -> None:
+    """A zip of `entries`, (name, path or contents) pairs, and `scripts`, by name, in a folder named `folder`, with an
+    entry for each directory, as the Finder's Archive Utility makes them."""
     with zipfile.ZipFile(destination, "w", compresslevel=9) as archive:
         directories = sorted({f"{folder}/{os.path.dirname(name)}/".replace("//", "/") for name, _ in entries})
         for directory in [f"{folder}/", *(each for each in directories if each != f"{folder}/")]:
             archive.writestr(zip_entry(directory, False, when), b"")
-        archive.writestr(zip_entry(f"{folder}/run.sh", True, when), script.encode())
+        for name, script in scripts.items():
+            archive.writestr(zip_entry(f"{folder}/{name}", True, when), script.encode())
         for name, content in entries:
             entry = zip_entry(f"{folder}/{name}", False, when)
             if isinstance(content, bytes):
@@ -418,28 +531,35 @@ def main() -> int:
     when = int(git("log", "-1", "--format=%ct", "HEAD"))
 
     if not options.no_build:
-        run.prepare(MODE, "x86_64", "Desktop.disk")
-        run.prepare(MODE, "aarch64", "Desktop.disk")
+        run.prepare(MODE, "x86_64", STICK)
+        for architecture in ("x86_64", "aarch64"):
+            run.prepare(MODE, architecture, SYSTEM_DISK)
     # The build reads only tracked files, but one that changed while it ran would not be the commit's.
     require_clean()
 
     x86_64 = build_directory("x86_64")
     aarch64 = build_directory("aarch64")
-    usb = os.path.join(x86_64, target(MODE, X86_64_DISK))
-    kernel, initrd, disk = (
-        os.path.join(aarch64, target(MODE, each)) for each in (AARCH64_KERNEL, AARCH64_INITRD, AARCH64_DISK)
+    stick = os.path.join(x86_64, target(MODE, STICK))
+    x86_64_system, x86_64_user = (os.path.join(x86_64, target(MODE, each)) for each in (SYSTEM_DISK, USER_DISK))
+    kernel, initrd, aarch64_system, aarch64_user = (
+        os.path.join(aarch64, target(MODE, each)) for each in (AARCH64_KERNEL, AARCH64_INITRD, SYSTEM_DISK, USER_DISK)
     )
-    missing = [path for path in (usb, kernel, initrd, disk) if not os.path.exists(path)]
+    media = [stick, x86_64_system, x86_64_user, kernel, initrd, aarch64_system, aarch64_user]
+    missing = [path for path in media if not os.path.exists(path)]
     if missing:
         raise SystemExit("release: the build has not made " + ", ".join(os.path.relpath(p, ROOT) for p in missing))
 
     machine = f"DesktopOS {name}"
     configuration = utm_bundle.plist(machine)
-    scripts = {"x86_64-vm/run.sh": x86_64_vm_script(x86_64), "aarch64/run.sh": aarch64_script(aarch64)}
+    scripts = {
+        "x86_64-vm": {"run.sh": x86_64_vm_script(x86_64), "update.sh": x86_64_update_script()},
+        "aarch64": {"run.sh": aarch64_script(aarch64), "update.sh": aarch64_update_script()},
+    }
     print("Checking the media for anything that names this machine.", flush=True)
     checks = releasecheck.rules()
-    found = releasecheck.check([usb, kernel, initrd, disk], checks)
-    for label, text in [*scripts.items(), ("DesktopOS.utm/config.plist", configuration.decode())]:
+    found = releasecheck.check(media, checks)
+    texts = [(f"{package}/{each}", text) for package, files in scripts.items() for each, text in files.items()]
+    for label, text in [*texts, ("DesktopOS.utm/config.plist", configuration.decode())]:
         releasecheck.scan(text.encode(), label, found, checks)
     if found:
         print("release: refused; these would be published:", file=sys.stderr)
@@ -456,27 +576,30 @@ def main() -> int:
     assets = [image + ".xz", vm + ".tar.xz", utm + ".zip"]
 
     print(f"Compressing {image}.", flush=True)
-    compress(usb, os.path.join(output, assets[0]))
+    compress(stick, os.path.join(output, assets[0]))
 
     tool = qemu_img(x86_64)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         print(f"Packaging {assets[1]}.", flush=True)
-        x86_64_qcow2 = os.path.join(scratch, "x86_64.qcow2")
-        make_qcow2(tool, usb, x86_64_qcow2)
-        package_tar(
-            os.path.join(output, assets[1]), vm, [("DesktopOS.qcow2", x86_64_qcow2)], scripts["x86_64-vm/run.sh"], when
-        )
+        disks = []
+        for source, disk, size in ((x86_64_system, X86_64_SYSTEM, None), (x86_64_user, X86_64_USER, VM_DISK_SIZE)):
+            make_qcow2(tool, source, os.path.join(scratch, "x86_64-" + disk), size)
+            disks.append((disk, os.path.join(scratch, "x86_64-" + disk)))
+        package_tar(os.path.join(output, assets[1]), vm, disks, scripts["x86_64-vm"], when)
 
         print(f"Packaging {assets[2]}.", flush=True)
-        aarch64_qcow2 = os.path.join(scratch, "aarch64.qcow2")
-        make_qcow2(tool, disk, aarch64_qcow2)
-        bundle = [
+        bundle: list[tuple[str, str | bytes]] = [
             ("DesktopOS.utm/config.plist", configuration),
             (f"DesktopOS.utm/Data/{utm_bundle.KERNEL}", kernel),
             (f"DesktopOS.utm/Data/{utm_bundle.INITRD}", initrd),
-            (f"DesktopOS.utm/Data/{utm_bundle.DISK}", aarch64_qcow2),
         ]
-        package_zip(os.path.join(output, assets[2]), utm, bundle, scripts["aarch64/run.sh"], when)
+        for source, disk, size in (
+            (aarch64_system, utm_bundle.SYSTEM_DISK, None),
+            (aarch64_user, utm_bundle.USER_DISK, VM_DISK_SIZE),
+        ):
+            make_qcow2(tool, source, os.path.join(scratch, "aarch64-" + disk), size)
+            bundle.append((f"DesktopOS.utm/Data/{disk}", os.path.join(scratch, "aarch64-" + disk)))
+        package_zip(os.path.join(output, assets[2]), utm, bundle, scripts["aarch64"], when)
 
     for asset in assets:
         if os.path.getsize(os.path.join(output, asset)) >= ASSET_LIMIT:

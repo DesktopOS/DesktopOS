@@ -494,6 +494,7 @@ public:
     std::vector<Mounts::Point> volumes;
     std::vector<UserCandidate> candidates;
     std::vector<::Medium> media;
+    std::vector<bool> gpt;
 
     // Whether another volume named here has the same label, which decides whether each says what
     // it is on. Asked only of those that share one, since answering costs a message each.
@@ -533,6 +534,7 @@ public:
           ((systemFound.medium == ::Medium::MEMORY) && (found.medium == ::Medium::MEMORY));
       candidates.push_back({found.identifier, found.marked, booted});
       media.push_back(found.medium);
+      gpt.push_back(found.gpt);
 
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
       volumes.back().formatName = found.formatName;
@@ -567,12 +569,12 @@ public:
       // a second volume with the same label does not confuse the link.
       auto &user = volumes[choice.index];
 
-      // A disk image's data volume, on the disk the system came from, booted for the first time:
-      // given an identity of its own before it is mounted, so copies of one image differ, and
-      // user= can name this one. Not one user= names, which would then be missing, nor a RAM
-      // disk's, which is gone when the machine stops. See services/storage.md#a-first-boot.
+      // A disk image's data volume, in a GUID partition table, booted for the first time: given
+      // an identity of its own before it is mounted, so copies of one image differ, and user= can
+      // name this one. Not one user= names, which would then be missing, nor a RAM disk's, which
+      // is gone when the machine stops. See services/storage.md#a-first-boot.
       if (!namedUser_ && !user.locked && !firstBootVolume_.empty() &&
-          (user.identifier == firstBootVolume_) && candidates[choice.index].booted &&
+          (user.identifier == firstBootVolume_) && gpt[choice.index] &&
           (media[choice.index] != ::Medium::MEMORY)) {
         auto renewed = co_await renewIdentity(user.source, user.format);
         if (!renewed.empty()) {
@@ -2022,6 +2024,9 @@ private:
     // Whether its partition is an EFI system partition.
     bool boot = false;
 
+    // Whether its partition is one a GUID partition table lists, as a disk image's is.
+    bool gpt = false;
+
     // Whether its format says it was made to hold a person's files; see Format::userVolume.
     bool marked = false;
 
@@ -2182,9 +2187,9 @@ private:
     auto description = described.results().getDescription();
     into.disk = description.getDisk().cStr();
     into.medium = description.getMedium();
-    into.boot = (description.getScheme() == ::Scheme::GPT)
-                    ? (std::string_view(description.getTypeGuid().cStr()) == kEspType)
-                    : (description.getMbrType() == kEspMbrType);
+    into.gpt = (description.getScheme() == ::Scheme::GPT);
+    into.boot = into.gpt ? (std::string_view(description.getTypeGuid().cStr()) == kEspType)
+                         : (description.getMbrType() == kEspMbrType);
     co_return true;
   }
 

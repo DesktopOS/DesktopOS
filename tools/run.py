@@ -403,12 +403,15 @@ def configured_trace(directory: str) -> str:
     return ""
 
 
-# The other boot media, by the file a run boots, and the target that builds and stages each. All but Desktop.disk are
+# The other boot media, by the file a run boots, and the target that builds and stages each. All but System.disk are
 # the PC's.
-MEDIUM_TARGETS = {"Desktop.usb": "usb", "RamDisk.disk": "ramdisk", "Netboot": "netboot", "Desktop.disk": "disk"}
+MEDIUM_TARGETS = {"Desktop.usb": "usb", "RamDisk.disk": "ramdisk", "Netboot": "netboot", "System.disk": "disk"}
 
-# How large --disk makes the disk by default: a virtual disk of this size, the data volume taking what the system does
-# not (services/storage.md#a-first-boot). The file is sparse, so it takes only what the guest writes.
+# The disk --disk gives the machine beside System.disk, which holds the data volume alone and is kept between runs.
+USER_DISK = "User.disk"
+
+# How large --disk makes the user disk by default: a virtual disk of this size, the data volume taking all of it but
+# the partition table (services/storage.md#a-first-boot). The file is sparse, so it takes only what the guest writes.
 DEFAULT_DISK_SIZE = "8G"
 
 
@@ -422,7 +425,7 @@ def parse_size(text: str) -> int:
 
 def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool = False) -> str:
     """Builds the mode's media, and `medium` if it is not among them, stages them in out/<arch>/<mode>, and returns
-    that directory. `fresh` stages a new data volume and Desktop.disk in place of those earlier runs wrote to."""
+    that directory. `fresh` stages a new data volume and user disk in place of those earlier runs wrote to."""
     directory = build_directory(architecture)
     output = output_directory(architecture, mode)
     with buildlock.locked(directory):
@@ -443,7 +446,7 @@ def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool
 
         # The suite plugs in a drive it expects to find as the build made it, and the data volume starts over when asked
         # to. Staging copies each again.
-        removed = (["UsbTest.img"] if mode == "test" else []) + (["Data.img", "Desktop.disk"] if fresh else [])
+        removed = (["UsbTest.img"] if mode == "test" else []) + (["Data.img", USER_DISK] if fresh else [])
         for name in removed:
             with suppress(FileNotFoundError):
                 os.remove(os.path.join(output, name))
@@ -1376,7 +1379,7 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
         "Desktop.usb": "qemu-command-usb.txt",
         "RamDisk.disk": "qemu-command-ramdisk.txt",
         "Netboot": "qemu-command-network.txt",
-        "Desktop.disk": "qemu-command-disk.txt",
+        "System.disk": "qemu-command-disk.txt",
     }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
     path = os.path.join(directory, name)
     if not os.path.exists(path):
@@ -2015,17 +2018,18 @@ def main() -> int:
     parser.add_argument(
         "--disk",
         action="store_true",
-        help="boot Desktop.disk, one virtio disk holding the boot partition, the system volume and the data volume, as"
-        " a virtual machine is given and the release packages. It is kept between runs, like the data volume, until"
-        " the build makes a new one or --fresh asks, and is first made --disk-size, whose rest the data volume takes at"
-        " its first boot (services/storage.md#a-first-boot)",
+        help="boot the two virtio disks a virtual machine is given and the release packages: System.disk, holding the"
+        " boot partition and the system volume, which each build replaces, and User.disk, holding the data volume,"
+        " which is kept between runs, like Data.img, until the build makes a new one or --fresh asks. User.disk is"
+        " first made --disk-size, whose rest the data volume takes at its first boot"
+        " (services/storage.md#a-first-boot)",
     )
     parser.add_argument(
         "--disk-size",
         type=parse_size,
         default=DEFAULT_DISK_SIZE,
         metavar="SIZE",
-        help="how large --disk makes a new disk, in QEMU's notation (default: %(default)s); a larger one is kept",
+        help="how large --disk makes a new user disk, in QEMU's notation (default: %(default)s); a larger one is kept",
     )
     parser.add_argument(
         "--ram-disk",
@@ -2148,18 +2152,18 @@ def main() -> int:
             ("Desktop.usb", arguments.usb_image),
             ("RamDisk.disk", arguments.ram_disk),
             ("Netboot", arguments.network or arguments.install),
-            ("Desktop.disk", arguments.disk),
+            ("System.disk", arguments.disk),
         )
         if chosen
     ]
-    if any(medium != "Desktop.disk" for medium in media) and arguments.architecture != "x86_64":
+    if any(medium != "System.disk" for medium in media) and arguments.architecture != "x86_64":
         raise SystemExit(
             "--usb-image, --ram-disk and --network are PC boot media; the virt board takes its kernel directly."
         )
     if len(media) > 1:
         raise SystemExit("--usb-image, --ram-disk, --network and --disk are different boot media; choose one.")
     if arguments.disk and arguments.hardware:
-        raise SystemExit("--disk is the virtio device set's one disk, so --hardware has nothing to change.")
+        raise SystemExit("--disk is the virtio device set's two disks, so --hardware has nothing to change.")
     if (arguments.ram_disk or arguments.network) and arguments.hardware:
         raise SystemExit("--ram-disk and --network attach no drives, so there is no storage for --hardware to change.")
 
@@ -2169,13 +2173,14 @@ def main() -> int:
         if arguments.build_only or arguments.fresh:
             raise SystemExit("--build-only and --fresh need the build, which --no-build leaves alone.")
         directory = output_directory(arguments.architecture, arguments.mode)
-        if not os.path.exists(os.path.join(directory, medium)):
-            raise SystemExit(os.path.join(directory, medium) + " is not there for --no-build to boot.")
+        for name in [medium] + ([USER_DISK] if medium == "System.disk" else []):
+            if not os.path.exists(os.path.join(directory, name)):
+                raise SystemExit(os.path.join(directory, name) + " is not there for --no-build to boot.")
     else:
         directory = prepare(arguments.mode, arguments.architecture, medium, arguments.fresh)
-    if medium == "Desktop.disk":
+    if medium == "System.disk":
         # Sparse, so the room costs nothing until the guest writes to it.
-        disk = os.path.join(directory, medium)
+        disk = os.path.join(directory, USER_DISK)
         if os.path.getsize(disk) < arguments.disk_size:
             os.truncate(disk, arguments.disk_size)
     if arguments.build_only:
@@ -2247,8 +2252,8 @@ def main() -> int:
         if drive := format_drive(command, make_format_disk(directory)):
             command = command[: command.index("-m")] + drive + command[command.index("-m") :]
             line = (line + f" formattest={FORMAT_PARTITION} replicatest={REPLICA_PARTITION}").strip()
-        # The one disk is a disk image after its first boot, which useFirstBoot checks.
-        if medium == "Desktop.disk":
+        # The user disk is a disk image after its first boot, which useFirstBoot checks.
+        if medium == "System.disk":
             line = (line + " firstboottest=1").strip()
     if arguments.install:
         line = (line + " installtest=write").strip()

@@ -1515,9 +1515,12 @@ than off a disk. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
 system partition and both volumes on one GPT disk, `Desktop.usb`, for a PC booting
 from a single stick; it gives the sealed system volume a partition larger than
 itself, so [tools/deploy.py](../tools/deploy.py) can write a later build's into it.
-The virt board's `Desktop.disk` is made the same way, its boot partition holding the
-kernel and archive QEMU is also given; on the PC, `Desktop.disk` is `Desktop.usb`.
-Either takes the rest of a larger disk at [its first boot](#a-first-boot). See
+A virtual machine is given two disks made the same way, so that a later release can
+replace its system and keep its data: `System.disk`, holding the boot partition and
+the system volume's slot, and `User.disk`, holding the data volume alone, in a GUID
+partition table with no boot partition. The virt board's boot partition holds the
+kernel and archive QEMU is also given. The stick's data volume and the user disk's
+take the rest of a larger disk at [its first boot](#a-first-boot). See
 [kernel/boot.md](../kernel/boot.md).
 
 ## Formatting a partition
@@ -1737,11 +1740,11 @@ was added, only when it makes a new image, which is when the image's own inputs 
 
 ### A first boot
 
-A disk image the system boots from whole is smaller than what it is written to, and every copy has
-the build's data volume under the build's identity: `Desktop.usb` on a stick, and `Desktop.disk`,
-which `tools/run.py --disk` boots as a virtual machine is given it. The first time the system boots
-from one, its data volume takes the rest of the disk and an identity of its own, before `/User` is
-mounted and without a restart:
+A disk image is smaller than what it is written to, and every copy has the build's data volume
+under the build's identity: `Desktop.usb` on a stick, and a virtual machine's `User.disk`, which
+`tools/run.py --disk` boots beside its `System.disk`, as the release packages them. The first time
+the system boots with one, its data volume takes the rest of the disk and an identity of its own,
+before `/User` is mounted and without a restart:
 
 1. **The partition.** The build gives the data volume's partition the unique GUID
    `7b1b55ce-913a-474c-b991-946c57f7f26e` and places it last on the disk
@@ -1754,8 +1757,8 @@ mounted and without a restart:
 2. **The identity.** The VFS gives the chosen user volume a random identity
    (`FileSystem.renewIdentity`) when its identity is the build's, which it reads from the boot
    settings as `system.boot.firstBootVolume`, no `user=` named a volume, it is not locked, and it is
-   on the system volume's disk, which is not a RAM disk. DesktopFs writes the new UUID to the
-   superblock's copy at the volume's end, flushes, writes block 0, and flushes.
+   a partition in a GUID partition table, on a disk that is not a RAM disk. DesktopFs writes the new
+   UUID to the superblock's copy at the volume's end, flushes, writes block 0, and flushes.
 3. **The volume.** Mounting it then [grows](#growing) it to fill the partition.
 
 Each step is decided by what is on the disk, so one a stop cut short is done at the next boot.
@@ -1767,13 +1770,15 @@ by its flag rather than its identity. Where a step does not belong, nothing call
 - A network boot's RAM disks are a memory medium, so its data volume keeps the build's identity
   and size.
 - The data volume `tools/run.py` boots by default, `Data.img`, is a disk of its own, with a master
-  boot record, so it is neither on the system's disk nor extended.
+  boot record, so it is neither renewed nor extended.
 - A disk partitioned by hand has no partition with the GUID, and a volume
   [formatted](#formatting-a-partition) on it has an identity of its own.
 
 [guidtable.cpp](volumes/guidtable.cpp) is the table rule, tested on the build machine with images
 [tools/gpt.py](../tools/gpt.py) makes. The suite's `useFirstBoot` checks a disk after its first
-boot when `tools/run.py test --disk` runs it, with `--fresh` for a disk that is new.
+boot when `tools/run.py test --disk` runs it, with `--fresh` for a disk that is new. A run without
+`--fresh` boots the build's `System.disk` with the `User.disk` earlier runs wrote, as an update of a
+release's virtual machine does.
 
 ### A persistent user volume
 
@@ -1790,6 +1795,11 @@ of its own:
   command line, so its `/User` is that volume whatever else is attached, and a
   network boot can name it the same way. Changing the stick's command line with
   `deploy.py` keeps its `user=`.
+- **A virtual machine's user disk.** A release's virtual machine keeps its data
+  volume on a disk of its own, which takes the rest of the disk and an identity of
+  its own at its first boot. Each package's `update.sh` copies a later release's
+  system disk into an earlier copy of the machine and keeps its user disk; see
+  [tools/release.py](../tools/release.py).
 - **A partition of a disk**, such as one beside Linux on the internal SSD. Create
   an empty partition of any type with the partitioning tool of your choice, then
   [format it](#formatting-a-partition) from this system with `mkdesktopfs`, or

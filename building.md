@@ -30,8 +30,9 @@ copy of the repository that has `out/` and QEMU but no `build/`.
 A program the test media hold alone, like the suite, is built just once, under its plain name;
 one both modes hold has a build of each, the test one with `test-` in front.
 A plain `ninja -C build/<arch>` builds and stages both modes; `test-system` and
-`production-system` are one mode's boot disk and volumes. `<mode>-disk` is `Desktop.disk`, one
-disk holding everything, as a virtual machine is given it, which `tools/run.py --disk` boots. The
+`production-system` are one mode's boot disk and volumes. `<mode>-disk` is the two disks a
+virtual machine is given, which `tools/run.py --disk` boots: `System.disk`, holding the boot
+partition and the system volume, and `User.disk`, holding the data volume alone. The
 PC's other boot media are `<mode>-usb` (`Desktop.usb`, which `tools/deploy.py` writes),
 `<mode>-ramdisk` (`RamDisk.disk`) and `<mode>-netboot` (`Netboot/`, which `tools/netboot.py` and
 `tools/publish.py` serve). The
@@ -41,11 +42,12 @@ tools build through these targets while holding the directory's build lock
 What is in `out/` is a copy, made by [tools/stage.py](tools/stage.py) on every build, which costs
 nothing on APFS. A file only the build writes, such as `Desktop.img`, is copied again whenever
 the build's or the copy changed: `tools/run.py` writes each run's kernel command line into the
-copy of the boot disk. A volume the machine writes, `Data.img`, `Desktop.disk`, `UsbTest.img` and
+copy of the boot disk. A volume the machine writes, `Data.img`, `User.disk`, `UsbTest.img` and
 the PC's `Uefi-vars.fd`, is kept across runs and replaced only when the build makes a new one,
 which discards what earlier runs wrote; `tools/run.py --fresh` replaces `Data.img` and
-`Desktop.disk` sooner, and a test run always starts with a new `UsbTest.img`. `Desktop.disk`
-holds the system volume, so every change to the system makes a new one. The next build stages a removed `out/<arch>/<mode>`
+`User.disk` sooner, and a test run always starts with a new `UsbTest.img`. `System.disk` is a
+copy of the first kind, so a change to the system replaces it and keeps `User.disk`, as a release
+replaces a virtual machine's system disk. The next build stages a removed `out/<arch>/<mode>`
 again. The SDK is written straight into `out/<arch>/sdk`, so after removing it, the next
 `tools/run.py` run, or deleting `build/<arch>/sdk.stamp`, has the build write it again.
 
