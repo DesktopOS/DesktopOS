@@ -1067,6 +1067,7 @@ public:
       co_return;
     }
     (void)co_await panel_->suspend();
+    context.results().setKeepsPower(true);
     context.reply();
     co_return;
   }

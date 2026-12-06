@@ -186,9 +186,11 @@ device to a driver installed later, the manager asks its bus to bring it back
 (`wakeChild`). One info line lists what was powered down. Buses other than PciBus
 answer `kNotFound` and leave their children as they are.
 
-PciBus powers down only network (02), multimedia (04), communication (07) and
-wireless (0d) functions, and USB (0c:03) and IPMI (0c:07) controllers: classes
-whose functions only a driver of their own uses. Bridges, host and system
+PciBus powers down only network (02), multimedia (04), communication (07),
+wireless (0d) and processing accelerator (12) functions, and USB (0c:03) and IPMI
+(0c:07) controllers: classes whose functions only a driver of their own uses. Linux
+puts the Dell XPS 13 DX13260's NPU, an accelerator, in D3 where it has no driver
+because in D0 it keeps the processor package out of its idle states. Bridges, host and system
 functions, storage, displays, and the platform's own controllers are never
 touched. An ISA bridge reaches the embedded controller, and an SMBus controller or
 security processor may serve firmware. A function without the power management
@@ -249,10 +251,31 @@ until resume, requests are held, not failed; resume brings the device back to ho
 suspend left it and lets the held work through. The default answer, `kNotFound`, says
 the driver cannot bring its device back, and refuses the suspend for the whole
 machine. A driver that cannot bring its device back from RAM may still accept a suspend
-to idle, which leaves the device as it was unless the driver powers it down: FirmwareFb
+to idle, saying that the device [must keep its power](#suspending-to-idle): FirmwareFb
 does. A resume that fails is logged and counted in the suspend's reply, and the
 suite's suspend tests fail on it; see
 [services/power.md](../services/power.md#suspending).
+
+### Suspending to idle
+
+A suspend to idle leaves the power on, so whether a device rests is its driver's and
+its bus's doing. A driver that would refuse a suspend to RAM answers `keepsPower`,
+as IntelGpu and FirmwareFb do. Every other driver's resume brings its device back
+from having lost its power, so PciBus, which the manager asks after all of them, puts
+their functions in D3hot. One that is armed to wake the machine is already there. A
+function left in D0 can keep the processor package out of its deep idle states.
+Resuming returns them to D0, restores their configuration as below, and then their
+drivers are asked. `suspendd3=0` on the boot command line leaves them in D0.
+
+The bridges above them stay in D0, and nothing runs the devices' ACPI power methods
+or turns their power resources off, which D3cold needs.
+
+In the hardware device set on x86-64, a run with `sleep=idle` puts the NVMe controller
+the system volume is on in D3hot at each suspend. The virtio set's functions have no
+power management capability, so it moves none; a virtio device behind a root port,
+which has one, was tried once and came back (2026-12-06). It is untried on the laptop.
+
+### Restoring PCI functions
 
 PciBus keeps every bridge's and published function's 64-byte header and the control
 registers of its PCI Express capability, after the drivers behind it have suspended,

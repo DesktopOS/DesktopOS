@@ -1737,11 +1737,13 @@ public:
     // Children before the buses they are on and consumers before their suppliers, one at a time,
     // as prepareToStop: a driver loaded from a volume is bound after the disk drivers and so
     // suspended before them, and must be, since its code may page in from a disk. Each answer about
-    // waking goes to the device's bus, which is asked after it; see DeviceProvider.suspend.
+    // waking and power goes to the device's bus, which is asked after it; see
+    // DeviceProvider.suspend.
     std::vector<Bound *> suspended;
     std::map<uint64_t, ::Wake> answers;
     std::map<uint64_t, std::vector<uint64_t>> wakers;
     std::map<uint64_t, std::vector<uint64_t>> quiet;
+    std::map<uint64_t, std::vector<uint64_t>> unpowered;
     std::vector<uint32_t> wakeLines;
     uint32_t forced = 0;
     auto refused = false;
@@ -1756,6 +1758,8 @@ public:
               wakers[device.deviceId]);
       fillIds(request.initQuiet(static_cast<unsigned>(quiet[device.deviceId].size())),
               quiet[device.deviceId]);
+      fillIds(request.initUnpowered(static_cast<unsigned>(unpowered[device.deviceId].size())),
+              unpowered[device.deviceId]);
       request.setIdle(idle);
       std::optional<DeviceSpan> span(std::in_place, "suspend", traceName(device));
       auto response = co_await request.send();
@@ -1770,6 +1774,9 @@ public:
           wakers[bus->deviceId].push_back(device.deviceId);
         } else if (bus && (wake == ::Wake::NEVER)) {
           quiet[bus->deviceId].push_back(device.deviceId);
+        }
+        if (bus && idle && !response.results().getKeepsPower()) {
+          unpowered[bus->deviceId].push_back(device.deviceId);
         }
 
         // A device that wakes the machine through its own wired line, as the i8042 does for a

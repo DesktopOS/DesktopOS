@@ -198,6 +198,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    context.results().setKeepsPower(true);
     context.reply();
     co_return;
   }

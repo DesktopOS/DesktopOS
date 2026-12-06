@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -484,7 +485,12 @@ public:
   // its PME_Status, sets PME_En, and moves it to D3hot, where it can signal from D3cold as well, as
   // it will be once power is removed. A function that cannot signal from either is left as it is.
   // The firmware arms the event the signal reaches. True if any was armed.
-  desktop::base::Async<bool> suspend(const std::vector<uint64_t> &wakers) {
+  //
+  // Last, for a suspend to idle, moves each of `unpowered` that is not already armed to D3hot, as
+  // Linux does: a function left in D0 can keep the processor package out of its deepest states.
+  // `suspendd3=0` leaves them in D0.
+  desktop::base::Async<bool> suspend(const std::vector<uint64_t> &wakers,
+                                     const std::vector<uint64_t> &unpowered) {
     bridgeStates_.resize(bridges_.size());
     for (size_t index = 0; index < bridges_.size(); ++index) {
       save(bridges_[index], bridgeStates_[index]);
@@ -522,8 +528,49 @@ public:
       desktop::base::logInfo("%s may wake the machine.", child.name.c_str());
     }
 
-    if (armed) {
+    auto moved = armed;
+    for (auto id : unpowered) {
+      auto found = children_.find(id);
+      if ((found == children_.end()) || found->second.idle || found->second.armed ||
+          (desktop::base::commandLineOption("suspendd3") == "0")) {
+        continue;
+      }
+
+      auto &child = found->second;
+      auto space = child.located.space;
+      auto capability = powerCapability(space);
+      if (!capability) {
+        continue;
+      }
+      auto control = Configuration::read16(space, capability + kPowerControl);
+      Configuration::write16(space, capability + kPowerControl,
+                             (control & ~(kPowerStateMask | kPmeEnable)) | kPmeStatus |
+                                 kPowerStateD3Hot);
+      child.down = true;
+      moved = true;
+    }
+
+    if (moved) {
       co_await pause(kD3HotDelay);
+    }
+
+    std::string down;
+    for (auto &[id, child] : children_) {
+      if (!child.down) {
+        continue;
+      }
+      auto space = child.located.space;
+      auto state =
+          Configuration::read16(space, powerCapability(space) + kPowerControl) & kPowerStateMask;
+      if (state != kPowerStateD3Hot) {
+        desktop::base::logWarning("%s stayed in D%u when asked for D3hot.", child.name.c_str(),
+                                  static_cast<unsigned>(state));
+        continue;
+      }
+      down += (down.empty() ? "" : ", ") + child.name;
+    }
+    if (!down.empty()) {
+      desktop::base::logInfo("In D3hot while suspended to idle: %s.", down.c_str());
     }
     co_return armed;
   }
@@ -543,13 +590,17 @@ public:
     // A function armed to wake is back in D0 already if the machine slept, since power was
     // removed, but not if the suspend failed. Its PME_Status stays set if it woke the machine, and
     // with it the signal, so it is cleared.
+    //
+    // One put in D3hot for a suspend to idle is still in it, and leaving may reset it, which its
+    // driver's resume expects.
     auto leftD3 = false;
     for (auto &[id, child] : children_) {
-      if (!child.armed) {
+      if (!child.armed && !child.down) {
         continue;
       }
 
       child.armed = false;
+      child.down = false;
       auto space = child.located.space;
       auto capability = powerCapability(space);
       auto control = Configuration::read16(space, capability + kPowerControl);
@@ -1420,6 +1471,9 @@ private:
 
     // Set by suspend to signal a wake, until resume.
     bool armed = false;
+
+    // Put in D3hot by a suspend to idle, until resume.
+    bool down = false;
     uint32_t header[kHeaderSize / 4] = {};
     SavedState saved;
   };
@@ -1523,6 +1577,7 @@ private:
     case 0x04: // multimedia
     case 0x07: // communication
     case 0x0d: // wireless
+    case 0x12: // processing accelerators, such as Intel's NPU
       return true;
     case 0x0c: // serial bus: USB and IPMI only
       return (function.subclass == 0x03) || (function.subclass == 0x07);
@@ -1678,7 +1733,12 @@ desktop::base::rpc::Handled Callers::suspend(SuspendContext context) {
     wakers.push_back(id);
   }
 
-  if (co_await bus_.suspend(wakers)) {
+  std::vector<uint64_t> unpowered;
+  for (auto id : context.params().getUnpowered()) {
+    unpowered.push_back(id);
+  }
+
+  if (co_await bus_.suspend(wakers, unpowered)) {
     context.results().setWake(::Wake::WAKE);
   }
   context.reply();

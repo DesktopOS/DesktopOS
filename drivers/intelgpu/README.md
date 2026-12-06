@@ -243,8 +243,9 @@ and with pipe A's well and PG2 off the DMC can enter it.
 
 ## Suspending
 
-A suspend to idle, the XPS 13's only sleep, keeps the display engine powered and as it was. The
-driver darkens the panel as [Blanking](#blanking) does, as Linux turns the display off for
+A suspend to idle, the XPS 13's only sleep, keeps the display engine powered and as it was: the
+driver asks its bus to leave the function in D0 (`keepsPower`,
+[drivers/README.md](../README.md#suspending-to-idle)). It darkens the panel as [Blanking](#blanking) does, as Linux turns the display off for
 s2idle, so the engine reads no memory while the machine sleeps, with DC6 allowed. Flushes
 meanwhile only gather their rectangles. A buffer the GPU service presents meanwhile is held, as a
 suspended driver holds requests rather than failing them: the compositor does not know the

@@ -287,8 +287,9 @@ interface DeviceProvider {
   wakeChild @4 (deviceId :UInt64) -> (reset :Bool);
 
   # The machine is about to suspend. To RAM, which `idle` false says, removes the device's power and
-  # loses its state. To idle keeps power on, so a device keeps its state unless its driver powers it
-  # down, and a driver that cannot bring its device back from RAM may still accept this. Either way,
+  # loses its state. To idle keeps power on, though the device's bus may put it in a low power state
+  # that loses its state (see `keepsPower` below), and a driver that cannot bring its device back
+  # from RAM may still accept this. Either way,
   # finish or hold the work in progress, stop the device's DMA and interrupts, keep what resume will
   # need, and reply once the device will not touch memory again.
   #
@@ -307,7 +308,14 @@ interface DeviceProvider {
   # as xHCI arms an empty port to wake on a connection, so its own bus arms the next link; it
   # answers `never` if it left a waker unarmed only because of a quiet child sharing its wake.
   # Every child has suspended before its bus is asked. See drivers/README.md#waking-the-machine.
-  suspend @5 (wakers :List(UInt64), quiet :List(UInt64), idle :Bool) -> (wake :Wake);
+  #
+  # `keepsPower` says, of a suspend to idle, that the driver could not bring the device back if it
+  # lost its power after all, as one that refuses to suspend to RAM could not. Every other driver's
+  # resume copes with that, so a bus may take their power away: `unpowered` are the children this
+  # device published that suspended to idle without `keepsPower`, and is empty for RAM, which takes
+  # every device's. See drivers/README.md#suspending-to-idle.
+  suspend @5 (wakers :List(UInt64), quiet :List(UInt64), idle :Bool, unpowered :List(UInt64))
+      -> (wake :Wake, keepsPower :Bool);
 
   # The machine woke from suspend. Firmware may have reset the device or left it unpowered: bring
   # it back to how suspend left it, from the state it kept, and carry on with what it held. A bus

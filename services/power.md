@@ -547,11 +547,15 @@ On aarch64 it checks that the call answers `kNoCall`.
 no event for a guest that only waits, so the harness answers each `FREEZE entered`
 line the kernel of a test build prints by waiting a second and pressing the power
 button, which the firmware reports through the SCI. Nothing resets on waking from
-that, so drivers' resume paths run without their devices having lost anything, and
-the firmware framebuffer accepts it, so nothing is forced:
+that but a function PciBus put in D3hot
+([drivers/README.md](../drivers/README.md#suspending-to-idle)), so most drivers'
+resume paths run without their devices having lost anything, and the firmware
+framebuffer accepts it, so nothing is forced. `watchAcpiPowerButton` needs the USB
+tests before it, whose markers the harness answers first, so `--tests` can name only
+the other two, and `useNamespace`, which finds the volume they write to:
 
 ```sh
-tools/run.py test x86_64 --headless --tests watchAcpiPowerButton,useSuspend,useIdleSleep --command-line sleep=idle
+tools/run.py test x86_64 --headless --tests useNamespace,useSuspend,useIdleSleep --command-line sleep=idle
 ```
 
 Changes here must pass on both architectures, both device sets, and both
