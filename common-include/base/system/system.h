@@ -338,17 +338,29 @@ inline constexpr size_t kMaxWakeLines = 16;
 // device's message interrupt.
 inline constexpr uint32_t kNoWakeLine = ~uint32_t{0};
 
+// SystemIdleWake::shallowestProcessor when the processors do not count their cores' idle time.
+inline constexpr uint32_t kNoProcessor = ~uint32_t{0};
+
 // What ended a suspend to idle, and how it slept. See systemSuspendToIdle.
 struct SystemIdleWake {
   // The vector raised, and the wired line it is, or kNoWakeLine.
   uint32_t vector;
   uint32_t line;
 
-  // How long the machine slept, and how much of that its package spent in its deepest state if
-  // `deepestCounted`: where the processor counts it, as Intel's PKG_C10_RESIDENCY does.
+  // How long the machine slept.
   uint64_t sleptMicroseconds;
-  uint64_t deepestMicroseconds;
-  bool deepestCounted;
+
+  // How much of that the package spent in each of its idle states, shallowest first. Those it has
+  // not entered since it was powered on are left out, so there are none where the processor does
+  // not count them, as only Intel's do.
+  uint32_t packageStateCount;
+  SystemPackageIdleState packageStates[kMaxPackageIdleStates];
+
+  // The processor that spent the least of it with its core powered down, in core C6 or deeper, and
+  // how long it did, or kNoProcessor where the processors do not count it. The package can go no
+  // deeper than its shallowest core, so this says whether a core or a device kept it up.
+  uint32_t shallowestProcessor;
+  uint64_t shallowestMicroseconds;
 };
 
 // SystemBootSource::triesLeft when the loader is not counting this build's boots.

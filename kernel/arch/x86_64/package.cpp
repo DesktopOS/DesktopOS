@@ -203,13 +203,23 @@ SystemCallError readPackage(SystemPackageInfo &info) {
     }
   }
 
+  info.idleStateCount = static_cast<uint32_t>(readPackageIdleStates(info.idleStates));
+  return SystemCallError::kSuccess;
+}
+
+size_t readPackageIdleStates(SystemPackageIdleState *states) {
+  if (cpuid(0).ebx != kIntel) {
+    return 0;
+  }
+
+  size_t count = 0;
   for (const auto &state : kIdleStates) {
+    uint64_t value = 0;
     if (readMsrSafe(state.reg, value) && value) {
-      info.idleStates[info.idleStateCount++] = {.state = state.state,
-                                                .microseconds = value / TscCyclesInOneMicrosecond};
+      states[count++] = {.state = state.state, .microseconds = value / TscCyclesInOneMicrosecond};
     }
   }
-  return SystemCallError::kSuccess;
+  return count;
 }
 
 SystemCallError readProcessorTemperatures(SystemProcessorTemperature *entries, size_t capacity,

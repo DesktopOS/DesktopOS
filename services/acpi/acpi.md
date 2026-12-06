@@ -610,8 +610,10 @@ stays in S0 and the firmware is told through the LPS0 device instead.
    fire, where Linux disables them.
 2. The LPS0 device (`INT33A1`, or `PNP0D80`) is told, by the functions its `_DSM`
    supports under Intel's UUID and Microsoft's, in Linux's order: display off,
-   Microsoft's modern standby entry, then entry. The LPIT's residency counters in
-   memory, such as the PMC's `SLP_S0` counter, are read.
+   Microsoft's modern standby entry, then entry. Before that the LPIT's residency
+   counters in memory, such as the PMC's `SLP_S0` counter, are read, and the
+   [power management controller](#the-power-management-controller) told to ignore the
+   devices' latency limits.
 3. The kernel's `systemSuspendToIdle` suspends the machine
    ([kernel/suspend.md](../../kernel/suspend.md#suspending-to-idle)), leaving
    unmasked the SCI's line and the wired lines of the devices that asked to wake
@@ -624,9 +626,30 @@ stays in S0 and the firmware is told through the LPS0 device instead.
    opening. Anything else, such as a battery's report, suspends again.
 5. The LPS0 device is told the reverse (exit, Microsoft's modern standby exit,
    display on), the wake devices are disarmed, and the log says how long the
-   machine slept, how often it woke, what woke it last, and the share of the
-   sleep the package spent in its deepest state and each LPIT counter counted,
-   which says how far the platform got toward S0ix.
+   machine slept, how often it woke, what woke it last, and what share of the
+   sleep the package spent in each of its idle states, the least any core was
+   powered down, and the share each LPIT counter counted, which says how far the
+   platform got toward S0ix.
+
+#### The power management controller
+
+Intel's power management controller (PMC) lets the platform into S0ix once the
+processor package is in its deepest state and everything else it waits for is off.
+[pmc.cpp](pmc.cpp) finds its registers from the address of the LPIT's `SLP_S0`
+counter, and uses them only on Wildcat Lake (the Dell XPS 13 DX13260), since which
+block each counter is for differs between chipsets. Around a suspend to idle it does
+what Linux's `intel_pmc_core` does and logs what that shows:
+
+- **Latency limits.** A device says how long it can wait for memory (PCI Express's
+  LTR, and its like on the chipset's own links), and a short limit keeps the package
+  out of its deep states. They are logged, and all but the management engine's are
+  ignored until the machine wakes: nothing is using a suspended device.
+- **Blockers.** The controller counts how long each thing S0ix waits for held it up.
+  After the sleep the log names those that did throughout (95% of it or more) and
+  those that did for part of it, by Linux's names without their `_STS`. A shallower
+  S0ix state needs fewer of them off, so some that are named block only the deepest.
+
+Untried on the laptop; QEMU has no such controller.
 
 The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid, and no
 LPS0 device or LPIT, so with `sleep=idle` it suspends to idle telling the

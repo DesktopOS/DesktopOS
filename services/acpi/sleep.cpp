@@ -17,6 +17,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <time.h>
 #include <vector>
@@ -504,7 +505,8 @@ void leaveLps0(const Lps0 &lps0) {
 
 // The residency counters the LPIT describes in memory, such as the PMC's SLP_S0 counter, which
 // says how long the platform spent in S0ix. A counter that is a model-specific register, the
-// package's deepest state, is the kernel's to read; systemSuspendToIdle reports it.
+// package's deepest state, is the kernel's to read; systemSuspendToIdle reports every package
+// state.
 struct ResidencyCounter {
   uint16_t state;
   ACPI_GENERIC_ADDRESS address;
@@ -583,6 +585,48 @@ void notifiedWake(ACPI_HANDLE, UINT32 value, void *) {
   }
 }
 
+// How deeply the machine slept over the waits of one suspend to idle.
+class Depth {
+public:
+  void add(const SystemIdleWake &wake) {
+    for (uint32_t i = 0; i < wake.packageStateCount; ++i) {
+      package_[wake.packageStates[i].state] += wake.packageStates[i].microseconds;
+    }
+    coresCounted_ = coresCounted_ && (wake.shallowestProcessor != kNoProcessor);
+    cores_ += wake.shallowestMicroseconds;
+    if (wake.sleptMicroseconds >= longest_) {
+      longest_ = wake.sleptMicroseconds;
+      shallowest_ = wake.shallowestProcessor;
+    }
+  }
+
+  // The package's share of `slept` in each of its states, and the least any core was powered down,
+  // which tells a core that kept the package up from a device that did. Empty if neither is
+  // counted.
+  std::string describe(uint64_t slept) const {
+    std::string text;
+    char part[96];
+    for (const auto &[state, microseconds] : package_) {
+      snprintf(part, sizeof(part), "%sC%u %" PRIu64 "%%", text.empty() ? "the package in " : ", ",
+               state, slept ? microseconds * 100 / slept : 0);
+      text += part;
+    }
+    if (coresCounted_ && longest_) {
+      snprintf(part, sizeof(part), "%severy core down at least %" PRIu64 "%%, processor %u's least",
+               text.empty() ? "" : "; ", slept ? cores_ * 100 / slept : 0, shallowest_);
+      text += part;
+    }
+    return text;
+  }
+
+private:
+  std::map<uint32_t, uint64_t> package_;
+  uint64_t cores_ = 0;
+  uint64_t longest_ = 0;
+  uint32_t shallowest_ = kNoProcessor;
+  bool coresCounted_ = true;
+};
+
 // Suspends to idle. See suspend.
 SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
                               const std::vector<uint32_t> &wakeLines) {
@@ -606,11 +650,12 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   for (auto &counter : counters) {
     AcpiRead(&counter.before, &counter.address);
   }
+  PlatformSleep platform(counters.empty() ? 0 : counters.front().address.Address);
+  platform.begin();
   enterLps0(lps0);
 
+  Depth depth;
   uint64_t slept = 0;
-  uint64_t deepest = 0;
-  auto deepestCounted = true;
   unsigned wakes = 0;
   std::string reason;
   auto error = SystemCallError::kSuccess;
@@ -626,8 +671,7 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
       break;
     }
     slept += wake.sleptMicroseconds;
-    deepest += wake.deepestMicroseconds;
-    deepestCounted = deepestCounted && wake.deepestCounted;
+    depth.add(wake);
     ++wakes;
 
     if (wake.line != AcpiGbl_FADT.SciInterrupt) {
@@ -651,6 +695,7 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   }
 
   leaveLps0(lps0);
+  platform.end(slept);
   AcpiRemoveNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake);
   for (const auto &device : waking) {
     AcpiDisableGpe(device.gpeBlock, device.gpe);
@@ -662,24 +707,18 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   }
 
   // What the platform reached, which S0ix needs every device on the constraint list down.
-  std::string residency;
-  if (slept) {
-    char line[96];
-    if (deepestCounted) {
-      snprintf(line, sizeof(line), "the package in its deepest state %" PRIu64 "%%",
-               deepest * 100 / slept);
-      residency = line;
+  auto residency = depth.describe(slept);
+  for (const auto &counter : counters) {
+    UINT64 after = 0;
+    if (!slept ||
+        ACPI_FAILURE(AcpiRead(&after, const_cast<ACPI_GENERIC_ADDRESS *>(&counter.address)))) {
+      continue;
     }
-    for (const auto &counter : counters) {
-      UINT64 after = 0;
-      if (ACPI_FAILURE(AcpiRead(&after, const_cast<ACPI_GENERIC_ADDRESS *>(&counter.address)))) {
-        continue;
-      }
-      uint64_t ticks = (after >= counter.before) ? after - counter.before : 0;
-      snprintf(line, sizeof(line), "%sLPIT state %u %" PRIu64 "%%", residency.empty() ? "" : ", ",
-               counter.state, ticks * 1000000 / counter.frequency * 100 / slept);
-      residency += line;
-    }
+    uint64_t ticks = (after >= counter.before) ? after - counter.before : 0;
+    char line[64];
+    snprintf(line, sizeof(line), "%sLPIT state %u %" PRIu64 "%%", residency.empty() ? "" : "; ",
+             counter.state, ticks * 1000000 / counter.frequency * 100 / slept);
+    residency += line;
   }
   base::logInfo("Slept %" PRIu64 " s to idle, woken %u time(s), the last by %s; %s.",
                 slept / 1000000, wakes, reason.c_str(),

@@ -141,9 +141,22 @@ per switch.
 S3 is not an option: `_S3_` exists only because the DSDT hard-codes its `SS3` switch on, and
 Linux's S3 attempt never woke, not from the RTC and not from a keypress. The FADT names
 suspend-to-idle as the machine's sleep. Linux's 30 s s2idle kept the package in C10
-throughout (about 0.35 W package, 0.44 W platform at most) but never reached S0ix: the
-PMC's blocker counters show the CNVi link (CLINK) and power gates that move with it
-blocking for the whole sleep, so Wi-Fi and Bluetooth are the first suspects (*inferred*).
+throughout (about 0.35 W package, 0.44 W platform at most) but never reached S0ix. Of
+what even the shallowest S0ix state (S0i2.0) needs, the PMC's counters show `CLINK_PGD0`,
+`SMT1_PGD0`, `SMS1_PGD0`, `SMS2_PGD0` and `AON3_SPL_OFF` blocking for the whole sleep.
+Unbinding Bluetooth, then Wi-Fi as well, then the sensor hub and the NPU as well changed
+none of that, though the unbound radios were in D0 just before each sleep. Linux calls
+CLINK the management engine's on older chipsets, so the engine (CSME) is as likely as the
+radios (*inferred*). That was BIOS 1.3.0 and Linux 7.2.15; the laptop has run newer
+firmware since, which may not behave the same.
+
+Our own first measured sleep (2026-12-06, 269 s) woke to the keyboard, and the package
+spent none of it in C10, so nothing can be said of S0ix yet. Linux names two causes of
+that on this processor and prevents both: a core taking C1 when asked for its deepest state
+(the firmware leaves C1 auto-demotion on), and the NPU in D0 without a driver. It also
+ignores the devices' latency limits. The functions with drivers were in D0 here too, where
+Linux had them in D3. All four are dealt with in S2's first part; which of them mattered is
+unknown.
 
 What s2idle needs here: the LPS0 `_DSM` calls in Linux's order (Intel GUID functions 3
 display off, 5 entry, 6 exit, 4 display on; Microsoft GUID functions 7 and 8 around
@@ -156,8 +169,9 @@ RTC fixed event armed.
 | Phase | Work | Size |
 |---|---|---|
 | S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
-| S1 | Built, untried on the laptop: the kernel's suspend to idle, with the other processors parked in their deepest `MWAIT` state and every wired line but the wake lines masked ([suspend.md](../kernel/suspend.md#suspending-to-idle)); the Acpi service's loop that suspends again after a firmware event asking for nothing more, the LPS0 calls in Linux's order, and the package's C10 and the LPIT's `SLP_S0` residency logged after each sleep ([acpi.md](../services/acpi/acpi.md#to-idle)); drivers told the suspend is to idle, and the keyboard's wired line left to wake it. IntelGpu accepts it, darkening the panel through its power sequencer and lighting it again on waking ([Suspending](intelgpu/README.md#suspending)); the touchpad's high Latency Mode while asleep is not done | L |
-| S2 | S0ix on hardware: every device on the constraint list in its state, which needs the LPSS, display and CNVi drivers below; the NPU and LPSS functions powered down while driverless, and LpssI2c's controllers in D3 between transfers, as Linux keeps them | L-XL |
+| S1 | Sleeps and wakes on the laptop (2026-12-06): the kernel's suspend to idle, with the other processors parked in their deepest `MWAIT` state and every wired line but the wake lines masked ([suspend.md](../kernel/suspend.md#suspending-to-idle)); the Acpi service's loop that suspends again after a firmware event asking for nothing more, the LPS0 calls in Linux's order, and the package's idle states, the cores' and the LPIT's `SLP_S0` residency logged after each sleep ([acpi.md](../services/acpi/acpi.md#to-idle)); drivers told the suspend is to idle, and the keyboard's wired line left to wake it. IntelGpu accepts it, darkening the panel through its power sequencer and lighting it again on waking ([Suspending](intelgpu/README.md#suspending)); the touchpad's high Latency Mode while asleep is not done | L |
+| S2a | Built 2026-12-06, untried on the laptop: package C10 while asleep. C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored, and the PMC's limits and blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)) | M |
+| S2b | S0ix: whatever S2a's log says still blocks it. Expected: every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios; then the CLINK group above, which may be the firmware's to fix. LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
 
 QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`
 standing in for the LPS0 device; only the laptop shows residency.

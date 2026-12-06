@@ -316,6 +316,27 @@ SleepState sleepState();
 SystemCallError suspend(const std::vector<PciFunction> &wakers,
                         const std::vector<uint32_t> &wakeLines);
 
+// Intel's power management controller around a suspend to idle: while asleep it ignores the latency
+// limits the devices reported, so that none keeps the processor package out of its deepest state,
+// as Linux does, and afterwards the log says what kept the platform out of S0ix. Does nothing on a
+// chipset whose registers are not known. See pmc.cpp and acpi.md#the-power-management-controller.
+class PlatformSleep {
+public:
+  // `sleepCounter` is the physical address of the LPIT's SLP_S0 counter, which the controller's
+  // registers are found from, or zero without one.
+  explicit PlatformSleep(uint64_t sleepCounter);
+
+  // Before the first wait, once every device has suspended, and after the last, with how long the
+  // machine slept.
+  void begin();
+  void end(uint64_t sleptMicroseconds);
+
+private:
+  uint64_t base_ = 0;
+  uint32_t ignored_ = 0;
+  std::vector<uint32_t> before_;
+};
+
 // Tell a suspend to idle under way what happened while it was briefly awake: the power or sleep
 // button was pressed, and the lid changed. Called by the handlers that report them; nothing
 // otherwise.

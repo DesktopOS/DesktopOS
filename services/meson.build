@@ -550,6 +550,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/ec.cpp',
       'acpi/processor.cpp',
       'acpi/sleep.cpp',
+      'acpi/pmc.cpp',
       'acpi/pci.cpp',
       'acpi/hidevents.cpp',
       'acpi/sensors.cpp',

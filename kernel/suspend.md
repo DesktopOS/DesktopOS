@@ -117,6 +117,14 @@ the deepest `MWAIT` state it was [given](idle.md), without interrupt break
 events, so only the boot processor's store to the line it watches ends the
 wait. An interrupt meant for it waits in its request register until then.
 
+Each processor asks for its deepest state once and stays in what it got for the
+whole sleep. An Intel core may be set to enter C1 instead when it has been woken
+often (C1 auto-demotion, bit 26 of `PKG_CST_CONFIG_CONTROL`), and one core left in C1
+keeps the whole package out of its idle states. So every processor, the boot one
+included, turns that off before it waits and puts it back afterwards, as Linux does
+for s2idle. The XPS 13 DX13260's firmware leaves it on, and locks only the
+register's low half.
+
 The boot processor takes any interrupt already raised, stops its own timer,
 records the I/O APICs' entries and masks every line but the wake lines. It then
 waits in its own deepest `MWAIT` state with interrupt break events, or by polling
@@ -126,8 +134,10 @@ before it stopped, is taken at `kSync`, above every device's level, and the wait
 goes on. The entries are written back, the clocks adjusted, the others released
 and every local timer rearmed. `wake` says which vector ended the sleep, its
 wired line if it has one (`kNoWakeLine` otherwise), how long the machine slept,
-and how much of that the package spent in its deepest state, from Intel's
-`PKG_C10_RESIDENCY` where the processor has it.
+and how deeply, from Intel's residency registers: how long the package spent in each
+of its idle states ([package.md](package.md)), and which processor's core was
+powered down (core C6 or deeper) for the least time, and for how long. Cores down
+throughout and a package that was not point to a device.
 
 Message interrupts cannot be masked centrally, but a suspended device raises
 none; one that does ends the sleep. The Acpi service decides after each end
@@ -170,5 +180,11 @@ write to the PM1 registers that does not take.
 Suspending to idle is tested on x86-64 with `sleep=idle`, which the suite's
 suspend tests then use; the harness ends each sleep with the ACPI power button.
 QEMU's processors have no `MWAIT` states from `_CST`, so there the boot processor
-polls and the others spin, and its package residency register reads zero and is
-not reported. No physical machine has suspended to idle yet.
+polls and the others spin, and its residency registers read zero, so neither the
+package's states nor the cores' are reported.
+
+The Dell XPS 13 DX13260 suspends to idle and wakes (2026-12-06, 269 s, woken by its
+keyboard), but its package spent none of that sleep in C10. Turning C1 demotion off
+and putting the devices in D3hot
+([drivers/README.md](../drivers/README.md#suspending-to-idle)) came after that and
+are untried there.

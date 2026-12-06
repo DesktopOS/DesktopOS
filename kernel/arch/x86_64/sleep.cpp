@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <arch/apic.h>
 #include <arch/boot.h>
+#include <arch/cpuid.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
 #include <arch/msr.h>
@@ -20,6 +21,7 @@
 #include <kernel/debug.h>
 #include <kernel/iommu.h>
 #include <kernel/kernel.h>
+#include <kernel/package.h>
 #include <kernel/power.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
@@ -153,9 +155,69 @@ struct SleepRequest {
   SystemCallError status;
 };
 
-// PKG_C10_RESIDENCY: how long the package has spent in its deepest state, at the time stamp
-// counter's rate. Intel's, so read with readMsrSafe.
-constexpr uint32_t kPackageDeepestResidency = 0x632;
+// "GenuineIntel", by its first four bytes in EBX.
+constexpr uint32_t kIntel = 0x756e6547;
+
+// PKG_CST_CONFIG_CONTROL, of which every core has its own despite the name, and its bit that lets
+// the core enter C1 when it is asked for a deeper state, if it has been woken often. CORE_C6 and
+// CORE_C7_RESIDENCY: how long the core has spent in each, at the time stamp counter's rate. They
+// are particular to models, so read with readMsrSafe.
+constexpr uint32_t kIdleControl = 0xe2;
+constexpr uint64_t kDemoteToC1 = 1u << 26;
+constexpr uint32_t kCoreResidencies[] = {0x3fd, 0x3fe};
+
+// How long each processor's core was powered down during the last suspend to idle, in time stamp
+// counter cycles, or kUncounted. Each writes its own before it leaves Parked.
+constexpr uint64_t kUncounted = ~uint64_t{0};
+uint64_t CoreAsleep[kMaxProcessors];
+
+// How long this processor's core has been powered down, or kUncounted. A register that reads zero
+// has never counted, which is how QEMU answers one it lacks.
+uint64_t coreResidency() {
+  uint64_t total = 0;
+  for (auto reg : kCoreResidencies) {
+    uint64_t value = 0;
+    if (readMsrSafe(reg, value)) {
+      total += value;
+    }
+  }
+  return total ? total : kUncounted;
+}
+
+// Held by each processor while it is suspended to idle. It asks for its deepest state once and is
+// then left there, so one that took C1 instead would stay in it, and keep the package up, for the
+// whole sleep: an Intel processor that may do that is kept from it, as Linux does for s2idle. Then
+// records how long its core was powered down.
+class DeepestIdle {
+public:
+  DeepestIdle() {
+    if (cpuid(0).ebx != kIntel) {
+      return;
+    }
+    demotes_ = readMsrSafe(kIdleControl, control_) && (control_ & kDemoteToC1);
+    if (demotes_) {
+      writeMsr(kIdleControl, control_ & ~kDemoteToC1);
+    }
+    before_ = coreResidency();
+  }
+
+  ~DeepestIdle() {
+    auto after = (before_ == kUncounted) ? kUncounted : coreResidency();
+    CoreAsleep[currentPcb()->number] =
+        ((after == kUncounted) || (after < before_)) ? kUncounted : after - before_;
+    if (demotes_) {
+      writeMsr(kIdleControl, control_);
+    }
+  }
+
+  DeepestIdle(const DeepestIdle &) = delete;
+  DeepestIdle &operator=(const DeepestIdle &) = delete;
+
+private:
+  uint64_t control_ = 0;
+  uint64_t before_ = kUncounted;
+  bool demotes_ = false;
+};
 
 SleepRequest *Request;
 std::atomic<bool> Suspending;
@@ -381,23 +443,56 @@ bool pendingVectors(uint32_t &device) {
 void park() {
   stopApicTimer();
   auto hint = deepestMwait(*currentPcb());
-  ++Parked;
-  while (!Thawed.load()) {
-    if (hint) {
-      asm volatile("monitor" ::"a"(&Thawed), "c"(0), "d"(0));
-      if (!Thawed.load()) {
-        asm volatile("mwait" ::"a"(*hint), "c"(0) : "memory");
+  {
+    DeepestIdle deepest;
+    ++Parked;
+    while (!Thawed.load()) {
+      if (hint) {
+        asm volatile("monitor" ::"a"(&Thawed), "c"(0), "d"(0));
+        if (!Thawed.load()) {
+          asm volatile("mwait" ::"a"(*hint), "c"(0) : "memory");
+        }
+      } else {
+        _mm_pause();
       }
-    } else {
-      _mm_pause();
     }
   }
+  --Parked;
+}
+
+// Says in `wake` how deeply the machine slept, once every processor has left Parked: the package's
+// idle states against `before`, and the processor whose core was powered down the least.
+void reportDepth(SystemIdleWake &wake, const SystemPackageIdleState *before, size_t beforeCount,
+                 const SystemPackageIdleState *after, size_t afterCount) {
+  for (size_t i = 0; i < afterCount; ++i) {
+    auto *earlier = std::find_if(before, before + beforeCount,
+                                 [&](const auto &state) { return state.state == after[i].state; });
+    auto base = (earlier == before + beforeCount) ? 0 : earlier->microseconds;
+    wake.packageStates[wake.packageStateCount++] = {
+        .state = after[i].state,
+        .microseconds = (after[i].microseconds > base) ? after[i].microseconds - base : 0};
+  }
+
+  wake.shallowestProcessor = kNoProcessor;
+  auto least = kUncounted;
+  for (unsigned number = 0; number < NumProcessors; ++number) {
+    if (CoreAsleep[number] == kUncounted) {
+      wake.shallowestProcessor = kNoProcessor;
+      return;
+    }
+    if (CoreAsleep[number] < least) {
+      least = CoreAsleep[number];
+      wake.shallowestProcessor = number;
+    }
+  }
+  wake.shallowestMicroseconds = least / TscCyclesInOneMicrosecond;
 }
 
 // On the boot processor, with every other processor parked and interrupts off: masks every wired
-// line but the wake lines, waits in its deepest idle state for an interrupt from a device, and puts
-// back what it changed. The time asleep is left out of the monotonic clock, as for suspending to
-// RAM, and added to the realtime clock, measured by the time stamp counter, which kept running.
+// line but the wake lines, waits in its deepest idle state for an interrupt from a device, puts
+// back what it changed and releases the others. The time asleep is left out of the monotonic clock,
+// as for suspending to RAM, and added to the realtime clock, measured by the time stamp counter,
+// which kept running.
 void freezeOnBootProcessor(const SleepRequest &request) {
   // Interrupts already raised are taken now, before the lines' entries are saved: a wired line's
   // handler masks its line until the driver acknowledges it, and restoring would undo that. Then
@@ -409,9 +504,9 @@ void freezeOnBootProcessor(const SleepRequest &request) {
 
   auto ticks = getMonotonicTicks();
   auto realtime = getRealtimeClock();
-  // A counter that reads zero has never counted, which is how QEMU answers a register it lacks.
-  uint64_t deepBefore = 0;
-  auto countsDeepest = readMsrSafe(kPackageDeepestResidency, deepBefore) && deepBefore;
+  SystemPackageIdleState before[kMaxPackageIdleStates] = {};
+  auto beforeCount = readPackageIdleStates(before);
+  std::optional<DeepestIdle> deepest(std::in_place);
   auto started = __rdtsc();
   DbgPrintf("FREEZE entered");
 
@@ -443,19 +538,24 @@ void freezeOnBootProcessor(const SleepRequest &request) {
   }
 
   auto slept = (__rdtsc() - started) / TscCyclesInOneMicrosecond;
-  auto &wake = *request.wake;
-  wake = {};
-  uint64_t deepAfter = 0;
-  if (countsDeepest && readMsrSafe(kPackageDeepestResidency, deepAfter) &&
-      (deepAfter >= deepBefore)) {
-    wake.deepestMicroseconds = (deepAfter - deepBefore) / TscCyclesInOneMicrosecond;
-    wake.deepestCounted = true;
-  }
+  SystemPackageIdleState after[kMaxPackageIdleStates] = {};
+  auto afterCount = readPackageIdleStates(after);
+  deepest.reset();
 
   restoreIoApics();
   resumeMonotonicClock(ticks);
   setRealtimeClock(realtime + slept);
 
+  // With the clocks right, the others are released. Each records its core's time as it leaves.
+  SleepPhase = Phase::kIdle;
+  Thawed = true;
+  while (Parked.load()) {
+    _mm_pause();
+  }
+
+  auto &wake = *request.wake;
+  wake = {};
+  reportDepth(wake, before, beforeCount, after, afterCount);
   wake.vector = vector;
   wake.line = (vector < kIrq0Vector + kWiredLineCount) ? (vector - kIrq0Vector) : kNoWakeLine;
   wake.sleptMicroseconds = slept;
@@ -527,9 +627,6 @@ void sleepOnBootProcessor(void *) {
     }
     freezeOnBootProcessor(request);
     request.status = SystemCallError::kSuccess;
-
-    SleepPhase = Phase::kIdle;
-    Thawed = true;
     rearmLocalTimer();
     asm volatile("sti");
     request.done->release();

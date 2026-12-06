@@ -11,6 +11,7 @@
 #include <cstddef>
 
 namespace desktop {
+struct SystemPackageIdleState;
 struct SystemPackageInfo;
 struct SystemProcessorTemperature;
 } // namespace desktop
@@ -21,6 +22,12 @@ namespace desktop::kernel {
 // What systemPackageInfo reports. Architecture-specific: kNoCall where the processor reports none
 // of it, which is everywhere but Intel processors with a package temperature sensor.
 SystemCallError readPackage(SystemPackageInfo &info);
+
+// How long the package has spent in each idle state it has entered since it was powered on,
+// shallowest first, writing at most kMaxPackageIdleStates. Returns how many, which is none but on
+// Intel processors. Only x86-64 has it, for suspending to idle: it interrupts nobody, so it can be
+// called with every other processor stopped.
+size_t readPackageIdleStates(SystemPackageIdleState *states);
 
 // Each processor's temperature, by processor number, writing at most `capacity`. Interrupts every
 // processor and waits for them. Architecture-specific, as readPackage is.
