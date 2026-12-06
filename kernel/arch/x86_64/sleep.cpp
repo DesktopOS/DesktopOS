@@ -289,11 +289,14 @@ void resumeProcessor() {
   writeMsr(kIA32Pat, boot::kKernelPat);
   auto retyped = restoreMemoryTypes();
 
-  // The address space the processor stopped in, then the features it had on. cr3 first: setting a
-  // cr4 bit can depend on what cr3 holds, and this is the order boot set them in.
-  asm volatile("mov %0, %%cr3" ::"r"(saved.cr3) : "memory");
+  // The features the processor had on, then the address space it stopped in. cr4 first: it takes
+  // PCIDs only while cr3 names PCID zero, as the trampoline left it, and the saved cr3 may name
+  // another. The trampoline ran under PCID zero, with memory types that may have been different, so
+  // nothing is kept of what is there or under any other.
   asm volatile("mov %0, %%cr4" ::"r"(saved.cr4) : "memory");
+  asm volatile("mov %0, %%cr3" ::"r"(saved.cr3) : "memory");
   asm volatile("mov %0, %%cr0" ::"r"(saved.cr0) : "memory");
+  pcb->tags.forget();
 
   boot::initializeSystemCallRegisters();
   boot::initializeLocalApic();

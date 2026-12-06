@@ -6,6 +6,7 @@
  *   Kernel initialization
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <arch/apic.h>
 #include <arch/boot.h>
 #include <arch/cpuid.h>
@@ -213,6 +214,51 @@ static void enableSupervisorProtection() {
   }
 }
 
+// The Intel models whose invlpg may leave a global translation in place while PCIDs are on: Alder
+// Lake, Alder Lake-N and Raptor Lake, as Linux lists them (invlpg_miss_ids). Kernel pages are
+// global and invalidated with invlpg, so these run without PCIDs. Microcode fixes it, but which
+// revision a processor has is not looked at.
+static bool missesGlobalTranslations() {
+  constexpr uint32_t kIntel = 0x756e6547;
+  constexpr uint32_t kModels[] = {0x97, 0x9a, 0xb7, 0xba, 0xbe, 0xbf};
+
+  auto signature = cpuid(1).eax;
+  auto model = ((signature >> 4) & 0xf) | ((signature >> 12) & 0xf0);
+  return (cpuid(0).ebx == kIntel) && (((signature >> 8) & 0xf) == 6) &&
+         std::ranges::contains(kModels, model);
+}
+
+// Process-context identifiers, which tag each translation with its address space so that loading
+// another keeps it (kernel/memory/memory.md#address-space-tags). Each processor decides for itself,
+// since the tags are its own. cr4 takes the bit only in long mode with PCID zero loaded, so this
+// cannot be with the others in the trampoline.
+static void enableAddressSpaceTags() {
+  constexpr uint64_t kCr4Pcide = 1u << 17;
+  constexpr uint32_t kLeaf1Pcid = 1u << 17;
+
+  // tlbtags= limits how many are used, for asking whether a fault needs them.
+  unsigned count = 0;
+  if ((cpuid(1).ecx & kLeaf1Pcid) && !missesGlobalTranslations()) {
+    count = static_cast<unsigned>(std::min<uint64_t>(
+        commandLineNumber("tlbtags", ProcessorTags::kMostTags), ProcessorTags::kMostTags));
+  }
+
+  if (count >= 2) {
+    uint64_t cr4;
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    asm volatile("mov %0, %%cr4" ::"r"(cr4 | kCr4Pcide) : "memory");
+    currentPcb()->tags.enable(count);
+  }
+
+  if (currentPcb()->number == 0) {
+    if (count >= 2) {
+      DbgPrintf("Address space tags: %u PCIDs on each processor", count);
+    } else {
+      DbgPrintf("Address space tags: off");
+    }
+  }
+}
+
 static void initializeProcessor() {
   // Set up the GS segment to point to the PCB, before anything takes a lock, since a lock reads and
   // writes the protection level there. The boot processor has kept its level in the stand-in block
@@ -254,6 +300,7 @@ static void initializeProcessor() {
 
   initializeSystemCallRegisters();
   enableSupervisorProtection();
+  enableAddressSpaceTags();
   reportMachineChecks();
   initializeLocalApic();
   initializeEnergyCounters();

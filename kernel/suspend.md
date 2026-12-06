@@ -69,7 +69,7 @@ GDT and TSS, as for starting an AP. The TSS descriptor's busy bit is cleared fir
 since `ltr` refuses a busy one. `resumeProcessor` then restores the gs and fs bases
 first (everything that reads the processor control block, including the debug
 output, goes through gs), the IDT, the PAT, the saved memory types if they differ
-from what firmware left, the saved `cr3`, `cr4` and `cr0`, the system call
+from what firmware left, the saved `cr4`, `cr3` and `cr0`, the system call
 registers, the local APIC (enable, spurious vector, LVT masks, timer mode), the
 processor's performance state, and its protection level, and continues from the
 saved context with `restoreSleepContext`.

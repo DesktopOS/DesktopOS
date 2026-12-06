@@ -473,7 +473,10 @@ invalidates the pages asked for if it has seen every earlier invalidation, and o
 everything under the PCID. No processor is interrupted over an address space it only used to
 run, so an idle one is left asleep.
 
-Nothing turns PCIDs on, so every address space has PCID zero and loading one keeps nothing.
+PCIDs are left off where the processor has none, and on the Intel models whose `invlpg` can
+leave a global translation in place while they are on (`missesGlobalTranslations` in
+[init.cpp](../arch/x86_64/init.cpp)). Every address space then has PCID zero and loading one
+keeps nothing.
 
 **aarch64** has address space identifiers (ASIDs), which are the machine's, since `TLBI` reaches
 every processor by ASID. An address space is given one when it is first loaded and keeps it
@@ -490,8 +493,9 @@ A destroyed address space's translations are not invalidated. Its ID or ASID rea
 address space before the processor holding them drops them.
 
 `tlbtags=N` on the [boot command line](../../library/commandline.md) limits how many tags are
-used on aarch64, for asking whether a fault needs them. ASIDs are never fewer than one more than
-the machine's processors, so a small number makes them run out constantly.
+used, for asking whether a fault needs them. On x86-64 it is the PCIDs of each processor, and
+fewer than 2 leaves them off. On aarch64 it is the machine's ASIDs, which are never fewer than
+one more than its processors, so a small number makes them run out constantly.
 
 With `tools/run.py test aarch64 --headless --tests launch-benchmark,RPC-benchmark` under HVF on
 an M4 Mac mini (2026-12-06, the median of three boots' medians), a 64-byte round trip between
@@ -501,7 +505,9 @@ against 17.7 µs and 18.3 µs. Process launches varied too much to compare.
 
 The bookkeeping is tested on the build machine against a model of each processor's TLB
 ([PCIDs](../arch/x86_64/tlb_test.cpp), [ASIDs](../arch/aarch64/tlb_test.cpp)). The system suite
-has run on aarch64 under HVF with every ASID and with `tlbtags=8`.
+has run on aarch64 under HVF with every ASID and with `tlbtags=8`. QEMU's TCG emulates no PCIDs,
+so on x86-64 a test run covers only their being off, and they have not yet run on a processor
+that has them.
 
 ## User memory
 
