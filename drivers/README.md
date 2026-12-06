@@ -298,7 +298,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
 | USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again, and a keyboard's [lights](#keyboard-lights) |
 | i8042 | Takes the command lock, stops both ports, turns [multiplexing](#multiplexing) off, and lets the keyboard port run again if its keyboard should [wake the machine](#waking-the-machine) | Initializes the controller again, multiplexing as before |
-| PS/2 keyboard and mouse | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a mouse not to | Resets and configures the device again, and a keyboard's [lights](#keyboard-lights) |
+| PS/2 keyboard and mouse | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a mouse not to | Resets and configures the device again, and a keyboard's [lights](#keyboard-lights). A key still down at the reset, as the one that woke the machine usually is, is released: the keyboard forgets it and sends no break code |
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |

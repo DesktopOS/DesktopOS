@@ -442,9 +442,11 @@ base::Task pump(BoundDevice &device) {
     }
   }
 }
-// Releases every key held down, for a reader that would otherwise never hear of it: the keyboard
-// wakes from a suspend with every key up and sends no break codes for the ones it lost.
-void releaseHeld(BoundDevice &device) {
+// Releases every key held down, for a reader that would otherwise never hear of it: a keyboard that
+// was suspended or reset takes every key as up and sends no break codes for the ones it forgot.
+// Returns how many were.
+unsigned releaseHeld(BoundDevice &device) {
+  unsigned released = 0;
   for (unsigned code = 0; code < kCodeCount; ++code) {
     for (auto extended : {false, true}) {
       auto &held = extended ? device.extendedDown[code] : device.down[code];
@@ -453,6 +455,7 @@ void releaseHeld(BoundDevice &device) {
       }
 
       held = false;
+      ++released;
       auto key = extended ? translateExtendedCode(static_cast<uint8_t>(code))
                           : translateCode(static_cast<uint8_t>(code));
       if (device.events.size() == kBufferedEvents) {
@@ -465,6 +468,7 @@ void releaseHeld(BoundDevice &device) {
   device.skip = 0;
   device.extended = false;
   signalEvents(device);
+  return released;
 }
 
 // Set LEDs and its parameter. Sent while the keyboard reports, unlike the commands start sends: the
@@ -478,10 +482,18 @@ base::Async<bool> light(BoundDevice &device) {
 // Reset, then the scan code set, then enable reporting. Reset comes first since it restores
 // defaults and would undo the set; reporting comes last since a reporting device can interleave
 // keys with replies to later commands. A reset puts the lights out, so they are set again after.
+//
+// The key that woke the machine is pressed before the reset and usually let go during it. Unless
+// its release is reported here it stays held: a Control, Alt or Shift then keeps the compositor
+// from matching any Super shortcut until that key is pressed again.
 base::Async<bool> start(BoundDevice &device) {
   auto held = co_await device.sequence.lock();
   if (!(co_await device.port.reset(kResetResponses))) {
     co_return false;
+  }
+  if (auto released = releaseHeld(device)) {
+    base::logInfo("%s was reset with %u key(s) down, which are taken as released.",
+                  device.port.name().c_str(), released);
   }
 
   // Set 2, which the controller translates into set 1. Requested explicitly though it is the
