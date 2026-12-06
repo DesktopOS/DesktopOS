@@ -106,13 +106,14 @@ extern "C" void divideErrorHandler(TrapFrame *frame) {
 // A kernel stack overflow arrives here rather than as a page fault: the page fault on the guard
 // page below the stack cannot push its frame onto that stack, which faults again, and the double
 // fault runs on a stack of its own (IST 1). So a stack pointer in the guard page is named as an
-// overflow, with the thread whose stack it was.
+// overflow, with the thread whose stack it was. So is one at the page's end, where the stack is
+// exactly full: a push or call faults before it moves the stack pointer.
 extern "C" void doubleFaultHandler(TrapFrame *frame) {
   auto *thread = currentThread();
   if (thread && !(frame->cs & 3)) {
     auto bottom =
         reinterpret_cast<uintptr_t>(thread->kernelStackTop()) - Thread::kernelStackBytes();
-    if ((frame->rsp < bottom) && (frame->rsp >= bottom - kPageSize)) {
+    if ((frame->rsp <= bottom) && (frame->rsp >= bottom - kPageSize)) {
       // Static, since this stack is small and the panic never returns.
       static char message[224];
       char name[kThreadNameSize];
@@ -120,7 +121,7 @@ extern "C" void doubleFaultHandler(TrapFrame *frame) {
       auto *process = thread->process();
       snprintf(message, sizeof(message),
                "Kernel stack overflow: thread %llu (%s) of process %llu (%s) ran past its %zu KB "
-               "kernel stack (a double fault with the stack pointer in the guard page)",
+               "kernel stack (a double fault with the stack pointer at its guard page)",
                static_cast<unsigned long long>(thread->getId()), name[0] ? name : "unnamed",
                static_cast<unsigned long long>(process->getId()), process->getImageName().c_str(),
                Thread::kernelStackBytes() / 1024);

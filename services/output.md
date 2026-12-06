@@ -88,11 +88,11 @@ prevent these later diagnostics from completing.
 A thread that runs past the end of its kernel stack writes into the unmapped guard
 page below it. On x86-64 the page fault cannot push its frame onto that stack, so the
 processor raises a double fault, which runs on a stack of its own, and the handler,
-finding the stack pointer in the guard page, panics with `Kernel stack overflow:`
-and the thread and process whose stack it was. The return addresses are walked from
-the frames above the guard page, so they show what used the stack. aarch64 takes a
-kernel exception on the stack it was using, so an overflow there faults again on
-entry to the handler and is not reported.
+finding the stack pointer in the guard page or at its end, panics with
+`Kernel stack overflow:` and the thread and process whose stack it was. The return
+addresses are walked from the frames above the guard page, so they show what used
+the stack. aarch64 takes a kernel exception on the stack it was using, so an
+overflow there faults again on entry to the handler and is not reported.
 
 ### Changing levels while running
 
