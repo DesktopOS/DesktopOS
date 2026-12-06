@@ -4,5 +4,6 @@
   "uses": ["devices:firmware"],
   "devices": ["pci:8086:4d40"],
   "class": "ethernet",
+  "presents": ["sensors"],
   "dma": 0
 }

@@ -11,6 +11,7 @@
 #include "../bsd/host.h"
 #include "../dma.h"
 #include "../radio.h"
+#include "../temperature.h"
 #include "desktop.h"
 #include "sar.h"
 
@@ -220,6 +221,7 @@ struct Function {
   std::unique_ptr<Interrupts> interrupts;
   ::device *softc = nullptr;
   std::unique_ptr<wireless::Radio> radio;
+  std::unique_ptr<wireless::Thermometer> thermometer;
 };
 
 class Iwlmld : public rpc::DriverProvider::Service {
@@ -375,6 +377,12 @@ public:
       co_return;
     }
 
+    kept->thermometer = std::make_unique<wireless::Thermometer>(executor_, *kept->radio,
+                                                                iwlmld_measure_temperature);
+    kept->radio->serveSensors = [kept](base::Channel client) {
+      kept->thermometer->serve(std::move(client));
+    };
+
     auto provider = kept->radio->serve();
     base::logInfo("Took %s: Intel wireless, address %02x:%02x:%02x:%02x:%02x:%02x, %s interrupts.",
                   name.c_str(), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
@@ -383,6 +391,7 @@ public:
     // The address is read only once iwx_preinit has reset the card (iwx_start_hw) and run its
     // firmware, so a card that got this far was reset.
     context.results().setReset(true);
+    context.results().initPresents(1).set(0, "sensors");
     context.reply();
   }
 

@@ -72,13 +72,14 @@ std::string stepping(unsigned revision) {
 // How long a GT's sleep counter takes to wrap.
 constexpr auto kResidencyWrap = std::chrono::nanoseconds(uint64_t{gt::kResidencyNanoseconds} << 32);
 
-// What a GT's frequency is limited by now, as xe_gt_throttle names the reasons (the bits of
-// GT0_PERF_LIMIT_REASONS_MASK), or "nothing".
+// What a GT's frequency is limited by now (the bits of GT0_PERF_LIMIT_REASONS_MASK, which
+// xe_gt_throttle names), in the words stats::limitNames has for the processor's, or "nothing".
 std::string limits(uint32_t reasons) {
   static constexpr std::pair<uint32_t, const char *> kReasons[] = {
-      {1u << 0, "PROCHOT"},          {1u << 1, "thermal"},       {1u << 5, "average thermal"},
-      {1u << 6, "VR thermal alert"}, {1u << 7, "VR current"},    {1u << 8, "power limit 4"},
-      {1u << 10, "power limit 1"},   {1u << 11, "power limit 2"}};
+      {1u << 0, "hot signal"},          {1u << 1, "temperature"},
+      {1u << 5, "average temperature"}, {1u << 6, "regulator temperature"},
+      {1u << 7, "regulator current"},   {1u << 8, "peak power"},
+      {1u << 10, "sustained power"},    {1u << 11, "burst power"}};
   std::string text;
   for (auto [bit, name] : kReasons) {
     if (reasons & bit) {
@@ -1051,6 +1052,21 @@ void Gpu::onInterrupt(const Interrupts::Source &source) {
     backend_->retire(*server_);
     server_->retired();
   }
+}
+
+// Both registers answer while the GTs sleep, so reading them wakes neither.
+std::vector<sensors::Reading> Gpu::sensorReadings() const {
+  std::vector<sensors::Reading> readings;
+  for (auto [name, reg] : {std::pair{"Graphics limited by", gt::kPerfLimitReasons},
+                           std::pair{"Media limited by", gt::kMediaPerfLimitReasons}}) {
+    readings.push_back({.name = name,
+                        .kind = ::SensorKind::STATE,
+                        .value = 0,
+                        .text = limits(primary_.read(reg) & gt::kPerfLimitReasonsMask),
+                        .high = {},
+                        .critical = {}});
+  }
+  return readings;
 }
 
 // The primary GT's clock and whether it runs; no fabric clock or firmware's count of how busy it

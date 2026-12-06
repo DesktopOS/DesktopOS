@@ -743,6 +743,10 @@ residency, which wraps after about 92 minutes, so a longer gap says it is unknow
 its frequency (`GT0_PERF_LIMIT_REASONS` and the media GT's); then each ring holding jobs, and how
 many contexts clients hold.
 
+The device presents the [`sensors` class](../sensors.md) as well, which reports what limits each
+GT's frequency. Their temperature is the processor package's
+([kernel/package.md](../../kernel/package.md)). Untried on the laptop.
+
 ### On the laptop
 
 Both GTs come up this way on the laptop. After the display's lines the log shows: "GPU: graphics

@@ -3,5 +3,6 @@
   "services": ["driver.nvme"],
   "devices": ["pci-class:01:08:02"],
   "class": "block",
+  "presents": ["sensors"],
   "dma": 4194304
 }

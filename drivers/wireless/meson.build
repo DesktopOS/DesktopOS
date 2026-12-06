@@ -211,7 +211,7 @@ test_package_manifests += files('sim/wirelesssim.json')
 #   firmware/iwlwifi.
 #############################################################
 
-program_sources += {'Iwm': files('iwm/iwm.cpp', 'dma.cpp') + wireless_radio_sources}
+program_sources += {'Iwm': files('iwm/iwm.cpp', 'dma.cpp', 'temperature.cpp') + wireless_radio_sources}
 program_archives += {
   'Iwm': [
     static_library(
@@ -224,7 +224,7 @@ program_archives += {
     ),
     static_library(
       'iwm-softc',
-      files('iwm/killswitch.c', 'iwm/beacon.c', 'iwm/power.c', 'iwm/timeouts.c', 'iwm/scan.c'),
+      files('iwm/killswitch.c', 'iwm/beacon.c', 'iwm/power.c', 'iwm/timeouts.c', 'iwm/scan.c', 'iwm/thermometer.c'),
       # if_iwmreg.h defines static functions only if_iwm.c calls.
       c_args: user_program_flags + user_visibility_flags + openbsd_flags + first_party_warning_flags + [
         '-Wno-unused-function',
@@ -235,7 +235,7 @@ program_archives += {
   ],
 }
 program_libraries += {'Iwm': ['pci']}
-program_schemas += {'Iwm': ['device', 'ethernet', 'wireless', 'service_registry', 'logger']}
+program_schemas += {'Iwm': ['device', 'ethernet', 'wireless', 'sensors', 'service_registry', 'logger']}
 program_extra_flags += {'Iwm': openbsd_include_flags}
 service_programs += ['Iwm']
 package_manifests += files('iwm/iwm.json')
@@ -250,7 +250,7 @@ package_manifests += files('iwm/iwm.json')
 #############################################################
 
 program_sources += {
-  'Iwlmld': files('iwlmld/iwlmld.cpp', 'iwlmld/sar.cpp', 'dma.cpp', '../firmware/firmware.cpp') + wireless_radio_sources,
+  'Iwlmld': files('iwlmld/iwlmld.cpp', 'iwlmld/sar.cpp', 'dma.cpp', 'temperature.cpp', '../firmware/firmware.cpp') + wireless_radio_sources,
 }
 program_archives += {
   'Iwlmld': [
@@ -268,7 +268,7 @@ program_archives += {
   ],
 }
 program_libraries += {'Iwlmld': ['pci']}
-program_schemas += {'Iwlmld': ['device', 'ethernet', 'wireless', 'acpi', 'service_registry', 'logger']}
+program_schemas += {'Iwlmld': ['device', 'ethernet', 'wireless', 'sensors', 'acpi', 'service_registry', 'logger']}
 program_extra_flags += {'Iwlmld': openbsd_include_flags}
 service_programs += ['Iwlmld']
 package_manifests += files('iwlmld/iwlmld.json')

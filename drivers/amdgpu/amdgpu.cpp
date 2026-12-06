@@ -9,6 +9,7 @@
 #include "../firmware/firmware.h"
 #include "../gpuservice/connections.h"
 #include "../gpuservice/server.h"
+#include "../sensors/sensors.h"
 #include "backend.h"
 #include "compute.h"
 #include "context.h"
@@ -493,12 +494,14 @@ protected:
 
 // Every bound device is reachable by its manager-assigned names, so the driver accepts callers and
 // answers them as a display, whose accelerator is the GPU behind the gate, or, for the gpu device
-// it presents, as that GPU, as gpuservice::Connections serves them. Each connection's contexts are
-// charged to the program that opened it, which the Device Manager passes with the connection.
+// it presents, as that GPU, as gpuservice::Connections serves them, or, for the sensors device,
+// with what `read` reports. Each connection's contexts are charged to the program that opened it,
+// which the Device Manager passes with the connection.
 class Callers : public rpc::DeviceProvider::Service, public Accelerators {
 public:
-  Callers(base::Executor &executor, Suspendable &device)
-      : executor_(executor), device_(device), gpuCallers_(executor) {}
+  Callers(base::Executor &executor, Suspendable &device, sensors::Provider::Read read)
+      : executor_(executor), device_(device), gpuCallers_(executor),
+        sensors_(executor, std::move(read)) {}
 
   // Refused (kNotFound) when the device cannot be brought back; see Suspend and resume in the
   // README.
@@ -521,6 +524,11 @@ public:
   base::rpc::Handled connect(ConnectContext context) override {
     if (std::string_view(context.params().getClass().cStr()) == "gpu") {
       gpuCallers_.connect(context);
+      co_return;
+    }
+    if (std::string_view(context.params().getClass().cStr()) == "sensors") {
+      sensors_.serve(context.paramHandles.client.take());
+      context.reply();
       co_return;
     }
     if (!display_) {
@@ -570,6 +578,7 @@ private:
   base::Executor &executor_;
   Suspendable &device_;
   gpuservice::Connections gpuCallers_;
+  sensors::Provider sensors_;
   AmdDisplay *display_ = nullptr;
   std::vector<DisplayCaller> servers_;
 };
@@ -643,7 +652,9 @@ public:
         std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), callers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
-    context.results().initPresents(1).set(0, "gpu");
+    auto presents = context.results().initPresents(2);
+    presents.set(0, "gpu");
+    presents.set(1, "sensors");
     context.reply();
     executor_.spawn(bringUp());
     if (base::commandLineOption(kCycleOption) == "1") {
@@ -2928,6 +2939,22 @@ private:
     return std::min(answer.value, uint32_t{100});
   }
 
+  // The chip's temperature, which is the processor's as much as the GPU's. The register is in a
+  // part of the chip that is powered with it, so reading it wakes nothing. Nothing while the device
+  // is suspended or being reset.
+  base::Async<sensors::Report> readSensors() {
+    sensors::Report report = {.device = "Processor and graphics", .readings = {}};
+    if (!suspended_ && !resetting_) {
+      report.readings.push_back({.name = "Chip",
+                                 .kind = ::SensorKind::TEMPERATURE,
+                                 .value = chipMillicelsius(mmio_.read(kThmTconCurTmp)),
+                                 .text = {},
+                                 .high = {},
+                                 .critical = {}});
+    }
+    co_return report;
+  }
+
   // Gpu.powerSample's answer: the clocks and load now, and each ring's accounting.
   void powerSample(::Gpu::PowerSampleResults::Builder results) {
     Smu smu(mmio_);
@@ -4506,7 +4533,7 @@ private:
   std::unique_ptr<base::rpc::Client> managerTransport_;
   std::unique_ptr<rpc::DeviceManager::Client> manager_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
-  Callers callers_{executor_, *this};
+  Callers callers_{executor_, *this, [this] { return readSensors(); }};
   std::unique_ptr<Presenter> presenter_;
   std::optional<Backlight> backlight_;
   std::unique_ptr<PanelOutput> panelOutput_;

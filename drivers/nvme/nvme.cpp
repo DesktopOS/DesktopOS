@@ -10,6 +10,7 @@
 #include "../block/discards.h"
 #include "../block/transfers.h"
 #include "../block/window.h"
+#include "../sensors/sensors.h"
 
 #include <pci/pci.h>
 
@@ -42,9 +43,11 @@
 #include <device.rpc.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -146,6 +149,7 @@ constexpr uint64_t kCapabilityNvmCommandSet = uint64_t{1} << 37;
 
 // Admin and NVM command opcodes.
 constexpr uint8_t kCreateSubmissionQueue = 0x01;
+constexpr uint8_t kGetLogPage = 0x02;
 constexpr uint8_t kCreateCompletionQueue = 0x05;
 constexpr uint8_t kIdentify = 0x06;
 constexpr uint8_t kSetFeatures = 0x09;
@@ -201,6 +205,33 @@ constexpr uint32_t kQuickStateLatency = 15 * 1000;
 constexpr uint32_t kSlowStateLatency = 100 * 1000;
 constexpr uint32_t kQuickIdle = 100;
 constexpr uint32_t kSlowIdle = 2000;
+
+// Identify Controller fields giving, in kelvin, the composite temperature from which the drive
+// warns that it is too hot, and the one from which it may lose data or turn itself off. Zero for
+// none.
+constexpr size_t kIdentifyWarningTemperature = 266;
+constexpr size_t kIdentifyCriticalTemperature = 268;
+
+// The SMART / Health Information log page (5.16.1.3), of the whole controller, and the fields read
+// from it. Temperatures are 16 bits in kelvin, zero for a sensor the drive does not have. The
+// counts and the hours are 128 bits, of which the low half is enough; the rest are 32 bits.
+constexpr uint32_t kLogHealth = 0x02;
+constexpr uint32_t kWholeController = 0xffffffff;
+constexpr size_t kHealthSize = 512;
+constexpr size_t kHealthTemperature = 1;
+constexpr size_t kHealthPowerCycles = 112;
+constexpr size_t kHealthHours = 128;
+constexpr size_t kHealthUnsafeShutdowns = 144;
+constexpr size_t kHealthWarningMinutes = 192;
+constexpr size_t kHealthCriticalMinutes = 196;
+constexpr size_t kHealthSensors = 200;
+constexpr size_t kHealthSensorCount = 8;
+constexpr size_t kHealthLightThrottleSeconds = 224;
+constexpr size_t kHealthHeavyThrottleSeconds = 228;
+
+// How long what the drive measures is kept, so that reading it does not keep the drive from the
+// low-power state it enters after kSlowIdle.
+constexpr uint64_t kHealthPeriod = 10ull * 1000 * 1000;
 
 uint32_t read32(const volatile uint8_t *base, size_t offset) {
   return *reinterpret_cast<const volatile uint32_t *>(base + offset);
@@ -390,6 +421,64 @@ std::string identifyText(const uint8_t *at, size_t length) {
     text.pop_back();
   }
   return text;
+}
+
+// A temperature field, in kelvin, as thousandths of a degree Celsius, or none where it is zero.
+std::optional<int64_t> celsius(const uint8_t *structure, size_t offset) {
+  uint16_t kelvin = 0;
+  memcpy(&kelvin, structure + offset, sizeof(kelvin));
+  return kelvin ? std::optional((int64_t{kelvin} - 273) * 1000) : std::nullopt;
+}
+
+// What the health log page says of the drive's heat and power. The times spent too hot are left out
+// while they are zero, as they are on a drive that has not been or does not count them.
+std::vector<sensors::Reading> healthReadings(const uint8_t *health, std::optional<int64_t> warning,
+                                             std::optional<int64_t> critical) {
+  std::vector<sensors::Reading> readings;
+  auto temperature = [&](const std::string &name, size_t offset, std::optional<int64_t> high,
+                         std::optional<int64_t> limit) {
+    if (auto value = celsius(health, offset)) {
+      readings.push_back({.name = name,
+                          .kind = ::SensorKind::TEMPERATURE,
+                          .value = *value,
+                          .text = {},
+                          .high = high,
+                          .critical = limit});
+    }
+  };
+  temperature("Drive", kHealthTemperature, warning, critical);
+  for (size_t index = 0; index < kHealthSensorCount; ++index) {
+    temperature("Sensor " + std::to_string(index + 1), kHealthSensors + 2 * index, {}, {});
+  }
+
+  auto figure = [&](const char *name, ::SensorKind kind, uint64_t value) {
+    readings.push_back({.name = name,
+                        .kind = kind,
+                        .value = static_cast<int64_t>(value),
+                        .text = {},
+                        .high = {},
+                        .critical = {}});
+  };
+  auto wide = [&](size_t offset) {
+    uint64_t value = 0;
+    memcpy(&value, health + offset, sizeof(value));
+    return value;
+  };
+  auto tooHot = [&](const char *name, size_t offset, uint64_t seconds) {
+    uint32_t value = 0;
+    memcpy(&value, health + offset, sizeof(value));
+    if (value) {
+      figure(name, ::SensorKind::DURATION, value * seconds);
+    }
+  };
+  tooHot("Above the high temperature", kHealthWarningMinutes, 60);
+  tooHot("Above the critical temperature", kHealthCriticalMinutes, 60);
+  tooHot("Slowed lightly by heat", kHealthLightThrottleSeconds, 1);
+  tooHot("Slowed heavily by heat", kHealthHeavyThrottleSeconds, 1);
+  figure("Powered on", ::SensorKind::DURATION, wide(kHealthHours) * 3600);
+  figure("Power cycles", ::SensorKind::COUNT, wide(kHealthPowerCycles));
+  figure("Unsafe shutdowns", ::SensorKind::COUNT, wide(kHealthUnsafeShutdowns));
+  return readings;
 }
 
 // The namespace served, as bind identified it. Fixed once bind has started the controller.
@@ -1140,7 +1229,7 @@ class Controller {
 public:
   explicit Controller(base::Executor &executor)
       : executor_(executor), admin_(*this, executor, name_, disk_, 0, 0), stateLock_(executor),
-        resumed_(executor), devices_(*this) {}
+        resumed_(executor), devices_(*this), sensors_(executor, [this] { return readSensors(); }) {}
 
   base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
@@ -1201,9 +1290,13 @@ public:
     context.handles.provider = std::move(pair.second);
     // start() disabled the controller, which resets it, before giving it anything.
     context.results().setReset(true);
+    context.results().initPresents(1).set(0, "sensors");
     context.reply();
     co_return;
   }
+
+  // A caller of the drive's `sensors` name.
+  void serveSensors(base::Channel client) { sensors_.serve(std::move(client)); }
 
   // The I/O queue with the fewest callers, for one connecting.
   Queue &assign() {
@@ -1483,6 +1576,8 @@ private:
     autonomousPowerStates_ = planPowerStates(identify, powerStates_);
     disk_.maximumTransfer = identify[77] ? (kPageSize << identify[77]) : 0;
     disk_.volatileCache = identify[525] & 1;
+    warningTemperature_ = celsius(identify, kIdentifyWarningTemperature);
+    criticalTemperature_ = celsius(identify, kIdentifyCriticalTemperature);
 
     uint16_t optional = 0;
     memcpy(&optional, identify + kIdentifyOptionalCommands, sizeof(optional));
@@ -1769,6 +1864,37 @@ private:
     co_return true;
   }
 
+  // What the drive measures about itself, read again once kHealthPeriod has passed. Nothing while
+  // it is suspended or shut down, since a command would bring it back.
+  base::Async<sensors::Report> readSensors() {
+    // Held throughout, since a shutdown waits only for the I/O queues' commands.
+    auto held = co_await stateLock_.lock();
+    if (stopped_ || shutDown_ || suspended_) {
+      co_return sensors::Report{model_, {}};
+    }
+
+    if (healthFailed_ || (healthReadAt_ && (now() - healthReadAt_ < kHealthPeriod))) {
+      co_return sensors::Report{model_, health_};
+    }
+    healthReadAt_ = now();
+
+    Command command{};
+    command.dword0 = kGetLogPage;
+    command.namespaceId = kWholeController;
+    command.dword10 = ((kHealthSize / sizeof(uint32_t) - 1) << 16) | kLogHealth;
+    const char *reason = nullptr;
+    if (!co_await admin(command, "read its health", reason)) {
+      // Not asked again: a command that timed out may still hold the admin queue's one slot, and
+      // waiting for it here would hold up a shutdown.
+      base::logWarning("Not reading %s's temperature: %s.", name_.c_str(), reason);
+      healthFailed_ = true;
+      health_.clear();
+    } else {
+      health_ = healthReadings(adminBuffer(), warningTemperature_, criticalTemperature_);
+    }
+    co_return sensors::Report{model_, health_};
+  }
+
   // Whether any queue has a command admitted and not yet finished.
   bool outstanding() const {
     return std::any_of(queues_.begin(), queues_.end(),
@@ -1981,12 +2107,21 @@ private:
   std::atomic<uint64_t> commands_ = 0;
   std::string model_;
 
+  // Where the drive warns about its temperature and gives up, and what it last said it measures and
+  // when. Empty from the first failure on.
+  std::optional<int64_t> warningTemperature_;
+  std::optional<int64_t> criticalTemperature_;
+  std::vector<sensors::Reading> health_;
+  uint64_t healthReadAt_ = 0;
+  bool healthFailed_ = false;
+
   // The transitions planned from Identify Controller, and whether the controller is using them.
   PowerStatePlan powerStates_;
   bool autonomousPowerStates_ = false;
   bool stopped_ = false;
 
   DeviceServer devices_;
+  sensors::Provider sensors_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
 };
 
@@ -2032,7 +2167,12 @@ base::rpc::Handled DeviceServer::resume(ResumeContext context) {
 }
 
 base::rpc::Handled DeviceServer::connect(ConnectContext context) {
-  controller_.assign().serve(context.paramHandles.client.take());
+  auto client = context.paramHandles.client.take();
+  if (std::string_view(context.params().getClass().cStr()) == "sensors") {
+    controller_.serveSensors(std::move(client));
+  } else {
+    controller_.assign().serve(std::move(client));
+  }
   context.reply();
   co_return;
 }

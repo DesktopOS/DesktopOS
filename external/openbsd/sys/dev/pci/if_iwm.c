@@ -11222,9 +11222,23 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
 
 		case IWM_DTS_MEASUREMENT_NOTIFICATION:
 		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
-				 IWM_DTS_MEASUREMENT_NOTIF_WIDE):
+				 IWM_DTS_MEASUREMENT_NOTIF_WIDE): {
+			/* DesktopOS: kept for iwm_measure_temperature. */
+			uint32_t *temp;
+			if (iwm_rx_packet_payload_len(pkt) < sizeof(*temp))
+				break;
+			SYNC_RESP_STRUCT(temp, pkt);
+			sc->sc_dts_celsius = le32toh(*temp);
+			sc->sc_dts_measured = 1;
+			wakeup(&sc->sc_dts_measured);
+			break;
+		}
+
 		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
 				 IWM_TEMP_REPORTING_THRESHOLDS_CMD):
+		/* DesktopOS: sent by iwm_measure_temperature. */
+		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
+				 IWM_CMD_DTS_MEASUREMENT_TRIGGER_WIDE):
 			break;
 
 		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,

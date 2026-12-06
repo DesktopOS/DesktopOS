@@ -9,6 +9,7 @@
 #pragma once
 #include "../gpuservice/backend.h"
 #include "../gpuservice/server.h"
+#include "../sensors/sensors.h"
 #include "ccs.h"
 #include "gt.h"
 #include "gt_setup.h"
@@ -56,6 +57,9 @@ public:
 
   // The GPU service, once start has succeeded, or null.
   gpuservice::Server *server() { return server_.get(); }
+
+  // What limits each GT's speed now, for the device's sensors, once start has succeeded.
+  std::vector<sensors::Reading> sensorReadings() const;
 
   // What the xe native context needs of the GTs once they run.
   base::Executor &executor() { return executor_; }

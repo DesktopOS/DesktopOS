@@ -52,7 +52,7 @@ size of a TCP/IP stack, and writing one is not the point of this project.
 | Linux `iwlwifi` + `mac80211` | yes | iwlwifi is GPL-2.0 OR BSD-3-Clause; mac80211 and cfg80211 are GPL-2.0 only | wpa_supplicant or iwd | The reference for the hardware, but its 802.11 layer cannot be taken |
 
 The choice is OpenBSD's: `sys/net80211` and `sys/dev/pci/if_iwm*`, built against a
-compatibility layer, unmodified but for two small patches to iwm (see
+compatibility layer, unmodified but for three small patches to iwm (see
 [iwm's patches](#iwms-patches)). They are vendored in [external/openbsd](../external/openbsd/README.md)
 at one commit of the GitHub mirror, copied rather than a submodule; the README says
 why. Linux's iwlwifi stays the reference for the hardware, both as source (its BSD
@@ -569,7 +569,7 @@ The platform's kill switch and stopping the machine are described in
 
 #### iwm's patches
 
-Two changes to `if_iwm.c` and `if_iwmvar.h` are kept as patches in
+Three changes to `if_iwm.c` and `if_iwmvar.h` are kept as patches in
 [external/openbsd/patches](../external/openbsd/patches), which
 [tools/openbsd-import.py](../tools/openbsd-import.py) applies on every import and
 `--check` applies before comparing, so the vendored files are OpenBSD's at the
@@ -586,9 +586,13 @@ recorded commit plus these. Each change is marked `DesktopOS:` in the source.
   the regular image is loaded as before. It is stopped as the iwlmld driver's is: at
   the end of the 60 s, before a suspend, at once when the kill switch holds the radio
   off, and by any device stop.
+- **The temperature the firmware measures** (`0003-iwm-temperature.patch`): iwm ignores
+  the notification carrying it, which now leaves it in the softc
+  ([The cards' temperature](#the-cards-temperature)).
 
 Ending a scan at once needs no patch: [iwm/scan.c](wireless/iwm/scan.c) sends iwm's
 own scan abort, beside the other helpers that reach into iwm's softc.
+
 ### The iwlmld driver
 
 `Iwlmld` ([iwlmld/iwlmld.cpp](wireless/iwlmld/iwlmld.cpp)) binds `pci:8086:4d40`, the
@@ -685,6 +689,26 @@ laptop's card shows 1201 Mb/s at 802.11ax MCS 11), multi-link operation, WPA3, m
 than one receive queue, and the regulatory settings in the maker's UEFI variables
 (LARI, PPAG, TAS and the others above), which are read only for the transmit power
 limits.
+
+### The cards' temperature
+
+Both drivers present the [`sensors` class](sensors.md), with one reading: the card's
+temperature, which its firmware measures when asked
+([temperature.cpp](wireless/temperature.cpp)). The command is the same, the PHY group's
+`DTS_MEASUREMENT_TRIGGER`, and what comes back depends on the version of it the firmware
+lists. The BE213's lists version 1, which takes no payload and answers with the
+temperature. The 9260's lists none, so it is sent what Linux sends such firmware and
+answers with a notification, which iwm's third patch keeps
+([iwm/thermometer.c](wireless/iwm/thermometer.c)).
+
+A measurement is kept for five seconds. There is none while the radio is off, since no
+firmware is running, nor from suspend to resume. Firmware that does not take a command
+can stop on it, which restarts the radio and drops the network, so a card that fails to
+answer once is not asked again until the driver restarts. A failure as the machine
+suspends does not count. The temperature at which the firmware stops the card is not
+reported, because it does not say.
+
+Untried on either laptop.
 
 ## Testing under QEMU
 

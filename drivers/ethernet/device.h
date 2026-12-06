@@ -21,6 +21,7 @@
 #include <deque>
 #include <device.rpc.h>
 #include <ethernet.capnp.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -64,6 +65,10 @@ public:
 
   // Starts answering the Device Manager and returns the channel end bind replies with.
   base::Channel serve();
+
+  // Takes connections to the `sensors` class, for a driver whose device presents it
+  // (drivers/sensors.md). Set before serve.
+  std::function<void(base::Channel client)> serveSensors;
 
   // Completions, reported from the driver's interrupt handling. Each returns false when the
   // device names a buffer it was not given, after which nothing it reports can be trusted and the

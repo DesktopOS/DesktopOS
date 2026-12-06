@@ -488,6 +488,11 @@ by the two applications on either side, and each application's work. Idle time i
 sees it, from handling the interrupt to taking the next submission, so the GPU sits idle a little
 longer than it counts.
 
+The device presents the [`sensors` class](../sensors.md) as well, with the chip's temperature, which
+is the processor's and the GPU's both. It is read from `THM_TCON_CUR_TMP`, decoded as Linux's
+k10temp decodes it. There is none while the device is suspended or being reset. Picasso's SMU gives
+the driver no power or voltage to report. Untried on the laptop.
+
 ## Clock limits
 
 The SMU picks the graphics, data fabric, SoC and video engine clocks itself. The driver gives it

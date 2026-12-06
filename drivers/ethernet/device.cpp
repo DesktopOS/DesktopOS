@@ -16,6 +16,7 @@
 #include <base/rpc/server.h>
 #include <cstring>
 #include <ethernet.rpc.h>
+#include <string_view>
 
 namespace desktop::ethernet {
 namespace {
@@ -420,6 +421,16 @@ public:
     base::Channel client = context.paramHandles.client.take();
     if (device_.dead_) {
       context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    if (std::string_view(context.params().getClass().cStr()) == "sensors") {
+      if (!device_.serveSensors) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      device_.serveSensors(std::move(client));
+      context.reply();
       co_return;
     }
 

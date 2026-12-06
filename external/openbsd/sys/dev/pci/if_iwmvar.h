@@ -487,6 +487,13 @@ struct iwm_softc {
 	struct timeout sc_fw_kept_to;
 	struct task sc_fw_release_task;
 
+	/*
+	 * DesktopOS: the temperature the firmware last measured, in degrees
+	 * Celsius, and whether it has since iwm_measure_temperature asked.
+	 */
+	int sc_dts_celsius;
+	int sc_dts_measured;
+
 	struct ieee80211_amrr sc_amrr;
 	struct timeout sc_calib_to;
 	struct timeout sc_led_blink_to;

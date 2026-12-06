@@ -7,7 +7,7 @@ pieces they are built with: the cryptography in `sys/crypto`, mbufs
 are compiled against the compatibility layer in
 [drivers/wireless/bsd](../../drivers/wireless/bsd); see
 [Wi-Fi](../../drivers/wireless.md). They are unmodified but for the patches in
-[patches](patches), two small changes to `iwm(4)` described in
+[patches](patches), three small changes to `iwm(4)` described in
 [iwm's patches](../../drivers/wireless.md#iwms-patches). The Intel `iwx(4)` driver is here too but is not
 built: it is the base [drivers/wireless/iwlmld](../../drivers/wireless/iwlmld) forks,
 kept to diff the fork against.

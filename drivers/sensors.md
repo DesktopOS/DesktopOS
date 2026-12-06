@@ -18,6 +18,16 @@ The class is presented beside a device's own
 | Device | Service | Reports |
 |---|---|---|
 | System board | Acpi | The temperatures and fan speeds the firmware measures ([acpi.md](../services/acpi/acpi.md#temperatures-and-fans)) |
+| NVMe drive | Nvme | Its temperatures, how long it has been too hot or slowed by heat, its hours powered on, power cycles and unsafe shutdowns ([NVMe](README.md#nvme)) |
+| AMD GPU | AmdGpu | The chip's temperature, which is the processor's too ([Watching the GPU](amdgpu/README.md#watching-the-gpu)) |
+| Intel GPU | IntelGpu | What limits the graphics and media engines' speed ([Watching the GPU](intelgpu/README.md#watching-the-gpu)) |
+| Intel Wi-Fi card | Iwm, Iwlmld | The card's temperature ([The cards' temperature](wireless.md#the-cards-temperature)) |
+
+A driver serves the class with `sensors::Provider` ([sensors/sensors.h](sensors/sensors.h)),
+which takes the connections and asks the driver for its readings on each call. The
+virtual machines here have no sensors but the QEMU NVMe controller's, so the rest are
+untried: the Acpi service's have read a made-up ACPI table, and the GPUs' and the Wi-Fi
+cards' need the laptops.
 
 ## Reading costs something
 

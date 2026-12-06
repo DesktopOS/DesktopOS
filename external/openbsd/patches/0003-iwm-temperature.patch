@@ -1,0 +1,50 @@
+Keep the temperature the firmware measures.
+
+iwm ignores the notification that carries it, and does not expect the
+acknowledgment of the command asking for it. iwm_measure_temperature
+(drivers/wireless/iwm/thermometer.c) sends the command and waits for the
+notification, which now leaves the temperature in the softc.
+
+--- a/sys/dev/pci/if_iwm.c
++++ b/sys/dev/pci/if_iwm.c
+@@ -11222,9 +11222,23 @@
+ 
+ 		case IWM_DTS_MEASUREMENT_NOTIFICATION:
+ 		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
+-				 IWM_DTS_MEASUREMENT_NOTIF_WIDE):
++				 IWM_DTS_MEASUREMENT_NOTIF_WIDE): {
++			/* DesktopOS: kept for iwm_measure_temperature. */
++			uint32_t *temp;
++			if (iwm_rx_packet_payload_len(pkt) < sizeof(*temp))
++				break;
++			SYNC_RESP_STRUCT(temp, pkt);
++			sc->sc_dts_celsius = le32toh(*temp);
++			sc->sc_dts_measured = 1;
++			wakeup(&sc->sc_dts_measured);
++			break;
++		}
++
+ 		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
+ 				 IWM_TEMP_REPORTING_THRESHOLDS_CMD):
++		/* DesktopOS: sent by iwm_measure_temperature. */
++		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
++				 IWM_CMD_DTS_MEASUREMENT_TRIGGER_WIDE):
+ 			break;
+ 
+ 		case IWM_WIDE_ID(IWM_PHY_OPS_GROUP,
+--- a/sys/dev/pci/if_iwmvar.h
++++ b/sys/dev/pci/if_iwmvar.h
+@@ -487,6 +487,13 @@
+ 	struct timeout sc_fw_kept_to;
+ 	struct task sc_fw_release_task;
+ 
++	/*
++	 * DesktopOS: the temperature the firmware last measured, in degrees
++	 * Celsius, and whether it has since iwm_measure_temperature asked.
++	 */
++	int sc_dts_celsius;
++	int sc_dts_measured;
++
+ 	struct ieee80211_amrr sc_amrr;
+ 	struct timeout sc_calib_to;
+ 	struct timeout sc_led_blink_to;

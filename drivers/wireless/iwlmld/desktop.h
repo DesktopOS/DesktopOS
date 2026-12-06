@@ -25,6 +25,9 @@ int iwlmld_radio_killed(struct device *self);
 // Ends the scan the firmware is running, for bsd_wlan_set_end_scan. Can sleep.
 int iwlmld_end_scan(struct ifnet *interface);
 
+// Has the firmware measure the card's temperature, as wireless::Thermometer::Measure describes.
+int iwlmld_measure_temperature(struct ifnet *interface, int *celsius);
+
 #define IWLMLD_SAR_CHAINS 2
 #define IWLMLD_SAR_SUBBANDS 11
 #define IWLMLD_GEO_PROFILES 8

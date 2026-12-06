@@ -634,6 +634,8 @@ static const struct iwlmld_version iwlmld_versions[] = {
 	{ IWX_PHY_OPS_GROUP, IWX_TEMP_REPORTING_THRESHOLDS_CMD, 1, 0,
 	    "TEMP_REPORTING_THRESHOLDS_CMD" },
 	{ IWX_PHY_OPS_GROUP, IWX_CTDP_CONFIG_CMD, 1, 0, "CTDP_CONFIG_CMD" },
+	{ IWX_PHY_OPS_GROUP, IWX_CMD_DTS_MEASUREMENT_TRIGGER_WIDE, 1, 1,
+	    "CMD_DTS_MEASUREMENT_TRIGGER_WIDE" },
 	{ IWX_LONG_GROUP, IWX_REDUCE_TX_POWER_CMD, 12, 0,
 	    "REDUCE_TX_POWER_CMD" },
 	{ IWX_PHY_OPS_GROUP, IWX_PER_CHAIN_LIMIT_OFFSET_CMD, 6, 1,
@@ -12640,6 +12642,8 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
 		    IWX_STA_REMOVE_CMD):
 		case IWX_WIDE_ID(IWX_REGULATORY_AND_NVM_GROUP,
 		    IWX_NVM_GET_INFO):
+		case IWX_WIDE_ID(IWX_PHY_OPS_GROUP,
+		    IWX_CMD_DTS_MEASUREMENT_TRIGGER_WIDE):
 		case IWX_ADD_STA_KEY:
 		case IWX_MGMT_MCAST_KEY:
 		case IWX_PHY_CONFIGURATION_CMD:
@@ -14405,4 +14409,43 @@ iwlmld_end_scan(struct ifnet *ifp)
 	    (sc->sc_flags & IWX_FLAG_SHUTDOWN))
 		return 0;
 	return iwx_umac_scan_abort(sc);
+}
+
+/*
+ * Has the firmware measure the card's temperature (desktop.h), as Linux's iwl_mld_get_temp does: a
+ * command with no payload, answered with the temperature. Can sleep.
+ */
+int
+iwlmld_measure_temperature(struct ifnet *ifp, int *celsius)
+{
+	struct iwx_softc *sc = ifp->if_softc;
+	struct iwx_rx_packet *pkt;
+	struct iwx_host_cmd cmd = {
+		.id = IWX_WIDE_ID(IWX_PHY_OPS_GROUP,
+		    IWX_CMD_DTS_MEASUREMENT_TRIGGER_WIDE),
+		.flags = IWX_CMD_WANT_RESP,
+		.resp_pkt_len = sizeof(*pkt) + sizeof(uint32_t),
+	};
+	uint32_t temp;
+
+	if ((ifp->if_flags & IFF_RUNNING) == 0 ||
+	    (sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR)))
+		return 0;
+
+	if (iwx_send_cmd(sc, &cmd))
+		return -1;
+
+	/* No packet when the firmware refused, or answered with more. */
+	pkt = cmd.resp_pkt;
+	if (pkt == NULL)
+		return -1;
+	if (iwx_rx_packet_payload_len(pkt) != sizeof(temp)) {
+		iwx_free_resp(sc, &cmd);
+		return -1;
+	}
+
+	memcpy(&temp, pkt->data, sizeof(temp));
+	*celsius = (int32_t)le32toh(temp);
+	iwx_free_resp(sc, &cmd);
+	return 1;
 }

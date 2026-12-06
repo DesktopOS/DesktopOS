@@ -12,10 +12,13 @@
 #include <base/system/systemcall.h>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace desktop::sensors {
+struct Reading;
+}
 
 namespace desktop::acpi {
 
@@ -175,19 +178,9 @@ void setProcessorPerformanceStates();
 void readBatteries(std::vector<BatteryReading> &into);
 bool readAcAdapter(bool &online);
 
-// One temperature, in thousandths of a degree Celsius, or fan speed, in RPM. `high` is where the
-// firmware starts cooling, or the fan's top speed, and `critical` where it wants the machine off.
-struct SensorReading {
-  std::string name;
-  bool fan = false;
-  int64_t value = 0;
-  std::optional<int64_t> high;
-  std::optional<int64_t> critical;
-};
-
 // Every temperature and fan speed the firmware reports, found on the first call. Runs the
 // interpreter, so it must run on the command thread once events are being delivered.
-std::vector<SensorReading> readSensors();
+std::vector<sensors::Reading> readSensors();
 
 // Finds the Embedded Controller and installs the handler for the regions AML uses to reach it.
 //

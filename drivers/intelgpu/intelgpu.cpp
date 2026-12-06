@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../firmwarefb/pixels.h"
 #include "../gpuservice/connections.h"
+#include "../sensors/sensors.h"
 #include "aux.h"
 #include "color.h"
 #include "dmc.h"
@@ -1033,11 +1034,16 @@ public:
             executor, *panel_, std::move(description),
             [this](const base::rpc::Server &caller) { panel_->forget(caller); },
             [this](const base::rpc::Server &caller) { return accelerate(caller); }),
-        gpuCallers_(executor) {}
+        gpuCallers_(executor), sensors_(executor, [this] { return readSensors(); }) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (std::string_view(context.params().getClass().cStr()) == "gpu") {
       gpuCallers_.connect(context);
+      co_return;
+    }
+    if (std::string_view(context.params().getClass().cStr()) == "sensors") {
+      sensors_.serve(context.paramHandles.client.take());
+      context.reply();
       co_return;
     }
     DisplayCaller caller;
@@ -1107,6 +1113,14 @@ private:
     return gpuCallers_.accelerate((found == callers_.end()) ? nullptr : found->payer);
   }
 
+  // What limits the GTs' speed, once they run. Their temperature is the processor package's, which
+  // the kernel reads.
+  base::Async<sensors::Report> readSensors() {
+    co_return sensors::Report{"Graphics", (gpu_ && gpu_->server())
+                                              ? gpu_->sensorReadings()
+                                              : std::vector<sensors::Reading>()};
+  }
+
   base::Task runGpu() {
     bool started = co_await gpu_->start();
     gpuCallers_.gate().open(started ? gpu_->server() : nullptr);
@@ -1123,6 +1137,7 @@ private:
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<DisplayCaller> callers_;
   gpuservice::Connections gpuCallers_;
+  sensors::Provider sensors_;
   std::unique_ptr<Gpu> gpu_;
 };
 
@@ -1166,7 +1181,9 @@ public:
     auto pair = base::Channel::create();
     device_->start(std::move(pair.first));
     context.handles.provider = std::move(pair.second);
-    context.results().initPresents(1).set(0, "gpu");
+    auto presents = context.results().initPresents(2);
+    presents.set(0, "gpu");
+    presents.set(1, "sensors");
     context.reply();
     co_return;
   }

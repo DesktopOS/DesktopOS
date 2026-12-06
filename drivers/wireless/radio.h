@@ -122,6 +122,9 @@ public:
 
   ifnet *interface() const { return interface_; }
 
+  // Whether the machine is suspending, suspended or resuming.
+  bool asleep() const { return asleep_; }
+
   // Received frames dropped before they reached the frame path: the layer delivered them faster
   // than the executor took them, or too many already waited for a receive buffer.
   uint64_t dropped() const { return overruns() + inboxDrops_.load(std::memory_order_relaxed); }

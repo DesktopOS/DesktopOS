@@ -192,7 +192,7 @@ if arch == 'x86_64'
       'intelgpu/vm.cpp',
     ) + gpuservice_sources,
   }
-  program_schemas += {'IntelGpu': ['device', 'display', 'gpu', 'service_registry', 'logger']}
+  program_schemas += {'IntelGpu': ['device', 'display', 'gpu', 'sensors', 'service_registry', 'logger']}
   program_libraries += {'IntelGpu': ['pci']}
   program_extra_flags += {'IntelGpu': native_context_flags}
   service_programs += ['IntelGpu']
@@ -268,7 +268,7 @@ if arch == 'x86_64'
   program_upstream_sources += {'AmdGpu': amdgpu_dml_sources}
   program_extra_c_flags += {'AmdGpu': amdgpu_dml_flags + port_warning_flags}
   program_schemas += {
-    'AmdGpu': ['device', 'display', 'gpu', 'acpi', 'power', 'gpio', 'service_registry', 'logger'],
+    'AmdGpu': ['device', 'display', 'gpu', 'sensors', 'acpi', 'power', 'gpio', 'service_registry', 'logger'],
   }
   program_libraries += {'AmdGpu': ['pci']}
   program_extra_flags += {'AmdGpu': amdgpu_protocol_flags + amdgpu_dml_flags}
@@ -311,7 +311,7 @@ capnp_schemas += {
 program_schemas += {
   'Ahci': ['device', 'ata', 'service_registry', 'logger'],
   'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
-  'Nvme': ['device', 'block', 'service_registry', 'logger'],
+  'Nvme': ['device', 'block', 'sensors', 'service_registry', 'logger'],
   'PciBus': ['device', 'pci', 'acpi', 'gpio', 'power', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],

@@ -47,8 +47,9 @@ registers held under Linux (2026-11-30) and what Linux made of them.
 
 ## Limitations
 
-- Intel only. AMD's temperature is in the registers its GPU driver maps, and the
-  limits its firmware keeps to are not read.
+- Intel only. AMD's temperature is in the registers its GPU driver maps, which
+  [reports it](../drivers/amdgpu/README.md#watching-the-gpu), and the limits its
+  firmware keeps to are not read.
 - Untried on hardware: no virtual machine here has the registers, so the suite
   checks only that both calls answer `kNoCall` and that Stats agrees.
 - A single package is assumed, as for the [energy counters](energy.md#limitations).

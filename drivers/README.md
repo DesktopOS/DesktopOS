@@ -1258,6 +1258,15 @@ driver. A slot whose command timed out stays reserved until the controller
 completes it, since the controller may still be writing to its buffer. Nothing aborts or resets a controller that
 stops answering.
 
+A drive presents the [`sensors` class](sensors.md) beside Block. Its readings come from
+the SMART / Health Information log page: the drive's temperature, with the temperatures
+Identify Controller says it warns and may fail at, each further sensor it has, how long
+it has been above those temperatures or slowed itself against heat when that is not zero,
+and its hours powered on, power cycles and unsafe shutdowns. The page is read on the
+first thread when a caller asks, at most every ten seconds, so watching it leaves the
+drive time in its deeper power state. A drive that fails the command is not asked again,
+and one suspended or shut down reports nothing rather than being brought back.
+
 When the [Power service](../services/power.md) prepares devices for the machine
 stopping, the driver waits for outstanding commands and sends the normal shutdown
 notification (`CC.SHN`). It waits for `CSTS.SHST` for the controller's declared

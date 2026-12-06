@@ -48,6 +48,7 @@ enum class Block {
   kSdma0,
   kOsssys,
   kPwr,
+  kThm,
   kDce,
   kUvd
 };
@@ -72,6 +73,7 @@ struct IpBases {
   uint32_t sdma0[1];
   uint32_t osssys[1];
   uint32_t pwr[1];
+  uint32_t thm[1];
   uint32_t dce[3];
   uint32_t uvd[2];
 };
@@ -87,6 +89,7 @@ inline constexpr IpBases kVega10Bases{
     .sdma0 = {0x00001260},
     .osssys = {0x000010A0},
     .pwr = {0x00016A00},
+    .thm = {0x00016600},
     .dce = {0x00000012, 0x000000C0, 0x000034C0},
     .uvd = {0x00007800, 0x00007E00},
 };
@@ -123,6 +126,9 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
     break;
   case Block::kPwr:
     base = bases.pwr[reg.segment];
+    break;
+  case Block::kThm:
+    base = bases.thm[reg.segment];
     break;
   case Block::kDce:
     base = bases.dce[reg.segment];
@@ -670,6 +676,19 @@ inline constexpr uint32_t kCpMecHaltAll = 0x503f0010;
 // NBIO 7.0's doorbell aperture: whether writes to the doorbell BAR reach the engines.
 inline constexpr Register kRccDoorbellAperEn{Block::kNbio, 2, 0x00c0, "RCC_DOORBELL_APER_EN"};
 inline constexpr uint32_t kDoorbellApertureEnable = 0x00000001;
+
+// THM 10.0 (thm_10_0_offset.h): the chip's temperature, which smu10_thermal_get_temperature and
+// Linux's k10temp read. In eighths of a degree Celsius, counted from -49 rather than zero while
+// either of two fields says so, as k10temp reads them.
+inline constexpr Register kThmTconCurTmp{Block::kThm, 0, 0x0000, "THM_TCON_CUR_TMP"};
+constexpr int64_t chipMillicelsius(uint32_t value) {
+  constexpr uint32_t kRangeSelect = 1u << 19;
+  constexpr uint32_t kJunctionSelect = 3u << 16;
+  auto offset = (value & kRangeSelect) || ((value & kJunctionSelect) == kJunctionSelect);
+  return int64_t{value >> 21} * 125 - (offset ? 49'000 : 0);
+}
+static_assert(chipMillicelsius(400u << 21) == 50'000);
+static_assert(chipMillicelsius((792u << 21) | (1u << 19)) == 50'000);
 
 // PWR 10.0 (pwr_10_0_offset.h): whether the RLC controls graphics power gating.
 inline constexpr Register kPwrMiscCntlStatus{Block::kPwr, 0, 0x0183, "PWR_MISC_CNTL_STATUS"};

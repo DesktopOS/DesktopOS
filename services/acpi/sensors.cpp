@@ -6,6 +6,7 @@
  *   Temperatures and fans
  *   Desktop ACPI Service
  **********************************************************/
+#include "../../drivers/sensors/sensors.h"
 #include "acpi_int.h"
 #include "acpica.h"
 #include <algorithm>
@@ -45,7 +46,7 @@ struct Fan {
 bool Searched = false;
 std::vector<Temperature> Temperatures;
 std::vector<Fan> Fans;
-std::vector<SensorReading> FanReadings;
+std::vector<sensors::Reading> FanReadings;
 uint64_t FansReadAt = 0;
 
 // Set by the notify handler, on a worker thread.
@@ -382,19 +383,20 @@ void discover() {
 }
 } // namespace
 
-std::vector<SensorReading> readSensors() {
+std::vector<sensors::Reading> readSensors() {
   discover();
 
   auto moved = TripPointsMoved.exchange(false);
-  std::vector<SensorReading> readings;
+  std::vector<sensors::Reading> readings;
   for (auto &temperature : Temperatures) {
     if (moved) {
       readTripPoints(temperature);
     }
     if (auto value = celsius(evaluateInteger(temperature.object, "_TMP"))) {
       readings.push_back({.name = temperature.name,
-                          .fan = false,
+                          .kind = ::SensorKind::TEMPERATURE,
                           .value = *value,
+                          .text = {},
                           .high = temperature.high,
                           .critical = temperature.critical});
     }
@@ -406,8 +408,12 @@ std::vector<SensorReading> readSensors() {
     FanReadings.clear();
     for (const auto &fan : Fans) {
       if (auto speed = fan.read()) {
-        FanReadings.push_back(
-            {.name = fan.name, .fan = true, .value = *speed, .high = fan.top, .critical = {}});
+        FanReadings.push_back({.name = fan.name,
+                               .kind = ::SensorKind::FAN,
+                               .value = *speed,
+                               .text = {},
+                               .high = fan.top,
+                               .critical = {}});
       }
     }
   }

@@ -6,6 +6,7 @@
  *   ACPI service
  *   Desktop ACPI Service
  **********************************************************/
+#include "../../drivers/sensors/sensors.h"
 #include "acpi_int.h"
 #include "acpica.h"
 #include <acpi.capnp.h>
@@ -31,8 +32,6 @@
 #include <device.rpc.h>
 #include <memory>
 #include <pthread.h>
-#include <sensors.capnp.h>
-#include <sensors.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -738,57 +737,27 @@ private:
 };
 
 // The temperatures and fan speeds the firmware reports.
-class BoardSensors : public desktop::rpc::Sensors::Service {
-public:
-  explicit BoardSensors(desktop::base::Executor &executor) : executor_(executor) {}
-
-  desktop::base::rpc::Handled read(ReadContext context) override {
-    std::vector<desktop::acpi::SensorReading> work;
-    co_await OnAcpiThread(executor_, run, &work);
-
-    context.results().setDevice("System board");
-    auto readings = context.results().initReadings(static_cast<unsigned>(work.size()));
-    for (unsigned index = 0; index < work.size(); ++index) {
-      const auto &from = work[index];
-      auto into = readings[index];
-      into.setName(from.name.c_str());
-      into.setKind(from.fan ? ::SensorKind::FAN : ::SensorKind::TEMPERATURE);
-      into.setValue(from.value);
-      into.setHasHigh(from.high.has_value());
-      into.setHigh(from.high.value_or(0));
-      into.setHasCritical(from.critical.has_value());
-      into.setCritical(from.critical.value_or(0));
-    }
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  // On the ACPI thread.
-  static void run(void *state) {
-    *static_cast<std::vector<desktop::acpi::SensorReading> *>(state) = desktop::acpi::readSensors();
-  }
-
-  desktop::base::Executor &executor_;
-};
+desktop::base::Async<desktop::sensors::Report> readBoard(desktop::base::Executor &executor) {
+  desktop::sensors::Report report = {.device = "System board", .readings = {}};
+  auto run = [](void *state) {
+    *static_cast<std::vector<desktop::sensors::Reading> *>(state) = desktop::acpi::readSensors();
+  };
+  co_await OnAcpiThread(executor, run, &report.readings);
+  co_return report;
+}
 
 // Callers reach the interfaces above through the DeviceRegistry, as for every bound device: Acpi by
 // opening `firmware/0`, and Sensors by opening the name the service's `sensors` class was given.
 // The service's own name belongs to the Device Manager, where it implements DriverProvider.
 class Callers : public desktop::rpc::DeviceProvider::Service {
 public:
-  explicit Callers(desktop::base::Executor &executor) : executor_(executor), sensors_(executor) {}
+  explicit Callers(desktop::base::Executor &executor)
+      : executor_(executor), sensors_(executor, [&executor] { return readBoard(executor); }) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto client = context.paramHandles.client.take();
     if (std::string_view(context.params().getClass().cStr()) == "sensors") {
-      // Callers that have gone, with no call still being answered.
-      std::erase_if(sensorServers_,
-                    [](const auto &server) { return server->finished() && server->idle(); });
-      sensorServers_.push_back(
-          std::make_unique<desktop::rpc::Sensors::Server>(executor_, std::move(client), sensors_));
-      sensorServers_.back()->start();
+      sensors_.serve(std::move(client));
       context.reply();
       co_return;
     }
@@ -824,8 +793,7 @@ private:
   desktop::base::Executor &executor_;
   std::vector<Held> held_;
 
-  BoardSensors sensors_;
-  std::vector<std::unique_ptr<desktop::rpc::Sensors::Server>> sensorServers_;
+  desktop::sensors::Provider sensors_;
 };
 
 // The service, bound to the firmware:acpi node the kernel publishes.
