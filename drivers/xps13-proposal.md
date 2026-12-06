@@ -334,7 +334,7 @@ well.
 | A2 | Topology parsing and pipelines, testable on the build machine against the three topologies. As A1 | L |
 | A3 | Built 2026-12-05, untried on the laptop: link power, the Cadence manager as the only one, polled, enumeration, one stream | L-XL |
 | A4 | Built 2026-12-05, untried: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller | M-L |
-| A5 | Built 2026-12-05, untried: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They do not hibernate | L |
+| A5 | Built 2026-12-05, untried: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |
 
 A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a

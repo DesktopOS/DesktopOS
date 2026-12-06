@@ -38,6 +38,14 @@ public:
   base::Async<bool> play();
   base::Async<bool> pause();
 
+  // Lets the amplifier hibernate once its firmware has gone idle, as Linux's runtime suspend does.
+  // Nothing may reach it after this but wake.
+  base::Async<bool> hibernate();
+  // Wakes it from hibernation, or checks it after the machine slept: false when it reset or lost
+  // its firmware meanwhile, and then boot must download it again. A booted amplifier is awake.
+  base::Async<bool> wake();
+  bool hibernating() const { return hibernating_; }
+
   const std::string &name() const { return name_; }
 
 private:
@@ -49,6 +57,7 @@ private:
   base::Async<bool> waitFor(uint32_t address, uint32_t mask, uint32_t value, uint64_t poll,
                             uint64_t timeout, const char *failure);
   base::Async<bool> start();
+  base::Async<bool> waitForFirmware();
   base::Async<bool> systemReset();
   base::Async<bool> readAlgorithms(halo::Algorithms &algorithms);
 
@@ -58,6 +67,6 @@ private:
   std::string name_;
   uint64_t uid_ = 0;
   uint32_t protection_ = 0, version_ = 0;
-  bool secured_ = false;
+  bool secured_ = false, hibernating_ = false;
 };
 } // namespace desktop::intelaudio

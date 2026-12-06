@@ -121,18 +121,24 @@ amplifiers never play without their tuning and calibration. Each one's boot:
    calibration algorithm's controls, and sets the serial port up to take its slot (0 for
    the left speaker, 1 for the right) and send back to the codec.
 
-The amplifiers are kept from hibernating, so they stay powered while the driver is bound,
-which costs idle power; Linux lets them hibernate between streams.
+**Hibernation.** Between streams the amplifiers hibernate, as Linux's runtime suspend has them:
+once bringing them up is done, and 300 ms after a stream stops, which is Linux's autosuspend
+delay for them. Each waits for its firmware to go idle, marks its boot as seen, and lets the
+firmware hibernate, after which nothing reaches it until it is woken. Waking it, as a stream
+starts, follows Linux's sequence: two reads a millisecond apart to raise it, a wait for its
+firmware, and the mailbox command that keeps it awake. An amplifier that reset or lost its
+firmware while hibernating, which its boot-done status and its protection register tell, has its
+firmware, tuning and calibration downloaded again.
 
 ## Suspending
 
 Suspending takes the controls, stops playback where it is, as [HDA's](../README.md#suspend-and-resume)
-does, and powers the link down. Waking replies at once and, in a task of its own, does
-everything binding did, the amplifiers' firmware downloads included, then configures the
-stream again and starts it if it was playing. Submissions wait until then. A failure
-leaves the device dead.
+does, hibernates the amplifiers and powers the link down. Waking replies at once and, in a task
+of its own, brings the link, the bus and the codec up again and wakes the amplifiers, booting
+again any that lost their firmware, then configures the stream again and starts it if it was
+playing. Submissions wait until then. A failure leaves the device dead.
 
 ## Not done
 
 Microphones, which are on the CS42L43; HDMI and DisplayPort audio (A6), through the
-display's codec; the amplifiers' hibernation; and recovering in place after a failure.
+display's codec; and recovering in place after a failure.

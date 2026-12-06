@@ -23,7 +23,8 @@ constexpr uint32_t kAspEnables = 0x4800, kAspControl1 = 0x4804, kAspControl2 = 0
 constexpr uint32_t kAspControl3 = 0x480c, kAspFrame1 = 0x4810, kAspFrame5 = 0x4820;
 constexpr uint32_t kAspData1 = 0x4830, kAspData5 = 0x4840, kAspTx1Input = 0x4c20;
 constexpr uint32_t kSwireDp3Input = 0x4c70;
-constexpr uint32_t kIrqStatus = 0xe004, kIrqMask1 = 0xe090, kIrqMask8 = 0xe0ac;
+constexpr uint32_t kIrqStatus = 0xe004, kIrqEvents4 = 0xe01c, kIrqMask1 = 0xe090,
+                   kIrqMask8 = 0xe0ac;
 constexpr uint32_t kIrqMask18 = 0xe0d4, kIrqMask20 = 0xe0dc;
 constexpr uint32_t kMailboxRaw = 0x11000, kMailbox1 = 0x11020, kMailbox2 = 0x11024;
 constexpr uint32_t kRestricted = 0x190f0, kOtpUid = 0x300d4;
@@ -34,8 +35,13 @@ constexpr uint32_t kProtection = 0x34000d8, kTransducerState = 0x3400150;
 constexpr uint32_t kFirmwareMissing = 1, kAlgorithms = 0x2800000;
 constexpr uint32_t kPing = 0x0a000000, kPlay = 0x0b000001, kPause = 0x0b000002;
 constexpr uint32_t kReinitialize = 0x0b000003, kPreventHibernate = 0x02000003;
+constexpr uint32_t kAllowHibernate = 0x02000004;
 constexpr uint32_t kShutdown = 0x02000005, kSystemReset = 0x02000007;
 constexpr uint32_t kDevIdValue = 0x35a56, kRevisionB2 = 0xb2, kTuningVersion = 0x040509;
+// IRQ1_EINT_4's event for the OTP having loaded, which a reset sets again.
+constexpr uint32_t kBootDone = 2;
+// The transducer's power state once its firmware has gone idle.
+constexpr uint32_t kPowerSave3 = 3;
 // The algorithms whose controls the driver writes: the calibration's, in YM.
 constexpr uint32_t kCalibrationAlgorithm = 0x9f210;
 // Reads set the top bit of the address; two bytes of padding follow it.
@@ -118,14 +124,7 @@ base::Async<bool> Cs35l56::start() {
     base::logError("The %s amplifier is revision %02x, not B2.", name_.c_str(), revision);
     require(false, "an amplifier is not revision B2");
   }
-  auto deadline = now() + 250000;
-  for (;;) {
-    auto state = co_await read(kHaloState);
-    if (state >= 2 && state < 0xffff)
-      break;
-    require(now() < deadline, "an amplifier's firmware did not boot");
-    co_await delay(executor_, 1000);
-  }
+  co_await waitForFirmware();
   require((co_await read(kDevId) & 0xffffff) == kDevIdValue, "an amplifier is not a CS35L56");
   secured_ = co_await read(kRestricted) & 7;
   auto otp = co_await read(kOtpId);
@@ -142,6 +141,7 @@ base::Async<bool> Cs35l56::start() {
                 (version_ >> 8) & 0xff, version_ & 0xff,
                 protection_ & kFirmwareMissing ? " from ROM" : "");
   co_await mailbox(kPreventHibernate);
+  hibernating_ = false;
   const std::array<std::pair<uint32_t, uint32_t>, 8> defaults{{
       {kSwireDp3Input, 0x18},
       {kSwireDp3Input + 4, 0x19},
@@ -154,6 +154,59 @@ base::Async<bool> Cs35l56::start() {
   }};
   for (auto [address, value] : defaults)
     co_await write(address, value);
+  co_return true;
+}
+
+// The HALO core's state once its ROM or firmware has booted.
+base::Async<bool> Cs35l56::waitForFirmware() {
+  auto deadline = now() + 250000;
+  for (;;) {
+    auto state = co_await read(kHaloState);
+    if (state >= 2 && state < 0xffff)
+      co_return true;
+    require(now() < deadline, "an amplifier's firmware did not boot");
+    co_await delay(executor_, 1000);
+  }
+}
+
+// As Linux's cs35l56_runtime_suspend_common: the firmware left to reach power state 3, the OTP's
+// boot event cleared so a reset shows, then hibernation allowed, the last access.
+base::Async<bool> Cs35l56::hibernate() {
+  if (hibernating_)
+    co_return true;
+  auto deadline = now() + 300000;
+  while (co_await read(kTransducerState) < kPowerSave3) {
+    if (now() >= deadline) {
+      base::logWarning("The %s amplifier did not go idle before hibernating.", name_.c_str());
+      break;
+    }
+    co_await delay(executor_, 500);
+  }
+  co_await write(kIrqEvents4, kBootDone);
+  co_await write(kMailbox1, kAllowHibernate);
+  hibernating_ = true;
+  co_return true;
+}
+
+// As cs35l56_runtime_resume_common and cs35l56_is_fw_reload_needed: two transactions a wake hold
+// apart, which wake it, the firmware's boot awaited, hibernation prevented, then whether the OTP
+// loaded again (a reset) or the firmware went missing (power lost).
+base::Async<bool> Cs35l56::wake() {
+  (void)co_await read(kIrqStatus);
+  co_await delay(executor_, kWakeHold);
+  (void)co_await read(kIrqStatus);
+  co_await delay(executor_, kPortReady);
+  co_await waitForFirmware();
+  co_await mailbox(kPreventHibernate);
+  hibernating_ = false;
+  if (co_await read(kIrqEvents4) & kBootDone) {
+    base::logInfo("The %s amplifier reset while it hibernated.", name_.c_str());
+    co_return false;
+  }
+  if (co_await read(kProtection) & kFirmwareMissing) {
+    base::logInfo("The %s amplifier lost its firmware while it hibernated.", name_.c_str());
+    co_return false;
+  }
   co_return true;
 }
 

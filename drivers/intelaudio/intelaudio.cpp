@@ -84,6 +84,8 @@ constexpr uint8_t kPdi = 3, kCodecNumber = 1;
 constexpr SoundWire::Stream kSpeakerStream{kPdi, kCodecNumber, Cs42l43::kSpeakerPort,
                                            Cs42l43::kSpeakerChannels, 16};
 constexpr uint64_t kGpioPatience = 10'000'000;
+// How long the amplifiers stay awake after a stream, as Linux's autosuspend delay for them.
+constexpr uint64_t kHibernateDelay = 300'000;
 constexpr const char *kFirmwareDirectory = "/Desktop/Firmware/cirrus/";
 constexpr const char *kFirmwareFile = "CS35L56_Rev4.5.9.wmfw";
 constexpr const char *kCalibrationVariable = "CirrusSmartAmpCalibrationData";
@@ -228,8 +230,13 @@ struct BoundDevice {
   std::unique_ptr<SoundWire> bus;
   std::unique_ptr<Cs42l43> codec;
   std::array<std::unique_ptr<Cs35l56>, 2> amplifiers;
+  // What the amplifiers were booted with, for booting one again that lost it while hibernating.
+  halo::Firmware firmware;
+  std::array<std::vector<uint8_t>, 2> tunings;
   // Whether the speakers' chain is up and powered for a stream, and whether its channels are on.
   bool powered = false, enabled = false;
+  // Moves each time a stream ends, so only the last one's wait hibernates the amplifiers.
+  uint64_t idleGeneration = 0;
 
   struct Output {
     std::string identifier, name, identity;
@@ -474,42 +481,77 @@ struct BoundDevice {
 
   // The link, the bus, the codec and then each amplifier with its firmware, tuning and
   // calibration. Binding and waking run this while holding the controls.
+  // After waking, the amplifiers that kept their firmware through hibernation are only woken, and
+  // only those that lost it are booted again. Either way they hibernate until a stream needs them.
   base::Async<bool> bringUp() {
     auto began = now();
-    for (auto &each : amplifiers)
-      each.reset();
-    codec.reset();
-    bus.reset();
     co_await powerLink();
-    bus = std::make_unique<SoundWire>(executor, linkRegisters, clock);
+    if (!bus)
+      bus = std::make_unique<SoundWire>(executor, linkRegisters, clock);
     co_await bus->start();
-    codec = std::make_unique<Cs42l43>(executor, *bus, kCodecNumber, codecId);
+    if (!codec)
+      codec = std::make_unique<Cs42l43>(executor, *bus, kCodecNumber, codecId);
     co_await codec->boot();
     writeAt<uint16_t>(multiLink, kLinkDevices + 2 * link,
                       readAt<uint16_t>(multiLink, kLinkDevices + 2 * link) | (1u << kCodecNumber));
 
     auto id = co_await readSpeakerId();
-    auto file = readFile(kFirmwareFile);
-    halo::Firmware firmware;
-    if (auto refused = halo::parseFirmware(file, firmware)) {
-      base::logError("%s: %s: %s.", name.c_str(), kFirmwareFile, refused);
-      require(false, "the amplifiers' firmware was refused");
+    if (!amplifiers[0]) {
+      auto file = readFile(kFirmwareFile);
+      if (auto refused = halo::parseFirmware(file, firmware)) {
+        base::logError("%s: %s: %s.", name.c_str(), kFirmwareFile, refused);
+        require(false, "the amplifiers' firmware was refused");
+      }
+      for (unsigned index = 0; index < amplifiers.size(); ++index) {
+        tunings[index] =
+            readFile(std::string("cs35l56-b2-dsp1-misc-") + machine->system + "-spkid" +
+                     std::to_string(id) + (index ? "-ampr.bin" : "-ampl.bin"));
+        amplifiers[index] =
+            std::make_unique<Cs35l56>(executor, *codec, index, index, index ? "right" : "left");
+        co_await amplifiers[index]->boot(firmware, tunings[index], calibrations);
+      }
+    } else {
+      co_await wakeAmplifiers();
     }
-    for (unsigned index = 0; index < amplifiers.size(); ++index) {
-      auto tuning = readFile(std::string("cs35l56-b2-dsp1-misc-") + machine->system + "-spkid" +
-                             std::to_string(id) + (index ? "-ampr.bin" : "-ampl.bin"));
-      amplifiers[index] =
-          std::make_unique<Cs35l56>(executor, *codec, index, index, index ? "right" : "left");
-      co_await amplifiers[index]->boot(firmware, tuning, calibrations);
-    }
+    for (auto &each : amplifiers)
+      co_await each->hibernate();
     base::logInfo("%s: the speakers are ready (speaker ID %u, %.1f s).", name.c_str(), id,
                   (now() - began) / 1e6);
     co_return true;
   }
 
+  // Each hibernating amplifier woken, or booted again where it lost its firmware.
+  base::Async<bool> wakeAmplifiers() {
+    for (unsigned index = 0; index < amplifiers.size(); ++index) {
+      auto &amplifier = *amplifiers[index];
+      if (!amplifier.hibernating())
+        continue;
+      if (!co_await amplifier.wake())
+        co_await amplifier.boot(firmware, tunings[index], calibrations);
+    }
+    co_return true;
+  }
+
+  // The amplifiers hibernate once no stream has used them for kHibernateDelay, unless another
+  // stream ended meanwhile, whose own wait decides.
+  base::Task hibernateWhenIdle(uint64_t generation) {
+    co_await sleep(executor, kHibernateDelay);
+    auto held = co_await controls.lock();
+    if (dead || suspended || powered || generation != idleGeneration)
+      co_return;
+    try {
+      for (auto &each : amplifiers)
+        co_await each->hibernate();
+    } catch (const std::exception &error) {
+      base::logWarning("%s: the amplifiers did not hibernate: %s.", name.c_str(), error.what());
+    }
+  }
+
   // The speaker chain powered for a stream: the SoundWire ports prepared, the codec's clocks and
   // serial port, the amplifiers playing, then the codec's own amplifiers.
   base::Async<bool> powerUp() {
+    ++idleGeneration;
+    co_await wakeAmplifiers();
     co_await bus->prepare(kSpeakerStream);
     co_await codec->startClocks();
     for (auto &each : amplifiers)
@@ -526,7 +568,9 @@ struct BoundDevice {
     co_await codec->stopAmplifiers();
     for (auto &each : amplifiers)
       co_await each->pause();
-    co_return co_await codec->stopClocks();
+    co_await codec->stopClocks();
+    executor.spawn(hibernateWhenIdle(++idleGeneration));
+    co_return true;
   }
 
   // The stream through the controller's first output stream with tag 1, which the SoundWire
@@ -667,6 +711,15 @@ struct BoundDevice {
         wake(slot);
       }
     }
+    // As Linux's system suspend does, through the amplifiers' runtime suspend.
+    try {
+      for (auto &each : amplifiers)
+        if (each)
+          co_await each->hibernate();
+    } catch (const std::exception &error) {
+      base::logWarning("%s: the amplifiers did not hibernate for suspend: %s.", name.c_str(),
+                       error.what());
+    }
     write<uint32_t>(kIntctl, 0);
     if (bus)
       bus->stop();
@@ -675,8 +728,9 @@ struct BoundDevice {
   }
 
   // Waking reset the controller, and may have taken the codec's and the amplifiers' power: all
-  // of it is brought up again, which the amplifiers' firmware makes take seconds, in its own
-  // task so the Device Manager is not held. Submissions wait for it.
+  // of it is brought up again in its own task, so the Device Manager is not held, and an amplifier
+  // that lost its firmware while hibernating has it downloaded again, which takes seconds.
+  // Submissions wait for it.
   base::Task restart() {
     if (!dead) {
       try {
