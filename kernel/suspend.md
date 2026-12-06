@@ -183,8 +183,9 @@ QEMU's processors have no `MWAIT` states from `_CST`, so there the boot processo
 polls and the others spin, and its residency registers read zero, so neither the
 package's states nor the cores' are reported.
 
-The Dell XPS 13 DX13260 suspends to idle and wakes (2026-12-06, 269 s, woken by its
-keyboard), but its package spent none of that sleep in C10. Turning C1 demotion off
-and putting the devices in D3hot
-([drivers/README.md](../drivers/README.md#suspending-to-idle)) came after that and
-are untried there.
+The Dell XPS 13 DX13260 suspends to idle and wakes by its keyboard. With C1 demotion off
+and devices in D3hot ([drivers/README.md](../drivers/README.md#suspending-to-idle)), a
+355 s sleep had every core powered down at least 99% of the time, but its package spent
+99% of it in C2 and none in C6 or C10 (2026-12-06), so something other than a core holds
+the package there. What is known of it is in
+[drivers/xps13-proposal.md](../drivers/xps13-proposal.md#sleep).
