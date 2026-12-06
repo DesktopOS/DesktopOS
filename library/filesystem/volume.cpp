@@ -532,9 +532,20 @@ struct Volume::State {
   // File.allocate: grows the file to reach the range, allocates it and grants its cached pages.
   // Returns kNoMemory with the length unchanged if the volume is full. With a `holder`, the File
   // channel that stores into the range next, growth past what is shown is held for it, `holding`
-  // says whether it was, and the file is dated for the store.
+  // says whether it was, and the file is dated for the store. A range held is reported stored in
+  // `reports`, the holder's page, when it reaches `generation`; zero if there is no page.
   base::Async<SystemCallError> prepare(size_t index, uint64_t &offset, uint64_t length, bool append,
-                                       const void *holder, bool &holding);
+                                       const void *holder, filesystem::StoredReports *reports,
+                                       bool &holding, uint64_t &generation);
+
+  // Shows the ranges of a file its writers have reported stored in their pages since it was last
+  // looked at (ShownLength::settle). Called wherever the length is shown, so a description asking
+  // is shown everything stored.
+  void settle(File &file);
+
+  // Publishes what the ranges held now show of the file, after one was held or confirmed, and
+  // tells the directory's watchers if more is shown than `before`.
+  void showHeld(File &file, uint64_t before);
 
   // Writes back dirty granted pages while retaining clean grants for later writes.
   base::Async<bool> writeBack(size_t index);
@@ -1455,6 +1466,7 @@ public:
       co_return;
     }
     auto &file = *volume_.files[index_];
+    volume_.settle(file);
 
     context.results().setSize(file.shown.of(file.size));
     context.results().setModified(file.modified);
@@ -1493,8 +1505,9 @@ public:
     context.handles.pages = std::move(shared);
 
     // A read-only file's length cannot change, so there is nothing to publish.
+    volume_.settle(file);
     auto shown = file.shown.of(file.size);
-    if (!readOnly(file) && file.state.make(shown, file.modified)) {
+    if (!readOnly(file) && file.state.make(file.shown, file.size, file.modified)) {
       context.handles.state = file.state.share();
     }
 
@@ -1597,17 +1610,30 @@ public:
       co_return;
     }
 
+    // What writers reported stored first, this channel's last write among them, so the ranges
+    // held stay few.
+    volume_.settle(file);
+
     auto store = context.params().getStore();
     auto before = file.size;
     auto held = false;
-    auto error =
-        co_await volume_.prepare(index_, offset, length, append, store ? this : nullptr, held);
+    uint64_t generation = 0;
+    auto error = co_await volume_.prepare(index_, offset, length, append, store ? this : nullptr,
+                                          &reports_, held, generation);
     if (error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
     }
 
-    // A grown file is a changed one. Growth for a store is reported once File.stored shows it.
+    // A channel that closed while the range was being prepared confirmed what it held then, and
+    // nothing will report this range: confirmed too, it is shown, as closing shows the others.
+    if (held && ended_) {
+      confirm(0, 0);
+      held = false;
+      generation = 0;
+    }
+
+    // A grown file is a changed one. Growth for a store is reported once it is shown.
     if (!store && !file.stale && (file.size != before)) {
       volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
     }
@@ -1615,6 +1641,10 @@ public:
     context.results().setSize(file.size);
     context.results().setOffset(offset);
     context.results().setHeld(held);
+    context.results().setGeneration(generation);
+    if (held) {
+      context.handles.reports = reports_.handOut();
+    }
     context.reply();
     co_return;
   }
@@ -1629,8 +1659,17 @@ public:
     co_return;
   }
 
+  // No reply: the method is one-way, and the page is what confirms; this only has it looked at now.
+  base::rpc::Handled reported(ReportedContext context) override {
+    if (volume_.active && (epoch_ == volume_.epoch)) {
+      volume_.settle(*volume_.files[index_]);
+    }
+    co_return;
+  }
+
   // The caller's channel closed, so it can no longer map the file, or store into what it held.
   void end() {
+    ended_ = true;
     confirm(0, 0);
     volume_.fileChannelEnded(index_);
   }
@@ -1796,11 +1835,9 @@ private:
   // Confirms a range this channel held, or every one with `end` zero, and shows what that reveals.
   void confirm(uint64_t start, uint64_t end) {
     auto &file = *volume_.files[index_];
-    if (file.shown.confirm(start, end, this, file.size)) {
-      file.state.publish(file.shown.of(file.size), file.modified);
-      if (!file.stale) {
-        volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
-      }
+    auto before = file.shown.of(file.size);
+    if (file.shown.confirm(start, end, this)) {
+      volume_.showHeld(file, before);
     }
   }
 
@@ -1814,6 +1851,13 @@ private:
 
   // The volume's epoch when this was served, after which it answers kCanceled.
   uint64_t epoch_ = 0;
+
+  // Where this channel's writer reports the ranges it held stored. Destroyed with the channel,
+  // after end() has confirmed whatever it still held.
+  filesystem::StoredReports reports_;
+
+  // Whether the caller's channel closed, after which a range allocate holds is confirmed at once.
+  bool ended_ = false;
 };
 
 // Takes the whole entry, since everything a file knows about itself comes from it.
@@ -1867,7 +1911,7 @@ void Volume::State::record(File &file, const Entry &updated) {
   file.modified = updated.modified;
   file.mode = updated.mode;
   file.dated = true;
-  file.state.publish(file.shown.of(file.size), file.modified);
+  file.state.publish(file.shown, file.size, file.modified);
 
   // No directory names an orphan, and the one it was named in may by now hold another file under
   // the same name.
@@ -2218,7 +2262,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
     file.modified = entry.modified;
     file.readOnly = entry.readOnly;
     file.mode = entry.mode;
-    file.state.publish(file.shown.of(file.size), file.modified);
+    file.state.publish(file.shown, file.size, file.modified);
   }
 
   co_return true;
@@ -2381,7 +2425,7 @@ base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::
       file.modified = added->modified;
       file.readOnly = added->readOnly;
       file.mode = added->mode;
-      file.state.publish(file.shown.of(file.size), file.modified);
+      file.state.publish(file.shown, file.size, file.modified);
     }
   }
 
@@ -3175,7 +3219,8 @@ base::Async<bool> Volume::State::date(File &file) {
 
 base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offset, uint64_t length,
                                                     bool append, const void *holder,
-                                                    bool &holding) {
+                                                    filesystem::StoredReports *reports,
+                                                    bool &holding, uint64_t &generation) {
   auto &file = *files[index];
   auto held = co_await file.writeLock.lock();
   if (!active || file.released) {
@@ -3218,12 +3263,22 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
     }
   }
 
-  // Held before the length grows, so the growth is never shown before the store fills it.
-  holding = holder && file.shown.hold(offset, end, holder, file.size);
+  // Held before the length grows, so the growth is never shown before the store fills it, and
+  // published at once: the pending count tells a description that the length may be behind.
+  generation = (holder && reports && (end > file.shown.of(file.size))) ? reports->next() : 0;
+  holding = holder && file.shown.hold(offset, end, holder, file.size,
+                                      reports ? reports->word() : nullptr, generation);
+  if (holding) {
+    file.state.publish(file.shown, file.size, file.modified);
+  } else {
+    generation = 0;
+  }
   auto unhold = [&] {
     if (holding) {
-      (void)file.shown.confirm(offset, end, holder, file.size);
+      (void)file.shown.confirm(offset, end, holder);
+      file.state.publish(file.shown, file.size, file.modified);
       holding = false;
+      generation = 0;
     }
   };
 
@@ -3300,8 +3355,25 @@ void Volume::State::startFlushing() {
 }
 
 base::Async<bool> Volume::State::writeBack(size_t index) {
+  // As flush and the writeback timer find them, so what a writer reported stored is shown at the
+  // latest when its file is next written back, and its directory's watchers are told.
+  settle(*files[index]);
   auto held = co_await files[index]->writeLock.lock();
   co_return co_await writeBackLocked(index);
+}
+
+void Volume::State::settle(File &file) {
+  auto before = file.shown.of(file.size);
+  if (file.shown.settle()) {
+    showHeld(file, before);
+  }
+}
+
+void Volume::State::showHeld(File &file, uint64_t before) {
+  file.state.publish(file.shown, file.size, file.modified);
+  if ((file.shown.of(file.size) > before) && !file.stale) {
+    changed(file.parent, file.name, ::ChangeKind::CHANGED);
+  }
 }
 
 base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,

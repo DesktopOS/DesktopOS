@@ -7,13 +7,20 @@
 #include <atomic>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pageset.h>
 #include <base/pathwatch.h>
+#include <base/rpc/client.h>
 #include <base/system/object.h>
+#include <base/vfs.h>
+#include <base/vmar.h>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
+#include <filesystem/state.h>
 #include <memory>
 #include <poll.h>
 #include <signal.h>
@@ -306,6 +313,95 @@ void reportsGrowth(Checks &checks, const std::string &path) {
   checks.check(follower.reaches(reported, kPatienceMilliseconds),
                "growth by posix_fallocate was not reported");
   close(descriptor);
+}
+
+// What write() does with a range File.allocate held, step by step, so the order is fixed: once the
+// writer stores the range's generation in the page that came with it, another channel asking is
+// shown the range, before any File.reported has the file system look, and the published length
+// counts it as pending until then. See File.allocate in services/filesystem.capnp.
+void reportsInPage(Checks &checks, const std::string &path) {
+  constexpr size_t kStatePage = 4096;
+  auto made = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
+  checks.check((made >= 0) && !close(made), "making the file to report in failed");
+
+  desktop::base::Channel rootChannel;
+  uint64_t device = 0;
+  if (!checks.check(desktop::vfs::openRoot(rootChannel, device) ==
+                        desktop::SystemCallError::kSuccess,
+                    "opening a root failed")) {
+    return;
+  }
+  desktop::base::rpc::Client rootTransport(std::move(rootChannel),
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  auto writing = desktop::vfs::openPath(root, path, device);
+  auto reading = desktop::vfs::openPath(root, path, device);
+  if (!checks.check(writing.ok() && writing.file.valid() && reading.ok() && reading.file.valid(),
+                    "opening two channels to the file failed")) {
+    return;
+  }
+  desktop::base::rpc::Client writerTransport(std::move(writing.file),
+                                             desktop::rpc::File::kInterfaceId);
+  desktop::base::rpc::Client readerTransport(std::move(reading.file),
+                                             desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client writer(writerTransport);
+  desktop::rpc::File::Client reader(readerTransport);
+
+  // The writer's pages, and the length published to the reader.
+  auto placed = writer.mapRequest().send().wait();
+  auto described = reader.mapRequest().send().wait();
+  if (!checks.check(placed.ok() && described.ok() && described.handles.state.valid(),
+                    "mapping the file failed")) {
+    return;
+  }
+  desktop::base::Pageset pages(placed.handles.pages.release());
+  auto window = placed.results().getOffset();
+  desktop::base::Pageset statePages(described.handles.state.release());
+  auto stateMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kStatePage);
+  const auto *state = reinterpret_cast<const desktop::filesystem::FileState *>(
+      stateMapping.map(statePages, kStatePage, desktop::MemoryPermissions::kRead,
+                       desktop::MemoryCache::kWriteBack, 0, stateMapping.start()));
+
+  auto request = writer.allocateRequest();
+  request.setOffset(0);
+  request.setLength(5);
+  request.setStore(true);
+  auto allocated = request.send().wait();
+  if (!checks.check(allocated.ok() && allocated.results().getHeld() &&
+                        allocated.results().getGeneration() && allocated.handles.reports.valid(),
+                    "allocating a range to store gave no generation and page to report in")) {
+    return;
+  }
+  auto generation = allocated.results().getGeneration();
+  desktop::base::Pageset reportPages(allocated.handles.reports.release());
+  auto reportMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kStatePage);
+  auto *reported = reinterpret_cast<std::atomic<uint64_t> *>(
+      reportMapping.map(reportPages, kStatePage, desktop::MemoryPermissions::kReadWrite,
+                        desktop::MemoryCache::kWriteBack, 0, reportMapping.start()));
+
+  size_t copied = 5;
+  checks.check((desktop::base::pagesetWrite(pages.handle(), window, "store", &copied) ==
+                desktop::SystemCallError::kSuccess) &&
+                   (copied == 5),
+               "storing into the range failed");
+
+  // Stored but not reported: nothing is shown, and the published length says a range is held.
+  uint64_t size = 0;
+  uint64_t modified = 0;
+  uint64_t pending = 0;
+  state->read(size, modified, pending);
+  checks.check(!size && (pending == 1), "a held range was not published as pending");
+  auto asked = reader.infoRequest().send().wait();
+  checks.check(asked.ok() && !asked.results().getSize(),
+               "a range was shown before it was reported stored");
+
+  // Reported in the page alone: the reader asking is shown it, and the page then counts nothing.
+  reported->store(generation, std::memory_order_release);
+  asked = reader.infoRequest().send().wait();
+  checks.check(asked.ok() && (asked.results().getSize() == 5),
+               "a range reported stored in the page was not shown to a channel asking");
+  state->read(size, modified, pending);
+  checks.check((size == 5) && !pending, "a range reported stored was still published as pending");
 }
 
 void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
@@ -721,6 +817,7 @@ int sharesFiles(const std::string &root) {
   preallocates(checks, path);
   followsFile(checks, path);
   reportsGrowth(checks, path);
+  reportsInPage(checks, path);
   locksAlone(checks, path);
   locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);

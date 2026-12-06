@@ -494,19 +494,39 @@ interface File {
   # ranges that do not overlap, in the order they are taken.
   #
   # With `store`, the caller stores into the range next, as write() does. Growth is then held back
-  # from every description, through the published length, info and map, until `stored` confirms
-  # the range, so no reader is shown the new length before the bytes inside it are there. `held`
-  # says it was, and the caller then calls `stored` once it has stored. Without `store`, as
-  # posix_fallocate, the zeroes are what the range holds, so the length is shown and the
-  # directory's watchers are told now. See services/files.md#watching-directories.
+  # from every description, through the published length, info and map, until the range is
+  # confirmed, so no reader is shown the new length before the bytes inside it are there. `held`
+  # says it was, and the caller then reports it stored once it has stored: by storing `generation`
+  # in the word at the start of `reports`, a page of this channel's own that comes with its first
+  # range held and that the caller keeps, maps for writing and goes on storing in, and sending
+  # `reported`, or else by calling `stored`. Neither the word nor `reported` waits for an answer, so
+  # a write that grows a file waits for this call alone.
+  #
+  # The file system looks at the word when `reported` arrives, and whenever it shows the length:
+  # answering info and map, taking a range to allocate, writing the file back (as flush and the
+  # writeback timer do), and when the channel closes. Until it has looked a description may be
+  # shown less than is stored, which the published length's `pending` says (FileState in
+  # user-include/filesystem/state.h): one wanting more than it is shown asks with info. See
+  # services/files.md#libc-descriptors-and-concurrency.
+  #
+  # Without `store`, as posix_fallocate, the zeroes are what the range holds, so the length is shown
+  # and the directory's watchers are told now. See services/files.md#watching-directories.
   allocate @4 (offset :UInt64, length :UInt64, append :Bool, store :Bool)
-      -> (size :UInt64, offset :UInt64, held :Bool);
+      -> (size :UInt64, offset :UInt64, held :Bool, generation :UInt64,
+          reports :UInt32 $Rpc.handle(pageset));
 
-  # Confirms that a range `allocate` held for this channel is stored. The length is shown as far as
-  # every range held before it on the file is confirmed, and the directory's watchers are told when
-  # that shows more. A range this channel does not hold is ignored. Closing the channel confirms
-  # what it still holds, stored or not, so a writer that ends mid-write leaves what it stored.
+  # Confirms that a range `allocate` held for this channel is stored, for a caller without the page
+  # `allocate` reports in. The length is shown as far as every range held before it on the file is
+  # confirmed, and the directory's watchers are told when that shows more. A range this channel
+  # does not hold is ignored. Closing the channel confirms what it still holds, stored or not, so a
+  # writer that ends mid-write leaves what it stored.
   stored @6 (offset :UInt64, length :UInt64) -> ();
+
+  # Says this channel has reported a range `allocate` held stored in the page `reports` gave, so the
+  # file system looks at once: the length is published and the directory's watchers are told as
+  # for `stored`, while the caller goes on without waiting. A description that asks before this
+  # arrives is shown the range then, since answering looks too.
+  reported @13 () -> () $Rpc.oneWay;
 
   # Returns a new FileLocks channel on this file. The locks set through it are its own, and closing
   # it releases them, so whoever holds it owns them: the C library keeps one per file in each

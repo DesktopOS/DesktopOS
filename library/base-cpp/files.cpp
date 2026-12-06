@@ -172,6 +172,14 @@ struct FileDescription {
   const filesystem::FileState *state = nullptr;
   bool writable = false;
 
+  // Where this description reports that a range File.allocate held for its write is stored, by
+  // storing the range's generation, rather than calling File.stored: the page the file system gives
+  // with the first range it holds, mapped for writing. Null until then, and if it could not be
+  // mapped, when File.stored is called instead. See StoredReports in <filesystem/state.h>.
+  base::Pageset reportPages;
+  base::Vmar reportMapping;
+  std::atomic<uint64_t> *reported = nullptr;
+
   // Whether anything was written since the last flush, so closing an unwritten descriptor sends no
   // message.
   bool dirty = false;
@@ -658,10 +666,11 @@ private:
 
   // Takes up the length and modification time the file system has for a file now, which another
   // description, in this process or another, may have changed. The file's lock must be held. Reads
-  // the page the file system publishes them in, or asks it where it gave none; does nothing for a
-  // read-only file, whose length cannot change, and keeps what it had if the file system does not
-  // answer.
-  void refresh(FileDescription &file);
+  // the page the file system publishes them in, unless writes hold ranges of the file and `wanted`,
+  // how far the caller needs the length to reach, is past the length there; asks it otherwise, and
+  // where it gave no page. Does nothing for a read-only file, whose length cannot change, and keeps
+  // what it had if the file system does not answer.
+  void refresh(FileDescription &file, uint64_t wanted = UINT64_MAX);
 
   // Copies `count` bytes into a file at `offset`, with pagesetWrite once the volume has allocated
   // them. With `append`, the file system chooses the offset, its end, and returns it in `offset`.
@@ -1348,9 +1357,11 @@ int changeFile(base::rpc::Client *transport, bool flushing, bool durable, uint64
 // Prepares a range of a file for a store into its pages: grows the file to reach it and has the
 // volume allocate it, so a full volume fails here rather than when the pages are written. `store`
 // says the caller stores into it next; `held` then says the file system keeps the growth from every
-// description until storedFile confirms it. Returns an errno.
+// description until the caller reports it stored, by storing `generation` in the page `reports`
+// gives the first time, or with storedFile. Returns an errno.
 int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length, bool append,
-                 bool store, uint64_t &size, bool *held = nullptr) {
+                 bool store, uint64_t &size, bool *held = nullptr, uint64_t *generation = nullptr,
+                 base::Pageset *reports = nullptr) {
   if (!transport) {
     return EBADF;
   }
@@ -1379,6 +1390,12 @@ int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length
   if (held) {
     *held = allocated.results().getHeld();
   }
+  if (generation) {
+    *generation = allocated.results().getGeneration();
+  }
+  if (reports) {
+    *reports = allocated.handles.reports.take();
+  }
   return 0;
 }
 
@@ -1390,6 +1407,28 @@ void storedFile(base::rpc::Client *transport, uint64_t offset, uint64_t length) 
   request.setOffset(offset);
   request.setLength(length);
   (void)request.send().wait();
+}
+
+// Maps the page the file system gave with the first range it held for `file`, where the
+// description reports the ranges it holds stored from then on. Left unmapped if that fails, and
+// storedFile reports them instead.
+void mapReports(FileDescription &file, base::Pageset pages) {
+  try {
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+    auto *word = reinterpret_cast<std::atomic<uint64_t> *>(
+        mapping.map(pages, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+                    mapping.start()));
+    file.reportPages = std::move(pages);
+    file.reportMapping = std::move(mapping);
+    file.reported = word;
+  } catch (...) {
+    file.reported = nullptr;
+  }
+}
+
+// The end of `count` bytes from `offset`, which a read wants the length to reach.
+uint64_t endOf(uint64_t offset, size_t count) {
+  return (count > UINT64_MAX - offset) ? UINT64_MAX : offset + count;
 }
 
 // The parent of a normalized path (what ".." names), or the root itself. Textual, since normalize()
@@ -2237,9 +2276,10 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   size_t moved = 0;
   for (;;) {
     // With the published page, every read looks, since it costs a load: a file another description
-    // shortened reads to its new end. Without it, only a read past the end asks.
-    if (file.state || (at + count > file.size)) {
-      refresh(file);
+    // shortened reads to its new end. Without it, only a read past the end asks, and with it only
+    // one past what is shown while a write may have stored more.
+    if (file.state || (endOf(at, count) > file.size)) {
+      refresh(file, endOf(at, count));
     }
 
     // The bytes are taken from the position before they are copied, so a process reading the same
@@ -2384,8 +2424,14 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
   for (unsigned attempt = 1;; ++attempt) {
     uint64_t size = 0;
     bool held = false;
-    if (auto error = allocateFile(file.transport.get(), offset, count, append, true, size, &held)) {
+    uint64_t generation = 0;
+    base::Pageset reports;
+    if (auto error = allocateFile(file.transport.get(), offset, count, append, true, size, &held,
+                                  &generation, &reports)) {
       return error;
+    }
+    if (reports.valid() && !file.reported) {
+      mapReports(file, std::move(reports));
     }
 
     // A held range is confirmed even when the copy cannot be made, since nothing else would show
@@ -2405,8 +2451,17 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
     }
 
     // Growth is shown to other descriptions only now, so none reads the range before it is stored.
+    // Reported in the page, it is shown once the file system looks, which File.reported asks it
+    // to do without this waiting, and which it does before answering a description that asks
+    // sooner, as the published length's pending count tells one to.
     if (held) {
-      storedFile(file.transport.get(), offset, count);
+      if (file.reported && generation) {
+        file.reported->store(generation, std::memory_order_release);
+        rpc::File::Client client(*file.transport);
+        (void)client.reportedRequest().send();
+      } else {
+        storedFile(file.transport.get(), offset, count);
+      }
     }
 
     if (!shortened) {
@@ -2450,8 +2505,8 @@ int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, lo
 
   auto &file = *entry->file;
   std::lock_guard held(file.lock);
-  if (file.state || (from + count > file.size)) {
-    refresh(file);
+  if (file.state || (endOf(from, count) > file.size)) {
+    refresh(file, endOf(from, count));
   }
   *transferred = static_cast<long>(load(file, buffer, count, from));
   return 0;
@@ -3179,15 +3234,22 @@ int Files::remap(FileDescription &file, uint64_t size) {
   return 0;
 }
 
-void Files::refresh(FileDescription &file) {
+void Files::refresh(FileDescription &file, uint64_t wanted) {
   if (file.state) {
     uint64_t size = 0;
     uint64_t modified = 0;
-    file.state->read(size, modified);
-    if ((size == file.size) || !remap(file, size)) {
-      file.modified = modified;
+    uint64_t pending = 0;
+    file.state->read(size, modified, pending);
+
+    // A write holding a range may have stored and reported it without the file system having
+    // looked yet, so a caller wanting more than is shown asks, which has it look. Anything up to
+    // the length shown is there, so a read within it asks nothing.
+    if (!pending || (wanted <= size)) {
+      if ((size == file.size) || !remap(file, size)) {
+        file.modified = modified;
+      }
+      return;
     }
-    return;
   }
 
   if (file.readOnly || !file.transport) {

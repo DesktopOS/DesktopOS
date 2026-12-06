@@ -663,11 +663,11 @@ looks at the name again to learn what it holds now. In
 | `Directory.rename` | `removed` for the old name, then `added` for the new one, or `changed` when it replaced an existing name; a [move](#renaming-and-moving) reports the first to the directory it left and the second to the one it entered |
 | `Directory.setModified`, `File.setSize` | `changed` |
 | `File.allocate` without `store` that grew the file, which is `posix_fallocate` | `changed` |
-| `File.stored`, or a `File` channel closing, that showed more of the file | `changed` |
+| `File.reported` or `File.stored`, the file system finding a range reported stored where it shows the length, or a `File` channel closing, that showed more of the file | `changed` |
 | Writeback that collected dirty pages | `changed` |
 
 A `write()` that grows a file is reported once its bytes are stored and
-[shown](#libc-descriptors-and-concurrency), by the `File.stored` that follows its copy.
+[shown](#libc-descriptors-and-concurrency), by the `File.reported` that follows its copy.
 Any other write, and a store through a mapping, is reported when its pages are
 collected, not when the write is granted, which comes before the bytes are stored.
 Collection happens on `File.flush`, which libc's `fsync` and the last `close` of a
@@ -729,7 +729,7 @@ zeroed on its first touch and needs no write grant, so `File.allocate` only grow
 file, and `File.flush` has nothing to write and only reports the file changed to
 watchers of its directory. With nothing to collect, a write within the length and a
 store through a mapping are reported only when flushed. Directory watching otherwise
-follows the table above, and a write that grows a file is reported by `File.stored`
+follows the table above, and a write that grows a file is reported by `File.reported`
 as on a volume.
 Under memory pressure the pages are compressed like other anonymous memory; with no
 swap, they are never written out.
@@ -1068,7 +1068,7 @@ sequence count whenever either changes, before it replies to the request that ch
 them. Every read and `pread` reads it, a few loads, so after another description, in
 any process, shortens a file, a read stops at the new end, and `fstat`, `lseek` with
 `SEEK_END` and `fcntl` locks relative to the end take the length from it without a
-message. The volume library and tmpfs publish, holding the page while a `File` channel
+message, unless a write holds a range of the file (below). The volume library and tmpfs publish, holding the page while a `File` channel
 to the file is open; a read-only file has no page, since its length cannot change. A file system that gives no page leaves a description asking
 with `File.info` where a stale length would give a wrong answer, at those calls and a
 read reaching past the length it knew, but not at a read within it. See
@@ -1083,12 +1083,27 @@ write, and so one append, whenever its vectors fit in memory together.
 A write that grows a file is not shown to other descriptions until its bytes are
 there, so a reader never finds zeroes where an append goes. `File.allocate` with
 `store` holds growth past what is shown back from the published length, `File.info`
-and `File.map`, and `write()` confirms the range with `File.stored` once it has copied
-it: a second round trip for each write that grows the file (see
-[Write throughput](storage.md#write-throughput)). The length shown stops where the
+and `File.map`, and `write()` reports the range stored once it has copied it, without
+waiting for a second answer (see [Write throughput](storage.md#write-throughput)): it
+stores the range's generation in a page of its channel's own, which the file system
+gives with the first range it holds for the channel, and sends a one-way
+`File.reported`. The file system looks at the page when that arrives, and before it
+shows the length at all: answering `File.info` and `File.map`, taking another
+`File.allocate`, and writing the file back. In between, the published length counts
+the ranges held as `pending`, and a description wanting more of the file than the
+length shown, a read reaching past it, `fstat`, `lseek` with `SEEK_END` or a lock
+relative to the end, asks with `File.info`, which is shown every range reported, so a
+write is there for any read that starts after it returns. A read within the length
+shown asks nothing. A file system that gives no page has `write()` confirm the range
+with `File.stored` instead, a second round trip. The length shown stops where the
 first range still held starts, so an append is shown once every append before it is
-stored too; see `ShownLength` in [state.h](../user-include/filesystem/state.h). The
-writing description has the whole length at once. Closing a `File` channel shows what
+stored too; see `ShownLength` and `StoredReports` in
+[state.h](../user-include/filesystem/state.h). The writing description has the whole
+length at once. The suite's `sharesFiles`
+([sharedfiles.cpp](../apps/testsuite/sharedfiles.cpp)) checks, on each file system it
+runs on, that a reader's `fstat` and `pread` find a write as soon as `pwrite` returns,
+and takes the protocol a step at a time: a range reported in the page alone is shown
+to a channel that asks, and is published as pending until then. Closing a `File` channel shows what
 it held, stored or not, so a writer that ends mid-write leaves what it copied; a
 length set with `ftruncate` is shown whole. A directory listing gives the whole
 length, held or not. A write within the shown length goes straight into the shared

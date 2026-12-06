@@ -159,7 +159,20 @@ struct Node {
   filesystem::PublishedState state;
   filesystem::ShownLength shown;
   unsigned opened = 0;
-  void publish() { state.publish(shown.of(size), modified); }
+  void publish() { state.publish(shown, size, modified); }
+
+  // Shows the ranges writers have reported stored in their pages since this was last looked at
+  // (ShownLength::settle), and tells watchers if that shows more. Called wherever the length is
+  // shown, so a description asking is shown everything stored.
+  void settle() {
+    auto before = shown.of(size);
+    if (shown.settle()) {
+      publish();
+      if (shown.of(size) > before) {
+        changed();
+      }
+    }
+  }
 
   // A file's byte-range locks, made by the first File.openLocks. Each FileLocks channel keeps a
   // reference, so they last as long as one holds them.
@@ -1026,6 +1039,7 @@ public:
   }
 
   base::rpc::Handled info(InfoContext context) override {
+    file_->settle();
     context.results().setSize(file_->shown.of(file_->size));
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
@@ -1052,8 +1066,9 @@ public:
     }
 
     context.handles.pages = file_->pages.duplicate(rights);
+    file_->settle();
     auto shown = file_->shown.of(file_->size);
-    if (!readOnly() && file_->state.make(shown, file_->modified)) {
+    if (!readOnly() && file_->state.make(file_->shown, file_->size, file_->modified)) {
       context.handles.state = file_->state.share();
     }
     context.results().setOffset(0);
@@ -1068,9 +1083,10 @@ public:
 
   // There is nothing to write back, so this only says the file changed. A program calls it once it
   // has finished writing (libc's close and fsync both do), which makes it the moment to tell a
-  // watcher of stores through a mapping, which nothing here sees; write() reports through stored.
-  // Nothing tells a watcher of a store through a mapping that is never flushed.
+  // watcher of stores through a mapping, which nothing here sees, and to show what write() reported
+  // stored. Nothing tells a watcher of a store through a mapping that is never flushed.
   base::rpc::Handled flush(FlushContext context) override {
+    file_->settle();
     file_->changed();
     context.reply();
     co_return;
@@ -1123,14 +1139,24 @@ public:
       co_return;
     }
 
-    // Held before the length grows, so the growth is never shown before the store fills it.
+    // What writers reported stored first, this channel's last write among them, so the ranges
+    // held stay few.
+    file_->settle();
+
+    // Held before the length grows, so the growth is never shown before the store fills it. The
+    // pending count published with it tells a description that the length may be behind.
     auto store = context.params().getStore();
-    auto held = store && file_->shown.hold(offset, offset + length, this, before);
-    if (offset + length > before) {
-      if (auto status = volume_.resize(*file_, offset + length);
-          status != SystemCallError::kSuccess) {
+    auto end = offset + length;
+    uint64_t generation = (store && (end > file_->shown.of(before))) ? reports_.next() : 0;
+    auto held = store && file_->shown.hold(offset, end, this, before, reports_.word(), generation);
+    if (!held) {
+      generation = 0;
+    }
+    if (end > before) {
+      if (auto status = volume_.resize(*file_, end); status != SystemCallError::kSuccess) {
         if (held) {
-          (void)file_->shown.confirm(offset, offset + length, this, file_->size);
+          (void)file_->shown.confirm(offset, end, this);
+          file_->publish();
         }
         context.fail(status);
         co_return;
@@ -1138,7 +1164,7 @@ public:
     }
 
     // Allocation comes before a write, so it is when the write is dated. Growth for a store is
-    // reported once stored shows it.
+    // reported once it is shown.
     file_->modified = now();
     file_->publish();
     if (!store && (file_->size != before)) {
@@ -1148,6 +1174,10 @@ public:
     context.results().setSize(file_->size);
     context.results().setOffset(offset);
     context.results().setHeld(held);
+    context.results().setGeneration(generation);
+    if (held) {
+      context.handles.reports = reports_.handOut();
+    }
     context.reply();
     co_return;
   }
@@ -1159,6 +1189,12 @@ public:
       confirm(offset, end);
     }
     context.reply();
+    co_return;
+  }
+
+  // No reply: the method is one-way, and the page is what confirms; this only has it looked at now.
+  base::rpc::Handled reported(ReportedContext context) override {
+    file_->settle();
     co_return;
   }
 
@@ -1180,9 +1216,12 @@ private:
 
   // Confirms a range this channel held, or every one with `end` zero, and shows what that reveals.
   void confirm(uint64_t start, uint64_t end) {
-    if (file_->shown.confirm(start, end, this, file_->size)) {
+    auto before = file_->shown.of(file_->size);
+    if (file_->shown.confirm(start, end, this)) {
       file_->publish();
-      file_->changed();
+      if (file_->shown.of(file_->size) > before) {
+        file_->changed();
+      }
     }
   }
 
@@ -1193,6 +1232,10 @@ private:
   // Whether the owner could read the file when this channel was opened, without which it maps
   // nothing. A file being made is readable whatever its mode, as its writer is writable.
   bool readable_ = true;
+
+  // Where this channel's writer reports the ranges it held stored. Destroyed after the destructor
+  // has confirmed whatever it still held.
+  filesystem::StoredReports reports_;
 };
 
 Volume::Volume(base::Executor &executor, uint64_t limit)
