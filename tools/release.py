@@ -25,10 +25,11 @@ without the display and stop-at-exit options tools/run.py uses, and with an acce
 HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG. The x86_64 script takes the UEFI firmware QEMU
 installs with itself, as Homebrew's QEMU does, or else a Linux distribution's OVMF package at its usual path; only
 Homebrew's has been tried. That script gives the guest a Venus GPU, shown in QEMU's SDL window drawn with OpenGL,
-where it finds Linux 6.13 or later and a QEMU with virtio-gpu-gl-pci and SDL; `--gpu` and `--no-gpu` override it. The
-aarch64 script needs QEMU 11.0 or later, whose virt board takes
-msi=gicv2m, which gives its PCI devices message interrupts under HVF; the UTM bundle has no PCI devices
-(tools/utm_bundle.py). Making the qcow2 images needs qemu-img, which Homebrew's QEMU has.
+where it finds Linux 6.13 or later and a QEMU with virtio-gpu-gl-pci and SDL; `--gpu` and `--no-gpu` override it. On an
+Intel processor it also has KVM honor the guest's caching (honor-guest-pat), which Venus needs there. The aarch64
+script needs QEMU 11.0 or later, whose virt board takes msi=gicv2m, which gives its PCI devices message interrupts under
+HVF; the UTM bundle has no PCI devices (tools/utm_bundle.py). Making the qcow2 images needs qemu-img, which Homebrew's
+QEMU has.
 
 Archives hold no owner, permissions beyond 644 and 755, or time but the commit's, and no macOS metadata."""
 
@@ -204,7 +205,11 @@ def x86_64_vm_script(build: str) -> str:
     # The build's display device, which the Venus GPU replaces.
     gpu = next((argument for argument in built if argument.startswith("virtio-gpu-pci")), "")
     venus = gpu.replace("virtio-gpu-pci", "virtio-gpu-gl-pci", 1) + ",hostmem=4G,blob=true,venus=true"
-    command = replace_once(built, r"^q35(,|$)", r"q35,accel=@ACCEL@\1")
+    # The accelerator follows the machine as an option of its own, which takes the accelerator's options as the
+    # machine's accel= does not. replace_once refuses a command without exactly one q35 machine.
+    replace_once(built, r"^q35(,|$)", r"q35\1")
+    machine = next(index for index, argument in enumerate(built) if re.match(r"q35(,|$)", argument))
+    command = [*built[: machine + 1], "-accel", "@ACCEL@", *built[machine + 1 :]]
     command = replace_once(command, r"file=[^,]*edk2-x86_64-code\.fd", "file=@CODE@")
     command = replace_once(command, r"file=Uefi-vars\.fd", "file=@VARS@")
     command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
@@ -223,6 +228,11 @@ def x86_64_vm_script(build: str) -> str:
         "# 1.0 or later) and SDL. Otherwise the guest draws its desktop with the CPU. --gpu gives it the GPU without\n"
         "# looking, and --no-gpu withholds it. The desktop is QEMU's SDL window where QEMU has SDL, which shows the\n"
         "# guest's pixels one to one on a scaled host display, and drawn with OpenGL when the guest has the GPU.\n"
+        "#\n"
+        "# On an Intel processor KVM maps memory to the guest write-back whatever caching the guest asks for, unless\n"
+        "# told to honor the guest's page attributes, and the GPU memory Venus maps write-combined is then not\n"
+        "# coherent with the GPU (Mesa's docs/drivers/venus.rst). So with the GPU there this asks for that\n"
+        "# (honor-guest-pat), which needs Linux 6.16 and QEMU 11.0 or later, and says so where they are older.\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
         f"disk=DesktopOS.qcow2\n"
@@ -231,18 +241,23 @@ def x86_64_vm_script(build: str) -> str:
         "  --gpu) gpu=yes; shift ;;\n"
         "  --no-gpu) gpu=no; shift ;;\n"
         "esac\n"
+        "# Whether this is Linux of at least version $1.$2.\n"
+        "linux_at_least() {\n"
+        '  [ "$(uname -s)" = Linux ] || return 1\n'
+        "  release=$(uname -r)\n"
+        "  major=${release%%.*} minor=${release#*.}\n"
+        "  minor=${minor%%[!0-9]*}\n"
+        '  [ "$major" -gt "$1" ] || { [ "$major" -eq "$1" ] && [ "${minor:-0}" -ge "$2" ]; }\n'
+        "}\n"
         "devices=$(qemu-system-x86_64 -device help 2>/dev/null || true)\n"
         "displays=$(qemu-system-x86_64 -display help 2>/dev/null || true)\n"
         "sdl=no\n"
         "if printf '%s\\n' \"$displays\" | grep -qx sdl; then sdl=yes; fi\n"
         'if [ "$gpu" = auto ]; then\n'
         "  gpu=no\n"
-        "  release=$(uname -r)\n"
-        "  major=${release%%.*} minor=${release#*.}\n"
-        "  minor=${minor%%[!0-9]*}\n"
         '  if [ "$(uname -s)" != Linux ]; then\n'
         '    missing="Linux"\n'
-        '  elif [ "$major" -lt 6 ] || { [ "$major" -eq 6 ] && [ "${minor:-0}" -lt 13 ]; }; then\n'
+        "  elif ! linux_at_least 6 13; then\n"
         '    missing="a Linux kernel of 6.13 or later"\n'
         "  elif ! printf '%s\\n' \"$devices\" | grep -q '\"virtio-gpu-gl-pci\"'; then\n"
         '    missing="a QEMU with virtio-gpu-gl-pci"\n'
@@ -284,6 +299,15 @@ def x86_64_vm_script(build: str) -> str:
         '[ -f "$vars" ] || cp "$template" "$vars"\n'
         # The build's processor model, which every accelerator offers.
         + accelerator("Darwin-x86_64", "x86_64", choose_cpu=False)
+        + 'if [ "$accel" = kvm ] && [ "$gpu" = yes ] && grep -q GenuineIntel /proc/cpuinfo 2>/dev/null; then\n'
+        + "  version=$(qemu-system-x86_64 --version 2>/dev/null | sed -n '1s/.*version \\([0-9]*\\)\\..*/\\1/p')\n"
+        + '  if linux_at_least 6 16 && [ "${version:-0}" -ge 11 ]; then\n'
+        + "    accel=kvm,honor-guest-pat=on\n"
+        + "  else\n"
+        + '    echo "run.sh: on an Intel processor the GPU may read stale memory before Linux 6.16 and QEMU 11.0."'
+        + " >&2\n"
+        + "  fi\n"
+        + "fi\n"
         + "exec "
         + shell_command(
             command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@DISK@": "disk", "@GPU@": "device"}
