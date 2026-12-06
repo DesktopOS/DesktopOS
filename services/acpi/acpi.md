@@ -269,7 +269,8 @@ Wi-Fi reads its transmit power limits. The kernel calls no runtime service but t
 record [a panic's text](../../kernel/watchdog.md#the-panics-text), so the PC's
 [loader](../../kernel/machine/pc/efi/loader.cpp) reads the variables before it
 leaves boot services: every variable of the vendors `kPassedVendors` names, which
-are Intel's connectivity vendors for Wi-Fi, for both radios, and for Bluetooth.
+are Intel's connectivity vendors for Wi-Fi, for both radios, and for Bluetooth, and Cirrus
+Logic's, for its amplifiers' calibration.
 It copies each into pages of their own, in the layout
 [firmware_variables.h](../../common-include/desktop/firmware_variables.h) gives,
 and names them in `BootInfo`. The kernel keeps those pages for the life of the

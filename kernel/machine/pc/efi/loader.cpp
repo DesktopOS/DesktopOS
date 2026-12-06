@@ -1249,14 +1249,18 @@ void readPanicText(BootInfo *info) {
 }
 
 // The vendors whose variables drivers read: Intel's connectivity variables for Wi-Fi (the SAR,
-// geographic and regulatory tables), those common to Wi-Fi and Bluetooth, and Bluetooth's.
+// geographic and regulatory tables), those common to Wi-Fi and Bluetooth, and Bluetooth's; and
+// Cirrus Logic's, whose CirrusSmartAmpCalibrationData holds the factory calibration of a laptop's
+// speaker amplifiers.
 constexpr Guid kPassedVendors[] = {
     {0x92daaf2f, 0xc02b, 0x455b, {0xb2, 0xec, 0xf5, 0xa3, 0x59, 0x4f, 0x4a, 0xea}},
     {0xe65d8884, 0xd4af, 0x4b20, {0x8d, 0x03, 0x77, 0x2e, 0xcc, 0x3d, 0xa5, 0x31}},
     {0x42780dd5, 0x9a7d, 0x404c, {0x80, 0xe4, 0x7f, 0x70, 0x94, 0x36, 0x03, 0x94}},
+    {0x02f9af02, 0x7734, 0x4233, {0xb4, 0x3d, 0x93, 0xfe, 0x5a, 0xa3, 0x5d, 0xb3}},
 };
 
-// The most the loader passes on, and of one value. Intel's are tens to hundreds of bytes each.
+// The most the loader passes on, and of one value. Intel's are tens to hundreds of bytes each, and
+// Cirrus Logic's calibration on the XPS 13 is 168.
 constexpr uint64_t kPassedBytes = 32 * 1024;
 constexpr uint64_t kPassedValueBytes = 4096;
 
