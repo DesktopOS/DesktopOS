@@ -177,7 +177,7 @@ void Vmar::overwrite(uintptr_t start, size_t size, const Mapping &anonymous,
     }
   }
 
-  space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), size));
+  space_->removePages(freeUserTables(space_->tables(), reinterpret_cast<void *>(start), size));
 
   if (showedPageset) {
     forgetUnmapped(unmapped);
@@ -352,7 +352,7 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   // here. Enabling a write through the entry would send stores to a frame that unmap is about to
   // take away and free, so the entry is replaced with the pageset's page instead.
   if (present && !owned && (pte->physicalAddress() != physical)) {
-    if (unmapUserPageIf(space_->root(), address, pte->physicalAddress())) {
+    if (unmapUserPageIf(space_->tables(), address, pte->physicalAddress())) {
       space_->removePages({1, 0});
     }
     present = false;
@@ -363,11 +363,11 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
       // Same page as before, now with write permission. Not remapCopiedUserPage, which would mark
       // the page as owned by this address space; it belongs to the pageset and other mappings share
       // it.
-      protectUserPages(space_->root(), address, kPageSize, permissions, record.cache, false);
+      protectUserPages(space_->tables(), address, kPageSize, permissions, record.cache, false);
     } else if (present) {
       // The copy replaces a present page, so the page count is unchanged; only ownership changes,
       // from the pageset to this address space.
-      remapCopiedUserPage(space_->root(), address, physical, permissions, record.cache);
+      remapCopiedUserPage(space_->tables(), address, physical, permissions, record.cache);
       space_->adoptPage();
     } else {
       // No invalidation: neither a missing leaf nor a missing table is cached, so no processor
@@ -447,7 +447,7 @@ bool Vmar::makePrivate(uintptr_t page) {
   memcpy(physicalAddressToVirtual(physical), physicalAddressToVirtual(shared), kPageSize);
 
   try {
-    remapCopiedUserPage(space_->root(), address, physical, record.permissions, record.cache);
+    remapCopiedUserPage(space_->tables(), address, physical, record.permissions, record.cache);
   } catch (...) {
     freePage(physical);
     throw;
@@ -528,7 +528,7 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
 
       // One invalidation for the run, over the addresses actually taken. Since the walk skips whole
       // tables, the full stepped range could be enormous.
-      invalidateUserTlbRange(space_->root(), reinterpret_cast<void *>(taken[0]),
+      invalidateUserTlbRange(space_->tables(), reinterpret_cast<void *>(taken[0]),
                              (taken[count - 1] - taken[0]) / kPageSize + 1);
 
       for (size_t i = 0; i < count; ++i) {
@@ -666,7 +666,7 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
     }
 
     // Always a pageset page, never owned by this address space.
-    if (unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame)) {
+    if (unmapUserPageIf(space_->tables(), reinterpret_cast<void *>(address), frame)) {
       space_->removePages({1, 0});
     }
   }
@@ -696,7 +696,7 @@ void Vmar::revokeRun(const Pageset &pageset, size_t offset, const physaddr_t *fr
 
     auto skip = (start - first) / kPageSize;
     auto pages = (end - start) / kPageSize;
-    if (auto removed = unmapUserPagesIf(space_->root(), reinterpret_cast<void *>(start),
+    if (auto removed = unmapUserPagesIf(space_->tables(), reinterpret_cast<void *>(start),
                                         frames + skip, pages)) {
       space_->removePages({removed, 0});
     }
@@ -729,7 +729,7 @@ void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame)
       continue;
     }
 
-    protectUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame);
+    protectUserPageIf(space_->tables(), reinterpret_cast<void *>(address), frame);
   }
 }
 
@@ -843,8 +843,9 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
   mappings_.replace(start, rounded, replacements);
 
   for (const auto &span : replacements) {
-    protectUserPages(space_->root(), reinterpret_cast<void *>(span.start), span.limit - span.start,
-                     permissions, span.payload.cache, span.payload.kind == Kind::kCopyOnWrite);
+    protectUserPages(space_->tables(), reinterpret_cast<void *>(span.start),
+                     span.limit - span.start, permissions, span.payload.cache,
+                     span.payload.kind == Kind::kCopyOnWrite);
   }
 
   return true;
@@ -954,7 +955,7 @@ bool Vmar::decommit(uintptr_t start, size_t size) {
     }
   }
 
-  space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), rounded));
+  space_->removePages(freeUserTables(space_->tables(), reinterpret_cast<void *>(start), rounded));
   return true;
 }
 
@@ -989,7 +990,7 @@ bool Vmar::lazyFree(uintptr_t start, size_t size) {
     return false;
   }
 
-  space_->lazyFreed(lazyFreeUserPages(space_->root(), reinterpret_cast<void *>(start), rounded));
+  space_->lazyFreed(lazyFreeUserPages(space_->tables(), reinterpret_cast<void *>(start), rounded));
   return true;
 }
 
@@ -1007,7 +1008,7 @@ size_t Vmar::dropLazy(size_t wanted, uintptr_t &cursor) {
     }
 
     uintptr_t stopped = span.limit;
-    freed += dropLazyUserPages(space_->root(), reinterpret_cast<void *>(from), span.limit - from,
+    freed += dropLazyUserPages(space_->tables(), reinterpret_cast<void *>(from), span.limit - from,
                                wanted - freed, stopped)
                  .lazy;
     cursor = stopped;
@@ -1047,7 +1048,7 @@ void Vmar::release(uintptr_t start, size_t size, UnmappedPagesets &unmapped) {
   }
 
   mappings_.release(start, rounded);
-  space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), rounded));
+  space_->removePages(freeUserTables(space_->tables(), reinterpret_cast<void *>(start), rounded));
 
   // A pageset this reservation stops showing stops being held by it, which is how a file a process
   // has unmapped stops being in use while the process goes on (the C library maps every file in
@@ -1111,7 +1112,7 @@ void Vmar::releaseAll() {
 
   mappings_.reset(start_, limit_);
   space_->removePages(
-      freeUserTables(space_->root(), reinterpret_cast<void *>(start_), limit_ - start_));
+      freeUserTables(space_->tables(), reinterpret_cast<void *>(start_), limit_ - start_));
 }
 
 AddressSpace &Vmar::space() const { return *space_; }
@@ -1121,19 +1122,19 @@ void Vmar::unmap(const Mapping &mapping, uintptr_t start, size_t size) {
 
   switch (mapping.kind) {
   case Kind::kAnonymous:
-    space_->removePages(freeUserPages(space_->root(), address, size));
+    space_->removePages(freeUserPages(space_->tables(), address, size));
     break;
 
   case Kind::kPageset:
     // Pageset pages are not this address space's to free. The pageset may map them elsewhere and
     // frees them itself when nothing refers to it.
-    space_->removePages(unmapUserPages(space_->root(), address, size));
+    space_->removePages(unmapUserPages(space_->tables(), address, size));
     break;
 
   case Kind::kCopyOnWrite:
     // A copy-on-write span mixes copied pages and pageset pages; each entry's copied bit says
     // which.
-    space_->removePages(freeCopiedUserPages(space_->root(), address, size));
+    space_->removePages(freeCopiedUserPages(space_->tables(), address, size));
     break;
   }
 }

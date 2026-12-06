@@ -174,10 +174,6 @@ public:
   // the process.
   const std::string &getImageName() const;
 
-  // Physical address of the top-level page table, loaded when switching to one of this process's
-  // threads.
-  physaddr_t getPageDirectory() const;
-
   // This process's handles. Each handle holds a reference to its object, and all are released with
   // the process. Returned by reference because HandleTable is internal to the kernel.
   HandleTable &handles();

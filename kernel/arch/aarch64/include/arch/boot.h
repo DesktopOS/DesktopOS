@@ -46,6 +46,10 @@ extern ApStartupData *StartApData;
 // is on.
 extern ApStartupData ApStartup;
 
+// Counts the ASIDs there are to give out (kernel/memory/memory.md#address-space-tags). Every
+// processor is assumed to have as many as the boot processor.
+void initializeAddressSpaceTags();
+
 // Starts every other processor the machine describes, one at a time, returning once each has an
 // idle thread running. The affinities and PSCI values come from the board, since starting
 // processors is a firmware matter.

@@ -121,9 +121,10 @@ Closed. Once a release, a decommit or a replacing allocation has unmapped a rang
 `freeUserTables` frees every table lying entirely inside it that maps nothing, at every level
 below the root, and clears its parent's entry; a table reaching outside the range stays, so
 no per-table count is needed. The pages are freed after invalidating all of the address
-space's user translations, which drops the cached entries above a table that could still
-lead a walk to it: a cr3 reload on the processors running the address space on x86-64, and
-`tlbi vmalle1is` on aarch64. They leave `tablePages()`, which the
+space's user translations ([address space tags](memory.md#address-space-tags)), which drops
+the cached entries above a table that could still lead a walk to it: a cr3 reload on the
+processors running the address space on x86-64, and `tlbi aside1is` on aarch64. They leave
+`tablePages()`, which the
 [page limit](memory.md#per-process-limits) counts.
 
 Tables now go away while an address space lives, so every walk of them holds its region

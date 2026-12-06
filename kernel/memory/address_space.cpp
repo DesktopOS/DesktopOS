@@ -42,7 +42,8 @@ uint64_t lazyPageCount() { return LazyPages.load(std::memory_order_relaxed); }
 // holding 16 MB low in its address space as for one holding it 512 MB up.
 constexpr size_t kCompressLook = 4096;
 
-AddressSpace::AddressSpace(physaddr_t root, bool owned) : root_(root), owned_(owned) {}
+AddressSpace::AddressSpace(physaddr_t root, bool owned)
+    : userTables_(root, !owned), owned_(owned) {}
 
 AddressSpace::~AddressSpace() {
   if (!owned_) {
@@ -55,13 +56,13 @@ AddressSpace::~AddressSpace() {
   // Every processor must be off these tables before they are freed, not just this one. A processor
   // that last ran a thread of this process keeps it loaded until it switches threads, and would
   // translate through freed pages that the next allocation zeroes.
-  abandonAddressSpace(root_, SystemAddressSpace->root());
+  abandonAddressSpace(userTables_, SystemAddressSpace->tables());
 
   // Every reservation released its pages as it went, lazily freed ones included, so this is zero
   // unless a page outside the reservations was somehow marked.
   LazyPages.fetch_sub(lazy_.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
-  destroyUserAddressSpace(root_);
+  destroyUserAddressSpace(userTables_.root);
 }
 
 void AddressSpace::addPages(const PageTableChange &change, bool owned) {
@@ -158,7 +159,7 @@ void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permis
 
   // These pages are produced here and owned by this address space. They are outside the
   // reservation system, which reclaim and compression sweep, so they stay until freed.
-  addPages(allocateUserPages(root_, address, size, permissions), true);
+  addPages(allocateUserPages(userTables_.root, address, size, permissions), true);
 
   // The image's code is written through the direct map, which instruction fetch through the
   // process's mapping need not see yet.
@@ -182,7 +183,7 @@ void *AddressSpace::aliasLocked(const void *address, Reach reach) {
     return nullptr;
   }
 
-  auto pte = findUserPte(root_, pageAlign(address));
+  auto pte = findUserPte(userTables_.root, pageAlign(address));
   if (!pte || !pte->present() || !pte->user() || ((reach == Reach::kWrite) && !pte->writable())) {
     return nullptr;
   }
@@ -307,7 +308,7 @@ bool AddressSpace::maintainDataCache(const void *address, size_t size, bool inva
         // process's mapping fills. The lock keeps the entry checked here in place, so the
         // instruction cannot fault.
         Spinlock::Region lock(regionLock_);
-        auto pte = findUserPte(root_, pageAlign(at));
+        auto pte = findUserPte(userTables_.root, pageAlign(at));
         if (pte && pte->present() && pte->user()) {
           if (invalidate) {
             invalidateDataCache(const_cast<void *>(at), chunk);
@@ -591,7 +592,7 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
 }
 
 void AddressSpace::free(void *address, size_t size) {
-  removePages(freeUserPages(root_, address, size));
+  removePages(freeUserPages(userTables_, address, size));
 }
 
 bool AddressSpace::isSystem() const { return !owned_; }
@@ -768,7 +769,7 @@ bool AddressSpace::futexKeyLocked(void *address, FutexKey &key) {
   // places outside the arena and so outside the reservation system: no record describes them. They
   // belong to that address space (written directly into its tables, with no handle), so they are
   // keyed like anonymous memory, and the entry's write bit stands in for a record's permissions.
-  auto pte = findUserPte(root_, page);
+  auto pte = findUserPte(userTables_.root, page);
   if (!pte || !pte->present() || !pte->writable()) {
     return false;
   }
@@ -910,7 +911,7 @@ void AddressSpace::describe(uintptr_t address, char *buffer, size_t size) {
   }
 }
 
-physaddr_t AddressSpace::root() const { return root_; }
+physaddr_t AddressSpace::root() const { return userTables_.root; }
 
 void AddressSpace::setArena(uintptr_t start, uintptr_t limit) {
   if ((start >= limit) || (limit > kUserAddressLimit)) {
@@ -965,7 +966,7 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
     auto device = false;
     {
       Spinlock::Region lock(regionLock_);
-      auto pte = findUserPte(root_, page);
+      auto pte = findUserPte(userTables_.root, page);
       ready = pte && pte->present() && pte->user() && (!write || pte->writable());
       device = ready && !isPhysicalMemory(pte->physicalAddress());
     }

@@ -35,13 +35,14 @@
 
 // TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space in each half, 4 KB granules for both
 // (TG0 encodes that as 0 and TG1 as 2; mixing them up gives a working TTBR0 and a dead TTBR1), and
-// inner-shareable write-back walks. The physical address size is ORed in from ID_AA64MMFR0_EL1
-// below.
+// inner-shareable write-back walks. A1 is clear, so the ASID is TTBR0's. The physical address size
+// and TCR_AS, where there are 16-bit ASIDs, are ORed in from ID_AA64MMFR0_EL1 below.
 //
 // 48 bits so the constants in kernel/include/kernel/memory.h mean the same as on x86-64: the kernel
 // is linked in level 0 slot 511, and the regions kernel/layout.md places are in slots 256 to 510,
 // none of which exist in a 39-bit space.
 .set TCR_VALUE, 0xb5103510
+.set TCR_AS, (1 << 36)
 
 // Where the image is linked, less its physical address (kLinkMappingBase, kernel_mapping_addr in
 // link.ld): adding it to a physical address in the image gives the linked one.
@@ -182,10 +183,17 @@ tablesReady:
 
     // Use the hardware's physical address size: specifying more bits than implemented is a reserved
     // TCR encoding.
-    mrs x1, id_aa64mmfr0_el1
-    and x1, x1, #0xf
+    mrs x4, id_aa64mmfr0_el1
+    and x1, x4, #0xf
     ldr x3, =TCR_VALUE
     orr x1, x3, x1, lsl #32
+
+    // ASIDBits is 2 for 16 bits and 0 for 8, where the bit asking for 16 is reserved.
+    ubfx x4, x4, #4, #4
+    cmp x4, #2
+    b.ne tcrReady
+    orr x1, x1, #TCR_AS
+tcrReady:
     msr tcr_el1, x1
 
     msr ttbr0_el1, x0

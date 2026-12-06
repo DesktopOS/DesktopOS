@@ -12,6 +12,7 @@ the log and trace settings to child environments.
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
 | `x2apic=0` | none | Keep the local APICs in xAPIC mode on an x86 processor that offers x2APIC, unless firmware already switched them; see [arch/apic.h](../kernel/arch/x86_64/include/arch/apic.h) |
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
+| `tlbtags=8` | none | The most address space tags (ASIDs) an aarch64 machine uses; see [kernel/memory/memory.md](../kernel/memory/memory.md#address-space-tags) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |
 | `hwp=0` | none | Leave Intel's hardware-controlled performance off, so the kernel chooses each processor's frequency from its `_PSS`, which also leaves thread placement off for want of the processors' capacities; see [kernel/performance.md](../kernel/performance.md#hardware-controlled-performance) |
 | `hybrid=0` | none | On a machine with two kinds of processor, place threads without regard to kind, as on any other machine; see [kernel/scheduling.md](../kernel/scheduling.md#placement) |

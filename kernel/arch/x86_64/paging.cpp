@@ -19,6 +19,7 @@
 #include <kernel/runtime.h>
 
 #include <kernel/address_space.h>
+#include <kernel/user_tables.h>
 #include <kernel/user_walk.h>
 
 namespace desktop::kernel {
@@ -58,6 +59,11 @@ alignas(kPageSize) constinit Pte DirectMap3[1024] = {};
 alignas(kPageSize) constinit Pte KernelPageDirectory[512] = {};
 static constexpr int kTlbFlushThreshold = 33;
 
+// cr3 holds the root, the PCID its translations are tagged with, and, only when written, whether to
+// keep the translations already under that PCID.
+static constexpr uint64_t kCr3Root = 0x000ffffffffff000;
+static constexpr uint64_t kCr3Keep = uint64_t{1} << 63;
+
 static void invalidateTlbAddressIpiWorker(void *address) {
   asm volatile("invlpg (%0)" ::"r"(address));
 }
@@ -77,9 +83,42 @@ static void invalidateTlbRangeIpiWorker(void *context) {
   }
 }
 
-// Sent by invalidateUserTlb with no address: user translations are never global, so reloading cr3
-// drops them all and keeps the kernel's.
-static void invalidateTlbUserIpiWorker(void *) { invalidateLocalTlb(); }
+// Sent by invalidateUser to the processors running an address space. No pages means all of them.
+struct InvalidateUserRequest {
+  UserTables *tables;
+  uint64_t generation;
+  void *address;
+  size_t pages;
+};
+
+static void invalidateUserTlbIpiWorker(void *context) {
+  auto request = static_cast<const InvalidateUserRequest *>(context);
+  auto &block = *currentPcb();
+
+  // It has loaded another address space since it was chosen. invlpg would act on that one's
+  // translations, and this one's are checked against the generation when it is loaded again.
+  if (block.pageDirectory != request->tables->root) {
+    return;
+  }
+
+  auto behind = block.tags.behind(request->generation);
+  if (behind == ProcessorTags::CatchUp::kNothing) {
+    return;
+  }
+
+  if ((behind == ProcessorTags::CatchUp::kPages) && request->pages) {
+    for (size_t i = 0; i < request->pages; ++i) {
+      asm volatile("invlpg (%0)" ::"r"(addPtr(request->address, i * kPageSize)));
+    }
+    block.tags.caughtUp(request->generation);
+    return;
+  }
+
+  // Read before the flush, which then reflects every invalidation counted.
+  auto latest = request->tables->tag.generation.load();
+  invalidateLocalTlb();
+  block.tags.caughtUp(latest);
+}
 
 static void invalidateTlbGlobalIpiWorker(void *context) {
   asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
@@ -87,11 +126,10 @@ static void invalidateTlbGlobalIpiWorker(void *context) {
                    : "rax");
 }
 
-// Sent to each processor by abandonAddressSpace. Tables are identified by physical address, as cr3
-// holds them.
+// Sent to each processor by abandonAddressSpace.
 struct AbandonRequest {
-  physaddr_t root;
-  physaddr_t replacement;
+  UserTables *tables;
+  UserTables *replacement;
 };
 
 static void abandonAddressSpaceIpiWorker(void *context) {
@@ -100,20 +138,19 @@ static void abandonAddressSpaceIpiWorker(void *context) {
   // Read the register rather than the control block's cached copy: a processor that has not yet run
   // the scheduler has never written the cached one, and startProcessor leaves the two out of sync
   // until it does.
-  if (currentPageDirectory() != request->root) {
+  if (currentPageDirectory() != request->tables->root) {
     return;
   }
 
-  switchPageTables(request->replacement);
-  currentPcb()->pageDirectory = request->replacement;
+  switchAddressSpace(*request->replacement);
 
   // The process is about to be destroyed and the control block holds a raw pointer to it. Point it
   // at the system process, which this processor is now running in and which is never destroyed.
   currentPcb()->currentProcess = Process::system();
 }
 
-void abandonAddressSpace(physaddr_t root, physaddr_t replacement) {
-  AbandonRequest request{root, replacement};
+void abandonAddressSpace(UserTables &tables, UserTables &replacement) {
+  AbandonRequest request{&tables, &replacement};
   ipiCall(abandonAddressSpaceIpiWorker, &request);
 }
 
@@ -160,8 +197,8 @@ Pte *getPte(void *address, int level) {
 }
 
 void invalidateLocalTlb() {
-  // Reload cr3 on the current processor. This does not invalidate global pages, which includes
-  // everything in the direct map.
+  // Reload cr3 on the current processor, which reads without kCr3Keep. This invalidates everything
+  // under the loaded PCID, and not global pages, which includes everything in the direct map.
   asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax");
 }
 
@@ -183,51 +220,46 @@ void invalidateTlb(void *address) {
   }
 }
 
-// The processors that may hold translations from `root`: those whose control block names it. A
-// processor publishes the table there before loading cr3 (see Thread::selectThread), and loading
-// cr3 is serializing. The fence orders the caller's entry update before the loads: so either a load
-// sees the processor on `root`, or that processor's cr3 load, and every walk after it, follows the
-// update.
+// The processors running the address space at `root`: those whose control block names it. The
+// caller has counted the invalidation, and a processor loading the address space names it here
+// before it reads that count (switchAddressSpace), each with a full barrier between its two
+// accesses: so either this sees the processor on `root`, or the processor sees the new count.
 static uint64_t processorsUsing(physaddr_t root) {
-  std::atomic_thread_fence(std::memory_order_seq_cst);
-
   uint64_t targets = 0;
   for (unsigned i = 0; (i < processorCount()) && (i < 64); ++i) {
     auto *block = pcb(static_cast<int>(i));
-    if (block && (__atomic_load_n(&block->pageDirectory, __ATOMIC_RELAXED) == root)) {
+    if (block && (__atomic_load_n(&block->pageDirectory, __ATOMIC_SEQ_CST) == root)) {
       targets |= uint64_t{1} << i;
     }
   }
   return targets;
 }
 
-void invalidateUserTlb(physaddr_t root, void *address) {
-  assert(!address || (reinterpret_cast<uintptr_t>(address) < kUserAddressLimit));
+// The processors not running the address space are not interrupted, idle ones among them, whatever
+// they still hold of it.
+static void invalidateUser(UserTables &tables, void *address, size_t pages) {
+  assert(!pages || (reinterpret_cast<uintptr_t>(address) < kUserAddressLimit));
+
+  // A full barrier after the entry updates, which a processor that reads this count then sees.
+  auto generation = tables.tag.generation.fetch_add(1) + 1;
 
   if (processorCount() == 0) {
     invalidateLocalTlb();
     return;
   }
 
-  if (address) {
-    ipiCallProcessors(processorsUsing(root), invalidateTlbAddressIpiWorker, address);
-  } else {
-    ipiCallProcessors(processorsUsing(root), invalidateTlbUserIpiWorker);
-  }
+  InvalidateUserRequest request{&tables, generation, address, pages};
+  ipiCallProcessors(processorsUsing(tables.root), invalidateUserTlbIpiWorker, &request);
 }
 
-void invalidateUserTlbRange(physaddr_t root, void *address, size_t pages) {
-  if (!pages) {
-    return;
-  }
+void invalidateUserTlb(UserTables &tables, void *address) {
+  invalidateUser(tables, address, address ? 1 : 0);
+}
 
-  if ((pages > kTlbFlushThreshold) || (processorCount() == 0)) {
-    invalidateUserTlb(root);
-    return;
+void invalidateUserTlbRange(UserTables &tables, void *address, size_t pages) {
+  if (pages) {
+    invalidateUser(tables, address, (pages > kTlbFlushThreshold) ? 0 : pages);
   }
-
-  InvalidateRangeRequest request{address, pages};
-  ipiCallProcessors(processorsUsing(root), invalidateTlbRangeIpiWorker, &request);
 }
 
 void invalidateTlbRange(void *address, size_t pages) {
@@ -337,19 +369,19 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
   return {1, tables};
 }
 
-void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
+void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
                          MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
   // No tables are built: the entry exists, so every table above it does too.
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   assert(pte && pte->present());
 
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(true));
 
   // Unlike a new mapping, this replaces one that may be cached on a processor running this address
   // space.
-  invalidateUserTlb(root, address);
+  invalidateUserTlb(tables, address);
 }
 
 // A copy-on-write mapping only allows writes to pages already copied from its pageset. The record
@@ -371,7 +403,7 @@ static MemoryPermissions effectivePermissions(MemoryPermissions permissions, boo
   }
 }
 
-void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
+void protectUserPages(UserTables &tables, void *address, size_t size, MemoryPermissions permissions,
                       MemoryCache cache, bool copyOnWrite) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
@@ -380,7 +412,7 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
   auto first = end;
   uintptr_t last = 0;
 
-  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+  walkUserRange(tables.root, start, end, [&](Pte &pte, uintptr_t at) {
     // Compressed pages are skipped: they stay compressed while access is refused and are restored
     // on first touch after the protection is lifted.
     if (!pte.present() && !pte.protectedPage()) {
@@ -405,7 +437,7 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
   });
 
   if (first < end) {
-    invalidateUserTlbRange(root, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
+    invalidateUserTlbRange(tables, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
   }
 }
 
@@ -451,7 +483,7 @@ constexpr size_t kReleaseBatch = 32;
 
 // Unmaps a range and frees the pages this address space owns. The three callers below differ only
 // in ownership, which is checked per page because a copy-on-write range can contain both kinds.
-static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
+static PageRelease releaseUserPages(UserTables &tables, void *address, size_t size,
                                     Ownership ownership) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
@@ -474,7 +506,7 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
       return;
     }
 
-    invalidateUserTlbRange(root, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
+    invalidateUserTlbRange(tables, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
     for (size_t i = 0; i < owingCount; ++i) {
       freePage(owing[i]);
     }
@@ -483,7 +515,7 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
     owingCount = 0;
   };
 
-  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+  walkUserRange(tables.root, start, end, [&](Pte &pte, uintptr_t at) {
     // Unmapping a range that was never mapped is allowed: the C library frees on paths where it
     // cannot know whether the mapping survived.
     if (!pte.present() && !pte.protectedPage() && !pte.compressed()) {
@@ -533,8 +565,8 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
   return released;
 }
 
-PageRelease freeUserPages(physaddr_t root, void *address, size_t size) {
-  return releaseUserPages(root, address, size, Ownership::kAll);
+PageRelease freeUserPages(UserTables &tables, void *address, size_t size) {
+  return releaseUserPages(tables, address, size, Ownership::kAll);
 }
 
 // Unmaps one page, but only if the entry still refers to `physical`.
@@ -565,21 +597,22 @@ static bool clearUserPageIf(physaddr_t root, void *address, physaddr_t physical)
   return true;
 }
 
-bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
-  if (!clearUserPageIf(root, address, physical)) {
+bool unmapUserPageIf(UserTables &tables, void *address, physaddr_t physical) {
+  if (!clearUserPageIf(tables.root, address, physical)) {
     return false;
   }
 
-  invalidateUserTlb(root, address);
+  invalidateUserTlb(tables, address);
   return true;
 }
 
-size_t unmapUserPagesIf(physaddr_t root, void *address, const physaddr_t *frames, size_t count) {
+size_t unmapUserPagesIf(UserTables &tables, void *address, const physaddr_t *frames, size_t count) {
   size_t removed = 0;
   size_t first = count;
   size_t last = 0;
   for (size_t index = 0; index < count; ++index) {
-    if (frames[index] && clearUserPageIf(root, addPtr(address, index * kPageSize), frames[index])) {
+    if (frames[index] &&
+        clearUserPageIf(tables.root, addPtr(address, index * kPageSize), frames[index])) {
       ++removed;
       first = std::min(first, index);
       last = index;
@@ -587,13 +620,13 @@ size_t unmapUserPagesIf(physaddr_t root, void *address, const physaddr_t *frames
   }
 
   if (removed) {
-    invalidateUserTlbRange(root, addPtr(address, first * kPageSize), last - first + 1);
+    invalidateUserTlbRange(tables, addPtr(address, first * kPageSize), last - first + 1);
   }
   return removed;
 }
 
-bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
-  auto pte = findUserPte(root, address);
+bool protectUserPageIf(UserTables &tables, void *address, physaddr_t physical) {
+  auto pte = findUserPte(tables.root, address);
 
   // Checked explicitly because physicalAddress() must not be called on a compressed entry, and a
   // compressed page is not "nothing mapped".
@@ -608,7 +641,7 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   }
 
   pte->update(Pte(*pte).readOnly());
-  invalidateUserTlb(root, address);
+  invalidateUserTlb(tables, address);
   return true;
 }
 
@@ -694,11 +727,11 @@ void decompressUserPage(physaddr_t root, void *address, physaddr_t physical,
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(copied));
 }
 
-PageRelease unmapUserPages(physaddr_t root, void *address, size_t size) {
-  return releaseUserPages(root, address, size, Ownership::kNone);
+PageRelease unmapUserPages(UserTables &tables, void *address, size_t size) {
+  return releaseUserPages(tables, address, size, Ownership::kNone);
 }
 
-PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
+PageRelease freeUserTables(UserTables &tables, void *address, size_t size) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
   PageRelease released = {};
@@ -715,7 +748,7 @@ PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
       return;
     }
 
-    invalidateUserTlb(root);
+    invalidateUserTlb(tables);
     for (size_t i = 0; i < count; ++i) {
       freePage(detached[i]);
     }
@@ -724,7 +757,7 @@ PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
   };
 
   walkUserRange(
-      root, start, end, [](Pte &, uintptr_t) {},
+      tables.root, start, end, [](Pte &, uintptr_t) {},
       [&](Pte &entry, Pte *table) {
         // A table still mapping something stays: a release only frees what it unmapped. Its
         // children were offered first, so a table emptied of tables is empty here.
@@ -745,11 +778,11 @@ PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
   return released;
 }
 
-PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
-  return releaseUserPages(root, address, size, Ownership::kCopied);
+PageRelease freeCopiedUserPages(UserTables &tables, void *address, size_t size) {
+  return releaseUserPages(tables, address, size, Ownership::kCopied);
 }
 
-PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
+PageRelease lazyFreeUserPages(UserTables &tables, void *address, size_t size) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
   PageRelease released = {};
@@ -758,7 +791,7 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
   auto first = end;
   uintptr_t last = 0;
 
-  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+  walkUserRange(tables.root, start, end, [&](Pte &pte, uintptr_t at) {
     // Nothing needs a compressed page's contents, so its block goes now. The entry was already
     // invalid to the processor, so there is nothing to invalidate.
     if (pte.compressed()) {
@@ -793,7 +826,7 @@ PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size) {
   // its threads makes through a stale translation before this completes is a write to memory it is
   // freeing, and is lost if the page is taken.
   if (first < end) {
-    invalidateUserTlbRange(root, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
+    invalidateUserTlbRange(tables, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
   }
 
   return released;
@@ -827,7 +860,7 @@ void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissi
                   .lazy(true));
 }
 
-PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_t wanted,
+PageRelease dropLazyUserPages(UserTables &tables, void *address, size_t size, size_t wanted,
                               uintptr_t &stopped) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
@@ -843,7 +876,8 @@ PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_
 
   auto retire = [&]() {
     if (invalidating) {
-      invalidateUserTlbRange(root, reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
+      invalidateUserTlbRange(tables, reinterpret_cast<void *>(first),
+                             (last - first) / kPageSize + 1);
     }
 
     for (size_t i = 0; i < owingCount; ++i) {
@@ -855,7 +889,7 @@ PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_
     invalidating = 0;
   };
 
-  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+  walkUserRange(tables.root, start, end, [&](Pte &pte, uintptr_t at) {
     if (released.lazy + owingCount >= wanted) {
       stopped = at;
       return false;
@@ -1085,8 +1119,6 @@ void reservePte(void *address) {
   pte->update(Pte(Pte::Type::kReserved));
 }
 
-// The memory clobber keeps the store publishing the table in the control block ahead of the load;
-// processorsUsing relies on that order.
 void switchPageTables(physaddr_t address) {
   asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax", "memory");
 }
@@ -1094,15 +1126,30 @@ void switchPageTables(physaddr_t address) {
 physaddr_t currentPageDirectory() {
   physaddr_t address;
   asm volatile("mov %%cr3, %0" : "=r"(address));
-  return address;
+  return address & kCr3Root;
 }
 
-void switchAddressSpace(physaddr_t pageDirectory) {
-  if (currentPageDirectory() == pageDirectory) {
-    return;
+// With interrupts off, so that an invalidation's interrupt finds the control block, the tags and
+// cr3 all naming one address space. Between naming it and loading it, invlpg would act on the
+// address space being left, and the invalidation would be recorded as made.
+void switchAddressSpace(UserTables &tables) {
+  uint64_t flags;
+  asm volatile("pushfq\n\t"
+               "popq %0\n\t"
+               "cli"
+               : "=r"(flags)::"memory");
+
+  auto &block = *currentPcb();
+  if ((block.pageDirectory != tables.root) || (currentPageDirectory() != tables.root)) {
+    // Named, then the count read, in that order; see processorsUsing.
+    __atomic_exchange_n(&block.pageDirectory, tables.root, __ATOMIC_SEQ_CST);
+    auto choice = block.tags.load(tables.tag.id, tables.tag.generation.load());
+    switchPageTables(tables.root | choice.pcid | (choice.keep ? kCr3Keep : 0));
   }
 
-  switchPageTables(pageDirectory);
+  asm volatile("pushq %0\n\t"
+               "popfq" ::"r"(flags)
+               : "memory", "cc");
 }
 
 physaddr_t detachPage(void *address) {

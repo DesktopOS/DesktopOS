@@ -568,8 +568,6 @@ void Process::fillInfo(ObjectInfo &info) {
 
 const std::string &Process::getImageName() const { return imageName_; }
 
-physaddr_t Process::getPageDirectory() const { return addressSpace().root(); }
-
 Process::Priority Process::getPriority() { return priority_.load(std::memory_order_relaxed); }
 
 HandleTable &Process::handles() { return *handles_; }

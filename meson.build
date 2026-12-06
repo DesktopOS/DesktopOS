@@ -602,6 +602,25 @@ idle_choice_native_test = executable(
 )
 test('idle state choice', idle_choice_native_test)
 
+# How the kernel tags each architecture's translations, against a model of the processors' TLBs.
+# QEMU emulates no PCIDs, and a run uses up the ASIDs only when tlbtags= leaves it few. Both are
+# built for either architecture, since neither header touches hardware.
+foreach tagged_arch, tags : {'x86_64': 'PCID', 'aarch64': 'ASID'}
+  test(
+    tags + ' allocation',
+    executable(
+      tags.to_lower() + '-test',
+      files('kernel/arch' / tagged_arch / 'tlb_test.cpp'),
+      native: true,
+      dependencies: dependency('threads', native: true),
+      cpp_args: [
+        '-std=gnu++23',
+        '-I' + meson.project_source_root() / 'kernel/arch' / tagged_arch / 'include',
+      ] + first_party_warning_flags,
+    ),
+  )
+endforeach
+
 test(
   'toybox port generator',
   libc_python,

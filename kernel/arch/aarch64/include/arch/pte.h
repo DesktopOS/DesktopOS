@@ -71,8 +71,8 @@ public:
     hardware.mShareability = kInnerShareable;
 
     // ARM's bit is not-global, so non-global must be set explicitly; the cleared state means the
-    // opposite of x86-64's. Getting this wrong makes user mappings global, surviving the TTBR0
-    // switch and staying visible to the next process.
+    // opposite of x86-64's. Getting this wrong makes user mappings global, belonging to every ASID
+    // and so staying visible to the next process.
     hardware.mNotGlobal = 1;
 
     // Not executable or writable until requested, so a partly built entry denies rather than

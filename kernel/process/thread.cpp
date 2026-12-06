@@ -1050,13 +1050,12 @@ void Thread::selectThread() {
   // and stack guard. Kernel threads do not use user TLS, so zero is correct for them.
   writeThreadPointer(selected->threadPointer_);
 
-  // Load the incoming thread's address space. The upper half is shared and global, so switching
-  // only flushes the user translations, and nothing when both threads are in the same process.
+  // Load the incoming thread's address space. The upper half is shared and global, and the user
+  // half's translations are tagged, so this processor keeps both address spaces'.
   auto process = selected->process_.get();
   if (process != currentPcb()->currentProcess) {
     currentPcb()->currentProcess = process;
-    currentPcb()->pageDirectory = process->getPageDirectory();
-    switchAddressSpace(currentPcb()->pageDirectory);
+    switchAddressSpace(process->addressSpace().tables());
   }
 
   // And its I/O port permissions. This is outside the check above because a processor can start

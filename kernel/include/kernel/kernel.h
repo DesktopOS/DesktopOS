@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <arch/tlb.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <cstdint>
@@ -94,7 +95,15 @@ struct ProcessorControlBlock {
   IpiFunction ipiFunction;
   std::atomic_int ipiOutstandingProcessors;
   std::atomic_uint_fast64_t ipiRequesters;
+
+  // The root of the address space this processor has loaded, or is about to: switchAddressSpace
+  // names it here before loading it, and other processors read it to find who is running an address
+  // space.
   physaddr_t pageDirectory;
+
+  // The tags this processor's cached translations are under. See
+  // kernel/memory/memory.md#address-space-tags.
+  ProcessorTags tags;
 
   // The thread this processor just switched away from, published by Thread::completeSwitch once the
   // incoming stack pointer is loaded. Only accessed by this processor, and null except between

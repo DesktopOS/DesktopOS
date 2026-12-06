@@ -448,6 +448,61 @@ the rest under a simulated shortage. `measureHeapChurn` (`measure=heap`, see
 [commandline.md](../../library/commandline.md)) times freeing and reusing memory lazily
 against decommitting it, and the C library's heap under each purge.
 
+## Address space tags
+
+A processor's cached user translations are tagged with the address space they belong to, so
+loading another address space leaves them in place and returning to the first finds them.
+Kernel translations are global and belong to every address space. Each address space carries
+its tag with the root of its tables (`UserTables` in
+[user_tables.h](../include/kernel/user_tables.h)), and `switchAddressSpace` and everything
+that invalidates user translations takes both. The two architectures tag differently, because
+they invalidate on other processors differently.
+
+**x86-64** has process-context identifiers (PCIDs), which are each processor's own. A processor
+uses up to 16 ([arch/tlb.h](../arch/x86_64/include/arch/tlb.h)): zero for the system address
+space, and the rest for those it loaded most recently. An address space has an ID that is never
+reused, and a generation that counts the invalidations made of it. For each PCID a processor
+records the ID it was given to and the generation its translations reflect, and loading an
+address space keeps them only if both match.
+
+An invalidation changes the entries, counts itself in the generation, and then interrupts only
+the processors running the address space. A processor names the address space it is loading in
+its control block before it reads the generation, so one that is not interrupted finds the new
+count when it next loads the address space, and drops what it holds. An interrupted processor
+invalidates the pages asked for if it has seen every earlier invalidation, and otherwise
+everything under the PCID. No processor is interrupted over an address space it only used to
+run, so an idle one is left asleep.
+
+Nothing turns PCIDs on, so every address space has PCID zero and loading one keeps nothing.
+
+**aarch64** has address space identifiers (ASIDs), which are the machine's, since `TLBI` reaches
+every processor by ASID. An address space is given one when it is first loaded and keeps it
+until they run out, which the 16 bits most processors have make rare, and 8 bits less so.
+Running out starts a new generation of them (`AsidAllocator` in
+[arch/tlb.h](../arch/aarch64/include/arch/tlb.h)): an address space that a processor is running
+keeps its ASID, every other needs a new one when it is next loaded, and each processor
+invalidates its whole TLB before loading one of the new generation. Loading an address space
+whose ASID is of the current generation takes no lock. User invalidations name the ASID, so they
+leave other address spaces' translations alone, and are skipped for an address space never
+loaded.
+
+A destroyed address space's translations are not invalidated. Its ID or ASID reaches no other
+address space before the processor holding them drops them.
+
+`tlbtags=N` on the [boot command line](../../library/commandline.md) limits how many tags are
+used on aarch64, for asking whether a fault needs them. ASIDs are never fewer than one more than
+the machine's processors, so a small number makes them run out constantly.
+
+With `tools/run.py test aarch64 --headless --tests launch-benchmark,RPC-benchmark` under HVF on
+an M4 Mac mini (2026-12-06, the median of three boots' medians), a 64-byte round trip between
+two processes took 6.7 µs from an executor client and 5.4 µs from a blocking one, against 9.9 µs
+and 8.1 µs with the TLB invalidated at every switch. One of 16 KB took 16.3 µs and 14.7 µs,
+against 17.7 µs and 18.3 µs. Process launches varied too much to compare.
+
+The bookkeeping is tested on the build machine against a model of each processor's TLB
+([PCIDs](../arch/x86_64/tlb_test.cpp), [ASIDs](../arch/aarch64/tlb_test.cpp)). The system suite
+has run on aarch64 under HVF with every ASID and with `tlbtags=8`.
+
 ## User memory
 
 The kernel reads and writes a process's memory through the direct map rather than

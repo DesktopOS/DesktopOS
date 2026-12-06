@@ -60,8 +60,11 @@ have been counted.
 
 TLB invalidation uses the required store, invalidation and completion barriers.
 Inner-shareable TLBI operations reach other processors, so normal invalidation
-needs no software shootdown IPI. `abandonAddressSpace` still requires another
-processor to stop using a root before its tables are freed.
+needs no software shootdown IPI. User translations are tagged with an ASID, which
+their invalidations name
+([address space tags](../../memory/memory.md#address-space-tags)).
+`abandonAddressSpace` still requires another processor to stop using a root before
+its tables are freed.
 
 Publishing a new valid kernel mapping includes `dsb ishst; isb` in `Pte::update`
 to synchronize subsequent execution with table writes. User mappings receive a

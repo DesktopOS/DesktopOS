@@ -212,6 +212,10 @@ struct PageRelease {
   uint64_t tables;
 };
 
+// An address space's root and its tag; see <kernel/user_tables.h>. The functions below that
+// invalidate translations take this, and those that only read or fill in entries take the root.
+struct UserTables;
+
 physaddr_t createUserAddressSpace();
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);
@@ -230,39 +234,39 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
 //
 // Returns the number of entries removed and how many of those pages this address space owned.
 // Tables are not freed; see freeUserTables.
-PageRelease freeUserPages(physaddr_t root, void *address, size_t size);
+PageRelease freeUserPages(UserTables &tables, void *address, size_t size);
 
 // Frees the page tables that lie entirely inside [address, address + size) and map nothing, once
 // no processor can still hold a translation through them. Called after a release or decommit has
 // unmapped everything in the range. Tables reaching outside it are left, so a release never frees
 // one another range is using, and the root is never freed. Returns the count in `tables`.
-PageRelease freeUserTables(physaddr_t root, void *address, size_t size);
+PageRelease freeUserTables(UserTables &tables, void *address, size_t size);
 
 // Unmaps one page, but only if the entry still refers to `physical`.
 //
 // Matched by frame because, between a pageset giving up the page and this call, a fault may have
 // mapped a different page at the same address, which must stay. The frame is not freed; the caller
 // owns it.
-bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical);
+bool unmapUserPageIf(UserTables &tables, void *address, physaddr_t physical);
 
 // unmapUserPageIf for a run of pages from `address`, one frame each, zero for a page to leave,
 // invalidating the run's translations once rather than a page at a time: on x86-64 that is one
-// round of interrupts to the processors using `root` rather than one per page. Returns how many
-// entries it removed.
-size_t unmapUserPagesIf(physaddr_t root, void *address, const physaddr_t *frames, size_t count);
+// round of interrupts to the processors running the address space rather than one per page. Returns
+// how many entries it removed.
+size_t unmapUserPagesIf(UserTables &tables, void *address, const physaddr_t *frames, size_t count);
 
 // Makes one page read-only, but only if the entry still refers to `physical` (see unmapUserPageIf).
 // The page stays mapped; only write access is removed, so the next write faults. Copied pages are
 // skipped, since they belong to this address space and are not written back.
-bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical);
+bool protectUserPageIf(UserTables &tables, void *address, physaddr_t physical);
 
 // Like freeUserPages, for pages owned by a pageset: the entries are removed but the memory is not
 // freed. The pageset may map the page elsewhere and frees it itself.
-PageRelease unmapUserPages(physaddr_t root, void *address, size_t size);
+PageRelease unmapUserPages(UserTables &tables, void *address, size_t size);
 
 // Like freeUserPages, for a copy-on-write range containing both copied pages and pages still shared
 // from the pageset. A software bit in each entry records which, independently of its protection.
-PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
+PageRelease freeCopiedUserPages(UserTables &tables, void *address, size_t size);
 
 // Lazily frees the anonymous pages backing [address, address + size): each resident page, kNoAccess
 // ones included, keeps its frame and contents behind an entry the processor cannot use
@@ -272,7 +276,7 @@ PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 //
 // Returns the pages newly marked in `lazy`, and the compressed pages freed in `compressed` and
 // `compressedBytes`. Pages already lazily freed are left as they are and not counted.
-PageRelease lazyFreeUserPages(physaddr_t root, void *address, size_t size);
+PageRelease lazyFreeUserPages(UserTables &tables, void *address, size_t size);
 
 // Takes back one lazily freed page that a write faulted on: the entry keeps its frame and contents,
 // loses its mark, and is given `permissions` and `cache`, the mapping's. False if the entry is not
@@ -292,12 +296,15 @@ void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissi
 // next touch of each produces a zero page. Returns how many were freed, in `lazy`, and sets
 // `stopped` to the address after the last page examined, or the end of the range if the walk
 // reached it.
-PageRelease dropLazyUserPages(physaddr_t root, void *address, size_t size, size_t wanted,
+PageRelease dropLazyUserPages(UserTables &tables, void *address, size_t size, size_t wanted,
                               uintptr_t &stopped);
 
-// Loads an address space if it is not already loaded. Kernel pages are global, so only the user
-// half's translations are flushed.
-void switchAddressSpace(physaddr_t pageDirectory);
+// Loads an address space on this processor if it is not already loaded, and names it in the control
+// block. Its translations are tagged, so those this processor cached when it last ran the address
+// space are used again unless one has been invalidated since, or its tag has been given to another.
+// Kernel pages are global and unaffected. See kernel/memory/memory.md#address-space-tags.
+void switchAddressSpace(UserTables &tables);
+
 // Maps one page, building any missing tables above it. The entry must not already be present.
 // Returns the number of tables built, which callers cannot determine themselves.
 PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
@@ -306,7 +313,7 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
 // Replaces an existing entry with a private copy of its page, marks the copy as owned by this
 // address space, and invalidates the old translation. Ownership is a separate bit from write
 // permission so vmarProtect can make a copied page read-only without it looking shared again.
-void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
+void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
                          MemoryPermissions permissions, MemoryCache cache);
 
 // Changes the permissions of every present page in a mapped range. Pages not yet produced by a
@@ -317,7 +324,7 @@ void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
 //
 // Shared pages in a copy-on-write mapping stay read-only even if `permissions` allows writing, so
 // the first write still faults and copies.
-void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
+void protectUserPages(UserTables &tables, void *address, size_t size, MemoryPermissions permissions,
                       MemoryCache cache, bool copyOnWrite);
 
 // Physical buddy allocator. An order requests 2^order contiguous pages aligned to
@@ -452,12 +459,12 @@ void invalidateTlbRange(void *address, size_t pages);
 // again, so this invalidates it on this processor alone, which no other processor waits for.
 void dropStaleTranslation(void *address);
 
-// The same for user addresses in the address space whose top-level table is `root`, and only on the
-// processors that can hold its translations. On x86-64 those are the processors running it now:
-// user translations are never global, so loading another table flushes them, and a processor that
-// loads `root` later walks the updated tables. Kernel addresses must use the two above.
-void invalidateUserTlb(physaddr_t root, void *address = nullptr);
-void invalidateUserTlbRange(physaddr_t root, void *address, size_t pages);
+// The same for user addresses in one address space. On x86-64 only the processors running it now
+// are interrupted: any other that still holds its translations finds, when it next loads the
+// address space, that it missed an invalidation, and drops them then. On aarch64 the invalidation
+// is broadcast, for the address space's ASID alone. Kernel addresses must use the two above.
+void invalidateUserTlb(UserTables &tables, void *address = nullptr);
+void invalidateUserTlbRange(UserTables &tables, void *address, size_t pages);
 
 // Makes CPU writes visible outside the cache hierarchy, or discards cached copies after an
 // external writer has finished. Each architecture supplies the maintenance its coherency model
@@ -477,10 +484,13 @@ void writeBackToMemory(const void *address, size_t size);
 // own maintenance.
 void synchronizeInstructions(const void *address, size_t size);
 
-// Moves every processor off `root` and onto `replacement` before the tables behind `root` are
-// freed. A processor still using freed tables would fault on its next instruction, and again while
-// pushing the fault frame.
-void abandonAddressSpace(physaddr_t root, physaddr_t replacement);
+// Moves every processor off `tables` and onto `replacement` before the tables are freed. A
+// processor still using freed tables would fault on its next instruction, and again while pushing
+// the fault frame. Translations a processor has cached stay, under a tag no other address space is
+// given before they are invalidated.
+void abandonAddressSpace(UserTables &tables, UserTables &replacement);
+
+// Loads a root alone: with no tag, and dropping what was cached under that. For boot and panics.
 void switchPageTables(physaddr_t address);
 
 template <class T> T pageAlign(T address) {

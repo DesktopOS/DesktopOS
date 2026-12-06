@@ -21,6 +21,7 @@
 #include <kernel/pageset.h>
 #include <kernel/range_allocator.h>
 #include <kernel/spinlock.h>
+#include <kernel/user_tables.h>
 
 namespace desktop::kernel {
 
@@ -65,8 +66,11 @@ public:
   // owns nothing (those tables outlive every object) and only the first call may create it.
   static AddressSpaceRef createSystem();
 
-  // Physical address of the top-level table, loaded on a context switch.
+  // Physical address of the top-level table.
   physaddr_t root() const;
+
+  // The same with its tag, for loading it and for invalidating what processors have cached of it.
+  UserTables &tables() { return userTables_; }
 
   // The process this address space belongs to, zero for the system process's.
   uint64_t processId() const { return processId_; }
@@ -394,7 +398,7 @@ private:
   // empties (freeUserTables), so any walk of them, findUserPte included, holds this lock.
   Spinlock regionLock_{"address space regions"};
 
-  physaddr_t root_;
+  UserTables userTables_;
   uint64_t processId_ = 0;
 
   std::atomic<uint64_t> pageLimit_ = 0;

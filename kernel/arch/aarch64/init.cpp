@@ -141,6 +141,7 @@ void initializeKernel() {
   block->pageDirectory = currentPageDirectory();
 
   adoptControlBlock(block);
+  initializeAddressSpaceTags();
 
   // Before any thread is prepared, since a kernel thread's first SPSR carries the flag.
   enablePrivilegedAccessNever();
