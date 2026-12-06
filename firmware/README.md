@@ -126,3 +126,30 @@ gives the SHA-256 Arch's compressed copy had in the Linux capture
 
     fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077  ibt-18-16-1.ddc
     a0604a0685a322e0ab2c3bd019bf862498c7b2b440ca6f515e0c8d7f849ac517  ibt-18-16-1.sfi
+
+## cirrus
+
+Firmware for the two Cirrus Logic CS35L56 speaker amplifiers of the Dell XPS 13 DX13260 (PCI
+subsystem `1028:0e53`), which the [Intel audio driver](../drivers/intelaudio/README.md#the-amplifiers)
+downloads into each amplifier's HALO DSP. `CS35L56_Rev4.5.9.wmfw` is the DSP's firmware, version
+4.5.9, the same for every speaker ID; the `.bin` files are the tuning for each amplifier (`ampl`,
+`ampr`) of each speaker ID (`spkid1` to `spkid3`), which two of the laptop's GPIO pins give.
+linux-firmware installs the firmware under one name per speaker ID,
+`cs35l56-b2-dsp1-misc-10280e53-spkidN.wmfw`, as links to this file; the driver opens it by this
+name. The XPS 13 DX13260 with subsystem `1028:0e54` takes the same files.
+
+From <https://gitlab.com/kernel-firmware/linux-firmware>, tag `20261124` (commit
+`c46910a4cbd8332ac45205424c5383dfbcb99ac5`), directory `cirrus/`. They are the newest for this
+laptop there and on the main branch as of 2026-12-05. Redistributable under `LICENSE.cirrus`, from
+`LICENSES/` in the same commit, which permits redistribution only in complete and unmodified form
+and only for use with Cirrus Logic's devices, and forbids reverse engineering them. The SHA-256s of
+the `.wmfw` and the speaker ID 2 tunings are the ones Linux 7.2.15 logged loading them on the
+laptop on 2026-11-30.
+
+    38115ffd970c9b241eb136e7db758bca58fe8615d5db6e1ca8d53ea51cb8a82b  CS35L56_Rev4.5.9.wmfw
+    6ada3398b823209c1b2fa87b5228fefd9cf5353bbf6eab07150829c885319963  cs35l56-b2-dsp1-misc-10280e53-spkid1-ampl.bin
+    8297337ae01f028f92ccd26b7c1f38736cafe0d1698e72d9220f74394677ad2b  cs35l56-b2-dsp1-misc-10280e53-spkid1-ampr.bin
+    58f62f05c343e2a6caf38ac231f74460c4437b303b3bb79c0fe22e4f62697818  cs35l56-b2-dsp1-misc-10280e53-spkid2-ampl.bin
+    8fd9a674d93e46d7eb69cacda619c7c55fe84f2b94b080c700880f1a7be2f2c9  cs35l56-b2-dsp1-misc-10280e53-spkid2-ampr.bin
+    bf1349f33e24109ef99965606ee30a8a31596c88bcef6967c8d2bd00d2f88082  cs35l56-b2-dsp1-misc-10280e53-spkid3-ampl.bin
+    5093554e46cd321cb651ce8576ccee0fd75e36b1615929ebd402b822f87cf401  cs35l56-b2-dsp1-misc-10280e53-spkid3-ampr.bin

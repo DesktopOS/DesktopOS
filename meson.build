@@ -2408,6 +2408,19 @@ if arch == 'x86_64'
     desktop_inputs += files('firmware/xe' / name)
   endforeach
 
+  # The firmware and tunings drivers/intelaudio downloads into the XPS 13's speaker amplifiers,
+  # under the names linux-firmware gives them, with their license beside them.
+  cirrus_firmware = ['CS35L56_Rev4.5.9.wmfw', 'LICENSE.cirrus']
+  foreach speaker : ['spkid1', 'spkid2', 'spkid3']
+    foreach amplifier : ['ampl', 'ampr']
+      cirrus_firmware += 'cs35l56-b2-dsp1-misc-10280e53-' + speaker + '-' + amplifier + '.bin'
+    endforeach
+  endforeach
+  foreach name : cirrus_firmware
+    desktop_command += ['--entry', '/Firmware/cirrus/' + name, files('firmware/cirrus' / name)[0]]
+    desktop_inputs += files('firmware/cirrus' / name)
+  endforeach
+
   # libdrm's table of AMD product names, where libdrm's own build installs it under its data
   # directory. drivers/amdgpu names the device from it, as libdrm's amdgpu_get_marketing_name does.
   desktop_command += [

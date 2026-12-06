@@ -605,6 +605,27 @@ hda_ring_test = executable(
 )
 test('HDA playback ring', hda_ring_test)
 
+# The Cirrus Logic amplifier files the XPS 13's speakers play through, parsed as the driver does.
+cirrusdsp_test = executable(
+  'intelaudio-cirrusdsp-test',
+  files('intelaudio/cirrusdsp_test.cpp', 'intelaudio/cirrusdsp.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test(
+  'Cirrus DSP files',
+  cirrusdsp_test,
+  args: files(
+    '../firmware/cirrus/CS35L56_Rev4.5.9.wmfw',
+    '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid1-ampl.bin',
+    '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid1-ampr.bin',
+    '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid2-ampl.bin',
+    '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid2-ampr.bin',
+    '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid3-ampl.bin',
+    '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid3-ampr.bin',
+  ),
+)
+
 # PCI isolation groups, checked against the groups Linux formed on the laptop.
 pcibus_groups_test = executable(
   'pcibus-groups-test',
