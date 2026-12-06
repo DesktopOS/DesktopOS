@@ -63,29 +63,35 @@ constexpr size_t kDmaSize = kPcmOffset + Ring::kPeriods * kPageSize;
 constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
 constexpr uint8_t kStreamTag = 1;
 // The controller's registers.
-constexpr size_t kGcap = 0x00, kGctl = 0x08, kStateStatus = 0x0e, kLlch = 0x14;
-constexpr size_t kIntctl = 0x20, kIntStatus = 0x24, kWallClock = 0x30, kPositionBase = 0x70;
+constexpr size_t kGcap = 0x00, kGctl = 0x08, kWakeEnable = 0x0c, kStateStatus = 0x0e;
+constexpr size_t kLlch = 0x14, kIntctl = 0x20, kIntStatus = 0x24, kWallClock = 0x30;
+constexpr size_t kPositionBase = 0x70;
 constexpr uint32_t kReset = 1, kAcceptUnsolicited = 1u << 8, kGlobalInterrupt = 1u << 31;
+constexpr uint32_t kControllerInterrupt = 1u << 30;
 constexpr uint8_t kRun = 2, kStreamStatus = 0x1c;
 // Its multi-link capability: one block per link, the SoundWire link's with a sublink per
 // SoundWire link.
 constexpr uint32_t kMultiLinkCapability = 2;
 constexpr size_t kLinkCap = 0x0, kLinkCtl = 0x4, kLinkStreams = 0x8, kLinkDevices = 0xc;
 constexpr size_t kLinkSync = 0x1c, kLinkExtended = 0x20;
-constexpr uint32_t kLinkAlternate = 1u << 28, kSyncPeriodUpdate = 1u << 20;
+constexpr uint32_t kLinkAlternate = 1u << 28, kLinkInterrupts = 1u << 27, kLinkSyncs = 1u << 23;
+constexpr uint32_t kSyncPeriodUpdate = 1u << 20;
+constexpr uint32_t kLinkInterruptStatus = 1u << 31, kLinkInterruptEnable = 1u << 5;
 // Each SoundWire link's registers, from the place the link's extended pointer gives: Intel's
 // shim, whose PCMSyCM registers map a PDI to a stream, and its vendor-specific shim.
 constexpr size_t kLinkStride = 0x8000, kVendorShim = 0x6000;
 constexpr size_t kLinkClock = kVendorShim + 0x04, kActivity = kVendorShim + 0x0e;
 constexpr size_t pcmChannelMap(unsigned pdi) { return 0x16 + 4 * pdi; }
 // The SoundWire manager's port 3, through PDI 3, as Linux's DAI for the speakers uses, to the
-// codec's port 6, at peripheral number 1.
-constexpr uint8_t kPdi = 3, kCodecNumber = 1;
+// codec's port 6. The codec is peripheral 6, the first of the numbers Linux gives those that may
+// wake the bus, whose wakes come to the controller's STATESTS bits of the same numbers.
+constexpr uint8_t kPdi = 3, kCodecNumber = 6;
 constexpr SoundWire::Stream kSpeakerStream{kPdi, kCodecNumber, Cs42l43::kSpeakerPort,
                                            Cs42l43::kSpeakerChannels, 16};
 constexpr uint64_t kGpioPatience = 10'000'000;
-// How long the amplifiers stay awake after a stream, as Linux's autosuspend delay for them.
-constexpr uint64_t kHibernateDelay = 300'000;
+// How long the amplifiers stay awake after a stream, as Linux's autosuspend delay for them, and
+// how long the SoundWire bus then runs before its clock stops, as Linux's for the manager.
+constexpr uint64_t kHibernateDelay = 300'000, kClockStopDelay = 3'000'000;
 constexpr const char *kFirmwareDirectory = "/Desktop/Firmware/cirrus/";
 constexpr const char *kFirmwareFile = "CS35L56_Rev4.5.9.wmfw";
 constexpr const char *kCalibrationVariable = "CirrusSmartAmpCalibrationData";
@@ -223,9 +229,10 @@ struct BoundDevice {
   uint16_t activity = 0;
   std::optional<unsigned> speakerId;
   std::vector<uint8_t> calibrations;
-  // The multi-link capability and its number of links, the SoundWire link's block in it, and the
-  // SoundWire link's registers.
+  // The multi-link capability and its number of links, the SoundWire link's block in it, the
+  // SoundWire link's registers, and the links' sync register where they have hardware sync.
   volatile uint8_t *multiLinkCapability = nullptr, *multiLink = nullptr, *linkRegisters = nullptr;
+  volatile uint8_t *linkSync = nullptr;
   unsigned links = 0;
   std::unique_ptr<SoundWire> bus;
   std::unique_ptr<Cs42l43> codec;
@@ -237,6 +244,10 @@ struct BoundDevice {
   bool powered = false, enabled = false;
   // Moves each time a stream ends, so only the last one's wait hibernates the amplifiers.
   uint64_t idleGeneration = 0;
+  // Whether the SoundWire link is powered with its bus running, rather than down with its clock
+  // stopped; and what moves each time the bus is used, so only the last use's wait stops it.
+  bool linkAwake = false;
+  uint64_t linkGeneration = 0;
 
   struct Output {
     std::string identifier, name, identity;
@@ -361,10 +372,12 @@ struct BoundDevice {
         continue;
       unsigned sublinks = ((cap >> 20) & 7) + 1;
       require(link < sublinks, "the codec's SoundWire link is not the controller's");
+      require(cap & kLinkInterrupts, "the SoundWire link cannot interrupt");
       size_t base = (extended & 0xfffff) + kLinkStride * link;
       require(base + kLinkStride <= mmioSize, "the SoundWire link's registers are not mapped");
       multiLink = block;
       linkRegisters = mmio + base;
+      linkSync = (cap & kLinkSyncs) ? block + kLinkSync : nullptr;
       return;
     }
     require(false, "the controller has no SoundWire link");
@@ -404,7 +417,11 @@ struct BoundDevice {
       writeAt<uint16_t>(multiLinkCapability + 0x40 + 0x40 * index, kLinkStreams, 0);
     configuration[0x48] = static_cast<uint8_t>(configuration[0x48] | 0x40);
     memset(pool, 0, kDmaSize);
-    write<uint32_t>(kIntctl, kGlobalInterrupt | uint32_t{1} << streamIndex);
+    // The stream's interrupt, the SoundWire link's, and the controller's own, which wakes from its
+    // peripherals come through.
+    writeAt<uint32_t>(multiLink, kLinkCtl,
+                      readAt<uint32_t>(multiLink, kLinkCtl) | kLinkInterruptEnable);
+    write<uint32_t>(kIntctl, kGlobalInterrupt | kControllerInterrupt | uint32_t{1} << streamIndex);
     co_return true;
   }
 
@@ -433,6 +450,84 @@ struct BoundDevice {
     if (multiLink)
       writeAt<uint32_t>(multiLink, kLinkCtl,
                         readAt<uint32_t>(multiLink, kLinkCtl) & ~(uint32_t{1} << (16 + link)));
+  }
+
+  // The link's peripherals that may wake it, by their numbers, which are their bits in STATESTS
+  // and WAKEEN; and their wakes allowed, or not and any they raised cleared, as Linux's
+  // intel_shim_wake does.
+  uint16_t wakeSources() { return readAt<uint16_t>(multiLink, kLinkDevices + 2 * link); }
+  void allowWakes(bool allow) {
+    auto sources = wakeSources();
+    auto enabled = read<uint16_t>(kWakeEnable);
+    write<uint16_t>(kWakeEnable, allow ? enabled | sources : enabled & ~sources);
+    if (!allow)
+      write<uint16_t>(kStateStatus, sources);
+  }
+
+  // The link powered and its bus running again, the codec attached, and set up again if it reset
+  // meanwhile.
+  base::Async<bool> wakeLink() {
+    if (linkAwake)
+      co_return true;
+    allowWakes(false);
+    co_await powerLink();
+    co_await bus->start();
+    co_await codec->start();
+    linkAwake = true;
+    co_return true;
+  }
+
+  // As Linux's runtime suspend of the manager: once the bus has gone unused for kClockStopDelay
+  // with the amplifiers hibernating, its clock stops, with the peripherals prepared to wake it,
+  // and the link powers down. Where the clock does not stop, the link goes down all the same, and
+  // the bus is reset as it comes back.
+  base::Task sleepLinkWhenIdle(uint64_t generation) {
+    co_await sleep(executor, kClockStopDelay);
+    auto held = co_await controls.lock();
+    if (dead || suspended || powered || !linkAwake || generation != linkGeneration)
+      co_return;
+    for (auto &each : amplifiers)
+      if (!each || !each->hibernating())
+        co_return;
+    bool stopped = false;
+    try {
+      stopped = co_await bus->stopClock();
+    } catch (const std::exception &error) {
+      base::logWarning("%s: the SoundWire clock did not stop: %s.", name.c_str(), error.what());
+    }
+    linkAwake = false;
+    if (!stopped)
+      bus->stop();
+    powerLinkDown();
+    allowWakes(stopped);
+  }
+
+  // A peripheral woke the link while its clock was stopped: the bus comes back for what it has to
+  // report, and sleeps again once idle.
+  base::Task wakeForPeripheral() {
+    auto held = co_await controls.lock();
+    if (dead || suspended || linkAwake)
+      co_return;
+    try {
+      co_await wakeLink();
+    } catch (const std::exception &error) {
+      base::logError("%s: the SoundWire link did not wake: %s.", name.c_str(), error.what());
+      co_return;
+    }
+    executor.spawn(sleepLinkWhenIdle(++linkGeneration));
+  }
+
+  // What the SoundWire link raised: the manager's interrupt, and a peripheral's wake.
+  void takeLinkInterrupt() {
+    if (!multiLink || !bus)
+      return;
+    if (readAt<uint32_t>(multiLink, kLinkCtl) & kLinkInterruptStatus)
+      bus->interrupt();
+    auto sources = wakeSources();
+    if (read<uint16_t>(kStateStatus) & read<uint16_t>(kWakeEnable) & sources) {
+      allowWakes(false);
+      executor.spawn(wakeForPeripheral());
+    }
   }
 
   // The speaker ID the codec's function pins give, low bit first, as Linux's spk-id-gpios.
@@ -485,15 +580,18 @@ struct BoundDevice {
   // only those that lost it are booted again. Either way they hibernate until a stream needs them.
   base::Async<bool> bringUp() {
     auto began = now();
-    co_await powerLink();
-    if (!bus)
-      bus = std::make_unique<SoundWire>(executor, linkRegisters, clock);
-    co_await bus->start();
-    if (!codec)
+    if (!bus) {
+      bus = std::make_unique<SoundWire>(executor, linkRegisters, linkSync, link, clock);
+      // As Linux's new_peripheral_assigned: each number given is listed in the link's LSDIID,
+      // which maps its wakes to STATESTS.
+      bus->numbered = [this](uint8_t number) {
+        auto at = kLinkDevices + 2 * link;
+        writeAt<uint16_t>(multiLink, at,
+                          static_cast<uint16_t>(readAt<uint16_t>(multiLink, at) | (1u << number)));
+      };
       codec = std::make_unique<Cs42l43>(executor, *bus, kCodecNumber, codecId);
-    co_await codec->boot();
-    writeAt<uint16_t>(multiLink, kLinkDevices + 2 * link,
-                      readAt<uint16_t>(multiLink, kLinkDevices + 2 * link) | (1u << kCodecNumber));
+    }
+    co_await wakeLink();
 
     auto id = co_await readSpeakerId();
     if (!amplifiers[0]) {
@@ -515,6 +613,7 @@ struct BoundDevice {
     }
     for (auto &each : amplifiers)
       co_await each->hibernate();
+    executor.spawn(sleepLinkWhenIdle(++linkGeneration));
     base::logInfo("%s: the speakers are ready (speaker ID %u, %.1f s).", name.c_str(), id,
                   (now() - began) / 1e6);
     co_return true;
@@ -544,13 +643,17 @@ struct BoundDevice {
         co_await each->hibernate();
     } catch (const std::exception &error) {
       base::logWarning("%s: the amplifiers did not hibernate: %s.", name.c_str(), error.what());
+      co_return;
     }
+    executor.spawn(sleepLinkWhenIdle(++linkGeneration));
   }
 
   // The speaker chain powered for a stream: the SoundWire ports prepared, the codec's clocks and
   // serial port, the amplifiers playing, then the codec's own amplifiers.
   base::Async<bool> powerUp() {
     ++idleGeneration;
+    ++linkGeneration;
+    co_await wakeLink();
     co_await wakeAmplifiers();
     co_await bus->prepare(kSpeakerStream);
     co_await codec->startClocks();
@@ -720,9 +823,13 @@ struct BoundDevice {
       base::logWarning("%s: the amplifiers did not hibernate for suspend: %s.", name.c_str(),
                        error.what());
     }
+    // As Linux's system suspend of the manager: a link whose clock stopped is already down, and
+    // only its wakes are taken away.
     write<uint32_t>(kIntctl, 0);
+    allowWakes(false);
     if (bus)
       bus->stop();
+    linkAwake = false;
     powerLinkDown();
     co_return true;
   }
@@ -780,10 +887,15 @@ base::Task pump(BoundDevice &device) {
       device.shutdown();
       co_return;
     }
+    // As Sound Open Firmware's handler: the controller's interrupt off while its sources are
+    // taken, so any raised meanwhile is signaled again as it comes back on.
+    device.write<uint32_t>(kIntctl, device.read<uint32_t>(kIntctl) & ~kGlobalInterrupt);
     if (!device.progress())
       co_return;
     device.write<uint8_t>(device.stream + 3, kStreamStatus);
+    device.takeLinkInterrupt();
     device.interrupt.acknowledge();
+    device.write<uint32_t>(kIntctl, device.read<uint32_t>(kIntctl) | kGlobalInterrupt);
   }
 }
 

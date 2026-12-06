@@ -332,8 +332,8 @@ well.
 |---|---|---|
 | A1 | SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. Not needed for playback; only if DSP processing or the microphones' pipelines are wanted | L |
 | A2 | Topology parsing and pipelines, testable on the build machine against the three topologies. As A1 | L |
-| A3 | Built 2026-12-05, untried on the laptop: link power, the Cadence manager as the only one, polled, enumeration, one stream | L-XL |
-| A4 | Built 2026-12-05, untried: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller | M-L |
+| A3 | Built 2026-12-05 and 06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop with wake, one stream. The link's power-up, the manager's start and enumeration have worked on the laptop, in a build that polled | L-XL |
+| A4 | Built 2026-12-05 and 06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check. Its MCU's boot has worked on the laptop | M-L |
 | A5 | Built 2026-12-05, untried: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |
 

@@ -11,6 +11,7 @@
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
@@ -44,4 +45,55 @@ inline base::Async<bool> delay(base::Executor &executor, uint64_t microseconds) 
   require(co_await sleep(executor, microseconds), "a timer failed");
   co_return true;
 }
+
+// Coroutines that wait, each with a time limit, for conditions an interrupt changes; whoever
+// handles the interrupt calls notify. One timer serves every wait: a waiter sets it for its own
+// deadline unless an earlier one is set, and every waiter checks again on each notify and each
+// expiry.
+class Events {
+public:
+  explicit Events(base::Executor &executor)
+      : executor_(executor), waiters_(executor), timer_(base::Timer::create()) {}
+  Events(const Events &) = delete;
+  Events &operator=(const Events &) = delete;
+
+  void notify() { waiters_.notify(); }
+
+  // Whether `done` came to hold within `timeout` microseconds.
+  template <typename Done> base::Async<bool> wait(uint64_t timeout, Done done) {
+    auto deadline = now() + timeout;
+    while (!done()) {
+      if (now() >= deadline)
+        co_return false;
+      arm(deadline);
+      co_await waiters_;
+    }
+    co_return true;
+  }
+
+private:
+  void arm(uint64_t deadline) {
+    auto at = now();
+    if (alarm_ > at && alarm_ <= deadline)
+      return;
+    alarm_ = deadline;
+    timer_.setAfter(std::chrono::microseconds(deadline - at));
+    if (!watching_) {
+      watching_ = true;
+      executor_.spawn(watch());
+    }
+  }
+  // Setting the timer again while this waits moves the expiry it waits for.
+  base::Task watch() {
+    co_await base::Awaitable(executor_, timer_.handle());
+    watching_ = false;
+    waiters_.notify();
+  }
+
+  base::Executor &executor_;
+  base::Waiters waiters_;
+  base::Timer timer_;
+  uint64_t alarm_ = 0;
+  bool watching_ = false;
+};
 } // namespace desktop::intelaudio

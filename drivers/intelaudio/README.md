@@ -9,9 +9,11 @@ stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. 
 [output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, and
 has an identity naming the controller.
 
-Everything here was built on 2026-12-05 and is untried on the laptop. QEMU has none of
-these devices; only the parsing of the amplifiers' files is tested, on the build machine,
-by `meson test 'Cirrus DSP files'` against the files the driver ships.
+Everything here was built on 2026-12-05 and 06. The laptop has run the link's power-up, the
+bus's start, the codec's numbering and its MCU's boot, with a build whose bus polled its
+commands and took no interrupts; the rest is untried there. QEMU has none of these devices;
+only the parsing of the amplifiers' files is tested, on the build machine, by
+`meson test 'Cirrus DSP files'` against the files the driver ships.
 
 Linux's Cirrus Logic drivers (`cs_dsp`, `cs35l56`, `cs-amp-lib`, `cs42l43` and its SPI
 controller) are GPL-only, so the code here was written from their register layouts and
@@ -73,17 +75,48 @@ up is estimated to take about four seconds; the driver logs how long it took.
 
 The link is powered up as Linux's `intel_ace2x.c` does: its sublink's power, the crystal
 as its clock, the 4 kHz period the links synchronize on, and its activity control. The
-[manager](soundwire.cpp) is Cadence's, and the driver runs it as the bus's only manager
-with everything polled: commands, attachment and port preparation. Frames are 50 rows of
-8 columns at 48 kHz, so one command goes out a frame; commands go in batches of eight,
-after the page writes each needs for registers from `0x8000`. The codec is numbered 1 by
-its ID.
+[manager](soundwire.cpp) is Cadence's, run as Linux runs it: as one of several managers
+whose bank switches go out at the links' hardware sync (`LSYNC`), where the multi-link
+capability says the links have one. Frames are 50 rows of 8 columns at 48 kHz, so one
+command goes out a frame; commands go in batches of eight, after the page writes each needs
+for registers from `0x8000`.
 
-The speakers' stream runs from the manager's port 3 to the codec's port 6, 16-bit
-samples of both channels in column 7 from row 1, set up in the bank not in use and
-switched to at a stream synchronization point, as Linux's bus places a lone stereo stream.
-Not done: other peripherals on the link, peripherals' alerts, clock stop, and more than
-one stream.
+**Interrupts.** The manager interrupts through its link's `LCTL.INTEN`, which comes to the
+controller's interrupt. The driver takes that as SOF does, with `INTCTL.GIE` off while it
+takes the stream's and the link's sources, so that one raised meanwhile is signaled again.
+A batch of commands completes on the manager's receive interrupt. Peripherals' changes of
+status come through the manager's peripheral interrupt to a task of the bus's own, which
+takes them as Linux's `cdns_update_slave_status_work` and `sdw_handle_slave_status` do:
+one attaching unnumbered is given its number by its ID; one attaching under its number has
+its bus clock and control port interrupts set up and its driver told; one that falls off
+the bus is forgotten; and one that alerts has its control port's and data ports'
+interrupts read, its own passed to its driver, and each cleared. 100 ms after the bus
+starts, the task also looks at the peripherals' last pings for an attachment no interrupt
+reported, as Linux does.
+
+The codec is numbered 6, the first of the numbers Linux gives peripherals that may wake the
+bus. As Linux's `new_peripheral_assigned` does, each number given goes into the link's
+`LSDIID`, which maps a peripheral's wake to the controller's `STATESTS` bit of the same
+number.
+
+**Clock stop.** Three seconds after the amplifiers hibernate with no stream, Linux's
+autosuspend delay for the manager, the bus stops its clock as Linux's runtime suspend does
+for Intel's managers, whose quirk is a bus reset on the way back: peripheral interrupts
+masked, wakes blocked at the manager, each peripheral told to prepare with its wake enabled
+and waited for, the broadcast that stops the clock, the manager's interrupts off, the link
+powered down, and the codec's bit set in `WAKEEN`. A stream, or the codec's wake, which
+the controller's interrupt reports through `STATESTS`, brings the bus back: the link
+powered, the manager set up again without a reset of its own, its clock restarted, and a
+bus reset, after which the codec attaches unnumbered and is numbered again. Where the
+clock does not stop, the link goes down all the same, and the manager is reset as the bus
+comes back.
+
+The speakers' stream runs from the manager's port 3 to the codec's port 6, 16-bit samples
+of both channels in column 7 from row 1, set up in the bank not in use and switched to at
+a stream synchronization point, as Linux's bus places a lone stream that fits in a column.
+The codec's port says it has prepared with an alert, and its prepare status is read
+afterwards in any case, as Linux reads it. Not done: other peripherals on the link, and more
+than one stream.
 
 ## The codec
 
@@ -93,6 +126,17 @@ then applies Linux's patch for its revision. It then routes SoundWire port 6 to 
 serial port, which sends the amplifiers 16-bit stereo at 48 kHz in two slots, clocked from
 its PLL; its own two amplifiers play what the CS35L56s send back on that port, as Linux
 routes them (*inferred*: the laptop's tweeters).
+
+**Interrupts and resets.** As it attaches, the driver enables the codec's interrupt to the
+bus (`GEN_INT_MASK_1`) and its oscillator divider, which it needs before any read, as
+Linux's drivers do, and reads `RELID`, which the revision patch sets: zero means the codec
+reset, and it is booted again before it is next used, as Linux's runtime resume does. Once
+it is set up, only its PLL's interrupts and its amplifiers' are unmasked. Each alert reads
+those two registers, which clears them, and then the codec's interrupt to the bus. The
+PLL's lock and the amplifiers' startup and shutdown are waited for through them, with the
+registers read as well should no alert come in time; the PLL losing its lock and the
+amplifiers' faults (short circuit, heat, supply, a clock stopping under them) are logged.
+The MCU's boot stages and the SPI controller's status are polled, as Linux polls them.
 
 Its SPI controller reaches the amplifiers: the left on chip select GPIO1, active low, and
 the right on the controller's own chip select. Each transfer goes 16 bytes at a time
@@ -133,10 +177,13 @@ firmware, tuning and calibration downloaded again.
 ## Suspending
 
 Suspending takes the controls, stops playback where it is, as [HDA's](../README.md#suspend-and-resume)
-does, hibernates the amplifiers and powers the link down. Waking replies at once and, in a task
-of its own, brings the link, the bus and the codec up again and wakes the amplifiers, booting
-again any that lost their firmware, then configures the stream again and starts it if it was
-playing. Submissions wait until then. A failure leaves the device dead.
+does, hibernates the amplifiers, resets the manager and powers the link down; a link whose
+clock stopped is down already, and only the codec's wake is taken away, as Linux's system
+suspend does. Waking replies at once and, in a task of its own, brings the link and the bus
+up again with a reset of the manager, checks the codec, booting it again only if it reset,
+wakes the amplifiers, booting again any that lost their firmware, then configures the stream
+again and starts it if it was playing. Submissions wait until then. A failure leaves the
+device dead.
 
 ## Not done
 

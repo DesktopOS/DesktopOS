@@ -10,6 +10,7 @@
 
 #include <array>
 #include <base/log.h>
+#include <utility>
 #include <vector>
 
 #include "common.h"
@@ -40,12 +41,20 @@ constexpr uint32_t kAspTx1Input = 0xc200, kAspTx2Input = 0xc210, kAmp1Input = 0x
 constexpr uint32_t kAmp2Input = 0xc630, kAmpVolume1 = 0x9008, kAmpVolume2 = 0x900c;
 constexpr uint32_t kAmpVolumeRamp = 0x9010, kBlockEnable2 = 0x10104, kBlockEnable6 = 0x10114;
 constexpr uint32_t kBlockEnable10 = 0x10124;
-// Interrupt status: each INT register clears as it is read, and its SHADOW reads the same bits
-// without clearing them.
-constexpr uint32_t kPllInt = 0x1b00c, kPllIntShadow = 0x1b30c, kPllReady = 1;
+// Interrupt status, in 16 INT registers from 0x1b000, each clearing as it is read, and their
+// masks, 1 masking, 0xa0 after them. A SHADOW register 0x300 after its INT reads the same bits
+// without clearing them. The codec raises its own interrupt to the bus while an unmasked one is
+// raised, and it stays raised, cleared or not, until each is.
+constexpr uint32_t kInterrupts = 0x1b000, kInterruptMasks = 0x1b0a0;
+constexpr size_t kInterruptRegisters = 16;
+constexpr uint32_t kGeneralInterrupt = 0xc0, kGeneralInterruptMask = 0xc1;
+constexpr uint32_t kPllInt = 0x1b00c, kPllReady = 1, kPllLostLock = 1 << 1;
 constexpr uint32_t kSoftInt = 0x1b010, kSoftIntShadow = 0x1b310, kControlApplied = 1 << 4;
-constexpr uint32_t kAmpInt = 0x1b030, kAmpIntShadow = 0x1b330;
-constexpr uint32_t kAmpsStarted = 3 << 6, kAmpsShutDown = 3 << 8;
+// The speaker amplifiers', a bit for each of the two: short circuits, heat, startup and shutdown
+// done, supply faults, and faults from the clock stopping under them.
+constexpr uint32_t kAmpInt = 0x1b030, kAmpShortCircuit = 3, kAmpHot = 3 << 2;
+constexpr uint32_t kAmpOverheated = 3 << 4, kAmpsStarted = 3 << 6, kAmpsShutDown = 3 << 8;
+constexpr uint32_t kAmpSupplyFault = 3 << 10, kAmpClockFault = 3 << 12, kAmpInterrupts = 0x3fff;
 // The MCU, which the host takes the codec over from.
 constexpr uint32_t kMcuInterrupt = 0x10094, kBootControl = 0x101000, kMcuRevision = 0x114000;
 constexpr uint32_t kNeedConfigs = 0x11400c, kBootStatus = 0x11401c;
@@ -62,6 +71,8 @@ constexpr uint32_t kRxData = 0x16600, kTxReady = 1, kRxReady = 1 << 4;
 constexpr size_t kSpiFifo = 16;
 // 49.152 MHz divided by 6: the fastest within the amplifiers' 11 MHz.
 constexpr uint32_t kSpiDivider = 3;
+// How long the codec may take to attach once the bus starts, and after resetting itself.
+constexpr uint64_t kAttachPatience = 1000000, kResetPatience = 5000000;
 
 // Register writes Cirrus Logic gives for revision A parts, as Linux's cs42l43_reva_patch has them.
 constexpr SoundWire::Register kRevisionPatch[] = {
@@ -111,42 +122,82 @@ constexpr SoundWire::Register kSpeakerPath[] = {
 };
 } // namespace
 
-// Numbers the codec once it attaches, sets its bus clock registers, as every attach must, and
-// turns on its oscillator divider, which it needs before any read.
-base::Async<bool> Cs42l43::attach(uint64_t patience) {
-  require(co_await bus_.enumerate(id_, number_, patience), "the CS42L43 did not attach");
-  // The codec may report a parity error from before it was numbered; it is cleared. Its bus clock
-  // is the base of 19.2 MHz halved, in both banks.
-  co_await bus_.write8(number_, 0x40, 1);
-  co_await bus_.write8(number_, 0x4d, 1);
-  co_await bus_.write8(number_, 0x62, 2);
-  co_await bus_.write8(number_, 0x72, 2);
+Cs42l43::Cs42l43(base::Executor &executor, SoundWire &bus, uint8_t number, uint64_t id)
+    : executor_(executor), bus_(bus), number_(number), events_(executor) {
+  // Parity errors and bus clashes reported, and its own interrupts, as Linux's driver has them.
+  bus.add(id, number,
+          SoundWire::kParityInterrupt | SoundWire::kBusClashInterrupt | SoundWire::kOwnInterrupt,
+          true, *this);
+}
+
+// As Linux's drivers do as the codec attaches: its own interrupt to the bus enabled, and its
+// oscillator divider on, which it needs before any read. Then whether it reset since it was set
+// up, which clears the release ID the revision patch sets.
+base::Async<bool> Cs42l43::attached() {
+  co_await bus_.write8(number_, kGeneralInterruptMask, 1);
   co_await write(kOscillatorDivider, 1);
+  if (!(co_await read(kRelId)))
+    ready_ = false;
+  co_return true;
+}
+
+// The interrupts' registers read, which clears them, then the codec's own interrupt to the bus.
+base::Async<bool> Cs42l43::alert() {
+  co_await takeInterrupts();
+  (void)co_await bus_.read8(number_, kGeneralInterrupt);
+  co_await bus_.write8(number_, kGeneralInterrupt, 1);
+  co_return true;
+}
+
+// The unmasked interrupts taken for the waits, and the faults reported.
+base::Async<bool> Cs42l43::takeInterrupts() {
+  auto pll = co_await read(kPllInt);
+  auto amp = co_await read(kAmpInt);
+  pllRaised_ |= pll;
+  ampRaised_ |= amp;
+  if (pll & kPllLostLock)
+    base::logWarning("The CS42L43's PLL lost its lock.");
+  if (amp & kAmpOverheated)
+    base::logWarning("A CS42L43 speaker amplifier shut down, overheated.");
+  else if (amp & kAmpHot)
+    base::logWarning("A CS42L43 speaker amplifier is hot.");
+  if (amp & kAmpShortCircuit)
+    base::logWarning("A CS42L43 speaker amplifier's output is short-circuited.");
+  if (amp & kAmpSupplyFault)
+    base::logWarning("A CS42L43 speaker amplifier's supply failed.");
+  if (amp & kAmpClockFault)
+    base::logWarning("A CS42L43 speaker amplifier's clock stopped while it played.");
+  if (pll || amp)
+    events_.notify();
+  co_return true;
+}
+
+base::Async<bool> Cs42l43::attach(uint64_t patience, uint32_t after) {
+  require(co_await bus_.waitAttached(number_, patience, after), "the CS42L43 did not attach");
   co_return true;
 }
 
 // The codec detaches as it resets, and comes back unnumbered.
 base::Async<bool> Cs42l43::softReset() {
+  auto before = bus_.attachments(number_);
   try {
     co_await write(kSoftReset, kSoftResetValue);
   } catch (const std::exception &) {
     // Resetting, it need not acknowledge the write that reset it.
   }
   co_await delay(executor_, 20000);
-  require(co_await bus_.waitAttached(number_, false, 100000),
-          "the CS42L43 did not detach to reset");
-  co_return co_await attach(5000000);
+  co_return co_await attach(kResetPatience, before);
 }
 
-base::Async<bool> Cs42l43::waitInterrupt(uint32_t status, uint32_t shadow, uint32_t mask,
-                                         uint64_t timeout) {
-  auto deadline = now() + timeout;
-  while (!(co_await read(shadow) & mask)) {
-    require(now() < deadline, "the CS42L43 did not finish in time");
-    co_await delay(executor_, 1000);
+// An alert normally reports the interrupt; the register is read as well if none came in time.
+base::Async<bool> Cs42l43::waitInterrupt(uint32_t &raised, uint32_t bits, uint64_t timeout) {
+  if (!co_await events_.wait(timeout, [&] { return (raised & bits) == bits; })) {
+    co_await takeInterrupts();
+    require((raised & bits) == bits, "the CS42L43 did not finish in time");
+    if (!std::exchange(warnedUnalerted_, true))
+      base::logWarning("The CS42L43 raised an interrupt without an alert.");
   }
-  // Read to clear it for the next wait.
-  co_await read(status);
+  raised &= ~bits;
   co_return true;
 }
 
@@ -199,8 +250,10 @@ base::Async<bool> Cs42l43::bootMcu() {
   co_return false;
 }
 
-base::Async<bool> Cs42l43::boot() {
-  co_await attach(1000000);
+base::Async<bool> Cs42l43::start() {
+  co_await attach(kAttachPatience);
+  if (ready_)
+    co_return true;
   auto devid = co_await read(kDevId);
   if (devid != kDevIdValue) {
     base::logError("The SoundWire codec is %06x, not a CS42L43.", devid);
@@ -219,6 +272,16 @@ base::Async<bool> Cs42l43::boot() {
       {kSpiConfig4, kSpiStall},
   };
   co_await bus_.write32(number_, spiSetup);
+  // Every interrupt masked but the PLL's and the speaker amplifiers', and none left raised.
+  std::array<SoundWire::Register, kInterruptRegisters> masks;
+  for (uint32_t index = 0; index < masks.size(); ++index)
+    masks[index] = {kInterruptMasks + 4 * index, 0xffffffff};
+  masks[(kPllInt - kInterrupts) / 4].value = ~(kPllReady | kPllLostLock);
+  masks[(kAmpInt - kInterrupts) / 4].value = ~kAmpInterrupts;
+  co_await bus_.write32(number_, masks);
+  co_await takeInterrupts();
+  pllRaised_ = ampRaised_ = 0;
+  ready_ = true;
   base::logInfo("CS42L43 revision %02x is up.", revision);
   co_return true;
 }
@@ -226,7 +289,8 @@ base::Async<bool> Cs42l43::boot() {
 // The PLL takes the SoundWire clock, 9.6 MHz divided by 4, and the codec then runs from it rather
 // than its oscillator.
 base::Async<bool> Cs42l43::startClocks() {
-  co_await read(kPllInt);
+  co_await takeInterrupts();
+  pllRaised_ &= ~kPllReady;
   const SoundWire::Register pll[] = {
       {kPllControl, kPllSourceSoundWire | kPllReferenceDivide},
       {kPllFraction, 0x50000000},
@@ -236,7 +300,7 @@ base::Async<bool> Cs42l43::startClocks() {
       {kPllCtrl, kPllBypass1029 | kPllEnable},
   };
   co_await bus_.write32(number_, pll);
-  co_await waitInterrupt(kPllInt, kPllIntShadow, kPllReady, 200000);
+  co_await waitInterrupt(pllRaised_, kPllReady, 200000);
   co_await write(kOscillatorDivider, 0);
   co_await write(kMclkSource, 1);
   co_await delay(executor_, 5);
@@ -251,15 +315,17 @@ base::Async<bool> Cs42l43::startClocks() {
 }
 
 base::Async<bool> Cs42l43::startAmplifiers() {
-  co_await read(kAmpInt);
+  co_await takeInterrupts();
+  ampRaised_ &= ~kAmpsStarted;
   co_await write(kBlockEnable10, 3);
-  co_return co_await waitInterrupt(kAmpInt, kAmpIntShadow, kAmpsStarted, 100000);
+  co_return co_await waitInterrupt(ampRaised_, kAmpsStarted, 100000);
 }
 
 base::Async<bool> Cs42l43::stopAmplifiers() {
-  co_await read(kAmpInt);
+  co_await takeInterrupts();
+  ampRaised_ &= ~kAmpsShutDown;
   co_await write(kBlockEnable10, 0);
-  co_return co_await waitInterrupt(kAmpInt, kAmpIntShadow, kAmpsShutDown, 100000);
+  co_return co_await waitInterrupt(ampRaised_, kAmpsShutDown, 100000);
 }
 
 base::Async<bool> Cs42l43::stopClocks() {
