@@ -2421,6 +2421,13 @@ if arch == 'x86_64'
     desktop_inputs += files('firmware/cirrus' / name)
   endforeach
 
+  # The audio DSP's firmware, its module library and the speakers' topology drivers/intelaudio
+  # runs the XPS 13's speakers with, with their license beside them.
+  foreach name : ['sof-wcl.ri', 'sof-wcl-openmodules.ri', 'sof-sdca-1amp-id2.tplg', 'LICENCE.Intel']
+    desktop_command += ['--entry', '/Firmware/sof/' + name, files('firmware/sof' / name)[0]]
+    desktop_inputs += files('firmware/sof' / name)
+  endforeach
+
   # libdrm's table of AMD product names, where libdrm's own build installs it under its data
   # directory. drivers/amdgpu names the device from it, as libdrm's amdgpu_get_marketing_name does.
   desktop_command += [

@@ -153,3 +153,27 @@ laptop on 2026-11-30.
     8fd9a674d93e46d7eb69cacda619c7c55fe84f2b94b080c700880f1a7be2f2c9  cs35l56-b2-dsp1-misc-10280e53-spkid2-ampr.bin
     bf1349f33e24109ef99965606ee30a8a31596c88bcef6967c8d2bd00d2f88082  cs35l56-b2-dsp1-misc-10280e53-spkid3-ampl.bin
     5093554e46cd321cb651ce8576ccee0fd75e36b1615929ebd402b822f87cf401  cs35l56-b2-dsp1-misc-10280e53-spkid3-ampr.bin
+
+## sof
+
+Sound Open Firmware for the audio DSP of the Dell XPS 13 DX13260's Wildcat Lake controller
+(`8086:4d28`), which the [Intel audio driver](../drivers/intelaudio/README.md#the-dsp) boots
+and runs its speakers' pipelines on. `sof-wcl.ri` is the DSP's base firmware, IPC4, version
+2.15.0.1, signed with Intel's production key; `sof-wcl-openmodules.ri` is the library of
+modules (gain, mixers, equalizers, dynamic range control and others) the base firmware loads
+beside it as library 1. `sof-sdca-1amp-id2.tplg` is the topology Linux takes for the speakers'
+SoundWire function, which describes their pipelines. Linux opens these as
+`intel/sof-ipc4/wcl/sof-wcl.ri`, `intel/sof-ipc4/wcl/sof-wcl-openmodules.ri` and
+`intel/sof-ipc4-tplg/sof-sdca-1amp-id2.tplg`.
+
+From <https://github.com/thesofproject/sof-bin>, tag `v2026.09.2` (commit
+`fcd5ae85ead7ecd67ff199335b61fac825843ca0`): the firmware from
+`v2.15.x/sof-ipc4-v2.15/wcl/intel-signed/` and the topology from
+`v2.15.x/sof-ipc4-tplg-v2.15.1/`. Redistributable under `LICENCE.Intel`, from the same
+commit: the BSD 3-clause license with Intel's limited patent grant, and the licenses of the
+libraries the firmware is built with. Each file's SHA-256 is the one Linux 7.2.15 logged
+loading it on the laptop on 2026-11-30.
+
+    375688f46958291dc544aeae04d770e31caef0e6a622a765eed0d0f1a4f7bf18  sof-wcl.ri
+    d763326a6a544b9348dfced92d385f821efe80f29eaa988283121946b3f33674  sof-wcl-openmodules.ri
+    e7fadf0144db855614299376778734336a30d2a7c548325799c4a508dbe971bf  sof-sdca-1amp-id2.tplg
