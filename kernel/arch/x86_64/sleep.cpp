@@ -12,6 +12,7 @@
 #include <arch/cpuid.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <arch/machine_check.h>
 #include <arch/msr.h>
 #include <arch/time.h>
 #include <atomic>
@@ -364,6 +365,7 @@ void resumeProcessor() {
   boot::initializeLocalApic();
   resumePerformanceState();
   swapIrql(saved.irql);
+  initializeMachineChecks();
 
   DbgPrintf("Processor %u resumed%s", pcb->number, retyped ? "; memory types restored" : "");
   startupData().initFinished = true;

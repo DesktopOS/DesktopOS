@@ -301,7 +301,7 @@ static void initializeProcessor() {
   initializeSystemCallRegisters();
   enableSupervisorProtection();
   enableAddressSpaceTags();
-  reportMachineChecks();
+  initializeMachineChecks();
   initializeLocalApic();
   initializeEnergyCounters();
   initializePerformance();

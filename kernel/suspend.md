@@ -93,6 +93,7 @@ What power removal takes, and what puts it back:
 | I/O APIC redirection entries | `restoreIoApics`, from `saveIoApics` |
 | The PIT's periodic interrupt, which firmware starts again | `boot::stopLegacyTimer`, as at boot |
 | P-states | `resumePerformanceState`, the governor's choice |
+| What the machine check banks report | `initializeMachineChecks`, as at boot ([watchdog.md](watchdog.md#machine-checks)) |
 | Energy counter values, which may restart | `resumeEnergyCounters`, which counts on from the next reading ([energy.md](energy.md)) |
 | The timestamp counter, which restarts | `resumeMonotonicClock` |
 

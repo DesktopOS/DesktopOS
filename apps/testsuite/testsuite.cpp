@@ -7271,8 +7271,9 @@ static int usePreviousLog() {
 // Hangs a processor as lockuptest= says, which tools/run.py --lockup boots with: the lockup
 // watchdog must notice and panic, and the hardware watchdog reset the machine, which the harness
 // checks from outside before booting again to read the panic in the kept log. `stack` overflows
-// this thread's kernel stack instead, which panics at once. Returning at all is the failure. See
-// kernel/watchdog.md.
+// this thread's kernel stack instead, which panics at once, and for `check` the harness has QEMU
+// raise a machine check exception once the line below is printed. Returning at all is the failure.
+// See kernel/watchdog.md.
 static int hangProcessor() {
   auto kind = bootOption("lockuptest", "");
   auto hang = (kind == "hard")    ? desktop::Hang::kInterrupts
@@ -7280,13 +7281,16 @@ static int hangProcessor() {
                                   : desktop::Hang::kDispatch;
   printf("LOCKUP requested\n");
   fflush(stdout);
-  auto error = desktop::base::debugHang(hang);
-  if (error != desktop::SystemCallError::kSuccess) {
-    debugf("  debugHang failed with %ld.\n", static_cast<long>(error));
-    return 1;
+  if (kind != "check") {
+    auto error = desktop::base::debugHang(hang);
+    if (error != desktop::SystemCallError::kSuccess) {
+      debugf("  debugHang failed with %ld.\n", static_cast<long>(error));
+      return 1;
+    }
   }
 
-  // Another processor is the one hanging; this one waits for the machine to stop.
+  // Another processor is the one hanging, or the panic is the harness's to cause; this one waits
+  // for the machine to stop.
   for (;;) {
     sleep(60);
   }

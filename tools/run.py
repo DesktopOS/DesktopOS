@@ -145,6 +145,14 @@ LOCKUP_RESET_SECONDS = 75.0
 # that comes before the kernel reports the lockup.
 LOCKUP_MARKER = "LOCKUP requested"
 
+# What QEMU's monitor is told at that line for --lockup check: a machine check exception for processor 1, with an error
+# in its bank 4, and (-b) for every other processor, as Intel's raise it. The arguments after the bank are the bank's
+# status (valid, uncorrected, enabled, its address and misc valid, the processor's context corrupt, and the error code
+# for an internal timer, which is what a processor that stops retiring instructions logs), the global status (an
+# exception in progress), the address and misc. QEMU refuses it unless the kernel has turned the bank's reporting on,
+# and resets the machine unless the exception is on.
+MACHINE_CHECK = "mce -b 1 4 0xbe00000000000400 0x4 0x12345000 0x86"
+
 # How long a headless run waits by default for the suite to pass or the shell to be ready, counted from starting QEMU,
 # so the boot and every test share it. Where QEMU translates the guest's instructions (TCG) rather than running them on
 # the host's processor, as for an x86-64 guest on Apple silicon, the whole suite takes about twice as long, so it waits
@@ -181,7 +189,7 @@ class Qmp:
             raise ConnectionError("QMP closed its control socket")
         return json.loads(line)
 
-    def execute(self, command: str, arguments: dict | None = None) -> None:
+    def execute(self, command: str, arguments: dict | None = None) -> object:
         self.serial += 1
         message = {"execute": command, "id": self.serial}
         if arguments:
@@ -198,7 +206,7 @@ class Qmp:
                 continue
             if "error" in response:
                 raise RuntimeError("QMP " + command + " failed: " + response["error"]["desc"])
-            return
+            return response.get("return")
 
     def screendump(self, path: str) -> None:
         """A PPM of the guest's display, the only way to read a console made of pixels. QEMU writes the file itself, so
@@ -1590,6 +1598,7 @@ def watch(
     expect_panic: bool = False,
     again_console: tuple[str, ...] = (),
     again_cold: bool = False,
+    inject: str = "",
 ) -> int:
     """Run QEMU without a display and report whether the system came up.
 
@@ -1604,7 +1613,8 @@ def watch(
     disks and the firmware's variables carry across.
 
     With `expect_panic`, the first boot passes by panicking and then being reset by QEMU's watchdog, which QMP reports,
-    rather than by the suite passing.
+    rather than by the suite passing. `inject`, if any, is what QEMU's monitor is told when the suite says it is ready
+    for the panic.
     """
     success = SUCCESS[mode]
     process = subprocess.Popen(
@@ -1733,7 +1743,7 @@ def watch(
                 collect_events(qmp)
                 if any(held.get("event") in ("WATCHDOG", "SHUTDOWN", "RESET") for held in qmp.events):
                     sys.stdout.flush()
-                    print("\nThe machine reset before the kernel reported a lockup.", file=sys.stderr)
+                    print("\nThe machine reset before the kernel panicked.", file=sys.stderr)
                     break
 
             # An asleep guest prints nothing, so this is checked whether or not the console has more.
@@ -1809,6 +1819,11 @@ def watch(
 
             if expect_panic and qmp is None and LOCKUP_MARKER in current:
                 qmp = Qmp(qmp_path, deadline)
+                if inject:
+                    said = qmp.execute("human-monitor-command", {"command-line": inject})
+                    if said:
+                        sys.stdout.flush()
+                        print(f'\nQEMU\'s monitor answered "{inject}" with: {str(said).strip()}', file=sys.stderr)
 
             if qmp_path and qmp is None and (SUSPEND_MARKER in transcript or FREEZE_MARKER in transcript):
                 qmp = Qmp(qmp_path, deadline)
@@ -1989,10 +2004,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--lockup",
-        choices=("soft", "hard", "stack"),
+        choices=("soft", "hard", "stack", "check"),
         help="boot the PC test build to hang one of its processors, at dispatch level (soft) or with every interrupt"
-        " masked (hard), or to overflow a kernel stack (stack): the kernel must panic, and its hardware watchdog then"
-        " reset the machine, which boots again to find the panic in the last boot's log. See kernel/watchdog.md.",
+        " masked (hard), to overflow a kernel stack (stack), or to take a machine check exception (check): the kernel"
+        " must panic, and its hardware watchdog then reset the machine, which boots again to find the panic in the last"
+        " boot's log. See kernel/watchdog.md.",
     )
     parser.add_argument(
         "--command-line",
@@ -2303,7 +2319,8 @@ def main() -> int:
     # lockup the warning before it, which the stuck processor always gives; a silent one's can come after its panic.
     # The hard lockup and the stack overflow boot again in a new QEMU, whose memory starts empty as the laptop's comes
     # back unreadable, so the panic's text reaches it only through the firmware variables the panic wrote; the soft
-    # lockup keeps memory, so its second boot finds both and keeps memory's (kernel/watchdog.md#the-panics-text).
+    # lockup and the machine check keep memory, so their second boots find both and keep memory's
+    # (kernel/watchdog.md#the-panics-text).
     #
     # The second boot also reports the panic record the first left in the clock's alarm (kernel/watchdog.md#the-panic-
     # record): the lockup's panic, or that a restarted boot ended without one. A new QEMU's clock starts without it, so
@@ -2317,6 +2334,14 @@ def main() -> int:
         expected = "Lockup-watchdog:,soft-lockup)"
         again_console = (
             "Panic record: the last boot panicked, a soft lockup",
+            "Panic text: the last boot's panic wrote",
+        )
+    elif arguments.lockup == "check":
+        # "Machine check exception on processor 1 (", the one the error was given to rather than whichever reported, and
+        # its bank, each cut to fit in what the machine keeps of the command line.
+        expected = "on-processor-1-(,bank-4:"
+        again_console = (
+            "Panic record: the last boot panicked, a machine check",
             "Panic text: the last boot's panic wrote",
         )
     elif arguments.lockup == "stack":
@@ -2719,6 +2744,7 @@ def run_qemu(
                 bool(arguments.lockup),
                 again_console,
                 again_cold,
+                MACHINE_CHECK if arguments.lockup == "check" else "",
             )
 
     return watch(

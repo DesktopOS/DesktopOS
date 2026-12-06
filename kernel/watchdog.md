@@ -219,21 +219,34 @@ A machine that stops without a panic leaves nothing in the kernel's log, but the
 processor may have logged why in its machine check banks: a load that never
 completed, a timeout in the data fabric, the memory controller or PCI Express.
 Their registers keep what they hold across a warm reset, such as the hardware
-watchdog's, though firmware may clear them. So each processor, as it starts,
-prints every bank that holds an error and clears it
-([machine_check.cpp](arch/x86_64/machine_check.cpp)), and the boot after such a
-reset says what the hardware saw, with the bank, its status (whose low sixteen
-bits are the error code and bits 16 to 21 its extended code) and the address
-it holds. On AMD's scalable machine check architecture each bank also names its
+watchdog's, though firmware may clear them. So each processor, as it starts and
+as it wakes from a suspend to RAM, prints every bank that holds an error and
+clears it ([machine_check.cpp](arch/x86_64/machine_check.cpp)), and the boot
+after such a reset says what the hardware saw, with the bank, its status (whose
+low sixteen bits are the error code and bits 16 to 21 its extended code) and the
+address it holds. On AMD's scalable machine check architecture each bank also names its
 unit, from its IPID as Linux's `smca_hwid_mcatypes` does, and gives its
 syndrome and any deferred error. The meaning of a status is the processor's:
 Linux's `drivers/edac/mce_amd.c` decodes AMD's by unit and extended code.
 
-The kernel does not set `CR4.MCE`: application processors start without it, and
-the boot processor keeps what firmware left. An error that would raise the
-exception shuts a processor without it down, which the FCH records as a
-processor shutdown rather than the watchdog; one with it panics. The banks are
-x86-64 only.
+It then has every bank report every error it can and turns the exception on
+(`CR4.MCE`). Without that, an error the hardware cannot correct shuts the
+processor down instead, which stops or resets the machine with nothing said.
+
+Every machine check exception panics: the kernel recovers from none, not even one
+whose error touched only a program. Intel's processors all take the exception
+together, though only some hold the error, so each records its banks, and the
+first one there waits up to a tenth of a second for the others and reports for
+all of them. On AMD only the processor with the error takes it. The panic's text
+starts with the processor whose error is the worst, and how many took the
+exception, then has a line like the boot's for each bank that holds an error, and
+its frame is that processor's. This is also how the hardware can report what the
+lockup watchdog cannot see into: a processor stuck on a device access takes no NMI,
+but one that gives up on the access itself raises this exception, with an internal
+timer error (code `0400`) on Intel.
+
+The banks are left as they are, so where the reset that follows keeps them, as
+QEMU's does, the next boot prints them again. The banks and the exception are x86-64 only.
 
 ## Testing
 
@@ -259,13 +272,21 @@ first boot must panic with the double fault the kernel names as a stack overflow
 ([panic output](../services/output.md#logs)), and the second must find
 `Kernel stack overflow:` in what the first kept.
 
-A soft lockup's second boot is in the same machine, whose memory QEMU keeps, so
-it must say that the panic wrote [its text](#the-panics-text) to firmware
-variables and memory kept the whole log. The hard lockup's and the stack
-overflow's are in a new QEMU, whose memory starts empty as the EliteBook's comes
-back unreadable, so the panic's text reaches them only through the variables,
-and they must say the last boot's log came from them. A new QEMU's clock starts
-without the panic record, so only the soft lockup's second boot checks it.
+`--lockup check` hangs nothing. The suite says it is ready, and the harness has
+QEMU's monitor raise a machine check exception on every processor, with an
+uncorrected error in a bank of processor 1. QEMU refuses unless the kernel has
+turned that bank's reporting on, and resets the machine at once unless the
+exception is on. The first boot must panic, and the second must find in what it
+kept that the exception was processor 1's, with its bank.
+
+A soft lockup's second boot, and a machine check's, is in the same machine, whose
+memory QEMU keeps, so it must say that the panic wrote
+[its text](#the-panics-text) to firmware variables and memory kept the whole log.
+The hard lockup's and the stack overflow's are in a new QEMU, whose memory starts
+empty as the EliteBook's comes back unreadable, so the panic's text reaches them
+only through the variables, and they must say the last boot's log came from them.
+A new QEMU's clock starts without the panic record, so only the soft lockup's and
+the machine check's second boots check it.
 
 In a test build, a processor that waits ten seconds for another to answer an
 interprocessor interrupt panics, which comes before the twenty seconds a hard

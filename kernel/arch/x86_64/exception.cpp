@@ -10,6 +10,7 @@
 #include <arch/context.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <arch/machine_check.h>
 #include <arch/msr.h>
 #include <cstdio>
 #include <kernel/address_space.h>
@@ -147,9 +148,7 @@ extern "C" void invalidOpcodeHandler(TrapFrame *frame) {
 
 extern "C" void invalidTssHandler(TrapFrame *frame) { panic("Invalid TSS exception", frame); }
 
-extern "C" void machineCheckHandler(TrapFrame *frame) {
-  panic("Machine check exception", frame, PanicKind::kMachineCheck);
-}
+extern "C" void machineCheckHandler(TrapFrame *frame) { panicMachineCheck(frame); }
 
 void nmiHandler(TrapFrame *frame) {
   if (PanicInProgress) {
