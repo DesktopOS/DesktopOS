@@ -356,6 +356,7 @@ int initializationThread(void *context) {
 
 #ifdef DBG
   firmware::madtSelfTest();
+  firmware::phatSelfTest();
   interruptSelfTest();
   randomSelfTest();
   wakeupPreemptionSelfTest();

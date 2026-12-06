@@ -114,17 +114,10 @@ carries the timer, read before user space starts:
 | AMD FCH since Zen, which is the laptop's | the SMBus function at 00:14.0, `1022:790b` revision `0x51` or later | The FCH watchdog, in the ACPI MMIO block at `0xfed80b00` or its own window at `0xfeb00000`, counting seconds, set to reset rather than power off. Firmware can disable it for good, which leaves the machine without one |
 
 The boot log says which it found, and whether that timer's reset ended the last
-boot. On the FCH it also says what else might have: before starting the timer,
-the kernel prints `Last reset:` with every cause the FCH recorded (the power
-button, a thermal trip, a triple fault, the watchdog, a write to port `0xcf9`
-and others; [chipset.cpp](machine/pc/chipset.cpp) lists them) and clears the
-record, so the next boot reads only what ended this one. That matters on a
-machine whose [kept log](boot.md#the-kept-log) does not survive a reset.
+boot.
 
-On the EliteBook 745 G6 the FCH timer starts, and `Last reset:` names a restart
-as the write to `0xcf9` (both 2026-11-02). When the machine froze on 2026-11-18,
-the timer reset it, and the next boot's `Last reset:` named the watchdog. Linux's
-`sp5100_tco` is what it follows.
+On the EliteBook 745 G6 the FCH timer starts (2026-11-02), and it reset the
+machine when it froze on 2026-11-18. Linux's `sp5100_tco` is what it follows.
 
 It is stopped before the machine stops on purpose, since it could otherwise
 reset a machine that powered off: the kernel stops it before its own reset or
@@ -134,6 +127,26 @@ suspend stops it and sets it up again on waking, since sleeping resets the
 chipset.
 
 The virt board has none the kernel drives.
+
+## Why the machine last reset
+
+Before starting the timer, the kernel prints `Last reset:` with what the hardware
+or firmware recorded ([chipset.cpp](machine/pc/chipset.cpp)). That matters on a
+machine whose [kept log](boot.md#the-kept-log) does not survive a reset.
+
+- **AMD's FCH** records every cause: the power button, a thermal trip, a triple
+  fault, the watchdog, a write to port `0xcf9` and others. The kernel prints each
+  and clears the record, so the next boot reads only what ended this one. On the
+  EliteBook 745 G6 it names a restart as the write to `0xcf9` (2026-11-02), and
+  named the watchdog after the freeze of 2026-11-18.
+- **Firmware** may give one reason and one source in the ACPI Platform Health
+  Assessment Table (PHAT), in its reset reason record (ACPI 6.5, 5.2.31.5), with
+  bytes of the vendor's own, which the kernel prints as they are:
+  `Last reset: a warm reset (firmware's reason 3, source unknown, vendor data …).`
+  The XPS 13 DX13260's has the record. Read from Linux three times, it gave a cold
+  reset once and a warm reset twice, always from an unknown source, and the vendor
+  data differed. What it says after a watchdog's reset or a held power button is
+  not known.
 
 ## The panic record
 

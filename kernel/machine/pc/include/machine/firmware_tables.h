@@ -14,9 +14,11 @@
 // What the kernel needs from ACPI before user space exists, read by walking fixed-format tables
 // with no namespace or AML interpreter: the MADT lists processors and interrupt controllers, the
 // FADT gives the line the firmware raises its events on and the registers a suspend writes, IVRS
-// describes the AMD-Vi units (kernel/iommu.md), and MCFG says where each bus's
-// configuration space is mapped. Everything else ACPI describes, including power-off and restart
-// (which need the interpreter), belongs to the Acpi service, which runs ACPICA in user space.
+// describes the AMD-Vi units (kernel/iommu.md), MCFG says where each bus's configuration space is
+// mapped, and PHAT may say why the machine last reset
+// (kernel/watchdog.md#why-the-machine-last-reset). Everything else ACPI describes, including
+// power-off and restart (which need the interpreter), belongs to the Acpi service, which runs
+// ACPICA in user space.
 //
 // Nothing here allocates or takes a lock, and a table with a bad checksum is treated as absent.
 // Only usable once the memory manager can map I/O space.
@@ -273,6 +275,23 @@ bool decodeIvrsBlock(const uint8_t *records, uint32_t length, uint32_t &offset, 
                      IvrsBlock &block);
 using IvrsRange = RecordRange<IvrsBlock, decodeIvrsBlock>;
 
+// Why the machine last reset, as firmware records it in the Platform Health Assessment Table's
+// reset reason health record (ACPI 6.5, 5.2.31.5).
+struct ResetReason {
+  // What asked for the reset, one bit of those the specification names, and why, one of its
+  // numbers.
+  uint8_t source;
+  uint8_t reason;
+
+  // The start of what the first vendor entry holds, whose meaning is the vendor's.
+  uint8_t vendorSize;
+  uint8_t vendor[16];
+};
+
+// Finds the record in a PHAT, whose header and checksum the caller has checked. False if it has
+// none, or one cut short.
+bool decodeResetReason(const uint8_t *table, uint32_t length, ResetReason &reason);
+
 // What the tables contained. Each field is separately optional: a machine with an MADT need not
 // publish anything else, and a short FADT ends before its later fields.
 struct Tables {
@@ -301,6 +320,10 @@ struct Tables {
   // virtualization setting is on.
   bool hasIvrs = false;
   uint32_t ivrsInformation = 0;
+
+  // PHAT's reset reason record.
+  bool hasResetReason = false;
+  ResetReason resetReason = {};
 };
 
 // Reads the tables once. Later calls return the first result without touching firmware memory, so
@@ -317,6 +340,9 @@ IvrsRange ivrsBlocks();
 #ifdef DBG
 // Checks the MADT decoding against tables built in memory, panicking on a mismatch.
 void madtSelfTest();
+
+// The same for the PHAT's reset reason.
+void phatSelfTest();
 #endif
 
 // The physical address of a PCI function's configuration space, from MCFG. False if MCFG maps no

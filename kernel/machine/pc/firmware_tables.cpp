@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include <algorithm>
 #include <machine/firmware_tables.h>
 
 namespace desktop::kernel::boot::firmware {
@@ -209,6 +210,27 @@ constexpr uint32_t kEntryUidLength = 21;
 constexpr uint32_t kEntryUid = 22;
 constexpr uint8_t kUidInteger = 1;
 constexpr uint8_t kUidString = 2;
+
+// PHAT: the header, then records, each starting with a type and a length that covers the whole
+// record. A firmware health record names what it is about by a GUID, and where what follows is its
+// own starts, from the record's start.
+constexpr uint32_t kPhatRecordHeader = 5;
+constexpr uint16_t kPhatHealthRecord = 1;
+constexpr uint32_t kPhatHealthGuid = 8;
+constexpr uint32_t kPhatHealthDataOffset = 24;
+constexpr uint32_t kPhatHealthHeader = 28;
+
+// The reset reason's GUID, 7A014CE2-F263-4B77-B88A-E6336B782C14, and its data: the sources firmware
+// can tell apart, then the fields below, then how many vendor entries follow, each a GUID, a length
+// that covers the whole entry and a revision before what it holds.
+constexpr uint8_t kResetReasonGuid[16] = {0xe2, 0x4c, 0x01, 0x7a, 0x63, 0xf2, 0x77, 0x4b,
+                                          0xb8, 0x8a, 0xe6, 0x33, 0x6b, 0x78, 0x2c, 0x14};
+constexpr uint32_t kResetSource = 1;
+constexpr uint32_t kResetReason = 3;
+constexpr uint32_t kResetVendorCount = 4;
+constexpr uint32_t kResetVendorEntries = 6;
+constexpr uint32_t kVendorLength = 16;
+constexpr uint32_t kVendorHeader = 20;
 
 template <typename T> T readField(const uint8_t *record, uint32_t offset) {
   T value;
@@ -417,6 +439,9 @@ void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
 
     if (signatureIs(table->signature, "FACP")) {
       readFadt(table, tables);
+    } else if (signatureIs(table->signature, "PHAT") && !tables.hasResetReason) {
+      tables.hasResetReason = decodeResetReason(reinterpret_cast<const uint8_t *>(table),
+                                                table->length, tables.resetReason);
     } else if (signatureIs(table->signature, "MCFG") && !ConfigurationWindowCount) {
       readMcfg(table);
     }
@@ -425,6 +450,46 @@ void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
   }
 }
 } // namespace
+
+bool decodeResetReason(const uint8_t *table, uint32_t length, ResetReason &reason) {
+  uint32_t size = 0;
+  for (uint32_t offset = sizeof(TableHeader);
+       (offset < length) && (length - offset >= kPhatRecordHeader); offset += size) {
+    auto record = table + offset;
+    size = readField<uint16_t>(record, 2);
+    if ((size < kPhatRecordHeader) || (size > length - offset)) {
+      return false;
+    }
+    if ((readField<uint16_t>(record, 0) != kPhatHealthRecord) || (size < kPhatHealthHeader) ||
+        (memcmp(record + kPhatHealthGuid, kResetReasonGuid, sizeof(kResetReasonGuid)) != 0)) {
+      continue;
+    }
+
+    auto start = readField<uint32_t>(record, kPhatHealthDataOffset);
+    if ((start < kPhatHealthHeader) || (start > size) || (size - start < kResetVendorEntries)) {
+      return false;
+    }
+
+    auto data = record + start;
+    reason = {};
+    reason.source = data[kResetSource];
+    reason.reason = data[kResetReason];
+
+    auto remaining = size - start - kResetVendorEntries;
+    if (readField<uint16_t>(data, kResetVendorCount) && (remaining >= kVendorHeader)) {
+      auto vendor = data + kResetVendorEntries;
+      uint32_t entry = readField<uint16_t>(vendor, kVendorLength);
+      if ((entry >= kVendorHeader) && (entry <= remaining)) {
+        reason.vendorSize =
+            static_cast<uint8_t>(std::min<uint32_t>(entry - kVendorHeader, sizeof(reason.vendor)));
+        memcpy(reason.vendor, vendor + kVendorHeader, reason.vendorSize);
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
 
 bool decodeIvhdEntry(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
                      IvhdEntry &entry) {

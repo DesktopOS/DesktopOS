@@ -13,10 +13,12 @@
 #include <cstdio>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
+#include <machine/firmware_tables.h>
 
 // The chipset registers the kernel needs before any driver runs: the watchdog's (watchdog.cpp), and
 // on AMD's FCH the record of why the machine last reset, which says what ended the last boot when
-// its log did not survive (kernel/watchdog.md#the-hardware-watchdog).
+// its log did not survive (kernel/watchdog.md#why-the-machine-last-reset). Other machines' firmware
+// may say the same in an ACPI table.
 namespace desktop::kernel::chipset {
 namespace {
 
@@ -75,6 +77,58 @@ constexpr const char *kResetCauses[32] = {
 bool Probed = false;
 volatile uint8_t *AcpiMmio = nullptr;
 
+// The reasons and sources ACPI's reset reason record gives (ACPI 6.5, 5.2.31.5).
+const char *nameOfReason(uint8_t reason) {
+  switch (reason) {
+  case 1:
+    return "a cold boot";
+  case 2:
+    return "a cold reset";
+  case 3:
+    return "a warm reset";
+  case 4:
+    return "an update";
+  case 32:
+    return "an unexpected reset";
+  case 33:
+    return "a fault";
+  case 34:
+    return "a timeout, such as the watchdog's";
+  case 35:
+    return "overheating";
+  case 36:
+    return "a loss of power";
+  case 37:
+    return "the power button";
+  }
+  return "no known cause";
+}
+
+const char *nameOfSource(uint8_t source) {
+  switch (source) {
+  case 1u << 1:
+    return "hardware";
+  case 1u << 2:
+    return "firmware";
+  case 1u << 3:
+    return "software";
+  case 1u << 4:
+    return "a supervisor";
+  }
+  return "unknown";
+}
+
+void reportFirmwareReset(const boot::firmware::ResetReason &reset) {
+  char vendor[2 * sizeof(reset.vendor) + 1] = {};
+  for (size_t index = 0; index < reset.vendorSize; ++index) {
+    snprintf(vendor + 2 * index, sizeof(vendor) - 2 * index, "%02x", reset.vendor[index]);
+  }
+
+  printf("Last reset: %s (firmware's reason %u, source %s%s%s).\n", nameOfReason(reset.reason),
+         reset.reason, nameOfSource(reset.source), reset.vendorSize ? ", vendor data " : "",
+         vendor);
+}
+
 void reportFchReset(volatile uint8_t *pm) {
   auto *statusRegister = reinterpret_cast<volatile uint32_t *>(pm + kFchResetStatus);
   uint32_t status = *statusRegister;
@@ -128,6 +182,11 @@ volatile uint8_t *fchAcpiMmio() {
 void reportLastReset() {
   if (auto *acpi = fchAcpiMmio()) {
     reportFchReset(acpi + kFchPmOffset);
+  }
+
+  const auto &tables = boot::firmware::readTables();
+  if (tables.hasResetReason) {
+    reportFirmwareReset(tables.resetReason);
   }
 }
 } // namespace desktop::kernel::chipset

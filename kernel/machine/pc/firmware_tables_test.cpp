@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   MADT decoding self test
+ *   Firmware table decoding self tests
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <cstring>
@@ -113,6 +113,68 @@ void madtSelfTest() {
 
   if ((found[0].apicId != 0) || (found[1].apicId != 1) || (found[2].apicId != 0x100)) {
     panic("An MADT with both kinds of entry gave the wrong processors");
+  }
+}
+
+// Checks the reset reason is found in a PHAT laid out as the Dell XPS 13 DX13260's, after a record
+// of another kind, and that a table cut short or without one gives none.
+void phatSelfTest() {
+  constexpr uint32_t kHeader = 36;
+  constexpr uint32_t kOther = 12;
+  constexpr uint32_t kData = 0x74;
+  constexpr uint32_t kRecord = kData + 42;
+  constexpr uint32_t kLength = kHeader + kOther + kRecord;
+  uint8_t table[kLength] = {};
+
+  // Another vendor's record, which is skipped.
+  auto other = table + kHeader;
+  other[1] = 0x20;
+  other[2] = kOther;
+
+  // The health record: its type, length, GUID and where its data starts.
+  constexpr uint8_t kGuid[16] = {0xe2, 0x4c, 0x01, 0x7a, 0x63, 0xf2, 0x77, 0x4b,
+                                 0xb8, 0x8a, 0xe6, 0x33, 0x6b, 0x78, 0x2c, 0x14};
+  auto record = other + kOther;
+  record[0] = 1;
+  record[2] = kRecord;
+  record[4] = 1;
+  memcpy(record + 8, kGuid, sizeof(kGuid));
+  record[24] = kData;
+
+  // Three sources supported, the unknown one, a warm reset, and one vendor entry of 16 bytes.
+  constexpr uint8_t kReset[42] = {0x07, 0x01, 0x00, 0x03, 0x01, 0x00, 0xbf, 0x01, 0x86, 0x80, 0xb2,
+                                  0x44, 0x67, 0x4d, 0x9b, 0x27, 0xcc, 0xa2, 0x64, 0x22, 0x85, 0xad,
+                                  0x24, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                  0x00, 0x02, 0x00, 0x00, 0x00, 0x38, 0x1a, 0xa0, 0xd8};
+  memcpy(record + kData, kReset, sizeof(kReset));
+
+  ResetReason reason{};
+  if (!decodeResetReason(table, kLength, reason)) {
+    panic("A PHAT's reset reason was not found");
+  }
+  if ((reason.source != 1) || (reason.reason != 3) || (reason.vendorSize != 16) ||
+      (memcmp(reason.vendor, kReset + 26, 16) != 0)) {
+    panic("A PHAT's reset reason decoded wrongly");
+  }
+
+  // A vendor entry longer than the record is left out, and the rest still read.
+  record[kData + 22] = 0xff;
+  if (!decodeResetReason(table, kLength, reason) || reason.vendorSize || (reason.reason != 3)) {
+    panic("A PHAT vendor entry past its record was read");
+  }
+
+  if (decodeResetReason(table, kLength - 1, reason)) {
+    panic("A PHAT record past its table was read");
+  }
+
+  record[25] = 1;
+  if (decodeResetReason(table, kLength, reason)) {
+    panic("A PHAT record's data past the record was read");
+  }
+
+  if (decodeResetReason(table, kHeader + kOther, reason) ||
+      decodeResetReason(table, kHeader, reason)) {
+    panic("A PHAT without a reset reason gave one");
   }
 }
 } // namespace desktop::kernel::boot::firmware
