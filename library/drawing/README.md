@@ -221,10 +221,12 @@ need a texture, such as a shared image. Each upload holds its image, and lasts w
 besides the display holds it too; `trim` lets go of the rest, and past 64 MiB of uploads the
 least recently drawn go at once.
 
-Graphite keeps what it drew with to use again: textures drawn into and buffers, up to
-`VulkanContext::kBudget` (96 MiB, Chromium's figure for a machine with less than 4 GB) of them
-unused for the context and for each recorder made with `recorderOptions()` or by a display. It
-frees none of it on its own while under the budget. `memory()` gives what each keeps,
+Graphite keeps what it drew with to use again: textures drawn into and buffers. Past a budget it
+frees what nothing uses, least recently used first, and frees none of it on its own while under
+it. The context and each recorder made with `recorderOptions()` have `VulkanContext::kBudget`
+(96 MiB, Chromium's figure for a machine with less than 4 GB); a display's recorder has
+`VulkanDisplay::budget`, four of its images' worth and at least 32 MiB, since what a frame draws
+into besides its image is mostly the output's size. `memory()` gives what each keeps,
 `trim(unused)` frees what nothing has used for that long, and `freeUnused()` everything nothing
 uses, a display's atlases, glyphs and uploads included. Graphite counts a resource as used when
 it learns it was let go, which a trim may be the first to learn, so a program that stops drawing

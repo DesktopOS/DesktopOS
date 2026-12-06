@@ -79,9 +79,10 @@ public:
     kAtlas,
   };
 
-  // How much Graphite keeps for the context and for each recorder made with recorderOptions() or
-  // by VulkanDisplay: past it, what nothing uses goes, least recently used first. What is in use
-  // may exceed it. Chromium's figure for a machine with less than 4 GB; Skia's default is 256 MiB.
+  // How much Graphite keeps for the context and for each recorder made with recorderOptions(): past
+  // it, what nothing uses goes, least recently used first. What is in use may exceed it. A
+  // display's recorder has its own; see VulkanDisplay::budget. Chromium's figure for a machine with
+  // less than 4 GB; Skia's default is 256 MiB.
   static constexpr uint64_t kBudget = 96 * 1024 * 1024;
 
   // Null when there is no Vulkan device Skia can use, with `why` saying what was missing.
@@ -210,8 +211,8 @@ private:
 // while anything besides the display holds its image: trim() lets go of the rest, and past 64 MiB
 // of uploads the least recently drawn go at once.
 //
-// Graphite keeps what it drew with for reuse, up to VulkanContext::kBudget of it unused, until
-// trim() or freeUnused() frees it. A program that draws now and then should trim a few seconds
+// Graphite keeps what it drew with for reuse, up to the display's budget(), until trim() or
+// freeUnused() frees it. A program that draws now and then should trim a few seconds
 // after drawing, and free the rest when memory is short; see library/drawing/README.md.
 //
 // Not thread-safe, and must be destroyed before its context.
@@ -231,6 +232,12 @@ public:
   VulkanDisplay &operator=(const VulkanDisplay &) = delete;
 
   SkISize size() const { return size_; }
+
+  // How much Graphite keeps for the recorder of a display `size` big: past it, what nothing uses
+  // goes, least recently used first. Four of its images' worth, and at least 32 MiB: what a frame
+  // draws into besides its image, such as a translucent window's layer or a workspace snapshot, is
+  // mostly the output's size, so what it needs follows the output's area.
+  static uint64_t budget(SkISize size);
 
   // Whether its images have ten bits a channel, and the space they are drawn in.
   bool tenBits() const { return tenBits_; }

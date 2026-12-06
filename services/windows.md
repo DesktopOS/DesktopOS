@@ -221,10 +221,12 @@ process. It is:
 - what Graphite keeps for the device's context and for each output's recorder
   ([vulkan.h](../user-include/drawing/vulkan.h)): textures drawn into, such as a translucent
   window's layer, a workspace snapshot and the frame caches, and buffers of vertices, uniforms
-  and uploads, which it keeps once drawn with to use again, up to `VulkanContext::kBudget`,
-  96 MiB, of them unused for each;
+  and uploads, which it keeps once drawn with to use again: up to `VulkanContext::kBudget`,
+  96 MiB, for the context, and four of an output's images' worth, at least 32 MiB, for its
+  recorder (`VulkanDisplay::budget`);
 - each output's uploads of images that were not on the GPU, such as the wallpaper and cached
-  raster glyphs, which its recorder's budget counts;
+  raster glyphs, which Graphite does not count against any budget, since the display holds
+  them; the trims below and a 64 MiB cap limit them instead;
 - and the driver's own: its state pools, the pipelines Graphite compiles, which it never frees,
   and the [mirrors](#backends) of buffers it cannot sample.
 

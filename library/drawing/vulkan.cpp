@@ -1129,6 +1129,14 @@ struct VulkanSwapchain {
 VulkanDisplay::VulkanDisplay(VulkanContext &context, SkISize size)
     : context_(context), size_(size) {}
 
+uint64_t VulkanDisplay::budget(SkISize size) {
+  constexpr uint64_t kImages = 4;
+  constexpr uint64_t kMinimum = 32 * 1024 * 1024;
+  auto image =
+      uint64_t{4} * static_cast<uint64_t>(size.width()) * static_cast<uint64_t>(size.height());
+  return std::max(kMinimum, kImages * image);
+}
+
 std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
                                                    const std::string &connector, std::string &why,
                                                    sk_sp<SkColorSpace> space, bool tenBits) {
@@ -1325,6 +1333,7 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
   result->tenBits_ = format->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
   result->space_ = space ? std::move(space) : SkColorSpace::MakeSRGB();
   auto recorderOptions = VulkanContext::recorderOptions();
+  recorderOptions.fGpuBudgetInBytes = budget(size);
   auto uploads = sk_make_sp<VulkanUploads>();
   result->uploads_ = uploads.get();
   recorderOptions.fImageProvider = std::move(uploads);
