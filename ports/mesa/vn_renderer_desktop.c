@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "util/cache_ops.h"
 #include "util/list.h"
 #include "util/os_time.h"
 #include "util/simple_mtx.h"
@@ -64,6 +65,8 @@ struct desktop_bo {
   struct vn_renderer_bo base;
   desktop_gpu_resource *resource;
   bool mappable;
+  /* Of a memory type with VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, as Venus gives it. */
+  bool coherent;
   /* Made for memory the application may export, which desktop_bo_export gives a descriptor for. */
   bool shareable;
 };
@@ -252,6 +255,31 @@ static VkResult desktop_sync_write(struct vn_renderer *renderer, struct vn_rende
   return VK_SUCCESS;
 }
 
+/* Writes back, or discards, the lines of a mapped range for vkFlushMappedMemoryRanges and
+ * vkInvalidateMappedMemoryRanges. On x86-64 the system calls libgpu's cache operations make do
+ * nothing, since devices there snoop the processor's caches. The host's GPU may not snoop memory
+ * whose type is not coherent, as tools/mesa-port.py makes ANV's cached types, so its lines are
+ * flushed here, which needs no system call. */
+static void desktop_bo_maintain(const struct desktop_bo *bo, VkDeviceSize offset, VkDeviceSize size,
+                                bool invalidate) {
+  if (!size)
+    return;
+  char *start = (char *)bo->base.mmap_ptr + offset;
+#if DETECT_ARCH_X86_64
+  if (bo->coherent)
+    return;
+  if (invalidate)
+    util_flush_inval_range(start, size);
+  else
+    util_flush_range(start, size);
+#else
+  if (invalidate)
+    desktop_gpu_mapping_invalidate(start, size);
+  else
+    desktop_gpu_mapping_writeback(start, size);
+#endif
+}
+
 static void desktop_bo_flush(struct vn_renderer *renderer, struct vn_renderer_bo *bo,
                              VkDeviceSize offset, VkDeviceSize size) {
   (void)renderer;
@@ -259,7 +287,7 @@ static void desktop_bo_flush(struct vn_renderer *renderer, struct vn_renderer_bo
     return;
   if (size == VK_WHOLE_SIZE || size > bo->mmap_size - offset)
     size = bo->mmap_size - offset;
-  desktop_gpu_mapping_writeback(bo->mmap_ptr + offset, size);
+  desktop_bo_maintain((const struct desktop_bo *)bo, offset, size, false);
 }
 
 static void desktop_bo_invalidate(struct vn_renderer *renderer, struct vn_renderer_bo *bo,
@@ -269,7 +297,7 @@ static void desktop_bo_invalidate(struct vn_renderer *renderer, struct vn_render
     return;
   if (size == VK_WHOLE_SIZE || size > bo->mmap_size - offset)
     size = bo->mmap_size - offset;
-  desktop_gpu_mapping_invalidate(bo->mmap_ptr + offset, size);
+  desktop_bo_maintain((const struct desktop_bo *)bo, offset, size, true);
 }
 
 static void *desktop_bo_map(struct vn_renderer *renderer, struct vn_renderer_bo *_bo,
@@ -346,6 +374,7 @@ static VkResult desktop_bo_create_from_device_memory(
   bo->base.mmap_size = allocation_size;
   bo->resource = resource;
   bo->mappable = mappable;
+  bo->coherent = flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   bo->shareable = shareable;
   *out_bo = &bo->base;
   return VK_SUCCESS;

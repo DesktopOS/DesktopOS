@@ -54,6 +54,17 @@ advertises those extensions only where the host does, as UTM 5.0.8 does (see
 [the UTM runtime](../../tools/utm/README.md#scanout-of-venus-memory)). Importing memory and
 external synchronization are not advertised.
 
+Venus's renderer on the host makes all host-visible memory exportable. Intel's driver, ANV, gives
+exportable memory caching its GPU does not snoop, whatever the memory's type, while the renderer
+reports memory of a cached coherent type as cached, so the guest maps it cached and reads lines the
+GPU has since written past. Where the host's driver is ANV and has an uncached coherent type as
+well, [mesa-port.py](../../tools/mesa-port.py) therefore gives the cached types as not coherent.
+Programs flush and invalidate such memory, and on x86-64 the backend does that with `CLFLUSH`,
+since the cache system calls do nothing there. The uncached type also needs KVM to honor the guest's
+caching, which the release's `run.sh` asks for ([release.py](../../tools/release.py)). This is read
+from the sources of Mesa 26.2.6 and virglrenderer; the suite's hosts have no Intel GPU, so it never
+takes this path.
+
 On 2026-09-26, `tools/run.py test <arch> --headless --graphics vulkan` on UTM 5.0.6
 reported "Virtio-GPU Venus (Apple M1 Pro)", Vulkan 1.1, for both aarch64 and x86_64, and
 the submission completed. The compositor does not load the ICD.

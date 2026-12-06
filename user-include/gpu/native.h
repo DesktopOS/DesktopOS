@@ -253,7 +253,8 @@ Export int desktop_gpu_resource_present(desktop_gpu_resource *resource,
                                         const desktop_gpu_presentation *presentation,
                                         uint32_t *timeline, uint64_t *completion);
 
-// Transfers ownership of cache lines between the guest CPU and an external GPU renderer.
+// Transfers ownership of cache lines between the guest CPU and an external GPU renderer, with the
+// cacheWriteback and cacheInvalidate system calls, which do nothing on x86-64.
 Export int desktop_gpu_mapping_writeback(const void *address, size_t size);
 Export int desktop_gpu_mapping_invalidate(void *address, size_t size);
 

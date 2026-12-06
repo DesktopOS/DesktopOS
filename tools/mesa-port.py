@@ -120,6 +120,39 @@ def copy_source(
         "#endif /* DETECT_OS_ANDROID */",
         "#endif /* platform libsync */",
     )
+    # The Venus renderer makes all host-visible memory exportable, and ANV gives exportable memory caching its GPU
+    # does not snoop, whatever the memory's type (anv_AllocateMemory), while the renderer has the guest map a type that
+    # is cached and coherent cached (vkr_device_memory_export_blob). Where ANV also has an uncached coherent type, a
+    # cached one is given as not coherent, so that programs flush and invalidate it, which vn_renderer_desktop.c does.
+    replace_once(
+        vulkan / "vn_physical_device.c",
+        "   if (!has_coherent_cached) {\n"
+        "      props->memoryTypes[first_coherent].propertyFlags |=\n"
+        "         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;\n"
+        "   }\n",
+        "   if (!has_coherent_cached) {\n"
+        "      props->memoryTypes[first_coherent].propertyFlags |=\n"
+        "         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;\n"
+        "   }\n"
+        "   if (physical_dev->renderer_driver_id ==\n"
+        "       VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {\n"
+        "      const VkMemoryPropertyFlags cached_coherent =\n"
+        "         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |\n"
+        "         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;\n"
+        "      bool has_coherent_uncached = false;\n"
+        "      for (uint32_t i = 0; i < props->memoryTypeCount; i++) {\n"
+        "         if ((props->memoryTypes[i].propertyFlags & cached_coherent) ==\n"
+        "             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)\n"
+        "            has_coherent_uncached = true;\n"
+        "      }\n"
+        "      for (uint32_t i = 0; has_coherent_uncached && i < props->memoryTypeCount;\n"
+        "           i++) {\n"
+        "         VkMemoryPropertyFlags *flags = &props->memoryTypes[i].propertyFlags;\n"
+        "         if ((*flags & cached_coherent) == cached_coherent)\n"
+        "            *flags &= ~VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;\n"
+        "      }\n"
+        "   }\n",
+    )
     ring = vulkan / "vn_ring.c"
     replace_once(
         ring,

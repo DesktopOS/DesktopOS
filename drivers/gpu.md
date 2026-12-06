@@ -266,7 +266,9 @@ the range reusable, the driver permanently revokes every mapping of the pageset.
 unmap leaves the range quarantined.
 On cacheable mappings, clients write back dirty lines before host access and
 invalidate lines after host writes are complete. They must coordinate ownership
-of each affected cache line; the cache operations do not synchronize GPU work.
+of each affected cache line; the cache operations do not synchronize GPU work. On x86-64
+the cache system calls do nothing, which suits memory the host's GPU snoops; Venus flushes the
+lines of memory it does not itself ([Venus](../ports/mesa/README.md#venus)).
 
 Commands to the device run concurrently, each in its own slot of the driver's DMA pool: one
 large slot for attach-backing and capsets, and up to fifteen one-page slots for everything else.
