@@ -1,9 +1,9 @@
 # Intel audio and the XPS 13's speakers
 
 [IntelAudio](intelaudio.cpp) plays to the built-in speakers of the Dell XPS 13 DX13260
-([proposal](../xps13-proposal.md#sound)): Wildcat Lake's audio controller `8086:4d28`, a
-Cirrus Logic CS42L43 codec on SoundWire link 2, and two Cirrus Logic CS35L56 amplifiers on
-the codec's SPI controller. It publishes `audio-output` and implements
+([proposal](../xps13-proposal.md#sound)): Wildcat Lake's audio controller `8086:4d28` and
+its audio DSP, a Cirrus Logic CS42L43 codec on SoundWire link 2, and two Cirrus Logic
+CS35L56 amplifiers on the codec's SPI controller. It publishes `audio-output` and implements
 [AudioOutput](../audio.capnp) under the [PCM playback contract](../audio.md#shared-pcm-buffers):
 stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. Its one
 [output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, and
@@ -11,35 +11,105 @@ has an identity naming the controller.
 
 Everything here was built on 2026-12-05 and 06. The laptop has run the link's power-up, the
 bus's start, the codec's numbering and its MCU's boot, with a build whose bus polled its
-commands and took no interrupts; the rest is untried there. QEMU has none of these devices;
-only the parsing of the amplifiers' files is tested, on the build machine, by
-`meson test 'Cirrus DSP files'` against the files the driver ships.
+commands and took no interrupts; the rest, the DSP included, is untried there. QEMU has
+none of these devices. What is tested is on the build machine, against the files the
+driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
+`meson test 'SOF files'` parses the DSP's and checks the messages that build the speakers'
+path (see [the path](#the-speakers-path)).
 
 Linux's Cirrus Logic drivers (`cs_dsp`, `cs35l56`, `cs-amp-lib`, `cs42l43` and its SPI
 controller) are GPL-only, so the code here was written from their register layouts and
 sequences and from the laptop's captures, with none of their code. Linux's SOF,
-SoundWire and multi-link code is GPL-2.0-only or BSD-3-Clause.
+SoundWire and multi-link code is GPL-2.0-only or BSD-3-Clause. ALSA's topology loader,
+ASoC's PCM core and the HDA core are GPL-only: only the topology's file format, register
+facts and the order of calls were taken from them.
 
-## Without the DSP
-
-Linux plays through the controller's audio DSP, running Intel's SOF firmware with a
-topology that routes a host stream to the SoundWire link. This driver leaves the DSP off,
-as SOF's DSPless mode does: with the processing pipe off, which is how the controller comes
-out of reset, each host stream is coupled to the link stream with the same tag. The
-controller's first output stream carries tag 1, the multi-link capability's stream map
-(`LOSIDV`) for the SoundWire link takes tag 1, and the link's `PCMSyCM` register for PDI 3
-sends that tag's two channels to the manager's data port 3. So there is no DSP firmware,
-topology or IPC, and phases A1 and A2 of the proposal are not needed for the speakers.
-Nothing processes the samples on the way, and the DSP's memories and power states are
-never touched.
+## The controller
 
 Starting the controller follows SOF's `hda_dsp_ctrl_init_chip`: clock gating off across
 the reset, the traffic class cleared, the reset, unsolicited responses accepted, stale
 status cleared, no position buffer, and every link's stream map cleared. The driver then
 finds the multi-link capability's SoundWire link: the alternate link whose extended
-capability is SoundWire's, with a sublink per SoundWire link. Playback runs as
-[HDA's](../hda.md) does, through [the same ring](../hda/ring.h), with the wall clock
-guarding the position and a watchdog for a link that stops.
+capability is SoundWire's, with a sublink per SoundWire link. It also finds the processing
+pipe and the software position in buffer capabilities, which it needs for the DSP, and
+turns the processing pipe and its interrupt on, as `hda_dsp_probe` does. The DSP's
+registers are PCI BAR 4.
+
+## The DSP
+
+Linux plays the speakers through the controller's audio DSP, running Intel's Sound Open
+Firmware under IPC4 with a topology that routes a host stream through processing modules
+to the SoundWire link, and so does this driver. The [files](../../firmware/README.md#sof)
+are the ones Linux loads on the laptop: the base firmware `sof-wcl.ri`, the library
+`sof-wcl-openmodules.ri` with the processing modules, loaded as library 1, and the speakers'
+topology `sof-sdca-1amp-id2.tplg`. [soffiles.cpp](soffiles.cpp) reads the images'
+extended manifests as `ipc4-loader.c` does: each module by its UUID, numbered by its index
+with the library's number from bit 12, with its type, its instance limit and the cycles a
+period it was measured at for given buffer sizes; and the topology's widgets, their
+formats and controls, its routes and its back-end links. Binding reads all three and
+builds the path; a file missing or refused leaves the device dead.
+
+**Booting.** [dsp.cpp](dsp.cpp) boots the DSP as Linux's `mtl.c`, `hda-loader.c` and
+`ipc4-loader.c` do: the DSP subsystem powered, the ROM's handshake with core 0 (tried three
+times), the firmware sent through the controller's first output stream as the code loader,
+the firmware's ready notification, library 1 sent the same way, and the firmware's
+configuration read once, which logs its version and says whether it keeps its context
+across a boot from IMR. Powering down asks the firmware to save its context first, so the
+next boot starts the copy the ROM kept in IMR, with the library sent again only where the
+firmware does not keep it; if that boot fails, or the firmware did not save, the next boot
+is from the files. The DSP boots as the speakers are brought up, after the bus starts, and
+again as a stream needs it; it powers down after the SoundWire link does when idle, and for
+suspend.
+
+**Messages.** One message at a time goes through the IPC doorbell, with its payload in the
+DSP's downlink mailbox; its reply, and the firmware's notifications, come through the
+controller's interrupt. A reply that does not come within 500 ms fails the message, and a
+refusal fails what sent it. A module's large configuration goes in chunks of the mailbox's
+4 KiB.
+
+### The speakers' path
+
+[pipelines.cpp](pipelines.cpp) builds the IPC4 messages for a path as Linux's
+`ipc4-topology.c`, `ipc4-control.c` and `ipc4-pcm.c` lay them out, from the topology's host
+copier for PCM 2 ("Speaker") along its routes to the ALH copier for the SoundWire link:
+
+| Pipeline | Modules |
+|---|---|
+| 20 | host copier, gain, mixer input |
+| 21 | mixer output, gain, IIR equalizer, FIR equalizer, dynamic range compressor, copier, ALH copier |
+
+Each module takes the first input format that matches what comes to it, and gives its one
+output format: the host's 16-bit stereo at 48 kHz becomes 32-bit inside the DSP, and the
+ALH copier sends 24 valid bits of 32. Each module's cycles a period are the highest the
+manifest measured for its buffer sizes, or 0 where it has none, as Linux sends for the
+equalizers and the compressor. Each pipeline's pages, heap and stack are summed from its
+modules as `sof_ipc4_update_resource_usage` counts them. Each module's controls are set
+after it is initialized, its last control first: the gains at 0 dB, the compressor's switch
+on, and the equalizers' and compressor's coefficients as the topology gives them. Linux's
+default for the switch is off; the laptop's saved mixer state had it on, which is what the
+laptop played with. The host copier takes the host stream by its tag, and the ALH copier
+sends to link 2's PDI 3 (its ALH stream 40) through the link stream with tag 1, which its
+DMA configuration names.
+
+For the stream Linux played on the laptop, 32-bit stereo at 48 kHz, `meson test 'SOF files'`
+checks every message's words and size against those Linux sent, and the payloads' words
+against Linux's layouts with the cycles the laptop's log gives, except that the first
+pipeline's pages are counted afresh where Linux's count kept an earlier stream's.
+
+**The stream.** The controller's first output stream, with tag 1, is decoupled from its link
+by the processing pipe, and carries the samples from memory to the DSP's host gateway. Its
+link side, with tag 1 among the link's own tags, carries what the ALH gateway sends to the
+SoundWire link, whose stream map (`LOSIDV`) takes tag 1 and whose `PCMSyCM` register for
+PDI 3 takes that tag's two channels. Configuring programs the host side, resets the link
+side and gives it its tag and format, then builds the pipelines. Starting enables the
+SoundWire stream, runs the link side, takes the pipelines from the link's end to paused
+and then running, and runs the host side. Stopping pauses the pipelines from the host's end,
+stops the link side and the SoundWire stream and then the host side, resets the pipelines
+together, unbinds the mixer's halves, which are in different pipelines, and deletes the
+pipelines, which frees their modules; then it couples the stream again. Playback runs as
+[HDA's](../hda.md) does, through [the same ring](../hda/ring.h), from the host side's DMA
+position (`DPIB`), as SOF reads it, with the wall clock guarding the position and a
+watchdog for a stream that stops.
 
 ## What firmware describes
 
@@ -65,8 +135,8 @@ declines the controller when any of these is missing, or when the manager's cloc
 ## Bringing the speakers up
 
 Binding resets the controller and replies; a task of its own then brings the speakers up
-while holding the controls: the link, the bus, the codec, the speaker ID and each
-amplifier. The output is listed only once all of that has worked. A failure anywhere is
+while holding the controls: the link, the bus, the codec, the DSP and the speakers' path,
+the speaker ID and each amplifier. The output is listed only once all of that has worked. A failure anywhere is
 logged and leaves the device dead, with no output listed. Every byte of the amplifiers'
 firmware crosses SoundWire as a command of its own, at most one a frame, so bringing them
 up is estimated to take about four seconds; the driver logs how long it took.
@@ -111,7 +181,7 @@ bus reset, after which the codec attaches unnumbered and is numbered again. Wher
 clock does not stop, the link goes down all the same, and the manager is reset as the bus
 comes back.
 
-The speakers' stream runs from the manager's port 3 to the codec's port 6, 16-bit samples
+The speakers' stream runs from the manager's port 3 to the codec's port 6, 24-bit samples
 of both channels in column 7 from row 1, set up in the bank not in use and switched to at
 a stream synchronization point, as Linux's bus places a lone stream that fits in a column.
 The codec's port says it has prepared with an alert, and its prepare status is read
@@ -177,15 +247,19 @@ firmware, tuning and calibration downloaded again.
 ## Suspending
 
 Suspending takes the controls, stops playback where it is, as [HDA's](../README.md#suspend-and-resume)
-does, hibernates the amplifiers, resets the manager and powers the link down; a link whose
-clock stopped is down already, and only the codec's wake is taken away, as Linux's system
-suspend does. Waking replies at once and, in a task of its own, brings the link and the bus
-up again with a reset of the manager, checks the codec, booting it again only if it reset,
-wakes the amplifiers, booting again any that lost their firmware, then configures the stream
-again and starts it if it was playing. Submissions wait until then. A failure leaves the
+does, taking the path down, hibernates the amplifiers, powers the DSP down with its context
+saved, turns the processing pipe off, resets the manager and powers the link down; a link
+whose clock stopped is down already, and only the codec's wake is taken away, as Linux's
+system suspend does. Waking replies at once and, in a task of its own, brings the link and
+the bus up again with a reset of the manager, checks the codec, booting it again only if it
+reset, boots the DSP, from IMR where it can, wakes the amplifiers, booting again any that
+lost their firmware, then configures the stream and builds the path again, and starts it if
+it was playing. Submissions wait until then. A failure leaves the
 device dead.
 
 ## Not done
 
-Microphones, which are on the CS42L43; HDMI and DisplayPort audio (A6), through the
-display's codec; and recovering in place after a failure.
+Microphones, which are on the CS42L43 and which Linux records through
+`sof-sdca-mic-id4.tplg`; the topology's deep-buffer PCM, and volume through the DSP's
+gains; HDMI and DisplayPort audio (A6), through the display's codec; and recovering in
+place after a failure.

@@ -128,6 +128,9 @@ if arch == 'x86_64'
       'intelaudio/cs42l43.cpp',
       'intelaudio/cs35l56.cpp',
       'intelaudio/cirrusdsp.cpp',
+      'intelaudio/dsp.cpp',
+      'intelaudio/soffiles.cpp',
+      'intelaudio/pipelines.cpp',
       'firmware/firmware.cpp',
     ),
   }
@@ -634,6 +637,23 @@ test(
     '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid2-ampr.bin',
     '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid3-ampl.bin',
     '../firmware/cirrus/cs35l56-b2-dsp1-misc-10280e53-spkid3-ampr.bin',
+  ),
+)
+
+# The Sound Open Firmware files the XPS 13's speakers play through, parsed as the driver does.
+soffiles_test = executable(
+  'intelaudio-soffiles-test',
+  files('intelaudio/soffiles_test.cpp', 'intelaudio/soffiles.cpp', 'intelaudio/pipelines.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test(
+  'SOF files',
+  soffiles_test,
+  args: files(
+    '../firmware/sof/sof-wcl.ri',
+    '../firmware/sof/sof-wcl-openmodules.ri',
+    '../firmware/sof/sof-sdca-1amp-id2.tplg',
   ),
 )
 

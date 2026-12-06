@@ -321,17 +321,17 @@ The HP's parity is playback through the speakers and HDMI/DP; the Audio service 
 nothing yet. Linux plays through the whole SOF stack: Intel's signed DSP firmware
 (`sof-ipc4/wcl/sof-wcl.ri` and a module library), topologies, SoundWire, the CS42L43
 and the two CS35L56 amplifiers with their firmware, tuning files and the calibration
-UEFI variable. Playback needs no DSP: with the controller's processing pipe off, a host
-stream feeds the SoundWire link directly, as SOF's DSPless mode has it, so the speakers
-need A3-A5 alone ([intelaudio/README.md](intelaudio/README.md#without-the-dsp)). Linux's
+UEFI variable. The speakers play through the DSP as Linux plays them, with the same
+firmware, library and topology ([intelaudio/README.md](intelaudio/README.md#the-dsp)),
+which the microphones will need as well. Linux's
 SOF and SoundWire code is "GPL-2.0-only OR BSD-3-Clause" and can be ported; every Cirrus
 driver is GPL-only and must be reimplemented. HDMI/DP audio needs the display driver as
 well.
 
 | Phase | Work | Size |
 |---|---|---|
-| A1 | SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. Not needed for playback; only if DSP processing or the microphones' pipelines are wanted | L |
-| A2 | Topology parsing and pipelines, testable on the build machine against the three topologies. As A1 | L |
+| A1 | Built 2026-12-06, untried: SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox, boots from IMR after powering down with the context saved | L |
+| A2 | Built 2026-12-06, untried on the laptop: topology parsing and the speakers' pipelines, with the link stream decoupled from the host's. The messages for the stream Linux played are checked on the build machine against those it sent. The microphones' topology is not used yet | L |
 | A3 | Built 2026-12-05 and 06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop with wake, one stream. The link's power-up, the manager's start and enumeration have worked on the laptop, in a build that polled | L-XL |
 | A4 | Built 2026-12-05 and 06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check. Its MCU's boot has worked on the laptop | M-L |
 | A5 | Built 2026-12-05, untried: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them | L |
@@ -354,7 +354,7 @@ USB-C adapter on both laptops in the meantime.
 4. **Power**: P2-P4 and S1, in parallel with **G2** and **G4** (own eDP modeset, VRR).
 5. **GPU acceleration** (G5-G7), the longest piece; G5a-G6 work.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
-7. **Sound** (A3-A5), built without the DSP, which A1 would have brought up first.
+7. **Sound** (A1-A5).
 8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
 9. **The touchscreen.**
 
