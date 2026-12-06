@@ -102,13 +102,13 @@ subprocess.run(['toybox', 'echo', 'hello'], capture_output=True)
 subprocess.run(['toybox', 'cat'], input=b'hello', capture_output=True)
 ```
 
-Served descriptors are duplicated before Python closes its copies. Each served
-stream has a separate worker thread so a blocked stdin read cannot prevent stdout
-service. A worker blocked on an unclosed, unwritten pipe may remain detached after
-the child exits; cancellation of those waits is a remaining lifetime limitation.
+The pipes, files and devices `subprocess` gives a child are the child's own, so Python may
+close its copies at once; anything else is served to it by a thread of Python's, as
+[the C library](../../library/README.md#the-c-library) describes.
 
-`threading` uses native threads and futexes. File operations serialize access to the
-shared descriptor table/executor; local pipe waits release that lock. `select` and `poll`
+`threading` uses native threads and futexes. Any thread may use any descriptor, and one
+blocked on a descriptor holds up no other
+([libc descriptors](../../services/files.md#libc-descriptors-and-concurrency)). `select` and `poll`
 wait on descriptor readiness events, and `select.epoll` is a
 [watch set](../../services/files.md#watch-sets), which `selectors.DefaultSelector`
 chooses; see [readiness](../../services/files.md#readiness-and-poll). `asyncio` runs on

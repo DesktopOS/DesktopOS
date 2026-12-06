@@ -169,9 +169,9 @@ and `sntp -d` are the built commands that start children.
   The child is given the same descriptors and working directory as any other.
 - An `xpopen_setup()` callback runs code in the child before it starts its command, which needs a
   copy of the running process. It is refused with an error; no built command passes one.
-- A child is given the standard streams its parent was given, and pipe and pseudoterminal ends
-  and local sockets, as they are. Anything else on descriptors 0 to 2, such as a file, a network
-  connection or `/dev/null`, is served to it by the parent
+- A child is given the standard streams its parent was given, and pipe and pseudoterminal ends,
+  files, devices such as `/dev/null` and local sockets, as they are. Anything else on descriptors
+  0 to 2, such as a network connection, is served to it by the parent
   ([the C library](../../library/README.md#the-c-library)), so it ends when the parent does.
 
 ## Compatibility code

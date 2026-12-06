@@ -279,10 +279,12 @@ private:
 };
 
 // One opened device. Not a terminal, never waits, and has no readiness event, which tells the
-// caller it is always ready.
+// caller it is always ready. A device keeps nothing between calls, so a clone is the same device
+// opened again.
 class DeviceStream : public rpc::Stream::Service {
 public:
-  DeviceStream(const Name &device, bool readOnly) : device_(device), readOnly_(readOnly) {}
+  DeviceStream(Volume &volume, const Name &device, bool readOnly)
+      : volume_(volume), device_(device), readOnly_(readOnly) {}
 
   base::rpc::Handled write(WriteContext context) override {
     if (readOnly_) {
@@ -318,7 +320,10 @@ public:
     co_return;
   }
 
+  base::rpc::Handled clone(CloneContext context) override;
+
 private:
+  Volume &volume_;
   const Name &device_;
   bool readOnly_;
 };
@@ -787,7 +792,13 @@ ChannelHandle Volume::serveDirectory(Source &source, bool restricted) {
 }
 
 ChannelHandle Volume::serveDevice(const Name &device, bool readOnly) {
-  return deviceChannels_.serve(std::make_unique<DeviceStream>(device, readOnly));
+  return deviceChannels_.serve(std::make_unique<DeviceStream>(*this, device, readOnly));
+}
+
+base::rpc::Handled DeviceStream::clone(CloneContext context) {
+  context.handles.stream = base::Channel(volume_.serveDevice(device_, readOnly_));
+  context.reply();
+  co_return;
 }
 
 ChannelHandle Volume::serveFile(Name &file, const std::string &text) {

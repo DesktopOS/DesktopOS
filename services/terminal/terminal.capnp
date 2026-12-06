@@ -3,7 +3,7 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 
 # A byte stream, served to a process as one of its standard streams or opened from a device name:
-# redirected input and output, served files, and /dev devices. A Stream is never a terminal; a
+# redirected input and output its launcher could not give as itself, and /dev devices. A Stream is never a terminal; a
 # terminal is a pseudoterminal's slave end, a ring in shared pages (see
 # user-include/base/pseudoterminal.h and services/terminal.md#pseudoterminals).
 
@@ -23,4 +23,11 @@ interface Stream {
   # changes the bits before answering a call that changed them. No event means a stream that is
   # always ready, such as one over a file.
   readinessEvent @2 () -> (event :UInt32 $Rpc.handle(event));
+
+  # Returns a new channel to the same stream, as File.clone does for a file: how a device's
+  # descriptor is passed to another process, which then speaks to the device's service itself
+  # (services/local-sockets.md#what-can-be-passed). A device (services/files.md#devices) answers
+  # it; a stream that is one reader's or writer's, such as a standard stream served to a child,
+  # fails it.
+  clone @3 () -> (stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream"));
 }

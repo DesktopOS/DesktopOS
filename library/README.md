@@ -64,16 +64,19 @@ rewritten where this system has no POSIX equivalent underneath
   `WIFSIGNALED` (`signalledExitCode` in
   [process.h](../common-include/base/system/process.h)). A
   `dup2` action onto descriptor 0, 1 or 2 chooses that stream: a pipe or pseudoterminal
-  end or a local socket is given to the child itself, and anything else is served to it
-  from this process ([base-cpp/spawn.cpp](base-cpp/spawn.cpp)), blocking as a stream does even when the
+  end, or a descriptor that
+  [passes over a local socket](../services/local-sockets.md#what-can-be-passed), such as a
+  file or `/dev/null`, is given to the child itself, and anything else, such as a network
+  socket or a here-document's bytes, is served to it from this process
+  ([base-cpp/spawn.cpp](base-cpp/spawn.cpp)), blocking as a stream does even when the
   descriptor here is non-blocking. The thread serving it holds a duplicate numbered past the
   descriptor limit (`duplicateHidden` in [base/files.h](../user-include/base/files.h)), so the
   caller may close, reuse or `dup2` over its own numbers meanwhile. Onto a higher number
-  it gives the child that descriptor, if it is one that
-  [passes over a local socket](../services/local-sockets.md#what-can-be-passed): a
-  local socket, a handle descriptor or a regular file, which starts at the position
-  the caller's has and then moves on its own; anything else fails the spawn with
-  `EOPNOTSUPP`. They travel together as one
+  it gives the child that descriptor, if it is one that passes over a local socket;
+  anything else fails the spawn with `EOPNOTSUPP`. A file given either way shares its
+  position with the caller's
+  ([libc descriptors](../services/files.md#libc-descriptors-and-concurrency)). Those
+  that pass over a local socket travel together as one
   [startup handle](loader.md#handles-at-launch), which the child's descriptor table
   places at their numbers when it is first used. A `close` action takes back a higher
   descriptor an earlier `dup2` placed and otherwise does nothing, since no descriptor

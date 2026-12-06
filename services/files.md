@@ -819,8 +819,10 @@ to PosixFs, a read of at most 32 KiB each, and a read is waited for without the 
 lock as a standard stream's is. `stat` reports a character device, `isatty` says no,
 seeking is `ESPIPE`, `mmap` is `ENODEV` and `ftruncate` is `EINVAL`; `O_TRUNC` and
 `O_APPEND` are ignored, so `> /dev/null` works. A device has no readiness event, so
-`poll` finds it always ready. A child given one through `posix_spawn` or a shell
-redirection is served it from the parent's descriptor, as for a file.
+`poll` finds it always ready. Passed to another process, over a
+[local socket](local-sockets.md#what-can-be-passed) or as a child's standard stream by
+`posix_spawn` or a shell redirection, a device is a `Stream` channel of the receiver's own
+(`Stream.clone`), so a child's writes to `/dev/null` go to PosixFs and not through its parent.
 `Directory.setModified` on a device is accepted and kept until PosixFs exits.
 
 ### Settings files
@@ -1095,7 +1097,18 @@ pages, so a reader racing it can see part of it.
 A descriptor can also hold a kernel handle; see [handle descriptors](#handle-descriptors).
 
 Descriptor numbers name open file descriptions, which `open` creates and `dup`
-shares, as POSIX has it. Any thread may use any descriptor, and no lock is held
+shares, as POSIX has it. A file's description passed to another process, over a
+[local socket](local-sockets.md#what-can-be-passed) or to a child by
+[posix_spawn](../library/README.md#the-c-library), becomes a description in each process
+holding it, each on a `File` channel of its own (`File.clone`), which share the position: the
+first pass moves it into a page of its own, which each holder maps and which travels with the
+file as a second handle. So a child given a file as its standard output moves the position its
+parent and the parent's other children use, and a shell's `{ a; b } > file` writes `b`'s output
+after `a`'s, as on Linux, where they hold one description. A read or write takes its bytes from
+the position with an atomic exchange before copying them, so two holders reading or writing at
+once take different bytes, as Linux's position lock has it, and a write that fails gives its
+bytes back unless the position has moved on since. The rest is each holder's own: its locks,
+and whether it wrote anything for closing to write back. Any thread may use any descriptor, and no lock is held
 across a message, a wait or a copy into or out of a file, so a thread blocked on a
 stream, a pipe, a socket, a page fault or a slow service holds up no other
 thread's descriptors. Four kinds of lock divide the state; see `Files` in
@@ -1390,10 +1403,11 @@ process conflict as two processes would.
   and a record lock on the same file conflict, even within one process, as on BSD
   and unlike Linux, which keeps the two kinds apart.
 - Only regular files are locked; anything else is `EINVAL`.
-- A description never reaches another process: a child is given only sockets and
-  handle descriptors above its streams ([posix_spawn](../library/base/mlibc/spawn.cpp)),
-  and a regular file as one of its streams is served to it rather than shared. So a
-  lock a child takes on what it was given is its own, and ends with it.
+- A description passed to another process shares only its position with the
+  sender's ([libc descriptors](#libc-descriptors-and-concurrency)), so a lock the
+  receiver takes, such as a child on the standard output it was given, is its own: it
+  conflicts with the sender's and ends with the receiver, where on Linux the two hold
+  one lock.
 
 `locksDescriptions` in the same suite checks these.
 

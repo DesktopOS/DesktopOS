@@ -50,9 +50,10 @@
 // for children, and what zsh starts its commands with (ports/zsh/launcher.cpp).
 //
 // Children receive channels and rings (see services/loader/loader.capnp) while POSIX callers have
-// descriptors, so a pipe or pseudoterminal end or a local socket passed to a child is given to it
-// as it is, and any other descriptor is served to it as a Stream from this side, which a child
-// never takes for a terminal.
+// descriptors, so a pipe or pseudoterminal end passed to a child is given to it as a ring, one that
+// can pass over a local socket (a local socket, a file, a device or a handle descriptor) as itself,
+// and any other descriptor is served to it as a Stream from this side, which a child never takes
+// for a terminal.
 namespace desktop::base {
 namespace {
 
@@ -71,10 +72,10 @@ bool waitedFor(int descriptor, short events) {
 // Serves one of this process's descriptors to a child as a Stream.
 //
 // Uses the C library's read and write rather than the file table directly, so whatever the
-// descriptor is (a file, a device, one of this process's streams) behaves as it would for this
-// process, except that a non-blocking one is waited on as a blocking one would be: a program may
-// make what it hands a child non-blocking, such as a network socket. A pipe or pseudoterminal end
-// or a local socket is never served: the child is given the end or socket itself.
+// descriptor is (a network socket, a here-document's bytes, an event counter) behaves as it would
+// for this process, except that a non-blocking one is waited on as a blocking one would be: a
+// program may make what it hands a child non-blocking, such as a network socket. Nothing that can
+// be given to the child itself is served.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
   explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
@@ -166,8 +167,8 @@ void serve(base::Channel channel, int descriptor, ProcessHandle process) {
   server.stop();
   base::handleClose(process);
 
-  // This thread's duplicate may be the last descriptor on what it served, such as a file the caller
-  // closed after handing it over, which closing writes back.
+  // This thread's duplicate may be the last descriptor on what it served, such as a network socket
+  // the caller closed after handing it over, which closing ends.
   (void)::close(descriptor);
 }
 
@@ -436,7 +437,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   }
 
   // The descriptors above the streams as they would cross a local socket, sent below with any
-  // stream that is a local socket, together on one channel the child's descriptor table reads them
+  // stream that can cross one, together on one channel the child's descriptor table reads them
   // back from. See localsockets.h.
   std::vector<files::PassedDescriptor> passed;
   std::vector<int> at;
@@ -492,7 +493,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   // -1 passes on what this process's descriptor of the same number is now. Still the stream this
   // process was given, it is passed as a duplicate of that channel, so a child of a program in a
   // Terminal writes to that Terminal and is told it is one; none given, the child has none either.
-  // Anything else, such as a file put there by dup2, is served like a descriptor the caller named.
+  // Anything else, such as a file put there by dup2, goes as a descriptor the caller named does.
   int descriptors[3] = {request.input, request.output, request.error};
   base::Channel handouts[3];
   for (int index = 0; index < 3; ++index) {
@@ -519,10 +520,11 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
   }
 
-  // For each stream that is one of our descriptors, the end or socket itself if it is a pipe or
-  // pseudoterminal end or a local socket, which the child then shares with whoever else holds it,
-  // and polls as it is. Otherwise a channel pair: the far end goes to the child in the launch, and
-  // this end is served once the child exists.
+  // For each stream that is one of our descriptors, the descriptor itself if it can be: a pipe or
+  // pseudoterminal end as its ring, and one that can pass over a local socket as it would, so a
+  // file shares its position with this process. The child then shares it with whoever else holds
+  // it, and reads, writes and polls it as it is. Otherwise a channel pair: the far end goes to the
+  // child in the launch, and this end is served once the child exists.
   RingHandout rings[3];
   base::Channel served[3];
   for (int index = 0; index < 3; ++index) {
@@ -537,11 +539,13 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
       continue;
     }
 
-    files::PassedDescriptor socket;
-    if (!files::passSocket(descriptors[index], socket)) {
-      passed.push_back(std::move(socket));
+    files::PassedDescriptor itself;
+    if (auto error = files::passDescriptor(descriptors[index], itself); !error) {
+      passed.push_back(std::move(itself));
       at.push_back(index);
       continue;
+    } else if (error != EOPNOTSUPP) {
+      return error;
     }
 
     auto pair = base::Channel::create();

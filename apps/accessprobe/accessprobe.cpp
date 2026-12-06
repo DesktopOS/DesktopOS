@@ -45,6 +45,7 @@
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -97,6 +98,10 @@
 //   AccessProbe descriptor <n> <absent>
 //                                writes kDescriptorMessage to descriptor <n>, which posix_spawn
 //                                placed, and checks that <absent> is not open
+//   AccessProbe given <n> file <position> | device
+//                                checks that standard descriptor <n> is a regular file at
+//                                <position>, or a character device, rather than a stream relayed
+//                                to it, and writes kDescriptorMessage to it
 //   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] [--temporary <name>]
 //                      [--memory <bytes>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
@@ -377,6 +382,26 @@ int probeDescriptor(int descriptor, int absent) {
   if ((write(absent, "x", 1) != -1) || (errno != EBADF)) {
     return kFailed;
   }
+  auto wrote = write(descriptor, kDescriptorMessage, sizeof(kDescriptorMessage));
+  return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
+}
+
+// A standard descriptor given as itself: a file, which reports its kind and position as the
+// launcher's descriptor does, or a device. Either takes the write.
+int probeGiven(int descriptor, const char *kind, const char *position) {
+  struct stat status{};
+  if (fstat(descriptor, &status)) {
+    return kFailed;
+  }
+  if (!strcmp(kind, "file")) {
+    if (!S_ISREG(status.st_mode) ||
+        (lseek(descriptor, 0, SEEK_CUR) != static_cast<off_t>(strtoull(position, nullptr, 10)))) {
+      return kFailed;
+    }
+  } else if (strcmp(kind, "device") || !S_ISCHR(status.st_mode)) {
+    return kFailed;
+  }
+
   auto wrote = write(descriptor, kDescriptorMessage, sizeof(kDescriptorMessage));
   return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
 }
@@ -1333,6 +1358,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 4) && !strcmp(argv[1], "descriptor")) {
     return probeDescriptor(atoi(argv[2]), atoi(argv[3]));
+  }
+  if (((argc == 4) || (argc == 5)) && !strcmp(argv[1], "given")) {
+    return probeGiven(atoi(argv[2]), argv[3], (argc == 5) ? argv[4] : "0");
   }
   if ((argc >= 3) && !strcmp(argv[1], "launch")) {
     int next = 2;

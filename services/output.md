@@ -11,7 +11,7 @@ kernel diagnostics ------------------------> debug port --> kernel log ring --> 
                                                                                 \--> logview stdout
 service/driver logs --> Logger -------------> debug port
 application stdout --> descriptor --> pseudoterminal --> Terminal window --> Compositor --> Display
-                                  \--> Stream or pipe, when redirected
+                                  \--> file, pipe or Stream, when redirected
                                   \--> debug port, with no stream (services, windowed applications)
 ```
 
@@ -221,19 +221,24 @@ again.
 ## Standard streams
 
 A process's standard streams are each a [Stream](terminal/terminal.capnp) channel, a ring in
-shared pages, or nothing. Descriptors 0, 1 and 2 are ordinary entries in
-`library/base-cpp/files.cpp`; `dup2` can replace them with files or other streams.
+shared pages, a descriptor its launcher passed it, such as a file, or nothing. Descriptors 0, 1
+and 2 are ordinary entries in `library/base-cpp/files.cpp`; `dup2` can replace them with files or
+other streams.
 
 - A terminal is the slave end of a [pseudoterminal](terminal.md#pseudoterminals), a ring the
   C library reads and writes itself, as it does one end of a [pipe](files.md#pipes). The Loader
   passes either as the pages and the end's event through the auxiliary vector, and the C library
   makes that descriptor.
-- A Stream is bytes served by another process: a redirected file, a device, or a test's capture.
-  It rejects seeking with `ESPIPE` and is never a terminal, so asking costs no message.
+- A Stream is bytes served by another process: a redirected descriptor its launcher could not
+  pass, such as a here-document's, or a test's capture. It rejects seeking with `ESPIPE` and is
+  never a terminal, so asking costs no message.
 
-Launchers forward the channels they were given, give pipe and pseudoterminal ends as they are,
-and serve other redirected descriptors as streams to their children; `spawn` and `posix_spawn`
-pass a descriptor that is still the stream the caller was given as a duplicate of that channel.
+Launchers forward the channels they were given, give pipe and pseudoterminal ends and whatever
+[passes over a local socket](local-sockets.md#what-can-be-passed), files and devices among them,
+as they are, and serve any other redirected descriptor as a stream to their children; `spawn` and
+`posix_spawn` pass a descriptor that is still the stream the caller was given as a duplicate of
+that channel. A file given as itself shares its position with the launcher
+([libc descriptors](files.md#libc-descriptors-and-concurrency)).
 See the [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
 A terminal belongs to the program a Terminal started and to whatever that program

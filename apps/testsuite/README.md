@@ -87,7 +87,10 @@ bundle that declares it. See [loader.md](../../library/loader.md#declared-use) a
 [Launch tests](launch.cpp) also start AccessProbe. `useLaunchHandles` gives it a
 channel and an event under chosen identifiers, which it takes once each and uses,
 checks the lists the Loader refuses, and places a local socket at descriptor 5 with
-`posix_spawn`, directly and by way of a number a later action closes. `useRestrictedLaunch` starts it restricted: it
+`posix_spawn`, directly and by way of a number a later action closes. It gives it a file and
+`/dev/null` as standard streams, which it finds are a file at the suite's position and a device,
+and checks that a here-document's bytes served to `cat` reach it after the suite reuses the
+number they had. `useRestrictedLaunch` starts it restricted: it
 opens exactly what it was given, baseline services included, a restriction asking for
 more than its manifest is refused, and the probe's own launches of itself, with and
 without a restriction, get no more than it has. See

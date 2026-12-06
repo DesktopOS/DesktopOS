@@ -153,7 +153,7 @@ struct WalkStart {
   std::string path;
 };
 
-// One open file: its pageset, where it is mapped, and the read position.
+// One open file: its pageset, where it is mapped, and the position.
 struct FileDescription {
   base::Pageset pages;
   base::Vmar reservation;
@@ -197,8 +197,20 @@ struct FileDescription {
   // every file, each a window onto it.
   uint64_t window = 0;
   uint64_t size = 0;
-  uint64_t position = 0;
   uint64_t device = 0;
+
+  // The position: `ownPosition` until the description is first passed to another process, and
+  // from then on a word in `positionPages`, which every process holding the description maps, so
+  // that a child given the file as its standard output moves the position this process and its
+  // other children use, as processes sharing one open file description do on Linux. Another
+  // process moves it without this lock, so it is read and moved atomically: a read or write takes
+  // its bytes from the position before copying them (Files::read and Files::write), so one sharing
+  // the description from another process at once goes on from after them. The pointer changes
+  // only under the lock.
+  std::atomic<uint64_t> ownPosition{0};
+  std::atomic<uint64_t> *position = &ownPosition;
+  base::Pageset positionPages;
+  base::Vmar positionMapping;
 
   // Metadata map() returned with the pages, kept so fstat() on an open descriptor needs no second
   // message (which is why File.map returns it). `mode` is the permission bits; see
@@ -481,15 +493,16 @@ public:
   int passDescriptor(int descriptor, PassedDescriptor &into);
   int placePassed(PassedDescriptor &&passed, int *descriptor);
 
-  // passDescriptor for a local socket alone, EOPNOTSUPP for any other descriptor.
-  int passSocket(int descriptor, PassedDescriptor &into);
+  // The pageset a file description's position is kept in once it is shared, as a new handle for
+  // another process: made, with the position moved into it, the first time the description is
+  // passed. Returns an errno.
+  int sharePosition(FileDescription &file, Handle *into);
 
   // A passed descriptor's open file description, not yet placed.
   int openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &opened);
 
   // Places the descriptors posix_spawn gave this process, each at its own number: those above
-  // standard error, and local sockets given as standard streams. See writeSpawned in
-  // localsockets.h.
+  // standard error, and those given as standard streams. See writeSpawned in localsockets.h.
   void adoptSpawned();
   int setStatusFlags(int descriptor, int flags);
   int lock(int descriptor, struct flock *request, bool wait);
@@ -522,8 +535,8 @@ private:
   // far end has gone.
   base::rpc::Client *transportFor(int stream);
 
-  // Whether a standard descriptor given as a stream counts as a terminal: only one given no
-  // stream, which writes to the debug port, a serial console. A Stream is never a terminal; a
+  // Whether a standard descriptor given as a stream counts as a terminal: only one given nothing,
+  // which writes to the debug port, a serial console. A Stream is never a terminal; a
   // terminal is a pseudoterminal's slave end.
   bool isTerminal(int stream);
 
@@ -751,6 +764,11 @@ private:
 
   Stream streams_[kStandardStreams];
 
+  // The standard streams this process was given as something other than a Stream channel: a ring,
+  // or a descriptor posix_spawn passed. Set as the table is built and never changed. Such a stream
+  // was given, so it is not the debug port that one given nothing writes to (isTerminal).
+  bool givenOtherwise_[kStandardStreams] = {};
+
   // The slave end of the pseudoterminal this process was given as a standard stream, if any: its
   // terminal, which /dev/tty opens. There are no sessions, so it is the first standard stream that
   // is one, set as the table is built and never changed.
@@ -817,6 +835,7 @@ Files::Files() {
       } else {
         entry->pipe = PipeEnd::adopt(std::move(pages), std::move(event));
       }
+      givenOtherwise_[stream] = entry->terminal || entry->pipe;
     }
     if (entry->terminal) {
       entry->flags = O_RDWR;
@@ -1822,7 +1841,7 @@ int Files::openAt(int directory, const char *path, int flags, uint16_t mode, int
   }
 
   if (flags & O_APPEND) {
-    file->position = file->size;
+    file->position->store(file->size);
   }
 
   opened->file = std::move(file);
@@ -2087,12 +2106,18 @@ int Files::streamOf(int descriptor) {
   return entry ? entry->stream : -1;
 }
 
+// How many of `count` bytes from `offset` the file holds: fewer at its end, and none past it. The
+// file's lock must be held.
+size_t within(const FileDescription &file, size_t count, uint64_t offset) {
+  auto left = (offset < file.size) ? file.size - offset : 0;
+  return (count < left) ? count : static_cast<size_t>(left);
+}
+
 // Reading a file is just this: the pages are mapped, and touching one not yet present faults to the
 // file system, holding up only this description. The file's lock must be held. Returns how many
-// bytes were copied: fewer than `count` at the end of the file, and none past it.
+// bytes were copied, as within() counts them.
 size_t load(const FileDescription &file, void *buffer, size_t count, uint64_t offset) {
-  auto left = (offset < file.size) ? file.size - offset : 0;
-  auto moved = (count < left) ? count : static_cast<size_t>(left);
+  auto moved = within(file, count, offset);
   if (moved) {
     memcpy(buffer, file.at + offset, moved);
   }
@@ -2204,15 +2229,25 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   }
   auto &file = *entry->file;
 
-  // With the published page, every read looks, since it costs a load: a file another description
-  // shortened reads to its new end. Without it, only a read past the end asks.
   std::lock_guard held(file.lock);
-  if (file.state || (file.position + count > file.size)) {
-    refresh(file);
+  auto at = file.position->load();
+  size_t moved = 0;
+  for (;;) {
+    // With the published page, every read looks, since it costs a load: a file another description
+    // shortened reads to its new end. Without it, only a read past the end asks.
+    if (file.state || (at + count > file.size)) {
+      refresh(file);
+    }
+
+    // The bytes are taken from the position before they are copied, so a process reading the same
+    // description at once reads on from after them rather than reading them too.
+    moved = within(file, count, at);
+    if (!moved || file.position->compare_exchange_weak(at, at + moved)) {
+      break;
+    }
   }
-  auto moved = load(file, buffer, count, file.position);
-  file.position += moved;
-  *transferred = static_cast<long>(moved);
+
+  *transferred = static_cast<long>(load(file, buffer, moved, at));
   return 0;
 }
 
@@ -2277,12 +2312,22 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
     // O_APPEND writes at the end of the file rather than at this descriptor's position. The file
     // system finds the end and allocates the bytes there in one step, so appends from other
-    // descriptions, in this process or another, never land on the same bytes.
-    auto at = file.position;
-    if (auto error = store(file, buffer, count, at, (entry->flags & O_APPEND) != 0)) {
+    // descriptions, in this process or another, never land on the same bytes. Any other write takes
+    // its bytes from the position before copying them, so one from a process sharing the
+    // description goes after them, and gives them back if it fails, unless the position has moved
+    // on since.
+    auto append = (entry->flags & O_APPEND) != 0;
+    uint64_t at = append ? 0 : file.position->fetch_add(count);
+    if (auto error = store(file, buffer, count, at, append)) {
+      if (!append) {
+        auto taken = at + count;
+        (void)file.position->compare_exchange_strong(taken, at);
+      }
       return error;
     }
-    file.position = at + count;
+    if (append) {
+      file.position->store(at + count);
+    }
     *transferred = static_cast<long>(count);
     return 0;
   }
@@ -2580,31 +2625,28 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
   auto &file = *entry->file;
   std::lock_guard held(file.lock);
-
-  int64_t from = 0;
-  switch (whence) {
-  case SEEK_SET:
-    from = 0;
-    break;
-  case SEEK_CUR:
-    from = static_cast<int64_t>(file.position);
-    break;
-  case SEEK_END:
+  if ((whence != SEEK_SET) && (whence != SEEK_CUR) && (whence != SEEK_END)) {
+    return EINVAL;
+  }
+  if (whence == SEEK_END) {
     refresh(file);
-    from = static_cast<int64_t>(file.size);
-    break;
-  default:
-    return EINVAL;
   }
 
-  auto reached = from + offset;
-  if (reached < 0) {
-    return EINVAL;
-  }
+  // SEEK_CUR moves on from the position as it is when it moves, which a process sharing the
+  // description may have moved meanwhile. Seeking past the end is allowed, as everywhere: reads
+  // there return nothing, and nothing is written that would create a hole.
+  auto current = file.position->load();
+  int64_t reached = 0;
+  do {
+    auto from = (whence == SEEK_SET)   ? 0
+                : (whence == SEEK_CUR) ? static_cast<int64_t>(current)
+                                       : static_cast<int64_t>(file.size);
+    reached = from + offset;
+    if (reached < 0) {
+      return EINVAL;
+    }
+  } while (!file.position->compare_exchange_weak(current, static_cast<uint64_t>(reached)));
 
-  // Seeking past the end is allowed, as everywhere: reads there return nothing, and nothing is
-  // written that would create a hole.
-  file.position = static_cast<uint64_t>(reached);
   *position = reached;
   return 0;
 }
@@ -3168,7 +3210,7 @@ int Files::lockRange(FileDescription &file, const struct flock &request, uint64_
     if (request.l_whence == SEEK_END) {
       refresh(file);
     }
-    from = static_cast<int64_t>((request.l_whence == SEEK_END) ? file.size : file.position);
+    from = static_cast<int64_t>((request.l_whence == SEEK_END) ? file.size : file.position->load());
   } else if (request.l_whence != SEEK_SET) {
     return EINVAL;
   }
@@ -4613,8 +4655,41 @@ int Files::connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t 
   }
 }
 
-// Local sockets, handle descriptors and regular files can be passed; each travels as one handle at
-// most. Anything else is refused rather than sent as something it is not. See
+// What a pageset holding a description's position allows the processes it is passed to: mapping it
+// to read and write, and passing it on.
+constexpr auto kPositionRights = PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                                 PagesetRights::kObserve | PagesetRights::kRead |
+                                 PagesetRights::kWrite;
+
+int Files::sharePosition(FileDescription &file, Handle *into) {
+  std::lock_guard held(file.lock);
+  if (!file.positionPages.valid()) {
+    try {
+      auto pages = base::PagesetRef::create(kPageSize);
+      pages.alloc(0, kPageSize);
+      auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+      auto *at =
+          reinterpret_cast<void *>(mapping.map(pages, kPageSize, MemoryPermissions::kReadWrite,
+                                               MemoryCache::kWriteBack, 0, mapping.start()));
+      file.position = new (at) std::atomic<uint64_t>(file.ownPosition.load());
+      file.positionPages = std::move(pages);
+      file.positionMapping = std::move(mapping);
+    } catch (...) {
+      return ENOMEM;
+    }
+  }
+
+  PagesetHandle duplicate;
+  if (base::handleDuplicate(file.positionPages.handle(), kPositionRights, &duplicate) !=
+      SystemCallError::kSuccess) {
+    return ENOMEM;
+  }
+  *into = duplicate;
+  return 0;
+}
+
+// Local sockets, handle descriptors, regular files and devices can be passed; each travels as the
+// handles that carry it. Anything else is refused rather than sent as something it is not. See
 // services/local-sockets.md#what-can-be-passed.
 int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   auto entry = find(descriptor);
@@ -4626,20 +4701,40 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   }
   if (entry->file && entry->file->transport) {
     // A channel of the receiver's own, since the file system holds what a channel allocated and
-    // locked for that channel alone. The position goes as it is now, and is the receiver's own
-    // from then on.
+    // locked for that channel alone, and the position, which the receiver shares.
     auto &file = *entry->file;
     rpc::File::Client client(*file.transport);
     auto cloned = client.cloneRequest().send().wait();
     if (!cloned.ok()) {
-      return (cloned.status() == SystemCallError::kNoCall) ? EOPNOTSUPP : EIO;
+      return ((cloned.status() == SystemCallError::kNoCall) ||
+              (cloned.status() == SystemCallError::kNotFound))
+                 ? EOPNOTSUPP
+                 : EIO;
     }
     into.kind = PassedDescriptor::Kind::kFile;
     into.handle = cloned.handles.file.release();
     into.flags = static_cast<uint32_t>(entry->flags & (O_ACCMODE | O_APPEND));
     into.device = file.device;
-    std::lock_guard held(file.lock);
-    into.position = file.position;
+    return sharePosition(file, &into.position);
+  }
+  if (entry->device) {
+    // A channel of the receiver's own too: one shared by two processes could take the other's
+    // replies, since each numbers its own calls.
+    auto &device = *entry->device;
+    auto cloned = device.client->cloneRequest().send().wait();
+    if (!cloned.ok()) {
+      return ((cloned.status() == SystemCallError::kNoCall) ||
+              (cloned.status() == SystemCallError::kNotFound))
+                 ? EOPNOTSUPP
+                 : EIO;
+    }
+    into.kind = PassedDescriptor::Kind::kDevice;
+    into.handle = cloned.handles.stream.release();
+    into.flags = static_cast<uint32_t>(entry->flags & O_ACCMODE);
+    into.device = device.device;
+    into.inode = device.inode;
+    into.modified = device.modified;
+    into.mode = device.mode;
     return 0;
   }
   if (entry->handle) {
@@ -4656,14 +4751,6 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   return EOPNOTSUPP;
 }
 
-int Files::passSocket(int descriptor, PassedDescriptor &into) {
-  auto entry = find(descriptor);
-  if (!entry) {
-    return EBADF;
-  }
-  return entry->local ? entry->local->pass(into) : EOPNOTSUPP;
-}
-
 int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
   std::shared_ptr<OpenFile> opened;
   if (auto error = openPassed(std::move(passed), opened)) {
@@ -4674,7 +4761,8 @@ int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
 
 int Files::openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &opened) {
   if (passed.kind == PassedDescriptor::Kind::kFile) {
-    if (!passed.handle.isValid() || (passed.object != ObjectType::kChannel)) {
+    if (!passed.handle.isValid() || (passed.object != ObjectType::kChannel) ||
+        !passed.position.isValid() || (passed.positionObject != ObjectType::kPageset)) {
       return EINVAL;
     }
     auto flags = static_cast<int>(passed.flags);
@@ -4684,12 +4772,50 @@ int Files::openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &open
             mapFile(base::Channel(ChannelHandle(static_cast<uint64_t>(passed.release()))), *file)) {
       return error;
     }
-    file->position = passed.position;
     file->device = passed.device;
+
+    // The sender's position, shared from here on. The pages are checked to hold it before they are
+    // mapped: a smaller pageset would fault on the first read.
+    base::Pageset pages{PagesetHandle(static_cast<uint64_t>(passed.releasePosition()))};
+    ObjectInfo about{};
+    if ((base::objectInfo(pages.handle(), &about) != SystemCallError::kSuccess) ||
+        (about.pageset.size < kPageSize)) {
+      return EINVAL;
+    }
+    try {
+      auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+      file->position = reinterpret_cast<std::atomic<uint64_t> *>(
+          mapping.map(pages, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+                      mapping.start()));
+      file->positionPages = std::move(pages);
+      file->positionMapping = std::move(mapping);
+    } catch (...) {
+      return ENOMEM;
+    }
 
     opened = std::make_shared<OpenFile>();
     opened->flags = flags;
     opened->file = std::move(file);
+    return 0;
+  }
+
+  if (passed.kind == PassedDescriptor::Kind::kDevice) {
+    if (!passed.handle.isValid() || (passed.object != ObjectType::kChannel)) {
+      return EINVAL;
+    }
+    auto device = std::make_shared<DeviceDescription>();
+    device->transport = std::make_unique<base::rpc::Client>(
+        base::Channel(ChannelHandle(static_cast<uint64_t>(passed.release()))),
+        rpc::Stream::kInterfaceId);
+    device->client = std::make_unique<rpc::Stream::Client>(*device->transport);
+    device->device = passed.device;
+    device->modified = passed.modified;
+    device->inode = passed.inode;
+    device->mode = passed.mode;
+
+    opened = std::make_shared<OpenFile>();
+    opened->flags = static_cast<int>(passed.flags & O_ACCMODE);
+    opened->device = std::move(device);
     return 0;
   }
 
@@ -4740,7 +4866,7 @@ void Files::adoptSpawned() {
   (void)readSpawned(channel, passed, at);
   (void)base::handleClose(channel);
 
-  // One at 0, 1 or 2 is a local socket given as that stream, for which spawn sends no channel, and
+  // One at 0, 1 or 2 is a descriptor given as that stream, for which spawn sends no channel, and
   // replaces the stream's entry. Any other replaces nothing.
   for (size_t index = 0; index < passed.size(); ++index) {
     auto descriptor = at[index];
@@ -4759,6 +4885,9 @@ void Files::adoptSpawned() {
     }
     ++opened->slots;
     descriptors_[place] = std::move(opened);
+    if (standard) {
+      givenOtherwise_[place] = true;
+    }
   }
 }
 
@@ -4771,7 +4900,7 @@ bool Files::isTerminal(int stream) {
   // yes keeps stdio's output line buffered there, so a program that fails still leaves its last
   // lines. Asking nothing matters too: the C library asks before flushing at exit, when a message
   // to whatever serves the stream could wait on a process that is itself waiting.
-  return !givenChannelFor(stream).isValid();
+  return !givenOtherwise_[stream] && !givenChannelFor(stream).isValid();
 }
 
 int Files::terminalStream() {
@@ -5527,10 +5656,6 @@ int readableBytes(int descriptor, int *bytes) {
 
 int passDescriptor(int descriptor, PassedDescriptor &into) {
   return files().passDescriptor(descriptor, into);
-}
-
-int passSocket(int descriptor, PassedDescriptor &into) {
-  return files().passSocket(descriptor, into);
 }
 
 int placePassed(PassedDescriptor &&passed, int *descriptor) {

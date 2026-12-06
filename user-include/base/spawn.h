@@ -66,8 +66,8 @@ struct SpawnRestriction {
 // This is the Loader's launch (services/loader/loader.capnp) with one translation for POSIX
 // callers: the Loader gives a child channels and pipe ends, while a caller here has descriptors.
 // Each stream below is either one of this process's descriptors, given to the child as itself if it
-// is a pipe or pseudoterminal end or a local socket and served to it otherwise, or -1 to pass on
-// this process's own stream.
+// is a pipe or pseudoterminal end or passes over a local socket, and served to it otherwise, or -1
+// to pass on this process's own stream.
 //
 // It is not fork() and cannot become one: the child is never a copy of the caller, so there is no
 // pre-exec hook, no shared memory, and no descriptor beyond these three that the request does not
@@ -105,9 +105,9 @@ struct SpawnRequest {
 
   // Descriptors given to the child above standard error, each a duplicate of `from` at `to`, of
   // the kinds SCM_RIGHTS passes (services/local-sockets.md#what-can-be-passed): a local socket, a
-  // handle descriptor or a regular file. The child shares the socket's connection, the handle or
-  // the file, and keeps its own flags and, for a file, its own position, starting where this
-  // process's was. They travel together as one startup handle (kDescriptorsStartupHandle).
+  // handle descriptor, a regular file or a device. The child shares the socket's connection, the
+  // handle, the device or the file and its position, and keeps its own flags. They travel together,
+  // with any stream given as itself, as one startup handle (kDescriptorsStartupHandle).
   const SpawnDescriptor *descriptors = nullptr;
   size_t descriptorCount = 0;
 
@@ -126,19 +126,23 @@ struct SpawnRequest {
 // Starts the program. `id` receives the child's process ID, which waitFor takes and POSIX calls a
 // pid.
 //
-// A pipe or pseudoterminal end or a local socket is the child's to read, write and poll directly,
-// and this process is not involved once the child has it. Each other descriptor, such as a file, is
+// A pipe or pseudoterminal end, and a descriptor that passes over a local socket
+// (services/local-sockets.md#what-can-be-passed), is the child's to read, write and poll directly,
+// and this process is not involved once the child has it. A regular file given so shares its
+// position with this process, as a forked child's would, so a shell's `{ a; b } > file` writes b's
+// output after a's. Each other descriptor, such as a network socket or a here-document's bytes, is
 // relayed by a thread in this process, one per stream, for as long as the child holds it. One each
 // rather than one shared: if the child's standard input were a stream nobody had written to, a
 // shared thread blocked reading it would leave standard output unserviced, a deadlock. A child
 // polling a relayed stream sees the descriptor's readiness event, or always ready for one with
-// none, such as a file.
+// none.
 //
 // Returns zero or an errno: ENOENT if the Loader cannot resolve the name or start what it names,
 // EACCES if this process may not start programs or the restriction asks for more than the child may
-// have, EOPNOTSUPP for a descriptor that cannot be given, EBADF for one that is not open, EINVAL
-// for handles it refuses, E2BIG for a request too large for one message, and what
-// resolving the directory failed with (ENOENT, ENOTDIR) if it cannot.
+// have, EOPNOTSUPP for a descriptor that cannot be given, EBADF for one that is not open, EIO if
+// the service behind a file or device given as itself would not open it again for the child,
+// EINVAL for handles it refuses, E2BIG for a request too large for one message, and what resolving
+// the directory failed with (ENOENT, ENOTDIR) if it cannot.
 Export int spawn(const SpawnRequest &request, uint64_t *id);
 
 // waitpid(). `block` false is WNOHANG.

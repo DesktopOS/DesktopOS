@@ -81,14 +81,15 @@ and the next record's size for the others.
 ## Passing descriptors
 
 `sendmsg` with an `SCM_RIGHTS` control message passes up to 64 descriptors in one call,
-the kernel's limit on handles in a message. Each travels as a new handle of its own, so
-the sender keeps its descriptor and the two then share what it refers to.
+the kernel's limit on handles in a message, and fewer with files among them, since a file
+takes two (`ETOOMANYREFS` past that). Each travels as new handles of its own, so the sender
+keeps its descriptor and the two then share what it refers to.
 
 ### Messages
 
 A message carrying descriptors begins with a header giving their count and one record
-per descriptor (its kind, its socket type and how many handles it took), followed by
-the bytes. Every other message is bytes only. The kernel tells a reader which is which:
+per descriptor (its kind, its socket type, how many handles it took, and a file's or
+device's flags and what `fstat` reports of a device), followed by the bytes. Every other message is bytes only. The kernel tells a reader which is which:
 only a message carrying descriptors has handles, and a read offering no room for
 handles is refused one with `kBufferTooSmall`, so the reader takes it whole into a
 buffer of its own and copies its bytes on. See `PassedHeader` in
@@ -113,29 +114,27 @@ Those the control buffer has no room for are closed and `MSG_CTRUNC` is set.
 | A listening local socket | A duplicate of the channel its connections arrive on |
 | An unconnected local socket | Nothing: the receiver gets a new unconnected socket of the same type |
 | A handle descriptor ([`wrapHandle`](files.md#handle-descriptors)) | A duplicate of its handle, with its rights |
-| A regular file | A new `File` channel on it (`File.clone` in [filesystem.capnp](filesystem.capnp)), with its access mode, `O_APPEND` and position |
+| A regular file | A new `File` channel on it (`File.clone` in [filesystem.capnp](filesystem.capnp)) and the page holding its position, with its access mode and `O_APPEND` |
+| A device ([`/dev`](files.md#devices)) | A new `Stream` channel to it (`Stream.clone` in [terminal.capnp](terminal/terminal.capnp)), with its access mode and what `fstat` reports of it |
 
 A passed file is a description of the receiver's own, on its own channel to the file
 system, which allows what the sender's did: a file opened for reading cannot be written
-through it. It starts at the position the sender's had when it was sent and moves on
-its own from there, where Linux's sender and receiver share one open file description
-and its offset. Its byte-range locks are its own too. Its bytes and length are the
-file's, shared with every other description, as [files](files.md#libc-descriptors-and-concurrency)
-describes.
+through it. It shares the sender's position, as Linux's sender and receiver share one open
+file description and its offset; see [libc descriptors](files.md#libc-descriptors-and-concurrency).
+Its byte-range and whole-file locks are its own. Its bytes and length are the file's, shared
+with every other description. A passed device is the device opened again: `/dev`'s devices
+keep nothing between calls.
 
 Anything else fails with `EOPNOTSUPP` and sends nothing: directories, pipes,
-network sockets, devices, standard streams and watch sets. A pipe end is two handles,
-its pages and its event (see [pipes](files.md#pipes)), where a passed descriptor
-carries at most one. A socket bound but not yet listening is refused too.
+network sockets, standard streams, memory descriptors such as a here-document's, event
+counters and watch sets. A socket bound but not yet listening is refused too.
 
 The same descriptors can be given to a child at a chosen number above standard error
-with `posix_spawn`'s `dup2` action, which sends them together, framed the same way,
-on a channel the child is given at its start
-([the C library](../library/README.md#the-c-library)). A local socket given as a
-child's standard input, output or error travels on that channel too, so the child
-reads, writes and polls the socket itself; a file or device there is still relayed
-by a thread in the parent, which keeps its position shared with the parent
-(`base::spawn` in [spawn.h](../user-include/base/spawn.h)).
+with `posix_spawn`'s `dup2` action, or as its standard input, output or error, which sends
+them together, framed the same way, on a channel the child is given at its start
+([the C library](../library/README.md#the-c-library)). The child then reads, writes and polls
+what it was given itself, with no process between it and the file system, the device's
+service or the socket's peer (`base::spawn` in [spawn.h](../user-include/base/spawn.h)).
 
 A passed socket shares the channel end with the sender's, and with it the
 [shutdown](#connections) bits, but what the C library keeps beside it is per process:
@@ -236,8 +235,9 @@ pieces, nonblocking calls, readiness through `poll()` and an edge-triggered epol
 shutting down and closing, a shutdown waking a receive and a `poll()` already
 waiting on another thread, truncated records, passing sockets and handle descriptors
 with their bytes, a pageset passed as one and mapped on both sides, read-only where its
-handle is, a control buffer too small for them, refusing a pipe, files passed with
-their positions, access modes and `O_APPEND`, refusing a directory, and a named
+handle is, a control buffer too small for them, refusing a pipe, files passed sharing
+their positions, with their access modes and `O_APPEND`, `/dev/null` passed as a device,
+refusing a directory, and a named
 socket in `/tmp`: its errors, `stat()`, connecting, accepting, and removing its name.
 A child TestSuite connects to a name the suite listens on and writes through a socket
 passed to it. `useChannelReceive` in [testsuite.cpp](../apps/testsuite/testsuite.cpp)

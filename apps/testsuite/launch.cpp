@@ -5,6 +5,7 @@
  **********************************************************/
 #include <base/channel.h>
 #include <base/event.h>
+#include <base/files.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -176,8 +177,8 @@ int spawnProbe(posix_spawn_file_actions_t &actions, std::vector<const char *> ar
 }
 
 // A local socket placed above standard error reaches the child at that number, by itself or by way
-// of another number that a later action closes, a file does with its position, and a descriptor
-// that cannot travel as a handle fails the spawn.
+// of another number that a later action closes, a file does sharing its position, and a descriptor
+// that cannot be passed fails the spawn.
 void placed(Checks &checks) {
   int sockets[2] = {-1, -1};
   if (!checks.expect(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), "socketpair failed")) {
@@ -210,7 +211,8 @@ void placed(Checks &checks) {
   }
   posix_spawn_file_actions_destroy(&actions);
 
-  // A file arrives at the position this process had it at, which the child writes from.
+  // A file arrives at the position this process had it at, which the child writes from, and the
+  // child's write moves this process's position too.
   constexpr const char *kPlacedFile = "/tmp/launch-placed";
   auto file = open(kPlacedFile, O_RDWR | O_CREAT | O_TRUNC, 0644);
   posix_spawn_file_actions_init(&actions);
@@ -221,11 +223,13 @@ void placed(Checks &checks) {
                     (pread(file, written, sizeof(written), 0) == 13) &&
                     !memcmp(written, "abdescriptor", 13),
                 "a file placed at 5 did not reach the child at this process's position");
+  checks.expect(lseek(file, 0, SEEK_CUR) == 13,
+                "a file placed at 5 did not share its position with the child");
   posix_spawn_file_actions_destroy(&actions);
   close(file);
   (void)unlink(kPlacedFile);
 
-  // A pipe's end is two handles, which no descriptor carries.
+  // A pipe's end is not passed as a descriptor.
   int ends[2] = {-1, -1};
   posix_spawn_file_actions_init(&actions);
   checks.expect(!pipe(ends), "pipe failed");
@@ -240,22 +244,89 @@ void placed(Checks &checks) {
   close(sockets[1]);
 }
 
-// A file given as a child's standard output is relayed by a thread of this process holding its own
-// duplicate, which takes no number this process could reuse: the lowest free one stays free, and
-// putting something else there, as a shell's `exec 3>&1` might, leaves the child's output going
-// to the file.
+// Starts AccessProbe with `arguments` and the standard streams given, and waits for it. Its exit
+// code, or -1 if it could not be started.
+int withStreams(std::vector<const char *> arguments, int input, int output) {
+  arguments.insert(arguments.begin(), kProbe);
+  const char *environment[] = {nullptr};
+  base::SpawnRequest request;
+  request.name = kProbe;
+  request.arguments = arguments.data();
+  request.argumentCount = arguments.size();
+  request.environment = environment;
+  request.input = input;
+  request.output = output;
+
+  uint64_t child = 0;
+  uint64_t ended = 0;
+  int status = 0;
+  if (base::spawn(request, &child) || base::waitFor(child, true, &ended, &status) ||
+      !WIFEXITED(status)) {
+    return -1;
+  }
+  return WEXITSTATUS(status);
+}
+
+// A file or device given as a child's standard stream is the child's own descriptor, not a stream
+// this process relays: a file shares its position with this process, so children given it one
+// after another write one after another, as a shell's `{ a; b } > file` needs.
+void givenItself(Checks &checks) {
+  constexpr const char *kGivenFile = "/tmp/launch-given";
+  auto file = open(kGivenFile, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  if (!checks.expect((file >= 0) && (write(file, "ab", 2) == 2), "the given file was not made")) {
+    return;
+  }
+
+  // The probe's message and its terminating zero.
+  constexpr off_t kMessage = 11;
+  checks.expect(withStreams({"given", "1", "file", "2"}, -1, file) == kAllowed,
+                "a file given as standard output was not a file at this process's position");
+  checks.expect(withStreams({"given", "1", "file", "13"}, -1, file) == kAllowed,
+                "a second child's standard output did not start where the first child's ended");
+  char written[32] = {};
+  checks.expect((lseek(file, 0, SEEK_CUR) == 2 + 2 * kMessage) &&
+                    (pread(file, written, sizeof(written), 0) == 2 + 2 * kMessage) &&
+                    !memcmp(written, "abdescriptor", 12) &&
+                    !memcmp(written + 2 + kMessage, "descriptor", 10),
+                "the children's output did not follow this process's in the file");
+
+  // Read as input too: the child reads on from where this process stopped.
+  checks.expect((lseek(file, 2, SEEK_SET) == 2) &&
+                    (withStreams({"given", "0", "file", "2"}, file, -1) == kAllowed),
+                "a file given as standard input was not a file at this process's position");
+  close(file);
+  (void)unlink(kGivenFile);
+
+  auto null = open("/dev/null", O_WRONLY);
+  checks.expect((null >= 0) && (withStreams({"given", "1", "device"}, -1, null) == kAllowed),
+                "/dev/null given as standard output was not a device");
+  if (null >= 0) {
+    close(null);
+  }
+}
+
+// A descriptor that cannot be given as itself, such as a here-document's bytes, is relayed by a
+// thread of this process holding its own duplicate, which takes no number this process could
+// reuse: the lowest free one stays free, and putting something else there, as a shell's
+// `exec 3>&1` might, leaves the child reading what it was given.
 void relayed(Checks &checks) {
-  constexpr const char *kRelayedFile = "/tmp/launch-relayed";
-  auto file = open(kRelayedFile, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  // More than a pipe holds, so cat is still reading its input when the numbers are looked at.
+  std::string bytes(128 * 1024, 'r');
+  for (size_t index = 0; index < bytes.size(); index += 4096) {
+    bytes[index] = static_cast<char>('a' + (index / 4096) % 26);
+  }
+  const auto *files = base::fileOperations();
+  int input = -1;
   int ends[2] = {-1, -1};
-  if (!checks.expect((file >= 0) && !pipe(ends), "the relayed file or its pipe was not made")) {
+  if (!checks.expect(files && files->openMemory &&
+                         !files->openMemory(bytes.data(), bytes.size(), &input) && !pipe(ends),
+                     "the relayed bytes or the pipe for them was not made")) {
     return;
   }
 
   auto lowest = dup(0);
   close(lowest);
 
-  // cat waits on the pipe, so its relay is still serving the file when the numbers are looked at.
   const char *arguments[] = {"cat"};
   const char *environment[] = {nullptr};
   base::SpawnRequest request;
@@ -263,35 +334,35 @@ void relayed(Checks &checks) {
   request.arguments = arguments;
   request.argumentCount = 1;
   request.environment = environment;
-  request.input = ends[0];
-  request.output = file;
+  request.input = input;
+  request.output = ends[1];
   uint64_t child = 0;
   if (!checks.expect(!base::spawn(request, &child), "cat could not be started")) {
     return;
   }
   auto after = dup(0);
-  close(ends[0]);
-  checks.expect(after == lowest, "serving a child's output took a descriptor number");
+  close(input);
+  close(ends[1]);
+  checks.expect(after == lowest, "serving a child's input took a descriptor number");
   checks.expect(dup2(1, lowest) == lowest, "dup2 onto the lowest free number failed");
   close(lowest);
   if (after != lowest) {
     close(after);
   }
 
-  checks.expect(write(ends[1], "relayed", 7) == 7, "the pipe to cat did not take a write");
-  close(ends[1]);
+  std::string read;
+  char buffer[4096];
+  for (ssize_t got = 0; (got = ::read(ends[0], buffer, sizeof(buffer))) > 0;) {
+    read.append(buffer, static_cast<size_t>(got));
+  }
+  close(ends[0]);
   uint64_t ended = 0;
   int status = 0;
   checks.expect(!base::waitFor(child, true, &ended, &status) && WIFEXITED(status) &&
                     !WEXITSTATUS(status),
                 "cat did not exit cleanly");
-
-  // Each of the child's writes is answered once the relay has made it, so it is in the file by now.
-  char written[16] = {};
-  checks.expect((pread(file, written, sizeof(written), 0) == 7) && !memcmp(written, "relayed", 7),
-                "the child's output did not reach the file once its number was reused");
-  close(file);
-  (void)unlink(kRelayedFile);
+  checks.expect(read == bytes,
+                "the child did not read what it was given once its number was reused");
 }
 
 // The probe's exit code under `restriction`, or a negated errno if spawn refused it.
@@ -425,6 +496,7 @@ int useLaunchHandles() {
   given(checks);
   refused(checks);
   placed(checks);
+  givenItself(checks);
   relayed(checks);
   return checks.failures;
 }

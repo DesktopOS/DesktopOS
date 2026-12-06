@@ -26,8 +26,8 @@
 // on the connection's channel. See services/local-sockets.md.
 namespace desktop::files {
 
-// What one descriptor travels as when it is passed over a local socket: a kind, and the handle that
-// carries it, if it needs one. Owns the handle until it is sent or placed.
+// What one descriptor travels as when it is passed over a local socket: a kind, and the handles
+// that carry it, if it needs any. Owns the handles until they are sent or placed.
 struct PassedDescriptor {
   enum class Kind : uint8_t {
     // A local socket: connected (the handle is its end of the connection) or not (no handle).
@@ -39,9 +39,14 @@ struct PassedDescriptor {
     // A descriptor holding a kernel handle (FileOperations.wrapHandle): the handle itself.
     kHandle = 3,
 
-    // A regular file: a new File channel on it (File.clone), with the description's access mode,
-    // O_APPEND and position beside it, which the receiver's description starts from.
+    // A regular file: a new File channel on it (File.clone), and the pageset its description's
+    // position is kept in, which the sender and receiver share, with the description's access mode
+    // and O_APPEND beside them.
     kFile = 4,
+
+    // A device: a new Stream channel to it (Stream.clone), with what stat() reports of it beside
+    // it.
+    kDevice = 5,
   };
 
   Kind kind = Kind::kSocket;
@@ -49,11 +54,14 @@ struct PassedDescriptor {
   // A socket's SOCK_ type.
   uint8_t type = 0;
 
-  // A file's open flags (O_ACCMODE and O_APPEND), its position, and the device its walk reported,
-  // which fstat gives as st_dev.
+  // A file's or device's open flags (O_ACCMODE, and O_APPEND for a file), and what fstat reports of
+  // it: the device its walk reported as st_dev, and for a device its inode, modification time and
+  // permission bits, which a Stream cannot describe.
   uint32_t flags = 0;
-  uint64_t position = 0;
   uint64_t device = 0;
+  uint64_t inode = 0;
+  uint64_t modified = 0;
+  uint16_t mode = 0;
 
   Handle handle;
   HandleRights rights;
@@ -62,6 +70,11 @@ struct PassedDescriptor {
   // something that is not a channel. Unset on the sending side.
   ObjectType object = ObjectType::kNone;
 
+  // A file's second handle: the pageset holding its description's position, and what the kernel
+  // reported it as, as for `handle`. Unset for every other kind.
+  Handle position;
+  ObjectType positionObject = ObjectType::kNone;
+
   PassedDescriptor() = default;
   PassedDescriptor(const PassedDescriptor &) = delete;
   PassedDescriptor &operator=(const PassedDescriptor &) = delete;
@@ -69,31 +82,35 @@ struct PassedDescriptor {
   PassedDescriptor &operator=(PassedDescriptor &&other) noexcept;
   ~PassedDescriptor();
 
-  // Gives up the handle, once a message has carried it away.
+  // How many handles it travels with: `handle`, then `position`.
+  size_t handleCount() const { return (handle.isValid() ? 1 : 0) + (position.isValid() ? 1 : 0); }
+
+  // Gives up the handle, once a message has carried it away or a description has taken it.
   Handle release() {
     auto taken = handle;
     handle = Handle();
     return taken;
   }
+
+  Handle releasePosition() {
+    auto taken = position;
+    position = Handle();
+    return taken;
+  }
 };
 
-// Implemented by the descriptor table (files.cpp): a descriptor as it can be passed, with a new
-// handle of its own, and a passed descriptor placed as a new one. Both return errno values;
+// Implemented by the descriptor table (files.cpp): a descriptor as it can be passed, with new
+// handles of its own, and a passed descriptor placed as a new one. Both return errno values;
 // EOPNOTSUPP for a kind of descriptor that cannot be passed.
 int passDescriptor(int descriptor, PassedDescriptor &into);
 int placePassed(PassedDescriptor &&passed, int *descriptor);
 
-// passDescriptor for a local socket alone, EOPNOTSUPP for any other descriptor: what spawn gives a
-// child as itself when it is one of the child's standard streams. A file is served there instead,
-// so that the child's writes move the position this process and its other children share.
-int passSocket(int descriptor, PassedDescriptor &into);
-
-// The descriptors posix_spawn places in a child above standard error, and any local socket it gives
-// as a standard stream, travel together on a channel the child is given as
-// kDescriptorsStartupHandle (<base/process.h>), in messages framed as they are over a local socket,
-// whose bytes are the descriptor number each goes to. writeSpawned writes `passed`, to go to `at`,
-// and returns the channel's other end; readSpawned takes them back. Both return errno values. The
-// child's descriptor table places them when it is first used. See user-include/base/spawn.h.
+// The descriptors posix_spawn places in a child, above standard error or as one of its standard
+// streams, travel together on a channel the child is given as kDescriptorsStartupHandle
+// (<base/process.h>), in messages framed as they are over a local socket, whose bytes are the
+// descriptor number each goes to. writeSpawned writes `passed`, to go to `at`, and returns the
+// channel's other end; readSpawned takes them back. Both return errno values. The child's
+// descriptor table places them when it is first used. See user-include/base/spawn.h.
 int writeSpawned(std::vector<PassedDescriptor> &passed, const std::vector<int> &at,
                  Handle *channel);
 int readSpawned(Handle channel, std::vector<PassedDescriptor> &passed, std::vector<int> &at);

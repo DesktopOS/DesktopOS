@@ -638,8 +638,8 @@ started in a Terminal, whatever `terminal` says.
 
 `base::spawn` ([spawn.h](../user-include/base/spawn.h)) passes `SpawnHandle`s through, so a
 native launcher can give handles and still wait for its child as POSIX callers do. It also gives
-the descriptors `posix_spawn` places above standard error, and any local socket given as a
-standard stream, together, as one startup handle of
+the descriptors `posix_spawn` places above standard error, and any file, device or local socket
+given as a standard stream, together, as one startup handle of
 the system's (`kDescriptorsStartupHandle`): a channel holding them in messages framed as a local
 socket passes them, with the number each goes to (`writeSpawned` in
 [localsockets.h](base-cpp/localsockets.h)). The child's descriptor table takes and places them

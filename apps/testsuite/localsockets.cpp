@@ -394,9 +394,9 @@ int checkShutdownWakes() {
   return failures;
 }
 
-// A regular file passed over a socket: the receiver's descriptor starts at the sender's position
-// and moves on its own, reaches the same bytes as the sender's, keeps O_APPEND, and is no more
-// writable than the sender's was.
+// A regular file passed over a socket: the receiver's descriptor shares the sender's position,
+// reaches the same bytes as the sender's, keeps O_APPEND, and is no more writable than the sender's
+// was. A device arrives as a device.
 int checkPassingFiles() {
   constexpr const char *kPath = "/tmp/localsockets-file";
   int failures = 0;
@@ -425,8 +425,9 @@ int checkPassingFiles() {
     struct stat sent{};
     struct stat arrived{};
     if ((lseek(received[0], 0, SEEK_CUR) != 4) || (read(received[0], bytes, 3) != 3) ||
-        memcmp(bytes, "456", 3) || (lseek(file, 0, SEEK_CUR) != 4)) {
-      failures += failed("a passed file did not start at the sender's position and move alone");
+        memcmp(bytes, "456", 3) || (lseek(file, 0, SEEK_CUR) != 7) ||
+        (lseek(file, 1, SEEK_SET) != 1) || (lseek(received[0], 0, SEEK_CUR) != 1)) {
+      failures += failed("a passed file did not share the sender's position");
     }
     if ((pwrite(received[0], "ab", 2, 10) != 2) || (pread(file, bytes, 2, 10) != 2) ||
         memcmp(bytes, "ab", 2) || fstat(file, &sent) || fstat(received[0], &arrived) ||
@@ -445,6 +446,22 @@ int checkPassingFiles() {
     for (size_t index = 0; index < count; ++index) {
       close(received[index]);
     }
+  }
+
+  int null = open("/dev/null", O_WRONLY);
+  int device[] = {null};
+  int arrived = -1;
+  struct stat status{};
+  if ((null < 0) || (sendDescriptors(pair[0], device, 1) != 1) ||
+      (receiveDescriptors(pair[1], &byte, 1, &arrived, count, flags) != 1) || (count != 1) ||
+      fstat(arrived, &status) || !S_ISCHR(status.st_mode) || (write(arrived, "x", 1) != 1)) {
+    failures += failed("/dev/null was not passed as a device");
+  }
+  if (arrived >= 0) {
+    close(arrived);
+  }
+  if (null >= 0) {
+    close(null);
   }
 
   // A directory still cannot travel.

@@ -19,9 +19,9 @@
 // and whatever else desktop::base::spawn gives it, so the file actions are translated into those:
 //
 // - adddup2 onto descriptor 0, 1 or 2 chooses that stream. Onto any other descriptor it gives the
-//   child that descriptor, which must be one that travels as a handle: a local socket that is
-//   connected or listening, or a handle descriptor. Anything else fails the spawn with ENOTSUP. A
-//   source that an earlier action placed is what that action placed there.
+//   child that descriptor, which must be one that passes over a local socket
+//   (services/local-sockets.md#what-can-be-passed). Anything else fails the spawn with EOPNOTSUPP.
+//   A source that an earlier action placed is what that action placed there.
 // - addclose of a descriptor above 2 that an earlier adddup2 placed takes it back. Otherwise it is
 //   accepted and does nothing: no descriptor reaches a child unless an action places it.
 // - addchdir names the child's working directory, each relative one taken from the one before, as
@@ -65,7 +65,8 @@ int desktop_spawn(pid_t *result, const char *path, const posix_spawn_file_action
     return ENOTSUP;
   }
 
-  // -1 passes on this process's own stream; anything else is a descriptor served to the child.
+  // -1 passes on this process's own stream; anything else is a descriptor given to the child, as
+  // itself where it can be and served to it otherwise.
   int streams[3] = {-1, -1, -1};
 
   // Descriptors placed above the streams, each where the child gets it and the descriptor here.

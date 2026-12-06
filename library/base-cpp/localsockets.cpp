@@ -44,15 +44,22 @@ struct PassedRecord {
   uint8_t kind;
   uint8_t type;
 
-  // How many of the message's handles, in order, belong to this descriptor: zero or one.
+  // How many of the message's handles, in order, belong to this descriptor: up to two, the
+  // descriptor's own handle and then a file's position.
   uint8_t handles;
   uint8_t reserved;
 
-  // A file's; see PassedDescriptor.
+  // A file's or device's; see PassedDescriptor.
   uint32_t flags;
-  uint64_t position;
+  uint32_t mode;
+  uint32_t reserved2;
   uint64_t device;
+  uint64_t inode;
+  uint64_t modified;
 };
+
+// The most handles one descriptor travels with.
+constexpr size_t kMaxHandlesPerDescriptor = 2;
 
 int64_t now() {
   timespec time{};
@@ -117,7 +124,8 @@ int waitFor(Handle object, uint32_t signals, uint64_t deadline) {
 }
 
 // The descriptors in a message's SCM_RIGHTS control messages, as they will travel. EINVAL for any
-// other control message, or more descriptors than one message can carry.
+// other control message, and ETOOMANYREFS for descriptors needing more handles than one message
+// can carry.
 int collect(const msghdr &message, std::vector<PassedDescriptor> &passed) {
   if (!message.msg_control || !message.msg_controllen) {
     return 0;
@@ -146,7 +154,12 @@ int collect(const msghdr &message, std::vector<PassedDescriptor> &passed) {
       passed.push_back(std::move(travelling));
     }
   }
-  return 0;
+
+  size_t handles = 0;
+  for (const auto &one : passed) {
+    handles += one.handleCount();
+  }
+  return (handles > kMaxHandles) ? ETOOMANYREFS : 0;
 }
 
 // The front of a message carrying `passed`, with room after it for `bytes` more, and its handles.
@@ -160,16 +173,21 @@ size_t frame(std::vector<PassedDescriptor> &passed, size_t bytes, std::vector<ui
   size_t count = 0;
   for (size_t index = 0; index < passed.size(); ++index) {
     auto &one = passed[index];
-    PassedRecord record{static_cast<uint8_t>(one.kind),
-                        one.type,
-                        static_cast<uint8_t>(one.handle.isValid() ? 1 : 0),
-                        0,
-                        one.flags,
-                        one.position,
-                        one.device};
+    PassedRecord record{};
+    record.kind = static_cast<uint8_t>(one.kind);
+    record.type = one.type;
+    record.handles = static_cast<uint8_t>(one.handleCount());
+    record.flags = one.flags;
+    record.mode = one.mode;
+    record.device = one.device;
+    record.inode = one.inode;
+    record.modified = one.modified;
     memcpy(into.data() + sizeof(header) + index * sizeof(record), &record, sizeof(record));
     if (one.handle.isValid()) {
       handles[count++] = one.handle;
+    }
+    if (one.position.isValid()) {
+      handles[count++] = one.position;
     }
   }
   return count;
@@ -179,6 +197,7 @@ size_t frame(std::vector<PassedDescriptor> &passed, size_t bytes, std::vector<ui
 void sent(std::vector<PassedDescriptor> &passed) {
   for (auto &one : passed) {
     (void)one.release();
+    (void)one.releasePosition();
   }
 }
 
@@ -235,9 +254,11 @@ bool unframe(const std::vector<uint8_t> &bytes, const HandleInfo *handles, size_
     one.kind = static_cast<PassedDescriptor::Kind>(record.kind);
     one.type = record.type;
     one.flags = record.flags;
-    one.position = record.position;
+    one.mode = record.mode;
     one.device = record.device;
-    if (record.handles > 1 || (used + record.handles > count)) {
+    one.inode = record.inode;
+    one.modified = record.modified;
+    if ((record.handles > kMaxHandlesPerDescriptor) || (used + record.handles > count)) {
       valid = false;
       break;
     }
@@ -245,6 +266,11 @@ bool unframe(const std::vector<uint8_t> &bytes, const HandleInfo *handles, size_
       one.handle = handles[used].handle;
       one.rights = handles[used].rights;
       one.object = handles[used].type;
+      ++used;
+    }
+    if (record.handles > 1) {
+      one.position = handles[used].handle;
+      one.positionObject = handles[used].type;
       ++used;
     }
     into.push_back(std::move(one));
@@ -262,22 +288,31 @@ bool unframe(const std::vector<uint8_t> &bytes, const HandleInfo *handles, size_
 } // namespace
 
 PassedDescriptor::PassedDescriptor(PassedDescriptor &&other) noexcept
-    : kind(other.kind), type(other.type), flags(other.flags), position(other.position),
-      device(other.device), handle(other.release()), rights(other.rights), object(other.object) {}
+    : kind(other.kind), type(other.type), flags(other.flags), device(other.device),
+      inode(other.inode), modified(other.modified), mode(other.mode), handle(other.release()),
+      rights(other.rights), object(other.object), position(other.releasePosition()),
+      positionObject(other.positionObject) {}
 
 PassedDescriptor &PassedDescriptor::operator=(PassedDescriptor &&other) noexcept {
   if (this != &other) {
     if (handle.isValid()) {
       (void)base::handleClose(handle);
     }
+    if (position.isValid()) {
+      (void)base::handleClose(position);
+    }
     kind = other.kind;
     type = other.type;
     flags = other.flags;
-    position = other.position;
     device = other.device;
+    inode = other.inode;
+    modified = other.modified;
+    mode = other.mode;
     rights = other.rights;
     object = other.object;
+    positionObject = other.positionObject;
     handle = other.release();
+    position = other.releasePosition();
   }
   return *this;
 }
@@ -285,6 +320,9 @@ PassedDescriptor &PassedDescriptor::operator=(PassedDescriptor &&other) noexcept
 PassedDescriptor::~PassedDescriptor() {
   if (handle.isValid()) {
     (void)base::handleClose(handle);
+  }
+  if (position.isValid()) {
+    (void)base::handleClose(position);
   }
 }
 
@@ -298,12 +336,15 @@ int writeSpawned(std::vector<PassedDescriptor> &passed, const std::vector<int> &
   base::Channel writer(near);
   base::Channel reader(far);
 
-  // As many descriptors to a message as it can carry handles.
-  for (size_t first = 0; first < passed.size(); first += kMaxHandles) {
-    auto count = std::min(kMaxHandles, passed.size() - first);
+  // As many descriptors to a message as it can carry the handles of.
+  for (size_t first = 0, count = 0; first < passed.size(); first += count) {
     std::vector<PassedDescriptor> batch;
-    for (size_t index = first; index < first + count; ++index) {
-      batch.push_back(std::move(passed[index]));
+    size_t taken = 0;
+    for (count = 0; (first + count < passed.size()) &&
+                    (taken + passed[first + count].handleCount() <= kMaxHandles);
+         ++count) {
+      taken += passed[first + count].handleCount();
+      batch.push_back(std::move(passed[first + count]));
     }
 
     std::vector<uint8_t> bytes;
