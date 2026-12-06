@@ -1609,6 +1609,10 @@ public:
   void nightLight(const NightSettings &settings);
   void timeZone(std::string zone);
 
+  // The machine woke, or may have: the night light works out again whether it is on, since its
+  // timer counted none of the time asleep.
+  void woke();
+
   // The brightness, or none when the display has no backlight or has not yet said whether it has.
   std::optional<double> brightness() const {
     return (backlight_ == Backlight::kPresent) ? brightnessPercent_ : std::nullopt;
@@ -2546,6 +2550,8 @@ private:
   bool nightFollowing_ = false;
   desktop::base::Task followNight();
   desktop::compositor::night::State nightNow() const;
+  // Sets followNight's timer off now, when it runs, to work out again whether it is night.
+  void recheckNight();
 
   // What Compositor.outputs reports, and the generation it reports it at, which changes with it.
   struct OutputUse {
@@ -9757,7 +9763,8 @@ void Screen::probeBacklight() {
 namespace {
 // The night light eases from one temperature to another in this many even steps of mireds, a
 // millionth over kelvin, this far apart; and works out again whether it is night at least this
-// often, since the timer it waits on counts no time asleep.
+// often, since the timer it waits on counts no time asleep and a machine without ACPI says nothing
+// of waking (Screen::woke).
 constexpr int kNightSteps = 10;
 constexpr uint64_t kNightStepMicroseconds = 400'000;
 constexpr int64_t kNightRecheckSeconds = 30 * 60;
@@ -9784,7 +9791,7 @@ void Screen::nightLight(const NightSettings &settings) {
                            zone_.empty() ? "UTC" : zone_.c_str());
   }
   if (nightFollowing_) {
-    nightTimer_.set(desktop::base::Deadline(std::chrono::microseconds(monotonicNow())));
+    recheckNight();
   } else {
     // Marked now, since a spawned task starts on a later turn and more changes may come first.
     nightFollowing_ = true;
@@ -9810,6 +9817,12 @@ void Screen::timeZone(std::string zone) {
     desktop::base::logWarning("Could not read %s, which places the night light's sunset.",
                               kZoneTable);
   }
+  recheckNight();
+}
+
+void Screen::woke() { recheckNight(); }
+
+void Screen::recheckNight() {
   if (nightFollowing_) {
     nightTimer_.set(desktop::base::Deadline(std::chrono::microseconds(monotonicNow())));
   }
@@ -11301,6 +11314,10 @@ desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &
       // Waking counts as input, so the power button that woke the machine lights the screen, and
       // the screen's countdown starts again.
       screen.touched();
+    }
+    // Skipped events may have held a waking.
+    if (skipped || (event == ::Event::RESUMED)) {
+      screen.woke();
     }
   }
 }

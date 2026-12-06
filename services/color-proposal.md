@@ -235,8 +235,9 @@ nothing, the largest one: the light is made warmer by taking away, never by addi
 multiply the rows of the matrix the display engine is given, so the night light costs nothing a
 frame, covers any buffer shown as it is, and needs no redraw. A change eases over four seconds in
 ten even steps of mireds. Between changes one timer waits for the next sunrise, sunset or hour, at
-most half an hour, since it counts no time the machine sleeps; with the night light off no timer
-runs. The log says `The night light is on, white at 3400 K.` and `The night light is off.`
+most half an hour. That timer counts no time the machine sleeps, so the firmware's `resumed` event
+has the compositor work it out again on waking; the half-hour limit covers a machine that does not
+report waking. With the night light off no timer runs. The log says `The night light is on, white at 3400 K.` and `The night light is off.`
 
 An output without an engine, as under QEMU, is warmed by composing in a warmed space instead
 ([Composition](#composition)), which converts every window while the night light is on and redraws
