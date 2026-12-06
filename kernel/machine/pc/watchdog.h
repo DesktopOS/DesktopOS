@@ -14,6 +14,6 @@ namespace desktop::kernel {
 // Stops the watchdog before the machine sleeps, and returns whether it was armed.
 bool suspendWatchdog();
 
-// Sets it up again after waking, if it was armed: sleeping reset the chipset.
+// Sets it up again after waking, if it was armed: sleeping may have reset the chipset.
 void resumeWatchdog(bool armed);
 } // namespace desktop::kernel

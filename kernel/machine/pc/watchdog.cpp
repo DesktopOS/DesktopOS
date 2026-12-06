@@ -13,16 +13,18 @@
 #include <algorithm>
 #include <arch/port.h>
 #include <cstdint>
+#include <cstdio>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 #include <kernel/power.h>
 #include <kernel/spinlock.h>
+#include <machine/firmware_tables.h>
 
 // The PC's hardware watchdog: a counter in the chipset that resets the machine unless the kernel
-// reloads it in time. Two chipsets are known, each found by the PCI function that carries it, read
-// through configuration mechanism one before user space starts: the TCO timer of Intel's ICH9,
-// which is QEMU's q35, and the watchdog of AMD's FCH since Zen, which is the laptop's. See
-// kernel/watchdog.md.
+// reloads it in time. Three kinds of chipset are known, each found by the PCI function that carries
+// it, read through configuration mechanism one before user space starts: the TCO timer of Intel's
+// ICH9, which is QEMU's q35, that of Intel's chipsets since Cannon Lake, which is the XPS 13's, and
+// the watchdog of AMD's FCH since Zen, which is the EliteBook's. See kernel/watchdog.md.
 //
 // The kernel rather than a driver, since the watchdog stands for the kernel's own ability to keep
 // going: the lockup watchdog thread pets it, and a driver process could carry on petting a machine
@@ -49,8 +51,39 @@ constexpr uint32_t kRcbaEnable = 1;
 constexpr uint32_t kGcsOffset = 0x3410;
 constexpr uint32_t kGcsNoReboot = 1u << 5;
 
-// TCO registers. The timer counts 0.6 s ticks; its first expiry only sets TIMEOUT and reloads, and
-// the second, with TIMEOUT still set, resets the machine.
+// The SMBus function of Intel's chipsets since Cannon Lake, 00:1f.4, which says where their TCO
+// registers are, and the functions Linux's i2c-i801 lists as having the kind used here
+// (FEATURE_TCO_CNL, version 6 of its iTCO_wdt). Earlier ones with the same registers in the same
+// function keep NO_REBOOT where only a window firmware hides reaches it.
+constexpr unsigned kPchDevice = 0x1f;
+constexpr unsigned kPchSmbusFunction = 4;
+constexpr unsigned kPchTcoBase = 0x50;
+constexpr unsigned kPchTcoControl = 0x54;
+constexpr uint32_t kPchTcoEnable = 1u << 8;
+constexpr uint32_t kPchTcoAddress = 0xffe0;
+constexpr uint32_t kIntelVendor = 0x8086;
+constexpr uint16_t kPchSmbus[] = {
+    0x9da3, 0xa323,                 // Cannon Lake
+    0x18df, 0x1bc9,                 // Cedar Fork, Emmitsburg
+    0x34a3, 0x38a3,                 // Ice Lake
+    0x02a3, 0x06a3,                 // Comet Lake
+    0x4b23, 0x4da3,                 // Elkhart Lake, Jasper Lake
+    0xa0a3, 0x43a3,                 // Tiger Lake
+    0x7aa3, 0x51a3, 0x54a3, 0x7a23, // Alder Lake, Raptor Lake
+    0x7e22, 0xae22, 0x7f23, 0x7722, // Meteor Lake, Arrow Lake
+    0xe322, 0xe422, 0x4d22,         // Panther Lake, Wildcat Lake
+    0x6e23,                         // Nova Lake
+};
+
+// SMI_EN, in the ACPI I/O block that starts with PM1's registers, whose control register is 4 into
+// it: whether the chipset raises system management interrupts at all, and for the TCO's events.
+constexpr uint16_t kPm1ControlOffset = 0x04;
+constexpr uint16_t kSmiEnableOffset = 0x30;
+constexpr uint32_t kSmiGlobal = 1u << 0;
+constexpr uint32_t kSmiTco = 1u << 13;
+
+// TCO registers. The timer counts 0.6 s ticks; its first expiry only sets TIMEOUT, reloads and may
+// raise a system management interrupt, and the second, with TIMEOUT still set, resets the machine.
 constexpr uint16_t kTcoReload = 0x00;
 constexpr uint16_t kTco1Status = 0x04;
 constexpr uint16_t kTco2Status = 0x06;
@@ -60,6 +93,11 @@ constexpr uint16_t kTcoTimeout = 1u << 3;
 constexpr uint16_t kTcoSecondTimeout = 1u << 1;
 constexpr uint16_t kTcoBootStatus = 1u << 2;
 constexpr uint16_t kTcoHalt = 1u << 11;
+
+// The control register's NMI_NOW, which writing back as it reads inverts, and since Cannon Lake
+// NO_REBOOT.
+constexpr uint16_t kTcoNmiNow = 1u << 8;
+constexpr uint16_t kTcoNoReboot = 1u << 0;
 constexpr uint64_t kTcoMinimumTicks = 4;
 constexpr uint64_t kTcoMaximumTicks = 0x3ff;
 
@@ -89,7 +127,7 @@ constexpr uint32_t kFchDisabled = 1u << 3;
 constexpr uint32_t kFchTrigger = 1u << 7;
 constexpr uint64_t kFchMaximumCount = 0xffff;
 
-enum class Chip { kNone, kIch9, kFch };
+enum class Chip { kNone, kIch9, kPch, kFch };
 
 // Which chipset this is and the registers it needs mapped, found and mapped by the first start and
 // kept, so starting again after a suspend only writes registers.
@@ -97,6 +135,10 @@ Chip Found = Chip::kNone;
 bool Probed = false;
 uint16_t TcoBase = 0;
 volatile uint32_t *IchGcs = nullptr;
+
+// Whether firmware takes the PCH timer's first expiry, as a system management interrupt. It may
+// reset the machine then rather than leave it to the second.
+bool FirmwareTakesExpiry = false;
 volatile uint8_t *FchPm = nullptr;
 volatile uint32_t *FchTimer = nullptr;
 
@@ -110,6 +152,56 @@ void *mapRegisters(physaddr_t address, size_t size) {
   return mapIoSpace(address, size, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable);
 }
 
+const char *nameOf(Chip chip) {
+  switch (chip) {
+  case Chip::kIch9:
+    return "the ICH9 TCO timer";
+  case Chip::kPch:
+    return "the PCH TCO timer";
+  case Chip::kFch:
+    return "the FCH watchdog timer";
+  case Chip::kNone:
+    break;
+  }
+  return nullptr;
+}
+
+uint16_t tcoControl() {
+  return static_cast<uint16_t>(readPort16(TcoBase + kTco1Control) & ~kTcoNmiNow);
+}
+
+// Finds the TCO timer of an Intel chipset since Cannon Lake, and says what state firmware left it
+// in.
+bool probePch() {
+  auto id = configRead(kPchDevice, kPchSmbusFunction, 0);
+  if (((id & 0xffff) != kIntelVendor) ||
+      !std::ranges::contains(kPchSmbus, static_cast<uint16_t>(id >> 16)) ||
+      !(configRead(kPchDevice, kPchSmbusFunction, kPchTcoControl) & kPchTcoEnable)) {
+    return false;
+  }
+
+  TcoBase = static_cast<uint16_t>(configRead(kPchDevice, kPchSmbusFunction, kPchTcoBase) &
+                                  kPchTcoAddress);
+  if (!TcoBase) {
+    return false;
+  }
+
+  // The interrupt is left as firmware has it, since it is also how firmware hears of other things
+  // the TCO block watches, such as writes to its flash.
+  uint32_t interrupts = 0;
+  const auto &tables = boot::firmware::readTables();
+  if (tables.hasSleepControl && ((tables.pm1aControlPort & 0x7f) == kPm1ControlOffset)) {
+    interrupts = readPort32(
+        static_cast<uint16_t>(tables.pm1aControlPort - kPm1ControlOffset + kSmiEnableOffset));
+    FirmwareTakesExpiry = (interrupts & kSmiGlobal) && (interrupts & kSmiTco);
+  }
+
+  printf("Watchdog: %s is at port %#x (control %04x, status %04x %04x, SMI enable %08x).\n",
+         nameOf(Chip::kPch), TcoBase, readPort16(TcoBase + kTco1Control),
+         readPort16(TcoBase + kTco1Status), readPort16(TcoBase + kTco2Status), interrupts);
+  return true;
+}
+
 // Finds the chipset and maps what its timer needs. Allocates, so it runs at passive level, before
 // the lock.
 void probe() {
@@ -119,6 +211,11 @@ void probe() {
     IchGcs = static_cast<volatile uint32_t *>(mapRegisters(page, kPageSize)) +
              (kGcsOffset % kPageSize) / sizeof(uint32_t);
     Found = Chip::kIch9;
+    return;
+  }
+
+  if (probePch()) {
+    Found = Chip::kPch;
     return;
   }
 
@@ -137,14 +234,32 @@ void probe() {
   }
 }
 
-// RCBA moves only if the firmware left it off, which is QEMU's, and then to where it is on every
-// other ICH machine, which is where probe mapped GCS.
-bool startIch9(unsigned seconds, bool &fired) {
-  writePort16(TcoBase + kTco1Control, readPort16(TcoBase + kTco1Control) | kTcoHalt);
+// Stops the timer and clears what its last expiries left, saying in `fired` whether it reset the
+// machine.
+void haltTco(bool &fired) {
+  writePort16(TcoBase + kTco1Control, tcoControl() | kTcoHalt);
 
   fired = readPort16(TcoBase + kTco2Status) & kTcoSecondTimeout;
   writePort16(TcoBase + kTco1Status, kTcoTimeout);
   writePort16(TcoBase + kTco2Status, kTcoSecondTimeout | kTcoBootStatus);
+}
+
+// Starts the timer, with each of its two expiries `ticks` of 0.6 s.
+void runTco(uint64_t ticks) {
+  ticks = std::clamp<uint64_t>(ticks, kTcoMinimumTicks, kTcoMaximumTicks);
+  writePort16(TcoBase + kTcoTimer, static_cast<uint16_t>(ticks));
+  writePort16(TcoBase + kTcoReload, 1);
+  writePort16(TcoBase + kTco1Control, static_cast<uint16_t>(tcoControl() & ~kTcoHalt));
+}
+
+// Two expiries make a reset, so each is half the time.
+constexpr uint64_t halfTicks(unsigned seconds) { return (uint64_t{seconds} * 10 + 11) / 12; }
+constexpr uint64_t wholeTicks(unsigned seconds) { return (uint64_t{seconds} * 10 + 5) / 6; }
+
+// RCBA moves only if the firmware left it off, which is QEMU's, and then to where it is on every
+// other ICH machine, which is where probe mapped GCS.
+bool startIch9(unsigned seconds, bool &fired) {
+  haltTco(fired);
 
   auto rcba = configRead(kLpcDevice, 0, kLpcRcba);
   if (!(rcba & kRcbaEnable)) {
@@ -154,12 +269,25 @@ bool startIch9(unsigned seconds, bool &fired) {
   }
   *IchGcs = *IchGcs & ~kGcsNoReboot;
 
-  // Two expiries make a reset, so each is half the time, in 0.6 s ticks.
-  auto ticks =
-      std::clamp<uint64_t>((uint64_t{seconds} * 10 + 11) / 12, kTcoMinimumTicks, kTcoMaximumTicks);
-  writePort16(TcoBase + kTcoTimer, static_cast<uint16_t>(ticks));
-  writePort16(TcoBase + kTcoReload, 1);
-  writePort16(TcoBase + kTco1Control, readPort16(TcoBase + kTco1Control) & ~kTcoHalt);
+  runTco(halfTicks(seconds));
+  return true;
+}
+
+// False if NO_REBOOT will not clear, as a strap or firmware can have it.
+//
+// Where firmware takes the first expiry it may reset the machine at that one, so that is the whole
+// time away: at half of it, the reset could come before the lockup watchdog finds what is stuck.
+// A firmware that leaves the first alone then resets the machine at twice the time.
+bool startPch(unsigned seconds, bool &fired) {
+  haltTco(fired);
+
+  auto wanted = static_cast<uint16_t>(tcoControl() & ~kTcoNoReboot);
+  writePort16(TcoBase + kTco1Control, wanted);
+  if (tcoControl() != wanted) {
+    return false;
+  }
+
+  runTco(FirmwareTakesExpiry ? wholeTicks(seconds) : halfTicks(seconds));
   return true;
 }
 
@@ -187,6 +315,7 @@ bool startFch(unsigned seconds, bool &fired) {
 void pet() {
   switch (Found) {
   case Chip::kIch9:
+  case Chip::kPch:
     writePort16(TcoBase + kTco1Status, kTcoTimeout);
     writePort16(TcoBase + kTcoReload, 1);
     break;
@@ -201,7 +330,8 @@ void pet() {
 void stop() {
   switch (Found) {
   case Chip::kIch9:
-    writePort16(TcoBase + kTco1Control, readPort16(TcoBase + kTco1Control) | kTcoHalt);
+  case Chip::kPch:
+    writePort16(TcoBase + kTco1Control, tcoControl() | kTcoHalt);
     break;
   case Chip::kFch:
     FchTimer[kFchControl] = FchTimer[kFchControl] & ~(kFchRunning | kFchFired);
@@ -215,6 +345,8 @@ bool start(unsigned seconds, bool &fired) {
   switch (Found) {
   case Chip::kIch9:
     return startIch9(seconds, fired);
+  case Chip::kPch:
+    return startPch(seconds, fired);
   case Chip::kFch:
     return startFch(seconds, fired);
   case Chip::kNone:
@@ -238,9 +370,16 @@ const char *machineWatchdogStart(unsigned seconds, bool &fired) {
   WatchdogLock.release(previous);
 
   if (!armed) {
+    if (Found != Chip::kNone) {
+      printf("Watchdog: firmware keeps %s from restarting the machine.\n", nameOf(Found));
+    }
     return nullptr;
   }
-  return (Found == Chip::kIch9) ? "the ICH9 TCO timer" : "the FCH watchdog timer";
+  if ((Found == Chip::kPch) && FirmwareTakesExpiry) {
+    printf("Watchdog: firmware takes the timer's first expiry, and if it does nothing then, the "
+           "restart comes after twice the time.\n");
+  }
+  return nameOf(Found);
 }
 
 void machineWatchdogPet() {
@@ -276,10 +415,15 @@ void resumeWatchdog(bool armed) {
     return;
   }
 
-  // Sleeping reset the chipset, so it is set up again from the start.
+  // Sleeping may have reset the chipset, so it is set up again from the start.
   auto previous = WatchdogLock.acquire();
   bool fired = false;
   Armed = start(Seconds, fired);
+  auto started = Armed;
   WatchdogLock.release(previous);
+
+  if (!started) {
+    printf("Watchdog: %s did not start again after the sleep.\n", nameOf(Found));
+  }
 }
 } // namespace desktop::kernel

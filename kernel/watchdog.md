@@ -111,20 +111,46 @@ carries the timer, read before user space starts:
 | Chipset | Found by | Timer |
 |---|---|---|
 | Intel ICH9, which is QEMU's q35 | the LPC bridge at 00:1f.0, `8086:2918` | The TCO timer, 0x60 into the ACPI I/O block. Two expiries make a reset, so each is half the timeout, in 0.6-second ticks. Its `NO_REBOOT` bit, in the chipset configuration window (RCBA), must be clear; QEMU's firmware leaves that window off, and the kernel turns it on at `0xfed1c000`, where firmware puts it on every other ICH machine |
-| AMD FCH since Zen, which is the laptop's | the SMBus function at 00:14.0, `1022:790b` revision `0x51` or later | The FCH watchdog, in the ACPI MMIO block at `0xfed80b00` or its own window at `0xfeb00000`, counting seconds, set to reset rather than power off. Firmware can disable it for good, which leaves the machine without one |
+| Intel since Cannon Lake, which is the XPS 13's | the SMBus function at 00:1f.4, one of the IDs [watchdog.cpp](machine/pc/watchdog.cpp) lists, which are Linux's `i2c-i801`'s for this kind of timer | The same TCO timer, at the ports that function's configuration space gives. `NO_REBOOT` is in the timer's own control register, and a strap or firmware can hold it set, which leaves the machine without one. See [the first expiry](#the-first-expiry) |
+| AMD FCH since Zen, which is the EliteBook's | the SMBus function at 00:14.0, `1022:790b` revision `0x51` or later | The FCH watchdog, in the ACPI MMIO block at `0xfed80b00` or its own window at `0xfeb00000`, counting seconds, set to reset rather than power off. Firmware can disable it for good, which leaves the machine without one |
 
 The boot log says which it found, and whether that timer's reset ended the last
-boot.
+boot. A machine with none says
+`Watchdog: there is none to restart the machine, so if it hangs it stays hung.`,
+after a line saying so where there is a timer and firmware keeps it from
+resetting the machine.
 
-On the EliteBook 745 G6 the FCH timer starts (2026-11-02), and it reset the
-machine when it froze on 2026-11-18. Linux's `sp5100_tco` is what it follows.
+The drivers follow Linux's `iTCO_wdt` and `sp5100_tco`. On the EliteBook 745 G6
+the FCH timer starts (2026-11-02), and it reset the machine when it froze on
+2026-11-18. No machine has run the timer of Intel's later chipsets with this
+kernel yet: QEMU has only the ICH9's. On the XPS 13 DX13260, Linux finds that
+timer at port `0x400`.
+
+### The first expiry
+
+The TCO timer's first expiry resets nothing. It sets a bit and counts again, and
+the second expiry resets the machine if that bit is still set. Firmware can have
+the first raise a system management interrupt, and on Intel's later chipsets the
+kernel leaves that as it finds it, since firmware hears of other things through
+the same interrupt, such as writes to its flash. What its handler does with the
+expiry is firmware's: it may reset the machine then, leave the bit for the second
+expiry, or clear it, after which the machine is never reset.
+
+So where the chipset raises that interrupt (the global and TCO bits of `SMI_EN`),
+each expiry is the whole timeout away: the reset comes after one timeout or two,
+and never before the lockup watchdog has had its time. The boot log says
+`Watchdog: firmware takes the timer's first expiry, and if it does nothing then, the restart comes after twice the time.`
+Otherwise each expiry is half the timeout, as on the ICH9. Which of the three the
+XPS 13's firmware does is not known.
+
+### Stopping it
 
 It is stopped before the machine stops on purpose, since it could otherwise
 reset a machine that powered off: the kernel stops it before its own reset or
 power-off, and the Acpi service asks the kernel to with
 `systemPower(kStopping)` before it resets or powers off through the firmware. A
-suspend stops it and sets it up again on waking, since sleeping resets the
-chipset.
+suspend stops it and sets it up again on waking, since nothing pets it meanwhile
+and sleeping to RAM resets the chipset.
 
 The virt board has none the kernel drives.
 

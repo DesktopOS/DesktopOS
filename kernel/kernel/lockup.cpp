@@ -399,6 +399,8 @@ void startLockupWatchdog() {
       if (fired) {
         printf("Watchdog: it restarted the machine the last time.\n");
       }
+    } else {
+      printf("Watchdog: there is none to restart the machine, so if it hangs it stays hung.\n");
     }
   }
 
