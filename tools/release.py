@@ -24,8 +24,9 @@ The QEMU commands are the build's own for its one-disk virtio machine (qemu-comm
 without the display and stop-at-exit options tools/run.py uses, and with an accelerator chosen where the script runs:
 HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG. The x86_64 script takes the UEFI firmware QEMU
 installs with itself, as Homebrew's QEMU does, or else a Linux distribution's OVMF package at its usual path; only
-Homebrew's has been tried. `run.sh --gpu` there gives the guest a Venus GPU, for Linux with virglrenderer 1.0 and
-kernel 6.13 or later, and has not been tried. The aarch64 script needs QEMU 11.0 or later, whose virt board takes
+Homebrew's has been tried. That script gives the guest a Venus GPU, shown in QEMU's SDL window drawn with OpenGL,
+where it finds Linux 6.13 or later and a QEMU with virtio-gpu-gl-pci and SDL; `--gpu` and `--no-gpu` override it. The
+aarch64 script needs QEMU 11.0 or later, whose virt board takes
 msi=gicv2m, which gives its PCI devices message interrupts under HVF; the UTM bundle has no PCI devices
 (tools/utm_bundle.py). Making the qcow2 images needs qemu-img, which Homebrew's QEMU has.
 
@@ -200,7 +201,7 @@ def aarch64_script(build: str) -> str:
 
 def x86_64_vm_script(build: str) -> str:
     built = with_memory(released_command(os.path.join(build, "qemu-command-disk.txt")))
-    # The build's display device, which --gpu replaces.
+    # The build's display device, which the Venus GPU replaces.
     gpu = next((argument for argument in built if argument.startswith("virtio-gpu-pci")), "")
     venus = gpu.replace("virtio-gpu-pci", "virtio-gpu-gl-pci", 1) + ",hostmem=4G,blob=true,venus=true"
     command = replace_once(built, r"^q35(,|$)", r"q35,accel=@ACCEL@\1")
@@ -215,19 +216,51 @@ def x86_64_vm_script(build: str) -> str:
         "# keeps its data, or OVMF_CODE and OVMF_VARS naming the firmware and its variable store's template. The\n"
         "# firmware's variables are kept beside the disk. The console is this terminal; the desktop is QEMU's window.\n"
         "#\n"
-        "#     ./run.sh [--gpu] [QEMU OPTION ...]     the options are added to QEMU's\n"
+        "#     ./run.sh [--gpu | --no-gpu] [QEMU OPTION ...]     the options are added to QEMU's\n"
         "#\n"
-        "# --gpu gives the guest a GPU that passes Vulkan to the host's through Venus, shown in a GTK window\n"
-        "# drawn with OpenGL: for Linux with a kernel of 6.13 or later and QEMU built with virglrenderer 1.0 or\n"
-        "# later. Without it the guest draws its desktop with the CPU.\n"
+        "# The guest is given a GPU that passes Vulkan to the host's through Venus where this finds what that needs:\n"
+        "# Linux with a kernel of 6.13 or later, and a QEMU that has virtio-gpu-gl-pci (built with virglrenderer\n"
+        "# 1.0 or later) and SDL. Otherwise the guest draws its desktop with the CPU. --gpu gives it the GPU without\n"
+        "# looking, and --no-gpu withholds it. The desktop is QEMU's SDL window where QEMU has SDL, which shows the\n"
+        "# guest's pixels one to one on a scaled host display, and drawn with OpenGL when the guest has the GPU.\n"
         "set -e\n"
         'cd "$(dirname "$0")"\n'
         f"disk=DesktopOS.qcow2\n"
-        f"gpu={shlex.quote(gpu)}\n"
-        'if [ "${1:-}" = --gpu ]; then\n'
-        f"  gpu={shlex.quote(venus)}\n"
-        "  shift\n"
-        '  set -- -display gtk,gl=on "$@"\n'
+        "gpu=auto\n"
+        'case "${1:-}" in\n'
+        "  --gpu) gpu=yes; shift ;;\n"
+        "  --no-gpu) gpu=no; shift ;;\n"
+        "esac\n"
+        "devices=$(qemu-system-x86_64 -device help 2>/dev/null || true)\n"
+        "displays=$(qemu-system-x86_64 -display help 2>/dev/null || true)\n"
+        "sdl=no\n"
+        "if printf '%s\\n' \"$displays\" | grep -qx sdl; then sdl=yes; fi\n"
+        'if [ "$gpu" = auto ]; then\n'
+        "  gpu=no\n"
+        "  release=$(uname -r)\n"
+        "  major=${release%%.*} minor=${release#*.}\n"
+        "  minor=${minor%%[!0-9]*}\n"
+        '  if [ "$(uname -s)" != Linux ]; then\n'
+        '    missing="Linux"\n'
+        '  elif [ "$major" -lt 6 ] || { [ "$major" -eq 6 ] && [ "${minor:-0}" -lt 13 ]; }; then\n'
+        '    missing="a Linux kernel of 6.13 or later"\n'
+        "  elif ! printf '%s\\n' \"$devices\" | grep -q '\"virtio-gpu-gl-pci\"'; then\n"
+        '    missing="a QEMU with virtio-gpu-gl-pci"\n'
+        '  elif [ "$sdl" = no ]; then\n'
+        '    missing="a QEMU with SDL"\n'
+        "  else\n"
+        "    gpu=yes\n"
+        "  fi\n"
+        '  if [ "$gpu" = no ]; then\n'
+        '    echo "run.sh: the guest draws with the CPU; a GPU needs $missing (--gpu tries it anyway)." >&2\n'
+        "  fi\n"
+        "fi\n"
+        'if [ "$gpu" = yes ]; then\n'
+        f"  device={shlex.quote(venus)}\n"
+        '  if [ "$sdl" = yes ]; then set -- -display sdl,gl=on "$@"; else set -- -display gtk,gl=on "$@"; fi\n'
+        "else\n"
+        f"  device={shlex.quote(gpu)}\n"
+        '  if [ "$sdl" = yes ]; then set -- -display sdl "$@"; fi\n'
         "fi\n"
         "code=${OVMF_CODE:-}\n"
         "template=${OVMF_VARS:-}\n"
@@ -253,7 +286,7 @@ def x86_64_vm_script(build: str) -> str:
         + accelerator("Darwin-x86_64", "x86_64", choose_cpu=False)
         + "exec "
         + shell_command(
-            command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@DISK@": "disk", "@GPU@": "gpu"}
+            command, {"@ACCEL@": "accel", "@CODE@": "code", "@VARS@": "vars", "@DISK@": "disk", "@GPU@": "device"}
         )
         + ' "$@"\n'
     )
