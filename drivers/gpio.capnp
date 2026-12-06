@@ -15,8 +15,8 @@ struct GpioInterrupt {
   activeLow @4 :Bool;
 }
 
-# A GPIO controller's pins as interrupts, for the drivers of devices wired to them. See
-# drivers/i2c.md.
+# A GPIO controller's pins as interrupts, and the levels of input pins, for the drivers of devices
+# wired to them. See drivers/i2c.md.
 #
 # A controller has one interrupt line of its own, shared by every pin, and finds which pins fired;
 # this gives each pin's consumer a notice of its own.
@@ -36,4 +36,10 @@ interface Gpio {
 
   # Unmasks a claimed pin after its device has been serviced.
   acknowledge @1 (pin :UInt16) -> ();
+
+  # The level a pin's pad reads now, as its configuration leaves it: what the pin is driven to if
+  # the pad drives it, otherwise what it receives. Changes nothing, and needs no claim, so a driver
+  # can read straps such as a speaker ID that firmware describes with a GpioIo. kOutOfBounds for a
+  # pin the controller does not have.
+  read @2 (pin :UInt16) -> (level :Bool);
 }

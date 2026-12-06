@@ -74,6 +74,8 @@ constexpr uint32_t kRoutes = kRouteIoApic | kRouteSci | kRouteSmi | kRouteNmi;
 constexpr uint32_t kModeMask = 0xfu << 10;
 constexpr uint32_t kReceiveDisabled = 1u << 9;
 constexpr uint32_t kTransmitDisabled = 1u << 8;
+constexpr uint32_t kReceiveState = 1u << 1;
+constexpr uint32_t kTransmitState = 1u << 0;
 
 // A pad group's status and enable registers cover up to 32 pads.
 constexpr unsigned kGroupLimit = 32;
@@ -262,6 +264,18 @@ public:
 
     claimed_.emplace(pin, Claim{.event = std::move(event), .level = level, .activeLow = activeLow});
     unmask(*group, offset);
+    return SystemCallError::kSuccess;
+  }
+
+  // The level a pin reads now: what it drives if its transmitter is on, as Linux's intel_gpio_get
+  // takes it, otherwise what it receives. Reading needs no ownership. kOutOfBounds for a pin the
+  // community does not have.
+  SystemCallError level(uint16_t pin, bool &high) {
+    if (!groupOf(pin)) {
+      return SystemCallError::kOutOfBounds;
+    }
+    auto value = read(padBase_ + size_t{pin} * padStride_);
+    high = (value & (value & kTransmitDisabled ? kReceiveState : kTransmitState)) != 0;
     return SystemCallError::kSuccess;
   }
 
@@ -477,6 +491,18 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    bool high = false;
+    auto status = community_.level(context.params().getPin(), high);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setLevel(high);
     context.reply();
     co_return;
   }

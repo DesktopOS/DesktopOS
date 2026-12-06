@@ -169,7 +169,9 @@ given one end of an [event pair](../common-include/base/system/event.h), on whic
 sets `kGpioFired` ([gpio.h](gpio.h)) each time the pin fires. A pin that fires is held until the
 consumer acknowledges it, after servicing its device, as the kernel holds a level-triggered line
 until its driver acknowledges. The consumer clears the bit before acknowledging, so a firing
-cannot be lost between the two.
+cannot be lost between the two. A driver may also `read` a pin's level without claiming it, as the
+Intel audio driver reads the XPS 13's speaker ID from two pins firmware describes with a
+`GpioIo`; reading changes nothing.
 
 [AmdGpio](amdgpio/amdgpio.cpp) drives the controller in AMD's processors (`acpi:AMDI0030`):
 one 32-bit register per pin, and one interrupt line for all of them. The layout and order of
@@ -186,7 +188,7 @@ Claiming a pin sets its trigger and polarity and waits for the controller to sho
 enable bit, which it hides while a debounce timer runs; Linux waits the same way, without a
 bound, where this gives up after 100,000 reads. At startup the driver clears every pin's
 wake-from-sleep bits, as Linux does, and leaves the rest as firmware set them. It does not
-drive pins as outputs or change their functions.
+drive pins as outputs or change their functions; `read` returns a pin register's status bit.
 
 On the HP EliteBook 745 G6 the controller is `\_SB_.GPIO` at 0xfed81500, on interrupt 7,
 level-triggered and active low, and the touchpad is its only consumer: pin 18, level-triggered
@@ -210,10 +212,12 @@ its trigger and polarity unless firmware locked the pad, in which case it checks
 its status and enables it. When the line fires the driver reads the status of each group with a pin
 enabled, masked by its enables, and for each pin pending disables it, clears its status and tells
 its consumer; acknowledging clears its status and enables it again, so a level still asserted
-fires again. Only the driver writes the enables, so it keeps their values rather than reading
-them. Reads matter here: the line fires for every touchpad report, and a read of a community's
-register takes about 5 µs on the XPS 13, judging by how long the driver ran for each report in a
-production x86_64 trace (`sample -c sample,sched,power`, 2026-12-02).
+fires again. Reading a pin, which needs no ownership, returns what its pad drives if its
+transmitter is on and otherwise what it receives, as Linux's `intel_gpio_get` does. Only the
+driver writes the enables, so it keeps their values rather than reading them. Reads matter here:
+the line fires for every touchpad report, and a read of a community's register takes about 5 µs
+on the XPS 13, judging by how long the driver ran for each report in a production x86_64 trace
+(`sample -c sample,sched,power`, 2026-12-02).
 Every community on the XPS 13 raises line 14, so one pump serves them all
 ([Wired lines](README.md#wired-lines)).
 

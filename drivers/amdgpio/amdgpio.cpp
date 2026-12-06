@@ -74,6 +74,8 @@ constexpr uint32_t kInterruptUnmasked = 1u << 12;
 constexpr uint32_t kWakeS0i3 = 1u << 13;
 constexpr uint32_t kWakeS3 = 1u << 14;
 
+// The level the pin's pad reads now.
+constexpr uint32_t kPinStatus = 1u << 16;
 // Pending status, cleared by writing one.
 constexpr uint32_t kInterruptStatus = 1u << 28;
 constexpr uint32_t kWakeStatus = 1u << 29;
@@ -121,6 +123,15 @@ public:
     }
 
     executor_.spawn(pump());
+    return true;
+  }
+
+  // The level a pin reads now. False for a pin the controller does not have.
+  bool level(uint16_t pin, bool &high) const {
+    if ((pin >= kPins) || (pin == kMasterPin)) {
+      return false;
+    }
+    high = (read(pin) & kPinStatus) != 0;
     return true;
   }
 
@@ -309,6 +320,17 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    bool high = false;
+    if (!controller_.level(context.params().getPin(), high)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+    context.results().setLevel(high);
     context.reply();
     co_return;
   }
