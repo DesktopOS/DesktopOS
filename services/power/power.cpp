@@ -901,6 +901,7 @@ private:
             .rate = reading.getRate(),
             .seconds = reading.getSeconds(),
             .voltage = reading.getVoltage(),
+            .cycles = reading.getCycles(),
             .percent = reading.getPercent(),
             .installed = true,
             .milliwattHours = reading.getMilliwattHours(),

@@ -205,4 +205,8 @@ struct Battery {
   # Present voltage in mV, or zero when the firmware reports it as unknown. Needed to turn mAh figures
   # into energy: mA times mV is µW.
   voltage @14 :UInt32;
+
+  # How many times the battery has been charged and discharged, or zero when the firmware does not
+  # say.
+  cycles @15 :UInt32;
 }

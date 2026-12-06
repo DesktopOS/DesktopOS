@@ -11,7 +11,13 @@ turns off at.
 temperatures, which the kernel reads ([kernel/package.md](../kernel/package.md)), in the
 same form.
 
-No driver presents the class.
+The class is presented beside a device's own
+([how](README.md#authority-and-binding)), so one device has both names. Stats opens every
+`sensors` device and leaves out those with nothing to report.
+
+| Device | Service | Reports |
+|---|---|---|
+| System board | Acpi | The temperatures and fan speeds the firmware measures ([acpi.md](../services/acpi/acpi.md#temperatures-and-fans)) |
 
 ## Reading costs something
 

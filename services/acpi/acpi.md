@@ -358,6 +358,47 @@ charge, no time without a rate, no figures for an empty bay) and logs each
 reading. Whether the figures match the actual battery must be checked from the
 log.
 
+A battery's cycle count is `_BIX`'s alone, and zero when the firmware has only `_BIF`
+or does not know it.
+
+## Temperatures and fans
+
+[sensors.cpp](sensors.cpp) reads what the firmware measures, for the service's
+`sensors` device ([drivers/sensors.md](../../drivers/sensors.md)). Nothing is looked
+for until the first call, on the command thread, as for the batteries.
+
+**Temperatures** are every present object with a `_TMP`: thermal zones, and the
+thermistors some machines describe as ordinary devices. Each is called what its
+`_STR` says, or by its name in the namespace. `_CRT` is its critical temperature, and
+`_PSV`, or `_HOT` where that gives none, its high one. A reading at or below 0 °C is
+left out, since that is what a sensor the controller has not read yet says.
+
+A zone's notification `0x80` says its temperature crossed a threshold, and is answered
+by evaluating `_TMP`, on a worker thread. On the HP EliteBook 745 G6 the `CPUZ` and
+`BATZ` zones move the window their Embedded Controller watches from inside `_TMP`, so
+without that the window stays where it was and the controller says nothing more.
+`0x81` says the trip points moved, and the next call reads them again. The handlers are
+installed by the first call, so on a machine nobody has asked, the window stays where
+`_REG` left it.
+
+**Fans** are looked for three ways, stopping at the first that finds one:
+
+1. The standard's, a `PNP0C0B` device with `_FST`.
+2. HP's on the EliteBook 745 G6, whose methods `\_TZ.GFRM` and `\_TZ.GTRM` work out the
+   fan's speed, and the one its controller is aiming for, from the controller's
+   registers.
+3. Dell's on the XPS 13 DX13260, whose WMI method `WMDM` passes four registers to the
+   firmware's system management mode, with the functions Linux's `dell_smm_hwmon` uses.
+   A fan's fastest nominal speed says whether speeds are in RPM or in units of 30.
+
+System management mode stops every processor while it runs, so fan speeds are kept for
+two seconds. How long Dell's questions took at the first call is logged.
+
+Neither QEMU machine has a `_TMP` or a fan. The temperatures and Dell's fan have been
+read there from a table added with QEMU's `-acpitable`, with a thermal zone, sensors as
+devices and a `WMDM` like the XPS 13's (2026-12-06). Neither laptop has been tried, nor
+any notification, nor the standard's and HP's fans.
+
 ## Brightness keys
 
 [video.cpp](video.cpp) follows the ACPI video extension. Before event delivery
@@ -597,10 +638,9 @@ supported; whether its lid's `_PRW` wakes it has not been tried.
 
 ## Not implemented
 
-- Thermal zones. Neither QEMU machine has one. Some firmware expects the operating system to
-  evaluate `_TMP` when a zone is notified: on the HP EliteBook 745 G6, the
-  `CPUZ` and `BATZ` zones' `_TMP` reprograms the Embedded Controller's trip
-  window, so until something evaluates it the window stays where `_REG` left it.
+- Cooling. A thermal zone's passive and active trip points (`_PSV`, `_ACx`) are
+  reported and nothing is done at them, nor at `_CRT`: the firmware runs the fans and
+  the hardware slows and stops the processor.
 - Sleep states other than S3 and S5: S1 and S2, which no machine here needs, and S4,
   which needs the kernel to write memory to disk.
 - Choosing an interrupt for a PCI interrupt link device with none set (`_PRS`, `_SRS`).

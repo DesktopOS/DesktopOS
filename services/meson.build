@@ -552,6 +552,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/sleep.cpp',
       'acpi/pci.cpp',
       'acpi/hidevents.cpp',
+      'acpi/sensors.cpp',
       'acpi/wirelessbutton.cpp',
       'acpi/variables.cpp',
     ),
@@ -564,7 +565,9 @@ if host_machine.cpu_family() == 'x86_64'
   # target must run before either compiles.
   program_generated_headers += {'Acpi': [acpica_acenv]}
 
-  program_schemas += {'Acpi': ['acpi', 'gpio', 'power', 'device', 'service_registry', 'logger']}
+  program_schemas += {
+    'Acpi': ['acpi', 'gpio', 'power', 'device', 'sensors', 'service_registry', 'logger'],
+  }
 
   service_programs += ['Acpi']
   package_manifests += files('acpi/acpi.json')

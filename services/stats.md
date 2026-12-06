@@ -13,10 +13,13 @@ interface, not a second kernel or service namespace.
 
 `Stats.sensors` lists what the processor and the devices measure, a device at a time.
 The processors' temperatures come from the kernel
-([kernel/package.md](../kernel/package.md)), under the name `processor`. `sysctl
+([kernel/package.md](../kernel/package.md)), under the name `processor`. The rest come
+from the devices of the `sensors` class ([drivers/sensors.md](../drivers/sensors.md)),
+each asked in turn; one that has no readings or does not answer is left out. `sysctl
 sensors` prints them all, as `sensors.N.reading.M.name`, `.unit` and `.value`.
 
-Reading them wakes every processor, so ask only while someone is looking.
+Reading them wakes every processor and can wake a device or stop the machine for a
+moment, so ask only while someone is looking.
 
 ## Process and CPU accounting
 

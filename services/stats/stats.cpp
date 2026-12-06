@@ -27,6 +27,7 @@
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <sensors.capnp.h>
+#include <sensors.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stats.capnp.h>
@@ -674,43 +675,57 @@ public:
     co_return;
   }
 
-  // The processors' temperatures, from the kernel.
+  // The processors' temperatures, from the kernel, then each device's readings, relayed from its
+  // driver. A device that has none now, or whose driver does not answer, is left out.
   base::rpc::Handled sensors(SensorsContext context) override {
-    desktop::SystemPackageInfo package = {};
-    uint64_t up = 0;
-    auto measured = (base::systemPackageInfo(&package, &up) == SystemCallError::kSuccess) &&
-                    ((package.known & kPackageTemperature) != 0);
-    desktop::SystemProcessorTemperature processors[desktop::kMaxProcessorInfoCount];
-    size_t count = desktop::kMaxProcessorInfoCount;
-    if (base::systemProcessorTemperatures(processors, &count) != SystemCallError::kSuccess) {
-      count = 0;
-    }
-    if (!measured && !count) {
-      context.results().initDevices(0);
-      context.reply();
-      co_return;
-    }
-
-    auto device = context.results().initDevices(1)[0];
-    device.setName("processor");
-    device.setDevice("Processor");
-    auto readings = device.initReadings(static_cast<unsigned>(count) + (measured ? 1 : 0));
-    auto temperature = [](::SensorReading::Builder into, const std::string &name, int32_t celsius,
-                          int32_t limit) {
-      into.setName(name.c_str());
-      into.setKind(::SensorKind::TEMPERATURE);
-      into.setValue(int64_t{celsius} * 1000);
-      into.setHasHigh(true);
-      into.setHigh(int64_t{limit} * 1000);
+    struct Answer {
+      std::string name, driver;
+      rpc::Sensors::ReadResponse response;
     };
-    if (measured) {
-      temperature(readings[0], "Package", package.celsius, package.limitCelsius);
+    std::vector<Answer> answers;
+    if (auto *registry = co_await reachDevices()) {
+      auto describe = registry->describeRequest();
+      describe.setClass("sensors");
+      auto described = co_await describe.send();
+      if (described.ok()) {
+        for (auto device : described.results().getDevices()) {
+          answers.push_back({device.getName().cStr(), device.getDriver().cStr(), {}});
+        }
+      }
+
+      for (auto &answer : answers) {
+        if (auto device = co_await reachDevice(*registry, sensors_, answer.name)) {
+          answer.response = co_await device->client.readRequest().send();
+        }
+      }
     }
-    for (unsigned index = 0; index < count; ++index) {
-      const auto &processor = processors[index];
-      temperature(readings[index + (measured ? 1 : 0)],
-                  "Processor " + std::to_string(processor.processor), processor.celsius,
-                  processor.limitCelsius);
+    std::erase_if(answers, [](const Answer &answer) {
+      return !answer.response.ok() || !answer.response.results().getReadings().size();
+    });
+
+    auto temperatures = processorTemperatures();
+    auto own = temperatures.empty() ? 0u : 1u;
+    auto devices = context.results().initDevices(own + static_cast<unsigned>(answers.size()));
+    if (own) {
+      devices[0].setName("processor");
+      devices[0].setDevice("Processor");
+      auto readings = devices[0].initReadings(static_cast<unsigned>(temperatures.size()));
+      for (unsigned index = 0; index < readings.size(); ++index) {
+        const auto &from = temperatures[index];
+        readings[index].setName(from.name.c_str());
+        readings[index].setKind(::SensorKind::TEMPERATURE);
+        readings[index].setValue(int64_t{from.celsius} * 1000);
+        readings[index].setHasHigh(true);
+        readings[index].setHigh(int64_t{from.limit} * 1000);
+      }
+    }
+    for (unsigned index = 0; index < answers.size(); ++index) {
+      const auto &answer = answers[index];
+      auto into = devices[own + index];
+      into.setName(answer.name.c_str());
+      into.setDriver(answer.driver.c_str());
+      into.setDevice(answer.response.results().getDevice());
+      into.setReadings(answer.response.results().getReadings());
     }
 
     context.reply();
@@ -718,27 +733,63 @@ public:
   }
 
 private:
-  // A GPU's connection, opened through the Device Manager on first use and kept, with what its
-  // driver calls the device. Opened again once its driver has ended. Shared, as the network
-  // connection is, so a caller's call still waiting keeps the connection it was made on.
-  struct GpuConnection {
-    GpuConnection(base::Executor &executor, base::Channel channel)
-        : transport(executor, std::move(channel), rpc::Gpu::kInterfaceId), client(transport) {
+  struct Temperature {
+    std::string name;
+    int32_t celsius = 0;
+    int32_t limit = 0;
+  };
+
+  // The package's and each processor's, where the kernel reports them.
+  static std::vector<Temperature> processorTemperatures() {
+    std::vector<Temperature> found;
+    desktop::SystemPackageInfo package = {};
+    uint64_t up = 0;
+    if ((base::systemPackageInfo(&package, &up) == SystemCallError::kSuccess) &&
+        (package.known & kPackageTemperature)) {
+      found.push_back({"Package", package.celsius, package.limitCelsius});
+    }
+
+    desktop::SystemProcessorTemperature processors[desktop::kMaxProcessorInfoCount];
+    size_t count = desktop::kMaxProcessorInfoCount;
+    if (base::systemProcessorTemperatures(processors, &count) == SystemCallError::kSuccess) {
+      for (size_t index = 0; index < count; ++index) {
+        const auto &each = processors[index];
+        found.push_back(
+            {"Processor " + std::to_string(each.processor), each.celsius, each.limitCelsius});
+      }
+    }
+    return found;
+  }
+
+  // A connection to a device, opened through the Device Manager on first use and kept. Opened again
+  // once its driver has ended. Shared, as the network connection is, so a caller's call still
+  // waiting keeps the connection it was made on.
+  template <typename Interface> struct DeviceConnection {
+    DeviceConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), Interface::kInterfaceId), client(transport) {
       transport.start();
     }
 
     base::rpc::Client transport;
-    rpc::Gpu::Client client;
+    typename Interface::Client client;
+
+    // What its driver calls the device, for a GPU.
     std::string device;
   };
 
-  base::Async<std::shared_ptr<GpuConnection>> reachGpu(rpc::DeviceRegistry::Client &registry,
-                                                       const std::string &name) {
-    if (auto found = gpus_.find(name);
-        found != gpus_.end() && !base::connectionLost(found->second->transport)) {
+  // By the Device Manager's name for each device.
+  template <typename Interface>
+  using DeviceConnections = std::map<std::string, std::shared_ptr<DeviceConnection<Interface>>>;
+
+  template <typename Interface>
+  base::Async<std::shared_ptr<DeviceConnection<Interface>>>
+  reachDevice(rpc::DeviceRegistry::Client &registry, DeviceConnections<Interface> &kept,
+              const std::string &name) {
+    if (auto found = kept.find(name);
+        found != kept.end() && !base::connectionLost(found->second->transport)) {
       co_return found->second;
     }
-    gpus_.erase(name);
+    kept.erase(name);
 
     auto request = registry.openRequest();
     request.setName(name.c_str());
@@ -748,12 +799,21 @@ private:
       co_return nullptr;
     }
 
-    auto gpu = std::make_shared<GpuConnection>(executor_, opened.handles.device.take());
-    auto capabilities = co_await gpu->client.capabilitiesRequest().send();
-    if (capabilities.ok()) {
-      gpu->device = capabilities.results().getDevice().cStr();
+    auto device =
+        std::make_shared<DeviceConnection<Interface>>(executor_, opened.handles.device.take());
+    kept[name] = device;
+    co_return device;
+  }
+
+  base::Async<std::shared_ptr<DeviceConnection<rpc::Gpu>>>
+  reachGpu(rpc::DeviceRegistry::Client &registry, const std::string &name) {
+    auto gpu = co_await reachDevice(registry, gpus_, name);
+    if (gpu && gpu->device.empty()) {
+      auto capabilities = co_await gpu->client.capabilitiesRequest().send();
+      if (capabilities.ok()) {
+        gpu->device = capabilities.results().getDevice().cStr();
+      }
     }
-    gpus_[name] = gpu;
     co_return gpu;
   }
 
@@ -856,8 +916,8 @@ private:
   bool networkReached_ = false;
   std::shared_ptr<NetworkConnection> network_;
 
-  // By the Device Manager's name for each GPU.
-  std::map<std::string, std::shared_ptr<GpuConnection>> gpus_;
+  DeviceConnections<rpc::Gpu> gpus_;
+  DeviceConnections<rpc::Sensors> sensors_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {

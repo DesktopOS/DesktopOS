@@ -55,6 +55,7 @@ base::Task readStatusFrom(base::Executor &executor, rpc::PowerStatus::Client &po
       battery.rate = reading.getRate();
       battery.seconds = reading.getSeconds();
       battery.voltage = reading.getVoltage();
+      battery.cycles = reading.getCycles();
       battery.percent = reading.getPercent();
       battery.installed = reading.getInstalled();
       battery.milliwattHours = reading.getMilliwattHours();

@@ -3,6 +3,7 @@
   "services": ["driver.acpi"],
   "devices": ["firmware:acpi"],
   "class": "firmware",
+  "presents": ["sensors"],
   "bus": true,
   "system": ["physical-memory", "io-ports", "processor-power", "power"],
   "dma": 0,

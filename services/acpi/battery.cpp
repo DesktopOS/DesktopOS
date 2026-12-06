@@ -47,6 +47,9 @@ struct InformationLayout {
   unsigned minimumElements;
 };
 
+// How often the battery has been charged and discharged, one of the six _BIX adds.
+constexpr unsigned kBixCycles = 8;
+
 constexpr InformationLayout kBifLayout = {0, 1, 2, 9, 10, 13};
 constexpr InformationLayout kBixLayout = {1, 2, 3, 16, 17, 20};
 
@@ -144,6 +147,10 @@ bool readInformation(ACPI_HANDLE object, BatteryReading &reading) {
   reading.lastFull = static_cast<uint32_t>(integerAt(package, layout->lastFull));
   reading.model = stringAt(package, layout->model);
   reading.serial = stringAt(package, layout->serial);
+  if (layout == &kBixLayout) {
+    auto cycles = static_cast<uint32_t>(integerAt(package, kBixCycles));
+    reading.cycles = (cycles == kUnknown) ? 0 : cycles;
+  }
 
   ACPI_FREE(held.Pointer);
   return true;

@@ -31,9 +31,12 @@
 #include <device.rpc.h>
 #include <memory>
 #include <pthread.h>
+#include <sensors.capnp.h>
+#include <sensors.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -361,6 +364,7 @@ public:
       entry.setRate(reading.rate);
       entry.setSeconds(reading.seconds);
       entry.setVoltage(reading.voltage);
+      entry.setCycles(reading.cycles);
       entry.setModel(reading.model.c_str());
       entry.setSerial(reading.serial.c_str());
     }
@@ -733,17 +737,65 @@ private:
   desktop::base::Executor &executor_;
 };
 
-// Callers reach the interface above by opening `firmware/0` through the DeviceRegistry, as for
-// every bound device. The service's own name belongs to the Device Manager, where it implements
-// DriverProvider.
+// The temperatures and fan speeds the firmware reports.
+class BoardSensors : public desktop::rpc::Sensors::Service {
+public:
+  explicit BoardSensors(desktop::base::Executor &executor) : executor_(executor) {}
+
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    std::vector<desktop::acpi::SensorReading> work;
+    co_await OnAcpiThread(executor_, run, &work);
+
+    context.results().setDevice("System board");
+    auto readings = context.results().initReadings(static_cast<unsigned>(work.size()));
+    for (unsigned index = 0; index < work.size(); ++index) {
+      const auto &from = work[index];
+      auto into = readings[index];
+      into.setName(from.name.c_str());
+      into.setKind(from.fan ? ::SensorKind::FAN : ::SensorKind::TEMPERATURE);
+      into.setValue(from.value);
+      into.setHasHigh(from.high.has_value());
+      into.setHigh(from.high.value_or(0));
+      into.setHasCritical(from.critical.has_value());
+      into.setCritical(from.critical.value_or(0));
+    }
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  // On the ACPI thread.
+  static void run(void *state) {
+    *static_cast<std::vector<desktop::acpi::SensorReading> *>(state) = desktop::acpi::readSensors();
+  }
+
+  desktop::base::Executor &executor_;
+};
+
+// Callers reach the interfaces above through the DeviceRegistry, as for every bound device: Acpi by
+// opening `firmware/0`, and Sensors by opening the name the service's `sensors` class was given.
+// The service's own name belongs to the Device Manager, where it implements DriverProvider.
 class Callers : public desktop::rpc::DeviceProvider::Service {
 public:
-  explicit Callers(desktop::base::Executor &executor) : executor_(executor) {}
+  explicit Callers(desktop::base::Executor &executor) : executor_(executor), sensors_(executor) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto client = context.paramHandles.client.take();
+    if (std::string_view(context.params().getClass().cStr()) == "sensors") {
+      // Callers that have gone, with no call still being answered.
+      std::erase_if(sensorServers_,
+                    [](const auto &server) { return server->finished() && server->idle(); });
+      sensorServers_.push_back(
+          std::make_unique<desktop::rpc::Sensors::Server>(executor_, std::move(client), sensors_));
+      sensorServers_.back()->start();
+      context.reply();
+      co_return;
+    }
+
     auto firmware = std::make_unique<Firmware>(executor_);
-    auto server = std::make_unique<desktop::rpc::Acpi::Server>(
-        executor_, context.paramHandles.client.take(), *firmware);
+    auto server =
+        std::make_unique<desktop::rpc::Acpi::Server>(executor_, std::move(client), *firmware);
     server->start();
 
     held_.push_back({std::move(firmware), std::move(server)});
@@ -771,6 +823,9 @@ private:
 
   desktop::base::Executor &executor_;
   std::vector<Held> held_;
+
+  BoardSensors sensors_;
+  std::vector<std::unique_ptr<desktop::rpc::Sensors::Server>> sensorServers_;
 };
 
 // The service, bound to the firmware:acpi node the kernel publishes.
@@ -823,6 +878,8 @@ public:
         executor_, std::move(pair.first), callers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
+
+    context.results().initPresents(1).set(0, "sensors");
 
     // Replied before enumerating, as every bus does: the manager is inside this bind call and
     // cannot accept published devices until it returns.

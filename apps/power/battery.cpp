@@ -114,6 +114,9 @@ void show(const desktop::power::Status &status) {
     if (battery.voltage) {
       printf(", %.3f V", battery.voltage / 1000.0);
     }
+    if (battery.cycles) {
+      printf(", %u cycle%s", battery.cycles, (battery.cycles == 1) ? "" : "s");
+    }
     printf("\n");
 
     if (auto rate = milliwatts(battery, battery.rate); rate && battery.rate) {

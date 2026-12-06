@@ -2872,6 +2872,8 @@ static int usePackageInfo() {
     for (const auto &reading : device.readings) {
       check(!reading.name.empty(), "a reading has no name");
       temperatures += reading.name.starts_with("Processor ") ? 1 : 0;
+      debugf("  %s, %s: %lld%s\n", device.device.c_str(), reading.name.c_str(),
+             static_cast<long long>(reading.value), reading.text.c_str());
     }
   }
   check(temperatures == count, "the statistics service left out a processor's temperature");
