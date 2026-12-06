@@ -69,12 +69,12 @@ and variable. What the log shows is under [On the laptop](#on-the-laptop).
 - The power wells: PG1 and pipe A's on, and pipe B's, pipe C's, PG2 and the Type-C PHYs' PICA
   well off, as Linux leaves them while the panel is lit. The VGA plane goes off first.
 - The DBUF's four slices on with the trackers one pipe on a joined MBUS needs, the MBUS joined,
-  pipe A's DBOX credits, and IPC.
+  pipe A's DBOX credits, and IPC. Every lighting does all but IPC again.
 - The DMC loaded (below).
 
 Lighting the panel takes, in xe's order:
 
-1. DC states off, pipe A's well, the AUX channel's power, and pipe A's DMC.
+1. DC states off, pipe A's well, the DBUF and MBUS, the AUX channel's power, and pipe A's DMC.
 2. Panel power: the power cycle delay since it went off, then power and reset on, until the
    sequencer reports the panel on and idle.
 3. The C10 PHY ([phy.cpp](phy.cpp)) over its message bus: the port clock, the lanes out of reset
@@ -101,8 +101,11 @@ Lighting the panel takes, in xe's order:
 
 Darkening reverses it: compression, a frame before the plane, the backlight with its 200 ms
 delay before the PWM stops, the transcoder and timing generator, the DDI function, the sink in
-D3, the DDI buffer and die-to-die link, the panel's power, the PHY's PLL, pipe A's DMC and well,
-and DC6 allowed.
+D3, the DDI buffer and die-to-die link, the panel's power, the PHY's PLL, pipe A's DMC, the MBUS
+unjoined, the DBUF's slices but the first, pipe A's well, and DC6 allowed. The package C latency
+(`LNL_PKG_C_LATENCY`) goes to all ones, as xe writes it with no pipe on. Xe also slows the CD clock
+then, which the driver does not. Untried on the laptop: what happens to the DBUF, the MBUS and the
+latency, all as xe's writes in `blank-trace.txt.gz` of the 2026-11-30 capture.
 
 ## Presentation
 
@@ -255,6 +258,12 @@ panel with that buffer, and a later present or a flush takes its place. Waking l
 again with the whole frame, or the buffer held, unless it was blanked, about 0.7 seconds as
 unblanking takes. Firmware's lighting, kept by the
 fallback, stays as it is through a suspend to idle. A suspend to RAM is refused.
+
+The GTs are left to their GuCs, which put an idle one in RC6 (MC6 for the media GT) asleep as
+awake. Waking logs how many times the DMC entered DC5, on the way to DC6 or not, and how many
+seconds each GT slept, since a GT that stays awake, or a display engine still asking for memory,
+keeps the processor package out of its deep idle states. Linux goes further for s2idle: it stops
+the GuCs, turns the display engine off as far as DC9 and puts the function in D3.
 
 ## The display microcontroller
 

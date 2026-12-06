@@ -328,6 +328,47 @@ uint32_t Engine::cdclkKhz() const {
   return static_cast<uint32_t>(uint64_t{vco} * steps / 16 / 2 / divider);
 }
 
+// The slices on, with the trackers one pipe on a joined MBUS needs, then the MBUS joined and pipe
+// A's credits, which xe writes again each time it lights the pipe.
+bool Engine::enableBuffer(const watermarks::Values &marks) {
+  for (auto slice : kDbufControl) {
+    mmio_.write(slice, marks.dbuf & ~kDbufPowerState);
+  }
+  for (auto slice : kDbufControl) {
+    if (!mmio_.spin(slice, kDbufPowerState, kDbufPowerState, 1ms)) {
+      base::logError("A display buffer slice did not power up (%08x).", mmio_.read(slice));
+      return false;
+    }
+  }
+  mmio_.modify(kMbusControl, marks.mbusMask, marks.mbus);
+  mmio_.write(kMbusDboxControl, marks.dbox);
+  return true;
+}
+
+// In xe's order: no pipe selected while the MBUS is still joined, the trackers for an unjoined one,
+// the MBUS unjoined, the latency, and every slice but the first off.
+void Engine::shrinkBuffer(const watermarks::Values &marks) {
+  constexpr uint32_t kJoinAndHash = 3u << 30;
+  mmio_.modify(kMbusControl, marks.mbusMask, marks.darkMbus | (marks.mbus & kJoinAndHash));
+  for (auto slice : kDbufControl) {
+    mmio_.write(slice, marks.darkDbuf);
+  }
+  mmio_.modify(kMbusControl, marks.mbusMask, marks.darkMbus);
+  mmio_.write(kPackageCLatency, kNoPackageCLatency);
+  auto first = true;
+  for (auto slice : kDbufControl) {
+    if (std::exchange(first, false)) {
+      continue;
+    }
+    mmio_.modify(slice, kDbufPowerRequest, 0);
+    if (!mmio_.spin(slice, kDbufPowerState, 0, 1ms)) {
+      base::logWarning("A display buffer slice stayed on (%08x).", mmio_.read(slice));
+    }
+  }
+}
+
+uint32_t Engine::dc5Count() const { return mmio_.read(kDmcDc5Count); }
+
 bool Engine::initialize(const dmc::Firmware *firmware, const watermarks::Values &marks) {
   disableDcStates();
   if (!(mmio_.read(kResetWarning) & kResetHandshake)) {
@@ -353,19 +394,10 @@ bool Engine::initialize(const dmc::Firmware *firmware, const watermarks::Values 
     (void)mmio_.spin(kPicaPowerControl, kPicaPowerStatus, 0, 1ms);
   }
 
-  // The DBUF's slices on, with the trackers one pipe on a joined MBUS needs, then the MBUS joined
-  // with pipe A's credits, and IPC.
-  for (auto slice : kDbufControl) {
-    mmio_.write(slice, marks.dbuf & ~kDbufPowerState);
+  // The DBUF's slices and the MBUS for pipe A, and IPC.
+  if (!enableBuffer(marks)) {
+    return false;
   }
-  for (auto slice : kDbufControl) {
-    if (!mmio_.spin(slice, kDbufPowerState, kDbufPowerState, 1ms)) {
-      base::logError("A display buffer slice did not power up (%08x).", mmio_.read(slice));
-      return false;
-    }
-  }
-  mmio_.modify(kMbusControl, marks.mbusMask, marks.mbus);
-  mmio_.write(kMbusDboxControl, marks.dbox);
   mmio_.modify(kDispArbitration2, 0, kIpcEnable);
 
   if (firmware) {
@@ -749,6 +781,9 @@ base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32
   if (!std::exchange(pipePowered_, true) && interrupting_) {
     enablePipeInterrupts();
   }
+  if (!enableBuffer(plan.marks)) {
+    co_return false;
+  }
   co_await powerAux();
   enablePipeDmc(true);
 
@@ -940,9 +975,10 @@ base::Async<bool> Engine::darken(const Plan &plan) {
   mmio_.write(kTranscoderClock, 0);
   co_await panelOff(plan.delays);
 
-  // The PHY's PLL, the pipe's DMC, AUX and the pipe's well off, and DC6 allowed.
+  // The PHY's PLL, the pipe's DMC, most of the DBUF, AUX and the pipe's well off, and DC6 allowed.
   phy_.disablePll();
   enablePipeDmc(false);
+  shrinkBuffer(plan.marks);
   mmio_.modify(kAuxControl, kAuxPowerRequest, 0);
   if (interrupting_) {
     resetPipeInterrupts();

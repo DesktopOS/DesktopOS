@@ -649,7 +649,9 @@ what Linux's `intel_pmc_core` does and logs what that shows:
   those that did for part of it, by Linux's names without their `_STS`. A shallower
   S0ix state needs fewer of them off, so some that are named block only the deepest.
 
-Untried on the laptop; QEMU has no such controller.
+On the XPS 13 it found no latency limit and no blocker in a 355 s sleep the package
+spent in C2 (2026-12-06). The blockers seem to be counted only once the package is in its
+deepest state (*inferred*). QEMU has no such controller.
 
 The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid, and no
 LPS0 device or LPIT, so with `sleep=idle` it suspends to idle telling the

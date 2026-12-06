@@ -1091,6 +1091,29 @@ void Gpu::powerSample(::Gpu::PowerSampleResults::Builder results) {
   }
 }
 
+void Gpu::suspending() {
+  if (!server_) {
+    return;
+  }
+  asleep_ = {primary_.read(gt::kRc6Residency), primary_.read(gt::kMediaMc6Residency)};
+}
+
+// In seconds rather than a share, since the monotonic clock does not count the time asleep; the
+// Acpi service logs how long that was.
+void Gpu::resumed() {
+  auto before = std::exchange(asleep_, std::nullopt);
+  if (!before) {
+    return;
+  }
+  auto seconds = [&](unsigned index, uint32_t now) {
+    return static_cast<double>(now - (*before)[index]) * gt::kResidencyNanoseconds / 1e9;
+  };
+  base::logInfo("GPU: while suspended to idle, the graphics GT slept in RC6 for %.1f s and the "
+                "media GT in MC6 for %.1f s.",
+                seconds(0, primary_.read(gt::kRc6Residency)),
+                seconds(1, primary_.read(gt::kMediaMc6Residency)));
+}
+
 // A line for each GT: its C-state and clock, its fused range, how much of the time since the last
 // report it slept and what limits its frequency; then each engine's ring that holds work, and how
 // many contexts clients hold.

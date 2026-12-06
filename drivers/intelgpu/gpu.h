@@ -86,6 +86,11 @@ public:
   // The media GT's HuC where its firmware is installed and uploaded; whether it runs is its own.
   const Huc *huc() const { return huc_.get(); }
 
+  // Around a suspend to idle, through which the GuCs manage the GTs' power as they do awake: logs
+  // how long each GT slept. A GT that did not keeps the processor package out of its deep states.
+  void suspending();
+  void resumed();
+
 private:
   // The HuC's firmware, where it is installed and is a HuC this driver loads; nothing else after
   // logging, the GPU going on without it.
@@ -170,5 +175,7 @@ private:
     base::MonotonicClock::time_point at;
   };
   std::array<Slept, 2> slept_;
+  // The same counters as suspending read them, or nothing while the machine is awake.
+  std::optional<std::array<uint32_t, 2>> asleep_;
 };
 } // namespace desktop::intel_gpu

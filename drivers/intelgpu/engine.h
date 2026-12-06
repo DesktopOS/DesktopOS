@@ -132,8 +132,11 @@ public:
   base::Async<bool> light(const Plan &plan, const Surface &surface, uint32_t duty, bool variable);
 
   // Everything back: the backlight, plane, pipe and transcoder off, the link and its PHY down, the
-  // panel's power off and, with a DMC loaded, DC6 allowed.
+  // panel's power off, the DBUF down to one slice and, with a DMC loaded, DC6 allowed.
   base::Async<bool> darken(const Plan &plan);
+
+  // How many times the DMC has entered DC5, which it does on the way to DC6 too.
+  uint32_t dc5Count() const;
 
   // Shows `surface` from the next frame, and with variable refresh starts that frame now. The
   // plane takes its stride, format and layout with its address, and the watermarks for its layout
@@ -191,6 +194,12 @@ private:
   void writeDcState(uint32_t state);
   bool loadDmc(const dmc::Firmware &firmware);
   void enablePipeDmc(bool enable);
+
+  // The DBUF's slices and the MBUS for pipe A alone, joined, with its credits; and for no pipe, one
+  // slice and no package C latency to keep to, as intel_dbuf_mbus_pre_ and post_ddb_update and
+  // intel_program_dpkgc_latency leave them. False if a slice did not power up.
+  bool enableBuffer(const watermarks::Values &marks);
+  void shrinkBuffer(const watermarks::Values &marks);
 
   bool enableWell(unsigned index, unsigned fuse, const char *name);
   void disableWell(unsigned index, const char *name);

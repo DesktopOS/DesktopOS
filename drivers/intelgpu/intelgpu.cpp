@@ -542,12 +542,15 @@ public:
     if (std::exchange(lit_, false)) {
       co_await engine_.darken(plan_);
     }
+    dc5Before_ = engine_.dc5Count();
     co_return true;
   }
 
   base::Async<bool> resume() override {
     auto held = co_await lock_.lock();
     suspended_ = false;
+    base::logInfo("The display engine entered DC5 %u time(s) while suspended to idle.",
+                  engine_.dc5Count() - dc5Before_);
     // A buffer presented while asleep is what the panel shows from now on: it lands once the panel
     // lights with it, or at once where the panel stays dark.
     std::function<void()> landed;
@@ -960,6 +963,8 @@ private:
   bool lit_ = false;
   bool blanked_ = false;
   bool suspended_ = false;
+  // The DMC's count of DC5 entries as the machine suspended.
+  uint32_t dc5Before_ = 0;
   bool variable_ = false;
   unsigned lateFlips_ = 0;
   // The cursor: the picture last set, in cursors_[cursorSlot_], its hot spot, and where moveCursor
@@ -1067,12 +1072,18 @@ public:
       co_return;
     }
     (void)co_await panel_->suspend();
+    if (gpu_) {
+      gpu_->suspending();
+    }
     context.results().setKeepsPower(true);
     context.reply();
     co_return;
   }
 
   base::rpc::Handled resume(ResumeContext context) override {
+    if (gpu_) {
+      gpu_->resumed();
+    }
     (void)co_await panel_->resume();
     context.reply();
     co_return;

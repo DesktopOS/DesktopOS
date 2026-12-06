@@ -65,6 +65,8 @@ struct Values {
   uint32_t mbus = 0;                      // MBUS_CTL's fields this sets: join, hashing, throttle
   uint32_t mbusMask = 0;                  // which they are
   uint32_t dbox = 0;                      // PIPE_MBUS_DBOX_CTL
+  uint32_t darkDbuf = 0;                  // DBUF_CTL_S0..3 with no pipe on, the MBUS not joined
+  uint32_t darkMbus = 0;                  // MBUS_CTL's fields then
   // The latencies, in microseconds, after Linux's adjustments, and the SAGV block time.
   std::array<uint32_t, kLevels> latencies{};
   uint32_t sagvBlock = 0;
@@ -336,6 +338,8 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   values.mbus = kJoin | kHash1x4 | (0u << 26) | ((ratio - 1) << 13);
   values.mbusMask = kJoin | kHash1x4 | kPipeSelectMask | kThrottleMask;
   values.dbox = (2u << 5) | (16u << 20) | (1u << 17) | (1u << 16) | 12 | (0xau << 8);
+  values.darkDbuf = kPowerRequest | kPowerState | kTrackerState | ((ratio - 1) << 16);
+  values.darkMbus = kPipeSelectMask | ((ratio - 1) << 13);
   return values;
 }
 } // namespace desktop::intel_gpu::watermarks

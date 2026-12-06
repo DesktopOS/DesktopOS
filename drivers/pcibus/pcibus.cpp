@@ -488,9 +488,10 @@ public:
   //
   // Last, for a suspend to idle, moves each of `unpowered` that is not already armed to D3hot, as
   // Linux does: a function left in D0 can keep the processor package out of its deepest states.
-  // `suspendd3=0` leaves them in D0.
+  // `suspendd3=0` leaves them in D0. The functions that could be in D3hot and are not are logged,
+  // with those moved there.
   desktop::base::Async<bool> suspend(const std::vector<uint64_t> &wakers,
-                                     const std::vector<uint64_t> &unpowered) {
+                                     const std::vector<uint64_t> &unpowered, bool idle) {
     bridgeStates_.resize(bridges_.size());
     for (size_t index = 0; index < bridges_.size(); ++index) {
       save(bridges_[index], bridgeStates_[index]);
@@ -571,6 +572,21 @@ public:
     }
     if (!down.empty()) {
       desktop::base::logInfo("In D3hot while suspended to idle: %s.", down.c_str());
+    }
+
+    if (idle) {
+      std::string up;
+      for (auto &[id, child] : children_) {
+        auto space = child.located.space;
+        auto capability = powerCapability(space);
+        if (capability && ((Configuration::read16(space, capability + kPowerControl) &
+                            kPowerStateMask) != kPowerStateD3Hot)) {
+          up += (up.empty() ? "" : ", ") + child.name;
+        }
+      }
+      if (!up.empty()) {
+        desktop::base::logInfo("Not in D3hot while suspended to idle: %s.", up.c_str());
+      }
     }
     co_return armed;
   }
@@ -1738,7 +1754,7 @@ desktop::base::rpc::Handled Callers::suspend(SuspendContext context) {
     unpowered.push_back(id);
   }
 
-  if (co_await bus_.suspend(wakers, unpowered)) {
+  if (co_await bus_.suspend(wakers, unpowered, context.params().getIdle())) {
     context.results().setWake(::Wake::WAKE);
   }
   context.reply();

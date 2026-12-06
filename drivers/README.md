@@ -265,7 +265,9 @@ from having lost its power, so PciBus, which the manager asks after all of them,
 their functions in D3hot. One that is armed to wake the machine is already there. A
 function left in D0 can keep the processor package out of its deep idle states.
 Resuming returns them to D0, restores their configuration as below, and then their
-drivers are asked. `suspendd3=0` on the boot command line leaves them in D0.
+drivers are asked. `suspendd3=0` on the boot command line leaves them in D0. The log
+names the functions moved, and then every function that has the capability and is not in
+D3hot as the machine sleeps.
 
 The bridges above them stay in D0, and nothing runs the devices' ACPI power methods
 or turns their power resources off, which D3cold needs.
@@ -273,7 +275,10 @@ or turns their power resources off, which D3cold needs.
 In the hardware device set on x86-64, a run with `sleep=idle` puts the NVMe controller
 the system volume is on in D3hot at each suspend. The virtio set's functions have no
 power management capability, so it moves none; a virtio device behind a root port,
-which has one, was tried once and came back (2026-12-06). It is untried on the laptop.
+which has one, was tried once and came back (2026-12-06). On the XPS 13 DX13260 seven
+functions rest this way and the machine wakes, the SSD and Wi-Fi among them (2026-12-06);
+its package stayed in C2 all the same
+([xps13-proposal.md](xps13-proposal.md#sleep)).
 
 ### Restoring PCI functions
 

@@ -104,6 +104,9 @@ int main() {
     checkValue("DBUF", values.dbuf, 0xc0450000);
     checkValue("MBUS", (0x1c024800 & ~values.mbusMask) | values.mbus, 0xc0024800);
     checkValue("DBOX", values.dbox, 0x01030a4c);
+    // What xe wrote as it turned the panel off.
+    checkValue("DBUF while dark", values.darkDbuf, 0xc0420000);
+    checkValue("MBUS while dark", (0xc0024800 & ~values.mbusMask) | values.darkMbus, 0x1c024800);
     picture.variable = true;
     checkValue("variable refresh's package C latency",
                watermarks::compute(memory, picture).packageC, 0x1fff);

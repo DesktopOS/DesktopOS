@@ -155,8 +155,16 @@ spent none of it in C10, so nothing can be said of S0ix yet. Linux names two cau
 that on this processor and prevents both: a core taking C1 when asked for its deepest state
 (the firmware leaves C1 auto-demotion on), and the NPU in D0 without a driver. It also
 ignores the devices' latency limits. The functions with drivers were in D0 here too, where
-Linux had them in D3. All four are dealt with in S2's first part; which of them mattered is
-unknown.
+Linux had them in D3. All four are dealt with in S2's first part.
+
+With that, a 355 s sleep the same day had every core down at least 99% of the time, but the
+package in C2 for 99% of it and in C6 and C10 for none: something outside the cores held it.
+No device reported a latency limit, and Wi-Fi, the I2C controllers, the SSD and the audio DSP
+were in D3hot. What is left is the GPU, in D0 with its GTs' sleep up to the GuCs and its
+display engine allowed DC6 but not known to reach it; the two USB controllers, whose state was not
+looked at; and the functions without a driver, which Linux had in D0 too. Awake with the screen
+on, Linux's GPU was in D0 and its package in C10 for 58% of the time, so being in D0 alone does
+not hold the package.
 
 What s2idle needs here: the LPS0 `_DSM` calls in Linux's order (Intel GUID functions 3
 display off, 5 entry, 6 exit, 4 display on; Microsoft GUID functions 7 and 8 around
@@ -170,7 +178,7 @@ RTC fixed event armed.
 |---|---|---|
 | S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
 | S1 | Sleeps and wakes on the laptop (2026-12-06): the kernel's suspend to idle, with the other processors parked in their deepest `MWAIT` state and every wired line but the wake lines masked ([suspend.md](../kernel/suspend.md#suspending-to-idle)); the Acpi service's loop that suspends again after a firmware event asking for nothing more, the LPS0 calls in Linux's order, and the package's idle states, the cores' and the LPIT's `SLP_S0` residency logged after each sleep ([acpi.md](../services/acpi/acpi.md#to-idle)); drivers told the suspend is to idle, and the keyboard's wired line left to wake it. IntelGpu accepts it, darkening the panel through its power sequencer and lighting it again on waking ([Suspending](intelgpu/README.md#suspending)); the touchpad's high Latency Mode while asleep is not done | L |
-| S2a | Built 2026-12-06, untried on the laptop: package C10 while asleep. C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored, and the PMC's limits and blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)) | M |
+| S2a | Under way: package C10 while asleep. On the laptop 2026-12-06 the cores rested and the package did not leave C2, with C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored, and the PMC's limits and blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)). Built since, untried: the display engine's DBUF, MBUS and package C latency left as xe leaves them with the panel off, and the GTs' and display engine's sleep and the functions not in D3hot logged ([Suspending](intelgpu/README.md#suspending)) | M |
 | S2b | S0ix: whatever S2a's log says still blocks it. Expected: every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios; then the CLINK group above, which may be the firmware's to fix. LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
 
 QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`
