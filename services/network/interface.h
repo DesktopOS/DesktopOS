@@ -100,6 +100,8 @@ public:
     uint64_t receivedFrames = 0;
     uint64_t receivedBytes = 0;
     uint64_t receiveDrops = 0;
+    // The driver's own count, as of the last frames it delivered.
+    uint64_t overruns = 0;
     uint64_t sentFrames = 0;
     uint64_t sentBytes = 0;
     uint64_t sendDrops = 0;

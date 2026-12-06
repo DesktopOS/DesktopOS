@@ -201,6 +201,14 @@ private:
   uint8_t warned_ = 0;
 };
 
+// The order TCP data has arrived in on every connection, as Network.counters reports it.
+struct TcpOrder {
+  uint64_t gaps = 0;
+  uint64_t outOfOrder = 0;
+  uint64_t duplicates = 0;
+};
+const TcpOrder &tcpOrder();
+
 // Every socket the service holds. A socket keeps itself here until it finishes.
 class Sockets {
 public:

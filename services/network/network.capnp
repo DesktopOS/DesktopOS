@@ -70,7 +70,8 @@ interface Network {
   }
 
   # Frames each device interface moved, counted by the service. Drops are frames the service had to
-  # discard: received ones lwIP refused, and sent ones with no transmit buffer to hand.
+  # discard: received ones lwIP refused, and sent ones with no transmit buffer to hand. `overruns`
+  # are the driver's: frames that never reached the service, as Ethernet.receive reports them.
   struct InterfaceCounters {
     name @0 :Text;
     receivedFrames @1 :UInt64;
@@ -79,6 +80,18 @@ interface Network {
     sentFrames @4 :UInt64;
     sentBytes @5 :UInt64;
     sendDrops @6 :UInt64;
+    overruns @7 :UInt64;
+  }
+
+  # What TCP segments carrying data on open connections found, since the service started. Frames
+  # lost anywhere between the sender and the service show here, whoever lost them.
+  struct TcpOrderCounters {
+    # Times a segment was the first to arrive past the next byte expected: a loss, or a reordering.
+    gaps @0 :UInt64;
+    # Segments that arrived past the next byte expected, the first among them.
+    outOfOrder @1 :UInt64;
+    # Segments with nothing not already received, which the sender need not have sent again.
+    duplicates @2 :UInt64;
   }
 
   # One protocol's packets, as lwIP counts them across every interface, in 32-bit counters that
@@ -108,7 +121,8 @@ interface Network {
 
   # Device interfaces' counters since each interface was created, and protocols' since the service
   # started. Loopback is not counted as an interface.
-  counters @2 () -> (interfaces :List(InterfaceCounters), protocols :List(ProtocolCounters));
+  counters @2 () -> (interfaces :List(InterfaceCounters), protocols :List(ProtocolCounters),
+                     tcpOrder :TcpOrderCounters);
 
   enum Family {
     ipv4 @0;

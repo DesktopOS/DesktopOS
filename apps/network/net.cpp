@@ -36,7 +36,8 @@
 // Shows what the network service has configured: each interface with its addresses, then routes and
 // DNS servers. `net ping` sends echo requests from the service, since there are no ICMP sockets for
 // a program to send its own, and `net lookup` asks the service's resolver. `net time` shows how the
-// service last set the clock and can have it ask its time servers now. `net connect` is a plain
+// service last set the clock and can have it ask its time servers now. `net counters` shows what
+// each interface moved and lost, and how TCP's data arrived. `net connect` is a plain
 // TCP client over the C library's sockets. `net wifi` shows and changes what the wireless service
 // joins. See services/network.md and drivers/wireless.md.
 namespace {
@@ -48,6 +49,7 @@ int usage(int status) {
   fprintf(out, "       net ping HOST [-c COUNT]\n");
   fprintf(out, "       net lookup HOST\n");
   fprintf(out, "       net time [sync]\n");
+  fprintf(out, "       net counters\n");
   fprintf(out, "       net connect HOST PORT\n");
   fprintf(out, "       net wifi [scan [NAME] | join NAME [PASSPHRASE] [--hidden] | leave |\n");
   fprintf(out, "                 forget NAME | on | off]\n");
@@ -58,6 +60,8 @@ int usage(int status) {
   fprintf(out, "  gives.\n");
   fprintf(out, "  time shows the time servers and the exchange that last set the clock; sync\n");
   fprintf(out, "  asks the servers now.\n");
+  fprintf(out, "  counters shows the frames each interface moved and lost, and the TCP segments\n");
+  fprintf(out, "  that arrived out of order or twice, since each started.\n");
   fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
   fprintf(out, "  prints what comes back, until the other end closes.\n");
   fprintf(out, "  wifi shows each radio, what it is joined to, what became of the frames it\n");
@@ -554,6 +558,33 @@ base::Async<int> lookup(rpc::Network::Client &network, std::string target) {
   co_return 0;
 }
 
+// Frames an interface lost before the service had them are its driver's overruns; the drops are the
+// service's own.
+base::Async<int> showCounters(rpc::Network::Client &network) {
+  auto counted = co_await network.countersRequest().send();
+  if (!counted.ok()) {
+    fprintf(stderr, "net: the counters could not be read (%ld).\n",
+            static_cast<long>(counted.status()));
+    co_return 1;
+  }
+
+  auto number = [](uint64_t value) { return static_cast<unsigned long long>(value); };
+  for (auto interface : counted.results().getInterfaces()) {
+    printf("%s\n", interface.getName().cStr());
+    printf("    received %llu frames, %llu bytes; %llu overruns, %llu dropped\n",
+           number(interface.getReceivedFrames()), number(interface.getReceivedBytes()),
+           number(interface.getOverruns()), number(interface.getReceiveDrops()));
+    printf("    sent %llu frames, %llu bytes; %llu dropped\n", number(interface.getSentFrames()),
+           number(interface.getSentBytes()), number(interface.getSendDrops()));
+  }
+
+  auto tcp = counted.results().getTcpOrder();
+  printf("TCP data\n");
+  printf("    %llu gaps, %llu segments out of order, %llu duplicates\n", number(tcp.getGaps()),
+         number(tcp.getOutOfOrder()), number(tcp.getDuplicates()));
+  co_return 0;
+}
+
 base::Async<int> ping(base::Executor &executor, rpc::Network::Client &network, std::string target,
                       unsigned count) {
   // A host name is looked up first, and its first address is the one pinged.
@@ -720,6 +751,7 @@ int main(int argc, char *argv[], char *[]) {
   auto pinging = argc > 1 && std::string_view(argv[1]) == "ping";
   auto looking = argc > 1 && std::string_view(argv[1]) == "lookup";
   auto timing = argc > 1 && std::string_view(argv[1]) == "time";
+  auto counting = argc > 1 && std::string_view(argv[1]) == "counters";
   auto synchronizing = false;
   if (argc > 1 && std::string_view(argv[1]) == "connect") {
     return argc == 4 ? connectTo(argv[2], argv[3]) : usage(1);
@@ -750,6 +782,10 @@ int main(int argc, char *argv[], char *[]) {
       return usage(1);
     }
     target = argv[2];
+  } else if (counting) {
+    if (argc != 2) {
+      return usage(1);
+    }
   } else if (argc > 1 && !pinging) {
     return usage(std::string_view(argv[1]) == "--help" ? 0 : 1);
   }
@@ -800,6 +836,8 @@ int main(int argc, char *argv[], char *[]) {
       status = co_await lookup(network, target);
     } else if (timing) {
       status = co_await timeStatus(network, synchronizing);
+    } else if (counting) {
+      status = co_await showCounters(network);
     } else {
       status = co_await describe(network);
     }

@@ -366,6 +366,7 @@ base::Task Interface::receive() {
     }
 
     lastReceived_ = microseconds();
+    counters_.overruns = result.results().getOverruns();
     delivering_ = true;
     for (auto frame : result.results().getFrames()) {
       auto buffer = frame.getBuffer();

@@ -91,7 +91,7 @@ constexpr uint8_t kConnectionSpeedChange = 0x2a;
 // Received frames start two bytes in, so the network header after the Ethernet header is four-byte
 // aligned.
 constexpr uint32_t kBufferSize = 2048;
-constexpr uint32_t kReceiveBuffers = 64;
+constexpr uint32_t kReceiveBuffers = 256;
 constexpr uint32_t kTransmitBuffers = 64;
 constexpr uint32_t kReceiveOffset = 2;
 constexpr ethernet::Layout kLayout{kReceiveBuffers, kTransmitBuffers, kBufferSize, kReceiveOffset,
@@ -635,7 +635,11 @@ base::Async<bool> Adapter::setFilter() {
 
 // A frame the client has no buffer for is dropped, as at any network interface.
 void Adapter::deliver(const uint8_t *frame, size_t length) {
-  if ((length < ethernet::kHeaderSize) || (length > maxFrame_) || posted_.empty()) {
+  if ((length < ethernet::kHeaderSize) || (length > maxFrame_)) {
+    return;
+  }
+  if (posted_.empty()) {
+    overran(1);
     return;
   }
   auto index = posted_.front();

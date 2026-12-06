@@ -218,7 +218,10 @@ hardware and hands `Radio` the interface. Two kinds of thread meet in it:
   copies the frame into a bounded inbox, or notes the change, and sends its
   executor's port one packet however many arrive before the executor gets to it
   (`Wakeable`). The executor copies frames into the receive buffers the frame path
-  has posted, dropping what finds none, and reads the status again, bumping
+  has posted. An access point sends many frames as one transmission, which one interrupt
+  hands over together, so frames that find no buffer wait for one, up to 1024 of them;
+  the inbox holds as many again, and only what exceeds either is dropped, which
+  `net wifi` and `net counters` count. It also reads the status again, bumping
   `Wireless.status`'s generation and setting the ethernet link only when it
   differs. Drivers run their executor with `wireless::dispatch` as its handler for
   packets outside any binding.
@@ -675,10 +678,13 @@ at the debug level, made only when the program keeps debug lines
 `wifidebug=` on the boot line sets how much of them it makes: 1 those steps, 2 and
 more also what moves, 0 none.
 
-Not implemented: 6 GHz, 802.11ax and EHT rates (net80211 has neither, so the driver
-joins at 802.11ac rates), multi-link operation, WPA3, more than one receive queue, and
-the regulatory settings in the maker's UEFI variables (LARI, PPAG, TAS and the
-others above), which are read only for the transmit power limits.
+Not implemented: 6 GHz, 802.11ax and EHT rates (net80211 negotiates 802.11ax but not
+EHT, and iwx, which the driver is forked from, offers neither, so the driver joins at
+802.11ac rates: 867 Mb/s at most on an 80 MHz channel, where Linux's capture of the
+laptop's card shows 1201 Mb/s at 802.11ax MCS 11), multi-link operation, WPA3, more
+than one receive queue, and the regulatory settings in the maker's UEFI variables
+(LARI, PPAG, TAS and the others above), which are read only for the transmit power
+limits.
 
 ## Testing under QEMU
 

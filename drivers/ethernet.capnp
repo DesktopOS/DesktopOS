@@ -47,8 +47,10 @@ interface Ethernet {
                  bufferSize :UInt32, receiveBuffers :UInt32, transmitBuffers :UInt32);
 
   # Returns `returned` as release does, then waits for at least one received frame. Each frame's
-  # buffer is the caller's until released. One outstanding receive per connection.
-  receive @3 (returned :List(UInt32)) -> (frames :List(Frame));
+  # buffer is the caller's until released. One outstanding receive per connection. `overruns` is how
+  # often, since the driver started, a frame arrived and was lost for want of a receive buffer: each
+  # such frame where the driver can count them, and otherwise each time the device said it had none.
+  receive @3 (returned :List(UInt32)) -> (frames :List(Frame), overruns :UInt64);
 
   # Waits for at least one free transmit buffer and grants up to `count`.
   acquire @4 (count :UInt32) -> (buffers :List(UInt32));

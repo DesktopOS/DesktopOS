@@ -17,6 +17,7 @@
 #include <base/waiters.h>
 #include <coroutine>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -122,8 +123,8 @@ public:
   ifnet *interface() const { return interface_; }
 
   // Received frames dropped before they reached the frame path: the layer delivered them faster
-  // than the executor took them, or the frame path had no receive buffer for them.
-  uint64_t dropped() const { return inboxDrops_.load(std::memory_order_relaxed) + bufferDrops_; }
+  // than the executor took them, or too many already waited for a receive buffer.
+  uint64_t dropped() const { return overruns() + inboxDrops_.load(std::memory_order_relaxed); }
 
   LayerCall layer(std::function<void()> work) { return LayerCall(executor_, std::move(work)); }
 
@@ -155,6 +156,7 @@ public:
 
 protected:
   void post(uint32_t index, uint64_t physical) override;
+  void posted() override;
   void send(uint32_t index, uint64_t physical, uint32_t offset, uint32_t length) override;
   void sent() override;
   bool reclaim() override;
@@ -175,14 +177,21 @@ private:
   void service() override;
   void refreshStatus();
 
+  // Copies waiting frames into receive buffers for as long as there are both.
+  void fillBuffers();
+
   ifnet *interface_;
 
-  // Frames received by the layer and not yet handed to the frame path, and whether the status may
-  // have changed. Written by the layer's threads and drained by the executor.
+  // Frames received by the layer and not yet taken by the executor, whether the status may have
+  // changed, and the frames a full inbox dropped that the class has not yet been told of. Written
+  // by the layer's threads and drained by the executor.
   FrameInbox inbox_;
   std::atomic<bool> statusMayHaveChanged_ = false;
   std::atomic<uint64_t> inboxDrops_ = 0;
-  uint64_t bufferDrops_ = 0;
+
+  // Frames waiting for a receive buffer, oldest first. An access point sends many frames as one
+  // transmission, which the layer hands over together, so a burst can exceed the buffers free.
+  std::deque<std::vector<uint8_t>> waiting_;
 
   // Receive buffers the frame path has offered, and transmit buffers queued since the last batch.
   std::vector<uint32_t> receiveFree_;

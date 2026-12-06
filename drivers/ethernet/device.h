@@ -74,6 +74,11 @@ public:
   // Offers a receive buffer the device returned without a frame worth delivering back to it.
   bool repost(uint32_t buffer);
 
+  // Frames were lost because no receive buffer was free for them: how many, or 1 for a device that
+  // only says it happened. Reported to the client with the next frames it receives.
+  void overran(uint64_t count) { overruns_ += count; }
+  uint64_t overruns() const { return overruns_; }
+
   // The link as the device reports it at bind, before anyone can be waiting for it. Leaves the
   // generation at 1.
   void startLink(::Ethernet::Link link, uint64_t bitsPerSecond);
@@ -278,6 +283,8 @@ private:
   uint32_t inFlight_ = 0;
   uint64_t sentCount_ = 0;
   uint64_t takenCount_ = 0;
+
+  uint64_t overruns_ = 0;
 
   // Set while a stall the class has reported lasts, with when it was first seen, how many checks
   // have found it, and how many such stalls there have been.

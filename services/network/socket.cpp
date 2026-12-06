@@ -1246,4 +1246,27 @@ base::Task Sockets::removeLater(Socket *socket) {
   std::erase_if(sockets_, [&](const auto &held) { return held.get() == socket; });
   co_return;
 }
+
+namespace {
+TcpOrder order;
+} // namespace
+
+const TcpOrder &tcpOrder() { return order; }
 } // namespace desktop::network
+
+extern "C" err_t desktopTcpInput(const tcp_pcb *pcb, const tcp_hdr *header, const pbuf *packet) {
+  using desktop::network::order;
+  if (pcb->state < ESTABLISHED || pcb->state == TIME_WAIT || !packet->tot_len) {
+    return ERR_OK;
+  }
+
+  if (TCP_SEQ_GT(header->seqno, pcb->rcv_nxt)) {
+    ++order.outOfOrder;
+    if (!pcb->ooseq) {
+      ++order.gaps;
+    }
+  } else if (TCP_SEQ_LEQ(header->seqno + packet->tot_len, pcb->rcv_nxt)) {
+    ++order.duplicates;
+  }
+  return ERR_OK;
+}

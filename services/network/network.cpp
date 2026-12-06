@@ -420,6 +420,7 @@ public:
       interfaces[index].setSentFrames(counted.sentFrames);
       interfaces[index].setSentBytes(counted.sentBytes);
       interfaces[index].setSendDrops(counted.sendDrops);
+      interfaces[index].setOverruns(counted.overruns);
     }
 
     const std::pair<const char *, const stats_proto *> kProtocols[] = {
@@ -438,6 +439,12 @@ public:
       protocols[index].setErrors(uint64_t{counted.chkerr} + counted.lenerr + counted.memerr +
                                  counted.rterr + counted.proterr + counted.opterr + counted.err);
     }
+
+    const auto &order = tcpOrder();
+    auto tcp = context.results().initTcpOrder();
+    tcp.setGaps(order.gaps);
+    tcp.setOutOfOrder(order.outOfOrder);
+    tcp.setDuplicates(order.duplicates);
 
     context.reply();
     co_return;

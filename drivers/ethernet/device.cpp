@@ -193,6 +193,8 @@ public:
       frames[index].setLength(length);
     }
 
+    context.results().setOverruns(device_.overruns_);
+
     device_.takenCount_ += count;
     if (device_.receiveStalled_) {
       device_.receiveStalled_ = false;

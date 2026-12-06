@@ -74,8 +74,16 @@ so a client can return buffers whenever its stack frees them.
 
 Frames are sent in the order `transmit` lists them and calls are handled in the
 order they arrive on a connection. Received frames are delivered in arrival order.
-Frames that arrive while the client holds every receive buffer are dropped by the
-device, as on any network interface.
+Frames that arrive with no receive buffer free are dropped by the device, as on any
+network interface, or by a driver that copies them. Each `receive` reply carries
+`overruns`, how often that has happened since the driver started: a count of frames
+from a driver that copies them, and from Rtl8168 a count of the interrupts in which the
+chip said so, since it does not say how many it lost. `net counters` shows it.
+
+Wi-Fi, USB adapters and Rtl8168 have 256 receive buffers each, VirtioNet 64. At 1 Gb/s,
+256 full-sized frames arrive in 3 ms, which is how long the driver and the network
+service may be kept from running before frames are lost. QEMU holds a frame for a full
+virtio queue rather than dropping it, so VirtioNet there never shows this loss.
 
 Writes to the pool are ordered before the `transmit` call by the call itself; the
 driver's fence before it hands a descriptor to the device orders them before the
@@ -185,11 +193,11 @@ autonegotiation advertising 10, 100 and 1000 Mb/s full duplex, 10 and 100 half
 duplex and both pause modes. The MAC itself starts when the frame path opens and is
 reset again when it closes.
 
-Each direction has a ring of 64 sixteen-byte descriptors in the Device Manager's
-pool, one per buffer, so posting and queueing never find a ring full. The pool and
-buffers are VirtioNet's shape: 64 receive and 64 transmit buffers of 2 KiB in
-scattered pages. A receive descriptor points at the start of its buffer, so frames
-start at offset 0 and the network header is not four-byte aligned. The reported
+Each direction has a ring of 256 sixteen-byte descriptors in the Device Manager's
+pool, one per buffer, so posting and queueing never find a ring full. The pool is 256
+receive and 256 transmit buffers of 2 KiB in scattered pages. A receive descriptor
+points at the start of its buffer, so frames start at offset 0 and the network header
+is not four-byte aligned. The reported
 length includes the frame check sequence, which the driver subtracts. Received
 frames with an error summary bit, split across descriptors or too short for a
 header are dropped by posting the buffer again. Frames are sent one descriptor
@@ -208,7 +216,9 @@ Interrupts are one MSI-X or MSI vector. The pump masks the chip's interrupts,
 reads and clears the status register, acknowledges the kernel object, handles the
 work and unmasks, so an event that arrived meanwhile is still pending at the unmask
 and sends another message. A status read of all ones means the function stopped
-responding, and the device is shut down.
+responding, and the device is shut down. The status also says when the chip had no
+receive descriptor for a frame or its receive FIFO overflowed, which the driver counts
+as an overrun and does not take an interrupt for.
 
 On a [transmit stall](#stalls) the driver first logs what the chip and its function
 show. On the chip, that is its interrupt status and mask, command, transmit poll and

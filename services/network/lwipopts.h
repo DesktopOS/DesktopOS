@@ -62,6 +62,10 @@
 // wired one when two share it, and keeps traffic from an address on that address's interface.
 #define LWIP_HOOK_IP4_ROUTE_SRC(source, destination) desktopIp4Route(source, destination)
 
+// Counts segments that arrive out of order, for Network.counters.
+#define LWIP_HOOK_TCP_INPACKET_PCB(pcb, header, optionLength, firstLength, second, packet)         \
+  desktopTcpInput(pcb, header, packet)
+
 // Without LWIP_DNS, lwIP leaves DNS servers out of the options its client asks for. QEMU's DHCP
 // server sends them unasked; most others, home routers included, send only what is requested.
 #define DHCP_ADD_EXTRA_REQUEST_OPTIONS , DHCP_OPTION_DNS_SERVER

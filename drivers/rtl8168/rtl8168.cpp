@@ -53,8 +53,10 @@ constexpr size_t kPageSize = 0x1000;
 // registers in I/O space.
 constexpr unsigned kRegisterBar = 2;
 
-// One descriptor per buffer in each direction, so posting and sending never find a ring full.
-constexpr uint32_t kRingSize = 64;
+// One descriptor per buffer in each direction, so posting and sending never find a ring full. At
+// 1 Gb/s a ring of full-sized frames lasts 3 ms, which is how late the driver or its client may run
+// before the chip has nowhere to put what arrives. Linux's r8169 has as many.
+constexpr uint32_t kRingSize = 256;
 constexpr uint32_t kBufferSize = 2048;
 static_assert(kPageSize % kBufferSize == 0);
 
@@ -62,7 +64,7 @@ static_assert(kPageSize % kBufferSize == 0);
 constexpr size_t kDescriptorSize = 16;
 constexpr size_t kTransmitRing = 0;
 constexpr size_t kReceiveRing = kRingSize * kDescriptorSize;
-constexpr size_t kDmaSize = kPageSize;
+constexpr size_t kDmaSize = 2 * kPageSize;
 static_assert(kReceiveRing % 256 == 0 && kReceiveRing + kRingSize * kDescriptorSize <= kDmaSize);
 
 // MAC registers.
@@ -108,7 +110,11 @@ constexpr uint16_t kReceiveOk = 0x0001;
 constexpr uint16_t kReceiveError = 0x0002;
 constexpr uint16_t kTransmitOk = 0x0004;
 constexpr uint16_t kTransmitError = 0x0008;
+// The chip had a frame and no descriptor for it, or its receive FIFO overflowed. Never unmasked, as
+// the frames already received raise their own interrupt; read from the status to count them.
+constexpr uint16_t kReceiveUnavailable = 0x0010;
 constexpr uint16_t kLinkChange = 0x0020;
+constexpr uint16_t kReceiveOverflow = 0x0040;
 constexpr uint16_t kFramesInterrupts =
     kReceiveOk | kReceiveError | kTransmitOk | kTransmitError | kLinkChange;
 
@@ -1036,6 +1042,9 @@ bool Controller::takeEvents(uint16_t &raised) {
   }
 
   write<uint16_t>(kInterruptStatus, raised);
+  if (raised & (kReceiveUnavailable | kReceiveOverflow)) {
+    overran(1);
+  }
   return true;
 }
 

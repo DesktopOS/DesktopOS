@@ -23,8 +23,9 @@
 
 namespace desktop::wireless {
 namespace {
-// Frames the layer may queue for the executor before it falls behind and drops them.
-constexpr size_t kInboxLimit = 256;
+// Frames the layer may queue for the executor, and the executor for receive buffers, before more
+// are dropped. The drivers' receive rings hold 512, which one interrupt may hand over.
+constexpr size_t kWaitingLimit = 1024;
 
 // The most networks a scan reports.
 constexpr size_t kScanCapacity = 64;
@@ -293,8 +294,9 @@ private:
 };
 
 Radio::Radio(base::Executor &executor, std::string name, ifnet *interface)
-    : Device(executor, std::move(name),
-             {.receiveBuffers = 64, .transmitBuffers = 64, .bufferSize = 2048, .receiveOffset = 2}),
+    : Device(
+          executor, std::move(name),
+          {.receiveBuffers = 256, .transmitBuffers = 64, .bufferSize = 2048, .receiveOffset = 2}),
       Wakeable(executor), scanDone(executor), interface_(interface), awake_(executor),
       statusChanged_(executor) {
   medium = ::Ethernet::Medium::WIRELESS;
@@ -350,7 +352,7 @@ bool FrameInbox::push(mbuf *m) {
   bsd_mbuf_copy(m, frame.data());
   bsd_mbuf_free(m);
   std::lock_guard held(lock_);
-  if (frames_.size() >= kInboxLimit) {
+  if (frames_.size() >= kWaitingLimit) {
     return false;
   }
   frames_.push_back(std::move(frame));
@@ -417,23 +419,33 @@ void Radio::service() {
   auto frames = inbox_.take();
   auto statusChanged = statusMayHaveChanged_.exchange(false);
 
+  overran(inboxDrops_.exchange(0, std::memory_order_relaxed));
   for (auto &frame : frames) {
     if (!framePathOpen() || frame.size() < ethernet::kHeaderSize) {
       continue;
     }
-    if (receiveFree_.empty()) {
-      ++bufferDrops_;
+    if (waiting_.size() >= kWaitingLimit) {
+      overran(1);
       continue;
     }
-    auto index = receiveFree_.back();
-    receiveFree_.pop_back();
-    auto length = std::min<size_t>(frame.size(), layout().bufferSize - layout().receiveOffset);
-    std::memcpy(buffer(index) + layout().receiveOffset, frame.data(), length);
-    completeReceive(index, static_cast<uint32_t>(length));
+    waiting_.push_back(std::move(frame));
   }
+  fillBuffers();
 
   if (statusChanged) {
     refreshStatus();
+  }
+}
+
+void Radio::fillBuffers() {
+  while (!waiting_.empty() && !receiveFree_.empty()) {
+    auto index = receiveFree_.back();
+    receiveFree_.pop_back();
+    const auto &frame = waiting_.front();
+    auto length = std::min<size_t>(frame.size(), layout().bufferSize - layout().receiveOffset);
+    std::memcpy(buffer(index) + layout().receiveOffset, frame.data(), length);
+    completeReceive(index, static_cast<uint32_t>(length));
+    waiting_.pop_front();
   }
 }
 
@@ -476,6 +488,9 @@ void Radio::refreshStatus() {
 
 void Radio::post(uint32_t index, uint64_t) { receiveFree_.push_back(index); }
 
+// Buffers came back, which frames may be waiting for.
+void Radio::posted() { fillBuffers(); }
+
 void Radio::send(uint32_t index, uint64_t, uint32_t offset, uint32_t length) {
   outgoing_.push_back({index, offset, length});
 }
@@ -494,6 +509,7 @@ void Radio::sent() {
 }
 
 bool Radio::reclaim() {
+  waiting_.clear();
   receiveFree_.clear();
   outgoing_.clear();
   return true;
@@ -524,6 +540,7 @@ base::Async<bool> Radio::suspendDevice() {
   asleep_ = true;
   co_await LayerCall(executor_, [this] { bsd_wlan_leave(interface_); }, LayerCall::kOwnThread);
   co_await layer([this] { bsd_wlan_leave(interface_); });
+  waiting_.clear();
   receiveFree_.clear();
   outgoing_.clear();
   co_return true;

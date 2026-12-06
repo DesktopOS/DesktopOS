@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <lwip/arch.h>
+#include <lwip/err.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,6 +16,8 @@ extern "C" {
 
 struct netif;
 struct pbuf;
+struct tcp_hdr;
+struct tcp_pcb;
 struct ip6_addr;
 struct ip4_addr;
 
@@ -30,6 +33,12 @@ struct netif *desktopIp6Route(const struct ip6_addr *source, const struct ip6_ad
 // address the wired one of those whose subnet holds `destination`. Null leaves the choice to lwIP,
 // which falls back on the default interface. Defined in interface.cpp.
 struct netif *desktopIp4Route(const struct ip4_addr *source, const struct ip4_addr *destination);
+
+// Called for every segment lwIP has matched to a connection or listener, its header's numbers in
+// host order and `packet` holding only its data; counts the order data arrives in. Always lets the
+// segment through. Defined in socket.cpp.
+err_t desktopTcpInput(const struct tcp_pcb *pcb, const struct tcp_hdr *header,
+                      const struct pbuf *packet);
 
 #ifdef __cplusplus
 }
