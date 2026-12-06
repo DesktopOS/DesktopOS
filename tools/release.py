@@ -149,6 +149,14 @@ def released_command(path: str) -> list[str]:
     return result
 
 
+# Each script's sound device, with one stream, for playback, so that the host is not asked for its microphone. It names
+# no audio backend, so QEMU plays through the first of the host's it can open.
+SOUND = {
+    "aarch64": ["-device", "virtio-sound-device,streams=1"],
+    "x86_64": ["-device", "virtio-sound-pci,streams=1"],
+}
+
+
 def accelerator(native: str, linux: str, choose_cpu: bool) -> str:
     """sh that sets `accel`, and with `choose_cpu`, `cpu`: the host's processor where QEMU runs on it natively and
     the most QEMU emulates otherwise."""
@@ -182,6 +190,7 @@ def aarch64_script(build: str) -> str:
     command = replace_once(command, r"^Kernel\.img$", f"DesktopOS.utm/Data/{utm_bundle.KERNEL}")
     command = replace_once(command, r"^Boot\.img$", f"DesktopOS.utm/Data/{utm_bundle.INITRD}")
     command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
+    command += SOUND["aarch64"]
     return (
         "#!/bin/sh\n"
         "# Boots DesktopOS on QEMU's arm64 virt board, from the files of the UTM virtual machine beside this\n"
@@ -214,6 +223,7 @@ def x86_64_vm_script(build: str) -> str:
     command = replace_once(command, r"file=Uefi-vars\.fd", "file=@VARS@")
     command = replace_once(command, r"format=raw,(.*)file=Desktop\.disk", r"format=qcow2,\1file=@DISK@")
     command = replace_once(command, r"^virtio-gpu-pci\b.*", "@GPU@")
+    command += SOUND["x86_64"]
     return (
         "#!/bin/sh\n"
         "# Boots DesktopOS on a PC in QEMU, from DesktopOS.qcow2 beside this script, with virtio devices and UEFI\n"

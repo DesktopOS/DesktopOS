@@ -9,7 +9,8 @@ Configuration/UTMQemuConfiguration*.swift read. Its devices are the build's virt
 the transport is virtio-mmio throughout, display included, so nothing needs message interrupts, which QEMU's virt
 board offers PCI devices under HVF only through a GICv2m frame UTM's machine options do not ask for. UTM adds a device
 for each drive with an interface, display and network adapter, so the disk is given no interface and its device, the
-keyboard, the tablet and the entropy device are additional arguments. USB is off, so UTM adds no USB tablet.
+keyboard, the tablet and the entropy device are additional arguments. USB is off, so UTM adds no USB tablet. The sound
+device is UTM's, on virtio-mmio too, with one stream for playback.
 
 The display is the plain virtio GPU; the guest draws its desktop with the CPU. Venus on a Mac is the development
 runtime's (tools/utm/README.md), which runs UTM's QEMU without UTM.app.
@@ -106,6 +107,9 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
                 f"virtio-gpu-device.xres={DISPLAY_SIZE[0]}",
                 "-global",
                 f"virtio-gpu-device.yres={DISPLAY_SIZE[1]}",
+                # One stream, for playback: the guest records nothing, so the Mac is not asked for its microphone.
+                "-global",
+                "virtio-sound-device.streams=1",
             ],
         },
         "Input": {"UsbBusSupport": "Disabled", "UsbSharing": False, "MaximumUsbShare": 3},
@@ -155,7 +159,8 @@ def configuration(name: str, memory: int = DEFAULT_MEMORY, processors: int = DEF
             }
         ],
         "Serial": [],
-        "Sound": [],
+        # UTM gives the device its audio backend, which plays through the Mac's output.
+        "Sound": [{"Hardware": "virtio-sound-device"}],
     }
 
 
