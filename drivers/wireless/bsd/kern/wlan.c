@@ -101,6 +101,12 @@ struct wlan {
   uint64_t nanoseconds;
   uint64_t longest_nanoseconds;
 
+  /* See bsd_wlan_set_he_rate. */
+  int he_mcs;
+  int he_streams;
+  int he_width;
+  int he_guard;
+
   /* For a driver that normalizes signal levels: what its zero is in dBm. */
   int has_signal_floor;
   int16_t signal_floor;
@@ -418,16 +424,55 @@ void bsd_wlan_set_signal_floor(struct ifnet *ifp, int16_t floor) {
   }
 }
 
+/* A symbol's data subcarriers carry this much every 12.8 us and the guard interval. */
+uint64_t bsd_wlan_he_rate(int mcs, int streams, int width, int guard) {
+  /* Data bits each subcarrier carries, in twelfths: MCS 11's are 10 bits at a 5/6 code rate. */
+  static const uint8_t twelfths[] = {6, 12, 18, 24, 36, 48, 54, 60, 72, 80, 90, 100};
+  static const struct {
+    int width;
+    int subcarriers;
+  } widths[] = {{20, 234}, {40, 468}, {80, 980}, {160, 1960}};
+
+  if (mcs < 0 || mcs >= (int)nitems(twelfths) || streams < 1 || guard < 0) {
+    return 0;
+  }
+  for (size_t i = 0; i < nitems(widths); ++i) {
+    if (widths[i].width == width) {
+      return (uint64_t)widths[i].subcarriers * twelfths[mcs] * streams * 10000000 /
+             (12 * (128 + (uint64_t)guard));
+    }
+  }
+  return 0;
+}
+
+void bsd_wlan_set_he_rate(struct ifnet *ifp, int mcs, int streams, int width, int guard) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->he_mcs = mcs;
+    w->he_streams = streams;
+    w->he_width = width;
+    w->he_guard = guard;
+  }
+}
+
 /*
- * The rate rate selection chose for the access point, in net80211's tables, with the width and
- * guard interval a driver sends it at: VHT at 80 MHz where the channel and the access point allow
- * it, then 40, then 20, as iwm programs its firmware. A rate a table lacks reads as zero rather
- * than reaching net80211's lookups, which panic.
+ * The rate rate selection chose for the access point. A driver says its 802.11ax rates itself;
+ * others are in net80211's tables, with the width and guard interval a driver sends them at: VHT at
+ * 80 MHz where the channel and the access point allow it, then 40, then 20, as iwm programs its
+ * firmware. A rate a table lacks reads as zero rather than reaching net80211's lookups, which
+ * panic.
  */
-static void wlan_rate_of(struct ieee80211com *ic, struct ieee80211_node *ni,
+static void wlan_rate_of(const struct wlan *w, struct ieee80211_node *ni,
                          struct bsd_wlan_status *status) {
   int chan40 = ieee80211_node_supports_ht_chan40(ni);
-  if (ni->ni_flags & IEEE80211_NODE_VHT) {
+  if (ni->ni_flags & IEEE80211_NODE_HE) {
+    status->standard = BSD_WLAN_HE;
+    status->mcs = (uint8_t)w->he_mcs;
+    status->streams = (uint8_t)w->he_streams;
+    status->width = (uint16_t)w->he_width;
+    status->short_guard = w->he_guard == 8;
+    status->bits_per_second = bsd_wlan_he_rate(w->he_mcs, w->he_streams, w->he_width, w->he_guard);
+  } else if (ni->ni_flags & IEEE80211_NODE_VHT) {
     int chan80 =
         (ni->ni_chan->ic_xflags & IEEE80211_CHANX_80MHZ) && ieee80211_node_supports_vht_chan80(ni);
     int sgi = ieee80211_ra_vht_use_sgi(ni);
@@ -472,7 +517,6 @@ static void wlan_rate_of(struct ieee80211com *ic, struct ieee80211_node *ni,
     status->transmit_aggregation += ni->ni_tx_ba[tid].ba_state == IEEE80211_BA_AGREED;
     status->receive_aggregation += ni->ni_rx_ba[tid].ba_state == IEEE80211_BA_AGREED;
   }
-  (void)ic;
 }
 
 void bsd_wlan_read_received(struct ifnet *ifp, struct bsd_wlan_received *received) {
@@ -922,7 +966,7 @@ void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status) {
     wlan_channel(ic, ni->ni_chan, &status->channel);
     status->signal = wlan_signal(w, ic, ni);
     if (ic->ic_state == IEEE80211_S_RUN) {
-      wlan_rate_of(ic, ni, status);
+      wlan_rate_of(w, ni, status);
     } else {
       status->bits_per_second = wlan_rate(&ni->ni_rates, ni->ni_txrate);
     }

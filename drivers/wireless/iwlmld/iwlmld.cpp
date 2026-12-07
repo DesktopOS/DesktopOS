@@ -445,6 +445,9 @@ int main(int, char *[], char *[]) {
   if (auto debug = base::commandLineOption("wifidebug")) {
     iwx_debug = std::atoi(debug->c_str());
   }
+  if (auto he = base::commandLineOption("wifiax")) {
+    iwlmld_he = std::atoi(he->c_str());
+  }
   bsd_host_set_log(wireless::logFromLayer);
   bsd_host_set_firmware(iwlmld::readFirmware);
   wireless::useDeviceMemory(iwlmld::kDmaLimit);

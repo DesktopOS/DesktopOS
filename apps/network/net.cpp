@@ -300,6 +300,9 @@ std::string rateText(::Wireless::Rate::Reader rate) {
   case ::Wireless::Standard::VHT:
     text = "802.11ac";
     break;
+  case ::Wireless::Standard::HE:
+    text = "802.11ax";
+    break;
   }
   if (rate.getStandard() != ::Wireless::Standard::LEGACY) {
     text += " MCS " + std::to_string(rate.getMcs()) + ", " + std::to_string(rate.getStreams()) +

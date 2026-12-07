@@ -43,6 +43,7 @@ enum {
   BSD_WLAN_LEGACY = 0,
   BSD_WLAN_HT = 1,
   BSD_WLAN_VHT = 2,
+  BSD_WLAN_HE = 3,
 };
 
 enum {
@@ -89,8 +90,8 @@ struct bsd_wlan_status {
   uint64_t bits_per_second;
 
   // How the radio transmits to the access point, as rate selection last chose: 802.11a/b/g
-  // (`mcs` and `streams` zero), 802.11n or 802.11ac, the channel width in MHz, and whether the
-  // short guard interval is used. `bits_per_second` is that rate.
+  // (`mcs` and `streams` zero), 802.11n, 802.11ac or 802.11ax, the channel width in MHz, and
+  // whether the standard's shortest guard interval is used. `bits_per_second` is that rate.
   uint8_t standard;
   uint8_t mcs;
   uint8_t streams;
@@ -236,6 +237,14 @@ void bsd_wlan_read_sent(struct ifnet *ifp, struct bsd_wlan_sent *sent);
 // For a driver told how each aggregate went: the frames in one it sent, and how many of them the
 // access point acknowledged.
 void bsd_wlan_count_aggregate(struct ifnet *ifp, unsigned int sent, unsigned int acknowledged);
+
+// For a driver that negotiates 802.11ax, whose rates net80211 has no tables of: the rate its
+// selection last chose, with the channel width in MHz and the guard interval in tenths of a
+// microsecond (8, 16 or 32). Reported while the access point is an 802.11ax one.
+void bsd_wlan_set_he_rate(struct ifnet *ifp, int mcs, int streams, int width, int guard);
+
+// Such a rate in bits per second, or zero if 802.11ax has no such rate.
+uint64_t bsd_wlan_he_rate(int mcs, int streams, int width, int guard);
 
 // For a driver to say how long it has held a frame it is done with.
 void bsd_wlan_count_finished(struct ifnet *ifp, uint64_t nanoseconds);

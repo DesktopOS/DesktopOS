@@ -18,6 +18,9 @@ extern "C" {
 struct device;
 struct ifnet;
 
+// Whether the driver offers 802.11ax. Set before it attaches.
+extern int iwlmld_he;
+
 // Whether the platform's radio kill switch holds the radio off, as the driver last read it. Needs
 // the kernel lock.
 int iwlmld_radio_killed(struct device *self);

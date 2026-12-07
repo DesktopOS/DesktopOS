@@ -250,7 +250,14 @@ package_manifests += files('iwm/iwm.json')
 #############################################################
 
 program_sources += {
-  'Iwlmld': files('iwlmld/iwlmld.cpp', 'iwlmld/sar.cpp', 'dma.cpp', 'temperature.cpp', '../firmware/firmware.cpp') + wireless_radio_sources,
+  'Iwlmld': files(
+    'iwlmld/iwlmld.cpp',
+    'iwlmld/he.cpp',
+    'iwlmld/sar.cpp',
+    'dma.cpp',
+    'temperature.cpp',
+    '../firmware/firmware.cpp',
+  ) + wireless_radio_sources,
 }
 program_archives += {
   'Iwlmld': [
@@ -281,3 +288,12 @@ iwlmld_sar_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Intel SAR tables', iwlmld_sar_test)
+
+# What the firmware is told of 802.11ax, against what Linux told it of the same access point.
+iwlmld_he_test = executable(
+  'iwlmld-he-test',
+  files('iwlmld/he_test.cpp', 'iwlmld/he.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Intel 802.11ax settings', iwlmld_he_test)

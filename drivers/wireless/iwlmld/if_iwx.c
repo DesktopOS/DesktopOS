@@ -151,10 +151,13 @@ int iwx_debug = 0;
 #define DPRINTFN(n, x)	do { ; } while (0)
 #endif
 
+#include "he.h"
 #include "if_iwxreg.h"
 #include "if_iwxvar.h"
 #include "desktop.h"
 #include "wlan.h"
+
+int iwlmld_he = 1;
 
 const uint8_t iwx_nvm_channels_8000[] = {
 	/* 2.4 GHz */
@@ -324,6 +327,9 @@ void	iwx_unprotect_session(struct iwx_softc *, struct iwx_node *);
 void	iwx_init_channel_map(struct iwx_softc *, uint16_t *, uint32_t *, int);
 void	iwx_setup_ht_rates(struct iwx_softc *);
 void	iwx_setup_vht_rates(struct iwx_softc *);
+void	iwx_setup_he_rates(struct iwx_softc *);
+int	iwx_node_he_streams(struct ieee80211_node *, int);
+int	iwx_rx_he_elements(struct iwx_softc *, struct mbuf *);
 int	iwx_mimo_enabled(struct iwx_softc *);
 void	iwx_mac_ctxt_task(void *);
 void	iwx_phy_ctxt_task(void *);
@@ -3545,7 +3551,7 @@ iwx_init_channel_map(struct iwx_softc *sc, uint16_t *channel_profile_v3,
 		}
 		channel->ic_freq = ieee80211_ieee2mhz(hw_value, flags);
 		channel->ic_xflags &= ~(IEEE80211_CHANX_80MHZ |
-		    IEEE80211_CHANX_160MHZ);
+		    IEEE80211_CHANX_160MHZ | IEEE80211_CHANX_HE);
 
 		if (!(ch_flags & IWX_NVM_CHANNEL_ACTIVE))
 			channel->ic_flags |= IEEE80211_CHAN_PASSIVE;
@@ -3563,6 +3569,13 @@ iwx_init_channel_map(struct iwx_softc *sc, uint16_t *channel_profile_v3,
 			if (ch_flags & IWX_NVM_CHANNEL_160MHZ)
 				channel->ic_xflags |= IEEE80211_CHANX_160MHZ;
 		}
+
+		/*
+		 * net80211 offers one set of HE capabilities whatever the
+		 * band, and ours are for 5 GHz.
+		 */
+		if (is_5ghz && data->sku_cap_11ax_enable && iwlmld_he)
+			channel->ic_xflags |= IEEE80211_CHANX_HE;
 	}
 }
 
@@ -3650,6 +3663,37 @@ iwx_setup_vht_rates(struct iwx_softc *sc)
 	}
 
 	ic->ic_vht_txmcs = ic->ic_vht_rxmcs;
+}
+
+void
+iwx_setup_he_rates(struct iwx_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct iwlmld_he_offer offer;
+	int streams = 1;
+
+	if (iwx_mimo_enabled(sc) &&
+	    iwx_fw_num_ant(iwx_fw_valid_rx_ant(sc)) > 1 &&
+	    iwx_fw_num_ant(iwx_fw_valid_tx_ant(sc)) > 1)
+		streams = 2;
+
+	iwlmld_he_fill_offer(&offer, streams);
+	memcpy(ic->ic_he_mac_cap, offer.mac, sizeof(ic->ic_he_mac_cap));
+	memcpy(ic->ic_he_phy_cap, offer.phy, sizeof(ic->ic_he_phy_cap));
+	ic->ic_he_rxmcs_80 = offer.mcs;
+	ic->ic_he_txmcs_80 = offer.mcs;
+	ic->ic_he_rxmcs_160 = offer.mcs;
+	ic->ic_he_txmcs_160 = offer.mcs;
+	ic->ic_he_rxmcs_80p80 = 0xffff;		/* not offered */
+	ic->ic_he_txmcs_80p80 = 0xffff;
+}
+
+/* Whether the AP's HE capabilities let it receive nss streams (1 or 2). */
+int
+iwx_node_he_streams(struct ieee80211_node *ni, int nss)
+{
+	return ((ni->ni_he_rxmcs_80 & IEEE80211_HE_MCS_FOR_SS_MASK(nss)) >>
+	    IEEE80211_HE_MCS_FOR_SS_SHIFT(nss)) != IEEE80211_HE_MCS_SS_NOT_SUPP;
 }
 
 void
@@ -3999,14 +4043,18 @@ iwx_mac_ctxt_task(void *arg)
 	/*
 	 * With MLD firmware the slot time, protection and EDCA parameters
 	 * are the link's, which Linux updates on the same changes
-	 * (iwl_mld_link_changed_mapping). Beacon timing may be set only
-	 * once after association, so it is left alone.
+	 * (iwl_mld_link_changed_mapping), as are the BSS color and MU EDCA
+	 * parameters. Beacon timing may be set only once after association,
+	 * so it is left alone.
 	 */
 	if (sc->sc_use_mld_api && (sc->sc_flags & IWX_FLAG_LINK_ACTIVE)) {
-		err = iwx_mld_link_modify(sc, in,
-		    IWX_LINK_CONTEXT_MODIFY_RATES_INFO |
+		uint32_t changes = IWX_LINK_CONTEXT_MODIFY_RATES_INFO |
 		    IWX_LINK_CONTEXT_MODIFY_PROTECT_FLAGS |
-		    IWX_LINK_CONTEXT_MODIFY_QOS_PARAMS, 1);
+		    IWX_LINK_CONTEXT_MODIFY_QOS_PARAMS;
+
+		if (in->in_ni.ni_flags & IEEE80211_NODE_HE)
+			changes |= IWX_LINK_CONTEXT_MODIFY_HE_PARAMS;
+		err = iwx_mld_link_modify(sc, in, changes, 1);
 		if (err)
 			printf("%s: failed to update link\n", DEVNAME(sc));
 	}
@@ -5257,6 +5305,46 @@ out:
 	return ret;
 }
 
+/*
+ * Keeps what an HE AP says that the firmware is told and net80211 does not
+ * record (he.h): all of it from the association response, and then the MU
+ * EDCA parameters its beacons carry. Returns whether those changed.
+ */
+int
+iwx_rx_he_elements(struct iwx_softc *sc, struct mbuf *m)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211_node *ni = ic->ic_bss;
+	const struct ieee80211_frame *wh =
+	    mtod(m, const struct ieee80211_frame *);
+	const uint8_t *frm = (const uint8_t *)&wh[1];
+	int len = m->m_len - (int)sizeof(*wh);
+
+	if (len < 0 || (wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) !=
+	    IEEE80211_FC0_TYPE_MGT ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr2, ni->ni_macaddr))
+		return 0;
+
+	switch (wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) {
+	case IEEE80211_FC0_SUBTYPE_ASSOC_RESP:
+	case IEEE80211_FC0_SUBTYPE_REASSOC_RESP:
+		/* Capabilities, status and association ID come first. */
+		if (ic->ic_state == IEEE80211_S_ASSOC && len >= 6)
+			iwlmld_he_read_association(&sc->sc_he_peer, frm + 6,
+			    len - 6);
+		return 0;
+	case IEEE80211_FC0_SUBTYPE_BEACON:
+		/* Timestamp, interval and capabilities come first. */
+		if (ic->ic_state != IEEE80211_S_RUN || len < 12 ||
+		    (ni->ni_flags & IEEE80211_NODE_HE) == 0)
+			return 0;
+		return iwlmld_he_read_beacon(&sc->sc_he_peer, frm + 12,
+		    len - 12);
+	default:
+		return 0;
+	}
+}
+
 void
 iwx_rx_frame(struct iwx_softc *sc, struct mbuf *m, int chanidx,
     uint32_t rx_pkt_status, int is_shortpre, int rate_n_flags,
@@ -5267,6 +5355,8 @@ iwx_rx_frame(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 	struct ifnet *ifp = IC2IFP(ic);
 	struct ieee80211_frame *wh;
 	struct ieee80211_node *ni;
+	int he_changed;
+	uint8_t bss_color;
 
 	if (chanidx < 0 || chanidx >= nitems(ic->ic_channels))
 		chanidx = ieee80211_chan2ieee(ic, ic->ic_ibss_chan);
@@ -5295,11 +5385,13 @@ iwx_rx_frame(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 		    htole16(ic->ic_channels[chanidx].ic_freq);
 		chan_flags = ic->ic_channels[chanidx].ic_flags;
 		if (ic->ic_curmode != IEEE80211_MODE_11N &&
-		    ic->ic_curmode != IEEE80211_MODE_11AC) {
+		    ic->ic_curmode != IEEE80211_MODE_11AC &&
+		    ic->ic_curmode != IEEE80211_MODE_11AX) {
 			chan_flags &= ~IEEE80211_CHAN_HT;
 			chan_flags &= ~IEEE80211_CHAN_40MHZ;
 		}
-		if (ic->ic_curmode != IEEE80211_MODE_11AC)
+		if (ic->ic_curmode != IEEE80211_MODE_11AC &&
+		    ic->ic_curmode != IEEE80211_MODE_11AX)
 			chan_flags &= ~IEEE80211_CHAN_VHT;
 		tap->wr_chan_flags = htole16(chan_flags);
 		tap->wr_dbm_antsignal = (int8_t)rxi->rxi_rssi;
@@ -5359,8 +5451,16 @@ iwx_rx_frame(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 		    m, BPF_DIRECTION_IN);
 	}
 #endif
+	he_changed = iwx_rx_he_elements(sc, m);
+	bss_color = ic->ic_bss->ni_he_oper_params[3];
 	ieee80211_inputm(IC2IFP(ic), m, ni, rxi, ml);
 	ieee80211_release_node(ic, ni);
+
+	/* A beacon can change the BSS color too, which net80211 keeps. */
+	if (ic->ic_state == IEEE80211_S_RUN &&
+	    (ic->ic_bss->ni_flags & IEEE80211_NODE_HE) &&
+	    (he_changed || bss_color != ic->ic_bss->ni_he_oper_params[3]))
+		iwx_updateedca(ic);
 }
 
 /*
@@ -6804,11 +6904,13 @@ iwx_tx(struct iwx_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 		tap->wt_chan_freq = htole16(ni->ni_chan->ic_freq);
 		chan_flags = ni->ni_chan->ic_flags;
 		if (ic->ic_curmode != IEEE80211_MODE_11N &&
-		    ic->ic_curmode != IEEE80211_MODE_11AC) {
+		    ic->ic_curmode != IEEE80211_MODE_11AC &&
+		    ic->ic_curmode != IEEE80211_MODE_11AX) {
 			chan_flags &= ~IEEE80211_CHAN_HT;
 			chan_flags &= ~IEEE80211_CHAN_40MHZ;
 		}
-		if (ic->ic_curmode != IEEE80211_MODE_11AC)
+		if (ic->ic_curmode != IEEE80211_MODE_11AC &&
+		    ic->ic_curmode != IEEE80211_MODE_11AX)
 			chan_flags &= ~IEEE80211_CHAN_VHT;
 		tap->wt_chan_flags = htole16(chan_flags);
 		if ((ni->ni_flags & IEEE80211_NODE_HT) &&
@@ -7509,8 +7611,14 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
 	cmd->ofdm_rates = htole32(ofdm_ack_rates);
 	cmd->cck_short_preamble
 	    = htole32((ic->ic_flags & IEEE80211_F_SHPREAMBLE) ? 1 : 0);
-	cmd->short_slot
-	    = htole32((ic->ic_flags & IEEE80211_F_SHSLOT) ? 1 : 0);
+	/*
+	 * 5 GHz has only the short slot. net80211 goes by what the AP says
+	 * of it in 11ac and 11ax mode, which is nothing at 5 GHz.
+	 */
+	if ((ic->ic_flags & IEEE80211_F_SHSLOT) ||
+	    (ni->ni_chan != IEEE80211_CHAN_ANYC &&
+	    IEEE80211_IS_CHAN_5GHZ(ni->ni_chan)))
+		cmd->short_slot = htole32(1);
 
 	for (i = 0; i < EDCA_NUM_AC; i++) {
 		struct ieee80211_edca_ac_params *ac = &ic->ic_edca_ac[i];
@@ -7563,9 +7671,37 @@ iwx_mld_modify_link_fill(struct iwx_softc *sc, struct iwx_node *in,
 	cmd->bi = htole32(ni->ni_intval);
 	cmd->dtim_interval = htole32(ni->ni_intval * ni->ni_dtimperiod);
 
-	/* The HE fields and flags stay 0: net80211 does not negotiate HE. */
+	/*
+	 * The HE fields, which take effect with MODIFY_HE_PARAMS, as Linux
+	 * fills them once associated.
+	 */
+	if (changes & IWX_LINK_CONTEXT_MODIFY_HE_PARAMS) {
+		const struct iwlmld_he_peer *peer = &sc->sc_he_peer;
+		uint32_t flags = 0;
+
+		/* The AP lets us refuse triggered data alone. */
+		if (ni->ni_he_mac_cap[5] & 0x10)
+			cmd->ul_mu_data_disable = 1;
+
+		for (i = 0; peer->has_mu_edca && i < EDCA_NUM_AC; i++) {
+			struct iwx_he_backoff_conf *txf =
+			    &cmd->trig_based_txf[iwx_ac_to_bz_tx_fifo[i] -
+			    IWX_BZ_EDCA_TX_FIFO_BK];
+
+			txf->cwmin = htole16(peer->mu_edca[i].ecwmin);
+			txf->cwmax = htole16(peer->mu_edca[i].ecwmax);
+			txf->aifsn = htole16(peer->mu_edca[i].aifsn);
+			txf->mu_time = htole16(peer->mu_edca[i].time);
+			flags |= IWX_LINK_FLG_MU_EDCA_CW;
+		}
+
+		/* HE Operation's BSS Color Information. */
+		cmd->bss_color = ni->ni_he_oper_params[3] & 0x3f;
+		if (ni->ni_he_oper_params[3] & 0x80)
+			flags |= IWX_LINK_FLG_BSS_COLOR_DIS;
+		cmd->flags = htole32(flags);
+	}
 	cmd->modify_mask = htole32(changes);
-	cmd->flags = 0;
 	cmd->flags_mask = 0;
 	cmd->spec_link_id = 0;
 	cmd->listen_lmac = 0;
@@ -7645,6 +7781,7 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
 	int cmd_ver;
 	size_t cmd_size;
 	uint32_t aggsize, mpdu_dens;
+	int he = update && (ni->ni_flags & IEEE80211_NODE_HE);
 	const uint32_t max_aggsize = (IWX_STA_FLG_MAX_AGG_SIZE_4M >>
 		    IWX_STA_FLG_MAX_AGG_SIZE_SHIFT);
 
@@ -7696,7 +7833,10 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
 		    IEEE80211_HTCAP_SMPS_SHIFT;
 
 		if (iwx_mimo_enabled(sc)) {
-			if (ni->ni_flags & IEEE80211_NODE_VHT) {
+			if (he) {
+				if (iwx_node_he_streams(ni, 2))
+					sta_cmd.mimo = htole32(1);
+			} else if (ni->ni_flags & IEEE80211_NODE_VHT) {
 				uint16_t rx_mcs = (ni->ni_vht_rxmcs &
 				    IEEE80211_VHT_MCS_FOR_SS_MASK(2)) >>
 				    IEEE80211_VHT_MCS_FOR_SS_SHIFT(2);
@@ -7723,6 +7863,9 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
 			aggsize = (ni->ni_ampdu_param &
 			    IEEE80211_AMPDU_PARAM_LE);
 		}
+		/* The exponent's extension, in the HE MAC capabilities. */
+		if (he)
+			aggsize += (ni->ni_he_mac_cap[3] >> 3) & 3;
 		if (aggsize > max_aggsize)
 			aggsize = max_aggsize;
 
@@ -7739,7 +7882,17 @@ iwx_mld_add_sta_cmd(struct iwx_softc *sc, struct iwx_node *in, int update)
 		}
 	}
 
-	/* pkt_ext, htc_flags and ack_enabled are for HE stations. */
+	if (he) {
+		CTASSERT(sizeof(sta_cmd.pkt_ext) ==
+		    sizeof(sc->sc_he_peer.extension));
+		memcpy(&sta_cmd.pkt_ext, sc->sc_he_peer.extension,
+		    sizeof(sta_cmd.pkt_ext));
+		sta_cmd.htc_flags =
+		    htole32(iwlmld_he_htc_flags(ni->ni_he_mac_cap));
+		/* ACK-enabled aggregation. */
+		if (ni->ni_he_mac_cap[2] & 0x80)
+			sta_cmd.ack_enabled = htole32(1);
+	}
 
 	return iwx_send_cmd_pdu(sc,
 	    IWX_WIDE_ID(IWX_MAC_CONF_GROUP, IWX_STA_CONFIG_CMD),
@@ -8032,6 +8185,16 @@ iwx_fill_probe_req(struct iwx_softc *sc, struct iwx_scan_probe_req *preq)
 				return ENOBUFS;
 			frm = ieee80211_add_vhtcaps(frm, ic);
 			remain -= frm - pos;
+			preq->band_data[1].len = htole16(frm - pos);
+		}
+		if (ic->ic_flags & IEEE80211_F_HEON) {
+			size_t hecapslen = 2 + 1 + IEEE80211_HE_CAPS_FIXED_LEN +
+			    IEEE80211_HE_MCS_NSS_SIZE(ic->ic_he_phy_cap[0]);
+
+			if (remain < hecapslen)
+				return ENOBUFS;
+			frm = ieee80211_add_hecaps(frm, ic);
+			remain -= hecapslen;
 			preq->band_data[1].len = htole16(frm - pos);
 		}
 	}
@@ -8843,8 +9006,7 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
 
 	/*
 	 * Our HE capabilities lack ACK-enabled aggregation, for which iwlmld
-	 * sets this. HE and EHT support (wifi_gen) stay 0 as net80211 does
-	 * not negotiate them.
+	 * sets this.
 	 */
 	cmd.nic_not_ack_enabled = htole32(1);
 
@@ -8859,6 +9021,9 @@ iwx_mld_mac_ctxt_cmd(struct iwx_softc *sc, struct iwx_node *in,
 		/* The firmware refuses adding a MAC as associated. */
 		cmd.client.is_assoc = 1;
 		cmd.client.assoc_id = htole16(IEEE80211_AID(ni->ni_associd));
+		/* The first byte in every version of the command. */
+		if (ni->ni_flags & IEEE80211_NODE_HE)
+			cmd.wifi_gen.he_support = 1;
 		if ((in->in_flags & IWX_NODE_FLAG_AUTHORIZED) == 0)
 			cmd.client.data_policy |=
 			    htole16(IWX_COEX_HIGH_PRIORITY_ENABLE);
@@ -9532,13 +9697,14 @@ int
 iwx_rs_init_v6(struct iwx_softc *sc, struct iwx_node *in, int legacy_only,
     int wide)
 {
+	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_node *ni = &in->in_ni;
 	struct ieee80211_rateset *rs = &ni->ni_rates;
 	struct iwx_tlc_config_cmd_v6 cfg_cmd;
 	uint32_t cmd_id;
 	uint16_t non_ht_rates = 0;
 	uint8_t sco, vht_chan_width, tx_ant;
-	int i, ht, vht;
+	int i, ht, vht, he;
 
 	if (in->in_phyctxt == NULL)
 		return EINVAL;
@@ -9551,6 +9717,7 @@ iwx_rs_init_v6(struct iwx_softc *sc, struct iwx_node *in, int legacy_only,
 	vht_chan_width = ieee80211_node_vht_channel_width(ni);
 	ht = !legacy_only && (ni->ni_flags & IEEE80211_NODE_HT);
 	vht = !legacy_only && (ni->ni_flags & IEEE80211_NODE_VHT);
+	he = !legacy_only && (ni->ni_flags & IEEE80211_NODE_HE);
 
 	for (i = 0; i < rs->rs_nrates; i++) {
 		uint8_t rval = rs->rs_rates[i] & IEEE80211_RATE_VAL;
@@ -9561,7 +9728,29 @@ iwx_rs_init_v6(struct iwx_softc *sc, struct iwx_node *in, int legacy_only,
 	}
 	cfg_cmd.non_ht_rates = htole16(non_ht_rates);
 
-	if (vht) {
+	if (he) {
+		int nss, max_nss = 1;
+
+		/* Static SMPS means one stream, as in iwx_mld_add_sta_cmd. */
+		if (iwx_mimo_enabled(sc) &&
+		    (ni->ni_htcaps & IEEE80211_HTCAP_SMPS_MASK) >>
+		    IEEE80211_HTCAP_SMPS_SHIFT != IEEE80211_HTCAP_SMPS_STA)
+			max_nss = 2;
+
+		cfg_cmd.mode = IWX_TLC_MNG_MODE_HE;
+		for (nss = 1; nss <= max_nss; nss++) {
+			cfg_cmd.ht_rates[nss - 1][IWX_TLC_MCS_PER_BW_80] =
+			    htole32(iwlmld_he_rates(ic->ic_he_txmcs_80,
+			    ni->ni_he_rxmcs_80, nss));
+			/* net80211 leaves an absent 160 MHz map 0: MCS 0-7. */
+			if ((ni->ni_he_phy_cap[0] &
+			    IEEE80211_HE_PHYCAP0_CHAN_WIDTH_160_IN_5G) == 0)
+				continue;
+			cfg_cmd.ht_rates[nss - 1][IWX_TLC_MCS_PER_BW_160] =
+			    htole32(iwlmld_he_rates(ic->ic_he_txmcs_160,
+			    ni->ni_he_rxmcs_160, nss));
+		}
+	} else if (vht) {
 		cfg_cmd.mode = IWX_TLC_MNG_MODE_VHT;
 		cfg_cmd.ht_rates[IWX_TLC_NSS_1][IWX_TLC_MCS_PER_BW_80] =
 		    htole32(iwx_rs_vht_rates(sc, ni, 1));
@@ -9607,7 +9796,23 @@ iwx_rs_init_v6(struct iwx_softc *sc, struct iwx_node *in, int legacy_only,
 	if (tx_ant & IWX_ANT_B)
 		cfg_cmd.chains |= IWX_TLC_MNG_CHAIN_B_MSK;
 
-	if (vht) {
+	if (he) {
+		const uint8_t *phy = ni->ni_he_phy_cap;
+
+		/* Receiving STBC, up to 80 MHz and above it. */
+		if (iwx_fw_num_ant(tx_ant) > 1 && (phy[2] & 0x08) &&
+		    (cfg_cmd.max_ch_width <= IWX_TLC_MNG_CH_WIDTH_80MHZ ||
+		    (phy[7] & 0x80)))
+			cfg_cmd.flags |= htole16(IWX_TLC_MNG_CFG_FLAGS_STBC_MSK);
+		/* LDPC, which we offer too. */
+		if (phy[1] & 0x20)
+			cfg_cmd.flags |= htole16(IWX_TLC_MNG_CFG_FLAGS_LDPC_MSK);
+		/* Receiving dual carrier modulation, which we offer to send. */
+		if (phy[3] & 0x18)
+			cfg_cmd.flags |=
+			    htole16(IWX_TLC_MNG_CFG_FLAGS_HE_DCM_NSS_1_MSK);
+		cfg_cmd.max_mpdu_len = htole16(3895);
+	} else if (vht) {
 		if (iwx_fw_num_ant(tx_ant) > 1 &&
 		    (ni->ni_vhtcaps & IEEE80211_VHTCAP_RX_STBC_SS_MASK))
 			cfg_cmd.flags |= htole16(IWX_TLC_MNG_CFG_FLAGS_STBC_MSK);
@@ -9624,7 +9829,8 @@ iwx_rs_init_v6(struct iwx_softc *sc, struct iwx_node *in, int legacy_only,
 	} else
 		cfg_cmd.max_mpdu_len = htole16(3839);
 
-	if (ht || vht) {
+	/* HT and VHT rates, which these are for, are not used with HE. */
+	if (!he && (ht || vht)) {
 		if (ieee80211_node_supports_ht_sgi20(ni)) {
 			cfg_cmd.sgi_ch_width_supp |= (1 <<
 			    IWX_TLC_MNG_CH_WIDTH_20MHZ);
@@ -9634,9 +9840,9 @@ iwx_rs_init_v6(struct iwx_softc *sc, struct iwx_node *in, int legacy_only,
 			    IWX_TLC_MNG_CH_WIDTH_40MHZ);
 		}
 	}
-	if (vht && ieee80211_node_supports_vht_sgi80(ni))
+	if (!he && vht && ieee80211_node_supports_vht_sgi80(ni))
 		cfg_cmd.sgi_ch_width_supp |= (1 << IWX_TLC_MNG_CH_WIDTH_80MHZ);
-	if (vht && vht_chan_width == IEEE80211_VHTOP0_CHAN_WIDTH_160 &&
+	if (!he && vht && vht_chan_width == IEEE80211_VHTOP0_CHAN_WIDTH_160 &&
 	    ieee80211_node_supports_vht_sgi160(ni))
 		cfg_cmd.sgi_ch_width_supp |= (1 << IWX_TLC_MNG_CH_WIDTH_160MHZ);
 
@@ -9697,9 +9903,26 @@ iwx_rs_update(struct iwx_softc *sc, struct iwx_tlc_update_notif *notif)
 		} else if (mod_type == IWX_RATE_MCS_HT_MSK) {
 			ni->ni_txmcs = IWX_RATE_HT_MCS_INDEX_V3(rate_n_flags);
 			return;
-		} else if (mod_type == IWX_RATE_MCS_HE_MSK ||
-		    mod_type == IWX_RATE_MCS_EHT_MSK) {
-			/* net80211 has no HE or EHT rates to record. */
+		} else if (mod_type == IWX_RATE_MCS_HE_MSK) {
+			/* Guard intervals in 0.1 us, by GI and LTF type. */
+			static const uint8_t guards[] = { 8, 8, 16, 32, 8 };
+			uint32_t width, guard;
+
+			ni->ni_txmcs = (rate_n_flags &
+			    IWX_RATE_MCS_CODE_MSK_V3);
+			ni->ni_he_ss = ((rate_n_flags &
+			    IWX_RATE_MCS_NSS_MSK_V3) >>
+			    IWX_RATE_MCS_NSS_POS_V3) + 1;
+			width = (rate_n_flags & IWX_RATE_MCS_CHAN_WIDTH_MSK) >>
+			    IWX_RATE_MCS_CHAN_WIDTH_POS;
+			guard = (rate_n_flags & IWX_RATE_MCS_HE_GI_LTF_MSK) >>
+			    IWX_RATE_MCS_HE_GI_LTF_POS;
+			bsd_wlan_set_he_rate(IC2IFP(ic), ni->ni_txmcs,
+			    ni->ni_he_ss, 20 << width,
+			    guard < nitems(guards) ? guards[guard] : 32);
+			return;
+		} else if (mod_type == IWX_RATE_MCS_EHT_MSK) {
+			/* net80211 does not negotiate EHT. */
 			return;
 		}
 	} else if (rate_n_flags_ver2) {
@@ -10221,6 +10444,7 @@ iwx_mld_run(struct iwx_softc *sc)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct iwx_node *in = (void *)ic->ic_bss;
+	uint32_t changes;
 	int err;
 
 	splassert(IPL_NET);
@@ -10235,6 +10459,8 @@ iwx_mld_run(struct iwx_softc *sc)
 	/* Start at lowest available bit-rate. Firmware will raise. */
 	in->in_ni.ni_txrate = 0;
 	in->in_ni.ni_txmcs = 0;
+	in->in_ni.ni_he_ss = 1;
+	bsd_wlan_set_he_rate(IC2IFP(ic), 0, 1, 20, 32);
 
 	err = iwx_rs_init(sc, in);
 	if (err) {
@@ -10249,11 +10475,14 @@ iwx_mld_run(struct iwx_softc *sc)
 		return err;
 	}
 
-	/* Everything but activity; the HE and EHT parameters are unused. */
-	err = iwx_mld_link_modify(sc, in, IWX_LINK_CONTEXT_MODIFY_ALL &
+	/* Everything but activity and the EHT parameters, which are unused. */
+	changes = IWX_LINK_CONTEXT_MODIFY_ALL &
 	    ~(IWX_LINK_CONTEXT_MODIFY_ACTIVE |
 	    IWX_LINK_CONTEXT_MODIFY_HE_PARAMS |
-	    IWX_LINK_CONTEXT_MODIFY_EHT_PARAMS), 1);
+	    IWX_LINK_CONTEXT_MODIFY_EHT_PARAMS);
+	if (in->in_ni.ni_flags & IEEE80211_NODE_HE)
+		changes |= IWX_LINK_CONTEXT_MODIFY_HE_PARAMS;
+	err = iwx_mld_link_modify(sc, in, changes, 1);
 	if (err) {
 		printf("%s: failed to update link\n", DEVNAME(sc));
 		return err;
@@ -11733,6 +11962,8 @@ iwx_init(struct ifnet *ifp)
 		iwx_setup_ht_rates(sc);
 	if (sc->sc_nvm.sku_cap_11ac_enable)
 		iwx_setup_vht_rates(sc);
+	if (sc->sc_nvm.sku_cap_11ax_enable)
+		iwx_setup_he_rates(sc);
 
 	KASSERT(sc->task_refs.r_refs == 0);
 	refcnt_init(&sc->task_refs);
@@ -13725,6 +13956,8 @@ iwx_preinit(struct iwx_softc *sc)
 		iwx_setup_ht_rates(sc);
 	if (sc->sc_nvm.sku_cap_11ac_enable)
 		iwx_setup_vht_rates(sc);
+	if (sc->sc_nvm.sku_cap_11ax_enable)
+		iwx_setup_he_rates(sc);
 
 	/* not all hardware can do 5GHz band */
 	if (!sc->sc_nvm.sku_cap_band_52GHz_enable)
@@ -14119,6 +14352,11 @@ iwx_attach(struct device *parent, struct device *self, void *aux)
 
 	ic->ic_htcaps = IEEE80211_HTCAP_SGI20 | IEEE80211_HTCAP_SGI40;
 	ic->ic_htcaps |= IEEE80211_HTCAP_CBW20_40;
+	/*
+	 * The longest A-MSDUs, as Linux offers them: the card splits them
+	 * into frames, so none needs more than one receive buffer.
+	 */
+	ic->ic_htcaps |= IEEE80211_HTCAP_AMSDU7935;
 	ic->ic_htcaps |=
 	    (IEEE80211_HTCAP_SMPS_DIS << IEEE80211_HTCAP_SMPS_SHIFT);
 	ic->ic_htxcaps = 0;
@@ -14126,7 +14364,7 @@ iwx_attach(struct device *parent, struct device *self, void *aux)
 	ic->ic_aselcaps = 0;
 	ic->ic_ampdu_params = (IEEE80211_AMPDU_PARAM_SS_4 | 0x3 /* 64k */);
 
-	ic->ic_vhtcaps = IEEE80211_VHTCAP_MAX_MPDU_LENGTH_3895 |
+	ic->ic_vhtcaps = IEEE80211_VHTCAP_MAX_MPDU_LENGTH_11454 |
 	    (IEEE80211_VHTCAP_MAX_AMPDU_LEN_1024K <<
 	    IEEE80211_VHTCAP_MAX_AMPDU_LEN_SHIFT) |
 	    (IEEE80211_VHTCAP_CHAN_WIDTH_160 <<

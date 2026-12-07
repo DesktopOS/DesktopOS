@@ -842,6 +842,9 @@ struct iwx_softc {
 	int sc_ampdu_ref;
 	struct iwx_rxba_data sc_rxba_data[IWX_MAX_BAID];
 
+	/* What the AP said of HE as we associated, and in beacons since. */
+	struct iwlmld_he_peer sc_he_peer;
+
 	uint32_t sc_time_event_uid;
 
 	/* phy contexts.  we only use the first one */

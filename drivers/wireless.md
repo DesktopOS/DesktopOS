@@ -188,11 +188,12 @@ with the generation pattern of the `ethernet` class's link state: state, the acc
 point, channel, signal, rate, a kill switch turning the radio off, and the last
 failure, which tells a missing network, a refusal, silence, a wrong key, a
 deauthentication and lost beacons apart, with the 802.11 code behind it. The rate is
-the one net80211's rate selection last chose for the access point: 802.11a/b/g, n or
-ac, its MCS and spatial streams, the channel width and guard interval it is sent at,
-and how many traffic classes aggregate frames in each direction. Signal, rate and
-aggregation change constantly, so they do not advance the generation; reading the
-status now measures them afresh. A driver whose signal levels count up from a floor,
+the one rate selection last chose for the access point: 802.11a/b/g, n, ac or ax, its
+MCS and spatial streams, the channel width and guard interval it is sent at, and how
+many traffic classes aggregate frames in each direction. net80211 has no tables of
+802.11ax rates, so a driver that negotiates it names each with
+`bsd_wlan_set_he_rate`. Signal, rate and aggregation change constantly, so they do not
+advance the generation; reading the status now measures them afresh. A driver whose signal levels count up from a floor,
 as iwm's do, names the floor with `bsd_wlan_set_signal_floor` so they are reported in
 dBm. `status` also says what became of the frames the radio received since its driver
 started: those handed on, those dropped for want of room on their way to the frame
@@ -684,6 +685,22 @@ Where the fork behaves differently from iwx:
   MIC alone, as Linux accepts it; and the firmware's frame-release notifications
   free frames a block-ack session holds behind a hole.
 - **Rates** are in version 3 of the firmware's format, with the MCS in five bits.
+- **802.11ax** is offered on 5 GHz channels, which iwx does not do; net80211 negotiates
+  it. The offer is Linux's for this card: 160 MHz, two streams and MCS 11, so 1201 Mb/s
+  on an 80 MHz channel. The one difference is the packet padding, which net80211 has no
+  thresholds for, so the offer asks for 16 µs throughout. On association the station,
+  link and rate control commands carry what Linux's do: the access point's packet
+  extension, HT Control support, rates, BSS color and MU EDCA parameters.
+  [he.cpp](wireless/iwlmld/he.cpp) works these out, reading from the association
+  response what net80211 does not keep, and its test holds them to what Linux sent for
+  the same access point. A beacon that changes the color or the MU EDCA parameters
+  updates the link. `wifiax=0` on the boot line leaves 802.11ax out, which joins at
+  802.11ac rates, at most 867 Mb/s on an 80 MHz channel.
+- **The longest A-MSDUs** the standards have are accepted, 7935 bytes in 802.11n and
+  11454 in 802.11ac and ax, where iwx takes 3839 and 3895. The card splits them into
+  frames, so none needs more than one receive buffer.
+- **Slots at 5 GHz** are always short, as the band has no others. iwx goes by the access
+  point's capabilities, which do not say at 5 GHz.
 - **Scanning** uses the version 18 request.
 
 At the info level the driver logs the card, its firmware and address once, and each
@@ -696,13 +713,14 @@ at the debug level, made only when the program keeps debug lines
 `wifidebug=` on the boot line sets how much of them it makes: 1 those steps, 2 and
 more also what moves, 0 none.
 
-Not implemented: 6 GHz, 802.11ax and EHT rates (net80211 negotiates 802.11ax but not
-EHT, and iwx, which the driver is forked from, offers neither, so the driver joins at
-802.11ac rates: 867 Mb/s at most on an 80 MHz channel, where Linux's capture of the
-laptop's card shows 1201 Mb/s at 802.11ax MCS 11), multi-link operation, WPA3, more
-than one receive queue, and the regulatory settings in the maker's UEFI variables
-(LARI, PPAG, TAS and the others above), which are read only for the transmit power
-limits.
+Not implemented: 6 GHz, 802.11ax at 2.4 GHz (net80211 has one set of 802.11ax
+capabilities for both bands, and the driver's are for 5 GHz, so 2.4 GHz is joined at
+802.11n rates), EHT rates, which net80211 does not negotiate, sending A-MSDUs,
+multi-link operation, WPA3, more than one receive queue, and the regulatory settings in
+the maker's UEFI variables (LARI, PPAG, TAS and the others above), which are read only
+for the transmit power limits.
+
+802.11ax, the longer A-MSDUs and the short slots are untried on the laptop.
 
 ### The cards' temperature
 

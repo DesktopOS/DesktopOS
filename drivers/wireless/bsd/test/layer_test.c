@@ -38,6 +38,7 @@
 #include "bsd.h"
 #include "host.h"
 #include "layer_test.h"
+#include "wlan.h"
 
 static int failures;
 
@@ -433,6 +434,70 @@ static void check_attach(void) {
 }
 
 /*
+ * net80211 negotiating 802.11ax, for a radio that offers it on a 5 GHz channel, with an access
+ * point's HE Capabilities and HE Operation, and the rates the layer reports of it.
+ */
+static void check_he(void) {
+  static const uint8_t capabilities[] = {
+      0x01, 0x00, 0x08, 0x12, 0x00, 0x10, 0x4c, 0x20, 0x02, 0xc0, 0x00, 0x5b, 0x81,
+      0x00, 0x00, 0xcc, 0x00, 0xaa, 0xff, 0xaa, 0xff, 0xaa, 0xff, 0xaa, 0xff,
+  };
+  static const uint8_t operation[] = {0x04, 0x00, 0x01, 0x04, 0xfc, 0xff};
+  static struct radio radio;
+  struct ieee80211com *ic = &radio.ic;
+  struct ifnet *ifp = &ic->ic_if;
+
+  ic->ic_phytype = IEEE80211_T_OFDM;
+  ic->ic_opmode = IEEE80211_M_STA;
+  ic->ic_state = IEEE80211_S_INIT;
+  ic->ic_caps = IEEE80211_C_QOS | IEEE80211_C_RSN | IEEE80211_C_SCANALL;
+  ic->ic_sup_mcs[0] = 0xff;
+  ic->ic_sup_rates[IEEE80211_MODE_11A] = ieee80211_std_rateset_11a;
+  ic->ic_channels[36].ic_freq = ieee80211_ieee2mhz(36, IEEE80211_CHAN_5GHZ);
+  ic->ic_channels[36].ic_flags = IEEE80211_CHAN_A | IEEE80211_CHAN_HT;
+  ic->ic_channels[36].ic_xflags = IEEE80211_CHANX_HE;
+  ic->ic_he_rxmcs_80 = ic->ic_he_txmcs_80 = 0xfffa;
+  ic->ic_myaddr[0] = 0x02;
+
+  ifp->if_softc = &radio;
+  ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+  ifp->if_ioctl = radio_ioctl;
+  ifp->if_start = radio_start;
+  bsd_strlcpy(ifp->if_xname, "sim0", IFNAMSIZ);
+  if_attach(ifp);
+  ieee80211_ifattach(ifp);
+  ieee80211_media_init(ifp, ieee80211_media_change, ieee80211_media_status);
+  CHECK(ic->ic_modecaps & (1 << IEEE80211_MODE_11AX));
+  CHECK(ic->ic_flags & IEEE80211_F_HEON);
+
+  struct ieee80211_node *ni = ic->ic_bss;
+  ni->ni_chan = &ic->ic_channels[36];
+  ni->ni_flags |= IEEE80211_NODE_HT;
+  ieee80211_he_negotiate(ic, ni);
+  CHECK(!(ni->ni_flags & IEEE80211_NODE_HE));
+  ieee80211_setup_hecaps(ni, capabilities, sizeof(capabilities));
+  CHECK(ieee80211_setup_heop(ni, operation, sizeof(operation), 1));
+  ieee80211_he_negotiate(ic, ni);
+  CHECK(ni->ni_flags & IEEE80211_NODE_HE);
+  CHECK((ni->ni_he_oper_params[3] & 0x3f) == 4);
+  CHECK(ni->ni_he_rxmcs_80 == 0xffaa && ni->ni_he_rxmcs_160 == 0xffaa);
+
+  ic->ic_channels[36].ic_xflags = 0;
+  ieee80211_he_negotiate(ic, ni);
+  CHECK(!(ni->ni_flags & IEEE80211_NODE_HE));
+
+  ieee80211_ifdetach(ifp);
+  if_detach(ifp);
+
+  /* The standard's tables give these as 1201.0, 8.6 and 121.9 Mb/s. */
+  CHECK(bsd_wlan_he_rate(11, 2, 80, 8) / 100000 == 12009);
+  CHECK(bsd_wlan_he_rate(0, 1, 20, 8) / 100000 == 86);
+  CHECK(bsd_wlan_he_rate(11, 1, 20, 32) / 100000 == 1218);
+  CHECK(bsd_wlan_he_rate(12, 1, 20, 8) == 0);
+  CHECK(bsd_wlan_he_rate(0, 1, 320, 8) == 0);
+}
+
+/*
  * Device memory for the bus_dma checks: a buffer whose bus addresses are not its own, so a map
  * that loaded without translating would show it.
  */
@@ -660,6 +725,7 @@ int bsd_layer_test(void) {
   check_crypto();
   check_ccmp();
   check_attach();
+  check_he();
   check_bus_dma();
   check_pci();
   bsd_host_unlock();
