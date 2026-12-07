@@ -864,6 +864,8 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   };
   auto imageFormatProperties = device.instanceProc<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
       "vkGetPhysicalDeviceImageFormatProperties2");
+  auto formatProperties = device.instanceProc<PFN_vkGetPhysicalDeviceFormatProperties2>(
+      "vkGetPhysicalDeviceFormatProperties2");
   auto createImage = reinterpret_cast<PFN_vkCreateImage>(deviceProc("vkCreateImage"));
   auto requirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
       deviceProc("vkGetImageMemoryRequirements"));
@@ -871,8 +873,8 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
       reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(deviceProc("vkGetMemoryFdPropertiesKHR"));
   auto allocate = reinterpret_cast<PFN_vkAllocateMemory>(deviceProc("vkAllocateMemory"));
   auto bind = reinterpret_cast<PFN_vkBindImageMemory>(deviceProc("vkBindImageMemory"));
-  if (!imageFormatProperties || !createImage || !requirements || !fdProperties || !allocate ||
-      !bind) {
+  if (!imageFormatProperties || !formatProperties || !createImage || !requirements ||
+      !fdProperties || !allocate || !bind) {
     why = "an entry point for imported images is missing";
     return nullptr;
   }
@@ -915,13 +917,32 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
     return nullptr;
   }
 
+  // The image must be given exactly the memory planes its layout has, the pixels' and those after
+  // them. Vulkan leaves any other number undefined, and Mesa asserts against it, so whoever drew
+  // the image is not relied on for it.
+  VkDrmFormatModifierPropertiesListEXT listed{
+      .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
+  VkFormatProperties2 properties{.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &listed};
+  formatProperties(device.physical, format, &properties);
+  std::vector<VkDrmFormatModifierPropertiesEXT> modifiers(listed.drmFormatModifierCount);
+  listed.pDrmFormatModifierProperties = modifiers.data();
+  formatProperties(device.physical, format, &properties);
+  modifiers.resize(listed.drmFormatModifierCount);
+  auto offered = std::ranges::find(modifiers, layout.modifier,
+                                   &VkDrmFormatModifierPropertiesEXT::drmFormatModifier);
+  if (offered == modifiers.end() ||
+      offered->drmFormatModifierPlaneCount != layout.planes.size() + 1) {
+    why = "a " + formatName + " image in layout " + std::to_string(layout.modifier) +
+          " does not have " + std::to_string(layout.planes.size() + 1) + " memory planes";
+    return nullptr;
+  }
+
   auto imported = std::make_unique<Imported>();
   imported->device = device.device;
   imported->destroyImage = reinterpret_cast<PFN_vkDestroyImage>(deviceProc("vkDestroyImage"));
   imported->freeMemory = reinterpret_cast<PFN_vkFreeMemory>(deviceProc("vkFreeMemory"));
 
-  // Every memory plane the modifier has, or the driver refuses the image: the pixels, then the
-  // planes after them.
+  // Every memory plane the modifier has: the pixels, then the planes after them.
   std::vector<VkSubresourceLayout> planes{{.offset = layout.offset, .rowPitch = layout.rowBytes}};
   for (const auto &plane : layout.planes) {
     planes.push_back({.offset = plane.offset, .rowPitch = plane.rowPitch});

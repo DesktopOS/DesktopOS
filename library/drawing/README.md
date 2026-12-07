@@ -169,8 +169,9 @@ takes a descriptor of its own, so the compositor imports the two planes of a buf
 samples](../../services/windows.md#buffers-of-video-samples) from one memory through two. Where the
 device offers `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier` and
 `VK_KHR_image_format_list`, the context enables them. Import checks that the device samples the
-layout and that the image it describes, metadata included, fits in the memory, whose size the
-caller gives from the memory's driver, not from whoever drew the image. Sampled alpha is one
+layout, that the image is given as many memory planes as the device says the layout has, since Mesa
+asserts against any other number, and that the image it describes, metadata included, fits in the
+memory, whose size the caller gives from the memory's driver, not from whoever drew the image. Sampled alpha is one
 unless the image is premultiplied, and a plane of samples is opaque. Graphite has
 no tiling for DRM format modifiers and uses tiling only to choose which format features it
 checks, so a tiled image is described to it as optimal, and the image as being in the general
