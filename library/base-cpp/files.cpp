@@ -429,7 +429,7 @@ public:
   int pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
   int openDirectory(const char *path, int *descriptor);
   int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used);
-  int access(const char *path, int mode);
+  int access(int directory, const char *path, int mode);
   int getCwd(char *buffer, size_t size);
   int chdir(const char *path);
   int fchdir(int descriptor);
@@ -4132,13 +4132,13 @@ int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *us
   return 0;
 }
 
-int Files::access(const char *path, int mode) {
+int Files::access(int directory, const char *path, int mode) {
   if (mode & ~(F_OK | R_OK | W_OK | X_OK)) {
     return EINVAL;
   }
 
   std::string resolved;
-  if (auto error = normalize(path, resolved)) {
+  if (auto error = resolveAt(directory, path, resolved)) {
     return error;
   }
   if (isTerminalPath(resolved)) {
@@ -4146,8 +4146,8 @@ int Files::access(const char *path, int mode) {
   }
 
   FileDescription found;
-  bool directory = false;
-  if (auto error = locate(resolved.c_str(), found, directory)) {
+  bool isDirectory = false;
+  if (auto error = locate(resolved.c_str(), found, isDirectory, true, startAt(directory, path))) {
     return error;
   }
 
@@ -5380,7 +5380,9 @@ int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
   return files().readEntries(descriptor, buffer, capacity, used);
 }
 
-int accessPath(const char *path, int mode) { return files().access(path, mode); }
+int accessPath(int directory, const char *path, int mode) {
+  return files().access(directory, path, mode);
+}
 int getCwd(char *buffer, size_t size) { return files().getCwd(buffer, size); }
 int changeDirectory(const char *path) { return files().chdir(path); }
 int changeDirectoryTo(int descriptor) { return files().fchdir(descriptor); }

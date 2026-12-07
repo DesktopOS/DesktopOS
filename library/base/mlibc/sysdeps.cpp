@@ -2285,7 +2285,7 @@ int Sysdeps<Linkat>::operator()(int olddirfd, const char *old_path, int newdirfd
 
 int Sysdeps<Access>::operator()(const char *path, int mode) {
   const auto *files = desktop::base::fileOperations();
-  return files ? files->access(path, mode) : ENOSYS;
+  return files ? files->access(AT_FDCWD, path, mode) : ENOSYS;
 }
 
 // Modifications, all through the same table. See services/files.md.
@@ -2428,21 +2428,13 @@ int Sysdeps<Fchownat>::operator()(int fd, const char *path, uid_t owner, gid_t g
   return (ownerKept && groupKept) ? 0 : EPERM;
 }
 
+// The flags change nothing here: there is one user, so AT_EACCESS asks what access() does, and a
+// link is followed either way.
 int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int flags) {
   (void)flags;
 
   const auto *files = desktop::base::fileOperations();
-  if (!files) {
-    return ENOSYS;
-  }
-
-  // Relative to the working directory only: the table has no entry resolving access() against a
-  // descriptor, and nothing needs one yet.
-  if ((dirfd != AT_FDCWD) && path && (path[0] != '/')) {
-    return ENOSYS;
-  }
-
-  return files->access(path, mode);
+  return files ? files->access(dirfd, path, mode) : ENOSYS;
 }
 
 int Sysdeps<Utimensat>::operator()(int dirfd, const char *path, const struct timespec times[2],

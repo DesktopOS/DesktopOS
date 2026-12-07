@@ -218,6 +218,11 @@ void descriptorWalks(Checks &checks, const std::string &root) {
   close(reader);
   checks.check((fstatat(directory, ".", &described, 0) == 0) && S_ISDIR(described.st_mode),
                "fstatat of the descriptor's own directory was not a directory");
+  // What rm -r asks of each name it meets, before removing it.
+  checks.check(faccessat(directory, "file", R_OK | W_OK, 0) == 0,
+               "faccessat through a directory's descriptor failed");
+  checks.check((faccessat(directory, "missing", F_OK, 0) != 0) && (errno == ENOENT),
+               "faccessat through a directory's descriptor found a name that is not there");
 
   // A path's own ".." is text, resolved against the name the descriptor was opened by, which the
   // rename above took away.

@@ -145,7 +145,9 @@ struct FileOperations {
   // platform's struct dirent records, which is the buffer shape mlibc consumes.
   int (*openDirectory)(const char *path, int *descriptor);
   int (*readEntries)(int descriptor, void *buffer, size_t capacity, size_t *used);
-  int (*access)(const char *path, int mode);
+  // access() and faccessat(): `directory` is AT_FDCWD, or the directory a relative path starts
+  // from.
+  int (*access)(int directory, const char *path, int mode);
   int (*getCwd)(char *buffer, size_t size);
   int (*chdir)(const char *path);
   int (*fchdir)(int descriptor);
