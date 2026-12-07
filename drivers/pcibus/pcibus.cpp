@@ -21,6 +21,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/suspendprobe.h>
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
@@ -501,6 +502,9 @@ public:
       save(child.located.space, child.saved);
     }
 
+    // Each function's step is measured on its own where the boot command line asks.
+    desktop::base::SuspendProbe probe;
+    auto probing = idle && probe.wanted();
     auto armed = false;
     for (auto id : wakers) {
       auto found = children_.find(id);
@@ -527,6 +531,9 @@ public:
       child.armed = true;
       armed = true;
       desktop::base::logInfo("%s may wake the machine.", child.name.c_str());
+      if (probing) {
+        co_await measure(probe, "after arming " + child.name);
+      }
     }
 
     auto moved = armed;
@@ -549,6 +556,9 @@ public:
                                  kPowerStateD3Hot);
       child.down = true;
       moved = true;
+      if (probing) {
+        co_await measure(probe, "after " + child.name + " went to D3hot");
+      }
     }
 
     if (moved) {
@@ -1699,6 +1709,15 @@ private:
     function.acsCapabilities = acs.capabilities;
     function.acsControl = acs.control;
     return function;
+  }
+
+  // Waits out the probe's period after a step of a suspend to idle, and logs how the package
+  // rested.
+  desktop::base::Async<bool> measure(desktop::base::SuspendProbe &probe, std::string step) {
+    probe.begin();
+    co_await pause(static_cast<uint64_t>(std::chrono::microseconds(probe.period()).count()));
+    probe.report(step);
+    co_return true;
   }
 
   desktop::base::Async<bool> pause(uint64_t microseconds) {

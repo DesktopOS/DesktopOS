@@ -215,6 +215,7 @@ void Engine::allowDc6() {
     return;
   }
   mmio_.modify(kWakelockConfig, 0, kWakelockEnable);
+  dc5Before_ = mmio_.read(kDmcDc5Count);
   writeDcState(kDcUpToDc6);
 }
 
@@ -367,7 +368,7 @@ void Engine::shrinkBuffer(const watermarks::Values &marks) {
   }
 }
 
-uint32_t Engine::dc5Count() const { return mmio_.read(kDmcDc5Count); }
+uint32_t Engine::dc5Entries() const { return mmio_.read(kDmcDc5Count) - dc5Before_; }
 
 bool Engine::initialize(const dmc::Firmware *firmware, const watermarks::Values &marks) {
   disableDcStates();

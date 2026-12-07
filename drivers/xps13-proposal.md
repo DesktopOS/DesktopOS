@@ -130,7 +130,7 @@ Proposed phases:
 | P2 | Works on the laptop (2026-12-01), but for the graphics counter, which had not moved from zero at boot, and the platform's, which reads below the package at idle: RAPL's package, cores, graphics, memory and platform counters, found by reading each register with a fault-safe read rather than from a model list, through the energy fold, Stats, `sysctl energy` and `battery --package` ([energy.md](../kernel/energy.md#intel)) | S-M |
 | P3 | Works on the laptop (2026-12-01): HWP turned on at boot (`hwp=0` opts out), each processor's request spanning its lowest to highest performance with the preference the Power service derives from `system.power.performance` and the adapter; interactive threads raise the floor to the guaranteed level (base, 1.5 GHz on the P-cores) with preference 0 while they run; frequency from APERF/MPERF in `top` ([performance.md](../kernel/performance.md#hardware-controlled-performance)). With `hwp=0`, `_PCT`'s functional fixed hardware is read as `PERF_CTL` | M |
 | P4 | Works on the laptop (2026-12-01; readings in [scheduling.md](../kernel/scheduling.md#placement-on-the-xps-13)): each processor's kind from CPUID `0x1A` and capacity from HWP; a waking thread is given an idle processor by class (interactive threads P-cores first, normal threads E-cores first, background and below-normal threads only E-cores), and a normal thread that keeps an E-core busy moves to an idle P-core; `hybrid=0` opts out ([scheduling.md](../kernel/scheduling.md#placement)). Cache topology (CPUID `0x1F` and `0x4`) is not read, as placing by class does not need it | M-L |
-| P5 | Built, untried on the laptop: the package's and each core's temperature, what limits the cores' speed, the power limits and the package idle states, through Stats ([package.md](../kernel/package.md)), and the board's, SSD's, graphics' and Wi-Fi card's [sensors](sensors.md). Left: the thermal interrupt and its capacity changes, with HFI as a later input | M |
+| P5 | Built; the package's registers read on the laptop (2026-12-06), the rest untried there: the package's and each core's temperature, what limits the cores' speed, the power limits and the package idle states, through Stats ([package.md](../kernel/package.md)), and the board's, SSD's, graphics' and Wi-Fi card's [sensors](sensors.md). Left: the thermal interrupt and its capacity changes, with HFI as a later input | M |
 
 Thread Director classification is left out: Linux does not schedule by it, the window
 library's latency class is a better signal for a desktop, and it costs a register read
@@ -166,6 +166,15 @@ looked at; and the functions without a driver, which Linux had in D0 too. Awake 
 on, Linux's GPU was in D0 and its package in C10 for 58% of the time, so being in D0 alone does
 not hold the package.
 
+With the dark display's buffers and latency left as xe leaves them, a 523 s sleep the same day was
+no different, and the two USB controllers were in D3hot, armed to wake. The GPU had not started on
+that boot, its checks having failed
+([intelgpu/README.md](intelgpu/README.md#page-tables)). Awake after it with the panel lit, the
+package did reach C10, for 25 s between two readings that also counted 0.9 s in C6 and 0.3 s in C2.
+So this system does not keep the package up by itself, and some step of suspending does. Which one,
+`suspendprobe=` is there to find
+([suspend.md](../kernel/suspend.md#finding-what-holds-the-package)).
+
 What s2idle needs here: the LPS0 `_DSM` calls in Linux's order (Intel GUID functions 3
 display off, 5 entry, 6 exit, 4 display on; Microsoft GUID functions 7 and 8 around
 them), every constrained device in the D-state the constraint list names (most in D3,
@@ -178,7 +187,7 @@ RTC fixed event armed.
 |---|---|---|
 | S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
 | S1 | Sleeps and wakes on the laptop (2026-12-06): the kernel's suspend to idle, with the other processors parked in their deepest `MWAIT` state and every wired line but the wake lines masked ([suspend.md](../kernel/suspend.md#suspending-to-idle)); the Acpi service's loop that suspends again after a firmware event asking for nothing more, the LPS0 calls in Linux's order, and the package's idle states, the cores' and the LPIT's `SLP_S0` residency logged after each sleep ([acpi.md](../services/acpi/acpi.md#to-idle)); drivers told the suspend is to idle, and the keyboard's wired line left to wake it. IntelGpu accepts it, darkening the panel through its power sequencer and lighting it again on waking ([Suspending](intelgpu/README.md#suspending)); the touchpad's high Latency Mode while asleep is not done | L |
-| S2a | Under way: package C10 while asleep. On the laptop 2026-12-06 the cores rested and the package did not leave C2, with C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored, and the PMC's limits and blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)). Built since, untried: the display engine's DBUF, MBUS and package C latency left as xe leaves them with the panel off, and the GTs' and display engine's sleep and the functions not in D3hot logged ([Suspending](intelgpu/README.md#suspending)) | M |
+| S2a | Under way: package C10 while asleep. On the laptop 2026-12-06 the cores rested and the package did not leave C2, with C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored, and the PMC's limits and blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)). Leaving the display engine's DBUF, MBUS and package C latency as xe leaves them with the panel off changed nothing ([Suspending](intelgpu/README.md#suspending)). Built since, untried on the laptop: `suspendprobe=`, which measures the package after each step of the suspend | M |
 | S2b | S0ix: whatever S2a's log says still blocks it. Expected: every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios; then the CLINK group above, which may be the firmware's to fix. LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
 
 QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`

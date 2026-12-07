@@ -135,8 +135,9 @@ public:
   // panel's power off, the DBUF down to one slice and, with a DMC loaded, DC6 allowed.
   base::Async<bool> darken(const Plan &plan);
 
-  // How many times the DMC has entered DC5, which it does on the way to DC6 too.
-  uint32_t dc5Count() const;
+  // How many times the DMC has entered DC5, which it does on the way to DC6 too, since darken last
+  // allowed DC6.
+  uint32_t dc5Entries() const;
 
   // Shows `surface` from the next frame, and with variable refresh starts that frame now. The
   // plane takes its stride, format and layout with its address, and the watermarks for its layout
@@ -258,6 +259,7 @@ private:
   AuxChannel aux_;
   C10Phy phy_;
   bool dmcLoaded_ = false;
+  uint32_t dc5Before_ = 0;
   // When panel power last went off, for the power cycle delay.
   base::MonotonicClock::time_point poweredOff_{};
   base::MonotonicClock::time_point poweredOn_{};

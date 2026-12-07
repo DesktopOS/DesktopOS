@@ -24,8 +24,10 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/suspendprobe.h>
 #include <base/system.h>
 #include <base/system/debug.h>
+#include <base/timer.h>
 #include <base/trace.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
@@ -1747,6 +1749,11 @@ public:
     std::vector<uint32_t> wakeLines;
     uint32_t forced = 0;
     auto refused = false;
+    desktop::base::SuspendProbe probe;
+    auto probing = idle && probe.wanted();
+    if (probing) {
+      co_await measure(probe, "with every device awake");
+    }
     for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
       auto &device = **at;
       if (!device.active || !device.connect) {
@@ -1785,6 +1792,9 @@ public:
             (std::find(wakeLines.begin(), wakeLines.end(), entry->interruptNumber) ==
              wakeLines.end())) {
           wakeLines.push_back(entry->interruptNumber);
+        }
+        if (probing) {
+          co_await measure(probe, "after " + device.driver + " suspended " + device.name);
         }
         continue;
       }
@@ -1844,6 +1854,17 @@ public:
   }
 
 private:
+  // Waits out the probe's period after a step of a suspend to idle, and logs how the package
+  // rested.
+  desktop::base::Async<bool> measure(desktop::base::SuspendProbe &probe, std::string step) {
+    probe.begin();
+    auto timer = desktop::base::Timer::create();
+    timer.setAfter(probe.period());
+    (void)co_await desktop::base::Awaitable(executor_, timer.handle());
+    probe.report(step);
+    co_return true;
+  }
+
   desktop::base::Task bindPublished() {
     (void)co_await bindPass(false);
     bindScheduled_ = false;

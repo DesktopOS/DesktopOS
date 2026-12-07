@@ -1092,7 +1092,7 @@ void Gpu::powerSample(::Gpu::PowerSampleResults::Builder results) {
 }
 
 void Gpu::suspending() {
-  if (!server_) {
+  if (!primaryGuc_) {
     return;
   }
   asleep_ = {primary_.read(gt::kRc6Residency), primary_.read(gt::kMediaMc6Residency)};

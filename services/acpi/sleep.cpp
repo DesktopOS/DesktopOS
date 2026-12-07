@@ -13,6 +13,7 @@
 #include <base/commandline.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/suspendprobe.h>
 #include <base/system/system.h>
 #include <cinttypes>
 #include <cstdio>
@@ -485,14 +486,39 @@ void callLps0(const Lps0 &lps0, bool microsoft, UINT64 function) {
   }
 }
 
+// Waits out the probe's period after a step, if the boot command line asks, and logs how the
+// package rested.
+void measure(base::SuspendProbe &probe, const std::string &step) {
+  if (!probe.wanted()) {
+    return;
+  }
+  probe.begin();
+  timespec pause = {static_cast<time_t>(probe.period().count()), 0};
+  nanosleep(&pause, nullptr);
+  probe.report(step);
+}
+
 // The calls around the sleep, in Linux's order: the display off, then entry; then exit, then the
 // display on.
-void enterLps0(const Lps0 &lps0) {
-  callLps0(lps0, false, kLps0DisplayOff);
-  callLps0(lps0, true, kLps0DisplayOff);
-  callLps0(lps0, true, kLps0ModernEntry);
-  callLps0(lps0, true, kLps0Entry);
-  callLps0(lps0, false, kLps0Entry);
+void enterLps0(const Lps0 &lps0, base::SuspendProbe &probe) {
+  struct Call {
+    bool microsoft;
+    UINT64 function;
+  };
+  constexpr Call kCalls[] = {{false, kLps0DisplayOff},
+                             {true, kLps0DisplayOff},
+                             {true, kLps0ModernEntry},
+                             {true, kLps0Entry},
+                             {false, kLps0Entry}};
+  for (const auto &call : kCalls) {
+    if (!((call.microsoft ? lps0.microsoft : lps0.intel) & (uint64_t{1} << call.function))) {
+      continue;
+    }
+    callLps0(lps0, call.microsoft, call.function);
+    measure(probe, std::string("after the LPS0 device's ") +
+                       (call.microsoft ? "Microsoft" : "Intel") + " function " +
+                       std::to_string(call.function));
+  }
 }
 
 void leaveLps0(const Lps0 &lps0) {
@@ -644,6 +670,8 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
     AcpiEnableGpe(device.gpeBlock, device.gpe);
   }
   AcpiInstallNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake, nullptr);
+  base::SuspendProbe probe;
+  measure(probe, "after arming the firmware's wake events");
 
   auto lps0 = findLps0();
   auto counters = residencyCounters();
@@ -652,7 +680,8 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   }
   PlatformSleep platform(counters.empty() ? 0 : counters.front().address.Address);
   platform.begin();
-  enterLps0(lps0);
+  measure(probe, "after ignoring the latency limits");
+  enterLps0(lps0, probe);
 
   Depth depth;
   uint64_t slept = 0;

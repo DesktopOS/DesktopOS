@@ -12,6 +12,7 @@ the log and trace settings to child environments.
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
 | `x2apic=0` | none | Keep the local APICs in xAPIC mode on an x86 processor that offers x2APIC, unless firmware already switched them; see [arch/apic.h](../kernel/arch/x86_64/include/arch/apic.h) |
 | `suspendd3=0` | none | PciBus leaves the devices' functions in D0 through a suspend to idle, for a device that does not come back from D3hot; see [drivers/README.md](../drivers/README.md#suspending-to-idle) |
+| `suspendprobe=5` | none | Seconds, at most 60, to wait after each step of a suspend to idle, logging how the processor package rested; see [kernel/suspend.md](../kernel/suspend.md#finding-what-holds-the-package) |
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `tlbtags=0` | none | The most address space tags to use: PCIDs on each x86-64 processor, where fewer than 2 turns them off, or ASIDs for an aarch64 machine; see [kernel/memory/memory.md](../kernel/memory/memory.md#address-space-tags) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |

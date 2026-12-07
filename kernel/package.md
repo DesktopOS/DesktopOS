@@ -50,8 +50,10 @@ registers held under Linux (2026-11-30) and what Linux made of them.
 - Intel only. AMD's temperature is in the registers its GPU driver maps, which
   [reports it](../drivers/amdgpu/README.md#watching-the-gpu), and the limits its
   firmware keeps to are not read.
-- Untried on hardware: no virtual machine here has the registers, so the suite
-  checks only that both calls answer `kNoCall` and that Stats agrees.
+- On the XPS 13 DX13260 `sysctl package` shows the package's temperature, limits and idle
+  states (2026-12-06); none has been compared with another tool's reading. No virtual
+  machine here has the registers, so the suite checks only that both calls answer `kNoCall`
+  and that Stats agrees.
 - A single package is assumed, as for the [energy counters](energy.md#limitations).
 - The power limits are the model-specific registers'. A processor can be given
   others through memory-mapped registers, and keeps to the lower: on the XPS 13

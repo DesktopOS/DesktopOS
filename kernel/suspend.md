@@ -151,6 +151,26 @@ no event for a guest that only waits. `sleep=idle` on the boot command line has
 the Acpi service suspend to idle where it would otherwise use S3, which is how
 QEMU tests it; see [services/power.md](../services/power.md#testing).
 
+### Finding what holds the package
+
+A package that stays in C2 with every core down is held there by a device or the
+firmware, and the figures after a sleep do not say which. `suspendprobe=5` on the boot
+command line ([commandline.md](../library/commandline.md)) has each step of a suspend to
+idle followed by a wait, of five seconds here and at most 60, over which the share of the
+time the package spent in each idle state is logged
+([suspendprobe.h](../user-include/base/suspendprobe.h)). The machine is still awake then,
+so the package is held by whatever a running system does as well; the first figure, taken
+before any device has suspended, is what the others compare with. The step after which
+the package no longer reaches its deep states is the one to look at. If none is, it is
+the kernel's own part, above, which the figures after the sleep cover.
+
+The Device Manager measures after each device its driver suspended, PciBus after each
+function it arms or moves to D3hot, and the Acpi service after arming the firmware's
+events, after ignoring the latency limits and after each of the LPS0 device's calls. A
+suspend takes as many periods as there are steps, which comes to minutes, and a key
+pressed meanwhile may not wake the machine. QEMU has no counters, so there the steps are
+logged without figures.
+
 ## Time
 
 The monotonic clock carries on from its reading before the suspend: time asleep
@@ -185,8 +205,8 @@ polls and the others spin, and its residency registers read zero, so neither the
 package's states nor the cores' are reported.
 
 The Dell XPS 13 DX13260 suspends to idle and wakes by its keyboard. With C1 demotion off
-and devices in D3hot ([drivers/README.md](../drivers/README.md#suspending-to-idle)), a
-355 s sleep had every core powered down at least 99% of the time, but its package spent
-99% of it in C2 and none in C6 or C10 (2026-12-06), so something other than a core holds
-the package there. What is known of it is in
+and devices in D3hot ([drivers/README.md](../drivers/README.md#suspending-to-idle)),
+sleeps of 355 s and 523 s had every core powered down at least 99% of the time, but its
+package spent 99% of each in C2 and none in C6 or C10 (2026-12-06), so something other than
+a core holds the package there. What is known of it is in
 [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#sleep).
