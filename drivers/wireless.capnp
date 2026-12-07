@@ -98,13 +98,20 @@ interface Wireless {
   # queued, `dropped` found the queue full, and `errors` could not be sent, or were sent outside an
   # aggregate without an acknowledgment. `aggregated` counts frames sent in aggregates, each as often
   # as it was sent, and `acknowledged` those the access point confirmed, so the difference was sent
-  # again or lost; both are zero from a driver that is not told, which iwm is not.
+  # again or lost, and `aggregates` the aggregates they went in. `finished` counts the frames the
+  # hardware was done with, `microseconds` how long it had them in all and `longestMicroseconds` the
+  # longest it had one. Those from `aggregated` on are zero from a driver that does not count them,
+  # which iwm does not.
   struct Sent {
     frames @0 :UInt64;
     dropped @1 :UInt64;
     errors @2 :UInt64;
     aggregated @3 :UInt64;
     acknowledged @4 :UInt64;
+    aggregates @5 :UInt64;
+    finished @6 :UInt64;
+    microseconds @7 :UInt64;
+    longestMicroseconds @8 :UInt64;
   }
 
   enum State {

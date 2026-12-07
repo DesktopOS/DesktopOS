@@ -106,7 +106,12 @@ for the build machine.
   stack above it. `if_input` hands each received Ethernet frame to the interface's
   `if_deliver` hook. The program sends a complete Ethernet frame with
   `bsd_if_transmit`, which enters net80211 through `if_output` as OpenBSD's Ethernet
-  output would, without building a header. `if_link_state_change` and the 802.11
+  output would, without building a header. The send queue there drops what does not
+  fit, so `Radio` asks `bsd_wlan_has_room` before each frame and keeps the frame, and
+  the client's transmit buffer with it, until there is room. A client that sends faster
+  than the radio therefore runs out of buffers, as with any other device. The program
+  may fill a quarter of the queue; the rest is for the key handshake frames net80211
+  sends through it. `if_link_state_change` and the 802.11
   information message net80211 sends on joining call the interface's `if_link_hook`.
   Every multicast frame is passed up; the network service filters. bpf is not built.
 - **No authority checks.** `suser` always allows: the program decides who may
@@ -197,9 +202,10 @@ for their block acknowledgment session, key handshake messages and those refused
 the driver's receive errors. They tell a radio that hears nothing from one whose frames
 all fail its key. For the frames it was given to send, it counts those queued, those
 dropped because the queue was full, and the driver's errors. From iwlmld, which the
-firmware tells how each aggregate went, it also counts the frames sent in aggregates and
-how many of them the access point acknowledged, so the difference had to be sent again
-or was lost. Both sets are read afresh with every reply and do not advance the
+firmware tells how each aggregate went, it also counts the aggregates, the frames sent in
+them and how many of those the access point acknowledged, so the difference had to be
+sent again or was lost, and how long the hardware had each frame, on average and at
+most. Both sets are read afresh with every reply and do not advance the
 generation either.
 
 A driver registers one class with the Device Manager, `ethernet`, and hands out its

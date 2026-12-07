@@ -27,6 +27,11 @@ struct ifqueue {
   uint64_t ifq_qdrops;
   uint64_t ifq_packets;
   uint64_t ifq_bytes;
+
+  /* What this layer adds: ifq_dequeue calls if_room once the queue is down to this many frames, if
+   * ifq_room_wanted is set, which it clears. */
+  unsigned int ifq_room_below;
+  unsigned int ifq_room_wanted;
 };
 
 #define IFQ_MAXLEN 256
@@ -68,6 +73,10 @@ struct ifnet {
   /* What this layer adds: where if_input delivers each frame, which then belongs to the callee. */
   void (*if_deliver)(void *, struct mbuf *);
   void *if_deliver_arg;
+
+  /* Called when the send queue has room again for a program that found it full; see ifqueue. */
+  void (*if_room)(void *);
+  void *if_room_arg;
 
   /* Called by if_link_state_change after the state changes. */
   void (*if_link_hook)(void *);

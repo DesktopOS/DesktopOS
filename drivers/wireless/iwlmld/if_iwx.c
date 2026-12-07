@@ -5865,6 +5865,8 @@ iwx_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, uint16_t idx)
 		if (txd->m != NULL) {
 			iwx_clear_tx_desc(sc, ring, ring->tail);
 			iwx_tx_update_byte_tbl(sc, ring, ring->tail, 0, 0);
+			bsd_wlan_count_finished(IC2IFP(&sc->sc_ic),
+			    nsecuptime() - txd->queued_at);
 			iwx_txd_done(sc, txd);
 			ring->queued--;
 		}
@@ -6910,6 +6912,7 @@ iwx_tx(struct iwx_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	}
 	data->m = m;
 	data->in = in;
+	data->queued_at = nsecuptime();
 
 	/* Fill TX descriptor. */
 	num_tbs = 2 + data->map->dm_nsegs;

@@ -390,11 +390,18 @@ void showWireless(::WirelessNetworks::StatusResults::Reader status) {
              static_cast<unsigned long long>(sent.getDropped()),
              static_cast<unsigned long long>(sent.getErrors()));
       if (sent.getAggregated()) {
-        printf("; %llu in aggregates, %llu of them acknowledged",
+        printf("; %llu in %llu aggregates, %llu of them acknowledged",
                static_cast<unsigned long long>(sent.getAggregated()),
+               static_cast<unsigned long long>(sent.getAggregates()),
                static_cast<unsigned long long>(sent.getAcknowledged()));
       }
       printf("\n");
+      if (sent.getFinished()) {
+        printf("    each with the radio for %.1f ms on average, %.1f ms at most\n",
+               static_cast<double>(sent.getMicroseconds()) / 1000.0 /
+                   static_cast<double>(sent.getFinished()),
+               static_cast<double>(sent.getLongestMicroseconds()) / 1000.0);
+      }
     }
   }
 

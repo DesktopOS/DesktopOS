@@ -244,6 +244,7 @@ struct iwx_tx_data {
 	bus_addr_t	cmd_paddr;
 	struct mbuf	*m;
 	struct iwx_node *in;
+	uint64_t queued_at;	/* nsecuptime() */
 	int flags;
 #define IWX_TXDATA_FLAG_CMD_IS_NARROW	0x01
 };

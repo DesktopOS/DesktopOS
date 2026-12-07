@@ -286,6 +286,10 @@ public:
     sent.setErrors(sentCounts.errors);
     sent.setAggregated(sentCounts.aggregated);
     sent.setAcknowledged(sentCounts.acknowledged);
+    sent.setAggregates(sentCounts.aggregates);
+    sent.setFinished(sentCounts.finished);
+    sent.setMicroseconds(sentCounts.nanoseconds / 1000);
+    sent.setLongestMicroseconds(sentCounts.longest_nanoseconds / 1000);
     context.reply();
   }
 
@@ -315,7 +319,7 @@ Radio::Radio(base::Executor &executor, std::string name, ifnet *interface)
 Radio::~Radio() = default;
 
 bool Radio::attach() {
-  bsd_wlan_hooks hooks = {.deliver = deliver, .changed = changed, .argument = this};
+  bsd_wlan_hooks hooks = {.deliver = deliver, .changed = changed, .room = room, .argument = this};
   bsd_host_lock();
   auto error = bsd_wlan_attach(interface_, &hooks);
   if (error == 0) {
@@ -424,6 +428,8 @@ void Radio::changed(void *self) {
   radio.wake();
 }
 
+void Radio::room(void *self) { static_cast<Radio *>(self)->wake(); }
+
 void Radio::service() {
   serviced();
   auto frames = inbox_.take();
@@ -441,6 +447,7 @@ void Radio::service() {
     waiting_.push_back(std::move(frame));
   }
   fillBuffers();
+  sendWaiting();
 
   if (statusChanged) {
     refreshStatus();
@@ -505,16 +512,25 @@ void Radio::send(uint32_t index, uint64_t, uint32_t offset, uint32_t length) {
   outgoing_.push_back({index, offset, length});
 }
 
-void Radio::sent() {
-  auto batch = std::move(outgoing_);
-  outgoing_.clear();
+void Radio::sent() { sendWaiting(); }
+
+void Radio::sendWaiting() {
+  if (outgoing_.empty()) {
+    return;
+  }
+
+  size_t taken = 0;
   bsd_host_lock();
-  for (const auto &frame : batch) {
+  while (taken < outgoing_.size() && bsd_wlan_has_room(interface_)) {
+    const auto &frame = outgoing_[taken++];
     bsd_if_transmit(interface_, buffer(frame.index) + frame.offset, frame.length);
   }
   bsd_host_unlock();
-  for (const auto &frame : batch) {
-    completeTransmit(frame.index);
+
+  for (; taken; --taken) {
+    auto index = outgoing_.front().index;
+    outgoing_.pop_front();
+    completeTransmit(index);
   }
 }
 

@@ -46,7 +46,16 @@ int ifq_enqueue(struct ifqueue *ifq, struct mbuf *m) {
   return 0;
 }
 
-struct mbuf *ifq_dequeue(struct ifqueue *ifq) { return ml_dequeue(&ifq->ifq_ml); }
+struct mbuf *ifq_dequeue(struct ifqueue *ifq) {
+  struct mbuf *m = ml_dequeue(&ifq->ifq_ml);
+  if (ifq->ifq_room_wanted && ml_len(&ifq->ifq_ml) <= ifq->ifq_room_below) {
+    ifq->ifq_room_wanted = 0;
+    if (ifq->ifq_if->if_room != NULL) {
+      ifq->ifq_if->if_room(ifq->ifq_if->if_room_arg);
+    }
+  }
+  return m;
+}
 
 unsigned int ifq_purge(struct ifqueue *ifq) { return ml_purge(&ifq->ifq_ml); }
 

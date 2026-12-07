@@ -175,6 +175,7 @@ private:
   // From the layer's threads, holding the kernel lock.
   static void deliver(void *self, mbuf *m);
   static void changed(void *self);
+  static void room(void *self);
 
   // On the executor, after a wakeup.
   void service() override;
@@ -182,6 +183,9 @@ private:
 
   // Copies waiting frames into receive buffers for as long as there are both.
   void fillBuffers();
+
+  // Hands the layer the frames waiting to be sent, for as long as its send queue has room.
+  void sendWaiting();
 
   ifnet *interface_;
 
@@ -196,14 +200,18 @@ private:
   // transmission, which the layer hands over together, so a burst can exceed the buffers free.
   std::deque<std::vector<uint8_t>> waiting_;
 
-  // Receive buffers the frame path has offered, and transmit buffers queued since the last batch.
+  // Receive buffers the frame path has offered.
   std::vector<uint32_t> receiveFree_;
+
+  // Frames to send, oldest first. Each keeps its transmit buffer until the layer's queue has room
+  // for it, so a client that sends faster than the radio runs out of buffers and waits, as with any
+  // other device.
   struct Outgoing {
     uint32_t index;
     uint32_t offset;
     uint32_t length;
   };
-  std::vector<Outgoing> outgoing_;
+  std::deque<Outgoing> outgoing_;
 
   // Set from suspend until resume, and read on the control thread by whileAwake's work.
   std::atomic<bool> asleep_ = false;

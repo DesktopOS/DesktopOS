@@ -44,6 +44,13 @@
 #define WLAN_BGSCAN_LIMIT_SEC 10
 #define WLAN_BGSCAN_ENDED_LIMIT_SEC 1
 
+/*
+ * How many of the program's frames a joined radio's send queue takes before bsd_wlan_has_room says
+ * it is full. A quarter of the queue: the hardware's ring holds most of what is waiting, and the
+ * rest of the queue is room for net80211's own frames.
+ */
+#define WLAN_SEND_LIMIT (IFQ_MAXLEN / 4)
+
 /* How long a radio leaving a network gives its deauthentication to reach the air. */
 #define WLAN_LEAVE_MSEC 20
 
@@ -87,6 +94,12 @@ struct wlan {
   /* See bsd_wlan_count_aggregate. */
   uint64_t aggregated;
   uint64_t acknowledged;
+  uint64_t aggregates;
+
+  /* See bsd_wlan_count_finished. */
+  uint64_t finished;
+  uint64_t nanoseconds;
+  uint64_t longest_nanoseconds;
 
   /* For a driver that normalizes signal levels: what its zero is in dBm. */
   int has_signal_floor;
@@ -491,6 +504,10 @@ void bsd_wlan_read_sent(struct ifnet *ifp, struct bsd_wlan_sent *sent) {
   if (w != NULL) {
     sent->aggregated = w->aggregated;
     sent->acknowledged = w->acknowledged;
+    sent->aggregates = w->aggregates;
+    sent->finished = w->finished;
+    sent->nanoseconds = w->nanoseconds;
+    sent->longest_nanoseconds = w->longest_nanoseconds;
   }
 }
 
@@ -499,7 +516,28 @@ void bsd_wlan_count_aggregate(struct ifnet *ifp, unsigned int sent, unsigned int
   if (w != NULL) {
     w->aggregated += sent;
     w->acknowledged += acknowledged;
+    ++w->aggregates;
   }
+}
+
+void bsd_wlan_count_finished(struct ifnet *ifp, uint64_t nanoseconds) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    ++w->finished;
+    w->nanoseconds += nanoseconds;
+    w->longest_nanoseconds = MAX(w->longest_nanoseconds, nanoseconds);
+  }
+}
+
+int bsd_wlan_has_room(struct ifnet *ifp) {
+  const struct ieee80211com *ic = (const struct ieee80211com *)ifp;
+  KERNEL_ASSERT_LOCKED();
+  if (ic->ic_state != IEEE80211_S_RUN || ifq_len(&ifp->if_snd) < WLAN_SEND_LIMIT) {
+    return 1;
+  }
+  ifp->if_snd.ifq_room_below = WLAN_SEND_LIMIT / 2;
+  ifp->if_snd.ifq_room_wanted = 1;
+  return 0;
 }
 
 int bsd_wlan_status_changed(const struct bsd_wlan_status *before,
@@ -570,6 +608,8 @@ int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
   ifp->if_deliver_arg = hooks->argument;
   ifp->if_link_hook = wlan_changed;
   ifp->if_link_hook_arg = w;
+  ifp->if_room = hooks->room;
+  ifp->if_room_arg = hooks->argument;
   timeout_set(&w->bgscan_watch, wlan_bgscan_stuck, w);
   timeout_set(&w->linger, wlan_linger_expired, w);
   task_set(&w->linger_task, wlan_linger_end, w);

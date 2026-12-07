@@ -148,6 +148,10 @@ struct RadioStatus {
     uint64_t errors = 0;
     uint64_t aggregated = 0;
     uint64_t acknowledged = 0;
+    uint64_t aggregates = 0;
+    uint64_t finished = 0;
+    uint64_t microseconds = 0;
+    uint64_t longestMicroseconds = 0;
   } sent;
 
   // Copies what the radio measures and counts, which changes without advancing its generation.
@@ -208,6 +212,10 @@ struct RadioStatus {
       status.sent.errors = sent.getErrors();
       status.sent.aggregated = sent.getAggregated();
       status.sent.acknowledged = sent.getAcknowledged();
+      status.sent.aggregates = sent.getAggregates();
+      status.sent.finished = sent.getFinished();
+      status.sent.microseconds = sent.getMicroseconds();
+      status.sent.longestMicroseconds = sent.getLongestMicroseconds();
     }
     return status;
   }
@@ -1812,6 +1820,10 @@ public:
       sent.setErrors(status.sent.errors);
       sent.setAggregated(status.sent.aggregated);
       sent.setAcknowledged(status.sent.acknowledged);
+      sent.setAggregates(status.sent.aggregates);
+      sent.setFinished(status.sent.finished);
+      sent.setMicroseconds(status.sent.microseconds);
+      sent.setLongestMicroseconds(status.sent.longestMicroseconds);
     }
 
     auto networks = manager_.settings().networks();

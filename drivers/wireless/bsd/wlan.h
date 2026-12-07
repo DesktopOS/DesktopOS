@@ -110,10 +110,12 @@ struct bsd_wlan_status {
 
 // Where the layer reports to the program, on a layer thread holding the kernel lock. `deliver` is
 // handed each received Ethernet frame, which it then owns; `changed` is told that the status may
-// have changed, and reads it later.
+// have changed, and reads it later; `room`, which may be null, is told that bsd_wlan_has_room may
+// answer differently, after it answered no.
 struct bsd_wlan_hooks {
   void (*deliver)(void *argument, struct mbuf *m);
   void (*changed)(void *argument);
+  void (*room)(void *argument);
   void *argument;
 };
 
@@ -218,6 +220,15 @@ struct bsd_wlan_sent {
   uint64_t errors;
   uint64_t aggregated;
   uint64_t acknowledged;
+
+  // The aggregates those frames went in.
+  uint64_t aggregates;
+
+  // Frames the driver was done with, acknowledged or not, how long they spent with it in all, and
+  // the longest any did. Zero with a driver that does not call bsd_wlan_count_finished.
+  uint64_t finished;
+  uint64_t nanoseconds;
+  uint64_t longest_nanoseconds;
 };
 
 void bsd_wlan_read_sent(struct ifnet *ifp, struct bsd_wlan_sent *sent);
@@ -225,6 +236,16 @@ void bsd_wlan_read_sent(struct ifnet *ifp, struct bsd_wlan_sent *sent);
 // For a driver told how each aggregate went: the frames in one it sent, and how many of them the
 // access point acknowledged.
 void bsd_wlan_count_aggregate(struct ifnet *ifp, unsigned int sent, unsigned int acknowledged);
+
+// For a driver to say how long it has held a frame it is done with.
+void bsd_wlan_count_finished(struct ifnet *ifp, uint64_t nanoseconds);
+
+// Whether the radio's send queue has room for another frame from the program. The program keeps
+// frames it has no room for, rather than have bsd_if_transmit drop them, and asks again once the
+// `room` or `changed` hook is called. The queue takes more than this allows, so the key handshake
+// frames net80211 sends through it are not dropped behind the program's. A radio that is not joined
+// takes frames, and drops them once the queue is full, as nothing says when it will send again.
+int bsd_wlan_has_room(struct ifnet *ifp);
 
 // Whether two statuses differ in more than what the radio measures: signal, rate and aggregation,
 // which change all the time without anything happening to the association.

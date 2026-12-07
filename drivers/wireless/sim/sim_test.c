@@ -1,10 +1,10 @@
 /*
  * The simulated medium on the build machine: a station and an access point, net80211 at both
  * ends, through scanning, a wrong key, joining, frames both ways, a group rekey and the access
- * point going away; then probing for a hidden open network and joining it, and roaming between two
- * access points of one network as their signals cross; the radio kill switch; and leaving, which
- * deauthenticates. The suite's useWireless and
- * useWirelessService run the same sequences in the system. See drivers/wireless.md.
+ * point going away, and a send queue that fills; then probing for a hidden open network and joining
+ * it, and roaming between two access points of one network as their signals cross; the radio kill
+ * switch; and leaving, which deauthenticates. The suite's useWireless and useWirelessService run
+ * the same sequences in the system. See drivers/wireless.md.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -68,6 +68,56 @@ static int status_changed;
 static void station_changed(void *argument) {
   (void)argument;
   wakeup(&status_changed);
+}
+
+static int rooms;
+
+static void station_room(void *argument) {
+  (void)argument;
+  ++rooms;
+}
+
+static void no_start(struct ifnet *ifp) { (void)ifp; }
+
+/*
+ * A radio that has stopped taking frames from its queue, as one whose ring is full has: the program
+ * is told there is no room well before the queue would drop a frame, and once, when half of what it
+ * may queue has gone, that there is room again.
+ */
+static void check_room(struct ifnet *station, const uint8_t to[6]) {
+  uint8_t frame[60];
+  memset(frame, 0, sizeof(frame));
+  memcpy(frame, to, 6);
+  sim_address(station, frame + 6);
+  frame[12] = 0x88;
+  frame[13] = 0xb5;
+
+  struct bsd_wlan_sent before, after;
+  bsd_wlan_read_sent(station, &before);
+  void (*start)(struct ifnet *) = station->if_start;
+  station->if_start = no_start;
+  unsigned int queued = 0;
+  while (queued < IFQ_MAXLEN && bsd_wlan_has_room(station)) {
+    CHECK(bsd_if_transmit(station, frame, sizeof(frame)) == 0);
+    ++queued;
+  }
+  CHECK(queued > 0 && queued <= IFQ_MAXLEN / 2);
+  CHECK(!bsd_wlan_has_room(station));
+  CHECK(rooms == 0);
+
+  for (unsigned int left = queued; left > queued / 2; --left) {
+    CHECK(rooms == 0);
+    m_freem(ifq_dequeue(&station->if_snd));
+  }
+  CHECK(rooms == 1);
+  CHECK(bsd_wlan_has_room(station));
+
+  station->if_start = start;
+  if_start(station);
+  CHECK(rooms == 1);
+  bsd_wlan_read_sent(station, &after);
+  CHECK(after.frames == before.frames + queued);
+  CHECK(after.dropped == before.dropped);
 }
 
 /* Waits up to `seconds` for the station's status to have `state` and `failure`. */
@@ -174,7 +224,7 @@ int sim_test(void) {
 
   struct ifnet *station = sim_station();
   CHECK(station != NULL);
-  struct bsd_wlan_hooks hooks = {station_deliver, station_changed, NULL};
+  struct bsd_wlan_hooks hooks = {station_deliver, station_changed, station_room, NULL};
   CHECK(bsd_wlan_attach(station, &hooks) == 0);
   bsd_wlan_set_end_scan(station, sim_end_scan);
   bsd_wlan_set_limited_scans(station);
@@ -241,6 +291,7 @@ int sim_test(void) {
 
   static const uint8_t broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   CHECK(exchange(station, broadcast, access_point_heard, &access_point_heard_length, 1));
+  check_room(station, broadcast);
   CHECK(exchange(access_point, station_address, station_heard, &station_heard_length, 2));
 
   sim_rekey(access_point);
