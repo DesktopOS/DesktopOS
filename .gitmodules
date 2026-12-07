@@ -199,3 +199,6 @@
 [submodule "external/gmmlib"]
 	path = external/gmmlib
 	url = https://github.com/intel/gmmlib.git
+[submodule "external/libgav1"]
+	path = external/libgav1
+	url = https://chromium.googlesource.com/codecs/libgav1

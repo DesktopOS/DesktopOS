@@ -23,13 +23,16 @@ from pathlib import Path
 
 REPOSITORY = "https://chromium.googlesource.com/chromium/src.git"
 
-# Paths in Chromium's tree. Chromium's decoders for H.264, HEVC and VP9, independent of any decoding
-# API, the parsers they read streams with, the VA-API delegates that fill VA's parameters from them,
-# and what those include from media/gpu and media/parsers in turn. Everything else they include,
-# from base, ui/gfx and media/base, the compatibility layer provides. Then test clips.
+# Paths in Chromium's tree. Chromium's decoders for H.264, HEVC, VP9 and AV1, independent of any
+# decoding API, the parsers they read streams with, the VA-API delegates that fill VA's parameters
+# from them, and what those include from media/gpu and media/parsers in turn. AV1's parser is
+# libgav1's, which is a submodule, external/libgav1. Everything else they include, from base, ui/gfx
+# and media/base, the compatibility layer provides. Then test clips.
 PATHS = [
     "LICENSE",
     "media/gpu/accelerated_video_decoder.h",
+    "media/gpu/av1_decoder.cc",
+    "media/gpu/av1_decoder.h",
     "media/gpu/av1_picture.cc",
     "media/gpu/av1_picture.h",
     "media/gpu/codec_picture.cc",
@@ -46,6 +49,8 @@ PATHS = [
     "media/gpu/h265_dpb.h",
     "media/gpu/macros.h",
     "media/gpu/media_gpu_export.h",
+    "media/gpu/vaapi/av1_vaapi_video_decoder_delegate.cc",
+    "media/gpu/vaapi/av1_vaapi_video_decoder_delegate.h",
     "media/gpu/vaapi/h264_vaapi_video_decoder_delegate.cc",
     "media/gpu/vaapi/h264_vaapi_video_decoder_delegate.h",
     "media/gpu/vaapi/h265_vaapi_video_decoder_delegate.cc",
@@ -99,6 +104,7 @@ PATHS = [
     # parsers, with the builders of streams they write test streams with.
     "media/filters/h26x_annex_b_bitstream_builder.cc",
     "media/filters/h26x_annex_b_bitstream_builder.h",
+    "media/gpu/av1_decoder_unittest.cc",
     "media/gpu/h264_builder.cc",
     "media/gpu/h264_builder.h",
     "media/gpu/h264_decoder_unittest.cc",
@@ -181,15 +187,28 @@ PATHS = [
     *[
         f"media/test/data/{name}"
         for name in (
+            "av1-I-frame-1280x720",
+            "av1-I-frame-320x240",
+            "av1-I-frame-320x240-agtm.ivf",
+            "av1-film_grain.ivf",
+            "av1-monochrome-I-frame-320x240-8bpp",
+            "av1-show_existing_frame.ivf",
+            "av1-svc-L1T2.ivf",
+            "av1-svc-L2T2.ivf",
             "bbb.hevc",
             "bear-1280x720-hevc-10bit-hdr10.hevc",
             *[f"bear-320x180-10bit-frame-{index}.{kind}" for index in range(4) for kind in ("h264", "hevc")],
             *[f"bear-320x192-{profile}-frame-{index}.h264" for profile in ("baseline", "high") for index in range(4)],
             *[f"bear-frame{index}.hevc" for index in range(6)],
+            "bear-av1-320x180-10bit.webm",
+            "bear-av1-480x360.webm",
             "bear-sps-pps.hevc",
             "bear.hevc",
+            "bear_av1_720p_444_10bit.ivf",
+            "bear_av1_720p_444_8bit.ivf",
             "blackwhite_yuv444p-frame.h264",
             "blackwhite_yuv444p-frame.hevc",
+            "reference-frame-scaling-test.ivf",
             "test-25fps.h264",
             "test-25fps.vp8",
             "test-25fps.vp9",

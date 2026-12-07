@@ -1,6 +1,6 @@
 # Chromium's video decoders
 
-Chromium's decoders for H.264, HEVC and VP9 (`media/gpu/*_decoder`), which keep a stream's
+Chromium's decoders for H.264, HEVC, VP9 and AV1 (`media/gpu/*_decoder`), which keep a stream's
 reference pictures and say which picture to decode with which references without naming a
 decoding API; the parsers they read streams with (`media/parsers`); and the delegates that fill
 VA-API's picture and slice parameters from them (`media/gpu/vaapi/*_delegate`), with what those
@@ -8,9 +8,12 @@ include from `media/gpu` and `media/parsers` in turn. They are the system's way 
 through VA-API, planned in [library/media-proposal.md](../../library/media-proposal.md#hardware-decoding).
 They compile unmodified against the
 [compatibility layer](../../library/media/chromium/README.md) that gives them what they include from
-Chromium's `base`, `ui/gfx` and `media/base`. Chromium's tests of the decoders and parsers, with
-the stream builders and IVF reader those use, are copied too, and run on the build machine. Intel's VA-API extension for protected content
-(`third_party/libva_protected_content`), which the delegates name, comes with them.
+Chromium's `base`, `ui/gfx` and `media/base`. AV1's streams are parsed by libgav1, which Chromium
+takes from its own repository and is a submodule here, [external/libgav1](../libgav1), at the
+revision this commit of Chromium's `DEPS` pins. Chromium's tests of the decoders and parsers, with
+the stream builders and IVF reader those use, are copied too, and run on the build machine. Intel's
+VA-API extension for protected content (`third_party/libva_protected_content`), which the delegates
+name, comes with them.
 
 Copied with them are Chromium's lists of libvpx's sources and the configurations libvpx's
 configure script wrote for it (`third_party/libvpx`), which the

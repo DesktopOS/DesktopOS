@@ -23,4 +23,9 @@ struct MasteringDisplayColorVolume {
   float fMinimumDisplayMasteringLuminance = 0;
   bool operator==(const MasteringDisplayColorVolume &) const = default;
 };
+
+struct AdaptiveGlobalToneMap {
+  float fHdrReferenceWhite = 0;
+  bool operator==(const AdaptiveGlobalToneMap &) const = default;
+};
 } // namespace skhdr

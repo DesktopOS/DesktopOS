@@ -1,7 +1,3 @@
-// libgav1's AV1 frame header, which an AV1 picture holds. The system decodes AV1 in software alone,
-// so nothing here reads it.
+// libgav1's types, an AV1 frame's header among them, at the path Chromium includes it from.
 #pragma once
-
-namespace libgav1 {
-struct ObuFrameHeader {};
-} // namespace libgav1
+#include <src/utils/types.h>

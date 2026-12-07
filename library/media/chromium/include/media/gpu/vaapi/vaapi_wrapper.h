@@ -24,7 +24,7 @@ public:
   // the driver does not decode it.
   static scoped_refptr<VaapiWrapper> Create(VADisplay display, VAProfile profile);
 
-  // The system's one VA-API driver is radeonsi's, which is Mesa's Gallium driver.
+  // Asked only for protected content, whichever driver serves the GPU.
   static VAImplementation GetImplementationType() { return VAImplementation::kMesaGallium; }
 
   VADisplay display() const { return display_; }

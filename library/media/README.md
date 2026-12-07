@@ -100,26 +100,32 @@ encoder of Apple's, built for the test alone, makes from tones, which must come 
 
 ## Decoding on the GPU
 
-`media::openHardwareVideo` ([vaapi.cpp](vaapi.cpp)) decodes H.264, HEVC and VP9 through VA-API with
-Chromium's decoders, which parse the stream and keep its reference pictures, and Chromium's
+`media::openHardwareVideo` ([vaapi.cpp](vaapi.cpp)) decodes H.264, HEVC, VP9 and AV1 through VA-API
+with Chromium's decoders, which parse the stream and keep its reference pictures, and Chromium's
 delegates, which fill VA-API's parameters from them. They are copied unmodified into
 [external/chromium](../../external/chromium/README.md) and compiled against the
-[compatibility layer](chromium/README.md), whose `VaapiWrapper` is the system's own over libva.
+[compatibility layer](chromium/README.md), whose `VaapiWrapper` is the system's own over libva. AV1's
+decoder reads the stream with [libgav1's](../../external/libgav1) parser, which is compiled in
+without the rest of libgav1.
 
 - **Opening** initializes the VA-API display of the GPU the program may use
   (`vaGetDisplayDesktop`, [ports/libva](../../ports/libva/README.md#the-display)), which loads the
   driver, and makes a decode configuration for the codec's first profile and one for
   post-processing. It gives no decoder without a GPU a driver serves, as under QEMU, or where the
   program may not open one, and the context the display makes lasts as long as the decoder.
-- **Decoding** gives Chromium's decoder each packet as start-coded units, with an MP4 or Matroska
-  record's parameter sets first and after each reset. When the decoder reads a stream's profile,
-  size and depth, the engine makes a context for them: H.264's constrained baseline, main and high
-  profiles, HEVC's Main and Main 10, and VP9's profiles 0 and 2, in 4:2:0. Any other, and a stream
-  the decoder cannot decode, fails the packet, as a software decoder's failing would.
-- **Surfaces** are made as the decoder asks for them, up to its reference pictures and six more for
-  the pictures given out, and reused once nothing holds them. A picture holds its surface until the
-  decoder is next used, so the decoder stops while every surface is held and goes on as pictures
-  are received.
+- **Decoding** gives Chromium's decoder each packet: H.264's and HEVC's as start-coded units, with
+  an MP4 or Matroska record's parameter sets first and after each reset, and VP9's and AV1's as they
+  are, an AV1 stream's key pictures carrying its sequence header. When the decoder reads a stream's
+  profile, size and depth, the engine makes a context for them: H.264's constrained baseline, main
+  and high profiles, HEVC's Main and Main 10, VP9's profiles 0 and 2, and AV1's Main profile in 8 and
+  10 bits, in 4:2:0. Any other, and a stream the decoder cannot decode, as an AV1 one that is
+  monochrome, has spatial layers or uses super-resolution, fails the packet, as a software decoder's
+  failing would.
+- **Surfaces** are made as the decoder asks for them, up to as many as it says it needs and six more
+  for the pictures given out, and reused once nothing holds them. An AV1 picture with film grain
+  takes two, one with the grain, which is given out, and one without, which later pictures are
+  predicted from. A picture holds its surface until the decoder is next used, so the decoder stops
+  while every surface is held and goes on as pictures are received.
 - **Sharing** a picture (`media::shareSamples`) gives its samples where they were decoded, once
   decoding has finished, for a compositor to sample in place: descriptors for the surface's memory
   and where its planes lie, as the driver exports them (`vaExportSurfaceHandle`), with the DRM
@@ -177,9 +183,10 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 
 ## Limitations
 
-- Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi for
-  AMD's and Intel's media driver for Intel's, on x86-64). VP8 and AV1 decode on the processor alone,
-  though the XPS 13's engine decodes AV1 ([video.md](../../drivers/video.md#intel-gpus)).
+- Only H.264, HEVC, VP9 and AV1 decode on the GPU, and only where its VA-API driver does (radeonsi
+  for AMD's and Intel's media driver for Intel's, on x86-64): the XPS 13's engine decodes AV1
+  ([video.md](../../drivers/video.md#intel-gpus)) and the HP laptop's does not. VP8 decodes on the
+  processor alone. AV1 on the GPU has yet to be run on the XPS 13.
 - A picture decoded on the processor is copied to the window's
   [embedded surface](../../services/windows.md#embedded-surfaces) as its samples
   ([`copySamples`](../../user-include/media/media.h)) twice: by the decoding thread into memory of

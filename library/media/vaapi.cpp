@@ -13,8 +13,10 @@
 #include <va/va_drmcommon.h>
 #include <va/va_vpp.h>
 
+#include "media/gpu/av1_decoder.h"
 #include "media/gpu/h264_decoder.h"
 #include "media/gpu/h265_decoder.h"
+#include "media/gpu/vaapi/av1_vaapi_video_decoder_delegate.h"
 #include "media/gpu/vaapi/h264_vaapi_video_decoder_delegate.h"
 #include "media/gpu/vaapi/h265_vaapi_video_decoder_delegate.h"
 #include "media/gpu/vaapi/vaapi_decode_surface_handler.h"
@@ -493,6 +495,26 @@ VAProfile profileFor(::media::VideoCodecProfile profile) {
     return VAProfileVP9Profile0;
   case ::media::VP9PROFILE_PROFILE2:
     return VAProfileVP9Profile2;
+  // 8 and 10 bits alike.
+  case ::media::AV1PROFILE_PROFILE_MAIN:
+    return VAProfileAV1Profile0;
+  default:
+    return VAProfileNone;
+  }
+}
+
+// The first profile of `codec` the system decodes on the GPU, or VAProfileNone for a codec it
+// decodes on the processor alone.
+VAProfile firstProfile(Codec codec) {
+  switch (codec) {
+  case Codec::kH264:
+    return VAProfileH264Main;
+  case Codec::kHevc:
+    return VAProfileHEVCMain;
+  case Codec::kVp9:
+    return VAProfileVP9Profile0;
+  case Codec::kAv1:
+    return VAProfileAV1Profile0;
   default:
     return VAProfileNone;
   }
@@ -523,10 +545,7 @@ public:
     }
     // A wrapper for the codec's first profile, which the stream's own replaces as decoding starts,
     // since the delegates are made with one. A GPU that does not decode the codec has none.
-    auto first = codec_ == Codec::kH264   ? VAProfileH264Main
-                 : codec_ == Codec::kHevc ? VAProfileHEVCMain
-                                          : VAProfileVP9Profile0;
-    wrapper_ = ::media::VaapiWrapper::Create(display_->get(), first);
+    wrapper_ = ::media::VaapiWrapper::Create(display_->get(), firstProfile(codec_));
     if (!wrapper_) {
       return false;
     }
@@ -541,10 +560,15 @@ public:
       delegate_ = delegate.get();
       decoder_ = std::make_unique<::media::H265Decoder>(std::move(delegate),
                                                         ::media::VIDEO_CODEC_PROFILE_UNKNOWN);
-    } else {
+    } else if (codec_ == Codec::kVp9) {
       auto delegate = std::make_unique<::media::VP9VaapiVideoDecoderDelegate>(this, wrapper_);
       delegate_ = delegate.get();
       decoder_ = std::make_unique<::media::VP9Decoder>(std::move(delegate),
+                                                       ::media::VIDEO_CODEC_PROFILE_UNKNOWN);
+    } else {
+      auto delegate = std::make_unique<::media::AV1VaapiVideoDecoderDelegate>(this, wrapper_);
+      delegate_ = delegate.get();
+      decoder_ = std::make_unique<::media::AV1Decoder>(std::move(delegate),
                                                        ::media::VIDEO_CODEC_PROFILE_UNKNOWN);
     }
     sendHeader_ = !header_.empty();
@@ -776,8 +800,7 @@ private:
 } // namespace
 
 std::unique_ptr<VideoDecoder> openHardwareVideo(const Track &track) {
-  if (!track.video ||
-      (track.codec != Codec::kH264 && track.codec != Codec::kHevc && track.codec != Codec::kVp9)) {
+  if (!track.video || firstProfile(track.codec) == VAProfileNone) {
     return nullptr;
   }
   auto display = Display::open();

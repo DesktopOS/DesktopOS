@@ -105,9 +105,9 @@ std::unique_ptr<VideoDecoder> openVideo(const Track &track, unsigned threads = 1
 
 // A decoder for `track`'s pictures on the GPU, through VA-API, or null where there is none to use:
 // no GPU with a VA-API driver this program may open, or a codec it does not decode there, which
-// may be learned only from the stream, so a decoder can fail on its first packets too. H.264, HEVC
-// and VP9, on a GPU that decodes them. Opening one loads the driver and makes a GPU context, which
-// lasts as long as the decoder. See library/media/README.md#decoding-on-the-gpu.
+// may be learned only from the stream, so a decoder can fail on its first packets too. H.264, HEVC,
+// VP9 and AV1, on a GPU that decodes them. Opening one loads the driver and makes a GPU context,
+// which lasts as long as the decoder. See library/media/README.md#decoding-on-the-gpu.
 std::unique_ptr<VideoDecoder> openHardwareVideo(const Track &track);
 
 // A decoder for `track`'s samples, or null for a codec the system does not decode here: AAC, Opus,

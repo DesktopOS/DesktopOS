@@ -2611,6 +2611,9 @@ license_files = {
   'libhevc/NOTICE': 'external/libhevc/NOTICE',
   'libvpx/LICENSE': 'external/libvpx/LICENSE',
   'libvpx/PATENTS': 'external/libvpx/PATENTS',
+  # Its parser of AV1 streams, which Chromium's AV1 decoder reads with; see
+  # library/media/chromium/README.md.
+  'libgav1': 'external/libgav1/LICENSE',
   'libwebm/LICENSE': 'external/libwebm/LICENSE.TXT',
   'libwebm/PATENTS': 'external/libwebm/PATENTS.TXT',
   'libogg': 'external/libogg/COPYING',

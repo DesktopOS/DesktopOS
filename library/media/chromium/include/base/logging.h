@@ -17,6 +17,10 @@ inline constexpr LogSeverity LOGGING_ERROR = 2;
 inline constexpr LogSeverity LOGGING_FATAL = 3;
 inline constexpr LogSeverity LOGGING_DFATAL = LOGGING_FATAL;
 
+// The least severe message written, which is a warning until Chromium's tests raise it.
+LogSeverity GetMinLogLevel();
+void SetMinLogLevel(LogSeverity severity);
+
 // A message, written as it is destroyed; a fatal one ends the program.
 class LogMessage {
 public:

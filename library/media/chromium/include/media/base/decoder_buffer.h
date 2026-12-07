@@ -16,12 +16,15 @@ namespace media {
 class DecoderBuffer : public base::RefCountedThreadSafe<DecoderBuffer> {
 public:
   explicit DecoderBuffer(std::vector<uint8_t> data) : data_(std::move(data)) {}
+  // One of `size` zeros.
+  explicit DecoderBuffer(size_t size) : data_(size) {}
   static scoped_refptr<DecoderBuffer> CopyFrom(base::span<const uint8_t> data) {
     return base::MakeRefCounted<DecoderBuffer>(std::vector<uint8_t>(data.begin(), data.end()));
   }
 
   const uint8_t *data() const { return data_.data(); }
   size_t size() const { return data_.size(); }
+  bool empty() const { return data_.empty(); }
   const uint8_t *begin() const { return data_.data(); }
   const uint8_t *end() const { return data_.data() + data_.size(); }
   base::span<const uint8_t> AsSpan() const { return data_; }

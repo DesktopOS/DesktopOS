@@ -4,8 +4,9 @@ Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#d
 so far: the [related work](#related-work) marked there; [phase 1](#phases) but for MPEG-2, the
 [media engine](media/README.md), which plays films and sound in the preview of Files and the file
 dialogs ([films](ui/files.md#films)); phase 2, the [Viewer](../apps/viewer/README.md); phase 3,
-decoding H.264, HEVC and VP9 on the GPU through VA-API with Chromium's decoders
-([decoding on the GPU](media/README.md#decoding-on-the-gpu)), which has played films on the laptop;
+decoding H.264, HEVC, VP9 and AV1 on the GPU through VA-API with Chromium's decoders
+([decoding on the GPU](media/README.md#decoding-on-the-gpu)), which has played films on the laptop,
+though not AV1, which only the XPS 13's engine decodes;
 and of phase 4, [embedded surfaces](../services/windows.md#embedded-surfaces) taking the window's
 own pixel formats and video samples, NV12 and P010, which films are shown on, and buffers of samples
 in the GPU's memory, which pictures decoded on the GPU are shown from where they were decoded, not
@@ -144,7 +145,7 @@ decodes ([video.md](../drivers/video.md#what-the-engine-can-do)) have a hardware
 | HEVC | [libhevc](https://android.googlesource.com/platform/external/libhevc/) (Apache-2.0, Android's); Main 10 to be confirmed | Main and Main 10 |
 | VP9 | [libvpx](https://chromium.googlesource.com/webm/libvpx) (BSD) | Profiles 0 and 2 |
 | VP8 | libvpx | No |
-| AV1 | [dav1d](../external/dav1d), already a system library (BSD) | No |
+| AV1 | [dav1d](../external/dav1d), already a system library (BSD) | No; the XPS 13's decodes the Main profile |
 | MPEG-2 | [libmpeg2](https://android.googlesource.com/platform/external/libmpeg2/) (Apache-2.0, Android's) | Yes, not through the stateless layer, which has no MPEG-2 |
 | AAC | [FDK AAC](https://github.com/mstorsjo/fdk-aac) (Fraunhofer's own license, which is not the GPL and grants no patent license) | No audio on the engine |
 | Opus, Vorbis | libopus, libvorbis | No audio on the engine |
@@ -193,8 +194,9 @@ Chromium's does, apart from the rest of Chromium:
 | `media/gpu/vaapi/*_vaapi_video_decoder_delegate`, `vaapi_video_decoder_delegate` | Fills VA-API's parameters from them | about 2,500 |
 
 Counted with `wc -l` at Chromium 156.0.8078.88 (`8954d18543712dc11b97c3aca0a6e714aa2d7dcd`, the
-revision the Ports repository's Chromium is built from) on 2026-11-19. VP8 and AV1 add about 3,500
-lines, and AV1 needs libgav1's parser (Apache-2.0); the laptop's engine decodes neither. Chromium's
+revision the Ports repository's Chromium is built from) on 2026-11-19. AV1's decoder and delegate,
+built too, for the XPS 13, add about 1,900 lines, and read streams with libgav1's parser
+(Apache-2.0), a submodule, [external/libgav1](../external/libgav1). VP8's are not copied. Chromium's
 `VaapiWrapper`, 4,600 lines mostly about ChromeOS, is left behind.
 
 - **Copied, not a submodule.** [tools/chromium-import.py](../tools/chromium-import.py) copies the
