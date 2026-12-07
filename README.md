@@ -49,7 +49,8 @@ from this repository, so any interface can change from one commit to the next.
 - The kernel, the drivers, the desktop and the patched LLVM that compiles them all live in this
   repository, with the design documented in Markdown next to the code
   ([Documentation](#documentation)).
-- A few commands build it and boot it in QEMU on a Mac with Apple silicon ([Try it](#try-it)).
+- Each release has images that run in UTM or QEMU and boot a PC from a USB stick
+  ([Try it](#try-it)), and a few commands build it from source ([Build it](#build-it)).
 
 ## What's included
 
@@ -172,10 +173,139 @@ allocation.
 
 ## Try it
 
-There are no prebuilt images, so trying DesktopOS means building it. The build is developed and
-tested only on macOS on Apple silicon (currently macOS 27 and Xcode 27, on Macs with 16 GB of
-memory). It assumes Xcode and Homebrew, and has not been tried on Linux or with only Xcode's
-Command Line Tools.
+Each [release](https://github.com/DesktopOS/DesktopOS/releases/latest) has an image for a virtual
+machine on each architecture and one for a PC's USB stick. A release is named by the date it was
+made, such as `2026.12.07`.
+
+| To run it | Download | Needs |
+|---|---|---|
+| On a Mac with Apple silicon | `DesktopOS-<version>-aarch64.zip` | [UTM](https://mac.getutm.app) 5.0 or later, or QEMU 11.0 or later |
+| On Linux on a PC | `DesktopOS-<version>-x86_64-vm.tar.xz` | QEMU and its UEFI firmware |
+| On a PC itself | `DesktopOS-<version>-x86_64.img.xz` | A USB stick, UEFI firmware with Secure Boot off, and a processor with the x86-64-v3 instructions: an Intel Core from 2013's Haswell on, or any AMD Ryzen |
+
+`SHA256SUMS` beside them holds each file's SHA-256, which this checks for the files you
+downloaded:
+
+```bash
+shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+A release's files cannot change once it is published, and GitHub signs what it published:
+`gh release verify-asset -R DesktopOS/DesktopOS <version> <file>` checks a download against that.
+
+The system is experimental, as the warning at the top says. A later release may not read the
+volume an earlier one kept your files on, so keep nothing on it that you have nowhere else.
+
+### On a Mac, in UTM
+
+Unpack the zip and open `DesktopOS.utm`, which UTM adds to its list, then start it. The machine
+has 4 GB of memory and a display of 2560 × 1600 pixels, which UTM shows at the Mac's own pixel
+density; its settings in UTM change the memory and processors.
+
+Beside it, `run.sh` boots the same machine in QEMU instead, for a Mac with `brew install qemu`,
+with the system's console in the terminal. Run one or the other, not both at once: they share
+their disks.
+
+### On Linux, in QEMU
+
+```bash
+tar -xf DesktopOS-<version>-x86_64-vm.tar.xz
+```
+
+```bash
+DesktopOS-<version>-x86_64-vm/run.sh
+```
+
+`run.sh` needs `qemu-system-x86_64` and the UEFI firmware for it, which a distribution packages
+as OVMF (`ovmf` on Debian and Ubuntu, `edk2-ovmf` on Fedora and Arch). It uses KVM where
+`/dev/kvm` is open to you, and prints the system's console in the terminal. The comments at its
+top say what gives the machine a GPU, through the host's Vulkan driver, and how to ask for one or
+refuse it; without one, the desktop is drawn on the CPU.
+
+On a Mac the script takes the firmware from Homebrew's QEMU. An Intel Mac, where it would use
+the Hypervisor framework, has not been tried; on Apple silicon QEMU has to emulate the processor,
+which is slow, so use the aarch64 machine there.
+
+### On a PC, from a USB stick
+
+Write the image to a USB stick of 1 GB or more with [balenaEtcher](https://etcher.balena.io) or
+[Rufus](https://rufus.ie), which read the `.xz` file as it is, or on Linux with `dd`, where
+`/dev/sdX` is the stick and everything on it is lost:
+
+```bash
+xz -dc DesktopOS-<version>-x86_64.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync
+```
+
+Turn Secure Boot off in the PC's firmware settings, and choose the stick from its boot menu. The
+first boot grows the stick's user volume to the rest of the stick, and your files stay on it from
+then on. [Where it runs](#where-it-runs) says which machines have drivers; on another, the
+desktop may never appear. [Real hardware](#real-hardware) describes installing from the stick
+onto the PC's own disk.
+
+### Once it boots
+
+The bar across the top has a button for each workspace, the launcher's icon, icons that open a
+Terminal and Files, the current window's name, and the volume and clock. Windows are tiled. The
+screen is divided into stacks, each stack shows one of its windows with the others as tabs in its
+title bar, and a new window opens as a tab in the focused stack.
+
+| Keys | What they do |
+|---|---|
+| Super+Space | Open the launcher: applications, workspaces, settings and power, searched as you type |
+| Super+Left, Right, Up or Down | Focus the stack on that side |
+| Super+Shift+Left, Right, Up or Down | Move the focused window one step that way. Moving it out of a stack it shares splits the stack in half |
+| Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
+| Super+F | Float the focused window, or put it back in the layout |
+| Super+1 to Super+9 | Show that workspace |
+| Super+Q | Close the focused window |
+
+[services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
+in a Terminal:
+
+- Change a setting and watch it apply. Window frames, the bar and the system's own programs
+  redraw in the new colors at once:
+
+  ```
+  Settings set system.appearance.scheme Graphite
+  ```
+
+  The same key is a control in the Settings window and a line in a JSON file under
+  `/User/Settings` ([library/settings.md](library/settings.md)).
+  `Settings set system.display.brightness 150` is refused, because the schema caps brightness at
+  100, and `Settings reset system.appearance.scheme` puts the default colors back.
+- Sandbox a command. Compare `ls /User/Home` with the same command under the `Agent` profile,
+  which sees the system and one project folder. The rest of the home directory is missing from
+  its listing:
+
+  ```
+  sandbox Agent ls /User/Home
+  ```
+
+  `sandbox` with no arguments lists the profiles, which are themselves a setting
+  ([library/loader.md](library/loader.md#sandbox-profiles)).
+- Use the network. A virtual machine reaches the internet through its host's networking, so
+  `curl -I https://example.com` answers over TLS, and `ssh` and `python` are there too.
+
+The About page in Settings says which release is running, as `uname -r` does.
+
+### Updating a virtual machine
+
+A virtual machine keeps the system on one disk and your files on another, so a later release can
+replace the first and keep the second. Stop the machine, unpack the new release, and run its
+`update.sh` with the folder of the machine to update, or for UTM, its `DesktopOS.utm` wherever
+UTM keeps it:
+
+```bash
+DesktopOS-<version>-x86_64-vm/update.sh path/to/the/older/folder
+```
+
+A USB stick has no update yet: write the new image to it, which replaces what was on it.
+
+## Build it
+
+The build is developed and tested only on macOS on Apple silicon (currently macOS 27 and
+Xcode 27, on Macs with 16 GB of memory). It assumes Xcode and Homebrew, and has not been tried on
+Linux or with only Xcode's Command Line Tools.
 
 The first build takes a while, because it compiles its own LLVM, Rust and Go before it compiles
 the system. Allow about 40 GB of disk for one architecture, half of it for the toolchain. Building
@@ -196,7 +326,7 @@ uses from crates.io.
 2. Get the source:
 
    ```bash
-   git clone https://github.com/desktopos/DesktopOS.git
+   git clone https://github.com/DesktopOS/DesktopOS.git
    ```
 
    ```bash
@@ -246,50 +376,6 @@ uses from crates.io.
 
    On Apple silicon, the `aarch64` build runs on the Mac's own processor through the Hypervisor
    framework. Use `x86_64` instead to build the PC version, which QEMU has to emulate.
-
-### Once it boots
-
-The bar across the top has a button for each workspace, the launcher's icon, icons that open a
-Terminal and Files, the current window's name, and the volume and clock. Windows are tiled. The
-screen is divided into stacks, each stack shows one of its windows with the others as tabs in its
-title bar, and a new window opens as a tab in the focused stack.
-
-| Keys | What they do |
-|---|---|
-| Super+Space | Open the launcher: applications, workspaces, settings and power, searched as you type |
-| Super+Left, Right, Up or Down | Focus the stack on that side |
-| Super+Shift+Left, Right, Up or Down | Move the focused window one step that way. Moving it out of a stack it shares splits the stack in half |
-| Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
-| Super+F | Float the focused window, or put it back in the layout |
-| Super+1 to Super+9 | Show that workspace |
-| Super+Q | Close the focused window |
-
-[services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
-in a Terminal:
-
-- Change a setting and watch it apply. Window frames, the bar and the system's own programs
-  redraw in the new colors at once:
-
-  ```
-  Settings set system.appearance.scheme Graphite
-  ```
-
-  The same key is a control in the Settings window and a line in a JSON file under
-  `/User/Settings` ([library/settings.md](library/settings.md)).
-  `Settings set system.display.brightness 150` is refused, because the schema caps brightness at
-  100, and `Settings reset system.appearance.scheme` puts the default colors back.
-- Sandbox a command. Compare `ls /User/Home` with the same command under the `Agent` profile,
-  which sees the system and one project folder. The rest of the home directory is missing from
-  its listing:
-
-  ```
-  sandbox Agent ls /User/Home
-  ```
-
-  `sandbox` with no arguments lists the profiles, which are themselves a setting
-  ([library/loader.md](library/loader.md#sandbox-profiles)).
-- Use the network. The machine reaches the internet through QEMU's own networking, so
-  `curl -I https://example.com` answers over TLS, and `ssh` and `python` are there too.
 
 ### Testing and measuring
 
