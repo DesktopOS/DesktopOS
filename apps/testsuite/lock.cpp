@@ -14,6 +14,8 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/window.h>
@@ -208,6 +210,44 @@ int useLockedSession() {
     transport.close();
     executor.stop();
   }(executor, tiled, screen, second, failures));
+  executor.run();
+  return failures;
+}
+
+// Once the session has its user volume, nothing waits for one, none is offered, and no other can be
+// made it, whoever asks.
+int useUserVolumes() {
+  desktop::base::Executor executor;
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("User volumes: %s", what);
+        ++failures;
+      }
+    };
+    auto opened = co_await desktop::base::openService(executor, "vfs");
+    if (!opened.ok()) {
+      check(false, "the namespace could not be reached");
+      executor.stop();
+      co_return;
+    }
+    desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                         desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client vfs(transport);
+    transport.start();
+
+    auto users = co_await vfs.userVolumesRequest().send();
+    check(users.ok() && users.results().getGeneration() && !users.results().getWaiting() &&
+              !users.results().getVolumes().size(),
+          "a running session still waits for its user volume");
+    auto choice = vfs.chooseUserRequest();
+    choice.setTarget("/Volumes/BOOT");
+    check((co_await choice.send()).status() == desktop::SystemCallError::kNotReady,
+          "a running session took another user volume");
+    transport.close();
+    executor.stop();
+  }(executor, failures));
   executor.run();
   return failures;
 }

@@ -27,10 +27,10 @@ in [loader.md](library/loader.md#limitations).
   firmware does before the kernel starts, and devices handing their own drivers malformed data,
   until each driver is reviewed for that. [kernel/iommu.md](kernel/iommu.md) lists the
   [limits](kernel/iommu.md#what-a-translation-does-not-cover).
-- **Out of scope.** Physical access beyond a lock screen, side channels, and denial of service by
-  an approved program. There is no lock screen yet; [volume
-  encryption](services/encryption-proposal.md#what-it-protects) proposes one, and bringing a
-  machine taken while off into scope.
+- **Out of scope.** Physical access beyond the [lock screen](services/lock.md), side channels, and
+  denial of service by an approved program. [Volume encryption](services/storage.md#encryption)
+  protects an encrypted volume's files on a machine taken while off; what it does not is in
+  [encryption-proposal.md](services/encryption-proposal.md#what-it-protects).
 - **One user.** The system has one user and always will. There are no user IDs and no
   administrator account: the principal is the application, and the only authority above
   applications is the [policy service](#policy-and-the-trusted-path).

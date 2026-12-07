@@ -329,9 +329,10 @@ Both need disk access that a shell cannot give, so run them from the launcher's 
 
 - `mkdesktopfs` formats a partition as an empty desktopfs volume, optionally encrypted, to be the
   user volume that holds your files. `mkdesktopfs --list` shows the partitions, and
-  `mkdesktopfs --user --label Data volume/5` formats one as a user volume, which a system on the
-  same disk finds by itself, and prints its identity, which the system's command line can name
-  with `user=` ([services/storage.md](services/storage.md#a-persistent-user-volume)).
+  `mkdesktopfs --user --label Data volume/5` formats one as a user volume, which the system finds by
+  itself, and prints its identity, which the system's command line can name with `user=`
+  ([services/storage.md](services/storage.md#a-persistent-user-volume)). With several, the lock
+  screen asks which to start with at each boot.
 - `sysinstall` copies the running build onto the disk: the system volume into a partition set
   aside for it, and the loader, the kernel and the command line onto the EFI system partition.
   Its `--command-line` option sets the installed system's command line, which is where `user=`

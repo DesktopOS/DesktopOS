@@ -188,6 +188,16 @@ public:
     // boot. As its format reported it, or as Vfs.setUserVolume has marked it since.
     bool userVolume = false;
 
+    // The disk its partition is on, as a person choosing a user volume is shown it: what kind of
+    // device it is and what it calls itself; how large the partition is, in bytes; whether a GUID
+    // partition table lists it, as it does a disk image's; and whether it came with the system, as
+    // UserCandidate::booted says.
+    ::Medium medium = ::Medium::UNKNOWN;
+    std::string model;
+    uint64_t size = 0;
+    bool gpt = false;
+    bool booted = false;
+
     // For a snapshot mounted as a volume (Vfs.mountSnapshot), its name and the source of the
     // volume it is a snapshot of, which it is withdrawn with.
     std::string snapshot;
@@ -333,6 +343,14 @@ public:
     for (auto &point : points_) {
       if (point.active && (point.source == source)) {
         point.userVolume = userVolume;
+      }
+    }
+  }
+
+  void renamed(const std::string &source, const std::string &identifier) {
+    for (auto &point : points_) {
+      if (point.active && (point.source == source)) {
+        point.identifier = identifier;
       }
     }
   }
@@ -493,8 +511,6 @@ public:
     // candidate for the user volume, in the same order.
     std::vector<Mounts::Point> volumes;
     std::vector<UserCandidate> candidates;
-    std::vector<::Medium> media;
-    std::vector<bool> gpt;
 
     // Whether another volume named here has the same label, which decides whether each says what
     // it is on. Asked only of those that share one, since answering costs a message each.
@@ -533,17 +549,9 @@ public:
           (!found.disk.empty() && (found.disk == systemFound.disk)) ||
           ((systemFound.medium == ::Medium::MEMORY) && (found.medium == ::Medium::MEMORY));
       candidates.push_back({found.identifier, found.marked, booted});
-      media.push_back(found.medium);
-      gpt.push_back(found.gpt);
-
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
-      volumes.back().formatName = found.formatName;
-      volumes.back().label = found.label;
-      volumes.back().identifier = found.identifier;
-      volumes.back().seal = found.seal;
-      volumes.back().locked = found.locked;
-      volumes.back().boot = found.boot;
-      volumes.back().userVolume = found.marked;
+      fill(volumes.back(), found);
+      volumes.back().booted = booted;
     }
 
     std::vector<Mounts::Point> roots;
@@ -554,14 +562,6 @@ public:
     // The links are published only once /User/Home exists, so /User and /Home are either both
     // writable or both absent. A link to a missing directory would fail one component later and
     // report the wrong name. See uservolume.h for the rule.
-    auto names = [&](const std::vector<size_t> &matches) {
-      std::string listed;
-      for (auto index : matches) {
-        listed +=
-            (listed.empty() ? "/" : ", /") + std::string(kVolumesMount) + "/" + volumes[index].name;
-      }
-      return listed;
-    };
     auto choice = chooseUserVolume(namedUser_, candidates);
     switch (choice.outcome) {
     case UserChoice::Outcome::kChosen: {
@@ -569,26 +569,15 @@ public:
       // a second volume with the same label does not confuse the link.
       auto &user = volumes[choice.index];
 
-      // A disk image's data volume, in a GUID partition table, booted for the first time: given
-      // an identity of its own before it is mounted, so copies of one image differ, and user= can
-      // name this one. Not one user= names, which would then be missing, nor a RAM disk's, which
-      // is gone when the machine stops. See services/storage.md#a-first-boot.
-      if (!namedUser_ && !user.locked && !firstBootVolume_.empty() &&
-          (user.identifier == firstBootVolume_) && gpt[choice.index] &&
-          (media[choice.index] != ::Medium::MEMORY)) {
-        auto renewed = co_await renewIdentity(user.source, user.format);
-        if (!renewed.empty()) {
-          desktop::base::logInfo("/%s/%s is a disk image's data volume booted for the first time, "
-                                 "and is now %s.",
-                                 kVolumesMount, user.name.c_str(), renewed.c_str());
-          user.identifier = std::move(renewed);
-        }
+      if (auto renewed = co_await claimFirstBoot(user); !renewed.empty()) {
+        user.identifier = std::move(renewed);
       }
       chosenUser_ = user.identifier;
       if (user.locked) {
         // Encrypted: the links wait for Vfs.unlock, and the Loader holds the initial program until
         // then. See services/lock.md#unlocking-at-boot.
         lockedUser_ = LockedUser{user.source, user.name, user.format};
+        choosingUser_ = true;
         desktop::base::logInfo("/%s waits for /%s/%s to be unlocked.", kUserMount, kVolumesMount,
                                user.name.c_str());
       } else if (co_await ensureHome(user.source, user.format)) {
@@ -601,19 +590,14 @@ public:
       }
       break;
     }
-    case UserChoice::Outcome::kDuplicated:
-      // Two copies of one person's files that have gone their own ways, and writing to either
-      // makes them differ further. Neither is chosen; both stay under /Volumes for the person to
-      // sort out.
-      desktop::base::logError("%s all claim the user volume %s that user= names; /%s is "
-                              "unavailable.",
-                              names(choice.matches).c_str(), namedUser_->c_str(), kUserMount);
-      userRefused_ = true;
-      break;
-    case UserChoice::Outcome::kAmbiguous:
-      desktop::base::logWarning("%s are all user volumes; /%s is unavailable until user= names "
-                                "one.",
-                                names(choice.matches).c_str(), kUserMount);
+    case UserChoice::Outcome::kAsk:
+      // The person chooses at the lock screen, and the Loader holds the initial program until they
+      // have. See services/lock.md#unlocking-at-boot.
+      suggestedUser_ = volumes[choice.index].source;
+      choosingUser_ = true;
+      desktop::base::logInfo("Several volumes could be the user volume; /%s waits for one to be "
+                             "chosen.",
+                             kUserMount);
       break;
     case UserChoice::Outcome::kMissing:
       desktop::base::logWarning("No volume is the user volume %s that user= names; /%s is "
@@ -1057,26 +1041,171 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
-  // Links /User and /Home to the user volume once it is unlocked, as addVolume does when it is
-  // attached in the clear.
-  base::Async<bool> establishUser(const std::string &source) {
+  // Links /User and /Home to the user volume once it is unlocked.
+  base::Async<bool> establishUser(std::string source) {
+    auto turn = co_await linkingUser_.lock();
     if (!lockedUser_ || (lockedUser_->source != source) || !userSource_.empty()) {
       co_return false;
     }
     auto user = *lockedUser_;
+    auto linked = co_await linkUser(user.source, user.name, user.format);
+    if (!linked) {
+      // Another may still be chosen. With no other, the session starts without a user volume, as it
+      // does when one in the clear cannot be used.
+      choosingUser_ = choosingUser_ && (offeredUsers().size() > 1);
+    }
     lockedUser_.reset();
-    if (!co_await ensureHome(user.source, user.format)) {
-      desktop::base::logError("/%s could not be established from %s once it was unlocked.",
-                              kUserMount, user.source.c_str());
+    userChanged();
+    co_return linked;
+  }
+
+  // Links /User and /Home to the volume mounted at /Volumes/<name>, which is in the clear or
+  // unlocked, and has every connection's view follow them. False, with neither linked, if it could
+  // not be written.
+  base::Async<bool> linkUser(std::string source, std::string name, size_t format) {
+    if (!co_await ensureHome(source, format) || !volumes_->bySource(source)) {
+      desktop::base::logError("/%s could not be established from %s.", kUserMount, source.c_str());
       co_return false;
     }
-    for (auto &link : userLinks(user.name)) {
+    for (auto &link : userLinks(name)) {
       link.inode = nextInode_++;
       root_->add(std::move(link));
     }
-    userSource_ = user.source;
-    desktop::base::logInfo("/%s is /%s/%s.", kUserMount, kVolumesMount, user.name.c_str());
+    userSource_ = source;
+    choosingUser_ = false;
+    refreshViews();
+    desktop::base::logInfo("/%s is /%s/%s.", kUserMount, kVolumesMount, name.c_str());
     co_return true;
+  }
+
+  // Gives a disk image's data volume, in a GUID partition table and booted for the first time, an
+  // identity of its own before it is used as the user volume, so copies of one image differ, and
+  // user= can name this one. Not one user= names, which would then be missing, nor a RAM disk's,
+  // which is gone when the machine stops. The identity, or empty if it keeps the one it has. See
+  // services/storage.md#a-first-boot.
+  base::Async<std::string> claimFirstBoot(Mounts::Point volume) {
+    if (namedUser_ || volume.locked || firstBootVolume_.empty() ||
+        (volume.identifier != firstBootVolume_) || !volume.gpt ||
+        (volume.medium == ::Medium::MEMORY)) {
+      co_return std::string();
+    }
+    auto renewed = co_await renewIdentity(volume.source, volume.format);
+    if (!renewed.empty()) {
+      desktop::base::logInfo("/%s/%s is a disk image's data volume booted for the first time, and "
+                             "is now %s.",
+                             kVolumesMount, volume.name.c_str(), renewed.c_str());
+    }
+    co_return renewed;
+  }
+
+  // The volumes a person may make the user volume now: while they choose at boot, every one marked
+  // or named by user=, and otherwise a locked user volume alone, such as one user= names that
+  // was attached since.
+  std::vector<const Mounts::Point *> offeredUsers() const {
+    std::vector<const Mounts::Point *> offered;
+    for (const auto &point : volumes_->points()) {
+      if (!point.active || point.source.empty() || !point.snapshot.empty()) {
+        continue;
+      }
+      if ((choosingUser_ && offersUserVolume(namedUser_, point.identifier, point.userVolume)) ||
+          (lockedUser_ && (lockedUser_->source == point.source))) {
+        offered.push_back(&point);
+      }
+    }
+    return offered;
+  }
+
+  // Vfs.userVolumes, kept until what it answers changes from what the caller has seen, or the
+  // caller goes.
+  void followUsers(UserVolumesContext context) {
+    auto seen = context.params().getSeen();
+    userWaits_.push_back({std::move(context), seen});
+    answerUsers();
+  }
+  void forgetUserWaits(const void *connection) {
+    std::erase_if(userWaits_, [connection](const UserWait &wait) {
+      return wait.context.replyTarget().server == connection;
+    });
+  }
+
+  void userChanged() {
+    ++userGeneration_;
+    answerUsers();
+  }
+
+  void answerUsers() {
+    std::erase_if(userWaits_, [this](UserWait &wait) {
+      if (wait.seen == userGeneration_) {
+        return false;
+      }
+      auto offered = offeredUsers();
+      auto results = wait.context.results();
+      results.setGeneration(userGeneration_);
+      results.setWaiting(choosingUser_ || lockedUser_);
+      auto volumes = results.initVolumes(static_cast<unsigned>(offered.size()));
+      for (unsigned index = 0; index < offered.size(); ++index) {
+        const auto &point = *offered[index];
+        auto volume = volumes[index];
+        volume.setTarget((std::string("/") + kVolumesMount + "/" + point.name).c_str());
+        volume.setLabel(point.label.c_str());
+        volume.setMedium(mediumName(point.medium));
+        volume.setModel(point.model.c_str());
+        volume.setSize(point.size);
+        volume.setLocked(point.locked);
+        volume.setBooted(point.booted);
+        volume.setSuggested(point.source == (lockedUser_ ? lockedUser_->source : suggestedUser_));
+      }
+      wait.context.reply();
+      return true;
+    });
+  }
+
+  // Vfs.chooseUser: makes the volume mounted at `target` the user volume, at once if it is in the
+  // clear, and otherwise once it is unlocked.
+  base::Async<SystemCallError> chooseUserAt(std::string target) {
+    auto turn = co_await linkingUser_.lock();
+    const Mounts::Point *found = nullptr;
+    for (const auto *point : offeredUsers()) {
+      if (target == std::string("/") + kVolumesMount + "/" + point->name) {
+        found = point;
+      }
+    }
+    if (!found) {
+      co_return (choosingUser_ || lockedUser_) ? SystemCallError::kNotFound
+                                               : SystemCallError::kNotReady;
+    }
+
+    // Copied, since a volume arriving meanwhile may move it.
+    auto chosen = *found;
+    if (chosen.locked) {
+      lockedUser_ = LockedUser{chosen.source, chosen.name, chosen.format};
+      chosenUser_ = chosen.identifier;
+      userChanged();
+      co_return SystemCallError::kSuccess;
+    }
+
+    if (auto renewed = co_await claimFirstBoot(chosen); !renewed.empty()) {
+      volumes_->renamed(chosen.source, renewed);
+      chosen.identifier = std::move(renewed);
+    }
+    if (!co_await linkUser(chosen.source, chosen.name, chosen.format)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    chosenUser_ = chosen.identifier;
+    lockedUser_.reset();
+    userChanged();
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Only a caller given vfs:unlock, or for userVolumes the Loader, asks these; see GrantedNamespace
+  // and LoaderNamespace.
+  base::rpc::Handled userVolumes(UserVolumesContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled chooseUser(ChooseUserContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
   }
 
   // Vfs.keyArea and setKeyArea: the key area of the volume mounted at `target`.
@@ -1167,6 +1296,7 @@ public:
     }
 
     volumes_->markedUser(source, userVolume);
+    userChanged();
     desktop::base::logInfo("%s is %s a user volume, from the next boot.", target.c_str(),
                            userVolume ? "now" : "no longer");
     context.reply();
@@ -1695,13 +1825,7 @@ private:
     auto pointName = mountPointName(found.label, qualifier, shared, volumes_->usedNames());
     Mounts::Point point{pointName, source, found.format, nextDevice_++, false};
     point.inode = nextInode_++;
-    point.formatName = found.formatName;
-    point.label = found.label;
-    point.identifier = found.identifier;
-    point.seal = found.seal;
-    point.locked = found.locked;
-    point.boot = found.boot;
-    point.userVolume = found.marked;
+    fill(point, found);
     volumes_->add(std::move(point));
 
     // Guarded before anything can reach it, since nothing else runs until this waits.
@@ -1712,30 +1836,23 @@ private:
     desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),
                            source.c_str(), formats_[found.format]->service.c_str());
 
-    // A second volume with the user identity arriving while the first is in use is left under
-    // /Volumes: withdrawing /User from under the running session would be worse than ignoring the
-    // newcomer.
+    // While the person chooses, a newcomer is one more to choose from. A second volume with the
+    // user identity arriving while the first is in use is left under /Volumes: withdrawing /User
+    // from under the running session would be worse than ignoring the newcomer.
     auto isUser = becomesUserVolume(namedUser_, chosenUser_, found.identifier);
-    if (isUser && userRefused_) {
-      desktop::base::logWarning("%s claims the user volume %s, which others also claimed; /%s "
-                                "stays unavailable.",
-                                source.c_str(), found.identifier.c_str(), kUserMount);
+    if (choosingUser_) {
+      userChanged();
     } else if (isUser && (!userSource_.empty() || lockedUser_)) {
       desktop::base::logWarning("%s also claims the user volume %s; /%s stays on %s.",
                                 source.c_str(), found.identifier.c_str(), kUserMount,
                                 lockedUser_ ? lockedUser_->source.c_str() : userSource_.c_str());
     } else if (isUser && found.locked) {
       lockedUser_ = LockedUser{source, pointName, found.format};
+      userChanged();
       desktop::base::logInfo("/%s waits for newly attached %s to be unlocked.", kUserMount,
                              source.c_str());
-    } else if (isUser && co_await ensureHome(source, found.format)) {
-      for (auto &link : userLinks(pointName)) {
-        link.inode = nextInode_++;
-        root_->add(std::move(link));
-      }
-      userSource_ = source;
-      desktop::base::logInfo("/%s was established from newly attached %s.", kUserMount,
-                             source.c_str());
+    } else if (isUser) {
+      (void)co_await linkUser(source, pointName, found.format);
     }
 
     co_return true;
@@ -1780,6 +1897,7 @@ private:
     // does when a volume with the user identity next appears.
     if (lockedUser_ && (lockedUser_->source == source)) {
       lockedUser_.reset();
+      userChanged();
     }
     if (!userSource_.empty() && (source == userSource_)) {
       root_->withdrawName(kHomeMount);
@@ -1804,6 +1922,9 @@ private:
     volumes_->withdraw(source);
     if (boot) {
       refreshViews();
+    }
+    if (choosingUser_) {
+      userChanged();
     }
 
     auto request = formats_[format]->client->unmountRequest();
@@ -2034,7 +2155,26 @@ private:
     // that is. Empty and unknown if the partition layer could not say.
     std::string disk;
     ::Medium medium = ::Medium::UNKNOWN;
+
+    // What that device calls itself, and the partition's size in bytes.
+    std::string model;
+    uint64_t size = 0;
   };
+
+  // What a mount point keeps of what was recognized.
+  static void fill(Mounts::Point &point, const Recognised &found) {
+    point.formatName = found.formatName;
+    point.label = found.label;
+    point.identifier = found.identifier;
+    point.seal = found.seal;
+    point.locked = found.locked;
+    point.boot = found.boot;
+    point.userVolume = found.marked;
+    point.medium = found.medium;
+    point.model = found.model;
+    point.size = found.size;
+    point.gpt = found.gpt;
+  }
 
   // Every program whose manifest declares a file system, opened by its first service name.
   //
@@ -2187,6 +2327,8 @@ private:
     auto description = described.results().getDescription();
     into.disk = description.getDisk().cStr();
     into.medium = description.getMedium();
+    into.model = description.getModel().cStr();
+    into.size = description.getBlockCount() * description.getBlockSize();
     into.gpt = (description.getScheme() == ::Scheme::GPT);
     into.boot = into.gpt ? (std::string_view(description.getTypeGuid().cStr()) == kEspType)
                          : (description.getMbrType() == kEspMbrType);
@@ -2259,9 +2401,9 @@ private:
   // services/storage.md#a-first-boot.
   std::string firstBootVolume_;
 
-  // The identity of the volume chosen as the user volume at assembly without user=, which becomes
-  // the user volume again if it is removed and comes back. It also appears under /Volumes; the
-  // link is a second name, not a second mount.
+  // The identity of the volume chosen as the user volume at boot, by the rule or by the person,
+  // which becomes the user volume again if it is removed and comes back. It also appears under
+  // /Volumes; the link is a second name, not a second mount.
   std::string chosenUser_;
   std::vector<std::unique_ptr<Format>> formats_;
 
@@ -2318,9 +2460,24 @@ private:
   };
   std::optional<LockedUser> lockedUser_;
 
-  // Set when several volumes claimed the user identity at assembly. /User is then not established
-  // for the rest of the boot, whichever of them comes or goes.
-  bool userRefused_ = false;
+  // While the person chooses or unlocks the user volume at boot, which the Loader holds the initial
+  // program for, so a volume that comes or goes changes only what there is to choose from; and the
+  // source the lock screen starts at when the rule chose none. Never set again once /User is linked
+  // or the boot went on without it.
+  bool choosingUser_ = false;
+  std::string suggestedUser_;
+
+  // Vfs.userVolumes: how many times its answer has changed, counted from 1, and the calls waiting
+  // for it to change again.
+  struct UserWait {
+    UserVolumesContext context;
+    uint32_t seen = 0;
+  };
+  uint32_t userGeneration_ = 1;
+  std::vector<UserWait> userWaits_;
+
+  // Held while chooseUser, or unlocking the one chosen, links a volume.
+  base::AsyncMutex linkingUser_;
   uint64_t volumeGeneration_ = 0;
   uint64_t nextDevice_ = kNamespaceDevice + 1;
   uint64_t nextInode_ = kNamespaceInode + 2;
@@ -3044,7 +3201,7 @@ base::rpc::Handled ViewDirectory::walk(WalkContext context) {
 Namespace::Namespace(base::Executor &executor, base::Channel registry)
     : executor_(executor),
       registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
-      registry_(registryTransport_), connecting_(executor) {
+      registry_(registryTransport_), connecting_(executor), linkingUser_(executor) {
   registryTransport_.start();
 }
 
@@ -3057,9 +3214,9 @@ ChannelHandle Namespace::serveView(std::unique_ptr<ViewDirectory> directory) {
 class ViewedNamespace : public rpc::Vfs::Service {
 public:
   ViewedNamespace(Namespace &tree, uint64_t session, Payer payer, filesystem::FileView view,
-                  bool whole, bool boots)
+                  bool whole, bool boots, std::vector<std::string> scopes)
       : tree_(tree), session_(session), payer_(std::move(payer)), whole_(whole), boots_(boots),
-        requested_(std::move(view)),
+        scopes_(std::move(scopes)), guardedUser_(tree.userVolume()), requested_(std::move(view)),
         view_(std::make_shared<filesystem::FileView>(tree.prepare(requested_, whole_, boots_))) {
     tree_.enroll(this);
   }
@@ -3069,10 +3226,20 @@ public:
 
   uint64_t session() const { return session_; }
 
-  // Prepares the view again, as the boot partitions mounted have changed. A directory already
-  // handed out whole keeps the rights it was given with, which for one on a volume that has gone
-  // reaches nothing.
-  void refresh() { *view_ = tree_.prepare(requested_, whole_, boots_); }
+  // Prepares the view again, as the boot partitions mounted or where /User leads have changed: a
+  // service that connected before the person chose or unlocked the user volume is kept from its
+  // guarded paths as one that connects after is. A directory already handed out whole keeps the
+  // rights it was given with, which for one on a volume that has gone reaches nothing.
+  void refresh() {
+    if (auto user = tree_.userVolume(); whole_ && !user.empty() && (user != guardedUser_)) {
+      for (auto &grant : filesystem::view::guards(user, scopes_)) {
+        requested_.grants.push_back(std::move(grant));
+      }
+      requested_ = filesystem::view::canonical(std::move(requested_));
+      guardedUser_ = std::move(user);
+    }
+    *view_ = tree_.prepare(requested_, whole_, boots_);
+  }
 
   // For a caller given vfs:unlock, which may unlock volumes and replace key areas whatever it sees,
   // or vfs:snapshot, which may change any volume's snapshots; see GrantedNamespace.
@@ -3199,6 +3366,14 @@ public:
     co_return;
   }
 
+  // Only with vfs:unlock, whatever the view.
+  base::rpc::Handled userVolumes(UserVolumesContext context) override {
+    return unlocking_ ? unlocking_->userVolumes(std::move(context)) : deny(std::move(context));
+  }
+  base::rpc::Handled chooseUser(ChooseUserContext context) override {
+    return unlocking_ ? unlocking_->chooseUser(std::move(context)) : deny(std::move(context));
+  }
+
   // A file view is given to programs, never to the services that attach sources.
   base::rpc::Handled attach(AttachContext context) override {
     context.fail(SystemCallError::kAccessDenied);
@@ -3234,6 +3409,11 @@ private:
   // a confined program's view, and whether the connection holds vfs:boot. See Namespace::prepare.
   bool whole_;
   bool boots_;
+
+  // For the whole namespace, the scopes it was given, and the user volume whose guarded paths are
+  // taken out of it.
+  std::vector<std::string> scopes_;
+  std::string guardedUser_;
 
   // The view as the Loader gave it, and as it is applied, which the directories served from it
   // share.
@@ -3338,6 +3518,12 @@ public:
   }
   base::rpc::Handled flush(FlushContext context) override {
     return tree_.flush(std::move(context));
+  }
+
+  // For holding the initial program until there is a user volume to start it with.
+  base::rpc::Handled userVolumes(UserVolumesContext context) override {
+    tree_.followUsers(std::move(context));
+    co_return;
   }
 
   // Each grant is a scope as a connection's are, read, write or chosen. Malformed grants are
@@ -3463,6 +3649,29 @@ public:
     auto status = co_await tree_.unlockVolume(context.params().getTarget().cStr(),
                                               context.params().getGeneration(),
                                               std::vector<uint8_t>(given.begin(), given.end()));
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled userVolumes(UserVolumesContext context) override {
+    if (!unlocks_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    tree_.followUsers(std::move(context));
+    co_return;
+  }
+
+  base::rpc::Handled chooseUser(ChooseUserContext context) override {
+    if (!unlocks_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await tree_.chooseUserAt(context.params().getTarget().cStr());
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -3691,8 +3900,8 @@ public:
                                    : granted      ? static_cast<rpc::Vfs::Service *>(granted)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
-      caller.viewed =
-          std::make_unique<ViewedNamespace>(tree_, session, payer, std::move(view), whole, boots);
+      caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, payer, std::move(view),
+                                                        whole, boots, std::move(scopes));
       if (unlocks) {
         caller.viewed->allowUnlocking(*granted);
       }
@@ -3720,8 +3929,9 @@ private:
     std::unique_ptr<rpc::Vfs::Server> server;
   };
 
-  // Destroys the connections whose callers have gone, as Namespace::scheduleReap does. No Vfs call
-  // is kept to answer later, so a finished server is idle once its last call returns.
+  // Destroys the connections whose callers have gone, as Namespace::scheduleReap does. Only
+  // userVolumes is kept to answer later, and forgotten first, so a finished server is idle once its
+  // last call returns.
   void scheduleReap() {
     if (!reaping_) {
       reaping_ = true;
@@ -3731,6 +3941,11 @@ private:
 
   base::Task reap() {
     reaping_ = false;
+    for (const auto &caller : callers_) {
+      if (caller.server->finished()) {
+        tree_.forgetUserWaits(caller.server.get());
+      }
+    }
     std::erase_if(callers_, [this](const Caller &caller) {
       if (!caller.server->finished() || !caller.server->idle()) {
         return false;

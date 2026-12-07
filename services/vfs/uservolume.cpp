@@ -13,49 +13,43 @@ namespace desktop::vfs {
 UserChoice chooseUserVolume(const std::optional<std::string> &named,
                             const std::vector<UserCandidate> &volumes) {
   UserChoice choice;
+  if (named && named->empty()) {
+    return choice;
+  }
 
-  if (named) {
-    if (named->empty()) {
-      return choice;
+  size_t matches = 0;
+  for (size_t index = 0; index < volumes.size(); ++index) {
+    const auto &volume = volumes[index];
+    if (named ? (volume.identifier != *named) : !volume.marked) {
+      continue;
     }
 
-    for (size_t index = 0; index < volumes.size(); ++index) {
-      if (volumes[index].identifier == *named) {
-        choice.matches.push_back(index);
-      }
-    }
-  } else {
-    // Those that came with the system, if any of them is marked, and otherwise every marked one.
-    for (auto booted : {true, false}) {
-      for (size_t index = 0; index < volumes.size(); ++index) {
-        if (volumes[index].marked && (!booted || volumes[index].booted)) {
-          choice.matches.push_back(index);
-        }
-      }
-      if (!choice.matches.empty()) {
-        break;
-      }
+    // The first, or the first that came with the system.
+    if (!matches++ || (volume.booted && !volumes[choice.index].booted)) {
+      choice.index = index;
     }
   }
 
-  if (choice.matches.size() == 1) {
+  if (matches > 1) {
+    choice.outcome = UserChoice::Outcome::kAsk;
+  } else if (matches) {
     choice.outcome = UserChoice::Outcome::kChosen;
-    choice.index = choice.matches.front();
-    choice.matches.clear();
-  } else if (choice.matches.size() > 1) {
-    choice.outcome = named ? UserChoice::Outcome::kDuplicated : UserChoice::Outcome::kAmbiguous;
   } else if (named) {
     choice.outcome = UserChoice::Outcome::kMissing;
   }
-
   return choice;
+}
+
+bool offersUserVolume(const std::optional<std::string> &named, const std::string &identifier,
+                      bool marked) {
+  return marked || (named && !named->empty() && (identifier == *named));
 }
 
 bool becomesUserVolume(const std::optional<std::string> &named, const std::string &chosen,
                        const std::string &identifier) {
-  if (named) {
-    return !named->empty() && (identifier == *named);
+  if (!chosen.empty()) {
+    return identifier == chosen;
   }
-  return !chosen.empty() && (identifier == chosen);
+  return named && !named->empty() && (identifier == *named);
 }
 } // namespace desktop::vfs

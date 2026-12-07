@@ -399,6 +399,7 @@ program_sources += {'LockScreen': files('lock/service.cpp') + lock_slots_source 
 program_schemas += {
   'LockScreen': [
     'lock',
+    'power',
     'device',
     'tpm',
     'window',
@@ -410,7 +411,9 @@ program_schemas += {
     'logger',
   ],
 }
-program_libraries += {'LockScreen': ['settings', 'ui', 'window', 'skia', 'drawing', 'libcrypto']}
+program_libraries += {
+  'LockScreen': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'libcrypto'],
+}
 program_extra_flags += {'LockScreen': skia_public_flags + openssl_include}
 service_programs += ['LockScreen']
 package_manifests += files('lock/lockscreen.json')

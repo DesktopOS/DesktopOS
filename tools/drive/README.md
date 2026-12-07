@@ -9,7 +9,7 @@ the screen with the images in [golden/](golden) at each step:
 | `terminal` | a Terminal window opened from the bar's icon, with zsh's prompt |
 | `launcher` | the launcher, opened with Super+Space, with a search typed into it, above the Terminal after `echo Hello, World! $((6*7))` ran in it; and again after the session was locked and unlocked |
 | `locked` | the [lock screen](../../services/lock.md) with no password set, over the wallpaper, after Super+L |
-| `unlock` | the boot's unlock screen for an encrypted user volume, from [encrypted.json](encrypted.json), after which `desktop` is checked again |
+| `unlock` | the lock screen at boot, listing the one user volume, which is encrypted, from [encrypted.json](encrypted.json), after which `desktop` is checked again |
 
 Together they exercise booting to the shell, a resize through QEMU's VNC server, a click, typing
 with and without Shift, Enter, a key chord, locking and unlocking the session, and drawing the bar,

@@ -18,6 +18,7 @@ namespace {
 
 using desktop::vfs::becomesUserVolume;
 using desktop::vfs::chooseUserVolume;
+using desktop::vfs::offersUserVolume;
 using desktop::vfs::UserCandidate;
 using desktop::vfs::UserChoice;
 using Outcome = UserChoice::Outcome;
@@ -32,21 +33,16 @@ const char *outcomeName(Outcome outcome) {
     return "none";
   case Outcome::kMissing:
     return "missing";
-  case Outcome::kDuplicated:
-    return "duplicated";
-  case Outcome::kAmbiguous:
-    return "ambiguous";
+  case Outcome::kAsk:
+    return "ask";
   }
   return "?";
 }
 
-void expect(const char *what, const UserChoice &got, Outcome outcome, size_t index = 0,
-            const std::vector<size_t> &matches = {}) {
-  if ((got.outcome != outcome) || ((outcome == Outcome::kChosen) && (got.index != index)) ||
-      (got.matches != matches)) {
-    printf("%s: expected %s (%zu, %zu matches), got %s (%zu, %zu matches)\n", what,
-           outcomeName(outcome), index, matches.size(), outcomeName(got.outcome), got.index,
-           got.matches.size());
+void expect(const char *what, const UserChoice &got, Outcome outcome, size_t index = 0) {
+  if ((got.outcome != outcome) || (got.index != index)) {
+    printf("%s: expected %s (%zu), got %s (%zu)\n", what, outcomeName(outcome), index,
+           outcomeName(got.outcome), got.index);
     ++failures;
   }
 }
@@ -77,27 +73,35 @@ int main() {
          Outcome::kNone);
   expect("nothing at all", chooseUserVolume(unnamed, {}), Outcome::kNone);
 
-  // A second stick plugged in at boot takes nothing from the one booted with, and two copies of one
-  // image, both on other disks, are left for the person to choose between.
+  // Several, and the person chooses, starting at the one the system came with.
   expect("the booted volume first",
          chooseUserVolume(unnamed, {volume("other", true, false), volume("mine", true, true),
                                     volume("plain", false, true)}),
-         Outcome::kChosen, 1);
+         Outcome::kAsk, 1);
   expect("two booted volumes",
-         chooseUserVolume(unnamed, {volume("a", true, true), volume("a", true, true)}),
-         Outcome::kAmbiguous, 0, {0, 1});
+         chooseUserVolume(unnamed, {volume("plain", false, true), volume("a", true, true),
+                                    volume("a", true, true)}),
+         Outcome::kAsk, 1);
   expect("two volumes elsewhere",
          chooseUserVolume(unnamed, {volume("a", true, false), volume("b", true, false)}),
-         Outcome::kAmbiguous, 0, {0, 1});
+         Outcome::kAsk, 0);
 
   // user= names one, marked or not, and wherever it is.
   expect("named", chooseUserVolume("b", {volume("a", true, true), volume("b", false, false)}),
          Outcome::kChosen, 1);
   expect("named, missing", chooseUserVolume("c", {volume("a", true, true)}), Outcome::kMissing);
   expect("named twice",
-         chooseUserVolume("a", {volume("a", false, true), volume("a", false, false)}),
-         Outcome::kDuplicated, 0, {0, 1});
+         chooseUserVolume(
+             "a", {volume("b", true, true), volume("a", false, false), volume("a", false, true)}),
+         Outcome::kAsk, 2);
   expect("user=none", chooseUserVolume(none, {volume("a", true, true)}), Outcome::kNone);
+
+  // At the lock screen: the marked ones, and what user= names.
+  expect("marked, offered", offersUserVolume(unnamed, "a", true), true);
+  expect("unmarked, not offered", offersUserVolume(unnamed, "a", false), false);
+  expect("named, offered", offersUserVolume("a", "a", false), true);
+  expect("marked beside the named, offered", offersUserVolume("a", "b", true), true);
+  expect("neither, not offered", offersUserVolume("a", "b", false), false);
 
   // After boot: what user= names, or the volume chosen at boot, come back; nothing else.
   expect("named, arriving", becomesUserVolume("a", "", "a"), true);
@@ -105,6 +109,8 @@ int main() {
   expect("user=none, arriving", becomesUserVolume(none, "", "a"), false);
   expect("chosen, back again", becomesUserVolume(unnamed, "a", "a"), true);
   expect("another, arriving", becomesUserVolume(unnamed, "a", "b"), false);
+  expect("chosen over the named, back again", becomesUserVolume("a", "b", "b"), true);
+  expect("the named, with another chosen", becomesUserVolume("a", "b", "a"), false);
   expect("none chosen, arriving", becomesUserVolume(unnamed, "", "a"), false);
 
   if (failures) {

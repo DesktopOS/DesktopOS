@@ -26,19 +26,25 @@
 #include <base/waiters.h>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <initializer_list>
 #include <keyboard.capnp.h>
+#include <locale/locale.h>
 #include <lock.capnp.h>
 #include <lock.rpc.h>
 #include <memory>
 #include <openssl/rand.h>
 #include <optional>
+#include <power.capnp.h>
+#include <power.rpc.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
 #include <ui/appearance.h>
+#include <ui/files/browser.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
+#include <ui/launcher/rows.h>
 #include <ui/paint.h>
 #include <unistd.h>
 #include <vector>
@@ -50,7 +56,8 @@
 // The Lock service: the lock screen, which takes the person's password, and setting that password
 // on the trusted path. The compositor keeps the session locked (Compositor.lock); this asks for the
 // password and unlocks it. The password is kept as the slots of the user volume's key area, which
-// wrap the person's key, sealed to the machine's TPM where it has one. See services/lock.md.
+// wrap the person's key, sealed to the machine's TPM where it has one. At boot, the lock screen is
+// also where the person chooses among several user volumes. See services/lock.md.
 namespace desktop::lock {
 namespace {
 
@@ -72,30 +79,47 @@ constexpr auto kTpmWait = std::chrono::seconds(10);
 // so.
 constexpr uint32_t kFewTries = 3;
 
-// The windows' widths and the room their parts take, in logical units, as Policy's sheets: a
-// captioned field is its caption, a gap and its box (library/ui/README.md). Each part is its height
-// before the text grows and the lines of text or controls in it, each of which grows with it.
+// A part of a window's column: its height before the text grows, and the lines of text or controls
+// in it, each of which grows with it.
 struct Part {
   uint32_t height;
   uint32_t lines = 1;
   constexpr Part operator*(uint32_t count) const { return {height * count, lines * count}; }
 };
-constexpr uint32_t kWidth = 360;
-constexpr uint32_t kPadding = 16;
-constexpr uint32_t kGap = 4;
+
+// How a window's column is spaced: the clear space inside its edges and between its parts.
+struct Spacing {
+  uint32_t padding;
+  uint32_t gap;
+};
+
+// The password sheet's width and the room its parts take, in logical units, as Policy's sheets: a
+// captioned field is its caption, a gap and its box (library/ui/README.md).
+constexpr uint32_t kSheetWidth = 360;
+constexpr Spacing kSheet{16, 4};
 constexpr Part kLine{18};
 constexpr Part kHeading{18};
 constexpr Part kButtons{22};
-constexpr Part kField{18 + kGap + 22, 2};
+constexpr Part kField{18 + kSheet.gap + 22, 2};
 
-// The height of a window whose column stacks `parts`, kGap apart, inside its padding, with each of
-// their lines `growth` taller.
-uint32_t stacked(float growth, std::initializer_list<Part> parts) {
-  uint32_t height = 2 * kPadding;
+// The lock screen's: as wide as a launcher while it lists volumes, and a sheet otherwise.
+constexpr uint32_t kVolumesWidth = 520;
+constexpr uint32_t kScreenWidth = 360;
+constexpr Spacing kScreen{12, 6};
+constexpr Part kEntry{22};
+constexpr Part kSeparator{static_cast<uint32_t>(ui::launcher::kSeparatorHeight), 0};
+constexpr Part kVolume{static_cast<uint32_t>(ui::launcher::kNotedRowHeight), 2};
+
+// How many volumes the lock screen shows at once; the list scrolls past it.
+constexpr size_t kMostVolumes = 6;
+
+// The height of a window whose column stacks `parts`, with each of their lines `growth` taller.
+uint32_t stacked(float growth, Spacing spacing, std::initializer_list<Part> parts) {
+  uint32_t height = 2 * spacing.padding;
   for (auto part : parts) {
     height += part.height + part.lines * static_cast<uint32_t>(growth);
   }
-  return height + kGap * static_cast<uint32_t>(parts.size() > 1 ? parts.size() - 1 : 0);
+  return height + spacing.gap * static_cast<uint32_t>(parts.size() > 1 ? parts.size() - 1 : 0);
 }
 
 constexpr std::string_view kPowerScope = "power";
@@ -125,7 +149,7 @@ struct Look {
   float growth() { return open() ? fonts.growth() : 0; }
 };
 
-// The edge both windows draw, having no frame, as Policy's sheets do.
+// The edge the password sheet draws, having no frame, as Policy's sheets do.
 void drawEdge(SkCanvas &canvas, const ui::Colors &colors) {
   auto width = static_cast<float>(canvas.imageInfo().width());
   auto height = static_cast<float>(canvas.imageInfo().height());
@@ -138,30 +162,84 @@ void drawEdge(SkCanvas &canvas, const ui::Colors &colors) {
   canvas.drawRect(SkRect::MakeLTRB(1.5f, 1.5f, width - 1.5f, height - 1.5f), paint);
 }
 
+// A volume the person may start the session with, as Vfs.userVolumes lists it.
+struct Volume {
+  std::string target;
+  std::string label;
+
+  // What tells it from another with the same label: its disk, its size and whether it is encrypted.
+  std::string note;
+  bool locked = false;
+  bool suggested = false;
+
+  // The person's record on it, its key area, empty if it has none.
+  std::vector<uint8_t> record;
+
+  // Whether a password starts it: one it is locked under, or for a volume in the clear, the one the
+  // key store on it is encrypted under.
+  bool asks() const { return locked || hasPassword(record); }
+};
+
+// What a volume's row says below its label.
+std::string describe(const ::UserVolume::Reader &volume) {
+  std::string note = volume.getModel().cStr();
+  std::string medium = volume.getMedium().cStr();
+  auto add = [&note](const std::string &part) {
+    if (!part.empty()) {
+      note += (note.empty() ? "" : ", ") + part;
+    }
+  };
+  if (note.empty() && ((medium == "USB") || (medium == "Virtual"))) {
+    add(medium + " disk");
+  } else if (note.empty() || (medium == "USB")) {
+    add(medium);
+  }
+  add(ui::files::formatSize(volume.getSize(), locale::Locale::system()));
+  if (volume.getLocked()) {
+    add("encrypted");
+  }
+  if (volume.getBooted() && (medium != "RAM disk")) {
+    add("system disk");
+  }
+  return note;
+}
+
 // A window of one of the forms below: shown, answered through `submit`, and closed with finish().
 class Form {
 public:
-  Form(base::Executor &executor, Look &look, std::function<ui::Element()> view)
+  // `colors` is what it is drawn in, the owner's, and `edged` rules an edge around it.
+  Form(base::Executor &executor, Look &look, std::function<ui::Element()> view,
+       const ui::Colors &colors, uint32_t padding, bool edged)
       : look_(look), waiters_(executor), host(executor, std::move(view), look.fonts, look.pictures,
-                                              look.appearance.current().colors, options()) {}
+                                              colors, options(padding, edged)) {}
   virtual ~Form() = default;
   Form(const Form &) = delete;
   Form &operator=(const Form &) = delete;
 
-  // Opens the window as `role` at `height` and focuses `focus`. False if it could not be shown.
-  base::Async<bool> show(const char *title, window::Role role, uint32_t height, const char *focus) {
+  // Its size, for what it shows now.
+  virtual uint32_t width() const = 0;
+  virtual uint32_t height() const = 0;
+
+  // Opens the window as `role` and focuses `focus`. False if it could not be shown.
+  base::Async<bool> show(const char *title, window::Role role, const char *focus) {
     if (!look_.open() || !co_await host.window().open(title, role)) {
       co_return false;
     }
-    co_await host.window().setSize(kWidth, height);
+    co_await host.window().setSize(width(), height());
     if (!host.start()) {
       co_return false;
     }
-    if (const auto *found = host.tree().find(focus)) {
+    this->focus(focus);
+    co_return true;
+  }
+
+  // Puts the keyboard in the control `key`, as what it shows now declares it.
+  void focus(const char *key) {
+    host.invalidate();
+    if (const auto *found = host.tree().find(key)) {
       host.tree().focusOn(found->id);
     }
     host.invalidate();
-    co_return true;
   }
 
   // Waits until finish().
@@ -181,8 +259,8 @@ public:
   }
 
   // show(), wait() and close().
-  base::Async<bool> run(const char *title, window::Role role, uint32_t height, const char *focus) {
-    auto shown = co_await show(title, role, height, focus);
+  base::Async<bool> run(const char *title, window::Role role, const char *focus) {
+    auto shown = co_await show(title, role, focus);
     if (shown) {
       co_await wait();
     }
@@ -201,27 +279,27 @@ public:
 protected:
   // How much each line of the window grows with the text.
   float lineGrowth() const { return look_.growth(); }
-  virtual void escaped() {}
+
+  // A key pressed or repeating, before the window's controls see it. True if it took it.
+  virtual bool pressed(::Key key) = 0;
 
 private:
-  ui::WindowHost::Options options() {
+  ui::WindowHost::Options options(uint32_t padding, bool edged) {
     ui::WindowHost::Options options;
     options.name = "lock";
-    options.padding = kPadding;
+    options.padding = static_cast<float>(padding);
     // Only the person may answer.
     options.automation = false;
     options.intercept = [this](const window::Event &event) {
-      if ((event.kind == window::Input::kKey) &&
-          (event.key == static_cast<uint16_t>(::Key::ESCAPE)) &&
-          (event.keyAction == static_cast<uint8_t>(::KeyAction::PRESS))) {
-        escaped();
-        return true;
-      }
-      return false;
+      return (event.kind == window::Input::kKey) &&
+             (event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE)) &&
+             pressed(static_cast<::Key>(event.key));
     };
-    options.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
-      drawEdge(canvas, look_.appearance.current().colors);
-    };
+    if (edged) {
+      options.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
+        drawEdge(canvas, look_.appearance.current().colors);
+      };
+    }
     options.ended = [this](ui::WindowHost::End) { finish(); };
     return options;
   }
@@ -237,35 +315,61 @@ public:
 
 class Lock;
 
-// The lock screen, in the compositor's lock window, which shows only while the session is locked.
-//
-// At boot, while the user volume is locked, it asks for the password of `volume`, that volume's
-// label, which unlocks the volume as well as the session. Either way the recovery key may be typed
-// in place of the password.
-class LockScreen : public Form {
-public:
-  LockScreen(base::Executor &executor, Look &look, Lock &lock, bool password, std::string volume)
-      : Form(executor, look, [this] { return view(); }), lock_(lock), password_(password),
-        volume_(std::move(volume)) {}
+// The lock screen's palette, which its window is drawn in for as long as it is shown.
+struct ScreenColors {
+  ui::Colors screenColors;
+};
 
-  uint32_t height() const {
-    auto growth = lineGrowth();
-    return password_ ? stacked(growth, {kHeading, kLine, kField, kLine, kButtons})
-                     : stacked(growth, {kHeading, kLine, kLine, kButtons});
-  }
+// The lock screen, in the compositor's lock window, which shows only while the session is locked.
+// It is drawn as the desktop's other surfaces are (library/ui/style.md#hud-surfaces).
+//
+// `booting`, while the boot waits for the user volume, it lists the volumes there are to start the
+// session with, and starts it with the one chosen: at once, or with its password, which unlocks one
+// that is encrypted. Otherwise it asks for the password of the session's. Either way the recovery
+// key may be typed in place of the password.
+class LockScreen : private ScreenColors, public Form {
+public:
+  LockScreen(base::Executor &executor, Look &look, Lock &lock, bool booting);
+
+  bool booting() const { return booting_; }
+  uint32_t width() const override { return booting_ ? kVolumesWidth : kScreenWidth; }
+  uint32_t height() const override;
 
   void tell(std::string message) {
     message_ = std::move(message);
     host.invalidate();
   }
 
+  // The volumes there are to choose from changed.
+  void volumesChanged();
+
+protected:
+  bool pressed(::Key key) override;
+
 private:
   ui::Element view();
+  ui::Element volumeList();
+  ui::Element entry();
+
+  // The volume chosen, or none without one or while the session is locked.
+  const Volume *chosen() const;
+  bool asks() const;
+  void choose(const std::string &target);
+  void forget();
   void attempt();
+  bool scroll(float distance);
+
+  // Puts the keyboard where the lock screen is answered: the password, or the button without one.
+  void focusEntry() { focus(asks() ? "password" : "unlock"); }
+
+  // Starts at the suggested volume when the one chosen is not there.
+  void settle();
 
   Lock &lock_;
-  bool password_;
-  std::string volume_;
+  bool booting_;
+  std::string chosen_;
+  size_t first_ = 0;
+  float scrolled_ = 0;
   bool recovery_ = false;
   ui::State<std::string> typed_{std::string()};
   std::string message_;
@@ -280,8 +384,10 @@ public:
   enum class Purpose { kPassword, kEncrypt, kDecrypt, kRekey, kReset };
 
   PasswordSheet(base::Executor &executor, Look &look, Purpose purpose, bool current)
-      : Form(executor, look, [this] { return view(); }), purpose_(purpose), current_(current),
-        waiters_(executor) {}
+      : Form(
+            executor, look, [this] { return view(); }, look.appearance.current().colors,
+            kSheet.padding, true),
+        purpose_(purpose), current_(current), waiters_(executor) {}
 
   // Whether it asks for a new password: to set, change or reset one, or to encrypt with none set.
   bool choosing() const {
@@ -305,16 +411,18 @@ public:
   }
 
   // The recovery key's introduction wraps to three lines at this width.
-  uint32_t height() const {
+  uint32_t width() const override { return kSheetWidth; }
+  uint32_t height() const override {
     auto growth = lineGrowth();
     if (!recovery_.empty()) {
-      return stacked(growth, {kHeading, kLine * 3, kLine, kButtons});
+      return stacked(growth, kSheet, {kHeading, kLine * 3, kLine, kButtons});
     }
     if (!choosing()) {
-      return stacked(growth, {kHeading, kLine, kField, kLine, kButtons});
+      return stacked(growth, kSheet, {kHeading, kLine, kField, kLine, kButtons});
     }
-    return current_ ? stacked(growth, {kHeading, kLine, kField, kField, kField, kLine, kButtons})
-                    : stacked(growth, {kHeading, kLine, kField, kField, kLine, kButtons});
+    return current_
+               ? stacked(growth, kSheet, {kHeading, kLine, kField, kField, kField, kLine, kButtons})
+               : stacked(growth, kSheet, {kHeading, kLine, kField, kField, kLine, kButtons});
   }
 
   // The next thing the person did.
@@ -351,7 +459,13 @@ public:
   }
 
 protected:
-  void escaped() override { answer(Answer::kCanceled); }
+  bool pressed(::Key key) override {
+    if (key != ::Key::ESCAPE) {
+      return false;
+    }
+    answer(Answer::kCanceled);
+    return true;
+  }
 
 private:
   ui::Element view();
@@ -373,7 +487,8 @@ private:
 
 class Lock {
 public:
-  explicit Lock(base::Executor &executor) : executor_(executor), personKnown_(executor) {}
+  explicit Lock(base::Executor &executor)
+      : executor_(executor), volumesRead_(executor), personKnown_(executor) {}
 
   // Connects to the compositor and the namespace, and follows the session's lock and idle time.
   base::Task start();
@@ -391,9 +506,18 @@ public:
   base::Async<SystemCallError> storeKey(Secret &into);
 
   // Unlocks with what was typed at the lock screen, the password or with `recovery` the recovery
-  // key, which opens the person's record: the user volume first, at boot, then the session. With
-  // no password set, anything unlocks the session.
-  void attempt(std::string typed, bool recovery);
+  // key, which opens the person's record: at boot, starting the session with the volume mounted at
+  // `target`, and otherwise, with `target` empty, the session. With no password set, anything does.
+  void attempt(std::string target, std::string typed, bool recovery);
+
+  // The volumes the boot may go on with, while it waits for one.
+  const std::vector<Volume> &volumes() const { return volumes_; }
+
+  // Whether the session takes a password.
+  bool sessionAsks() const { return hasPassword(record_); }
+
+  // Shuts the machine down, or restarts it, as a button of the lock screen asks.
+  void stopMachine(bool restarting);
 
 private:
   // The person's key from `record` and `typed`, the password: Argon2id, then for a slot sealed to
@@ -437,16 +561,23 @@ private:
   base::Task followLocked();
   base::Task followIdle();
   base::Task showScreen();
-  base::Task tryUnlock(std::string typed, bool recovery);
+  base::Task tryUnlock(std::string target, std::string typed, bool recovery);
+  base::Task tryStop(bool restarting);
+  void tell(std::string message);
+
+  // Follows Vfs.userVolumes, and reads it once: what it answers after `seen`.
+  base::Task followVolumes();
+  base::Async<bool> readVolumes(uint32_t seen);
+
+  // Makes `volume` the user volume, unlocking it with the keys `wrapping` opens in its record if it
+  // is locked. False, with `why` for the person, if the boot still waits for one after.
+  base::Async<bool> startWith(Volume volume, const Secret &wrapping, std::string &why);
 
   // Follows a conversion of the user volume until it finishes, asking every ten seconds, and then
   // drops the key area's slots of the generations it left, as it does at once for one finished
   // already. One at a time.
   base::Task followConversion();
   bool following_ = false;
-
-  // The user volume, if it is locked, by its mount point and label, which unlocking at boot opens.
-  base::Async<bool> findLockedUser();
 
   // The user volume's mount point, from /User, or empty without one.
   std::string userTarget() const;
@@ -470,11 +601,18 @@ private:
   std::unique_ptr<LockScreen> screen_;
   bool showing_ = false;
 
-  // The person's record as the lock screen read it, and at boot the locked user volume it is on.
+  // The session's record as the lock screen read it.
   std::vector<uint8_t> record_;
-  std::string volumeTarget_;
-  std::string volumeLabel_;
   bool attempting_ = false;
+  bool stopping_ = false;
+
+  // Vfs.userVolumes as it last answered: whether the boot waits for the user volume, the volumes it
+  // may go on with, and the generation, zero before the first answer. Notified as it is read.
+  bool waiting_ = false;
+  std::vector<Volume> volumes_;
+  uint32_t volumesSeen_ = 0;
+  bool volumesKnown_ = false;
+  base::Waiters volumesRead_;
 
   // Wrong passwords since the last right one, and when the next is taken.
   unsigned wrong_ = 0;
@@ -497,53 +635,241 @@ private:
   bool settingPassword_ = false;
 
   // The person's key, once a password or recovery key typed here has opened the record, or a first
-  // password made it, and storeKey's callers waiting for it, and for start() to reach the
-  // namespace.
+  // password made it, and storeKey's callers waiting for it, for start() to reach the namespace,
+  // and for the boot to have its user volume.
   void remember(const Secret &wrapping);
   Secret person_;
   base::Waiters personKnown_;
 };
 
+LockScreen::LockScreen(base::Executor &executor, Look &look, Lock &lock, bool booting)
+    : ScreenColors{ui::hudColors(look.appearance.current().colors, ui::HudSurface::Popup)},
+      Form(
+          executor, look, [this] { return view(); }, screenColors, kScreen.padding, false),
+      lock_(lock), booting_(booting) {
+  settle();
+}
+
+uint32_t LockScreen::height() const {
+  auto growth = lineGrowth();
+  if (!booting_) {
+    return asks() ? stacked(growth, kScreen, {kHeading, kEntry, kLine, kSeparator, kButtons})
+                  : stacked(growth, kScreen, {kHeading, kEntry, kSeparator, kButtons});
+  }
+  auto rows = std::clamp<size_t>(lock_.volumes().size(), 1, kMostVolumes);
+  return stacked(
+      growth, kScreen,
+      {kHeading, kVolume * static_cast<uint32_t>(rows), kEntry, kLine, kSeparator, kButtons});
+}
+
+const Volume *LockScreen::chosen() const {
+  for (const auto &volume : lock_.volumes()) {
+    if (booting_ && (volume.target == chosen_)) {
+      return &volume;
+    }
+  }
+  return nullptr;
+}
+
+bool LockScreen::asks() const {
+  const auto *volume = chosen();
+  return booting_ ? (volume && volume->asks()) : lock_.sessionAsks();
+}
+
+void LockScreen::settle() {
+  if (!booting_ || chosen()) {
+    return;
+  }
+  forget();
+  chosen_.clear();
+  for (const auto &volume : lock_.volumes()) {
+    if (chosen_.empty() || volume.suggested) {
+      chosen_ = volume.target;
+    }
+  }
+}
+
+void LockScreen::volumesChanged() {
+  auto before = chosen_;
+  settle();
+  if (chosen_ != before) {
+    focusEntry();
+  }
+  host.perform([this] { return host.window().setSize(width(), height()); });
+  host.invalidate();
+}
+
+void LockScreen::forget() {
+  auto typed = typed_.get();
+  std::fill(typed.begin(), typed.end(), '\0');
+  typed_.set({});
+  recovery_ = false;
+  message_.clear();
+}
+
+void LockScreen::choose(const std::string &target) {
+  if (target != chosen_) {
+    forget();
+    chosen_ = target;
+  }
+  focusEntry();
+}
+
+bool LockScreen::pressed(::Key key) {
+  if (key == ::Key::ESCAPE) {
+    return true;
+  }
+  const auto &volumes = lock_.volumes();
+  if (!booting_ || volumes.empty() || ((key != ::Key::UP) && (key != ::Key::DOWN))) {
+    return false;
+  }
+  size_t at = 0;
+  while ((at + 1 < volumes.size()) && (volumes[at].target != chosen_)) {
+    ++at;
+  }
+  if (key == ::Key::DOWN) {
+    at = std::min(at + 1, volumes.size() - 1);
+  } else if (at > 0) {
+    --at;
+  }
+  if (at < first_) {
+    first_ = at;
+  } else if (at >= first_ + kMostVolumes) {
+    first_ = at + 1 - kMostVolumes;
+  }
+  choose(volumes[at].target);
+  return true;
+}
+
+// The wheel moves the list by whole rows, keeping what is left of one for the next turn.
+bool LockScreen::scroll(float distance) {
+  auto count = lock_.volumes().size();
+  if (count <= kMostVolumes) {
+    return false;
+  }
+  auto height = ui::launcher::kNotedRowHeight + 2 * lineGrowth();
+  scrolled_ += distance;
+  auto rows = std::trunc(scrolled_ / height);
+  scrolled_ -= rows * height;
+  auto first =
+      std::clamp(static_cast<float>(first_) + rows, 0.0f, static_cast<float>(count - kMostVolumes));
+  auto moved = static_cast<size_t>(first) != first_;
+  first_ = static_cast<size_t>(first);
+  return moved;
+}
+
+ui::Element LockScreen::volumeList() {
+  const auto &volumes = lock_.volumes();
+  auto height = ui::launcher::kNotedRowHeight + 2 * lineGrowth();
+  first_ = std::min(first_, volumes.size() - std::min(volumes.size(), kMostVolumes));
+  auto wheel = [this](float distance) { return scroll(distance); };
+  std::vector<ui::Element> rows;
+  for (auto index = first_; index < std::min(volumes.size(), first_ + kMostVolumes); ++index) {
+    const auto &volume = volumes[index];
+    ui::launcher::Look look;
+    look.name = volume.label.empty() ? volume.target : volume.label;
+    look.note = volume.note;
+    look.picture = ui::launcher::Picture::kDisk;
+    look.selected = volume.target == chosen_;
+
+    // Starts the session with it at once, or asks for its password.
+    rows.push_back(ui::launcher::row("volume-" + std::to_string(index), std::move(look),
+                                     {lifetime.token(),
+                                      [this, target = volume.target] {
+                                        choose(target);
+                                        if (!asks()) {
+                                          attempt();
+                                        }
+                                      }},
+                                     wheel, height));
+  }
+  if (rows.empty()) {
+    auto none = ui::label("none", "No user volume is attached.", ui::LabelStyle::Secondary);
+    none.height = height;
+    rows.push_back(std::move(none));
+  }
+  auto list = ui::column("rows", std::move(rows), {.gap = 0});
+  list.width = ui::fill();
+  std::vector<ui::Element> across;
+  across.push_back(std::move(list));
+  if (volumes.size() > kMostVolumes) {
+    across.push_back(ui::launcher::scrollBar(
+        "scroll",
+        {static_cast<float>(volumes.size()) * height, static_cast<float>(kMostVolumes) * height,
+         static_cast<float>(first_) * height},
+        [this, height](float offset) {
+          first_ = static_cast<size_t>(std::lround(offset / height));
+          host.invalidate();
+        },
+        wheel));
+  }
+  return ui::row("volumes", std::move(across));
+}
+
+// The password and the button that answers it, or the button alone where there is none to type,
+// which leaves its place to the message while the session is locked.
+ui::Element LockScreen::entry() {
+  std::vector<ui::Element> across;
+  if (asks()) {
+    auto field = ui::field("password", recovery_ ? "Recovery key" : "Password", typed_.bind(),
+                           {.compact = true, .secret = !recovery_});
+    field.width = ui::fill();
+    across.push_back(std::move(field));
+  } else {
+    auto message =
+        ui::label("message", booting_ ? std::string() : message_, ui::LabelStyle::Secondary);
+    message.width = ui::fill();
+    across.push_back(std::move(message));
+  }
+  across.push_back(ui::defaultButton("unlock", (booting_ && !asks()) ? "Start" : "Unlock",
+                                     {lifetime.token(), [this] { attempt(); }},
+                                     !booting_ || chosen()));
+  return ui::row("entry", std::move(across), {.gap = static_cast<float>(kScreen.gap)});
+}
+
 ui::Element LockScreen::view() {
   std::vector<ui::Element> rows;
-  auto booting = !volume_.empty();
   rows.push_back(
-      ui::label("title", booting ? "Unlock " + volume_ : "Locked", ui::LabelStyle::Heading));
-  rows.push_back(ui::label("introduction",
-                           !password_  ? "No password is set. Press Enter to unlock the session."
-                           : recovery_ ? "Type your recovery key."
-                           : booting   ? "Type your password to unlock your files."
-                                       : "Type your password to unlock the session."));
-  if (password_) {
-    rows.push_back(ui::field("password", recovery_ ? "Recovery key" : "Password", typed_.bind(),
-                             {.secret = !recovery_}));
+      ui::label("title", (booting_ && (lock_.volumes().size() > 1)) ? "Choose a Volume" : "Locked",
+                ui::LabelStyle::Heading));
+  if (booting_) {
+    rows.push_back(volumeList());
   }
-  rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
-  std::vector<ui::Element> answer;
-  if (password_) {
-    answer.push_back(ui::button("recovery", recovery_ ? "Use the Password" : "Use the Recovery Key",
-                                {lifetime.token(), [this] {
-                                   recovery_ = !recovery_;
-                                   typed_.set({});
-                                   message_.clear();
-                                   if (const auto *field = host.tree().find("password")) {
-                                     host.tree().focusOn(field->id);
-                                   }
-                                   host.invalidate();
-                                 }}));
+  rows.push_back(entry());
+  if (booting_ || asks()) {
+    rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
   }
-  answer.push_back(ui::spacer("gap"));
-  answer.push_back(
-      ui::defaultButton("unlock", "Unlock", {lifetime.token(), [this] { attempt(); }}));
-  rows.push_back(ui::row("answer", std::move(answer)));
-  return ui::column("screen", std::move(rows));
+  rows.push_back(ui::launcher::separator("rule", {}));
+
+  std::vector<ui::Element> below;
+  if (asks()) {
+    below.push_back(ui::button("recovery", recovery_ ? "Use the Password" : "Use the Recovery Key",
+                               {lifetime.token(), [this] {
+                                  auto recovery = !recovery_;
+                                  forget();
+                                  recovery_ = recovery;
+                                  focusEntry();
+                                }}));
+  }
+  below.push_back(ui::spacer("gap"));
+  below.push_back(ui::icon("restart", ui::Icon::Restart, "Restart",
+                           {lifetime.token(), [this] { lock_.stopMachine(true); }}));
+  below.push_back(ui::icon("shutdown", ui::Icon::Power, "Shut Down",
+                           {lifetime.token(), [this] { lock_.stopMachine(false); }}));
+  rows.push_back(ui::row("below", std::move(below)));
+  return ui::column("screen", std::move(rows), {.gap = static_cast<float>(kScreen.gap)});
 }
 
 void LockScreen::attempt() {
+  if (booting_ && !chosen()) {
+    return;
+  }
   auto typed = typed_.get();
-  typed_.set({});
+  auto recovery = recovery_;
+  forget();
+  recovery_ = recovery;
   host.invalidate();
-  lock_.attempt(std::move(typed), recovery_);
+  lock_.attempt(booting_ ? chosen_ : std::string(), std::move(typed), recovery);
 }
 
 ui::Element PasswordSheet::view() {
@@ -638,31 +964,61 @@ base::Task Lock::start() {
   executor_.spawn(followLocked());
   executor_.spawn(followIdle());
 
-  // At boot an encrypted user volume holds the session back until its password is typed here. One
-  // in the clear with a password set lets the session start, covered, until it is: the person's key
-  // it opens is what the key store is encrypted under.
-  if (co_await findLockedUser()) {
-    base::logInfo("Asking for the password of %s before the session starts.", volumeLabel_.c_str());
+  // At boot the session waits for the person while there are several user volumes to choose from or
+  // the one there is is encrypted. One in the clear with a password set lets the session start,
+  // covered, until it is typed: the person's key it opens is what the key store is encrypted under.
+  (void)co_await readVolumes(0);
+  if (waiting_) {
+    base::logInfo("%s before the session starts.",
+                  (volumes_.size() > 1) ? "Asking for the user volume" : "Asking for the password");
     (void)co_await lockNow();
   } else if (hasPassword(co_await readRecord(userTarget()))) {
     base::logInfo("Asking for the password before the session starts.");
     (void)co_await lockNow();
   }
+  executor_.spawn(followVolumes());
 }
 
-base::Async<bool> Lock::findLockedUser() {
-  volumeTarget_.clear();
-  volumeLabel_.clear();
-  auto mounts = co_await vfs_->mountsRequest().send();
-  if (mounts.ok()) {
-    for (auto mount : mounts.results().getMounts()) {
-      if (mount.getUser() && mount.getLocked()) {
-        volumeTarget_ = mount.getTarget().cStr();
-        volumeLabel_ = mount.getLabel().cStr();
-      }
+base::Task Lock::followVolumes() {
+  while (co_await readVolumes(volumesSeen_)) {
+  }
+}
+
+base::Async<bool> Lock::readVolumes(uint32_t seen) {
+  auto request = vfs_->userVolumesRequest();
+  request.setSeen(seen);
+  auto answered = co_await request.send();
+  auto waiting = false;
+  uint32_t generation = volumesSeen_;
+  std::vector<Volume> volumes;
+  if (answered.ok()) {
+    auto results = answered.results();
+    waiting = results.getWaiting();
+    generation = results.getGeneration();
+    for (auto listed : results.getVolumes()) {
+      Volume volume{listed.getTarget().cStr(), listed.getLabel().cStr(), describe(listed),
+                    listed.getLocked(),        listed.getSuggested(),    {}};
+      volume.record = co_await readRecord(volume.target);
+      volumes.push_back(std::move(volume));
+    }
+  } else {
+    base::logError("Asking for the user volumes failed with %ld.",
+                   static_cast<long>(answered.status()));
+  }
+
+  // Unless a later answer was read while this one's records were.
+  if (generation >= volumesSeen_) {
+    waiting_ = waiting;
+    volumes_ = std::move(volumes);
+    volumesSeen_ = generation;
+    if (screen_ && screen_->booting() && !attempting_) {
+      waiting_ ? screen_->volumesChanged() : screen_->finish();
     }
   }
-  co_return !volumeTarget_.empty();
+  volumesKnown_ = true;
+  volumesRead_.notify();
+  personKnown_.notify();
+  co_return answered.ok();
 }
 
 base::Task Lock::followLocked() {
@@ -688,12 +1044,12 @@ base::Task Lock::followLocked() {
 
 base::Task Lock::showScreen() {
   showing_ = true;
-  auto booting = co_await findLockedUser();
-  record_ = co_await readRecord(booting ? volumeTarget_ : userTarget());
-  screen_ = std::make_unique<LockScreen>(executor_, look_, *this, booting || hasPassword(record_),
-                                         booting ? volumeLabel_ : std::string());
-  auto shown = !locked_ ||
-               co_await screen_->run("Locked", window::Role::kLock, screen_->height(), "password");
+  while (!volumesKnown_) {
+    co_await volumesRead_;
+  }
+  record_ = co_await readRecord(userTarget());
+  screen_ = std::make_unique<LockScreen>(executor_, look_, *this, waiting_);
+  auto shown = !locked_ || co_await screen_->run("Locked", window::Role::kLock, "password");
   if (!shown) {
     base::logWarning("The lock screen could not be shown; the session stays covered until it is "
                      "locked again.");
@@ -702,109 +1058,179 @@ base::Task Lock::showScreen() {
   record_.clear();
   showing_ = false;
 
-  // Locked again while the last screen closed.
+  // Locked again while the last screen closed, or the boot no longer waits for what it showed.
   if (shown && locked_ && !coveredForSleep_) {
     executor_.spawn(showScreen());
   }
 }
 
-void Lock::attempt(std::string typed, bool recovery) {
+void Lock::tell(std::string message) {
+  if (screen_) {
+    screen_->tell(std::move(message));
+  }
+}
+
+void Lock::stopMachine(bool restarting) {
+  if (!std::exchange(stopping_, true)) {
+    executor_.spawn(tryStop(restarting));
+  }
+}
+
+base::Task Lock::tryStop(bool restarting) {
+  tell(restarting ? "Restarting..." : "Shutting down...");
+  auto opened = co_await base::openService(executor_, "power");
+  auto status = opened.status();
+  if (opened.ok()) {
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Power::kInterfaceId);
+    rpc::Power::Client power(transport);
+    transport.start();
+
+    // Answered only if the machine does not stop.
+    constexpr const char *kReason = "requested from the lock screen";
+    if (restarting) {
+      auto request = power.restartRequest();
+      request.setReason(kReason);
+      status = (co_await request.send()).status();
+    } else {
+      auto request = power.shutdownRequest();
+      request.setReason(kReason);
+      status = (co_await request.send()).status();
+    }
+    transport.close();
+  }
+  base::logError("%s failed (%ld).", restarting ? "Restart" : "Shutdown",
+                 static_cast<long>(status));
+  stopping_ = false;
+  tell(restarting ? "Could not restart." : "Could not shut down.");
+}
+
+void Lock::attempt(std::string target, std::string typed, bool recovery) {
   if (attempting_) {
     return;
   }
   attempting_ = true;
-  executor_.spawn(tryUnlock(std::move(typed), recovery));
+  executor_.spawn(tryUnlock(std::move(target), std::move(typed), recovery));
 }
 
-base::Task Lock::tryUnlock(std::string typed, bool recovery) {
-  auto tell = [this](std::string message) {
-    if (screen_) {
-      screen_->tell(std::move(message));
+base::Task Lock::tryUnlock(std::string target, std::string typed, bool recovery) {
+  // A copy, since the volumes may change meanwhile.
+  std::optional<Volume> volume;
+  for (const auto &offered : volumes_) {
+    if (!target.empty() && (offered.target == target)) {
+      volume = offered;
     }
-  };
-  auto booting = !volumeTarget_.empty();
-  auto target = booting ? volumeTarget_ : userTarget();
+  }
+  auto record = volume ? volume->record : record_;
+  auto asks = volume ? volume->asks() : hasPassword(record);
   auto now = clockNow(Clock::kMonotonic);
-  if (now < retryAt_) {
-    tell("Wait " + std::to_string((retryAt_ - now + 999'999) / 1'000'000) +
-         " s before trying again.");
-  } else if (!booting && !hasPassword(record_)) {
-    (void)co_await compositor_->unlockRequest().send();
-  } else {
-    Secret wrapping;
-    Stretched stretched;
-    std::string why;
-    auto opened = Opened::kFailed;
+  Secret wrapping;
+  Stretched stretched;
+  std::string why;
+  auto opened = Opened::kOpened;
+  if (!target.empty() && !volume) {
+    opened = Opened::kFailed;
+    why = "That volume is gone.";
+  } else if (asks && (now < retryAt_)) {
+    opened = Opened::kFailed;
+    why = "Wait " + std::to_string((retryAt_ - now + 999'999) / 1'000'000) +
+          " s before trying again.";
+  } else if (asks) {
     if (recovery) {
-      opened = openRecovery(record_, typed, wrapping);
-    } else if (booting) {
-      opened = co_await openWithPassword(record_, typed, wrapping, stretched, why);
+      opened = openRecovery(record, typed, wrapping);
+    } else if (volume) {
+      opened = co_await openWithPassword(record, typed, wrapping, stretched, why);
     } else {
-      opened = co_await checkCurrent(record_, typed, wrapping, why);
+      opened = co_await checkCurrent(record, typed, wrapping, why);
     }
-    std::fill(typed.begin(), typed.end(), '\0');
     if (opened == Opened::kRefused) {
       auto backoff = std::min(kMostBackoff, kFirstBackoff << std::min(wrong_, 5u));
       ++wrong_;
       retryAt_ = clockNow(Clock::kMonotonic) + backoff;
-      tell(!why.empty() ? why
-           : recovery   ? "That is not the recovery key."
-                        : "That is not the password.");
+      if (why.empty()) {
+        why = recovery ? "That is not the recovery key." : "That is not the password.";
+      }
     } else if (opened != Opened::kOpened) {
       base::logError("The person's record could not be opened (%d); the session stays locked.",
                      static_cast<int>(opened));
-      tell(why.empty() ? "The password could not be checked." : why);
+      if (why.empty()) {
+        why = "The password could not be checked.";
+      }
     } else {
       wrong_ = 0;
+    }
+  }
+  std::fill(typed.begin(), typed.end(), '\0');
+
+  // At boot, the user volume, then the session.
+  auto unlocked =
+      (opened == Opened::kOpened) && (!volume || co_await startWith(*volume, wrapping, why));
+  if (unlocked) {
+    if (asks) {
       remember(wrapping);
       if (stretched.key.size()) {
         keepCheck(stretched);
       }
-      auto unlocked = true;
+    }
+    auto answered = co_await compositor_->unlockRequest().send();
+    if (!answered.ok()) {
+      base::logError("Unlocking the session failed with %ld.",
+                     static_cast<long>(answered.status()));
+    }
 
-      // At boot, the user volume's keys, oldest generation first, then the session.
-      if (booting) {
-        std::vector<VolumeKey> keys;
-        unlocked = (volumeKeys(record_, wrapping, keys) == Opened::kOpened) && !keys.empty();
-        for (const auto &key : keys) {
-          auto request = vfs_->unlockRequest();
-          request.setTarget(volumeTarget_.c_str());
-          request.setGeneration(key.generation);
-          request.setKey(capnp::Data::Reader(key.key.data(), key.key.size()));
-          auto answered = co_await request.send();
-          if (!answered.ok()) {
-            base::logError("%s did not take its key (%ld).", volumeTarget_.c_str(),
-                           static_cast<long>(answered.status()));
-            unlocked = false;
-            break;
-          }
-        }
-        if (!unlocked) {
-          tell("Your files could not be unlocked.");
-        } else {
-          base::logInfo("%s is unlocked.", volumeLabel_.c_str());
-          volumeTarget_.clear();
-          executor_.spawn(followConversion());
-        }
-      }
-      if (unlocked) {
-        auto answered = co_await compositor_->unlockRequest().send();
-        if (!answered.ok()) {
-          base::logError("Unlocking the session failed with %ld.",
-                         static_cast<long>(answered.status()));
-        }
-
-        // The recovery key stands in for a password forgotten or sealed to a TPM that no longer
-        // opens it, so another is asked for; a password the TPM did not seal is sealed now.
-        if (recovery) {
-          executor_.spawn(resetPassword());
-        } else if (stretched.key.size() && !stretched.sealed) {
-          executor_.spawn(sealToTpm(target, std::move(stretched)));
-        }
-      }
+    // The recovery key stands in for a password forgotten or sealed to a TPM that no longer opens
+    // it, so another is asked for; a password the TPM did not seal is sealed now.
+    if (recovery) {
+      executor_.spawn(resetPassword());
+    } else if (stretched.key.size() && !stretched.sealed) {
+      executor_.spawn(sealToTpm(volume ? volume->target : userTarget(), std::move(stretched)));
+    }
+  } else {
+    tell(why);
+    if (screen_ && screen_->booting()) {
+      // Volumes that came or went meanwhile.
+      waiting_ ? screen_->volumesChanged() : screen_->finish();
     }
   }
   attempting_ = false;
+}
+
+base::Async<bool> Lock::startWith(Volume volume, const Secret &wrapping, std::string &why) {
+  // The volume's keys, oldest generation first.
+  std::vector<VolumeKey> keys;
+  if (volume.locked &&
+      ((volumeKeys(volume.record, wrapping, keys) != Opened::kOpened) || keys.empty())) {
+    why = "Your files could not be unlocked.";
+    co_return false;
+  }
+
+  auto choosing = vfs_->chooseUserRequest();
+  choosing.setTarget(volume.target.c_str());
+  auto status = (co_await choosing.send()).status();
+  for (const auto &key : keys) {
+    if (status != SystemCallError::kSuccess) {
+      break;
+    }
+    auto request = vfs_->unlockRequest();
+    request.setTarget(volume.target.c_str());
+    request.setGeneration(key.generation);
+    request.setKey(capnp::Data::Reader(key.key.data(), key.key.size()));
+    status = (co_await request.send()).status();
+  }
+
+  // The boot goes on if the volume was unlocked but cannot be used and there is no other, with no
+  // user volume.
+  (void)co_await readVolumes(0);
+  if ((status != SystemCallError::kSuccess) || waiting_) {
+    base::logError("%s could not be made the user volume (%ld).", volume.target.c_str(),
+                   static_cast<long>(status));
+    why = volume.locked ? "Your files could not be unlocked." : "That volume could not be used.";
+    co_return false;
+  }
+  base::logInfo("The session starts with %s.", volume.target.c_str());
+  if (volume.locked) {
+    executor_.spawn(followConversion());
+  }
+  co_return true;
 }
 
 base::Async<Opened> Lock::openWithPassword(const std::vector<uint8_t> &record, std::string typed,
@@ -961,7 +1387,7 @@ base::Task Lock::resetPassword() {
   }
   settingPassword_ = true;
   PasswordSheet sheet(executor_, look_, PasswordSheet::Purpose::kReset, false);
-  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, sheet.height(), "chosen")) {
+  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, "chosen")) {
     while (co_await sheet.next() == PasswordSheet::Answer::kSubmitted) {
       auto chosen = sheet.chosen();
       sheet.clear();
@@ -1138,8 +1564,7 @@ base::Async<SystemCallError> Lock::setPassword() {
   auto had = hasPassword(record);
   PasswordSheet sheet(executor_, look_, PasswordSheet::Purpose::kPassword, had);
   auto status = SystemCallError::kBusy;
-  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, sheet.height(),
-                          had ? "current" : "chosen")) {
+  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, had ? "current" : "chosen")) {
     status = SystemCallError::kCanceled;
     for (;;) {
       auto answer = co_await sheet.next();
@@ -1196,7 +1621,7 @@ base::Async<SystemCallError> Lock::setPassword() {
       // Shown once, until Done.
       sheet.showRecovery(recovery);
       std::fill(recovery.begin(), recovery.end(), '\0');
-      co_await sheet.host.window().setSize(kWidth, sheet.height());
+      co_await sheet.host.window().setSize(sheet.width(), sheet.height());
     }
   }
   sheet.clear();
@@ -1242,8 +1667,7 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
                           : PasswordSheet::Purpose::kRekey,
                       had);
   auto status = SystemCallError::kBusy;
-  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, sheet.height(),
-                          had ? "current" : "chosen")) {
+  if (co_await sheet.show(sheet.title(), window::Role::kTrusted, had ? "current" : "chosen")) {
     status = SystemCallError::kCanceled;
     for (;;) {
       auto answer = co_await sheet.next();
@@ -1340,7 +1764,7 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
       // Shown once, until Done.
       sheet.showRecovery(recovery);
       std::fill(recovery.begin(), recovery.end(), '\0');
-      co_await sheet.host.window().setSize(kWidth, sheet.height());
+      co_await sheet.host.window().setSize(sheet.width(), sheet.height());
     }
   }
   sheet.clear();
@@ -1364,15 +1788,12 @@ base::Async<SystemCallError> Lock::storeKey(Secret &into) {
     co_await personKnown_;
   }
 
-  // Without a user volume there is no record, so no key, and nothing to wait for.
-  auto mounts = co_await vfs_->mountsRequest().send();
-  auto user = false;
-  if (mounts.ok()) {
-    for (auto mount : mounts.results().getMounts()) {
-      user = user || mount.getUser();
-    }
+  // Without a user volume, once none is waited for, there is no record, so no key, and nothing to
+  // wait for.
+  while (!volumesKnown_ || waiting_) {
+    co_await personKnown_;
   }
-  if (!user) {
+  if (userTarget().empty()) {
     co_return SystemCallError::kNotFound;
   }
 

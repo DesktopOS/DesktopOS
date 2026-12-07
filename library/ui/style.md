@@ -204,7 +204,8 @@ ownership and CPU behavior.
 
 The desktop's own surfaces are the one deliberate departure from the classic look: the panel and
 the menus, sliders and tooltips it opens, the launcher and the volume and brightness notifications,
-which are [HUD surfaces](../../services/windows.md#hud-surfaces), and windows' menus. They are dark,
+which are [HUD surfaces](../../services/windows.md#hud-surfaces), windows' menus, and the [lock
+screen](../../services/lock.md#the-lock-screen). They are dark,
 translucent and without frame or title bar, so they read as the desktop's own rather than an
 application's. Their colors are a scheme's `hud`: a background covering part of what is beneath,
 and opaque text, secondary text, search field, selection and rules. `ui::hudColors` makes their
@@ -213,11 +214,10 @@ palette for one of three kinds of surface:
 - **The bar** covers `hud.opacity` percent, 88 by default, and rules its own bottom edge. It
   sits over the wallpaper or a window's title bar, rarely over text.
 - **What opens over windows**, the launcher, the bar's menus and sliders, the key guide,
-  notifications and windows' menus, covers `hud.popupOpacity` percent, 95 by default, so the text
+  notifications, windows' menus and the lock screen, covers `hud.popupOpacity` percent, 95 by default, so the text
   of a window beneath does not ghost through its rows, and has a one-unit `hud.rule` outline
   (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws the outline around
   the window's edge, over what its tree draws.
-
 - **A panel within a window** ([`ui::hud`](README.md#layers)), as a film's controls are over the
   film, covers `hud.panelOpacity` percent, 75 by default, so more of the picture beneath shows
   through, and draws its own face and one-unit rule.
@@ -239,7 +239,9 @@ effect, and is not built.
 A [launcher](launcher.md), which is what the Shell's launcher and windows' menus are, is a compact
 search field over rows 26 tall, 6 below it. A row has a 16-unit picture 10 in from its left, its
 name 10 after that, and its detail and a menu's `›` right-aligned 10 in from its right; it is
-`selection` while selected and `latched` under the pointer. A toggle's picture is a 14-unit box or
+`selection` while selected and `latched` under the pointer. A row with a second line, as the lock
+screen's volumes have, is 42 tall, with the note below the name in the secondary text color. A
+toggle's picture is a 14-unit box or
 radio button in `hud.field` inside a one-unit `hud.secondaryText` rule, with the check or a 6-unit
 dot in the text color while it is on. A separator is a 9-unit row with a one-unit `latched` rule
 across it, 10 in from each side. Rows that do not fit have a scroll bar 6 wide, 4 to their right:

@@ -20,11 +20,22 @@
 namespace desktop::ui::launcher {
 
 // The picture at the start of a row.
-enum class Picture : uint8_t { kNone, kApplication, kLauncher, kPower, kWorkspaces, kClipboard };
+enum class Picture : uint8_t {
+  kNone,
+  kApplication,
+  kLauncher,
+  kPower,
+  kWorkspaces,
+  kClipboard,
+  kDisk,
+};
 
 struct Look {
   std::string name;
   std::string detail;
+
+  // A second line below the name, in the secondary text color, for a row kNotedRowHeight tall.
+  std::string note;
   Picture picture = Picture::kNone;
 
   // An application's own icon, drawn in place of the generic picture; see
@@ -45,9 +56,10 @@ struct Look {
   bool radio = false;
 };
 
-// The heights of a row, before the text grows, and of a separator, in logical units. A row grows
-// with the text (Tree::textGrowth).
+// The heights of a row, before the text grows, of one with a second line, and of a separator, in
+// logical units. A row grows with the text (Tree::textGrowth), for each of its lines.
 inline constexpr float kRowHeight = 26;
+inline constexpr float kNotedRowHeight = 42;
 inline constexpr float kSeparatorHeight = 9;
 
 class RowControl : public ui::Control {
@@ -77,7 +89,8 @@ public:
     return true;
   }
   ui::Size measure(const ui::Tree &tree, const ui::Node &, ui::Constraints) const override {
-    return {0, kRowHeight + tree.textGrowth()};
+    return {0, look_.note.empty() ? kRowHeight + tree.textGrowth()
+                                  : kNotedRowHeight + 2 * tree.textGrowth()};
   }
 
   std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
@@ -129,13 +142,22 @@ public:
     auto left = b.x + kInset + kPicture + kGap;
     p.canvas.clipRect(SkRect::MakeLTRB(left, b.y, std::max(left, right), b.y + b.height));
     auto name = look_.confirming ? look_.name + "?" : look_.name;
-    p.text(name, left, b.y, b.height, ink);
+    if (look_.note.empty()) {
+      p.text(name, left, b.y, b.height, ink);
+      return;
+    }
+    auto line = std::floor((b.height - 2 * kNoteInset) / 2);
+    p.text(name, left, b.y + kNoteInset, line, ink);
+    p.text(look_.note, left, b.y + kNoteInset + line, line, quiet);
   }
 
 private:
   static constexpr float kInset = 10;
   static constexpr float kPicture = 16;
   static constexpr float kGap = 10;
+
+  // Above the first of two lines and below the second.
+  static constexpr float kNoteInset = 3;
 
   std::string_view picture() const {
     switch (look_.picture) {
@@ -149,6 +171,8 @@ private:
       return icons::controls::kWorkspaces;
     case Picture::kClipboard:
       return icons::controls::kClipboard;
+    case Picture::kDisk:
+      return icons::controls::kDisk;
     case Picture::kNone:
       break;
     }

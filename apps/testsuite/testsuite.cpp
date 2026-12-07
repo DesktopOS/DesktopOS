@@ -34743,6 +34743,7 @@ int useCipher();
 int useKeySlots();
 int useTpm();
 int useLockedSession();
+int useUserVolumes();
 int measureCrypto();
 int useTimeZones();
 int useUnicodeLocale();
@@ -35747,6 +35748,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useLockedSession", useLockedSession)) {
+    return result;
+  }
+  if (auto result = runTest("useUserVolumes", useUserVolumes)) {
     return result;
   }
   if (auto result = runTest("useAutomation", useAutomation)) {

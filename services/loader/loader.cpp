@@ -1439,10 +1439,10 @@ public:
     co_return error;
   }
 
-  // Returns once the user volume the boot configuration names is not locked, which it is when it is
-  // encrypted, until the Lock service unlocks it: at once for one in the clear, without a user
-  // volume, or without a namespace to ask. See services/lock.md#unlocking-at-boot.
-  desktop::base::Async<bool> untilUserUnlocked() {
+  // Returns once the boot no longer waits for a person to choose or unlock the user volume at the
+  // lock screen: at once when one volume in the clear is it, when there is none, or without a
+  // namespace to ask. See services/lock.md#unlocking-at-boot.
+  desktop::base::Async<bool> untilUserVolume() {
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
     if (!service.valid()) {
@@ -1453,28 +1453,23 @@ public:
     desktop::rpc::Vfs::Client namespaces(transport);
     transport.start();
 
-    // Polled, since nothing announces a volume unlocking: a quarter of a second at most is added
-    // to a boot that has waited for a person to type.
-    constexpr auto kPoll = std::chrono::milliseconds(250);
-    auto timer = desktop::base::TimerRef::create();
-    auto said = false;
+    uint32_t seen = 0;
     for (;;) {
-      auto mounts = co_await namespaces.mountsRequest().send();
-      auto locked = false;
-      if (mounts.ok()) {
-        for (auto mount : mounts.results().getMounts()) {
-          locked = locked || (mount.getUser() && mount.getLocked());
-        }
-      }
-      if (!locked) {
+      auto request = namespaces.userVolumesRequest();
+      request.setSeen(seen);
+      auto users = co_await request.send();
+      if (!users.ok()) {
+        desktop::base::logError("Could not ask whether the user volume is ready: %ld.",
+                                static_cast<long>(users.status()));
         break;
       }
-      if (!std::exchange(said, true)) {
-        desktop::base::logInfo("The user volume is locked; the session starts once it is "
-                               "unlocked.");
+      if (!users.results().getWaiting()) {
+        break;
       }
-      timer.setAfter(kPoll);
-      co_await desktop::base::Awaitable(executor_, timer.handle());
+      if (seen == 0) {
+        desktop::base::logInfo("The session starts once the user volume is chosen or unlocked.");
+      }
+      seen = users.results().getGeneration();
     }
     transport.stop();
     co_return true;
@@ -1545,7 +1540,7 @@ public:
       }
 
       // The person's settings and files are on the user volume, so the session waits for it.
-      co_await untilUserUnlocked();
+      co_await untilUserVolume();
 
       // Asked again, since the path may be on the user volume just unlocked. The Logger then copies
       // what the kernel's ring still holds of the boot so far.

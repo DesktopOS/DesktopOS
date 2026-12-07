@@ -584,23 +584,33 @@ inline constexpr GuardedPath kGuarded[] = {{"/State/KeyAgent", "keys", true},
 // the machine starts. See services/files.md#boot-partitions.
 inline constexpr std::string_view kBootScope = "boot";
 
+// The guarded paths below `user`, where /User leads, that `scopes` do not reach, as the grants that
+// hide them or make them read only.
+inline std::vector<FileGrant> guards(std::string_view user,
+                                     const std::vector<std::string> &scopes) {
+  std::vector<FileGrant> grants;
+  for (const auto &guarded : kGuarded) {
+    if (std::find(scopes.begin(), scopes.end(), guarded.scope) == scopes.end()) {
+      grants.push_back({std::string(user) + std::string(guarded.path), false, guarded.hidden});
+    }
+  }
+  return grants;
+}
+
 // The whole namespace as the namespace serves it to a program holding `scopes` of `vfs`, given
 // `user`, where /User leads, or empty before the user volume is mounted: every path from the root,
 // as writable as each mount allows, with each guarded path the scopes do not reach missing or read
-// only. The whole view itself when they reach every one and kBootScope; without that scope it is
-// not, since the namespace keeps boot partitions read only in it as they come and go.
+// only. The whole view itself when they reach every one and kBootScope; otherwise it is not, even
+// before the user volume is mounted, since the namespace guards it and the boot partitions in the
+// view as they come and go.
 inline FileView guarded(std::string_view user, const std::vector<std::string> &scopes) {
-  auto holding = [&](std::string_view scope) {
-    return std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
-  };
   FileView view;
-  for (const auto &guarded : kGuarded) {
-    if (!user.empty() && !holding(guarded.scope)) {
-      view.grants.push_back({std::string(user) + std::string(guarded.path), false, guarded.hidden});
-    }
-  }
-  if (view.grants.empty() && holding(kBootScope)) {
+  auto reaching = std::find(scopes.begin(), scopes.end(), kBootScope) != scopes.end();
+  if (reaching && guards("/User", scopes).empty()) {
     return view;
+  }
+  if (!user.empty()) {
+    view.grants = guards(user, scopes);
   }
   view.full = false;
   view.grants.push_back({"/", true});

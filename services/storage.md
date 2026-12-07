@@ -1184,7 +1184,7 @@ trusted signing key or verified-boot chain in this implementation.
 A desktopfs volume made by `mkdesktopfs --encrypt` ([Formatting a
 partition](#formatting-a-partition)), or by the host writer's `--encrypt`, is encrypted from the
 start, and a mounted one is encrypted, decrypted or given a new key in place, in the background
-([Converting](#converting)). An encrypted user volume is unlocked at boot by the unlock screen
+([Converting](#converting)). An encrypted user volume is unlocked at boot by the lock screen
 ([lock.md](lock.md#unlocking-at-boot)). [encryption-proposal.md](encryption-proposal.md) plans what
 follows, and why the design is what it is.
 
@@ -1615,37 +1615,45 @@ sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`
 links to `/User/Home`, a directory the VFS creates if absent; what else it holds is
 in [What the user volume adds](#what-the-user-volume-adds).
 
-`user=` on the boot command line names the user volume by identity, a volume's
-format-qualified UUID or serial, or names none with `user=none` (see
-[library/commandline.md](../library/commandline.md)). The one volume with that
-identity is the user volume, whatever it is:
-
-- No match leaves `/User` and `/Home` absent until a matching volume appears.
-- Several matches leave both absent for the rest of the boot, since they are
-  copies of one person's files that have diverged.
-
-Without `user=`, the user volume is chosen from the volumes found at boot that
-were made to be one: desktopfs volumes [formatted](#formatting-a-partition) or
+It is chosen from the volumes found at boot. Those that can be it are the
+desktopfs volumes made to be one, [formatted](#formatting-a-partition) or
 [marked](#marking-a-user-volume) as user volumes, which a flag in the superblock
-says, and which are neither sealed nor [replicas](#replicas). The build's data volume is one. Those that came with
-the system come first: on the system volume's disk, or for a system on a RAM disk,
-on another RAM disk, as a network boot brings its data volume. So a stick, a
-virtual machine and a network boot each find their one data volume with nothing
-recorded, and a second stick plugged in at boot takes nothing from the one booted
-with.
+says, and which are neither sealed nor [replicas](#replicas). The build's data
+volume is one.
 
+- One is the user volume, so a stick, a virtual machine and a network boot on a
+  machine with no other each find their data volume with nothing recorded.
+- Several leave the choice to the person, for that boot: the [lock
+  screen](lock.md#unlocking-at-boot) lists them, with the first that came with the
+  system selected, and the session starts once one is chosen. One that came with
+  the system is on the system volume's disk, or for a system on a RAM disk, on
+  another RAM disk, as a network boot brings its data volume. So a second stick
+  plugged in at boot takes nothing from the one booted with unless the person says
+  so.
 - None leaves `/User` and `/Home` absent for the rest of the boot.
-- Several, with nothing to choose between them, leave both absent and log each;
-  `user=` then names one.
 
-Either way, once chosen:
+`user=` on the boot command line names the user volume by identity, a volume's
+format-qualified UUID or serial, whether or not it is marked, or names none with
+`user=none` (see [library/commandline.md](../library/commandline.md)):
 
-- A volume appearing while `/User` is in use is left under `/Volumes`.
+- The one volume with that identity is the user volume, and nothing is asked if it
+  is in the clear.
+- If it is locked, the lock screen asks for its password, and lists the marked
+  volumes beside it, any of which can be chosen instead.
+- Several with that identity are copies of one person's files that have diverged,
+  so the lock screen asks which.
+- No match leaves `/User` and `/Home` absent until a matching volume appears.
+
+Once the boot has its user volume:
+
+- A volume appearing while `/User` is in use is left under `/Volumes`. One whose
+  disk is found only after the boot had a single volume to use, such as a slow USB
+  disk, is not offered. While the lock screen waits, it joins the list.
 - Removing the user volume withdraws both links and the system carries on. Files
   open on it fail with `kCanceled`, and the same volume coming back, by its
-  identity, establishes them again. Without `user=`, no other volume becomes the
-  user volume after boot, so plugging one in cannot change a running system's
-  `/User`.
+  identity, establishes them again. No other volume becomes the user volume after
+  boot, except one `user=` names when none was chosen, so plugging one in cannot
+  change a running system's `/User`.
 - An [encrypted](#encryption) user volume leaves both absent until it is
   unlocked, and the session does not start until then; see
   [lock.md](lock.md#unlocking-at-boot). The flag is outside what is encrypted, so
@@ -1654,6 +1662,8 @@ Either way, once chosen:
 
 `Mount.user` in `Vfs.mounts` marks the volume `/User` links to, or waits to. The
 rule is [uservolume.cpp](vfs/uservolume.cpp), tested on the build machine.
+`Vfs.userVolumes` and `Vfs.chooseUser` ([vfs.capnp](vfs/vfs.capnp)) are the lock
+screen's half, which need `vfs:unlock`.
 
 ### What the user volume adds
 
@@ -1804,12 +1814,13 @@ of its own:
   [installed](../kernel/boot.md#installing-to-a-disk) from a network boot.
 
   Formatted as a user volume, with `--user` here or `--user-volume` from Linux, or
-  [marked](#marking-a-user-volume) as one since, a volume on the disk the system
-  boots from is found [without `user=`](#the-system-and-user-volumes); `user=`
-  still pins it.
+  [marked](#marking-a-user-volume) as one since, a volume is found [without
+  `user=`](#the-system-and-user-volumes), and where there are several, `user=` names
+  the one to start with.
 
-A network boot, whose own data volume comes first, names either with `tools/netboot.py serve production
---command-line "user=desktopfs:…"`; see
+A network boot brings a data volume of its own, so on a machine with a user volume
+the lock screen asks which; `tools/netboot.py serve production
+--command-line "user=desktopfs:…"` names one instead. See
 [kernel/boot.md](../kernel/boot.md#network-boot). The volume is formatted for
 this build's desktopfs version, and a later version refuses it until it is
 formatted again.
@@ -1832,8 +1843,8 @@ block 0, each flushed, so a stop part way leaves the volume as it was. Only a
 desktopfs volume the system writes can be marked, not a sealed one, a snapshot or
 a replica, and not a locked one until `lock unlock` unlocks it. Nothing changes
 until the next boot: the mount table's `userVolume` says what is marked, and
-`/User` stays as it is, as it does for a volume plugged in. While `user=` is on
-the command line, no mark is read.
+`/User` stays as it is, as it does for a volume plugged in. With `user=` on the
+command line, a mark only puts its volume on the list when the lock screen asks.
 
 Marking is `Vfs.setUserVolume` ([vfs.capnp](vfs/vfs.capnp)), which only a program
 given `vfs:boot` may ask, since which volume the next boot trusts as `/User` is

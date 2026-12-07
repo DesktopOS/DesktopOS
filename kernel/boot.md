@@ -288,9 +288,10 @@ The PC needs network boot enabled in its firmware settings, with Secure Boot off
 and a wired interface its firmware can boot from.
 
 The data volume served as a RAM disk is a scratch user volume, and nothing
-written to it survives the machine stopping. `--command-line "user=desktopfs:…"`
-names a persistent user volume instead, on a USB stick or a disk partition; see
-[a persistent user volume](../services/storage.md#a-persistent-user-volume). A copy of the same
+written to it survives the machine stopping. On a machine with a user volume of its own, the
+[lock screen](../services/lock.md#unlocking-at-boot) asks which to start with.
+`--command-line "user=desktopfs:…"` names a persistent one instead, on a USB stick or a disk
+partition; see [a persistent user volume](../services/storage.md#a-persistent-user-volume). A copy of the same
 build's system volume on an attached disk is not a conflict: the namespace uses
 the RAM disk and lists the other under `/Volumes`.
 
@@ -348,8 +349,8 @@ a slot, and the directory of the loader that started this boot with the command
 line beside it, and writes nothing. `sysinstall --set-command-line` changes that
 command line alone
 ([on an installed system](../library/commandline.md#on-an-installed-system)), and
-`--set-user-volume` and `--clear-user-volume` which volumes the next boot may
-choose as the user volume
+`--set-user-volume` and `--clear-user-volume` which volumes the next boot may use
+as the user volume
 ([marking a user volume](../services/storage.md#marking-a-user-volume)).
 An install:
 

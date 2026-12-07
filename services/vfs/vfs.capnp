@@ -149,6 +149,49 @@ interface Vfs {
   # such mark or that it would not write: sealed, a snapshot, a replica, locked or read-only. See
   # services/storage.md#marking-a-user-volume.
   setUserVolume @21 (target :Text, userVolume :Bool) -> ();
+
+  # Whether the boot waits for a person to choose or unlock the user volume, and the volumes they
+  # may make it, answered at once when `seen` is not the current generation, and otherwise when
+  # either changes. `volumes` is every volume marked as a user volume and any user= names, as they
+  # come and go, while the choice is open, which it is until /User is linked; and after that, a
+  # locked user volume alone, such as one attached since. The Loader holds the initial program while
+  # `waiting`, and the lock screen shows them. Only the Loader and a caller given `vfs:unlock` may
+  # ask; kAccessDenied for any other. See services/storage.md#the-system-and-user-volumes.
+  userVolumes @22 (seen :UInt32) ->
+      (generation :UInt32, waiting :Bool, volumes :List(UserVolume));
+
+  # Makes the volume mounted at `target`, one userVolumes lists, the user volume for this boot,
+  # answering once /User links to it, or for a locked one, at once, /User following when unlock
+  # gives it its key; until then another may be chosen. kNotFound for a volume that is not listed,
+  # kNotReady if nothing waits for a choice, and kUnexpected if the volume could not be written,
+  # which leaves the choice open. Only a caller given `vfs:unlock` may ask, as for unlock.
+  chooseUser @23 (target :Text) -> ();
+}
+
+# A volume a person may make the user volume, as Vfs.userVolumes lists it, with what tells it from
+# the others.
+struct UserVolume {
+  # Where it is mounted, and its label, as in the mount table.
+  target @0 :Text;
+  label @1 :Text;
+
+  # What kind of device it is on, as a mount point's name says it: "SSD", "SATA", "USB", "Virtual" or
+  # "RAM disk", empty for a kind it cannot say; what that device calls itself, empty for one with no
+  # name; and how large the volume's partition is, in bytes.
+  medium @2 :Text;
+  model @3 :Text;
+  size @4 :UInt64;
+
+  # Whether it is encrypted and waits for its key.
+  locked @5 :Bool;
+
+  # Whether it came with the system: on the disk the system was read from, or on a RAM disk as the
+  # system is.
+  booted @6 :Bool;
+
+  # Whether it is the one to start at: the one user= names or the person last chose, or else one that
+  # came with the system.
+  suggested @7 :Bool;
 }
 
 # One snapshot, as Vfs.snapshots lists it; see Snapshot in services/filesystem.capnp, whose name

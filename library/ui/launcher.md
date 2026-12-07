@@ -91,7 +91,7 @@ history's remembered commands are not offered either.
 | Piece | Header | What it is |
 |---|---|---|
 | Model | [model.h](../../user-include/ui/launcher/model.h) | The tree (`Item`), matching, ordering, history, confirmation and keys, and `place`, which makes a tree with submenus from a list naming each entry's menu. Pure policy, tested on the build machine (`launcher model`) |
-| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow; `SeparatorControl`; `ScrollBarControl`, the flat scroll bar; and `BackControl`, the back button |
+| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow, and for a taller row, a note below the name; `SeparatorControl`; `ScrollBarControl`, the flat scroll bar; and `BackControl`, the back button |
 | Panel | [panel.h](../../user-include/ui/launcher/panel.h) | The field over the rows, the height to ask for and the scrolling within what was given, the keys taken before the field sees them, and history's file |
 | Application menu | [menu.h](../../user-include/ui/launcher/menu.h) | A panel shown as a window's menu; see below |
 

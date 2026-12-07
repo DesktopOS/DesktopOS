@@ -72,8 +72,11 @@ it has no VNC server, so the screenshot, golden and resize steps fail there; see
 "Desktop shell is ready" in the log is how to know the desktop is up. Writes the guest made in the last few seconds
 before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made. --encrypt PASSWORD
 encrypts Data.img under PASSWORD first, if it is in the clear, so the machine asks for it at boot before the desktop
-starts; "Asking for the password" in the log is how to know it is asking (services/lock.md). --tpm gives the machine a
-TPM through swtpm, as tools/run.py --tpm does, whose state is kept in out/<arch>/production/tpm until --fresh.
+starts; "Asking for the password" in the log is how to know it is asking (services/lock.md). --volume IMAGE attaches
+another volume, as an NVMe drive. One made with mkdesktopfs.py --user-volume has the machine ask which user volume to
+start with, which "Asking for the user volume" in the log says. The lock screen goes dark after a minute, and the key or
+click that lights it again does nothing else. --tpm gives the machine a TPM through swtpm, as tools/run.py --tpm does,
+whose state is kept in out/<arch>/production/tpm until --fresh.
 --bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, a gamepad, and a phone
 that broadcasts what it is told to, as one offering a passkey does, simulated on this machine
 (drivers/bluetooth.md#testing-under-qemu), which the bar's Bluetooth item or `bt pair` in a Terminal pairs with;
@@ -432,6 +435,13 @@ class Machine:
             run.set_memory(command, arguments.memory)
         if arguments.forward:
             command = run.forward_ports(command, arguments.forward)
+        for index, image in enumerate(arguments.volume):
+            command += [
+                "-drive",
+                f"if=none,format=raw,id=volume{index},discard=unmap,file={os.path.abspath(image)}",
+                "-device",
+                f"nvme,drive=volume{index},serial=volume{index}",
+            ]
         if arguments.tpm:
             command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True))
         if arguments.bluetooth:
@@ -1024,6 +1034,8 @@ def start(arguments) -> int:
         command += ["--command-line", arguments.command_line]
     if arguments.audio_device:
         command += ["--audio-device", arguments.audio_device]
+    for image in arguments.volume:
+        command += ["--volume", os.path.abspath(image)]
     if arguments.tpm:
         command += ["--tpm"]
     if arguments.bluetooth:
@@ -1101,6 +1113,13 @@ def main() -> int:
             "--audio-device",
             metavar="LIST",
             help="attach sound controllers, comma-separated, as tools/run.py does, playing into a silent backend",
+        )
+        command.add_argument(
+            "--volume",
+            action="append",
+            default=[],
+            metavar="IMAGE",
+            help="attach IMAGE, a volume tools/mkdesktopfs.py made, as an NVMe drive, which is written to; repeatable",
         )
         command.add_argument(
             "--tpm",

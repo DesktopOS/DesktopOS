@@ -41,6 +41,8 @@
     "leave-full-screen": { "source": "controls/leave-full-screen.svg" },
     "processor": { "source": "controls/processor.svg" },
     "memory": { "source": "controls/memory.svg" },
-    "gpu": { "source": "controls/gpu.svg" }
+    "gpu": { "source": "controls/gpu.svg" },
+    "restart": { "source": "controls/restart.svg" },
+    "disk": { "source": "controls/disk.svg" }
   }
 }

@@ -2,9 +2,9 @@
 
 The session locks on Super+L, from the launcher's Power menu, with `lock`, after
 `system.lock.idle` minutes without input, and around sleep. A locked session shows nothing of
-itself until the person's password is typed, or, with none set, until Enter is pressed. An
-[encrypted](storage.md#encryption) user volume is unlocked the same way at boot, before the
-session starts. On a machine with a TPM the password is sealed to it ([The TPM](#the-tpm)). The plan
+itself until the person's password is typed, or, with none set, until Enter is pressed. At boot,
+before the session starts, the lock screen is also where an [encrypted](storage.md#encryption) user
+volume is unlocked and where the person [chooses](#unlocking-at-boot) between several. On a machine with a TPM the password is sealed to it ([The TPM](#the-tpm)). The plan
 this is the second, third and sixth phases of, and what follows them, is
 [encryption-proposal.md](encryption-proposal.md#the-lock-screen).
 
@@ -23,12 +23,38 @@ covered. Super+L locks it without asking anyone. `Compositor.lock`, `unlock` and
 starts at boot ([lockscreen.json](lock/lockscreen.json)). From its first connection, the Loader's
 at boot, and not before, since opening anything earlier deadlocks with the Loader, it follows
 `Compositor.locked`, and
-whenever the session locks it opens the lock window: "Locked", a password field, and Unlock, the
-default button, or with no password set, Unlock alone. A wrong password waits a second before the
+whenever the session locks it opens the lock screen. A wrong password waits a second before the
 next is taken, twice as long after each one more, up to 30 s. The right one, or Enter without a
 password, unlocks the session.
 
-Its calls ([lock.capnp](lock/lock.capnp)):
+### The lock screen
+
+The lock screen is one window over the wallpaper, drawn as the launcher is, in the [HUD
+look](../library/ui/style.md#hud-surfaces) with the launcher's rows, in the system's appearance
+until `/User` is there. From the top:
+
+- **At boot, the volumes** the session can start with, when the boot [waits for
+  one](#unlocking-at-boot): a row each, the label over what tells it from another with the same
+  label. That is what its disk calls itself, or the kind of disk where it has no name, then the size
+  of its partition, and whether it is encrypted and on the system's disk. Six show at once, and the
+  list scrolls past that.
+- **The password field** and Unlock, the default button; or with no password to type, the button
+  alone, which says Start at boot. A line below says what went wrong.
+- **Use the Recovery Key**, which has the field take that instead, where there is a password.
+- **Restart and Shut Down**, icon buttons, which ask Power ([power.md](power.md#requesting-a-stop))
+  at once, without confirming.
+
+Up and Down choose a volume, Enter answers for the one chosen, and Escape does nothing. The display
+goes dark and the machine sleeps sooner while the session is locked, after
+`system.power.idleWhileLocked` minutes without input ([windows.md](windows.md#display-blanking),
+[power.md](power.md#sleeping-when-idle)).
+
+The [trusted](windows.md#the-trusted-path) windows that set a password or convert a volume are the
+application look's, as Policy's sheets are.
+
+### Its calls
+
+[lock.capnp](lock/lock.capnp):
 
 - **`lock`** locks the session now. `lock` with no command asks it, and so does the launcher's
   Lock item. Full access holds the `lock` service, so a shell can lock the screen.
@@ -57,24 +83,38 @@ thread, so its windows do not draw for the fraction of a second that takes. With
 
 ### Unlocking at boot
 
-An encrypted user volume is probed locked, and the VFS keeps it under `/Volumes` with
-`Mount.locked` and `Mount.user` set, and `/User` and `/Home` absent
-([storage.md](storage.md#the-system-and-user-volumes)). The Loader holds the initial program while
-it is: it asks `Vfs.mounts` every quarter of a second, so the session starts with the person's
-settings rather than the system's, and logs once that it is waiting.
+The boot waits for the person when the user volume is encrypted, and when [more than one volume
+could be it](storage.md#the-system-and-user-volumes). `/User` and `/Home` are absent until then.
+`Vfs.userVolumes` ([vfs.capnp](vfs/vfs.capnp)) answers whether it waits and lists the volumes it can
+go on with, and answers again as they come and go:
 
-LockScreen finds the volume the same way when it starts, at boot, and locks the session, which has
-no windows yet; opening the compositor starts it. It locks it at boot, too, when the user volume is
-in the clear and the person's record has a password, for the [key store](#the-key-store). The lock screen asks for the volume's password,
-"Unlock" and its label, and offers the recovery key in its place. The password opens the volume's
-key area, which is the person's record, through the TPM where it is sealed to one, and gives the
-volume's keys, which go to `Vfs.unlock`,
-oldest generation first; once the volume opens, the VFS links `/User` and `/Home` to it, the
-session is unlocked, and the Loader starts the initial program. A wrong password or recovery key
-waits as at the lock screen.
+- **The Loader** holds the initial program while it waits, so the session starts with the person's
+  settings rather than the system's, and logs once that it does.
+- **LockScreen** asks when it starts, at boot, and if the boot waits, locks the session, which has no
+  windows yet; opening the compositor starts it. The lock screen then lists the volumes, with one
+  selected: the one `user=` names, or else the first on the system's disk, or else the first.
+
+Choosing a volume in the clear with no password, by clicking its row or with Enter, starts the
+session with it. Any other asks for its password, or its recovery key: a locked one, and one in the
+clear whose record has a password, for the [key store](#the-key-store). What is typed is tried
+against the selected volume's own key area, which is that person's record, through the TPM where its
+password is sealed to one. Then `Vfs.chooseUser` makes the volume the user volume, and a locked one's
+keys go to `Vfs.unlock`, oldest generation first. The VFS links `/User` and `/Home` to it, the
+session is unlocked, and the Loader starts the initial program. Until it does, another can be
+chosen, so a wrong password for one leaves the rest to choose from. A wrong password or recovery key
+waits as at the lock screen, whichever volume it was for.
+
+A volume attached while the lock screen waits joins the list, and one removed leaves it. With none
+left, the boot waits for one to be attached. A volume that was unlocked but cannot be written leaves
+the others to choose from, or with no other, the session starts without `/User`.
+
+A single user volume in the clear, marked or named by `user=`, starts the session without any of
+this. When its record has a password the session locks at boot as well, also for the key store, and
+the Loader starts it behind the cover. Without a user volume, `user=none`, nothing is asked.
 
 The keyboard layout is the system's, US English: the record does not yet name the person's, which
-the unlock screen would need to use theirs. Without a user volume, `user=none`, nothing is asked.
+the lock screen would need to use theirs. `system.power.idleWhileLocked` is the system's as well,
+since the person's is on the volume.
 
 ### The TPM
 
@@ -172,14 +212,26 @@ steps with the TPM's secret and not another's, and made the password's alone aga
 through the TPM ([drivers/tpm.md](../drivers/tpm.md#under-qemu)), a password slot included. `useLockedSession` opens a lock window while the session is unlocked,
 which stays hidden, locks the session, sees the suite's other window hidden and the lock window
 focused, refuses a second lock window, and unlocks it, which gives the other window back its
-focus. LockScreen then finds the lock window taken and shows none of its own.
+focus. LockScreen then finds the lock window taken and shows none of its own. `useUserVolumes` checks
+that a running session waits for no user volume and that `Vfs.chooseUser` refuses then; which volumes
+the boot asks about is tested on the build machine ([uservolume_test.cpp](vfs/uservolume_test.cpp)).
 
 The `locked` [golden image](../tools/drive/README.md) is the lock screen with no password set,
 from Super+L, and pressing Enter brings back the session the `launcher` image shows. The `unlock`
-image is the boot's unlock screen, from `tools/drive.py run aarch64 --fresh --encrypt "correct
+image is the lock screen at boot, from `tools/drive.py run aarch64 --fresh --encrypt "correct
 horse" tools/drive/encrypted.json`, which encrypts the data volume, types the password and sees the
 desktop the `desktop` image shows. The suite cannot reach the lock screen, which is the point of
 it, and a test run boots with its data volume in the clear.
+
+Choosing between volumes was tried on 2026-12-06 with `tools/drive.py` on an aarch64 production
+machine, whose `--volume` attaches a volume's image as another drive: the build's data volume beside
+one in the clear and one encrypted, made with `tools/mkdesktopfs.py --user-volume
+--partition-offset 1048576`. Clicking the one in the clear started the session with it; the
+encrypted one, reached with the arrow keys, refused a wrong password, took the right one, and on
+another boot its recovery key, after which a new password was asked for. `user=` naming the one in
+the clear started the session with no lock screen, and naming the encrypted one selected it with the
+others listed. A USB drive attached and removed while the lock screen waited joined the list and
+left it, and the display went dark after a minute without input. Nothing here has run on a laptop.
 
 Converting the user volume from the Encryption page was tried on 2026-11-24 with `tools/drive.py`
 on an aarch64 production machine started `--fresh`: Encrypt set a password and showed the recovery

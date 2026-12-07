@@ -275,6 +275,9 @@ enum class Icon : uint8_t {
   Processor,
   Memory,
   Gpu,
+
+  // The power symbol's ring turned into an arrow, for restarting the machine.
+  Restart,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,

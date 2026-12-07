@@ -38,33 +38,33 @@ struct UserChoice {
     kNone,
     // user= names a volume that is not there.
     kMissing,
-    // Several volumes have the identity user= names: copies of one person's files that have gone
-    // their own ways, neither of which is chosen. `matches` are they.
-    kDuplicated,
-    // No user=, and several marked volumes, with nothing to choose between them. `matches` are
-    // they.
-    kAmbiguous,
+    // Several could be, so the person chooses at the lock screen, starting at `index`.
+    kAsk,
   };
 
   Outcome outcome = Outcome::kNone;
   size_t index = 0;
-  std::vector<size_t> matches;
 };
 
 // Chooses the user volume from the volumes found at boot. `named` is what user= says: absent with
 // no user=, empty for user=none, else an identity.
 //
-// With an identity, the one volume that has it, marked or not. With none, the one marked volume,
-// those that came with the system first, so a stick or a second disk with a user volume of its own
-// cannot take /User from the one booted with. This performs no I/O. See
-// services/storage.md#the-system-and-user-volumes.
+// With an identity, the one volume that has it, marked or not; several with it are copies of one
+// person's files that have gone their own ways, which only the person can choose between. Without
+// user=, the one marked volume, and the person chooses between several, starting at one that came
+// with the system. This performs no I/O. See services/storage.md#the-system-and-user-volumes.
 UserChoice chooseUserVolume(const std::optional<std::string> &named,
                             const std::vector<UserCandidate> &volumes);
 
+// Whether a volume is one the person may choose at the lock screen: a marked one, or one user=
+// names.
+bool offersUserVolume(const std::optional<std::string> &named, const std::string &identifier,
+                      bool marked);
+
 // Whether a volume arriving after boot, `identifier`, becomes the user volume while there is none:
-// the one user= names, or with no user=, the one chosen at boot, `chosen`, come back. A marked
-// volume no one chose stays an ordinary volume, so plugging one in cannot change a running system's
-// /User.
+// the one user= names, or the one chosen at boot, `chosen`, come back. A marked volume no one chose
+// stays an ordinary volume, so plugging one in cannot change a running system's /User. One chosen
+// at the lock screen in place of the one user= names is the only one that does.
 bool becomesUserVolume(const std::optional<std::string> &named, const std::string &chosen,
                        const std::string &identifier);
 } // namespace desktop::vfs
