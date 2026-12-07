@@ -598,8 +598,9 @@ base::Async<int> showCounters(rpc::Network::Client &network) {
     printf("    received %llu frames, %llu bytes; %llu overruns, %llu dropped\n",
            number(interface.getReceivedFrames()), number(interface.getReceivedBytes()),
            number(interface.getOverruns()), number(interface.getReceiveDrops()));
-    printf("    sent %llu frames, %llu bytes; %llu dropped\n", number(interface.getSentFrames()),
-           number(interface.getSentBytes()), number(interface.getSendDrops()));
+    printf("    sent %llu frames, %llu bytes; %llu refused, %llu acknowledgments merged\n",
+           number(interface.getSentFrames()), number(interface.getSentBytes()),
+           number(interface.getSendDrops()), number(interface.getMergedAcknowledgments()));
   }
 
   auto tcp = counted.results().getTcpOrder();

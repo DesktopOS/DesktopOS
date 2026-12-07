@@ -1307,6 +1307,7 @@ program_sources += {
     'network/clock.cpp',
     'network/socket.cpp',
     'network/reach.cpp',
+    'network/acknowledgments.cpp',
   ),
 }
 program_upstream_sources += {'Network': lwip_sources}
@@ -1326,6 +1327,14 @@ network_reach_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('network reach', network_reach_test)
+
+network_acknowledgments_test = executable(
+  'network-acknowledgments-test',
+  files('network/acknowledgments_test.cpp', 'network/acknowledgments.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('network acknowledgments', network_acknowledgments_test)
 
 # Which Wi-Fi network each radio joins: policy over the radios' Wireless interfaces, with known
 # networks in system.wireless. See drivers/wireless.md, The wireless service.

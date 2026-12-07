@@ -69,8 +69,9 @@ interface Network {
     interface @4 :Text;
   }
 
-  # Frames each device interface moved, counted by the service. Drops are frames the service had to
-  # discard: received ones lwIP refused, and sent ones with no transmit buffer to hand. `overruns`
+  # Frames each device interface moved, counted by the service. Receive drops are frames lwIP
+  # refused, and send drops frames with no transmit buffer to hand, of which TCP keeps its own and
+  # sends them once there is one. `overruns`
   # are the driver's: frames that never reached the service, as Ethernet.receive reports them.
   struct InterfaceCounters {
     name @0 :Text;
@@ -81,6 +82,8 @@ interface Network {
     sentBytes @5 :UInt64;
     sendDrops @6 :UInt64;
     overruns @7 :UInt64;
+    # TCP acknowledgments left unsent because a later one, sent in their place, says as much.
+    mergedAcknowledgments @8 :UInt64;
   }
 
   # What TCP segments carrying data on open connections found, since the service started. Frames

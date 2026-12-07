@@ -53,7 +53,14 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   over the driver's buffer, and returns the buffer when lwIP frees the pbuf, with
   the next `receive` or in a `release` of its own. It keeps the device's transmit
   buffers acquired ahead of time and copies each outgoing frame into one, so
-  sending never waits on the driver; a frame with no buffer to hand is dropped.
+  sending never waits on the driver. A frame with no buffer to hand is refused: lwIP
+  keeps the TCP segments and acknowledgments that were, the interface has each such
+  connection send again as soon as buffers come back, and anything else is lost.
+  lwIP acknowledges every second TCP segment, so a batch of received frames makes
+  several acknowledgments of one connection. One still waiting to be sent is replaced by
+  the next, if neither carries anything but a higher acknowledgment number than the
+  last ([acknowledgments.cpp](network/acknowledgments.cpp)); duplicate and selective
+  acknowledgments are all sent.
   An interface that has gone five seconds without one, so the driver has stopped
   giving buffers back, logs a warning once. It names how long ago frames last
   arrived, and whether the driver's replies are waiting unread on the channel or

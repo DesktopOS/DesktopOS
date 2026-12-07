@@ -7,6 +7,7 @@
  *   Desktop Network Service
  **********************************************************/
 #include "interface.h"
+#include "acknowledgments.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -19,9 +20,12 @@
 #include <lwip/ip.h>
 #include <lwip/nd6.h>
 #include <lwip/priv/nd6_priv.h>
+#include <lwip/priv/tcp_priv.h>
 #include <lwip/prot/dhcp.h>
 #include <lwip/timeouts.h>
 #include <netif/ethernet.h>
+#include <span>
+#include <utility>
 
 namespace desktop::network {
 namespace {
@@ -237,13 +241,19 @@ err_t Interface::initialize(netif *netif) {
 }
 
 // Copies a frame into a transmit buffer already acquired, and queues it to be sent with whatever
-// else this turn of the executor produces. With no buffer to hand the frame is dropped, as a full
-// transmit ring drops one; TCP sends it again.
+// else this turn of the executor produces. With no buffer to hand the frame is refused, as a full
+// transmit ring refuses one: TCP keeps what it was sending until resumeTcp, and anything else is
+// lost.
 err_t Interface::linkOutput(netif *netif, pbuf *packet) {
   auto &self = *static_cast<Interface *>(netif->state);
+  if (!self.finished_ && self.mergeAcknowledgment(packet)) {
+    return ERR_OK;
+  }
+
   if (self.finished_ || self.stash_.empty() || packet->tot_len > self.maxFrame_) {
     ++self.counters_.sendDrops;
     if (!self.finished_ && self.stash_.empty()) {
+      self.refused_ = true;
       self.starved();
     }
     return ERR_MEM;
@@ -261,6 +271,53 @@ err_t Interface::linkOutput(netif *netif, pbuf *packet) {
     self.stack_.executor().spawn(self.flushTransmit());
   }
   return ERR_OK;
+}
+
+// Puts a TCP acknowledgment in the place of one waiting to be sent that it supersedes, if there is
+// one. See acknowledgments.h.
+bool Interface::mergeAcknowledgment(const pbuf *packet) {
+  std::span next(static_cast<const uint8_t *>(packet->payload), packet->len);
+  if (outgoing_.empty() || packet->len != packet->tot_len || !isPlainAcknowledgment(next)) {
+    return false;
+  }
+
+  for (auto waiting = outgoing_.rbegin(); waiting != outgoing_.rend(); ++waiting) {
+    auto *frame = pool_ + size_t{waiting->first} * stride_ + headroom_;
+    switch (supersedes(next, {frame, waiting->second})) {
+    case Supersedes::kUnrelated:
+      break;
+    case Supersedes::kNo:
+      return false;
+    case Supersedes::kYes:
+      memcpy(frame, next.data(), next.size());
+      waiting->second = static_cast<uint32_t>(next.size());
+      ++counters_.mergedAcknowledgments;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Transmit buffers have come back after a frame was refused for want of one. lwIP keeps the TCP
+// segments and acknowledgments that were refused, but tries them again only when the connection
+// next hears from its peer or on its 250 ms timer. A different connection goes first each time,
+// since one with much to send may take every buffer.
+void Interface::resumeTcp() {
+  std::vector<tcp_pcb *> waiting;
+  for (auto *pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
+    if (pcb->flags & (TF_NAGLEMEMERR | TF_ACK_NOW)) {
+      waiting.push_back(pcb);
+    }
+  }
+  if (waiting.empty()) {
+    return;
+  }
+
+  auto first = resumed_++ % waiting.size();
+  for (size_t index = 0; index < waiting.size() && !stash_.empty(); ++index) {
+    tcp_output(waiting[(first + index) % waiting.size()]);
+  }
+  stack_.poke();
 }
 
 // No transmit buffer for a frame. A moment without one is a burst the device has yet to send; one
@@ -346,6 +403,11 @@ base::Task Interface::acquire() {
       }
       starvedSince_ = 0;
       starvedWarned_ = false;
+    }
+
+    // Trying may be refused again, which asks for another turn.
+    if (!stash_.empty() && std::exchange(refused_, false)) {
+      resumeTcp();
     }
   }
 }

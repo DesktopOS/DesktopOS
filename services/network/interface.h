@@ -105,6 +105,7 @@ public:
     uint64_t sentFrames = 0;
     uint64_t sentBytes = 0;
     uint64_t sendDrops = 0;
+    uint64_t mergedAcknowledgments = 0;
   };
   const Counters &counters() const { return counters_; }
 
@@ -129,6 +130,8 @@ private:
 
   static err_t initialize(netif *netif);
   static err_t linkOutput(netif *netif, pbuf *packet);
+  bool mergeAcknowledgment(const pbuf *packet);
+  void resumeTcp();
   static void freeReceived(pbuf *packet);
 
   base::Task receive();
@@ -184,6 +187,11 @@ private:
   std::vector<uint32_t> stash_;
   std::vector<std::pair<uint32_t, uint32_t>> outgoing_;
   bool flushing_ = false;
+
+  // Whether a frame has been refused for want of a transmit buffer since TCP was last told to try
+  // again, and how often it has been told. See resumeTcp.
+  bool refused_ = false;
+  size_t resumed_ = 0;
 
   // Since when, in monotonic microseconds, the interface has had no transmit buffer for the frames
   // it sends, or zero; how many it has dropped since; and whether it has said so. See starved.

@@ -422,6 +422,7 @@ public:
       interfaces[index].setSentBytes(counted.sentBytes);
       interfaces[index].setSendDrops(counted.sendDrops);
       interfaces[index].setOverruns(counted.overruns);
+      interfaces[index].setMergedAcknowledgments(counted.mergedAcknowledgments);
     }
 
     const std::pair<const char *, const stats_proto *> kProtocols[] = {
