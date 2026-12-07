@@ -416,6 +416,7 @@ public:
     context.results().setBlockCount(window_.blocks(device_.blockCount));
     context.results().setReadOnly(window_.readOnly());
     context.results().setMedium(::Medium::ATA);
+    context.results().setModel(device_.model.c_str());
     context.results().setDiscards(device_.trims && !window_.readOnly());
     context.results().setMaximumTransfer(
         device_.largeAddress

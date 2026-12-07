@@ -127,6 +127,7 @@ struct Disk {
   uint64_t blockCount = 0;
   bool readOnly = false;
   ::Medium medium = ::Medium::UNKNOWN;
+  std::string model;
   bool discards = false;
   uint32_t maximumTransfer = 0;
   bool active = true;
@@ -172,6 +173,7 @@ public:
     context.results().setBlockCount(count_);
     context.results().setReadOnly(disk_.readOnly);
     context.results().setMedium(disk_.medium);
+    context.results().setModel(disk_.model.c_str());
     context.results().setDiscards(disk_.discards);
     context.results().setMaximumTransfer(disk_.maximumTransfer);
     context.reply();
@@ -529,6 +531,7 @@ public:
 
     auto into = context.results().initDescription();
     into.setMedium(named->disk->medium);
+    into.setModel(named->disk->model.c_str());
     into.setDisk(named->disk->name.c_str());
     into.setScheme(named->place.scheme);
     into.setFirstBlock(named->place.first);
@@ -764,6 +767,7 @@ private:
     disk->blockCount = described.results().getBlockCount();
     disk->readOnly = described.results().getReadOnly();
     disk->medium = described.results().getMedium();
+    disk->model = described.results().getModel().cStr();
     disk->discards = described.results().getDiscards();
     disk->maximumTransfer = described.results().getMaximumTransfer();
 

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../block/buffers.h"
 #include "../block/discards.h"
+#include "../block/model.h"
 #include "../block/transfers.h"
 #include "../block/window.h"
 #include "../sensors/sensors.h"
@@ -414,15 +415,6 @@ bool planPowerStates(const uint8_t *identify, PowerStatePlan &plan) {
   return target != 0;
 }
 
-// An ASCII field of an identify structure, padded with spaces, as text.
-std::string identifyText(const uint8_t *at, size_t length) {
-  std::string text(reinterpret_cast<const char *>(at), length);
-  while (!text.empty() && ((text.back() == ' ') || (text.back() == '\0'))) {
-    text.pop_back();
-  }
-  return text;
-}
-
 // A temperature field, in kelvin, as thousandths of a degree Celsius, or none where it is zero.
 std::optional<int64_t> celsius(const uint8_t *structure, size_t offset) {
   uint16_t kelvin = 0;
@@ -483,6 +475,9 @@ std::vector<sensors::Reading> healthReadings(const uint8_t *health, std::optiona
 
 // The namespace served, as bind identified it. Fixed once bind has started the controller.
 struct Namespace {
+  // What the controller calls itself.
+  std::string model;
+
   uint32_t id = 0;
   uint64_t capacity = 0;
   uint32_t blockSize = 0;
@@ -675,6 +670,7 @@ public:
     context.results().setBlockCount(window.blocks(disk_.capacity));
     context.results().setReadOnly(window.readOnly());
     context.results().setMedium(::Medium::NVME);
+    context.results().setModel(disk_.model.c_str());
     context.results().setDiscards(disk_.deallocates && !window.readOnly());
     context.results().setMaximumTransfer(static_cast<uint32_t>(mostPerCall()));
     context.reply();
@@ -1280,9 +1276,9 @@ public:
     auto queues = (queues_.size() == 1) ? std::string("one I/O queue")
                                         : std::to_string(queues_.size()) + " I/O queues";
     base::logInfo("Took %s: NVMe %u.%u %s, namespace %u of %llu blocks of %u bytes, %s%s%s%s%s.",
-                  name_.c_str(), version_ >> 16, (version_ >> 8) & 0xff, model_.c_str(), disk_.id,
-                  static_cast<unsigned long long>(disk_.capacity), disk_.blockSize, queues.c_str(),
-                  disk_.volatileCache ? ", write cache" : "",
+                  name_.c_str(), version_ >> 16, (version_ >> 8) & 0xff, disk_.model.c_str(),
+                  disk_.id, static_cast<unsigned long long>(disk_.capacity), disk_.blockSize,
+                  queues.c_str(), disk_.volatileCache ? ", write cache" : "",
                   disk_.deallocates ? ", deallocates" : "",
                   autonomousPowerStates_ ? ", idle to " : "",
                   autonomousPowerStates_ ? powerStates_.summary.c_str() : "");
@@ -1572,7 +1568,7 @@ private:
       co_return false;
     }
 
-    model_ = identifyText(identify + 24, 40);
+    disk_.model = block::modelText(identify + 24, 40);
     autonomousPowerStates_ = planPowerStates(identify, powerStates_);
     disk_.maximumTransfer = identify[77] ? (kPageSize << identify[77]) : 0;
     disk_.volatileCache = identify[525] & 1;
@@ -1870,11 +1866,11 @@ private:
     // Held throughout, since a shutdown waits only for the I/O queues' commands.
     auto held = co_await stateLock_.lock();
     if (stopped_ || shutDown_ || suspended_) {
-      co_return sensors::Report{model_, {}};
+      co_return sensors::Report{disk_.model, {}};
     }
 
     if (healthFailed_ || (healthReadAt_ && (now() - healthReadAt_ < kHealthPeriod))) {
-      co_return sensors::Report{model_, health_};
+      co_return sensors::Report{disk_.model, health_};
     }
     healthReadAt_ = now();
 
@@ -1892,7 +1888,7 @@ private:
     } else {
       health_ = healthReadings(adminBuffer(), warningTemperature_, criticalTemperature_);
     }
-    co_return sensors::Report{model_, health_};
+    co_return sensors::Report{disk_.model, health_};
   }
 
   // Whether any queue has a command admitted and not yet finished.
@@ -2105,7 +2101,6 @@ private:
   bool renotifying_ = false;
   bool announced_ = false;
   std::atomic<uint64_t> commands_ = 0;
-  std::string model_;
 
   // Where the drive warns about its temperature and gives up, and what it last said it measures and
   // when. Empty from the first failure on.

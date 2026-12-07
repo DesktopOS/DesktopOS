@@ -33,9 +33,11 @@ interface Block {
   # `discards` says whether the device accepts `discard`. `maximumTransfer` is the most bytes one
   # read or write moves, beyond which the count it returns is short, or zero for no limit of the
   # driver's own beyond its buffers'; a caller sizes its requests by it rather than splitting a
-  # transfer more finely than the driver would.
+  # transfer more finely than the driver would. `model` is what the device calls itself, such as
+  # "Samsung SSD 980 1TB", for a person to know it by, in printable ASCII; empty for one that has no
+  # name, as a virtual disk and a RAM disk have none.
   info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool, medium :Medium,
-                 discards :Bool, maximumTransfer :UInt32);
+                 discards :Bool, maximumTransfer :UInt32, model :Text);
 
   # Memory to transfer through, which the driver creates and maps once. `buffer` names it in read
   # and write on this connection only, until released or the connection ends; `pages` is the

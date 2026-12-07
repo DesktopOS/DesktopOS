@@ -73,4 +73,8 @@ struct Description {
   typeGuid @7 :Text;
   uniqueGuid @8 :Text;
   name @9 :Text;
+
+  # What the disk calls itself, for a person to know it by: its Block model, which a virtual disk
+  # and a RAM disk have none of.
+  model @10 :Text;
 }

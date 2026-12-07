@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/model.h"
 #include "../block/transfers.h"
 #include "../block/window.h"
 
@@ -131,6 +132,9 @@ struct BoundDevice {
   explicit BoundDevice(base::Executor &executor) : commandLock(executor) {}
 
   std::string name;
+
+  // What the device's INQUIRY data calls it: its vendor and product.
+  std::string model;
   bool online = true;
   uint8_t interfaceNumber = 0;
   uint8_t bulkIn = 0;
@@ -384,6 +388,9 @@ base::Async<bool> start(StorageTransport &transport, BoundDevice &device) {
       ((device.memory[kPayloadOffset] & 0x1f) != 0)) {
     co_return false;
   }
+  auto vendor = block::modelText(device.memory + kPayloadOffset + 8, 8);
+  auto product = block::modelText(device.memory + kPayloadOffset + 16, 16);
+  device.model = (vendor.empty() || product.empty()) ? vendor + product : vendor + " " + product;
 
   if (!co_await waitUntilReady(transport, device)) {
     co_return false;
@@ -442,6 +449,7 @@ public:
     context.results().setBlockCount(window_.blocks(device_.blockCount));
     context.results().setReadOnly(device_.readOnly || window_.readOnly());
     context.results().setMedium(::Medium::USB);
+    context.results().setModel(device_.model.c_str());
     context.results().setMaximumTransfer(static_cast<uint32_t>(kTransferSize));
     context.reply();
     co_return;
