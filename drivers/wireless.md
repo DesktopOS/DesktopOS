@@ -720,7 +720,8 @@ multi-link operation, WPA3, more than one receive queue, and the regulatory sett
 the maker's UEFI variables (LARI, PPAG, TAS and the others above), which are read only
 for the transmit power limits.
 
-802.11ax, the longer A-MSDUs and the short slots are untried on the laptop.
+802.11ax works on the laptop on an 80 MHz channel ([Laptop validation](#laptop-validation));
+160 MHz is untried.
 
 ### The cards' temperature
 
@@ -895,6 +896,22 @@ netboot build, joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux us
 
 Download depends on lwIP sending selective acknowledgements: without them, the same
 build measured 103–134 Mb/s down and no change up.
+
+speedtest.net on 2026-12-07, one run each with production builds. The XPS 13 is the
+machine with the BE213, joined on an 80 MHz channel at 802.11ax MCS 11, two streams,
+1200 Mb/s, which is also Linux's rate there. The HP is the one with the 9260 and the
+RTL8168:
+
+| | Download | Upload |
+|---|---|---|
+| DesktopOS, XPS 13 Wi-Fi, at 63ef381a6 | 753 Mb/s | 42 Mb/s |
+| DesktopOS, XPS 13 Wi-Fi at 802.11ac, at 9a36a07d5 | 499 Mb/s | 42 Mb/s |
+| Linux, XPS 13 Wi-Fi | 827 Mb/s | 41 Mb/s |
+| DesktopOS, HP wired, at a0947ae83 | 865 Mb/s | 41 Mb/s |
+| Linux, HP wired | 910 Mb/s | 41 Mb/s |
+
+The internet connection limits the upload. To the wired Mac, the XPS 13 at 802.11ac
+sent 200 MB at 429 Mb/s (one run, at 9a36a07d5).
 
 The HP wireless key reached `\_SB.WLBU` on 2026-10-06, turned Wi-Fi off and on
 from the first press, and Wi-Fi stayed off across a restart; see

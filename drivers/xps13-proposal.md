@@ -376,15 +376,14 @@ BSD-3-Clause"); mac80211 below them is GPL-only and is not used. FreeBSD runs Li
 iwlwifi over LinuxKPI and its own net80211, at 802.11ac rates only.
 
 The user's network is WPA2-PSK with CCMP on 5 GHz at 80 MHz, 802.11ax, which net80211
-covers at 802.11ac rates. SAE, GCMP, 6 GHz channels, HE, EHT and MLO are gaps in the
-stack, not the driver.
+covers. SAE, GCMP, 6 GHz channels, EHT and MLO are gaps in the stack, not the driver.
 
 | Phase | Work | Size |
 |---|---|---|
-| W0 | Built 2026-11-30: firmware c109 vendored, whose PNVM is embedded, untried on the laptop (c106 worked); the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service, untried on the laptop | S |
+| W0 | Built 2026-11-30: firmware c109 vendored, whose PNVM is embedded, which works on the laptop; the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service, untried on the laptop | S |
 | W1 | Works on the laptop 2026-11-30 (c106): the fork binding 8086:4d40, iwx's transport with Linux's Bz differences, firmware start, ALIVE v8, the NVM and MAC address, and iwlmld's init sequence, one RX queue and one vector | M |
 | W2 | Joins the user's WPA2 network on the laptop 2026-11-30 (c106): station mode in iwlmld's order (PHY v6, MAC v4, link v8 and 9, station v3, session protection, keys, rate control v6, power v3), firmware-numbered TX queues, scan v18, rate format v3. Target: WPA2-PSK at 802.11ac 80 MHz | L |
-| W3 | 802.11ax and 160 MHz, which need HE in net80211 | M |
+| W3 | Works on the laptop 2026-12-07 at 80 MHz, MCS 11 and two streams: 802.11ax at 5 GHz. Untried there: 160 MHz, which the driver offers | M |
 | W4 | WPA3-SAE and 6 GHz, when a network needs them | L |
 
 **SAR.** The UEFI variables carry Dell's per-chain transmit limits (WRDS: about 12.5 dBm
