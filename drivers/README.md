@@ -276,9 +276,8 @@ In the hardware device set on x86-64, a run with `sleep=idle` puts the NVMe cont
 the system volume is on in D3hot at each suspend. The virtio set's functions have no
 power management capability, so it moves none; a virtio device behind a root port,
 which has one, was tried once and came back (2026-12-06). On the XPS 13 DX13260 seven
-functions rest this way and the machine wakes, the SSD and Wi-Fi among them. Its package
-reaches C10 in some of those sleeps only
-([xps13-proposal.md](xps13-proposal.md#sleep)).
+functions rest this way and the machine wakes, the SSD and Wi-Fi among them, with its
+package in C10 ([xps13-proposal.md](xps13-proposal.md#sleep)).
 
 ### Restoring PCI functions
 
@@ -350,9 +349,12 @@ which is asked after its children ([device.capnp](../services/devicemanager/devi
   `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
   keyboard and a mouse is not armed, even with only a keyboard paired. It sends
   `SET_FEATURE(DEVICE_REMOTE_WAKEUP)` to the device and to each hub between it and its
-  root port. Every root port with a device on it is then suspended (U3), as Linux
-  suspends them, so that an armed device's wakeup signal moves its port to Resume, which
-  the halted controller reports as a PME. It skips a device or
+  root port. Every device's endpoints are then stopped and every root port with a device
+  on it suspended (U3), and the controller is halted 10 ms after the ports say they are
+  there and told to save its state, as Linux does it. An armed device's wakeup signal
+  moves its port to Resume, which the halted controller reports as a PME. On the XPS 13
+  DX13260 the 10 ms seem to matter to how deeply the processor package sleeps
+  ([xps13-proposal.md](xps13-proposal.md#sleep)). It skips a device or
   hub whose configuration does not offer remote wakeup, and any SuperSpeed link, which
   signals a function wake differently. A wakeup signaled before the controller halts is
   lost, and the machine sleeps until something else wakes it. Every root port with

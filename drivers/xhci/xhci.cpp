@@ -350,7 +350,8 @@ public:
         settled_(executor), busCallers_(*this) {}
 
   // Holds new transfers and commands, waits out the ones under way, arms what should wake the
-  // machine (see allowWakeups and armEmptyPorts), suspends the root ports and halts the controller.
+  // machine (see allowWakeups and armEmptyPorts), stops the endpoints, suspends the root ports,
+  // halts the controller and has it save its state, which is Linux's order.
   // An interrupt endpoint's poll, or a patient transfer, stays pending, as it may for minutes on an
   // idle device: resume queues it again, so the class driver waiting on it never sees the suspend.
   // The class drivers were suspended first. True if a device was armed to wake the machine.
@@ -381,11 +382,12 @@ public:
       }
     }
 
-    // Each step is measured on its own where the boot command line asks, and the halt by the Device
+    // Each step is measured on its own where the boot command line asks, and the last by the Device
     // Manager.
     base::SuspendProbe probe;
     auto probing = idle && probe.wanted();
     auto wakePorts = co_await allowWakeups(wakers, quiet);
+    (void)co_await stopEndpoints();
     (void)co_await suspendRootPorts();
     auto armed = std::any_of(wakePorts.begin(), wakePorts.end(), [this](unsigned number) {
       return linkState(port(number)) == kLinkU3;
@@ -402,7 +404,67 @@ public:
     if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
       base::logWarning("%s did not halt for the suspend.", name_.c_str());
     }
+    if (probing) {
+      co_await measure(probe, "after halting " + name_);
+    }
+    (void)co_await saveState();
     co_return armed;
+  }
+
+  // Stops every running endpoint, telling the controller that it is for a suspend
+  // (xHCI 1.2, 4.6.9), as it is to be told before a port is suspended and as Linux does
+  // (xhci_stop_device): the devices behind a hub before the hub, and each device's control endpoint
+  // last. A poll that is waiting stays pending, and resume queues it again on the controller it
+  // resets.
+  base::Async<bool> stopEndpoints() {
+    auto all = true;
+    for (auto index = devices_.size(); index-- > 0;) {
+      auto &device = *devices_[index];
+      if (!device.connected || !device.slot) {
+        continue;
+      }
+      std::vector<unsigned> running;
+      for (const auto &endpoint : device.endpoints) {
+        if (endpoint.configured && (endpointState(device, endpoint) == kEndpointRunning)) {
+          running.push_back(endpoint.dci);
+        }
+      }
+      running.push_back(kControlDci);
+      for (auto dci : running) {
+        auto stop = co_await command(
+            {0, 0, trbType(kTrbStopEndpoint) | (1u << 23) | (dci << 16) | (device.slot << 24)},
+            true);
+        // One that an error halted as it was being stopped is not running either.
+        if (!stop.ok && (stop.code != kCompletionContextState)) {
+          base::logWarning("%s: could not stop endpoint %u of USB %04x:%04x for the suspend: "
+                           "completion code %u.",
+                           name_.c_str(), dci, device.vendor, device.product, stop.code);
+          all = false;
+        }
+      }
+    }
+    co_return all;
+  }
+
+  // Has the halted controller save its state, as Linux does (xHCI 1.2, 4.23.2). Nothing restores
+  // it, since resume resets the controller, but a chipset may not power down a controller that has
+  // not: on the Dell XPS 13 DX13260 its USB controller holds up S0ix without this, and not with it.
+  base::Async<bool> saveState() {
+    write32(operational_, kOperationalCommand,
+            read32(operational_, kOperationalCommand) | kCommandSaveState);
+    for (uint64_t waited = 0; waited < kSaveDeadline; waited += kSuspendPoll) {
+      (void)co_await delay(kSuspendPoll);
+      auto status = read32(operational_, kOperationalStatus);
+      if (!(status & kStatusSaving)) {
+        if (status & kStatusSaveError) {
+          base::logWarning("%s failed to save its state.", name_.c_str());
+        }
+        co_return !(status & kStatusSaveError);
+      }
+    }
+    // Some of AMD's never say they are done (Linux's XHCI_SNPS_BROKEN_SUSPEND).
+    base::logInfo("%s did not finish saving its state.", name_.c_str());
+    co_return false;
   }
 
   // Tells each device with an interface in `wakers` and none in `quiet` that it may wake the
@@ -505,8 +567,10 @@ public:
 
   // Suspends (U3) the root ports with a device on them, as Linux does before it halts a controller.
   // Halting leaves a link as it is, and one left running can keep the processor package out of its
-  // deep idle states through a suspend to idle. A USB 2 port enters U3 once its link has been idle
-  // for 3 ms (USB 2.0, 7.1.7.6). False after logging those that did not.
+  // deep idle states through a suspend to idle. So, it seems, can halting as soon as the ports say
+  // they are in U3: they are given kSuspendSettle more, as Linux gives them (xhci_bus_suspend). A
+  // USB 2 port enters U3 once its link has been idle for 3 ms (USB 2.0, 7.1.7.6). False after
+  // logging those that did not.
   base::Async<bool> suspendRootPorts() {
     std::vector<unsigned> asked;
     for (unsigned number = 1; number <= ports_; ++number) {
@@ -527,6 +591,9 @@ public:
         break;
       }
       (void)co_await delay(kSuspendPoll);
+    }
+    if (!asked.empty()) {
+      (void)co_await delay(kSuspendSettle);
     }
 
     std::string down;
@@ -1105,8 +1172,11 @@ private:
   static constexpr uint32_t kCommandRun = 1 << 0;
   static constexpr uint32_t kCommandReset = 1 << 1;
   static constexpr uint32_t kCommandInterruptEnable = 1 << 2;
+  static constexpr uint32_t kCommandSaveState = 1 << 8;
   static constexpr uint32_t kStatusHalted = 1 << 0;
   static constexpr uint32_t kStatusEventInterrupt = 1 << 3;
+  static constexpr uint32_t kStatusSaving = 1 << 8;
+  static constexpr uint32_t kStatusSaveError = 1 << 10;
   static constexpr uint32_t kStatusNotReady = 1 << 11;
   static constexpr uint32_t kPortConnected = 1 << 0;
   static constexpr uint32_t kPortEnabled = 1 << 1;
@@ -1123,6 +1193,12 @@ private:
   // How often, and how long, a root port is waited for to reach U3, in microseconds.
   static constexpr uint64_t kSuspendPoll = 1000;
   static constexpr uint64_t kSuspendDeadline = 50000;
+
+  // How long the controller is given to save its state, in microseconds, as Linux gives it.
+  static constexpr uint64_t kSaveDeadline = 20000;
+
+  // The index of a device's control endpoint among its contexts.
+  static constexpr unsigned kControlDci = 1;
   static constexpr unsigned kLinkCompliance = 10;
   static constexpr uint32_t kPortWakeOnConnect = 1u << 25;
   static constexpr uint32_t kPortWarmReset = 1u << 31;
@@ -2704,7 +2780,7 @@ private:
   // How long a resume is signaled before the port is told to end it (TDRSMDN is 20 ms; Linux's
   // USB_RESUME_TIMEOUT is 40 ms, since some devices want longer), how long a device is given
   // before its first transfer after one (TRSMRCY), and how long it is given to suspend once its
-  // hub port is told to, all in microseconds.
+  // hub port is told to, or its root port says it has, all in microseconds.
   static constexpr uint64_t kResumeSignaling = 40000;
   static constexpr uint64_t kResumeRecovery = 10000;
   static constexpr uint64_t kSuspendSettle = 10000;
