@@ -182,6 +182,8 @@ void runQuery(void *) {
     return;
   }
 
+  noteQuery(query);
+
   // _Q00 through _QFF, one per event the controller can report. The firmware defines what each
   // means and does.
   char method[] = "_Q00";

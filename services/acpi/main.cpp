@@ -1117,6 +1117,9 @@ private:
   // it is the only global event consumer.
   static void reportEvent(UINT32 type, ACPI_HANDLE, UINT32 number, void *) {
     desktop::acpi::countEvent(type == ACPI_EVENT_TYPE_GPE, number);
+    if (type == ACPI_EVENT_TYPE_GPE) {
+      desktop::acpi::noteEvent(number);
+    }
     desktop::base::logDebug("ACPI event: %s %u.",
                             type == ACPI_EVENT_TYPE_GPE ? "general purpose" : "fixed", number);
   }

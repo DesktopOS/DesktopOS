@@ -343,6 +343,11 @@ private:
 void noteWakeRequest();
 void noteLidChange();
 
+// Likewise a general purpose event that fired and a query the Embedded Controller answered, for the
+// log.
+void noteEvent(uint32_t number);
+void noteQuery(uint8_t query);
+
 // AcpiOsEnterSleep's half for S3: gives the kernel the PM1 control values.
 uint32_t enterSuspend(uint32_t pm1aControl, uint32_t pm1bControl);
 

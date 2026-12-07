@@ -124,6 +124,9 @@ tools/run.py production x86_64 --trace=power,sched
   0.34 W and the platform 18.6 W.
 - On the XPS 13 the platform read below the package at idle, which it includes,
   and above it under load. Why has not been found.
+- Asleep in package C10 on the XPS 13 (2026-12-07), the platform's counter did not move,
+  and the package's, read as soon as the machine woke, moved as by 62 mW in two sleeps
+  and not at all in two. It may be updated only some time after waking.
 - The XPS 13's graphics domain, whose register is zero at boot, has not been read
   there since a domain could start counting later.
 

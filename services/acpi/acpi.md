@@ -629,10 +629,13 @@ stays in S0 and the firmware is told through the LPS0 device instead.
    machine slept, how often it woke, what woke it last, and what share of the
    sleep the package spent in each of its idle states, the least any core was
    powered down, and the share each LPIT counter counted, which says how far the
-   platform got toward S0ix. Where the processor has
-   [energy counters](../../kernel/energy.md) it also gives the average draw of the
-   package and, on processors that count it, of the whole machine. That takes in the
-   moments awake between two waits for a firmware event.
+   platform got toward S0ix. It also gives the average draw of the package, where the
+   processor has [energy counters](../../kernel/energy.md), and what the battery gave
+   up, where one was discharging, which covers the whole machine. A battery's gauge
+   moves in steps, of 10 mWh on many, so that figure needs a long sleep. Both take in
+   the moments awake between two waits. Each firmware event that ended a wait without
+   ending the sleep is logged as it happens, by its general purpose event and the
+   Embedded Controller's query.
 
 #### The power management controller
 

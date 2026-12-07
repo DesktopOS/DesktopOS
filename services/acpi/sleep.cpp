@@ -15,6 +15,7 @@
 #include <base/process.h>
 #include <base/suspendprobe.h>
 #include <base/system/system.h>
+#include <bit>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -611,6 +612,40 @@ void notifiedWake(ACPI_HANDLE, UINT32 value, void *) {
   }
 }
 
+// The firmware's events since they were last described: general purpose events by number, and the
+// Embedded Controller's queries. Written by the threads that handle them.
+std::atomic<uint64_t> Events[4];
+std::atomic<uint64_t> Queries[4];
+
+void note(std::atomic<uint64_t> (&set)[4], uint32_t number) {
+  if (number < 256) {
+    set[number / 64].fetch_or(uint64_t{1} << (number % 64));
+  }
+}
+
+// Names the events since the last call, and forgets them.
+std::string takeEvents() {
+  std::string text;
+  auto take = [&](std::atomic<uint64_t>(&set)[4], bool query) {
+    for (uint32_t word = 0; word < 4; ++word) {
+      auto bits = set[word].exchange(0);
+      for (; bits; bits &= bits - 1) {
+        auto number = word * 64 + static_cast<uint32_t>(std::countr_zero(bits));
+        char part[32];
+        if (query) {
+          snprintf(part, sizeof(part), "query _Q%02X", number);
+        } else {
+          snprintf(part, sizeof(part), "event %#x", number);
+        }
+        text += (text.empty() ? "" : ", ") + std::string(part);
+      }
+    }
+  };
+  take(Events, false);
+  take(Queries, true);
+  return text.empty() ? "none" : text;
+}
+
 // How deeply the machine slept over the waits of one suspend to idle.
 class Depth {
 public:
@@ -670,22 +705,44 @@ SystemEnergyInfo energyUsed() {
   return {};
 }
 
-// The average draw of the package, and of the whole machine where the processor counts it, over the
-// `slept` microseconds between two readings. Empty if neither is counted.
+// The average draw of the package over the `slept` microseconds between two readings. Empty if it
+// is not counted.
 std::string describeDraw(const SystemEnergyInfo &before, const SystemEnergyInfo &after,
                          uint64_t slept) {
-  std::string text;
-  auto add = [&](uint32_t domain, uint64_t from, uint64_t to, const char *what) {
-    if (!slept || !(before.domains & after.domains & domain)) {
-      return;
+  if (!slept || !(before.domains & after.domains & kEnergyPackage)) {
+    return {};
+  }
+  char text[64];
+  snprintf(text, sizeof(text), "the package drawing %" PRIu64 " mW",
+           (after.package - before.package) * 1000 / slept);
+  return text;
+}
+
+// What the batteries gave up between two readings, and the machine's average draw over the `slept`
+// microseconds between them, as far as their gauges show it. Empty if one was charging, or did not
+// say how much it holds, or if none gave up anything.
+std::string describeBatteries(const std::vector<BatteryReading> &before,
+                              const std::vector<BatteryReading> &after, uint64_t slept) {
+  uint64_t used = 0;
+  for (const auto &earlier : before) {
+    auto later = std::find_if(after.begin(), after.end(),
+                              [&](const auto &battery) { return battery.path == earlier.path; });
+    if (!earlier.installed) {
+      continue;
     }
-    char part[64];
-    snprintf(part, sizeof(part), "%s%s %" PRIu64 " mW", text.empty() ? "drawing on average " : ", ",
-             what, (to - from) * 1000 / slept);
-    text += part;
-  };
-  add(kEnergyPackage, before.package, after.package, "package");
-  add(kEnergyPlatform, before.platform, after.platform, "whole machine");
+    if ((later == after.end()) || !later->installed || earlier.charging || later->charging ||
+        !later->remaining || (later->remaining > earlier.remaining)) {
+      return {};
+    }
+    uint64_t units = earlier.remaining - later->remaining;
+    used += earlier.milliwattHours ? units : units * later->voltage / 1000;
+  }
+  if (!slept || !used) {
+    return {};
+  }
+  char text[96];
+  snprintf(text, sizeof(text), "the battery giving up %" PRIu64 " mWh, %" PRIu64 " mW", used,
+           used * 3600000000 / slept);
   return text;
 }
 
@@ -709,6 +766,11 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   base::SuspendProbe probe;
   measure(probe, "after arming the firmware's wake events");
 
+  // Before the firmware is told that the machine sleeps, since this has the Embedded Controller
+  // work.
+  std::vector<BatteryReading> batteries;
+  readBatteries(batteries);
+
   auto lps0 = findLps0();
   auto counters = residencyCounters();
   for (auto &counter : counters) {
@@ -718,6 +780,9 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   platform.begin();
   measure(probe, "after ignoring the latency limits");
   enterLps0(lps0, probe);
+
+  // What the firmware reported while the machine was awake is no part of the sleep.
+  (void)takeEvents();
 
   Depth depth;
   auto energy = energyUsed();
@@ -755,12 +820,14 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
     // it starts run, before deciding.
     waitForInterrupt(served, 1000000);
     AcpiOsWaitEventsComplete();
+    auto events = takeEvents();
     if (firmwareWantsWake(wakeRequests, lidChanges, reason)) {
       break;
     }
+    base::logInfo("The firmware ended the sleep after %" PRIu64 " s (%s); sleeping again.",
+                  slept / 1000000, events.c_str());
   }
 
-  auto draw = describeDraw(energy, energyUsed(), slept);
   leaveLps0(lps0);
   platform.end(slept);
   AcpiRemoveNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake);
@@ -787,8 +854,16 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
              counter.state, ticks * 1000000 / counter.frequency * 100 / slept);
     residency += line;
   }
-  if (!draw.empty()) {
-    residency += (residency.empty() ? "" : "; ") + draw;
+
+  // The batteries first: their reading takes the Embedded Controller some milliseconds, and the
+  // energy counters can be read too soon after waking to have counted the sleep.
+  std::vector<BatteryReading> batteriesAfter;
+  readBatteries(batteriesAfter);
+  for (const auto &draw : {describeDraw(energy, energyUsed(), slept),
+                           describeBatteries(batteries, batteriesAfter, slept)}) {
+    if (!draw.empty()) {
+      residency += (residency.empty() ? "" : "; ") + draw;
+    }
   }
   base::logInfo("Slept %" PRIu64 " s to idle, woken %u time(s), the last by %s; %s.",
                 slept / 1000000, wakes, reason.c_str(),
@@ -824,4 +899,8 @@ SystemCallError suspend(const std::vector<PciFunction> &wakers,
 void noteWakeRequest() { WakeRequests.fetch_add(1); }
 
 void noteLidChange() { LidChanges.fetch_add(1); }
+
+void noteEvent(uint32_t number) { note(Events, number); }
+
+void noteQuery(uint8_t query) { note(Queries, query); }
 } // namespace desktop::acpi
