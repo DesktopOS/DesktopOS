@@ -164,7 +164,8 @@ before any device has suspended, is what the others compare with. The step after
 the package no longer reaches its deep states is the one to look at. If none is, it is
 the kernel's own part, above, which the figures after the sleep cover.
 
-The Device Manager measures after each device its driver suspended, PciBus after each
+The Device Manager measures after each device its driver suspended, xHCI after suspending
+its root ports and after arming the empty ones, PciBus after each
 function it arms or moves to D3hot, and the Acpi service after arming the firmware's
 events, after ignoring the latency limits and after each of the LPS0 device's calls. A
 suspend takes as many periods as there are steps, which comes to minutes, and a key
@@ -208,5 +209,6 @@ The Dell XPS 13 DX13260 suspends to idle and wakes by its keyboard. With C1 demo
 and devices in D3hot ([drivers/README.md](../drivers/README.md#suspending-to-idle)),
 sleeps of 355 s and 523 s had every core powered down at least 99% of the time, but its
 package spent 99% of each in C2 and none in C6 or C10 (2026-12-06), so something other than
-a core holds the package there. What is known of it is in
+a core holds the package there. A measurement of each step found the package in C10 until the first USB controller was
+suspended (2026-12-06). What is known of it is in
 [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#sleep).

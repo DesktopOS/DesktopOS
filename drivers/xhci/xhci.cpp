@@ -23,6 +23,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/suspendprobe.h>
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
@@ -349,20 +350,21 @@ public:
         settled_(executor), busCallers_(*this) {}
 
   // Holds new transfers and commands, waits out the ones under way, arms what should wake the
-  // machine (see armWake), and halts the controller. An interrupt endpoint's poll, or a patient
-  // transfer, stays pending, as it may for minutes on an idle device: resume queues it again, so
-  // the class driver waiting on it never sees the suspend. The class drivers were suspended first.
-  // True if a device was armed to wake the machine.
-  base::Async<bool> suspend(const std::vector<uint64_t> &wakers,
-                            const std::vector<uint64_t> &quiet) {
+  // machine (see allowWakeups and armEmptyPorts), suspends the root ports and halts the controller.
+  // An interrupt endpoint's poll, or a patient transfer, stays pending, as it may for minutes on an
+  // idle device: resume queues it again, so the class driver waiting on it never sees the suspend.
+  // The class drivers were suspended first. True if a device was armed to wake the machine.
+  base::Async<bool> suspend(const std::vector<uint64_t> &wakers, const std::vector<uint64_t> &quiet,
+                            bool idle) {
     suspended_ = true;
     while (inFlight_) {
       co_await settled_;
     }
 
-    // A device selectively suspended is resumed, for armWake to find it as it would any other; and
+    // A device selectively suspended is resumed, to be treated below as any other; and
     // a device that may signal a remote wakeup for selective suspend's sake is told not to, since
-    // with the controller halted that would wake the machine. armWake tells the ones that should.
+    // with the controller halted that would wake the machine. allowWakeups tells the ones that
+    // should.
     {
       auto held = co_await powerLock_.lock();
       for (size_t index = 0; index < devices_.size(); ++index) {
@@ -379,7 +381,22 @@ public:
       }
     }
 
-    auto armed = co_await armWake(wakers, quiet);
+    // Each step is measured on its own where the boot command line asks, and the halt by the Device
+    // Manager.
+    base::SuspendProbe probe;
+    auto probing = idle && probe.wanted();
+    auto wakePorts = co_await allowWakeups(wakers, quiet);
+    (void)co_await suspendRootPorts();
+    auto armed = std::any_of(wakePorts.begin(), wakePorts.end(), [this](unsigned number) {
+      return linkState(port(number)) == kLinkU3;
+    });
+    if (probing) {
+      co_await measure(probe, "after suspending the root ports of " + name_);
+    }
+    armed = armEmptyPorts() || armed;
+    if (probing) {
+      co_await measure(probe, "after arming the empty root ports of " + name_);
+    }
     write32(operational_, kOperationalCommand,
             read32(operational_, kOperationalCommand) & ~(kCommandRun | kCommandInterruptEnable));
     if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
@@ -388,19 +405,16 @@ public:
     co_return armed;
   }
 
-  // Arms each device with an interface in `wakers` and none in `quiet` to wake the machine: a
-  // device's interfaces share its one remote wakeup, so a keyboard sharing a device with a mouse
-  // would wake for the mouse. The device and each hub between it and its root port are told they
-  // may signal a remote wakeup (USB 2.0, 9.4.5), and the root port is suspended (U3), so that a
-  // wakeup the device signals moves the port to Resume, which a halted controller reports to the
-  // platform as a PME once its bus has enabled one. SuperSpeed links signal a function wake
-  // differently, and are not armed. Every root port with nothing on it wakes the machine when
-  // something is plugged in (its PORTSC Wake on Connect Enable, xHCI 1.2, 4.15.2.3), so that a
-  // keyboard, or a hub or dock with one, can be plugged in to wake the machine; a device plugged
-  // into a hub that was already there does not. True if any device or port was armed. Waking
-  // resets the controller, so resume undoes none of it.
-  base::Async<bool> armWake(const std::vector<uint64_t> &wakers,
-                            const std::vector<uint64_t> &quiet) {
+  // Tells each device with an interface in `wakers` and none in `quiet` that it may wake the
+  // machine: a device's interfaces share its one remote wakeup, so a keyboard sharing a device with
+  // a mouse would wake for the mouse. The device and each hub between it and its root port are told
+  // they may signal a remote wakeup (USB 2.0, 9.4.5). Once its root port is suspended, a wakeup it
+  // signals moves the port to Resume, which a halted controller reports to the platform as a PME
+  // once its bus has enabled one. SuperSpeed links signal a function wake differently, and are not
+  // armed. Returns the root ports with such a device. Waking resets the controller, so resume
+  // undoes none of it.
+  base::Async<std::vector<unsigned>> allowWakeups(const std::vector<uint64_t> &wakers,
+                                                  const std::vector<uint64_t> &quiet) {
     auto named = [](const std::vector<uint64_t> &ids, const Device &device) {
       return std::any_of(device.interfaces.begin(), device.interfaces.end(), [&](const auto &one) {
         return std::find(ids.begin(), ids.end(), one.publication) != ids.end();
@@ -465,34 +479,14 @@ public:
       }
     }
 
-    // A USB 2 port enters U3 once its link has been idle for 3 ms (USB 2.0, 7.1.7.6).
-    for (auto number : rootPorts) {
-      auto status = port(number);
-      if (!(status & kPortEnabled) ||
-          (((status >> kPortLinkStateShift) & kPortLinkStateMask) != kLinkU0)) {
-        continue;
-      }
-      writePort(number, (status & kPortNeutral & ~(kPortLinkStateMask << kPortLinkStateShift)) |
-                            kPortLinkWriteStrobe | (kLinkU3 << kPortLinkStateShift));
-    }
+    co_return rootPorts;
+  }
 
-    auto armed = false;
-    for (auto number : rootPorts) {
-      for (uint64_t waited = 0;; waited += kSuspendPoll) {
-        if (((port(number) >> kPortLinkStateShift) & kPortLinkStateMask) == kLinkU3) {
-          armed = true;
-          break;
-        }
-        if (waited >= kSuspendDeadline) {
-          base::logWarning("%s: root port %u did not suspend (status %08x), so cannot wake the "
-                           "machine.",
-                           name_.c_str(), number, port(number));
-          break;
-        }
-        (void)co_await delay(kSuspendPoll);
-      }
-    }
-
+  // Sets every root port with nothing on it to wake the machine when something is plugged in (its
+  // PORTSC Wake on Connect Enable, xHCI 1.2, 4.15.2.3), so that a keyboard, or a hub or dock with
+  // one, can be plugged in to wake it; a device plugged into a hub that was already there does not.
+  // True if there was any.
+  bool armEmptyPorts() {
     std::string empty;
     for (unsigned number = 1; number <= ports_; ++number) {
       auto status = port(number);
@@ -505,9 +499,52 @@ public:
     if (!empty.empty()) {
       base::logInfo("%s: plugging into root port(s) %s may wake the machine.", name_.c_str(),
                     empty.c_str());
-      armed = true;
     }
-    co_return armed;
+    return !empty.empty();
+  }
+
+  // Suspends (U3) the root ports with a device on them, as Linux does before it halts a controller.
+  // Halting leaves a link as it is, and one left running can keep the processor package out of its
+  // deep idle states through a suspend to idle. A USB 2 port enters U3 once its link has been idle
+  // for 3 ms (USB 2.0, 7.1.7.6). False after logging those that did not.
+  base::Async<bool> suspendRootPorts() {
+    std::vector<unsigned> asked;
+    for (unsigned number = 1; number <= ports_; ++number) {
+      // U0, and the U1 and U2 a link may rest in: the states a port can be suspended from (xHCI
+      // 1.2, 4.15.1).
+      auto status = port(number);
+      if (!(status & kPortEnabled) || (linkState(status) >= kLinkU3)) {
+        continue;
+      }
+      writePort(number, (status & kPortNeutral & ~(kPortLinkStateMask << kPortLinkStateShift)) |
+                            kPortLinkWriteStrobe | (kLinkU3 << kPortLinkStateShift));
+      asked.push_back(number);
+    }
+
+    auto awake = [this](unsigned number) { return linkState(port(number)) != kLinkU3; };
+    for (uint64_t waited = 0; waited < kSuspendDeadline; waited += kSuspendPoll) {
+      if (std::none_of(asked.begin(), asked.end(), awake)) {
+        break;
+      }
+      (void)co_await delay(kSuspendPoll);
+    }
+
+    std::string down;
+    auto all = true;
+    for (auto number : asked) {
+      if (awake(number)) {
+        base::logWarning("%s: root port %u did not suspend (status %08x), so its device cannot "
+                         "wake the machine.",
+                         name_.c_str(), number, port(number));
+        all = false;
+        continue;
+      }
+      down += (down.empty() ? "" : ", ") + std::to_string(number);
+    }
+    if (!down.empty()) {
+      base::logInfo("%s: suspended root port(s) %s.", name_.c_str(), down.c_str());
+    }
+    co_return all;
   }
 
   // Waking reset the controller and every device behind it, which lost its address and
@@ -1083,7 +1120,7 @@ private:
   static constexpr unsigned kLinkResume = 15;
   static constexpr uint32_t kPortLinkWriteStrobe = 1 << 16;
 
-  // How often, and how long, armWake waits for a root port to reach U3, in microseconds.
+  // How often, and how long, a root port is waited for to reach U3, in microseconds.
   static constexpr uint64_t kSuspendPoll = 1000;
   static constexpr uint64_t kSuspendDeadline = 50000;
   static constexpr unsigned kLinkCompliance = 10;
@@ -1509,7 +1546,7 @@ private:
         if ((slot <= kMaximumSlots) && (dci < 32)) {
           auto endpoint = activeTransfers_[slot][dci];
           if (endpoint && endpoint->completion.active) {
-            // A poll that fails while suspending, as one to a device whose port armWake suspended
+            // A poll that fails while suspending, as one to a device whose root port was suspended
             // may, stays pending, and resume queues it again.
             if (suspended_ && endpoint->completion.waits && (code != kCompletionSuccess) &&
                 (code != kCompletionShort)) {
@@ -1696,6 +1733,15 @@ private:
     device.inputContext = {};
     device.deviceContext = {};
     co_return disabled.ok;
+  }
+
+  // Waits out the probe's period after a step of a suspend to idle, and logs how the package
+  // rested.
+  base::Async<bool> measure(base::SuspendProbe &probe, std::string step) {
+    probe.begin();
+    (void)co_await delay(static_cast<uint64_t>(std::chrono::microseconds(probe.period()).count()));
+    probe.report(step);
+    co_return true;
   }
 
   base::Async<bool> delay(uint64_t microseconds) {
@@ -3360,7 +3406,7 @@ base::rpc::Handled BusCallers::suspend(SuspendContext context) {
     quiet.push_back(id);
   }
 
-  if (co_await controller_.suspend(wakers, quiet)) {
+  if (co_await controller_.suspend(wakers, quiet, context.params().getIdle())) {
     context.results().setWake(::Wake::WAKE);
   }
   context.reply();

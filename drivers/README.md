@@ -299,7 +299,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
 | ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
 | RAM disk | Nothing | Nothing |
-| xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine) and its empty root ports to wake it when something is plugged in, halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
+| xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine), suspends every root port with a device on it, arms the empty ones to wake the machine when something is plugged in, halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
 | USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again, and a keyboard's [lights](#keyboard-lights) |
 | i8042 | Takes the command lock, stops both ports, turns [multiplexing](#multiplexing) off, and lets the keyboard port run again if its keyboard should [wake the machine](#waking-the-machine) | Initializes the controller again, multiplexing as before |
@@ -350,8 +350,9 @@ which is asked after its children ([device.capnp](../services/devicemanager/devi
   `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
   keyboard and a mouse is not armed, even with only a keyboard paired. It sends
   `SET_FEATURE(DEVICE_REMOTE_WAKEUP)` to the device and to each hub between it and its
-  root port, and suspends that root port (U3), so that the device's wakeup signal moves
-  the port to Resume, which the halted controller reports as a PME. It skips a device or
+  root port. Every root port with a device on it is then suspended (U3), as Linux
+  suspends them, so that an armed device's wakeup signal moves its port to Resume, which
+  the halted controller reports as a PME. It skips a device or
   hub whose configuration does not offer remote wakeup, and any SuperSpeed link, which
   signals a function wake differently. A wakeup signaled before the controller halts is
   lost, and the machine sleeps until something else wakes it. Every root port with
@@ -956,7 +957,7 @@ A hub that wakes with devices behind it still suspended waits the two seconds. T
 - **Machine suspend** first resumes every device selectively suspended and tells any
   device that may signal a remote wakeup for selective suspend's sake not to, since
   the halted controller would turn that into a wake of the machine;
-  [armWake](#waking-the-machine) then tells the ones that should.
+  it then tells [the ones that should](#waking-the-machine).
 
 SuperSpeed links are not suspended: they signal a function wake differently. A
 resume costs at least 50 ms before the device's first transfer, somewhat more behind
