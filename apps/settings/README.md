@@ -17,9 +17,9 @@ and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
-[Privacy](#privacy), [Encryption](#encryption), [Display](#display), [Mouse](#mouse),
-[Media Extensions](#media-extensions) and [Default Apps](#default-apps) pages, the last four in
-place of the domains they stand in for.
+[About](#about), [Privacy](#privacy), [Encryption](#encryption), [Display](#display),
+[Mouse](#mouse), [Media Extensions](#media-extensions) and [Default Apps](#default-apps) pages,
+the last four in place of the domains they stand in for.
 Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
@@ -283,6 +283,15 @@ status bar says what was done. What is taken away applies from the application's
 next start. The page reads the list again each time it is chosen and after each change, so what
 changed while another page was shown appears then, and keeps the same row selected. Settings holds
 `policy:manage` and `open:folders` for it, which no bundle may declare.
+
+## About
+
+The About page is listed with the domains, but is not one: which build of the system this is, for
+a bug report to name ([about.cpp](about.cpp)). `Settings --domain about`, or a `settings:about`
+intent, opens on it. It shows the [version](../../building.md#releases) and the processor's
+architecture, as `uname` gives them, and the start of the system volume's
+[seal](../../services/storage.md#compression-and-sealing), which `Vfs.mounts` reports for `/Desktop`
+and which names the build exactly; a system volume without a seal shows none.
 
 ## Encryption
 

@@ -1197,6 +1197,7 @@ program_generated_headers += {
 program_sources += {
   'Settings': files(
     'settings/main.cpp',
+    'settings/about.cpp',
     'settings/privacy.cpp',
     'settings/encryption.cpp',
     'settings/displays.cpp',

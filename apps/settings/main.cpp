@@ -1,3 +1,4 @@
+#include "about.h"
 #include "defaults.h"
 #include "displays.h"
 #include "encryption.h"
@@ -209,9 +210,10 @@ int run(int argc, char **argv) {
   if (!openRegistry(registry)) {
     return 1;
   }
-  // The Privacy, Encryption, Display, Mouse, Media Extensions and Default Apps pages, listed with
-  // the domains; settings:privacy, settings:encryption, settings:displays, settings:mouse,
-  // settings:media and settings:defaults open on them.
+  // The About, Privacy, Encryption, Display, Mouse, Media Extensions and Default Apps pages, listed
+  // with the domains; settings:about, settings:privacy, settings:encryption, settings:displays,
+  // settings:mouse, settings:media and settings:defaults open on them.
+  AboutPage about(executor);
   PrivacyPage privacy(executor);
   EncryptionPage encryption(executor);
   DisplaysPage displays(executor);
@@ -222,8 +224,8 @@ int run(int argc, char **argv) {
                          {.name = "Settings",
                           .smoke = smoke,
                           .domain = std::move(domain),
-                          .pages = {privacy.page(), encryption.page(), displays.page(),
-                                    mouse.page(), media.page(), defaults.page()},
+                          .pages = {about.page(), privacy.page(), encryption.page(),
+                                    displays.page(), mouse.page(), media.page(), defaults.page()},
                           .applications = [] {
                             applications::Catalog catalog;
                             catalog.read();
@@ -233,6 +235,7 @@ int run(int argc, char **argv) {
                             }
                             return choices;
                           }});
+  about.attach(application.host);
   privacy.attach(application.host);
   encryption.attach(application.host);
   displays.attach(application.host);
