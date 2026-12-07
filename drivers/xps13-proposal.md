@@ -185,7 +185,8 @@ driver halted it with the link to the webcam, on port 7, still running (U0). Lin
 ports first, and had this controller in D3 before it slept.
 
 With the root ports suspended before the halt, the package was in C10 for 99% of a 213 s sleep
-(`suspendprobe=8`, the same day), and for 98% or more of every step from the SSD's on.
+(`suspendprobe=8`, the same day), and for 98% or more of every step from the SSD's on. Without the
+probe it was there for 99% of an 851 s sleep.
 
 In both measured suspends the package also left C10 for C2 about 60 s into the waits, while most
 devices were still awake. The second time it returned by itself at about 97 s, seven steps before the
@@ -193,8 +194,8 @@ SSD was shut down; the first time it was back by the SSD's step, at 95 s. The st
 in differ, so it goes by time. What it is is not known. A sleep is past it, but an idle machine that
 is awake may lose C10 the same way.
 
-S0ix is not reached: the LPIT's `SLP_S0` counter did not move in that sleep, and these held it up
-throughout. Which of them each state needs off is from Linux's `substate_requirements`:
+S0ix is not reached: the LPIT's `SLP_S0` counter did not move in either sleep, and these held it up
+throughout both. Which of them each state needs off is from Linux's `substate_requirements`:
 
 | Blocker | Needed off from | In Linux's sleep |
 |---|---|---|
