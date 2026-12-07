@@ -429,8 +429,9 @@ of paths and addresses (`_-./~+@%#:=?&`); a run of blanks; or a run of other pun
 is every row it wrapped across. Shift+click extends from where the last press began, and a click
 clears the selection. Presses within 500 ms and four units of each other count as one double or
 triple click, as in [text fields](../library/ui/README.md#text-editing). Dragging past the top or
-bottom of the view selects to its edge without scrolling it; the wheel still scrolls during a
-drag, and the next motion extends into what it shows.
+bottom of the view selects to its edge without scrolling it; scrolling during a drag, with the wheel
+or [a touchpad's fingers](windows.md#input-devices), extends the selection to the text it brings
+under the pointer.
 
 A selection belongs to its text rather than to a place on the screen. It moves with its rows as
 output scrolls them, into scrollback too, and ends when output changes the text it covers, when its

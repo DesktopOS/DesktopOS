@@ -96,7 +96,8 @@ A press places the caret at the nearest boundary, Shift extends the selection, t
 word and three a line, and a drag extends by the same unit, as in a field. A press in the gutter
 selects its line. A drag above or below the text keeps scrolling and extending on the scroll bar's
 schedule while the pointer stays there. The wheel scrolls rows without moving the caret, except that
-vi keeps its cursor on a row shown. The scroll bar works as a scroll region's does. The pointer is the
+vi keeps its cursor on a row shown, and during a drag it extends the selection to the text it brings
+under the pointer. The scroll bar works as a scroll region's does. The pointer is the
 I-beam over the text.
 
 A secondary press keeps a selection it lands in, or places the caret, and opens Undo, Redo, Cut,

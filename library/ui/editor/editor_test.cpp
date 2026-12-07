@@ -441,6 +441,15 @@ void scrolling() {
   check(Editor::top(f.node()) == 85, "the wheel stops with the last row at the bottom");
   f.tree.wheel(f.x(1), f.y(1), -kWheelDetent);
   check(Editor::top(f.node()) < 85 && f.place().first == 101, "the wheel scrolls rows");
+  Editor::moveTo(f.tree, "editor", 1, 1);
+  f.tree.relayout();
+  f.tree.press(f.x(2), f.y(1));
+  f.tree.wheel(f.x(2), f.y(1), kWheelDetent * 3);
+  auto reached = f.place().first;
+  check(reached > 2 && reached == size_t(Editor::top(f.node())) + 2,
+        "the wheel during a drag selects to the pointer");
+  f.tree.release(f.x(2), f.y(1));
+  check(f.place().first == reached, "which the release keeps");
   Editor::moveTo(f.tree, "editor", 40, 3);
   f.tree.relayout();
   check(f.place() == std::pair<size_t, size_t>{40, 3},

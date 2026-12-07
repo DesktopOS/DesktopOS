@@ -299,6 +299,9 @@ private:
   // Selects from the press's unit to the one at `head`, widened so no wide character is split.
   void select(Point head);
 
+  // Extends a drag's selection to the pointer, or ends it if where it began has expired.
+  void selectToPointer();
+
   // The text of [start, end), as selection() gives it.
   std::string textOf(Point start, Point end) const;
 

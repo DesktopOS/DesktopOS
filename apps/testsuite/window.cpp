@@ -2598,6 +2598,16 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(screen.scrollbackRows() > 0 && screen.selection() == "hello",
              "a selection follows its text into history");
 
+  // Scrolling during a drag selects to what it brings under the pointer, without any motion.
+  now += 1000000;
+  pointer(window::Input::kButton, at(0), 0, 1, false);
+  screen.wheel(static_cast<int32_t>(screen.scrollbackRows()) * 120);
+  test.check(screen.viewOffset() > 0 && screen.selection().starts_with("hello world"),
+             "scrolling during a drag extends the selection");
+  pointer(window::Input::kButton, at(0), 0, 0, false);
+  screen.scrollView(-static_cast<int64_t>(screen.viewOffset()));
+  click(at(0), 0, 1);
+
   // A row filled to the edge runs on to the next: a line copies as one, however it wrapped.
   write("\33[2J\33[H");
   std::string wrapped(screen.columns() + 3, 'x');

@@ -325,8 +325,14 @@ public:
     if (!rows) {
       return false;
     }
-    bool moved = state.session.scroll(rows);
-    state.session.arrange(node.bounds, tree.cell());
+    auto &session = state.session;
+    bool moved = session.scroll(rows);
+    session.arrange(node.bounds, tree.cell());
+    // The text scrolled under a drag's pointer is selected as if the pointer had moved over it.
+    if (moved && state.selecting) {
+      extend(state, hit(session, tree.pointerX(), tree.pointerY()));
+      session.keymap->pointed(session, !session.selection.empty());
+    }
     return moved;
   }
   std::string_view cursor(const Tree &tree, const Node &node) const override {

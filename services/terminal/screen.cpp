@@ -160,6 +160,14 @@ void Screen::select(Point head) {
   repaint();
 }
 
+void Screen::selectToPointer() {
+  if (anchorStart_.line < oldestLine()) {
+    clearSelection();
+    return;
+  }
+  select(pointAt(pointerX_, pointerY_, unit_ != Unit::kCharacter));
+}
+
 void Screen::clearSelection() {
   dragging_ = false;
   selectedByFind_ = false;
@@ -790,6 +798,10 @@ void Screen::wheel(int32_t vertical) {
   auto accumulated = wheelRemainder_ + static_cast<int64_t>(vertical) * wheelRows_;
   wheelRemainder_ = accumulated % 120;
   scrollView(accumulated / 120);
+  // The text scrolled under a drag's pointer is selected as if the pointer had moved over it.
+  if (dragging_) {
+    selectToPointer();
+  }
 }
 
 ui::ScrollBar Screen::scrollBar() const {
@@ -998,11 +1010,7 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
     return;
   }
   if (dragging_ && event.kind == Input::kMotion) {
-    if (anchorStart_.line < oldestLine()) {
-      clearSelection();
-      return;
-    }
-    select(pointAt(pointerX_, pointerY_, unit_ != Unit::kCharacter));
+    selectToPointer();
     return;
   }
   if (heldPart_ == ui::ScrollPart::Thumb && bar.shown) {
