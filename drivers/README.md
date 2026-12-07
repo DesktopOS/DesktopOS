@@ -276,9 +276,9 @@ In the hardware device set on x86-64, a run with `sleep=idle` puts the NVMe cont
 the system volume is on in D3hot at each suspend. The virtio set's functions have no
 power management capability, so it moves none; a virtio device behind a root port,
 which has one, was tried once and came back (2026-12-06). On the XPS 13 DX13260 seven
-functions rest this way and the machine wakes, the SSD and Wi-Fi among them (2026-12-06);
-its package stayed in C2 all the same
-([xps13-proposal.md](xps13-proposal.md#sleep)).
+functions rest this way and the machine wakes, the SSD and Wi-Fi among them, with its
+package in C10 for 99% of a sleep (2026-12-06;
+[xps13-proposal.md](xps13-proposal.md#sleep)).
 
 ### Restoring PCI functions
 

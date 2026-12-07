@@ -178,17 +178,36 @@ Measuring after each step
 serving) found which. With every device awake the package was in C10 for 85% of the time, and for
 92% once the panel was dark. Over the whole suspend the GTs were in RC6 and MC6 for 359 of 365 s, and
 the DMC entered DC5 once and, going by that, stayed: neither the GPU nor the display engine holds the
-package. Two things did:
+package. The first USB controller (`00:14.0`) did: once its driver had suspended it the package was in
+C2 for 98% of every later step and of the sleep itself, where the step before had 98% in C10. The
+driver halted it with the link to the webcam, on port 7, still running (U0). Linux suspends such
+ports first, and had this controller in D3 before it slept.
 
-- **The first USB controller** (`00:14.0`). Once its driver had suspended it the package was in C2
-  for 98% of every later step and of the sleep itself, where the step before had 98% in C10. The
-  driver halted it with the link to the webcam, on port 7, still running (U0). Linux suspends such
-  ports first, and had this controller in D3 before it slept. The driver does so now, untried on the
-  laptop.
-- **The SSD**, while awake. C10 gave way to C2 about a minute into the suspend, 0.4 s into a step of a
-  GPIO controller's, and came back when the SSD was shut down. Whether the step or the time brought it
-  on is not known. The sleep itself is past that point, but an idle machine that is awake may lose
-  C10 the same way.
+With the root ports suspended before the halt, the package was in C10 for 99% of a 213 s sleep
+(`suspendprobe=8`, the same day), and for 98% or more of every step from the SSD's on.
+
+In both measured suspends the package also left C10 for C2 about 60 s into the waits, while most
+devices were still awake. The second time it returned by itself at about 97 s, seven steps before the
+SSD was shut down; the first time it was back by the SSD's step, at 95 s. The steps it began and ended
+in differ, so it goes by time. What it is is not known. A sleep is past it, but an idle machine that
+is awake may lose C10 the same way.
+
+S0ix is not reached: the LPIT's `SLP_S0` counter did not move in that sleep, and these held it up
+throughout. Which of them each state needs off is from Linux's `substate_requirements`:
+
+| Blocker | Needed off from | In Linux's sleep |
+|---|---|---|
+| `CLINK_PGD0`, `SMT1_PGD0`, `SMS1_PGD0`, `SMS2_PGD0`, `AON3_SPL_OFF` | S0i2.0 | Throughout |
+| `FABRIC_PLL_OFF` | S0i2.0 | Hardly |
+| `SE_TCSS_PLL_OFF` (the Type-C subsystem's) | S0i2.0 | 6% of it |
+| `SMT1_VNN_REQ`, `SMS1_VNN_REQ` | S0i2.1 | Throughout |
+| `XHCI_PGD0`, `ISH_VNN_REQ` (the sensor hub's), `VNN_SOC_REQ` | S0i2.1 | No |
+| `AON2_OFF`, `AON5_OFF`, `XTAL_AGGR_OFF`, `FILTER_PLL_OFF`, `SOC_PLL_OFF` | S0i2.2 | Throughout |
+| `IMG_PLL_OFF` | S0i2.2 | No |
+
+So two blockers of the shallowest state are ours alone, and clearing them would reach nothing while
+the first row's hold. The sensor hub is in D3hot from boot without a driver having started it, where
+Linux's driver had; whether that is why it asks for power is not known.
 
 What s2idle needs here: the LPS0 `_DSM` calls in Linux's order (Intel GUID functions 3
 display off, 5 entry, 6 exit, 4 display on; Microsoft GUID functions 7 and 8 around
@@ -202,8 +221,8 @@ RTC fixed event armed.
 |---|---|---|
 | S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
 | S1 | Sleeps and wakes on the laptop (2026-12-06): the kernel's suspend to idle, with the other processors parked in their deepest `MWAIT` state and every wired line but the wake lines masked ([suspend.md](../kernel/suspend.md#suspending-to-idle)); the Acpi service's loop that suspends again after a firmware event asking for nothing more, the LPS0 calls in Linux's order, and the package's idle states, the cores' and the LPIT's `SLP_S0` residency logged after each sleep ([acpi.md](../services/acpi/acpi.md#to-idle)); drivers told the suspend is to idle, and the keyboard's wired line left to wake it. IntelGpu accepts it, darkening the panel through its power sequencer and lighting it again on waking ([Suspending](intelgpu/README.md#suspending)); the touchpad's high Latency Mode while asleep is not done | L |
-| S2a | Under way: package C10 while asleep. On the laptop 2026-12-06 the cores rested and the package did not leave C2, with C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored, and the PMC's limits and blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)). Leaving the display engine's DBUF, MBUS and package C latency as xe leaves them with the panel off changed nothing ([Suspending](intelgpu/README.md#suspending)). `suspendprobe=` measures the package after each step of the suspend, and found it held once a USB controller was halted with its webcam's port running. Built since, untried on the laptop: root ports suspended before the halt | M |
-| S2b | S0ix: whatever S2a's log says still blocks it. Expected: every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios; then the CLINK group above, which may be the firmware's to fix. LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
+| S2a | Package C10 for 99% of a sleep on the laptop (2026-12-06), with C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored and the PMC's blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)), the display engine's DBUF, MBUS and package C latency left as xe leaves them with the panel off ([Suspending](intelgpu/README.md#suspending)), and every USB root port in use suspended before its controller is halted, which is what brought C10. `suspendprobe=` measures the package after each step of a suspend | M |
+| S2b | S0ix: the blockers above. First, whether the group that held Linux up too can be cleared, which a Linux sleep with the laptop's present firmware would show, and what a sleep in C10 draws, which the log now gives and which says what S0ix is worth. Then, expected: every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios. LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
 
 QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`
 standing in for the LPS0 device; only the laptop shows residency.
