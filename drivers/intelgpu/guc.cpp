@@ -50,6 +50,10 @@ constexpr uint32_t kInvalidateTypePageSelective = 0x1;
 constexpr uint32_t kInvalidateTypeGuc = 0x3;
 constexpr uint32_t kInvalidateFlushCaches = 1u << 31;
 
+// When an invalidation's answer is overdue, and when the GuC is taken not to answer it at all.
+constexpr auto kInvalidationOverdue = 100ms;
+constexpr auto kInvalidationLimit = 1000ms;
+
 // GUC_CAPTURE_LIST_INDEX_PF: the lists for the driver's own contexts, rather than a VF's.
 constexpr unsigned kCaptureListsPf = 0;
 // What STATE_CAPTURE_NOTIFICATION says when the GuC ran out of room.
@@ -765,11 +769,44 @@ base::Async<bool> Guc::invalidateVm(uint32_t asid, uint64_t start, uint64_t end)
                    asid);
     co_return false;
   }
-  auto deadline = base::MonotonicClock::now() + std::chrono::milliseconds(1000);
+  auto sent = base::MonotonicClock::now();
   auto done = [&] { return static_cast<int32_t>(invalidationsDone_ - seqno) >= 0; };
-  executor_.spawn(wakeAt(deadline));
-  while (!done() && (base::MonotonicClock::now() < deadline)) {
+  auto overdue = sent + kInvalidationOverdue;
+  executor_.spawn(wakeAt(overdue));
+  while (!done() && (base::MonotonicClock::now() < overdue)) {
     co_await invalidated_;
+  }
+
+  // Overdue: the answer may be in the ring with no interrupt having said so, or the GuC may have
+  // missed being told of the request, so the ring is read and then the GuC told again.
+  if (!done()) {
+    auto [head, tail] = transport_->requestsRead();
+    auto interrupts = transport_->interruptsSeen();
+    transport_->receive();
+    if (done()) {
+      base::logWarning("%s: the GuC finished invalidation %u, but no interrupt said so (%llu "
+                       "interrupts so far).",
+                       gt_.name(), seqno, static_cast<unsigned long long>(interrupts));
+    } else {
+      transport_->remind();
+      auto deadline = sent + kInvalidationLimit;
+      executor_.spawn(wakeAt(deadline));
+      while (!done() && (base::MonotonicClock::now() < deadline)) {
+        co_await invalidated_;
+      }
+      if (!done()) {
+        transport_->receive();
+      }
+      if (done()) {
+        auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        base::MonotonicClock::now() - sent)
+                        .count();
+        base::logWarning("%s: the GuC finished invalidation %u after %lld ms, having been told of "
+                         "it again at %lld ms (its request ring was read to %u of %u then).",
+                         gt_.name(), seqno, static_cast<long long>(took),
+                         static_cast<long long>(kInvalidationOverdue.count()), head, tail);
+      }
+    }
   }
   if (!done()) {
     base::logError(

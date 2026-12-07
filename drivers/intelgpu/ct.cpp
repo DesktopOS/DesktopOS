@@ -50,6 +50,10 @@ void CommandTransport::reset() {
   pending_.clear();
 }
 
+std::pair<uint32_t, uint32_t> CommandTransport::requestsRead() const {
+  return {reinterpret_cast<volatile uint32_t &>(h2gDescriptor().head), h2gTail_};
+}
+
 void CommandTransport::notify() {
   gt_.write(gt_.media() ? gt::kMediaGucHostInterrupt : gt::kGucHostInterrupt, 0);
 }

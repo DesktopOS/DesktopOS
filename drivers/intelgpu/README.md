@@ -603,6 +603,14 @@ GuC's busy and retry answers. Requests over the command transport carry a fence 
 repeats; the GuC's interrupt has its messages read, and a request whose answer is overdue (a
 second) has them read anyway, logging whether the answer had arrived without an interrupt.
 
+An invalidation of a VM's translations is answered by a message of its own. One not answered in
+100 ms has the messages read anyway, and then the GuC told again of its requests; it fails after a
+second. The log says which of the two brought the answer. On the laptop the GuC once left one
+unanswered for a second while the driver checked its page tables (2026-12-06), and answered the
+next ones, so an interrupt or a notification was lost (*inferred*), and which is not known.
+The driver did not try again then, so the check failed and that boot had no GPU. Trying again is
+untried on the laptop.
+
 ### The xe native context
 
 [native.cpp](native.cpp) is the driver's backend of the [GPU service library](../gpuservice/README.md):
