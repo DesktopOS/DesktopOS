@@ -197,9 +197,34 @@ struct bsd_wlan_received {
   uint32_t key_messages;
   uint32_t key_refused;
   uint64_t errors;
+
+  // Frames received again after they had arrived, and frames that came after their place in a
+  // block acknowledgment session had been given up on. Both are dropped.
+  uint32_t duplicates;
+  uint32_t late;
 };
 
 void bsd_wlan_read_received(struct ifnet *ifp, struct bsd_wlan_received *received);
+
+// What became of the frames given to the radio to send since it attached. `frames` were queued for
+// the driver, `dropped` found the queue full, and `errors` are the driver's: frames it could not
+// send, or sent outside an aggregate without an acknowledgment. `aggregated` counts the frames sent
+// in aggregates, each as often as it was sent, and `acknowledged` those the access point confirmed,
+// so the difference is what had to be sent again or was lost. Both stay zero with a driver that
+// does not call bsd_wlan_count_aggregate.
+struct bsd_wlan_sent {
+  uint64_t frames;
+  uint64_t dropped;
+  uint64_t errors;
+  uint64_t aggregated;
+  uint64_t acknowledged;
+};
+
+void bsd_wlan_read_sent(struct ifnet *ifp, struct bsd_wlan_sent *sent);
+
+// For a driver told how each aggregate went: the frames in one it sent, and how many of them the
+// access point acknowledged.
+void bsd_wlan_count_aggregate(struct ifnet *ifp, unsigned int sent, unsigned int acknowledged);
 
 // Whether two statuses differ in more than what the radio measures: signal, rate and aggregation,
 // which change all the time without anything happening to the association.

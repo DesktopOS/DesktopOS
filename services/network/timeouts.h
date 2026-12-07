@@ -25,4 +25,8 @@ void runTimeouts(base::Deadline now);
 // Whether a timer has work changes only inside lwIP, and every call into lwIP is followed by a poke
 // of the stack's timer task (Stack::poke), which calls this before it sleeps.
 base::Deadline nextTimeout(base::Deadline now);
+
+// How many times a TCP connection has had to send again because no acknowledgment came in time.
+// lwIP counts its fast retransmissions, but not these.
+uint64_t tcpTimeouts();
 } // namespace desktop::network

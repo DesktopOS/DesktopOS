@@ -11,6 +11,7 @@
 #include "resolver.h"
 #include "socket.h"
 #include "stack.h"
+#include "timeouts.h"
 
 #include <algorithm>
 #include <base/channel.h>
@@ -445,6 +446,10 @@ public:
     tcp.setGaps(order.gaps);
     tcp.setOutOfOrder(order.outOfOrder);
     tcp.setDuplicates(order.duplicates);
+
+    auto retransmissions = context.results().initTcpRetransmissions();
+    retransmissions.setFast(lwip_stats.mib2.tcpretranssegs);
+    retransmissions.setTimeouts(tcpTimeouts());
 
     context.reply();
     co_return;

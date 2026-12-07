@@ -80,9 +80,9 @@ network interface, or by a driver that copies them. Each `receive` reply carries
 from a driver that copies them, and from Rtl8168 a count of the interrupts in which the
 chip said so, since it does not say how many it lost. `net counters` shows it.
 
-Wi-Fi, USB adapters and Rtl8168 have 256 receive buffers each, VirtioNet 64. At 1 Gb/s,
-256 full-sized frames arrive in 3 ms, which is how long the driver and the network
-service may be kept from running before frames are lost. QEMU holds a frame for a full
+Rtl8168 has 1024 receive buffers, Wi-Fi and USB adapters 256 each, VirtioNet 64. At
+1 Gb/s, 256 full-sized frames arrive in 3 ms and 1024 in 12 ms, which is how long the
+driver and the network service may be kept from running before frames are lost. QEMU holds a frame for a full
 virtio queue rather than dropping it, so VirtioNet there never shows this loss.
 
 Writes to the pool are ordered before the `transmit` call by the call itself; the
@@ -193,9 +193,10 @@ autonegotiation advertising 10, 100 and 1000 Mb/s full duplex, 10 and 100 half
 duplex and both pause modes. The MAC itself starts when the frame path opens and is
 reset again when it closes.
 
-Each direction has a ring of 256 sixteen-byte descriptors in the Device Manager's
-pool, one per buffer, so posting and queueing never find a ring full. The pool is 256
-receive and 256 transmit buffers of 2 KiB in scattered pages. A receive descriptor
+The receive ring has 1024 sixteen-byte descriptors, the most the chip takes, and the
+transmit ring 256. Both are in the Device Manager's pool, with one descriptor per
+buffer, so posting and queueing never find a ring full. The frame pool is 1024 receive
+and 256 transmit buffers of 2 KiB in scattered pages. A receive descriptor
 points at the start of its buffer, so frames start at offset 0 and the network header
 is not four-byte aligned. The reported
 length includes the frame check sequence, which the driver subtracts. Received

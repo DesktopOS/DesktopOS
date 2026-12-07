@@ -84,6 +84,10 @@ struct wlan {
   /* Handshake timeouts since the join began or the handshake last completed. */
   int handshake_timeouts;
 
+  /* See bsd_wlan_count_aggregate. */
+  uint64_t aggregated;
+  uint64_t acknowledged;
+
   /* For a driver that normalizes signal levels: what its zero is in dBm. */
   int has_signal_floor;
   int16_t signal_floor;
@@ -472,6 +476,30 @@ void bsd_wlan_read_received(struct ifnet *ifp, struct bsd_wlan_received *receive
   received->key_messages = stats->is_rx_eapol_key;
   received->key_refused = stats->is_rx_eapol_replay + stats->is_rx_eapol_badmic;
   received->errors = ifp->if_ierrors;
+  received->duplicates = stats->is_rx_dup;
+  received->late = stats->is_ht_rx_frame_below_ba_winstart;
+}
+
+void bsd_wlan_read_sent(struct ifnet *ifp, struct bsd_wlan_sent *sent) {
+  const struct wlan *w = wlan_of(ifp);
+
+  memset(sent, 0, sizeof(*sent));
+  sent->frames = ifp->if_snd.ifq_packets;
+  sent->dropped = ifp->if_snd.ifq_qdrops;
+  /* if_enqueue counts a drop as an error too. */
+  sent->errors = ifp->if_oerrors - ifp->if_snd.ifq_qdrops;
+  if (w != NULL) {
+    sent->aggregated = w->aggregated;
+    sent->acknowledged = w->acknowledged;
+  }
+}
+
+void bsd_wlan_count_aggregate(struct ifnet *ifp, unsigned int sent, unsigned int acknowledged) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->aggregated += sent;
+    w->acknowledged += acknowledged;
+  }
 }
 
 int bsd_wlan_status_changed(const struct bsd_wlan_status *before,

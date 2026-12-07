@@ -263,8 +263,10 @@ public:
     results.setRadioOff(status.radio_off != 0);
 
     bsd_wlan_received counts;
+    bsd_wlan_sent sentCounts;
     bsd_host_lock();
     bsd_wlan_read_received(radio_.interface(), &counts);
+    bsd_wlan_read_sent(radio_.interface(), &sentCounts);
     bsd_host_unlock();
     auto received = results.initReceived();
     received.setFrames(counts.frames);
@@ -276,6 +278,14 @@ public:
     received.setKeyMessages(counts.key_messages);
     received.setKeyRefused(counts.key_refused);
     received.setErrors(counts.errors);
+    received.setDuplicates(counts.duplicates);
+    received.setLate(counts.late);
+    auto sent = results.initSent();
+    sent.setFrames(sentCounts.frames);
+    sent.setDropped(sentCounts.dropped);
+    sent.setErrors(sentCounts.errors);
+    sent.setAggregated(sentCounts.aggregated);
+    sent.setAcknowledged(sentCounts.acknowledged);
     context.reply();
   }
 

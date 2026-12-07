@@ -192,10 +192,15 @@ as iwm's do, names the floor with `bsd_wlan_set_signal_floor` so they are report
 dBm. `status` also says what became of the frames the radio received since its driver
 started: those handed on, those dropped for want of room on their way to the frame
 path, data frames refused because they failed to decrypt, were replays, came
-unprotected or came before the key handshake finished, key handshake messages and
-those refused, and the driver's receive errors. These are read afresh with every
-reply and do not advance the generation either; they tell a radio that hears nothing
-from one whose frames all fail its key.
+unprotected or came before the key handshake finished, duplicates and frames too late
+for their block acknowledgment session, key handshake messages and those refused, and
+the driver's receive errors. They tell a radio that hears nothing from one whose frames
+all fail its key. For the frames it was given to send, it counts those queued, those
+dropped because the queue was full, and the driver's errors. From iwlmld, which the
+firmware tells how each aggregate went, it also counts the frames sent in aggregates and
+how many of them the access point acknowledged, so the difference had to be sent again
+or was lost. Both sets are read afresh with every reply and do not advance the
+generation either.
 
 A driver registers one class with the Device Manager, `ethernet`, and hands out its
 control half from [`Ethernet.wireless`](ethernet.capnp), as a display hands out its
@@ -415,8 +420,8 @@ ethernet device's name, or an empty name for the first radio the service manages
   any radio joined to it.
 
 `net wifi` ([apps/network/net.cpp](../apps/network/net.cpp)) shows the radios, with the
-rate and aggregation of a joined one and what became of the frames each received, and
-the known networks, runs `scan [NAME]`,
+rate and aggregation of a joined one and what became of the frames each received and
+sent, and the known networks, runs `scan [NAME]`,
 `join NAME [PASSPHRASE] [--hidden]`, `leave` and `forget NAME` on the first radio, and
 `on` and `off` for every radio. A passphrase given on the command line stays in
 the shell's history. [The bar item](#the-bar-item) uses the same policy without

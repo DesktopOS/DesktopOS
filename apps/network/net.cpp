@@ -37,9 +37,9 @@
 // DNS servers. `net ping` sends echo requests from the service, since there are no ICMP sockets for
 // a program to send its own, and `net lookup` asks the service's resolver. `net time` shows how the
 // service last set the clock and can have it ask its time servers now. `net counters` shows what
-// each interface moved and lost, and how TCP's data arrived. `net connect` is a plain
-// TCP client over the C library's sockets. `net wifi` shows and changes what the wireless service
-// joins. See services/network.md and drivers/wireless.md.
+// each interface moved and lost, how TCP's data arrived and what TCP sent again. `net connect` is a
+// plain TCP client over the C library's sockets. `net wifi` shows and changes what the wireless
+// service joins. See services/network.md and drivers/wireless.md.
 namespace {
 using namespace desktop;
 
@@ -61,11 +61,13 @@ int usage(int status) {
   fprintf(out, "  time shows the time servers and the exchange that last set the clock; sync\n");
   fprintf(out, "  asks the servers now.\n");
   fprintf(out, "  counters shows the frames each interface moved and lost, and the TCP segments\n");
-  fprintf(out, "  that arrived out of order or twice, since each started.\n");
+  fprintf(out,
+          "  that arrived out of order or twice or had to be sent again, since each started.\n");
   fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
   fprintf(out, "  prints what comes back, until the other end closes.\n");
   fprintf(out, "  wifi shows each radio, what it is joined to, what became of the frames it\n");
-  fprintf(out, "  received, and the known networks. scan lists the networks the first radio\n");
+  fprintf(out,
+          "  received and sent, and the known networks. scan lists the networks the first radio\n");
   fprintf(out, "  hears, probing for NAME if given. join joins a network, open without a\n");
   fprintf(out, "  passphrase, and remembers it once joined; --hidden finds one that hides its\n");
   fprintf(out, "  name. leave leaves and joins nothing on its own until the next join. forget\n");
@@ -378,6 +380,21 @@ void showWireless(::WirelessNetworks::StatusResults::Reader status) {
              "handshake; %llu receive errors\n",
              received.getUndecryptable(), received.getReplayed(), received.getUnprotected(),
              received.getUnauthorized(), static_cast<unsigned long long>(received.getErrors()));
+      printf("    dropped %u duplicates, %u too late for their block acknowledgment\n",
+             received.getDuplicates(), received.getLate());
+    }
+    if (radio.hasSent()) {
+      auto sent = radio.getSent();
+      printf("    sent %llu frames, %llu dropped, %llu errors",
+             static_cast<unsigned long long>(sent.getFrames()),
+             static_cast<unsigned long long>(sent.getDropped()),
+             static_cast<unsigned long long>(sent.getErrors()));
+      if (sent.getAggregated()) {
+        printf("; %llu in aggregates, %llu of them acknowledged",
+               static_cast<unsigned long long>(sent.getAggregated()),
+               static_cast<unsigned long long>(sent.getAcknowledged()));
+      }
+      printf("\n");
     }
   }
 
@@ -582,6 +599,9 @@ base::Async<int> showCounters(rpc::Network::Client &network) {
   printf("TCP data\n");
   printf("    %llu gaps, %llu segments out of order, %llu duplicates\n", number(tcp.getGaps()),
          number(tcp.getOutOfOrder()), number(tcp.getDuplicates()));
+  auto again = counted.results().getTcpRetransmissions();
+  printf("    %llu segments sent again at once, %llu timeouts\n", number(again.getFast()),
+         number(again.getTimeouts()));
   co_return 0;
 }
 

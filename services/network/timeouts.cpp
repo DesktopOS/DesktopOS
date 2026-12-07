@@ -78,6 +78,24 @@ bool dhcpWanted() {
   return false;
 }
 
+uint64_t TcpTimeouts = 0;
+
+// Runs lwIP's TCP timer and counts the connections whose retransmission timeout it found expired.
+// Every second run is a slow tick, which advances tcp_ticks and each running retransmission timer,
+// and puts back to zero only the timers that expired in it.
+void runTcpTimer() {
+  auto ticks = tcp_ticks;
+  tcp_tmr();
+  if (tcp_ticks == ticks) {
+    return;
+  }
+  for (const auto *pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
+    if ((pcb->flags & TF_RTO) && !pcb->rtime) {
+      ++TcpTimeouts;
+    }
+  }
+}
+
 void startCyclicTimers() {
   auto now = base::MonotonicClock::now();
   for (int i = 0; i < lwip_num_cyclic_timers; ++i) {
@@ -131,7 +149,11 @@ void runTimeouts(base::Deadline now) {
     // from now rather than running it twice.
     auto next = cyclic->due + cyclic->interval();
     cyclic->due = (next <= now) ? now + cyclic->interval() : next;
-    cyclic->timer->handler();
+    if (cyclic->timer->handler == tcp_tmr) {
+      runTcpTimer();
+    } else {
+      cyclic->timer->handler();
+    }
   }
 }
 
@@ -153,6 +175,8 @@ base::Deadline nextTimeout(base::Deadline now) {
   }
   return next;
 }
+
+uint64_t tcpTimeouts() { return TcpTimeouts; }
 } // namespace desktop::network
 
 extern "C" {

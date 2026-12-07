@@ -126,15 +126,18 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   lwIP's protocol counters, which the [Stats service](stats.md#network) relays to
   `sysctl net.*`. It also reports, for `net counters` alone, each driver's
   [overruns](../drivers/ethernet.md#the-frame-path) and the TCP segments that arrived
-  past a gap or a second time, which a hook on lwIP's input counts. Frames a driver
+  past a gap or a second time, which a hook on lwIP's input counts, and what TCP had to
+  send again: segments resent at once because later ones were acknowledged, which lwIP
+  counts, and retransmission timeouts, which the service counts as it runs lwIP's timer
+  ([timeouts.cpp](network/timeouts.cpp)). Frames a driver
   counts as overruns were lost on this machine; gaps with no overruns mean data was lost
   or reordered before it, or by a device that does not say.
 - **`net`** ([apps/network/net.cpp](../apps/network/net.cpp)) prints the
   configuration, `net ping HOST` sends echoes through the service,
   `net lookup HOST` shows what the resolver answers for a name or an address,
   `net time` shows the time servers and the exchange that last set the clock (`net time sync`
-  asks them now), `net counters` shows what each interface moved and lost and how TCP's
-  data arrived, and `net connect HOST PORT` is a TCP client over the C library's sockets: it sends
+  asks them now), `net counters` shows what each interface moved and lost, how TCP's
+  data arrived and what it sent again, and `net connect HOST PORT` is a TCP client over the C library's sockets: it sends
   standard input, prints what comes back, half-closes at the end of input and
   exits when the other end closes. zsh cannot pipe a builtin into it, so input
   comes from an external command, such as `toybox printf`. `net wifi` shows and

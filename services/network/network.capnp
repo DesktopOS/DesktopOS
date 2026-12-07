@@ -94,6 +94,15 @@ interface Network {
     duplicates @2 :UInt64;
   }
 
+  # What TCP had to send again on every connection, since the service started: data or a SYN the
+  # other end had not acknowledged. `fast` counts segments sent again at once because later ones were
+  # acknowledged, and wraps at 32 bits. `timeouts` counts the times a connection waited out its
+  # retransmission timer, which stalls it for at least a second.
+  struct TcpRetransmissions {
+    fast @0 :UInt64;
+    timeouts @1 :UInt64;
+  }
+
   # One protocol's packets, as lwIP counts them across every interface, in 32-bit counters that
   # wrap. `errors` sums checksum, length, memory, routing, protocol and option errors.
   struct ProtocolCounters {
@@ -122,7 +131,7 @@ interface Network {
   # Device interfaces' counters since each interface was created, and protocols' since the service
   # started. Loopback is not counted as an interface.
   counters @2 () -> (interfaces :List(InterfaceCounters), protocols :List(ProtocolCounters),
-                     tcpOrder :TcpOrderCounters);
+                     tcpOrder :TcpOrderCounters, tcpRetransmissions :TcpRetransmissions);
 
   enum Family {
     ipv4 @0;

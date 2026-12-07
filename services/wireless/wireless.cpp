@@ -139,7 +139,16 @@ struct RadioStatus {
     uint32_t keyMessages = 0;
     uint32_t keyRefused = 0;
     uint64_t errors = 0;
+    uint32_t duplicates = 0;
+    uint32_t late = 0;
   } received;
+  struct {
+    uint64_t frames = 0;
+    uint64_t dropped = 0;
+    uint64_t errors = 0;
+    uint64_t aggregated = 0;
+    uint64_t acknowledged = 0;
+  } sent;
 
   // Copies what the radio measures and counts, which changes without advancing its generation.
   void measured(const RadioStatus &fresh) {
@@ -147,6 +156,7 @@ struct RadioStatus {
     bitsPerSecond = fresh.bitsPerSecond;
     rate = fresh.rate;
     received = fresh.received;
+    sent = fresh.sent;
   }
 
   static RadioStatus of(::Wireless::StatusResults::Reader results) {
@@ -188,6 +198,16 @@ struct RadioStatus {
       status.received.keyMessages = received.getKeyMessages();
       status.received.keyRefused = received.getKeyRefused();
       status.received.errors = received.getErrors();
+      status.received.duplicates = received.getDuplicates();
+      status.received.late = received.getLate();
+    }
+    if (results.hasSent()) {
+      auto sent = results.getSent();
+      status.sent.frames = sent.getFrames();
+      status.sent.dropped = sent.getDropped();
+      status.sent.errors = sent.getErrors();
+      status.sent.aggregated = sent.getAggregated();
+      status.sent.acknowledged = sent.getAcknowledged();
     }
     return status;
   }
@@ -1784,6 +1804,14 @@ public:
       received.setKeyMessages(status.received.keyMessages);
       received.setKeyRefused(status.received.keyRefused);
       received.setErrors(status.received.errors);
+      received.setDuplicates(status.received.duplicates);
+      received.setLate(status.received.late);
+      auto sent = entry.initSent();
+      sent.setFrames(status.sent.frames);
+      sent.setDropped(status.sent.dropped);
+      sent.setErrors(status.sent.errors);
+      sent.setAggregated(status.sent.aggregated);
+      sent.setAcknowledged(status.sent.acknowledged);
     }
 
     auto networks = manager_.settings().networks();

@@ -54,18 +54,20 @@ constexpr size_t kPageSize = 0x1000;
 constexpr unsigned kRegisterBar = 2;
 
 // One descriptor per buffer in each direction, so posting and sending never find a ring full. At
-// 1 Gb/s a ring of full-sized frames lasts 3 ms, which is how late the driver or its client may run
-// before the chip has nowhere to put what arrives. Linux's r8169 has as many.
-constexpr uint32_t kRingSize = 256;
+// 1 Gb/s the receive ring holds 12 ms of full-sized frames, which is how late the driver or its
+// client may run before the chip has nowhere to put what arrives. 1024 is the most the chip takes.
+constexpr uint32_t kReceiveRingSize = 1024;
+constexpr uint32_t kTransmitRingSize = 256;
 constexpr uint32_t kBufferSize = 2048;
 static_assert(kPageSize % kBufferSize == 0);
 
 // Descriptor rings must be 256-byte aligned. Both fit in the Device Manager's pool.
 constexpr size_t kDescriptorSize = 16;
 constexpr size_t kTransmitRing = 0;
-constexpr size_t kReceiveRing = kRingSize * kDescriptorSize;
-constexpr size_t kDmaSize = 2 * kPageSize;
-static_assert(kReceiveRing % 256 == 0 && kReceiveRing + kRingSize * kDescriptorSize <= kDmaSize);
+constexpr size_t kReceiveRing = kTransmitRingSize * kDescriptorSize;
+constexpr size_t kDmaSize = 5 * kPageSize;
+static_assert(kReceiveRing % 256 == 0 &&
+              kReceiveRing + kReceiveRingSize * kDescriptorSize <= kDmaSize);
 
 // MAC registers.
 constexpr size_t kMac0 = 0x00;
@@ -241,8 +243,8 @@ class Controller : public ethernet::Device {
 public:
   Controller(base::Executor &executor, std::string name)
       : Device(executor, std::move(name),
-               {.receiveBuffers = kRingSize,
-                .transmitBuffers = kRingSize,
+               {.receiveBuffers = kReceiveRingSize,
+                .transmitBuffers = kTransmitRingSize,
                 .bufferSize = kBufferSize,
                 .receiveOffset = 0,
                 .headroom = 0}),
@@ -297,8 +299,8 @@ public:
   uint32_t receiveTaken = 0;
   uint32_t transmitQueued = 0;
   uint32_t transmitTaken = 0;
-  std::array<uint32_t, kRingSize> receiveSlots{};
-  std::array<uint32_t, kRingSize> transmitSlots{};
+  std::array<uint32_t, kReceiveRingSize> receiveSlots{};
+  std::array<uint32_t, kTransmitRingSize> transmitSlots{};
 
   bool initialize();
   bool collect();
@@ -328,27 +330,27 @@ public:
 
 protected:
   void post(uint32_t index, uint64_t physical) override {
-    auto slot = receivePosted++ % kRingSize;
+    auto slot = receivePosted++ % kReceiveRingSize;
     receiveSlots[slot] = index;
     auto descriptor = this->descriptor(kReceiveRing, slot);
     descriptor[1] = 0;
     *reinterpret_cast<volatile uint64_t *>(descriptor + 2) = physical;
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    descriptor[0] = kOwn | (slot == kRingSize - 1 ? kRingEnd : 0) | kBufferSize;
+    descriptor[0] = kOwn | (slot == kReceiveRingSize - 1 ? kRingEnd : 0) | kBufferSize;
   }
 
   bool opened() override;
 
   // One descriptor per frame. Frames shorter than the minimum are padded by the chip.
   void send(uint32_t index, uint64_t physical, uint32_t offset, uint32_t length) override {
-    auto slot = transmitQueued++ % kRingSize;
+    auto slot = transmitQueued++ % kTransmitRingSize;
     transmitSlots[slot] = index;
     auto descriptor = this->descriptor(kTransmitRing, slot);
     descriptor[1] = 0;
     *reinterpret_cast<volatile uint64_t *>(descriptor + 2) = physical + offset;
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    descriptor[0] =
-        kOwn | kFirst | kLast | (slot == kRingSize - 1 ? kRingEnd : 0) | (length & kLengthMask);
+    descriptor[0] = kOwn | kFirst | kLast | (slot == kTransmitRingSize - 1 ? kRingEnd : 0) |
+                    (length & kLengthMask);
   }
 
   void sent() override {
@@ -983,7 +985,7 @@ void Controller::readLink() {
 // buffer again.
 bool Controller::collect() {
   while (receiveTaken != receivePosted) {
-    auto slot = receiveTaken % kRingSize;
+    auto slot = receiveTaken % kReceiveRingSize;
     auto descriptor = this->descriptor(kReceiveRing, slot);
     uint32_t status = descriptor[0];
     if (status & kOwn) {
@@ -1010,7 +1012,7 @@ bool Controller::collect() {
 
   auto sentAny = false;
   while (transmitTaken != transmitQueued) {
-    auto slot = transmitTaken % kRingSize;
+    auto slot = transmitTaken % kTransmitRingSize;
     uint32_t status = descriptor(kTransmitRing, slot)[0];
     if (status & kOwn) {
       break;
@@ -1069,8 +1071,8 @@ bool Controller::handleEvents(uint16_t raised) {
 // kernel holds one not yet taken; and whether the function still has its memory access and
 // vector as programmed.
 void Controller::reportStall() {
-  auto oldest = descriptor(kTransmitRing, transmitTaken % kRingSize)[0];
-  auto next = descriptor(kReceiveRing, receiveTaken % kRingSize)[0];
+  auto oldest = descriptor(kTransmitRing, transmitTaken % kTransmitRingSize)[0];
+  auto next = descriptor(kReceiveRing, receiveTaken % kReceiveRingSize)[0];
   base::logWarning("%s: status %04x, mask %04x, command %02x, poll %02x, transmit configuration "
                    "%08x, receive configuration %08x, PHY %02x; %u frame(s) queued, the oldest "
                    "descriptor %08x; %u receive buffer(s) posted, the next descriptor %08x.",

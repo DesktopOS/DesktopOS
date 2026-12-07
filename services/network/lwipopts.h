@@ -106,7 +106,9 @@
 #define LWIP_TCP_SACK_OUT 1
 #define TCP_OOSEQ_MAX_BYTES TCP_WND
 
-// Protocol counters for Network.counters, 32 bits wide rather than 16. They still wrap.
+// Protocol counters for Network.counters, 32 bits wide rather than 16. They still wrap. The MIB2
+// ones include TCP's fast retransmissions, which no other counter does.
 #define LWIP_STATS 1
 #define LWIP_STATS_LARGE 1
+#define MIB2_STATS 1
 #define LWIP_STATS_DISPLAY 0

@@ -5553,8 +5553,10 @@ iwx_rx_reorder(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 	}
 
 	/* drop any duplicate packets */
-	if (desc->status & htole32(IWX_RX_MPDU_RES_STATUS_DUPLICATE))
+	if (desc->status & htole32(IWX_RX_MPDU_RES_STATUS_DUPLICATE)) {
+		ic->ic_stats.is_rx_dup++;
 		goto drop;
+	}
 
 	/* drop any outdated packets */
 	if (reorder_data & IWX_RX_MPDU_REORDER_BA_OLD_SN) {
@@ -5783,6 +5785,7 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, struct mbuf *m, void *pktdata,
 	}
 
 	if (iwx_detect_duplicate(sc, m, desc, &rxi)) {
+		ic->ic_stats.is_rx_dup++;
 		m_freem(m);
 		return;
 	}
@@ -5960,6 +5963,8 @@ iwx_rx_compressed_ba(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
 
 	if (len < sizeof(*ba_res))
 		return;
+	bsd_wlan_count_aggregate(IC2IFP(&sc->sc_ic), le16toh(ba_res->txed),
+	    le16toh(ba_res->done));
 	tfd_cnt = le16toh(ba_res->tfd_cnt);
 	if (tfd_cnt == 0 ||
 	    len < sizeof(*ba_res) + tfd_cnt * sizeof(ba_res->tfd[0]))

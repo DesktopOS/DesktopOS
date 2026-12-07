@@ -77,7 +77,9 @@ interface Wireless {
   # that came unprotected on a protected network, and ones that came before the key handshake
   # finished. `keyMessages` counts key handshake messages from the access point, including each
   # group key renewal, and `keyRefused` those refused as replays or for a bad MIC. `errors` is the
-  # driver's count of receive errors, which includes some refusals again. The 32-bit counts wrap.
+  # driver's count of receive errors, which includes some refusals again. `duplicates` had arrived
+  # before and `late` came after their place in a block acknowledgment session was given up on; both
+  # are dropped. The 32-bit counts wrap.
   struct Received {
     frames @0 :UInt64;
     dropped @1 :UInt64;
@@ -88,6 +90,21 @@ interface Wireless {
     keyMessages @6 :UInt32;
     keyRefused @7 :UInt32;
     errors @8 :UInt64;
+    duplicates @9 :UInt32;
+    late @10 :UInt32;
+  }
+
+  # What became of the frames given to the radio to send since its driver started. `frames` were
+  # queued, `dropped` found the queue full, and `errors` could not be sent, or were sent outside an
+  # aggregate without an acknowledgment. `aggregated` counts frames sent in aggregates, each as often
+  # as it was sent, and `acknowledged` those the access point confirmed, so the difference was sent
+  # again or lost; both are zero from a driver that is not told, which iwm is not.
+  struct Sent {
+    frames @0 :UInt64;
+    dropped @1 :UInt64;
+    errors @2 :UInt64;
+    aggregated @3 :UInt64;
+    acknowledged @4 :UInt64;
   }
 
   enum State {
@@ -145,10 +162,10 @@ interface Wireless {
   # the 802.11 status or reason code behind `failure`, zero if there is none. `radioOff` is set
   # while a kill switch turns the radio off. `bitsPerSecond` and `rate` describe how it transmits.
   # Signal, rate and aggregation change constantly and do not advance the generation; reading now
-  # measures them afresh. `received` is read afresh with every reply, and does not advance the
-  # generation either. One outstanding wait per connection.
+  # measures them afresh. `received` and `sent` are read afresh with every reply, and do not advance
+  # the generation either. One outstanding wait per connection.
   status @4 (since :UInt64) -> (generation :UInt64, state :State, ssid :Data, bssid :Data,
                                 channel :Channel, signal :Int16, bitsPerSecond :UInt64,
                                 failure :Failure, reason :UInt16, radioOff :Bool, rate :Rate,
-                                received :Received);
+                                received :Received, sent :Sent);
 }
