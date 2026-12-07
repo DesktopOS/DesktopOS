@@ -188,14 +188,21 @@ With the root ports suspended before the halt, the package was in C10 for 99% of
 (`suspendprobe=8`, the same day), and for 98% or more of every step from the SSD's on. Without the
 probe it was there for 99% of an 851 s sleep.
 
+That is not reliable. Eight later sleeps on battery, over three boots and without the probe (50 s to
+7874 s, 2026-12-06 and 2026-12-07), spent 99% in C2 and none in C10, from the first wait on. Those
+drew 1.12 to 1.16 W in the package, where Linux's sleep in C10 drew about 0.35 W. The cores were
+powered down at least 99% of the time in all of them. What differs is not known; a sleep in C10 has
+not had its draw read.
+
 In both measured suspends the package also left C10 for C2 about 60 s into the waits, while most
 devices were still awake. The second time it returned by itself at about 97 s, seven steps before the
 SSD was shut down; the first time it was back by the SSD's step, at 95 s. The steps it began and ended
-in differ, so it goes by time. What it is is not known. A sleep is past it, but an idle machine that
-is awake may lose C10 the same way.
+in differ, and the time it began does not. The cause is not known: both fit the SSD working by itself
+about a minute after it was flushed, and neither shows it. An idle machine that is awake may lose C10
+the same way.
 
-S0ix is not reached: the LPIT's `SLP_S0` counter did not move in either sleep, and these held it up
-throughout both. Which of them each state needs off is from Linux's `substate_requirements`:
+S0ix is not reached: the LPIT's `SLP_S0` counter moved in no sleep, and these held it up
+throughout both of those in C10. Which of them each state needs off is from Linux's `substate_requirements`:
 
 | Blocker | Needed off from | In Linux's sleep |
 |---|---|---|
@@ -224,8 +231,8 @@ RTC fixed event armed.
 |---|---|---|
 | S0 | Built: S3 is refused when the FADT sets Low Power S0 Idle, so `suspend` fails instead of hanging the machine ([acpi.md](../services/acpi/acpi.md#suspending)) | S |
 | S1 | Sleeps and wakes on the laptop (2026-12-06): the kernel's suspend to idle, with the other processors parked in their deepest `MWAIT` state and every wired line but the wake lines masked ([suspend.md](../kernel/suspend.md#suspending-to-idle)); the Acpi service's loop that suspends again after a firmware event asking for nothing more, the LPS0 calls in Linux's order, and the package's idle states, the cores' and the LPIT's `SLP_S0` residency logged after each sleep ([acpi.md](../services/acpi/acpi.md#to-idle)); drivers told the suspend is to idle, and the keyboard's wired line left to wake it. IntelGpu accepts it, darkening the panel through its power sequencer and lighting it again on waking ([Suspending](intelgpu/README.md#suspending)); the touchpad's high Latency Mode while asleep is not done | L |
-| S2a | Package C10 for 99% of a sleep on the laptop (2026-12-06), with C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored and the PMC's blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)), the display engine's DBUF, MBUS and package C latency left as xe leaves them with the panel off ([Suspending](intelgpu/README.md#suspending)), and every USB root port in use suspended before its controller is halted, which is what brought C10. `suspendprobe=` measures the package after each step of a suspend | M |
-| S2b | S0ix. Recommended: leave it until a firmware update lets Linux in, since the five blockers in the table's first row hold Linux up on the laptop's present firmware too, unless what a sleep in C10 draws, which the log gives and which has not been read on the laptop, makes it worth finding out what they wait for. The work of our own it would then need, as expected: the Type-C subsystem's and the fabric's PLLs off, and every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios. Apart from S0ix, LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
+| S2a | Package C10 for 99% of two sleeps on the laptop and for none of the eight after them (above), so finding what differs is what remains. Built: C1 demotion off on every processor ([suspend.md](../kernel/suspend.md#suspending-to-idle)), the driverless NPU in D3hot from boot, every function but the GPU whose driver suspended in D3hot ([drivers/README.md](README.md#suspending-to-idle)), the latency limits ignored and the PMC's blockers logged ([acpi.md](../services/acpi/acpi.md#the-power-management-controller)), the display engine's DBUF, MBUS and package C latency left as xe leaves them with the panel off ([Suspending](intelgpu/README.md#suspending)), and every USB root port in use suspended before its controller is halted, without which no sleep reached C10. `suspendprobe=` measures the package after each step of a suspend | M |
+| S2b | S0ix. Recommended: leave it until a firmware update lets Linux in, since the five blockers in the table's first row hold Linux up on the laptop's present firmware too, unless what a sleep in C10 draws, which the log gives and which has not been read on the laptop for a sleep in C10, makes it worth finding out what they wait for. The work of our own it would then need, as expected: the Type-C subsystem's and the fabric's PLLs off, and every device on the constraint list in its state, which needs `_PS3` and power resources for the SSD and its root port's D3cold, the GPU in D3 and the CNVi radios. Apart from S0ix, LpssI2c's controllers in D3 between transfers while awake, as Linux keeps them | L-XL |
 
 QEMU can test S1's ordering and resume paths, with an SSDT injected by `-acpitable`
 standing in for the LPS0 device; only the laptop shows residency.
