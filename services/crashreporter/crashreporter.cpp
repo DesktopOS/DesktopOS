@@ -31,6 +31,7 @@
 #include <service_registry.rpc.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 #include <vector>
@@ -143,9 +144,12 @@ void pruneFiles(const std::string &written) {
   }
 }
 
-// The text report: the log's lines with every frame, then the objects that were loaded.
+// The text report: the system's version, the log's lines with every frame, then the objects that
+// were loaded.
 std::string textReport(const Crash &crash) {
-  std::string text;
+  struct utsname system = {};
+  uname(&system);
+  std::string text = std::string(system.version) + " " + system.machine + "\n";
   for (const auto &line : describe(crash, SIZE_MAX, SIZE_MAX)) {
     text += line + "\n";
   }

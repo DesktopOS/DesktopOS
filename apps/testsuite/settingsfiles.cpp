@@ -14,6 +14,7 @@
 #include <spawn.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -101,6 +102,15 @@ void mount(Checks &checks) {
 
 // The C library's databases read their own copies or /etc itself, and both agree.
 void databases(Checks &checks) {
+  // The version comes from one place, whichever way a program asks (building.md#releases).
+  struct utsname system = {};
+  if (checks.check((uname(&system) == 0) && system.release[0], "uname names no release")) {
+    checks.check(
+        contents("/etc/os-release").find("VERSION=\"" + std::string(system.release) + "\"\n") !=
+            std::string::npos,
+        "/etc/os-release and uname name different versions");
+  }
+
   auto *user = getpwuid(getuid());
   if (checks.check(user != nullptr, "getpwuid found no user")) {
     auto line = std::string(user->pw_name) + ":";

@@ -1215,8 +1215,9 @@ int Sysdeps<Uname>::operator()(struct utsname *name) {
   *name = {};
   strcpy(name->sysname, "DesktopOS");
   strcpy(name->nodename, "desktop");
-  strcpy(name->release, "0");
-  strcpy(name->version, "0");
+  // The release the build is, or follows (building.md#releases); /etc/os-release names the same.
+  strcpy(name->release, DESKTOP_VERSION);
+  strcpy(name->version, "DesktopOS " DESKTOP_VERSION);
 #if defined(__x86_64__)
   strcpy(name->machine, "x86_64");
 #elif defined(__aarch64__)

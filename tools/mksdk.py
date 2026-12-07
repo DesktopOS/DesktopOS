@@ -194,7 +194,8 @@ def pairs(values: list[str]) -> list[tuple[str, str]]:
 
 def commit(source_root: str) -> str:
     result = subprocess.run(
-        ["git", "-C", source_root, "describe", "--always", "--dirty", "--abbrev=12"],
+        # No tag is looked for, so that a release's commit is named as any other is.
+        ["git", "-C", source_root, "describe", "--always", "--dirty", "--abbrev=12", "--exclude=*"],
         capture_output=True,
         text=True,
     )
@@ -422,6 +423,7 @@ def main() -> int:
     parser.add_argument("--cxx-include", action="append", default=[], help="an -I flag of libc++'s headers, in order")
     parser.add_argument("--include", action="append", default=[], help="an -I flag of the global path, in order")
     parser.add_argument("--tree", action="append", default=[], help="DEST=SRC: headers not on the global path")
+    parser.add_argument("--version", required=True, help="the version of DesktopOS the tree is (version.txt)")
     parser.add_argument("--header", action="append", default=[], help="DEST=SRC: a generated header")
     parser.add_argument("--shared-library", action="append", default=[])
     parser.add_argument("--archive", action="append", default=[], help="NAME=PATH")
@@ -532,6 +534,7 @@ def main() -> int:
 
     description = {
         "architecture": options.architecture,
+        "version": options.version,
         "commit": commit(source_root),
         "triple": options.triple,
         "tools": {name: {"path": path, "resolved": os.path.realpath(path)} for name, path in sorted(tools.items())},

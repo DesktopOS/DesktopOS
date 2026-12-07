@@ -35,6 +35,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <vector>
 #include <vfs.capnp.h>
@@ -280,6 +281,8 @@ struct Listed {
 // A build fetched from a source: what its manifest says, and what was fetched.
 struct Fetched {
   std::string seal;
+  // The release the build is, if its manifest says.
+  std::string version;
   Listed boot[std::size(kBootFiles)];
   Listed system;
 
@@ -375,7 +378,7 @@ bool fetch(const std::string &location, uint64_t expected, std::vector<uint8_t> 
   return true;
 }
 
-// Reads the manifest at a source: the seal, and every file by role.
+// Reads the manifest at a source: the seal, the version if it names one, and every file by role.
 bool readManifest(const std::string &source, Fetched &build) {
   std::vector<uint8_t> contents;
   auto location = locate(source, kManifest);
@@ -404,6 +407,17 @@ bool readManifest(const std::string &source, Fetched &build) {
     }
     if (sscanf(line.c_str(), "seal %64s", digest) == 1) {
       build.seal = lower(digest);
+      continue;
+    }
+    // Any other line of two words says something about the build. One this build does not know is
+    // a later build's to read, so a manifest can say more without an installed system refusing it.
+    char key[16];
+    char value[65];
+    char more[2];
+    if (sscanf(line.c_str(), "%15s %64s %1s", key, value, more) == 2) {
+      if (!strcmp(key, "version")) {
+        build.version = value;
+      }
       continue;
     }
 
@@ -795,8 +809,10 @@ void printList(const Plan &plan) {
     return (partition.gpt && (partition.label == kSlotName)) ? std::string(" [slot]")
                                                              : std::string();
   });
-  printf("\nRunning build: sealed %s, a %s system volume.\n", shortSeal(plan.runningSeal).c_str(),
-         sizeText(plan.systemBytes).c_str());
+  struct utsname running = {};
+  uname(&running);
+  printf("\nRunning build: DesktopOS %s, sealed %s, a %s system volume.\n", running.release,
+         shortSeal(plan.runningSeal).c_str(), sizeText(plan.systemBytes).c_str());
   printf("Boot files: %s\n",
          plan.bootFiles.empty() ? "not found on any FAT volume" : plan.bootFiles.c_str());
 }
@@ -1425,8 +1441,8 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
       co_return;
     }
 
-    printf("Fetching the build sealed %s from %s:\n", shortSeal(build->seal).c_str(),
-           source.c_str());
+    printf("Fetching the build sealed %s%s from %s:\n", shortSeal(build->seal).c_str(),
+           build->version.empty() ? "" : (", DesktopOS " + build->version).c_str(), source.c_str());
     fflush(stdout);
     if (!fetchBuild(source, *build)) {
       fprintf(stderr, "sysinstall: nothing was written.\n");

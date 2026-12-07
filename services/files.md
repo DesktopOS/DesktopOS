@@ -843,7 +843,7 @@ DesktopFs's own File channel. A made name hides a fixed one of the same name.
 | `shells` | fixed | zsh, for `getusershell` |
 | `hosts` | fixed | `localhost`, for resolvers other than the network service's, which answers for it itself |
 | `services`, `protocols` | fixed | Common ports and protocol numbers, for `getservbyname`, `getprotobyname` and `getaddrinfo` given a service name |
-| `os-release` | fixed | The system's name, as `uname` gives it |
+| `os-release` | fixed | The system's name and [version](../building.md#releases), as `uname` gives them |
 | `ssl` | fixed link | `/Desktop/Data/ssl`, the [OpenSSL](../ports/openssl/README.md) trust store |
 
 `localtime` names the zone under `/usr/share/zoneinfo` rather than

@@ -1,0 +1,5 @@
+NAME="DesktopOS"
+ID=desktopos
+PRETTY_NAME="DesktopOS @VERSION@"
+VERSION="@VERSION@"
+VERSION_ID="@VERSION_ID@"

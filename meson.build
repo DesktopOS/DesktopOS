@@ -345,6 +345,14 @@ arch_baseline_flags = {
 # independent of the driver's defaults. The SDK passes them on to the ports.
 frame_pointer_flags = ['-fno-omit-frame-pointer', '-mno-omit-leaf-frame-pointer']
 
+# The version of DesktopOS this tree is: a release's name, or with +dev the release it follows
+# (building.md#releases, tools/version.py). The kernel prints it as it starts, uname and
+# /etc/os-release give it to programs, and the SDK's description carries it. Only the tree says what
+# it is, never the checkout's history, so a commit that changes nothing built builds the same image.
+fs = import('fs')
+desktop_version = fs.read('version.txt').strip()
+desktop_version_flag = '-DDESKTOP_VERSION="' + desktop_version + '"'
+
 # No file name compiled into an object names a directory of the build machine, so an image says
 # nothing about where it was built and is the same from any checkout. Files are named relative to
 # the repository (building.md#file-names). Meson names the sources relative to the build directory
@@ -354,7 +362,6 @@ frame_pointer_flags = ['-fno-omit-frame-pointer', '-mno-omit-leaf-frame-pointer'
 # directory, so a debugger or llvm-symbolizer run from the repository finds the sources. A more
 # specific map, such as the kernel's, wins over these. The SDK does not pass them on: desktop-cc
 # maps the SDK's directory and the port's (library/sdk.md#file-names).
-fs = import('fs')
 build_to_source = fs.relative_to(meson.project_source_root(), meson.project_build_root())
 file_prefix_flags = [
   '-fmacro-prefix-map=' + meson.project_source_root() + '/=',
@@ -417,7 +424,10 @@ trap_sanitizer_flags = [
 ]
 
 # What the kernel's own code adds per mode; see kernel/meson.build.
-kernel_mode_flags = {'test': ['-DDBG'] + trap_sanitizer_flags, 'production': []}
+kernel_mode_flags = {
+  'test': ['-DDBG', desktop_version_flag] + trap_sanitizer_flags,
+  'production': [desktop_version_flag],
+}
 
 c_flags = preproc_flags + [
   '-nostdlibinc',
@@ -1315,6 +1325,8 @@ sdk_command = [
   arch,
   '--triple',
   user_triple,
+  '--version',
+  desktop_version,
   '--tool=clang=' + meson.get_compiler('c').cmd_array()[0],
   '--tool=clang++=' + meson.get_compiler('cpp').cmd_array()[0],
   '--tool=ld=' + cross_tools['ld'].full_path(),
@@ -2537,10 +2549,22 @@ desktop_inputs += tz_zoneinfo
 # /etc through PosixFs, which adds the names it makes, and /usr through a link. The links name the
 # installed trust store, zones and Python library by the paths ports look for them under, and
 # /usr/bin the system's programs, as the namespace's /bin does. See services/files.md#posix-names.
-foreach name : ['group', 'hosts', 'os-release', 'passwd', 'protocols', 'services', 'shells']
+foreach name : ['group', 'hosts', 'passwd', 'protocols', 'services', 'shells']
   desktop_command += ['--entry', '/Data/Posix/etc/' + name, files('services/posixfs/etc' / name)[0]]
   desktop_inputs += files('services/posixfs/etc' / name)
 endforeach
+# os-release names the version as uname does. VERSION_ID takes only a release's own characters, so
+# it leaves +dev to VERSION.
+os_release = configure_file(
+  input: 'services/posixfs/os-release.in',
+  output: 'os-release',
+  configuration: {
+    'VERSION': desktop_version,
+    'VERSION_ID': desktop_version.split('+')[0],
+  },
+)
+desktop_command += ['--entry', '/Data/Posix/etc/os-release', os_release]
+desktop_inputs += os_release
 desktop_command += [
   '--symlink',
   '/Data/Posix/etc/ssl',

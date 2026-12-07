@@ -155,8 +155,9 @@ process ends.
 
 The service writes two files for each crash to its data directory, `/User/State/CrashReporter`,
 named for when it happened, the program and the process: `2026-11-02-101500-Shell-42.txt` and
-`.dmp`. The text report holds the log's lines with every frame of every thread, then the loaded
-objects with their ranges, paths and build IDs. The minidump holds what a debugger needs to look at
+`.dmp`. The text report holds the system's [version](../building.md#releases) and architecture, the
+log's lines with every frame of every thread, then the loaded objects with their ranges, paths and
+build IDs. The minidump holds what a debugger needs to look at
 the crash on another machine. The files of the 16 newest crashes are kept, by the time in their names
 and then the process ID; older ones are removed as each is written, never the one just written. A machine with no user volume keeps none, and the service says so once.
 

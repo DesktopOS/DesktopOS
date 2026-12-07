@@ -371,7 +371,7 @@ void startup(uintptr_t devicetree) {
   initializeDebugging();
   releaseIdentityMap();
 
-  DbgPrintf("Desktop Operating System");
+  DbgPrintf("Desktop Operating System " DESKTOP_VERSION);
   DbgPrintf("Copyright (C) Andrew Harper");
   reportKernelLayout();
 
@@ -407,7 +407,7 @@ void startup(uintptr_t devicetree) {
   initializeMemory();
 
   // From here on the kernel runs on its own address space rather than start.S's block descriptors.
-  printf("Desktop Operating System\n");
+  printf("Desktop Operating System " DESKTOP_VERSION "\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
   initializeInterruptController();

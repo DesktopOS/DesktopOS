@@ -487,7 +487,10 @@ archive 8654848 89bb2b1a…b87 Boot.img
 system 55087216 37a04897…76b54 RamDisk0.img
 ```
 
-`seal` is the system volume's. Each other line is a role, a size, a SHA-256 and a
+`seal` is the system volume's. `sysinstall` also reads a `version` line, the
+[release](../building.md#releases) the build is, where a manifest has one, and skips any other
+line of two words, so that a manifest can come to say more than an installed system reads; the
+build's manifests name only the seal. Each other line is a role, a size, a SHA-256 and a
 path relative to the manifest. The system volume is the RAM disk file a network
 boot reads: `Desktop.img`, whose first MBR partition is the volume, with its
 trailing zeros removed (see [RAM disks](#ram-disks)). Lines starting with

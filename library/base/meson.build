@@ -182,11 +182,12 @@ foreach build, options : library_builds
     # These use the system call interface, so its generated headers must exist first.
     sources: system_call_generated_headers,
     c_args: base_port_c_flags + first_party_warning_flags + options['flags'],
-    # users.cpp embeds the user and group files /etc serves, and collate.cpp names ICU's functions as
-    # its version suffixes them.
+    # users.cpp embeds the user and group files /etc serves, collate.cpp names ICU's functions as
+    # its version suffixes them, and sysdeps.cpp's uname gives the system's version.
     cpp_args: base_port_flags + gwp_asan_flags + first_party_warning_flags + options['flags'] + [
       '--embed-dir=' + meson.project_source_root() / 'services' / 'posixfs' / 'etc',
       '-DDESKTOP_ICU_VERSION="' + icu_version + '"',
+      desktop_version_flag,
     ],
     pic: true,
   )

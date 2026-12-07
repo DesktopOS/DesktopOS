@@ -339,7 +339,7 @@ void buildDeviceTable() {
 int initializationThread(void *context) {
   loadBootArchive();
 
-  printf("Desktop Operating System is starting...\n");
+  printf("Desktop Operating System " DESKTOP_VERSION " is starting...\n");
 
   // Start the other processors from the MADT. The tables read here also give buildDeviceTable below
   // the firmware's event interrupt.
