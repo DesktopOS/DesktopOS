@@ -2339,6 +2339,7 @@ iwx_alloc_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring, int qid)
 		goto fail;
 	}
 
+	CTASSERT(sizeof(struct iwx_device_cmd) % IWX_FIRST_TB_SIZE_ALIGN == 0);
 	size = IWX_TX_RING_COUNT * sizeof(struct iwx_device_cmd);
 	err = iwx_dma_contig_alloc(sc->sc_dmat, &ring->cmd_dma, size,
 	    IWX_FIRST_TB_SIZE_ALIGN);

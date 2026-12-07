@@ -674,7 +674,10 @@ Where the fork behaves differently from iwx:
   asks for that number, and gives back a queue the firmware numbered otherwise.
   Completions name their queue, and A-MPDU completions are reclaimed by queue
   whatever the state of the block-ack session, since the firmware sets up transmit
-  aggregation itself.
+  aggregation itself. The slots a ring's commands are built in are each a multiple of
+  64 bytes, where iwx's are 324, because the card writes the packet number it encrypts a
+  frame with back into the start of its slot, which Linux also keeps from crossing a
+  64-byte boundary.
 - **Received frames** lose the MIC or CRC the firmware leaves at their end, which
   net80211 expects drivers to strip; frames from 6 GHz are dropped, since net80211
   numbers 6 GHz channels as it does the others; a decrypted frame is accepted on its

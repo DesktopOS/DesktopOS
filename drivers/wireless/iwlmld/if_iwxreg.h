@@ -9419,9 +9419,20 @@ struct iwx_cmd_header_wide {
  * For allocation of the command and tx queues, this establishes the overall
  * size of the largest command we send to uCode, except for commands that
  * aren't fully copied and use other TFD space.
+ *
+ * A ring's commands are an array of these. The device writes the packet number
+ * it gave a frame back into the command's first IWX_FIRST_TB_SIZE bytes
+ * (struct iwx_dram_sec_info), so those must not cross a 64-byte boundary, as
+ * Linux's iwl_pcie_first_tb_buf keeps them from doing. The slot member rounds
+ * the size up to keep every element of the array aligned.
  */
+#define IWX_DEVICE_CMD_SLOT_SIZE \
+	((sizeof(struct iwx_cmd_header) + IWX_DEF_CMD_PAYLOAD_SIZE + \
+	IWX_FIRST_TB_SIZE_ALIGN - 1) & ~(size_t)(IWX_FIRST_TB_SIZE_ALIGN - 1))
+
 struct iwx_device_cmd {
 	union {
+		uint8_t slot[IWX_DEVICE_CMD_SLOT_SIZE];
 		struct {
 			struct iwx_cmd_header hdr;
 			uint8_t data[IWX_DEF_CMD_PAYLOAD_SIZE];
