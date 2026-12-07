@@ -16,6 +16,13 @@ setopt INC_APPEND_HISTORY
 # command starts in the terminal defaults even if the prompt is interrupted or redrawn.
 PROMPT='%F{cyan}%m%f %F{green}%~%f %# '
 
+# A bundle in /User/Apps runs by its name, as the Loader would resolve it for any other program
+# (library/loader.md#application-bundles), and so do the other programs it keeps beside its own. Each
+# bundle's folder goes on the path after the system's, before every prompt, so one installed from
+# this shell is there for the next command.
+_desktop_bundles() { path=(${path:#/User/Apps/*} /User/Apps/*(N/)) }
+precmd_functions+=(_desktop_bundles)
+
 # The completion system, whose functions are installed where fpath starts. compinit checks that
 # nobody else could have changed them, then writes a dump to $HOME/.zcompdump that later shells
 # start from.

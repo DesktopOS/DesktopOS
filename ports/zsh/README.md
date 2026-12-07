@@ -211,7 +211,12 @@ them; users edit or replace that line without changing the sealed system install
 made before the system file existed keeps the `.zshrc` it was seeded with.
 
 The system file configures `HISTFILE`, `HISTSIZE`, `SAVEHIST`, incremental append history, the
-prompt and `compinit`, and tells the terminal what the shell is doing, which the Terminal uses for
+prompt and `compinit`. Before every prompt it puts the folder of each bundle in `/User/Apps` on the
+path, after the system's directories, so an installed bundle's programs run by name from the next
+command on; a shell that does not source the file finds them only by their paths, since zsh
+searches the path itself and never asks the Loader to
+[resolve a name](../../library/loader.md#application-bundles). The file also tells the terminal
+what the shell is doing, which the Terminal uses for
 [shell integration](../../services/terminal.md#shell-integration): OSC 7 for the working directory
 and OSC 133 for each prompt, command and exit status. History is written as commands are entered, subject to filesystem
 writeback; it is not a guarantee of durability after sudden power loss.
