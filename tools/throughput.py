@@ -8,14 +8,18 @@ Run on a wired machine, then on the one being measured:
     head -c 200000000 /dev/zero | curl -T - -w '%{speed_upload}\\n' http://HOST:8099/upload
 
 A download sends zeros; an upload is read and discarded, plain or chunked. The server prints each
-transfer's size and rate as it saw it, in megabits per second. Nothing is stored. curl's own
-figures are bytes per second.
+transfer's size and rate as it saw it, in megabits per second. On macOS it also prints what its TCP
+saw of the connection: for an upload, how much arrived out of order, which is what a lost or
+reordered segment leaves behind it, and for a download, how much had to be sent again. Nothing is
+stored. curl's own figures are bytes per second.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import socket
+import struct
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,9 +29,34 @@ BLOCK = 256 * 1024
 ZEROS = bytes(BLOCK)
 
 
-def report(direction: str, peer: str, size: int, seconds: float) -> None:
+# macOS's getsockopt option for struct tcp_connection_info, and that structure's layout, from
+# <netinet/tcp.h>.
+TCP_CONNECTION_INFO = 0x106
+CONNECTION_INFO = struct.Struct("=4B13I7Q")
+
+
+def describe(connection: socket.socket) -> str:
+    if sys.platform != "darwin":
+        return ""
+    raw = connection.getsockopt(socket.IPPROTO_TCP, TCP_CONNECTION_INFO, CONNECTION_INFO.size)
+    if len(raw) < CONNECTION_INFO.size:
+        return ""
+    fields = CONNECTION_INFO.unpack(raw)
+    round_trip = fields[14]
+    _, _, resent, received, _, disordered, resent_segments = fields[-7:]
+    return (
+        f"; round trip {round_trip} ms, {received} segments received, {disordered} bytes out of order, "
+        f"{resent_segments} segments ({resent} bytes) sent again"
+    )
+
+
+def report(direction: str, handler: Handler, size: int, seconds: float) -> None:
     rate = size * 8 / seconds / 1e6 if seconds > 0 else 0.0
-    print(f"{direction} {peer}: {size} bytes in {seconds:.2f} s, {rate:.1f} Mb/s", flush=True)
+    seen = ""
+    with contextlib.suppress(OSError):
+        seen = describe(handler.connection)
+    peer = handler.client_address[0]
+    print(f"{direction} {peer}: {size} bytes in {seconds:.2f} s, {rate:.1f} Mb/s{seen}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -59,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
                 left -= chunk
         except (BrokenPipeError, ConnectionResetError):
             pass
-        report("download to", self.client_address[0], size - left, time.monotonic() - start)
+        report("download to", self, size - left, time.monotonic() - start)
 
     def do_PUT(self) -> None:
         self.receive()
@@ -98,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(got)
                 size += len(got)
         seconds = time.monotonic() - start
-        report("upload from", self.client_address[0], size, seconds)
+        report("upload from", self, size, seconds)
         body = f"{size} bytes in {seconds:.2f} s\n".encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
