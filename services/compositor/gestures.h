@@ -133,8 +133,29 @@ private:
     double startY = 0;
     bool palm = false;
     bool thumb = false;
-    double swipeStartX = 0;
-    double swipeStartY = 0;
+
+    // Where it was when the contacts now down were first down together, or the button was pressed:
+    // what a swipe, and movement with the button held, are measured from.
+    double setStartX = 0;
+    double setStartY = 0;
+
+    // One of the two fingers scrolling with the button held, or that were.
+    bool scrolls = false;
+  };
+
+  // What the fingers' movement does while the button is held.
+  enum class Held : uint8_t {
+    kUndecided, // not moved far enough to tell
+    kDrag,
+    kScroll,
+  };
+
+  // A finger's movement since the last frame, and whether it was a finger then too.
+  struct Moved {
+    uint32_t identifier;
+    double dx;
+    double dy;
+    bool continued;
   };
 
   struct Sample {
@@ -146,6 +167,8 @@ private:
   double millimetersX(int32_t x) const;
   double millimetersY(int32_t y) const;
   void move(double dx, double dy, uint64_t time, GestureOutput &output);
+  void startHeld();
+  void moveHeld(const std::vector<Moved> &moved, uint64_t time, GestureOutput &output);
   void scroll(double dx, double dy, GestureOutput &output);
   void endScroll(bool coasts, GestureOutput &output);
   void endTouch(uint64_t time, GestureOutput &output);
@@ -191,6 +214,7 @@ private:
 
   uint16_t pressed_ = 0;
   bool buttonDown_ = false;
+  Held held_ = Held::kUndecided;
 
   // Recent scroll movement, for the speed a flick leaves behind.
   std::vector<Sample> scrollHistory_;

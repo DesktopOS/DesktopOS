@@ -544,6 +544,80 @@ void testClickDrag() {
   assert((run.total.buttons[0] == std::make_pair<uint16_t, uint8_t>(1, 1)));
 }
 
+// With the button held by one contact, two fingers moving together scroll without moving the
+// pointer, wherever the holding one is and whatever the device takes it for. Lifting one goes back
+// to dragging with the other.
+void testHeldScroll() {
+  using enum ScrollPhase;
+  TouchContact palm = finger(1, 20, 30);
+  palm.finger = false;
+  for (const auto &holder : {finger(1, 50, 52), finger(1, 20, 30), palm}) {
+    Run run;
+    run.feed({holder});
+    run.feed({holder}, true);
+    run.feed({holder, finger(2, 50, 10)}, true);
+    for (int step = 1; step <= 20; ++step) {
+      run.feed({holder, finger(2, 50 + step * 0.1, 10)}, true);
+    }
+    assert(run.total.dx > 0 && run.phases.empty());
+
+    auto dragged = run.total.dx;
+    run.feed({holder, finger(2, 52, 10), finger(3, 70, 10)}, true);
+    for (int step = 1; step <= 60; ++step) {
+      run.feed({holder, finger(2, 52, 10 + step * 0.15), finger(3, 70, 10 + step * 0.15)}, true);
+    }
+    assert(std::abs(run.total.scrollVertical - 360) <= 6);
+    assert(run.total.dx == dragged && !run.total.dy);
+    assert((run.phases == std::vector{kBegan, kChanged}));
+
+    // The finger left as the other lifts drags again once it has moved far enough to mean it.
+    run.feed({holder, finger(2, 52, 19)}, true);
+    run.feed({holder, finger(2, 52, 19.7)}, true);
+    assert((run.phases == std::vector{kBegan, kChanged, kEnded, kMomentumEnded}));
+    assert(run.total.dx == dragged && !run.total.dy);
+    for (int step = 1; step <= 20; ++step) {
+      run.feed({holder, finger(2, 52, 19.7 + step * 0.15)}, true);
+    }
+    assert(run.total.dy > 0);
+
+    run.feed({holder, finger(2, 52, 22.7)}, false);
+    assert(run.total.buttons.size() == 2 && run.total.buttons[1].second == 0);
+    assert(!run.gestures.coasting());
+  }
+}
+
+// Letting go of the button ends the scroll before the release, and leaves nothing coasting.
+void testHeldScrollRelease() {
+  using enum ScrollPhase;
+  Run run;
+  auto thumb = finger(1, 50, 52);
+  run.feed({thumb});
+  run.feed({thumb}, true);
+  run.feed({thumb, finger(2, 40, 10), finger(3, 60, 10)}, true);
+  for (int step = 1; step <= 10; ++step) {
+    run.feed({thumb, finger(2, 40, 10 + step * 1.5), finger(3, 60, 10 + step * 1.5)}, true);
+  }
+  run.feed({finger(2, 40, 25), finger(3, 60, 25)}, false);
+  assert((run.phases == std::vector{kBegan, kChanged, kEnded, kMomentumEnded}));
+  run.feed({});
+  assert(!run.gestures.coasting());
+  assert(run.phases.size() == 4 && run.total.buttons.size() == 2);
+}
+
+// With the button held and two other fingers down, one of them moving alone still drags.
+void testHeldDragBesideRestingFinger() {
+  Run run;
+  auto thumb = finger(1, 50, 52);
+  run.feed({thumb});
+  run.feed({thumb}, true);
+  run.feed({thumb, finger(2, 30, 20), finger(3, 60, 20)}, true);
+  for (int step = 1; step <= 50; ++step) {
+    run.feed({thumb, finger(2, 30 + step * 0.1, 20), finger(3, 60, 20)}, true);
+  }
+  assert(std::abs(run.total.dx - 20) <= 1);
+  assert(run.phases.empty());
+}
+
 // A thumb resting along the bottom does not turn one finger's pointing into scrolling, and becomes
 // a finger once it moves.
 void testRestingThumb() {
@@ -628,6 +702,9 @@ int main() {
   testScrollPhases();
   testClicks();
   testClickDrag();
+  testHeldScroll();
+  testHeldScrollRelease();
+  testHeldDragBesideRestingFinger();
   testRestingThumb();
   testPalm();
   testScale();

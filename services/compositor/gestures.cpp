@@ -38,6 +38,10 @@ constexpr double kThumbTravel = 2.0;
 constexpr double kTapTime = 180 * 1000;
 constexpr double kTapTravel = 1.5;
 
+// With the button held, two fingers scroll together if one has gone no more than this many times as
+// far as the other when the first has gone far enough to tell.
+constexpr double kTogether = 3.0;
+
 // Every finger must travel this far horizontally, at least twice its vertical travel, with the
 // same three contacts down. The distance is physical, independent of pointer speed and scale.
 constexpr double kSwipeTravel = 8.0;
@@ -77,12 +81,10 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   GestureOutput output;
 
   // Each finger's movement since the last frame, for fingers in both.
-  struct Moved {
-    double dx;
-    double dy;
-    bool continued;
-  };
   std::vector<Moved> moved;
+
+  // Whether a contact landed or lifted.
+  bool changed = false;
 
   std::vector<uint32_t> present;
   for (const auto &contact : frame.contacts) {
@@ -95,6 +97,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
     if (!contact.touching) {
       if (found != tracked_.end()) {
         tracked_.erase(found);
+        changed = true;
       }
       continue;
     }
@@ -104,6 +107,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       auto height = millimetersY(static_cast<int32_t>(surface_.height));
       auto thumb = surface_.clickpad && surface_.height && (y > height - kThumbZone);
       tracked_.push_back({contact.identifier, x, y, x, y, !contact.finger, thumb});
+      changed = true;
       continue;
     }
 
@@ -114,16 +118,17 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       found->thumb = false;
     }
     if (!found->palm && !found->thumb) {
-      moved.push_back({x - found->x, y - found->y, wasFinger});
+      moved.push_back({contact.identifier, x - found->x, y - found->y, wasFinger});
     }
     found->x = x;
     found->y = y;
   }
 
   // A contact the device stopped reporting without a lift has gone too.
-  std::erase_if(tracked_, [&](const Tracked &tracked) {
-    return std::find(present.begin(), present.end(), tracked.identifier) == present.end();
-  });
+  changed |=
+      std::erase_if(tracked_, [&](const Tracked &tracked) {
+        return std::find(present.begin(), present.end(), tracked.identifier) == present.end();
+      }) != 0;
 
   unsigned fingers = 0;
   for (const auto &tracked : tracked_) {
@@ -166,10 +171,10 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
     if (lastFingers_ != 3 || moved.size() != 3 ||
         !std::all_of(moved.begin(), moved.end(), [](const Moved &one) { return one.continued; })) {
       // Landing, lifting or replacing a contact starts a fresh measurement, so a change in the
-      // contacts' centre cannot masquerade as a swipe.
+      // contacts' center cannot masquerade as a swipe.
       for (auto &tracked : tracked_) {
-        tracked.swipeStartX = tracked.x;
-        tracked.swipeStartY = tracked.y;
+        tracked.setStartX = tracked.x;
+        tracked.setStartY = tracked.y;
       }
     } else if (!swiped_) {
       bool left = true;
@@ -178,8 +183,8 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
         if (tracked.palm || tracked.thumb) {
           continue;
         }
-        auto dx = tracked.x - tracked.swipeStartX;
-        auto dy = tracked.y - tracked.swipeStartY;
+        auto dx = tracked.x - tracked.setStartX;
+        auto dy = tracked.y - tracked.setStartY;
         auto horizontal = std::abs(dx) >= 2 * std::abs(dy);
         left = left && horizontal && dx <= -kSwipeTravel;
         right = right && horizontal && dx >= kSwipeTravel;
@@ -192,16 +197,15 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   }
 
   // Motion is read only between frames with the same fingers down, since a finger landing or
-  // lifting moves the contacts' centre without anything having moved.
-  if ((!swiping_ || buttonDown_) && fingers && (fingers == lastFingers_) && !moved.empty()) {
-    if (buttonDown_) {
-      // Dragging with the button held: on a clickpad one finger presses and another moves, so the
-      // finger that moved most is the one dragging.
-      auto most = *std::max_element(moved.begin(), moved.end(), [](const Moved &a, const Moved &b) {
-        return std::hypot(a.dx, a.dy) < std::hypot(b.dx, b.dy);
-      });
-      move(most.dx, most.dy, frame.time, output);
-    } else if (fingers == 1) {
+  // lifting moves the contacts' center without anything having moved.
+  if (buttonDown_) {
+    if (changed) {
+      startHeld();
+    } else if (!moved.empty()) {
+      moveHeld(moved, frame.time, output);
+    }
+  } else if (!swiping_ && fingers && (fingers == lastFingers_) && !moved.empty()) {
+    if (fingers == 1) {
       // After scrolling, the finger left behind as the other lifts does not move the pointer.
       if (!scrolled_) {
         move(moved.front().dx, moved.front().dy, frame.time, output);
@@ -262,6 +266,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
     scrollHistory_.clear();
   }
 
+  bool buttonChanged = false;
   if (frame.button != buttonDown_) {
     if (frame.button) {
       pressed_ = buttonFor(fingers);
@@ -271,10 +276,19 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       output.buttons.emplace_back(pressed_, kRelease);
     }
     buttonDown_ = frame.button;
+    buttonChanged = true;
+    startHeld();
+    for (auto &tracked : tracked_) {
+      tracked.scrolls = false;
+    }
+    pendingScrollX_ = 0;
+    pendingScrollY_ = 0;
   }
 
-  // The scroll stops with its two fingers: as one lifts, a third lands or the pad is pressed.
-  if (scrolling_ && (fingers != 2 || swiping_ || buttonDown_)) {
+  // The scroll stops with its two fingers: as one lifts, another lands or the button is pressed or
+  // released.
+  bool scrollHeld = buttonDown_ ? held_ == Held::kScroll : fingers == 2 && !swiping_;
+  if (scrolling_ && (buttonChanged || !scrollHeld)) {
     endScroll(coasting_, output);
   }
 
@@ -305,6 +319,94 @@ void Gestures::move(double dx, double dy, uint64_t time, GestureOutput &output) 
       {.speed = settings_.speed, .acceleration = settings_.acceleration, .scale = settings_.scale});
   output.dx += x;
   output.dy += y;
+}
+
+void Gestures::startHeld() {
+  held_ = Held::kUndecided;
+  for (auto &tracked : tracked_) {
+    tracked.setStartX = tracked.x;
+    tracked.setStartY = tracked.y;
+  }
+}
+
+void Gestures::moveHeld(const std::vector<Moved> &moved, uint64_t time, GestureOutput &output) {
+  if (held_ == Held::kUndecided) {
+    // On a clickpad something on the surface is holding the button, be it a finger, a thumb or a
+    // contact taken for a palm, so two fingers can only scroll with a third contact down.
+    size_t needed = surface_.clickpad ? 3 : 2;
+    bool scrolledBefore = false;
+    std::vector<Tracked *> fingers;
+    for (auto &tracked : tracked_) {
+      if (!tracked.palm && !tracked.thumb) {
+        fingers.push_back(&tracked);
+        scrolledBefore = scrolledBefore || tracked.scrolls;
+      }
+    }
+
+    if ((fingers.size() >= 2 && tracked_.size() >= needed) || scrolledBefore) {
+      // Waiting to see which fingers move also keeps the pointer still as the fingers of a scroll
+      // lift one after the other.
+      auto travel = [](const Tracked *tracked) {
+        return std::hypot(tracked->x - tracked->setStartX, tracked->y - tracked->setStartY);
+      };
+      std::sort(fingers.begin(), fingers.end(),
+                [&](const Tracked *a, const Tracked *b) { return travel(a) > travel(b); });
+      if (fingers.empty() || travel(fingers[0]) <= tapTravel()) {
+        return;
+      }
+
+      auto &first = *fingers[0];
+      auto firstX = first.x - first.setStartX;
+      auto firstY = first.y - first.setStartY;
+      for (auto &tracked : tracked_) {
+        tracked.scrolls = false;
+      }
+      if (fingers.size() >= 2 && tracked_.size() >= needed) {
+        auto &second = *fingers[1];
+        auto secondX = second.x - second.setStartX;
+        auto secondY = second.y - second.setStartY;
+        bool together = travel(&second) * kTogether >= travel(&first) &&
+                        firstX * secondX + firstY * secondY > 0;
+        // A third finger moving with them is all of them dragging.
+        bool others = fingers.size() > 2 && travel(fingers[2]) * 2 > travel(&second);
+        if (together && !others) {
+          held_ = Held::kScroll;
+          first.scrolls = second.scrolls = true;
+          scrollRemainderX_ = 0;
+          scrollRemainderY_ = 0;
+          scroll((firstX + secondX) / 2, (firstY + secondY) / 2, output);
+          return;
+        }
+      }
+      held_ = Held::kDrag;
+      move(firstX, firstY, time, output);
+      return;
+    }
+    held_ = Held::kDrag;
+  }
+
+  if (held_ == Held::kScroll) {
+    double dx = 0;
+    double dy = 0;
+    for (const auto &one : moved) {
+      auto found = std::find_if(tracked_.begin(), tracked_.end(), [&](const Tracked &tracked) {
+        return tracked.identifier == one.identifier;
+      });
+      if (found != tracked_.end() && found->scrolls) {
+        dx += one.dx / 2;
+        dy += one.dy / 2;
+      }
+    }
+    scroll(dx, dy, output);
+    return;
+  }
+
+  // One finger presses a clickpad and another may move, so the finger that moved most is the one
+  // dragging.
+  auto most = *std::max_element(moved.begin(), moved.end(), [](const Moved &a, const Moved &b) {
+    return std::hypot(a.dx, a.dy) < std::hypot(b.dx, b.dy);
+  });
+  move(most.dx, most.dy, time, output);
 }
 
 void Gestures::scroll(double dx, double dy, GestureOutput &output) {

@@ -1965,7 +1965,10 @@ machine. What it does:
   a time does not scroll or move the pointer. A physical button press starts a drag instead.
 - Pressing a clickpad is a left click with one finger on the surface, a right click with two and a
   middle click with three. The release is the button that was pressed. While the button is held,
-  the finger that moves drags.
+  the finger that moves drags, and two fingers moving together while another contact holds the
+  button scroll, without coasting. With enough contacts down for either, nothing happens until one
+  has moved farther than a tap may, and what they are doing then lasts until one lands or lifts. A
+  finger left from such a scroll drags once it has moved as far again.
 - With tap to click, a tap, every finger up within 180 ms having moved at most 1.5 mm, clicks the
   same way: one finger left, two right, three middle. The tap sensitivity setting multiplies both
   limits.
@@ -1983,7 +1986,7 @@ lists and sliders once a whole row or detent has added up; see
 
 Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. A touchpad's two fingers
 send `began` with the first distance they scroll, `changed` as they go on, and `ended`, with no
-distance, once they stop: one lifts, a third lands or the pad is pressed. Coasting after a flick is
+distance, once they stop: one lifts, another lands or the pad's button is pressed or released. Coasting after a flick is
 `momentum`, and `momentumEnded`, with no distance, closes the gesture, as coasting stops, as a
 finger landing stops it, or at once after `ended` when nothing coasts. Every event of a gesture
 goes to the window it began over, until `momentumEnded`, though the pointer moves to another
