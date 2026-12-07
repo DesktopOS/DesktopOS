@@ -653,6 +653,37 @@ private:
   bool coresCounted_ = true;
 };
 
+// What the processor's energy counters have counted so far. No domains where it has none.
+SystemEnergyInfo energyUsed() {
+  SystemEnergyInfo info = {};
+  SystemCoreEnergy core = {};
+  size_t count = 0;
+  uint64_t up = 0;
+  if (base::systemEnergyInfo(&info, &core, &count, &up) != SystemCallError::kSuccess) {
+    return {};
+  }
+  return info;
+}
+
+// The average draw of the package, and of the whole machine where the processor counts it, over the
+// `slept` microseconds between two readings. Empty if neither is counted.
+std::string describeDraw(const SystemEnergyInfo &before, const SystemEnergyInfo &after,
+                         uint64_t slept) {
+  std::string text;
+  auto add = [&](uint32_t domain, uint64_t from, uint64_t to, const char *what) {
+    if (!slept || !(before.domains & after.domains & domain)) {
+      return;
+    }
+    char part[64];
+    snprintf(part, sizeof(part), "%s%s %" PRIu64 " mW", text.empty() ? "drawing on average " : ", ",
+             what, (to - from) * 1000 / slept);
+    text += part;
+  };
+  add(kEnergyPackage, before.package, after.package, "package");
+  add(kEnergyPlatform, before.platform, after.platform, "whole machine");
+  return text;
+}
+
 // Suspends to idle. See suspend.
 SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
                               const std::vector<uint32_t> &wakeLines) {
@@ -684,6 +715,7 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   enterLps0(lps0, probe);
 
   Depth depth;
+  auto energy = energyUsed();
   uint64_t slept = 0;
   unsigned wakes = 0;
   std::string reason;
@@ -723,6 +755,7 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
     }
   }
 
+  auto draw = describeDraw(energy, energyUsed(), slept);
   leaveLps0(lps0);
   platform.end(slept);
   AcpiRemoveNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake);
@@ -748,6 +781,9 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
     snprintf(line, sizeof(line), "%sLPIT state %u %" PRIu64 "%%", residency.empty() ? "" : "; ",
              counter.state, ticks * 1000000 / counter.frequency * 100 / slept);
     residency += line;
+  }
+  if (!draw.empty()) {
+    residency += (residency.empty() ? "" : "; ") + draw;
   }
   base::logInfo("Slept %" PRIu64 " s to idle, woken %u time(s), the last by %s; %s.",
                 slept / 1000000, wakes, reason.c_str(),
