@@ -656,13 +656,18 @@ private:
 // What the processor's energy counters have counted so far. No domains where it has none.
 SystemEnergyInfo energyUsed() {
   SystemEnergyInfo info = {};
+  // The cores' own figures are not used, but the call takes no empty list.
   SystemCoreEnergy core = {};
-  size_t count = 0;
+  size_t count = 1;
   uint64_t up = 0;
-  if (base::systemEnergyInfo(&info, &core, &count, &up) != SystemCallError::kSuccess) {
-    return {};
+  auto error = base::systemEnergyInfo(&info, &core, &count, &up);
+  if (error == SystemCallError::kSuccess) {
+    return info;
   }
-  return info;
+  if (error != SystemCallError::kNoCall) {
+    base::logWarning("Reading the energy counters failed with %ld.", static_cast<long>(error));
+  }
+  return {};
 }
 
 // The average draw of the package, and of the whole machine where the processor counts it, over the
