@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Build and package a release of DesktopOS from a clean checkout at a tag. It publishes nothing: it ends by printing
-the commands that would.
+"""Build and package a release of DesktopOS from a clean checkout. It publishes nothing: it ends by printing the
+commands that would.
 
-    tools/release.py              the tag at HEAD, into out/release/<tag>
-    tools/release.py --trial      HEAD without a tag, named by its commit, for trying the packaging; never published
+    tools/release.py              the release version.txt names, into out/release/<version>
+    tools/release.py --trial      any commit, named by its hash, for trying the packaging; never published
+
+A release is cut from a commit whose version.txt names it (building.md#releases; `tools/version.py --today` gives
+the name of one cut now), and is tagged with that name only once what this packaged has been tried, as the last
+step before publishing: the tag at another commit, or a version with +dev, is refused. So the files that were tried
+are the files published.
 
 Both architectures' production media are built, as tools/run.py builds them, and taken from the build directories
 rather than out/, where runs change the data volume. They are checked with tools/releasecheck.py before anything is
@@ -34,7 +39,12 @@ script needs QEMU 11.0 or later, whose virt board takes msi=gicv2m, which gives 
 HVF; the UTM bundle has no PCI devices (tools/utm_bundle.py). Making the qcow2 images needs qemu-img, which Homebrew's
 QEMU has.
 
-Archives hold no owner, permissions beyond 644 and 755, or time but the commit's, and no macOS metadata."""
+Archives hold no owner, permissions beyond 644 and 755, or time but the commit's, and no macOS metadata.
+
+A release, though not a trial, also leaves two things that are not published. Each architecture's SDK is exported
+again, so that out/<arch>/sdk names the release and its commit for the ports built against it (library/sdk.md). And
+the debug data the build split from every program and library goes to symbols/<arch>.tar.xz beside the release, to
+name the frames of a crash a person reports from it: later builds replace those files in the build directories."""
 
 from __future__ import annotations
 
@@ -53,12 +63,15 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from contextlib import suppress
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import buildlock
 import releasecheck
 import run
 import utm_bundle
-from layout import OUT, ROOT, build_directory, target
+import version
+from layout import ARCHITECTURES, OUT, ROOT, build_directory, target
 
 MODE = "production"
 
@@ -66,6 +79,7 @@ MODE = "production"
 # virtual machine's two disks, the system disk a release replaces and the user disk, holding the data volume, that it
 # keeps.
 STICK = "Desktop.usb"
+SEAL = "Desktop.seal"
 SYSTEM_DISK = "System.disk"
 USER_DISK = "User.disk"
 AARCH64_KERNEL = "Kernel.img"
@@ -96,16 +110,47 @@ def require_clean() -> None:
 
 
 def release_name(trial: bool) -> str:
-    tags = git("tag", "--points-at", "HEAD").split()
+    """What the release is called: the version the tree names, or for a trial, the commit."""
     if trial:
         return "trial-" + git("rev-parse", "--short=8", "HEAD")
-    if len(tags) != 1:
+    name = version.read()
+    if not version.is_release(name):
         raise SystemExit(
-            "release: HEAD has no tag; tag the commit to release (git tag v0.1.0), or package it with --trial."
-            if not tags
-            else f"release: HEAD has more than one tag ({', '.join(tags)}); a release is named by one."
+            f"release: version.txt says {name}, which is the tree after a release, not one. Commit the name of a "
+            f"release there first (`tools/version.py --today` gives one cut now), or package this commit with --trial."
         )
-    return tags[0]
+    tagged = git("tag", "--list", name)
+    if tagged and git("rev-list", "-n", "1", name) != git("rev-parse", "HEAD"):
+        raise SystemExit(f"release: the tag {name} names another commit, so {name} is already a release.")
+    return name
+
+
+def export_sdk(architecture: str) -> None:
+    """Exports the architecture's SDK again, so that its description names this commit: the build exports it only
+    when what it holds changes."""
+    directory = build_directory(architecture)
+    with buildlock.locked(directory):
+        with suppress(FileNotFoundError):
+            os.remove(os.path.join(directory, "sdk.stamp"))
+        subprocess.run(["ninja", "-C", directory, "sdk"], check=True)
+
+
+def archive_symbols(architecture: str, destination: str, when: int) -> None:
+    """An xz-compressed tar of the debug data the build split from every program and library of `architecture`, each
+    named as it is in the build directory."""
+    directory = build_directory(architecture)
+    found = []
+    for folder, folders, names in os.walk(directory):
+        folders.sort()
+        found += [os.path.join(folder, name) for name in sorted(names) if name.endswith(".dbg")]
+    with (
+        lzma.open(destination, "wb", preset=1) as compressed,
+        tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive,
+    ):
+        for path in found:
+            with open(path, "rb") as source:
+                entry = tar_entry(os.path.relpath(path, directory), os.path.getsize(path), False, when)
+                archive.addfile(entry, source)
 
 
 def shell_word(argument: str, variables: dict[str, str]) -> str:
@@ -522,7 +567,7 @@ def sha256(path: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--trial", action="store_true", help="package HEAD without a tag, named by its commit")
+    parser.add_argument("--trial", action="store_true", help="package any commit, named by its hash")
     parser.add_argument("--no-build", action="store_true", help="package what the build directories hold already")
     options = parser.parse_args()
 
@@ -534,6 +579,9 @@ def main() -> int:
         run.prepare(MODE, "x86_64", STICK)
         for architecture in ("x86_64", "aarch64"):
             run.prepare(MODE, architecture, SYSTEM_DISK)
+        if not options.trial:
+            for architecture in ARCHITECTURES:
+                export_sdk(architecture)
     # The build reads only tracked files, but one that changed while it ran would not be the commit's.
     require_clean()
 
@@ -612,15 +660,33 @@ def main() -> int:
     print(f"\nThe release is in {os.path.relpath(output, ROOT)}:")
     for asset in assets:
         print(f"  {asset}  {os.path.getsize(os.path.join(output, asset)) / (1 << 20):.1f} MiB")
+    print(f"\nIt was built from commit {git('rev-parse', 'HEAD')}, and its system volumes are sealed:")
+    for architecture in ARCHITECTURES:
+        with open(os.path.join(build_directory(architecture), target(MODE, SEAL)), encoding="ascii") as seal:
+            print(f"  {architecture}  {seal.read().strip()}")
     if options.trial:
         print("\nA trial is not published.")
         return 0
+
+    symbols = os.path.join(output, "symbols")
+    os.makedirs(symbols)
+    for architecture in ARCHITECTURES:
+        print(f"Keeping the debug data of {architecture}.", flush=True)
+        archive_symbols(architecture, os.path.join(symbols, architecture + ".tar.xz"), when)
+
+    # The notes are a person's, kept beside the release's directory, which packaging it again starts over.
+    notes = os.path.relpath(output, ROOT) + ".md"
     paths = " ".join(shlex.quote(os.path.relpath(os.path.join(output, asset), ROOT)) for asset in assets)
+    tag, title = shlex.quote(name), shlex.quote("DesktopOS " + name)
     print(
-        "\nNothing was published. To publish it as a draft to review on GitHub:\n\n"
-        f"  git push origin {shlex.quote(name)}\n"
-        f"  gh release create {shlex.quote(name)} --verify-tag --draft --title {shlex.quote('DesktopOS ' + name)}"
-        f" --generate-notes {paths}"
+        f"\nNothing was published, and symbols/ never is. Once these files have been tried, and {notes} holds the\n"
+        "release's notes, tag the commit and make a draft of the release, which only you see:\n\n"
+        f"  git tag -a {tag} -m {title}\n"
+        f"  git push origin {tag}\n"
+        f"  gh release create {tag} --verify-tag --draft --title {title} --notes-file {shlex.quote(notes)} {paths}\n\n"
+        "A published release's files and tag can never change, and nothing can be added to it, so read the draft\n"
+        "and try a download from it first. Then publish it:\n\n"
+        f"  gh release edit {tag} --draft=false --latest"
     )
     return 0
 

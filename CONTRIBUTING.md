@@ -36,9 +36,11 @@ what you submit all the same: read it, understand it and test it.
 
 ## Reporting a bug
 
-Say which mode (`test` or `production`) and architecture you ran, whether in QEMU or on what
-hardware, the commit, and what you did. Attach the console log: a headless run writes it to
-`out/<arch>/<mode>/run.log`.
+Say which release you ran and its seal, which the About page in Settings shows (`uname -r` gives
+the release too), or for a build of your own, the commit and the mode (`test` or `production`).
+Say whether it ran in UTM, in QEMU or on what hardware, and what you did. Attach the console log
+if there is one: a release's `run.sh` prints it in the terminal, and a headless run of a build
+writes it to `out/<arch>/<mode>/run.log`.
 
 DesktopOS makes no security guarantees (see [security.md](security.md)), so a security problem can
 be reported as an ordinary issue.

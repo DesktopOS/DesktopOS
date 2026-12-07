@@ -20,5 +20,5 @@ __pycache__/
 # Ruff's incremental cache
 .ruff_cache/
 
-# The build's Python environment; see README.md#try-it
+# The build's Python environment; see README.md#build-it
 /.venv/

@@ -1,6 +1,6 @@
 # Building
 
-[README.md](README.md#try-it) lists what the build needs and the commands that build and boot the
+[README.md](README.md#build-it) lists what the build needs and the commands that build and boot the
 system. This describes where the build keeps its work, how its two modes differ, and what the
 test mode checks at run time. [toolchain/README.md](toolchain/README.md) covers the compiler, and
 [library/sdk.md](library/sdk.md) building programs outside the tree.
@@ -74,22 +74,48 @@ such as Intel's media driver and lldb-server, names the repository as its source
 
 ## Releases
 
-[tools/release.py](tools/release.py) builds both architectures' production media from a clean
-checkout at a tag and packages them in `out/release/<tag>`:
+A release is named by the UTC date it is cut, `2026.12.07`, and a later one cut the same day by a
+count after it, `2026.12.07.1`, so text sorts the names in the order of the releases. Nothing
+else has a version: no interface is kept compatible from one release to the next, so the SDK and
+the ports built against it belong to the release they were made from.
 
-- `DesktopOS-<tag>-x86_64.img.xz`, the PC's boot stick, to write to a USB stick.
-- `DesktopOS-<tag>-x86_64-vm.tar.xz`, the same disk as a qcow2 image, and a script that boots it
-  in QEMU with virtio devices.
-- `DesktopOS-<tag>-aarch64.zip`, a virtual machine for UTM on an Apple silicon Mac, written by
-  [tools/utm_bundle.py](tools/utm_bundle.py), and a script that boots its files in QEMU on the
+[version.txt](version.txt) holds the version of the tree, which
+[tools/version.py](tools/version.py) reads and checks. The commit a release is made from names
+the release there, and the commit after it adds `+dev`, which stays until the next release:
+`2026.12.07+dev` is the tree after that release, and `0+dev` the tree before the first. The build
+compiles in what the file says and nothing of the checkout's history, so a commit that changes
+nothing built still builds the same image. The version is what the kernel prints as it starts,
+what `uname -r` and `/etc/os-release` give a program, and what Settings' About page
+([apps/settings/README.md](apps/settings/README.md#about)), `sysinstall --list`, a crash report
+and the SDK's description say. It names a release, not a build: the system volume's seal names a
+build exactly, and the About page shows both.
+
+[tools/release.py](tools/release.py) builds both architectures' production media from a clean
+checkout whose `version.txt` names a release, and packages them in `out/release/<version>`:
+
+- `DesktopOS-<version>-x86_64.img.xz`, the PC's boot stick, to write to a USB stick.
+- `DesktopOS-<version>-x86_64-vm.tar.xz`, a virtual machine's two disks as qcow2 images, and a
+  script that boots them in QEMU with virtio devices.
+- `DesktopOS-<version>-aarch64.zip`, a virtual machine for UTM on an Apple silicon Mac, written
+  by [tools/utm_bundle.py](tools/utm_bundle.py), and a script that boots its files in QEMU on the
   virt board.
 - `SHA256SUMS`.
 
 Each disk's data volume takes the rest of its disk at its first boot
 ([A first boot](services/storage.md#a-first-boot)). The script takes the media from
 `build/<arch>`, since runs write to the data volume in `out/`, and publishes nothing: it prints
-the commands that would. `--trial` packages a commit without a tag. Its docstring says what each
-QEMU script needs of its host.
+the commands that tag the commit, make a draft of the release on GitHub and publish it. The tag
+comes last, once the packaged files have been tried, so the files tried are the files published;
+a published release's files and tag cannot change. `--trial` packages any commit, named by its
+hash. The script's docstring says what each QEMU script needs of its host.
+
+A release also exports each architecture's SDK again, so that its description names the release
+and its commit for the ports built against it, which `ports.py release` in the ports checkout
+packages as a release of their own
+([DesktopOS-Ports](https://github.com/DesktopOS/DesktopOS-Ports#releases)). It keeps the debug
+data the build split from every program and library in `out/release/<version>/symbols`, which is
+not published: it names the frames of a crash reported from the release, and later builds replace
+it in `build/<arch>`.
 
 Before packaging, [tools/releasecheck.py](tools/releasecheck.py) reads every file on the media,
 the volumes' files decompressed, for what [tools/pushcheck.py](tools/pushcheck.py) refuses in a
