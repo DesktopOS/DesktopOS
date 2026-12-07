@@ -66,10 +66,14 @@ bool Idle::pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action) {
 }
 
 std::optional<uint64_t> Idle::deadline() const {
-  if (blank_ || lidClosed_ || held_ || !timeout_) {
+  auto timeout = timeout_;
+  if (locked_ && lockedTimeout_ && (!timeout || (lockedTimeout_ < timeout))) {
+    timeout = lockedTimeout_;
+  }
+  if (blank_ || lidClosed_ || held_ || !timeout) {
     return std::nullopt;
   }
-  return last_ + timeout_;
+  return std::max(last_, lockedAt_) + timeout;
 }
 
 bool Idle::expire(uint64_t now) {

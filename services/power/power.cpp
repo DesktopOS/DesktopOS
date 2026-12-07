@@ -70,10 +70,11 @@ constexpr uint64_t kPollMilliseconds = 30000;
 // How late the idle check may run, which lets it share an interrupt with other timers.
 constexpr uint64_t kIdleSlack = 1'000'000;
 
-// How long input may stop before the machine sleeps, on battery and plugged in, used when the
-// settings are unavailable. They match the schema's defaults.
+// How long input may stop before the machine sleeps, on battery, plugged in and while the session
+// is locked, used when the settings are unavailable. They match the schema's defaults.
 constexpr uint64_t kFallbackSleepOnBattery = 15 * 60'000'000ull;
 constexpr uint64_t kFallbackSleepOnAC = 30 * 60'000'000ull;
+constexpr uint64_t kFallbackSleepLocked = 60'000'000ull;
 
 // Microseconds on the monotonic clock, which the compositor's idle time is also measured on.
 uint64_t monotonicNow() {
@@ -153,7 +154,7 @@ public:
   PowerImplementation(base::Executor &executor, base::Channel registry)
       : executor_(executor),
         registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
-        registry_(registryTransport_) {
+        registry_(registryTransport_), reachingCompositor_(executor) {
     registryTransport_.start();
     Executor = &executor;
   }
@@ -549,6 +550,7 @@ private:
     }
 
     executor_.spawn(sleepWhenIdle(*firmware));
+    executor_.spawn(followLocked());
     executor_.spawn(choosePerformance());
 
     uint64_t seen = 0;
@@ -677,7 +679,7 @@ private:
       return nullptr;
     }
 
-    for (const auto *key : {"sleepOnBattery", "sleepOnAC"}) {
+    for (const auto *key : {"sleepOnBattery", "sleepOnAC", "idleWhileLocked"}) {
       settings_->subscribe(key, [this](std::string_view, const settings::Value *,
                                        const settings::Value *) { rethinkIdle(); });
     }
@@ -699,23 +701,59 @@ private:
     return (value && value->isString()) ? std::string(value->asString()) : "sleep";
   }
 
-  // How long input may stop before the machine sleeps, in microseconds, on battery or plugged in.
-  // Zero never sleeps.
-  uint64_t sleepAfter(bool onBattery) {
+  // The minutes of `key` in the power settings, in microseconds.
+  uint64_t savedMinutes(const char *key, uint64_t fallback) {
     auto *store = powerSettings();
-    auto *minutes = store ? store->get(onBattery ? "sleepOnBattery" : "sleepOnAC") : nullptr;
+    auto *minutes = store ? store->get(key) : nullptr;
     if (minutes == nullptr || !minutes->isNumber()) {
-      return onBattery ? kFallbackSleepOnBattery : kFallbackSleepOnAC;
+      return fallback;
     }
     // The schema bounds the minutes, so the product cannot overflow.
     return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
   }
 
+  // How long input may stop before the machine sleeps, in microseconds, on battery or plugged in,
+  // and while the session is locked, where that is sooner. Zero never sleeps.
+  uint64_t sleepAfter(bool onBattery) {
+    auto after = onBattery ? savedMinutes("sleepOnBattery", kFallbackSleepOnBattery)
+                           : savedMinutes("sleepOnAC", kFallbackSleepOnAC);
+    if (locked_ && !lockedStayedUp_) {
+      auto locked = savedMinutes("idleWhileLocked", kFallbackSleepLocked);
+      after = (after && locked) ? std::min(after, locked) : std::max(after, locked);
+    }
+    return after;
+  }
+
+  // Follows whether the session is locked, for the timeout that applies while it is.
+  base::Task followLocked() {
+    auto *compositor = co_await reachCompositor();
+    if (!compositor) {
+      co_return;
+    }
+    uint32_t seen = 0;
+    for (;;) {
+      auto request = compositor->lockedRequest();
+      request.setSince(seen);
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logWarning("Following the session's lock failed with %ld.",
+                         static_cast<long>(answered.status()));
+        locked_ = false;
+        co_return;
+      }
+      seen = answered.results().getGeneration();
+      locked_ = answered.results().getLocked();
+      lockedSince_ = monotonicNow();
+      lockedStayedUp_ = false;
+      rethinkIdle();
+    }
+  }
+
   // Suspends the machine once neither the compositor nor a suspend has seen input for
-  // system.power's sleepOnBattery or sleepOnAC minutes. Runs one check at a time, each at the
-  // earliest moment the machine could be due, and a setting or the AC adapter changing brings the
-  // next forward: see rethinkIdle. Started once the firmware is reached, since a machine without
-  // it cannot suspend.
+  // system.power's sleepOnBattery, sleepOnAC or idleWhileLocked minutes. Runs one check at a time,
+  // each at the earliest moment the machine could be due, and a setting or the AC adapter changing
+  // brings the next forward: see rethinkIdle. Started once the firmware is reached, since a machine
+  // without it cannot suspend.
   base::Task sleepWhenIdle(rpc::Acpi::Client &firmware) {
     try {
       idleTimer_ = base::Timer::create();
@@ -827,10 +865,11 @@ private:
       co_return std::nullopt;
     }
 
-    // Not idle for long enough since the last suspend; the compositor is not asked, which keeps
-    // this from starting it before anything else has.
+    // Not idle for long enough since the last suspend, or since the session was locked, so the
+    // compositor need not be asked.
     auto now = monotonicNow();
-    auto quiet = now - std::min(quietSince_, now);
+    auto since = locked_ ? std::max(quietSince_, lockedSince_) : quietSince_;
+    auto quiet = now - std::min(since, now);
     if (quiet < after) {
       co_return after - quiet;
     }
@@ -857,12 +896,17 @@ private:
     }
 
     char reason[64];
-    snprintf(reason, sizeof(reason), "no input for %g minute(s) %s",
-             static_cast<double>(after) / 60'000'000.0, onBattery ? "on battery" : "plugged in");
-    (void)co_await suspendMachine(reason, false);
+    snprintf(reason, sizeof(reason), "no input for %g minute(s) %s%s",
+             static_cast<double>(after) / 60'000'000.0, onBattery ? "on battery" : "plugged in",
+             locked_ ? ", locked" : "");
+    auto slept = co_await suspendMachine(reason, false);
 
-    // Counted again from when the attempt ended, whether or not the machine slept.
-    co_return after;
+    // Counted again from when the attempt ended, whether or not the machine slept. One that did not
+    // is not asked again as often as a locked session would: each attempt covers the screen and
+    // flushes the volumes.
+    lockedStayedUp_ = locked_ && (slept.error != SystemCallError::kSuccess);
+    after = sleepAfter(onBattery);
+    co_return after ? std::optional(after) : std::nullopt;
   }
 
   // Shows the first installed battery on the bar, read again after every event, which the polls for
@@ -1158,6 +1202,7 @@ private:
   }
 
   base::Async<rpc::Compositor::Client *> reachCompositor() {
+    auto turn = co_await reachingCompositor_.lock();
     if (!compositorReached_) {
       compositorReached_ = true;
       co_await open("windows", rpc::Compositor::kInterfaceId, compositorTransport_,
@@ -1265,9 +1310,17 @@ private:
   // Idle sleep: when the countdown last started over (the service started, or a suspend ended),
   // the timer sleepWhenIdle waits on, and whether rethinkIdle ran during its current check.
   uint64_t quietSince_ = 0;
+
+  // Whether the session is locked and since when, and whether the machine failed to sleep in that
+  // time, which leaves it to the ordinary timeouts.
+  bool locked_ = false;
+  uint64_t lockedSince_ = 0;
+  bool lockedStayedUp_ = false;
   base::Timer idleTimer_;
   bool idleRethought_ = false;
 
+  // Held while it is opened, which more than one caller may ask for at once.
+  base::AsyncMutex reachingCompositor_;
   bool compositorReached_ = false;
   std::unique_ptr<base::rpc::Client> compositorTransport_;
   std::unique_ptr<rpc::Compositor::Client> compositorClient_;

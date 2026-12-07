@@ -26,8 +26,19 @@ public:
   Idle(uint64_t timeout, uint64_t now) : timeout_(timeout), last_(now) {}
 
   // A new timeout, counted from the last input rather than from now, so shortening it below the
-  // time already idle blanks at the next check.
-  void setTimeout(uint64_t timeout) { timeout_ = timeout; }
+  // time already idle blanks at the next check; and the one while the session is locked, which
+  // applies when it is the shorter, or zero for none of its own.
+  void setTimeout(uint64_t timeout, uint64_t locked = 0) {
+    timeout_ = timeout;
+    lockedTimeout_ = locked;
+  }
+
+  // The session was locked or unlocked at `now`. While it is locked the countdown starts no earlier
+  // than when it was, so one that locks itself after a long time idle shows its lock screen first.
+  void lock(bool locked, uint64_t now) {
+    locked_ = locked;
+    lockedAt_ = locked ? now : 0;
+  }
 
   // Input arrived at `now`. True if it wakes the screen. A closed lid keeps it blank.
   bool touch(uint64_t now);
@@ -79,6 +90,9 @@ private:
   bool pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action);
 
   uint64_t timeout_;
+  uint64_t lockedTimeout_ = 0;
+  uint64_t lockedAt_ = 0;
+  bool locked_ = false;
   uint64_t last_;
   bool blank_ = false;
   bool lidClosed_ = false;

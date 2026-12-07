@@ -253,6 +253,16 @@ the compositor applies from the same domain
 ([windows.md](windows.md#display-blanking)). The reason logged is "no input for
 N minute(s) on battery" or "plugged in".
 
+While the session is [locked](lock.md), it is `system.power.idleWhileLocked`
+minutes instead, one by default, where that is sooner, counted from when the
+session was locked if that is later than the last input; the display's blanking uses
+the same setting. Zero leaves a locked session to the other two. It applies even
+where `sleepOnBattery` or `sleepOnAC` is zero, and at the lock screen a boot waits
+at. Power follows `Compositor.locked` for it, and the reason logged ends in
+"locked". A machine that fails to sleep while locked goes back to the other
+timeouts until the session is next locked or unlocked, since each attempt covers the
+screen and flushes the volumes.
+
 The compositor sees the input, so Power asks it with `Compositor.idle`. The
 countdown also starts over when the service starts and whenever a suspend ends,
 for any reason and whether or not the machine slept: the monotonic clock does not
@@ -262,9 +272,9 @@ that it cannot, once per timeout of continued idleness.
 
 One check runs at a time, at the earliest moment the machine could be due: the
 timeout after the countdown last started over, and after that the time left
-going by the compositor's answer. The compositor is not asked before then, so
-this never starts it. A changed setting or a battery change from the firmware,
-which can mean the adapter changed, has the check run again at once. A machine
+going by the compositor's answer. A changed setting, the session locking or
+unlocking, or a battery change from the firmware, which can mean the adapter
+changed, has the check run again at once. A machine
 without a firmware device, as every aarch64 board is, cannot suspend and has no
 idle check.
 
@@ -524,7 +534,7 @@ would no longer exist, so it is checked from outside the machine. `--power none`
 has the suite start a shell instead, for when you want to use the machine
 afterwards.
 
-The suite suspends three times on x86-64 under the harness, which it knows by the
+The suite suspends four times on x86-64 under the harness, which it knows by the
 `USBTEST` fixture. `watchAcpiPowerButton` has the harness press the power button
 and waits for Power's suspend to finish: `resumed`, or on the hardware device set
 the refusal described below. `useSuspend`
@@ -535,7 +545,8 @@ event from QEMU by waiting a second and sending `system_wakeup`. `useIdleSleep`
 holds the machine awake, sets `system.power.sleepOnAC` to six seconds, which a QEMU
 machine uses since it has no AC adapter, checks that nothing sleeps for twice that,
 releases the hold, waits for the suspend the Power service then starts, and puts the
-setting back. QEMU resets every device on
+setting back; then does the same with the session locked and
+`system.power.idleWhileLocked`. QEMU resets every device on
 waking, so every driver's resume runs. After waking the test checks that the
 monotonic clock did not count the sleep and the realtime clock did, and writes,
 syncs and reads back a file on the data volume, and every test after it runs on
@@ -543,7 +554,7 @@ the woken machine. On the hardware device set the display is the firmware
 framebuffer, which refuses, so the test forces the suspend there and only there.
 On aarch64 it checks that the call answers `kNoCall`.
 
-`--command-line sleep=idle` has the same three suspend to idle instead. QEMU raises
+`--command-line sleep=idle` has all four suspend to idle instead. QEMU raises
 no event for a guest that only waits, so the harness answers each `FREEZE entered`
 line the kernel of a test build prints by waiting a second and pressing the power
 button, which the firmware reports through the SCI. Nothing resets on waking from

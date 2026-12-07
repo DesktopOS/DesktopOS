@@ -76,6 +76,26 @@ int main() {
   }
 
   {
+    Idle idle(10 * kMinute, 0);
+    idle.setTimeout(10 * kMinute, kMinute);
+    check("the locked timeout waits for the lock", idle.deadline() == 10 * kMinute);
+    idle.lock(true, 5 * kMinute);
+    check("locked, it counts from the lock, not the last input",
+          idle.deadline() == 6 * kMinute && idle.last() == 0);
+    idle.touch(5 * kMinute + 10);
+    check("and from input after it", idle.deadline() == 6 * kMinute + 10);
+    idle.setTimeout(0, kMinute);
+    check("it applies where the screen otherwise stays lit", idle.deadline() == 6 * kMinute + 10);
+    idle.setTimeout(kMinute / 2, kMinute);
+    check("a shorter ordinary timeout wins", idle.deadline() == 5 * kMinute + 10 + kMinute / 2);
+    idle.setTimeout(10 * kMinute, 0);
+    check("without one of its own the ordinary applies", idle.deadline() == 15 * kMinute + 10);
+    idle.setTimeout(10 * kMinute, kMinute);
+    idle.lock(false, 6 * kMinute);
+    check("unlocking brings the ordinary timeout back", idle.deadline() == 15 * kMinute + 10);
+  }
+
+  {
     Idle idle(kMinute, 0);
     idle.expire(kMinute);
 

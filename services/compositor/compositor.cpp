@@ -120,10 +120,11 @@ namespace {
 // unit, also the schema default; this constant is only a fallback for a broken install.
 constexpr uint32_t kFallbackScale = 240;
 
-// How long input may stop before the screen blanks, on battery and plugged in, used when the
-// settings are unavailable. They match the schema's defaults.
+// How long input may stop before the screen blanks, on battery, plugged in and while the session is
+// locked, used when the settings are unavailable. They match the schema's defaults.
 constexpr uint64_t kFallbackBlankOnBattery = 5 * 60'000'000ull;
 constexpr uint64_t kFallbackBlankOnAC = 10 * 60'000'000ull;
+constexpr uint64_t kFallbackBlankLocked = 60'000'000ull;
 
 // Microseconds on the monotonic clock, the unit timers and the Idle policy count in.
 uint64_t monotonicNow() {
@@ -467,25 +468,20 @@ public:
   // How long input may stop before the screen blanks, in microseconds, on battery or plugged in.
   // Zero never blanks.
   uint64_t blankAfter(bool onBattery) const {
-    auto fallback = onBattery ? kFallbackBlankOnBattery : kFallbackBlankOnAC;
-    if (!store_) {
-      return fallback;
-    }
-    auto *minutes = store_->get(onBattery ? "displayOffOnBattery" : "displayOffOnAC");
-    if (minutes == nullptr || !minutes->isNumber()) {
-      return fallback;
-    }
-    // The schema bounds the minutes, so the product cannot overflow.
-    return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
+    return onBattery ? minutes("displayOffOnBattery", kFallbackBlankOnBattery)
+                     : minutes("displayOffOnAC", kFallbackBlankOnAC);
   }
 
-  // Calls `changed` whenever either saved timeout does, until this is destroyed.
+  // The same while the session is locked, where it is the shorter. Zero for none of its own.
+  uint64_t blankLockedAfter() const { return minutes("idleWhileLocked", kFallbackBlankLocked); }
+
+  // Calls `changed` whenever a saved timeout does, until this is destroyed.
   void follow(desktop::base::Executor &executor, std::function<void()> changed) {
     if (!store_) {
       return;
     }
 
-    for (const auto *key : {"displayOffOnBattery", "displayOffOnAC"}) {
+    for (const auto *key : {"displayOffOnBattery", "displayOffOnAC", "idleWhileLocked"}) {
       store_->subscribe(key, [changed](std::string_view, const desktop::settings::Value *,
                                        const desktop::settings::Value *) { changed(); });
     }
@@ -499,6 +495,16 @@ public:
   }
 
 private:
+  // The saved minutes of `key`, in microseconds.
+  uint64_t minutes(const char *key, uint64_t fallback) const {
+    auto *saved = store_ ? store_->get(key) : nullptr;
+    if (saved == nullptr || !saved->isNumber()) {
+      return fallback;
+    }
+    // The schema bounds the minutes, so the product cannot overflow.
+    return static_cast<uint64_t>(std::llround(std::max(saved->asNumber(), 0.0) * 60'000'000.0));
+  }
+
   std::unique_ptr<desktop::settings::Store> store_;
 
   // Declared after the store so it is destroyed first.
@@ -1583,8 +1589,9 @@ public:
   // A firmware lid reading. Closing keeps the display blank until the lid reopens.
   void lid(bool open);
 
-  // A new idle timeout in microseconds, counted from the last input. Zero never blanks.
-  void blankAfter(uint64_t timeout);
+  // A new idle timeout in microseconds, counted from the last input, and the one while the session
+  // is locked. Zero never blanks, or leaves a locked session to the first.
+  void blankAfter(uint64_t timeout, uint64_t locked);
 
   // How long since the last input, in microseconds. See Compositor.idle.
   uint64_t idleFor() const {
@@ -9584,8 +9591,8 @@ void Screen::followLid() {
   countDown(true);
 }
 
-void Screen::blankAfter(uint64_t timeout) {
-  idle_.setTimeout(timeout);
+void Screen::blankAfter(uint64_t timeout, uint64_t locked) {
+  idle_.setTimeout(timeout, locked);
   countDown(true);
 }
 
@@ -9934,6 +9941,8 @@ void Screen::lockSession() {
   locked_ = true;
   ++lockedGeneration_;
   lockedFocus_ = seat_.focus();
+  idle_.lock(true, monotonicNow());
+  countDown(true);
 
   // A secret copied, such as a password, does not outlast the person leaving.
   if (const auto *current = history_.current();
@@ -9960,6 +9969,8 @@ void Screen::unlockSession() {
   }
   locked_ = false;
   ++lockedGeneration_;
+  idle_.lock(false, monotonicNow());
+  countDown(true);
   auto *had = entryFor(lockedFocus_);
   arrange((had && !had->server->finished()) ? lockedFocus_ : 0);
   answerLocked();
@@ -10579,8 +10590,7 @@ public:
   }
 
   desktop::base::rpc::Handled locked(LockedContext context) override {
-    if (!lock_) {
-      context.fail(desktop::SystemCallError::kAccessDenied);
+    if (!lock_ && !allowed(context, "follow the session's lock")) {
       co_return;
     }
     screen_.locked(std::move(context));
@@ -11860,6 +11870,7 @@ int main(int, char *argv[], char *[]) {
   auto applied = std::numeric_limits<uint64_t>::max();
   auto retime = [&screen, &idleSettings, &onBattery, &applied] {
     auto timeout = idleSettings.blankAfter(onBattery);
+    auto locked = idleSettings.blankLockedAfter();
     if (timeout != applied) {
       applied = timeout;
       if (timeout) {
@@ -11869,7 +11880,7 @@ int main(int, char *argv[], char *[]) {
         desktop::base::logInfo("The screen does not go dark without input.");
       }
     }
-    screen.blankAfter(timeout);
+    screen.blankAfter(timeout, locked);
   };
   retime();
   idleSettings.follow(executor, retime);

@@ -985,7 +985,8 @@ interface Compositor {
   unlock @26 () -> ();
 
   # Whether the session is locked, answered at once when `since` is not the current generation and
-  # otherwise when it changes, as brightness answers. kAccessDenied without `windows:lock`.
+  # otherwise when it changes, as brightness answers. kAccessDenied without `windows:lock` or
+  # `windows:desktop`.
   locked @27 (since :UInt32) -> (locked :Bool, generation :UInt32);
 
   # Takes over drawing a dialog another program made of one of its windows (Window.dialog), as the

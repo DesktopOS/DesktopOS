@@ -2092,6 +2092,12 @@ reports a battery change or waking. The countdown starts when the Compositor sta
 setting or power source applies at once, counted from the last input. Every display in use is
 blanked.
 
+While [the session is locked](#the-locked-session) the picture goes off after
+`system.power.idleWhileLocked` minutes instead, one by default, where that is sooner. That countdown
+starts no earlier than the session was locked, so one that locks itself after hours without input
+shows its lock screen first. Zero leaves it to the other timeouts. Before the user volume is there,
+as at [the boot's lock screen](lock.md#unlocking-at-boot), the system's setting applies.
+
 A program can hold the screen lit with a display hold
 ([Holding the machine awake](power.md#holding-the-machine-awake)). The Power service names the
 programs holding one with `Compositor.holdDisplay`, and while any of them has a window on screen
@@ -2589,8 +2595,9 @@ gives focus back to the window that had it, if it is still open.
 
 Super+L locks the session, and so does `Compositor.lock`; only `Compositor.unlock` unlocks it, so
 it stays locked, covered, while no lock screen is open. `Compositor.locked` answers whether it is
-and waits for a change, as `brightness` does. The three calls, and a window with the `lock` role,
-need `windows:lock`: a lock window is placed, drawn and given input as a trusted window is, one at
+and waits for a change, as `brightness` does, which the Power service follows too, so
+`windows:desktop` is enough for it. The other two calls, and a window with the `lock` role, need
+`windows:lock`: a lock window is placed, drawn and given input as a trusted window is, one at
 a time, and is hidden while the session is not locked, when it takes no focus. A trusted window
 open when the session locks is hidden with the rest. The [Lock service](lock.md) draws the lock
 screen and asks for the password; the suite's `useLockedSession` checks the hiding, focus and
