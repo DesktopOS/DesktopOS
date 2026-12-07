@@ -115,8 +115,8 @@ public:
                                           std::string &why);
 
   // A buffer the client drew on the GPU, given by a channel to its GpuResource, which the GPU
-  // samples in place: only in a layout without compression metadata, linear or one the display can
-  // scan out, and only if the layout fits in the memory, as the driver gives its size. Nothing,
+  // samples in place: only in a linear layout or one the display can scan out, compressed or not,
+  // and only if the layout fits in the memory, as the driver gives its size. Nothing,
   // with `why` and the error Window.attach answers, otherwise. An opaque buffer of pixels the size
   // of one of `showable`, the outputs composing on the GPU, also gets a Scanout, so its output can
   // show it as it is. One of video samples is two images on the memory, sampled as one, as

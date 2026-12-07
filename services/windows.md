@@ -784,8 +784,9 @@ this memory, unlike every other buffer, which the compositor mints:
   layout must fit in that size, so sampling it cannot read past the memory, which would lose the
   compositor's GPU context. Only linear and the GPU's `presentModifiers` are taken, layouts the
   display can also show as they are. Some carry compression metadata. AMD's DCC is in planes
-  after the pixels, which the client names; the driver refuses an image whose planes are not
-  where its layout puts them, and the size check covers them too. Intel's compressed Tile4 keeps
+  after the pixels, which the client names; a layout given more or fewer planes than it has is
+  refused, the driver refuses an image whose planes are not where its layout puts them, and the
+  size check covers them too. Intel's compressed Tile4 keeps
   its metadata in flat CCS, outside the memory.
 - **The client leaves each buffer readable.** A buffer with compression metadata may hold fast
   clears only the device that drew it can decode until it moves to Vulkan's present layout, which
@@ -963,17 +964,19 @@ checks the colors they fill it with on the CPU. The GPU's path has not been run.
 
 Samples a decoder on the GPU left in its own memory are [attached](#buffers-drawn-on-a-gpu) rather
 than copied: `Window.attach` with `nv12` or `p010` and the same `matrix` and `fullRange`, its
-`stride` and `offset` the luma plane's and its one plane after them the chroma's, linear, as the
-laptop's video engine decodes. The chroma may come through a resource of its own, `chroma`, as
-Mesa's VA-API driver exports a surface's planes even where they share memory. The compositor
-imports each plane as an image of its own ([imported images](../library/drawing/README.md#imported-images)),
-each checked against the size of the memory it lies in, and samples the two as it does an
-acquired buffer's. Like any attached buffer, these are refused where the compositor
-composes on the CPU, where the client copies the samples into a buffer it acquires instead. The
-window library's `Window::attachSamples` attaches them, `commit` with the buffer's identifier
-shows one, and `released` says which the compositor has stopped reading. The suite's window test
-attaches and commits such buffers on an embedded surface with a stand-in for the GPU's memory;
-the GPU's import has not been run.
+`stride` and `offset` the luma plane's and its one plane after them the chroma's. Both planes are in
+the layout `modifier` names: linear, as AMD's video engine decodes, or Tile4, as Intel's does,
+compressed (`I915_FORMAT_MOD_4_TILED_LNL_CCS`) or not. A layout with metadata planes after its
+pixels, as DCC has, is refused, since the one plane is the chroma's. The chroma may come through a
+resource of its own, `chroma`, as Mesa's VA-API driver exports a surface's planes even where they
+share memory. The compositor imports each plane as an image of its own ([imported
+images](../library/drawing/README.md#imported-images)), each checked against the size of the memory
+it lies in, and samples the two as it does an acquired buffer's. Like any attached buffer, these are
+refused where the compositor composes on the CPU, where the client copies the samples into a buffer
+it acquires instead. The window library's `Window::attachSamples` attaches them, `commit` with the
+buffer's identifier shows one, and `released` says which the compositor has stopped reading. The
+suite's window test attaches and commits such buffers on an embedded surface with a stand-in for the
+GPU's memory; the GPU's import has not been run.
 
 ## Layout and decorations
 

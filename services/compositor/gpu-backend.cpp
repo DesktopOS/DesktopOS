@@ -412,11 +412,13 @@ std::optional<WindowMemory> GpuDevice::imported(const GpuSource &source,
 
   // Video samples: each plane an image of its own on its memory, the chroma's through a resource of
   // its own where the client gave one, and otherwise through another descriptor for the luma's,
-  // since each import takes one. Sampled as one image as an acquired buffer's are, and never shown
-  // as it is.
+  // since each import takes one. Both are in the one layout, with no planes after their own, so one
+  // with DCC is refused (importImage), and Intel's compressed Tile4, whose metadata is in flat CCS,
+  // is not. Sampled as one image as an acquired buffer's are, and never shown as it is.
   if (layout.samples) {
     using drawing::Texels;
-    // The GPU takes an image's address in units of 256 bytes, so a plane must begin on one.
+    // An AMD GPU takes an image's address in units of 256 bytes, so a plane must begin on one. A
+    // tiled plane must begin on a tile, which the driver checks.
     if ((layout.offset % 256) || (layout.planes.front().offset % 256)) {
       ::close(descriptor);
       why = "its planes do not begin on 256-byte boundaries";
@@ -424,13 +426,18 @@ std::optional<WindowMemory> GpuDevice::imported(const GpuSource &source,
     }
     auto tenBits = layout.samples->tenBits;
     SkISize size{static_cast<int>(layout.width), static_cast<int>(layout.height)};
-    drawing::VulkanImageLayout luma{
-        size, layout.stride, layout.offset, 0, {}, false, tenBits ? Texels::kOne16 : Texels::kOne8};
+    drawing::VulkanImageLayout luma{size,
+                                    layout.stride,
+                                    layout.offset,
+                                    layout.modifier,
+                                    {},
+                                    false,
+                                    tenBits ? Texels::kOne16 : Texels::kOne8};
     drawing::VulkanImageLayout chromaPlane{
         {static_cast<int>((layout.width + 1) / 2), static_cast<int>(chromaRows(layout.height))},
         layout.planes.front().pitch,
         layout.planes.front().offset,
-        0,
+        layout.modifier,
         {},
         false,
         tenBits ? Texels::kTwo16 : Texels::kTwo8};

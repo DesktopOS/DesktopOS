@@ -615,7 +615,7 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
         for (int tries = 0; descriptor >= 0 && !buffer && tries < 2; ++tries) {
           window::GpuSamples given{shown.width,    shown.height,        layout.offset,
                                    layout.stride,  layout.chromaOffset, layout.chromaStride,
-                                   *shown.samples, layout.chromaMemory};
+                                   *shown.samples, layout.chromaMemory, layout.modifier};
           buffer = co_await surface->attachSamples(descriptor, given, &error);
           if (buffer || error != SystemCallError::kNoMemory) {
             break;

@@ -1375,9 +1375,10 @@ interface Window {
   # Of video samples (nv12 or p010), as a decoder on the GPU leaves a picture, `stride` and `offset`
   # are the luma plane's, the one plane in `planes` is the chroma, in `chroma` where that is given,
   # a channel to the GpuResource holding it as `resource` is, and in `resource` otherwise; `matrix`
-  # and `fullRange` say how they become colors, as for acquire, and are ignored for pixels. Their
-  # layout is linear. A driver may give each plane through a resource of its own, even where both
-  # lie in the same memory.
+  # and `fullRange` say how they become colors, as for acquire, and are ignored for pixels. Both
+  # planes are tiled as `modifier` says, in a layout with no memory planes of its own after each:
+  # linear, and Intel's Tile4, compressed or not. A driver may give each plane through a resource of
+  # its own, even where both lie in the same memory.
   #
   # kNoCall where the compositor composes on the CPU or its GPU cannot share memory, kNotFound for a
   # resource of another GPU, kInvalid for a zero or oversized dimension, rows narrower than the

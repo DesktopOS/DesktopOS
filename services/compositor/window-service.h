@@ -1827,8 +1827,8 @@ public:
         layout.planes.push_back({plane.getOffset(), plane.getPitch()});
       }
     }
-    // Video samples: a linear plane of luma, of a byte or two a sample, and one of chroma after it,
-    // half as wide, rounded up, of a pair a sample.
+    // Video samples: a plane of luma, of a byte or two a sample, and one of chroma after it, half
+    // as wide, rounded up, of a pair a sample, both in the layout's tiling.
     auto samples = format == ::PixelFormat::NV12 || format == ::PixelFormat::P010;
     uint32_t bytes = samples ? (format == ::PixelFormat::P010 ? 2 : 1) : sizeof(uint32_t);
     if (samples) {
@@ -1840,10 +1840,10 @@ public:
         layout.height > kMaximumExtent || layout.stride < layout.width * bytes ||
         (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888 &&
          format != ::PixelFormat::XRGB2101010 && !samples) ||
-        (samples && (layout.modifier != 0 || planes.size() != 1 ||
-                     layout.planes.front().pitch < (layout.width + 1) / 2 * 2 * bytes ||
-                     (matrix != ::SampleMatrix::BT601 && matrix != ::SampleMatrix::BT709 &&
-                      matrix != ::SampleMatrix::BT2020))) ||
+        (samples &&
+         (planes.size() != 1 || layout.planes.front().pitch < (layout.width + 1) / 2 * 2 * bytes ||
+          (matrix != ::SampleMatrix::BT601 && matrix != ::SampleMatrix::BT709 &&
+           matrix != ::SampleMatrix::BT2020))) ||
         (planes.size() > kMaximumPlanes) || !resource.valid()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;

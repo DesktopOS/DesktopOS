@@ -191,7 +191,9 @@ skipped, since nothing else uses them. Chromium samples the frames through ANV, 
 samples P010 as RADV does and reads frames the media driver compressed
 ([ANV](../ports/mesa/README.md#anv), [Memory](../ports/media-driver/README.md#memory)). On the
 XPS 13, vainfo succeeds with the media driver, and Chromium decodes through it with the frames
-compressed (2026-12-02).
+compressed (2026-12-02). Panther Lake's engine also decodes AV1, 8 and 10-bit
+([codecs](../external/media-driver/README.md#decodingencoding-features)), which the system's own
+[media engine](../library/media/README.md#limitations) does not use it for.
 
 ## Gaps this exposes
 

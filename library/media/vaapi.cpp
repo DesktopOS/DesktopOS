@@ -1,6 +1,5 @@
 #include "units.h"
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <media/media.h>
@@ -155,12 +154,13 @@ public:
 
   std::shared_ptr<const void> memory() const override { return surface_; }
 
-  // The surface's memory, both planes in one layer, linear, as the laptop's video engine decodes,
-  // each plane in an object of its own or both in one. The driver gives a plane an object of its
-  // own whenever it cannot tell that two descriptors stand for the same memory, which on DesktopOS
-  // it never can. Only for a picture at the surface's top left corner, since an image of a plane
-  // must begin where the driver aligned it: the GPU takes an image's address in units of 256
-  // bytes.
+  // The surface's memory, both planes in one layer and one layout, each plane in an object of its
+  // own or both in one. The layout is whichever the GPU decodes into, which the compositor samples
+  // or refuses: linear on AMD's, and Tile4 on Intel's, compressed where its driver compresses.
+  // Mesa's driver gives a plane an object of its own whenever it cannot tell that two descriptors
+  // stand for the same memory, which on DesktopOS it never can. Only for a picture at the surface's
+  // top left corner, since an image of a plane must begin where the driver aligned it: an AMD GPU
+  // takes an image's address in units of 256 bytes, and a tiled one begins on a tile.
   int exportMemory(SampleLayout &layout, std::string &why) const override {
     if (visible_.x != 0 || visible_.y != 0) {
       why = "the picture is not at its surface's top left corner";
@@ -192,16 +192,11 @@ public:
       closeAll();
       return -1;
     }
-    for (uint32_t index = 0; index < described.num_objects; ++index) {
-      if (described.objects[index].drm_format_modifier != 0) {
-        char modifier[24];
-        std::snprintf(
-            modifier, sizeof(modifier), "%llx",
-            static_cast<unsigned long long>(described.objects[index].drm_format_modifier));
-        why = std::string("its surface is not linear but in layout 0x") + modifier;
-        closeAll();
-        return -1;
-      }
+    layout.modifier = described.objects[0].drm_format_modifier;
+    if (described.objects[layer.object_index[1]].drm_format_modifier != layout.modifier) {
+      why = "its surface's planes are in different layouts";
+      closeAll();
+      return -1;
     }
     layout.stride = layer.pitch[0];
     layout.offset = layer.offset[0];

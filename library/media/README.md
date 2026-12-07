@@ -122,15 +122,18 @@ delegates, which fill VA-API's parameters from them. They are copied unmodified 
   are received.
 - **Sharing** a picture (`media::shareSamples`) gives its samples where they were decoded, once
   decoding has finished, for a compositor to sample in place: descriptors for the surface's memory
-  and where its planes lie, as the driver exports them (`vaExportSurfaceHandle`), linear, the
-  layout the laptop's engine decodes into, and only for a picture at the surface's top left corner.
-  The driver exports each plane as an object of its own whenever it cannot tell that two
-  descriptors stand for the same memory, which on DesktopOS, where each export is a channel of its
-  own, it never can; the chroma's descriptor then comes apart. Surfaces are made to be exported,
-  so the driver never moves one to export it. The shared
-  samples hold the surface out of the pool for as long as they are held, outlasting the decoder if
-  need be; a decoder whose surfaces are all held this way says so (`full`), and nothing more is sent
-  it until some are let go. They can also be copied out, as `copySamples` copies a picture.
+  and where its planes lie, as the driver exports them (`vaExportSurfaceHandle`), with the DRM
+  format modifier of the layout the GPU decodes into, and only for a picture at the surface's top
+  left corner. AMD's GPU decodes into linear memory, and Intel's into Tile4, compressed where its
+  driver [compresses](../../ports/media-driver/README.md#memory); the compositor
+  [samples](../../services/windows.md#buffers-of-video-samples) each. Mesa's driver, for AMD's,
+  exports each plane as an object of its own whenever it cannot tell that two descriptors stand for
+  the same memory, which on DesktopOS, where each export is a channel of its own, it never can; the
+  chroma's descriptor then comes apart. Surfaces are made to be exported, so the driver never moves
+  one to export it. The shared samples hold the surface out of the pool for as long as they are held,
+  outlasting the decoder if need be; a decoder whose surfaces are all held this way says so (`full`),
+  and nothing more is sent it until some are let go. They can also be copied out, as `copySamples`
+  copies a picture.
 - **Drawing** a picture it gave (`Picture::frame`, which `media::draw` follows) has VA-API's
   post-processing scale it to the size asked for and convert it to 32-bit BGRA on the GPU, with the
   matrix and range the stream says, or else the container, BT.601 below 720 lines and BT.709 at or
@@ -174,8 +177,9 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 
 ## Limitations
 
-- Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on
-  x86-64); VP8 and AV1, which the laptop's engine does not decode, are not built for it.
+- Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi for
+  AMD's and Intel's media driver for Intel's, on x86-64). VP8 and AV1 decode on the processor alone,
+  though the XPS 13's engine decodes AV1 ([video.md](../../drivers/video.md#intel-gpus)).
 - A picture decoded on the processor is copied to the window's
   [embedded surface](../../services/windows.md#embedded-surfaces) as its samples
   ([`copySamples`](../../user-include/media/media.h)) twice: by the decoding thread into memory of

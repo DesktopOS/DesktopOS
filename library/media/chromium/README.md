@@ -42,8 +42,9 @@ and `libgav1`), as a compatibility layer may ([AGENTS.md](../../../AGENTS.md)).
 - **No protected content.** The types for encrypted streams exist, since the parsers and decoders
   name them, but the system's buffers carry no decryption configuration and `VaapiWrapper` never
   has a protected session. Only Chromium's tests set one.
-- **No AV1 or VP8 on the GPU.** The laptop's engine decodes neither, so an AV1 picture's frame
-  header is an empty stand-in for libgav1's, and no VP8 delegate is copied. VP8's picture and
+- **No AV1 or VP8 on the GPU.** The HP laptop's engine decodes neither, and the XPS 13's, which
+  decodes AV1, is not used for it. An AV1 picture's frame header is an empty stand-in for libgav1's,
+  and no VP8 delegate is copied. VP8's picture and
   parser compile because the VA-API pictures name them.
 
 ## Tests

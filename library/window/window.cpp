@@ -392,7 +392,7 @@ base::Async<uint32_t> Window::attachSamples(int descriptor, const GpuSamples &la
   request.setFormat(layout.samples.tenBits ? ::PixelFormat::P010 : ::PixelFormat::NV12);
   request.setStride(layout.stride);
   request.setOffset(layout.offset);
-  request.setModifier(0);
+  request.setModifier(layout.modifier);
   auto planes = request.initPlanes(1);
   planes[0].setOffset(layout.chromaOffset);
   planes[0].setPitch(layout.chromaStride);

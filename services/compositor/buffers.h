@@ -187,7 +187,7 @@ struct GpuLayout {
   // video samples, the chroma plane.
   std::vector<Plane> planes;
   // For video samples rather than pixels, how they become colors; `stride` and `offset` are then
-  // the luma plane's, and the layout linear.
+  // the luma plane's, and `modifier` says how each plane is tiled.
   std::optional<Samples> samples;
 };
 

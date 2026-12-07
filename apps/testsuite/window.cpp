@@ -61,6 +61,7 @@ public:
     premultiplied = layout.premultiplied;
     tenBits = layout.tenBits;
     samples = layout.samples;
+    modifier = layout.modifier;
     chromaApart = chroma.valid();
     if (layout.samples) {
       return makeSamples(layout.width, layout.height, *layout.samples, why);
@@ -74,6 +75,8 @@ public:
   bool premultiplied = false;
   bool tenBits = false;
   std::optional<compositor::Samples> samples;
+  // The last buffer's layout, a DRM format modifier.
+  uint64_t modifier = 0;
   // Whether the last buffer of samples had its chroma's memory given apart.
   bool chromaApart = false;
 };
@@ -733,6 +736,13 @@ base::Task attachedSampleTests(Harness &test) {
                  test.buffers.samples->fullRange && test.buffers.samples->tenBits,
              "samples attach in ten bits as their matrix and range say");
   test.check(!test.buffers.chromaApart, "chroma given with the luma comes with it");
+  test.check(test.buffers.modifier == 0, "samples attach as linear by default");
+  // Intel's compressed Tile4, I915_FORMAT_MOD_4_TILED_LNL_CCS, as its GPU decodes into.
+  auto tiled = layout;
+  tiled.modifier = (uint64_t{1} << 56) | 16;
+  auto tiledBuffer = co_await surface.attachSamples(descriptor, tiled);
+  test.check(tiledBuffer != 0 && test.buffers.modifier == tiled.modifier,
+             "samples attach in the layout given");
   auto apart = layout;
   if (!files->wrapHandle(base::Channel::create().first.release(), HandleRights(ChannelRights::kAll),
                          &apart.chromaMemory)) {

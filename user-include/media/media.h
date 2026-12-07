@@ -51,17 +51,18 @@ std::string_view identify(std::span<const uint8_t> head);
 // (ISO/IEC 14496-12, fragmented or not), Matroska and WebM, and AAC in ADTS.
 std::unique_ptr<Container> open(std::shared_ptr<Source> source);
 
-// Where a picture's samples lie in the GPU's memory, linear, in bytes: luma `stride` bytes a row
-// from `offset`, and chroma `chromaStride` bytes a row from `chromaOffset`, laid out as
-// copySamples() lays them out. The chroma lies in the memory `chromaMemory` stands for, a
-// descriptor the caller closes, where the driver gives it apart from the luma's, as it may even
-// for the same memory, and in the luma's for -1.
+// Where a picture's samples lie in the GPU's memory, in bytes: luma `stride` bytes a row from
+// `offset`, and chroma `chromaStride` bytes a row from `chromaOffset`, the samples copySamples()
+// copies, each plane tiled as the DRM format modifier `modifier` says, zero for linear. The chroma
+// lies in the memory `chromaMemory` stands for, a descriptor the caller closes, where the driver
+// gives it apart from the luma's, as it may even for the same memory, and in the luma's for -1.
 struct SampleLayout {
   uint32_t offset = 0;
   uint32_t stride = 0;
   uint32_t chromaOffset = 0;
   uint32_t chromaStride = 0;
   int chromaMemory = -1;
+  uint64_t modifier = 0;
 };
 
 // A picture's samples in the memory a GPU decoded them into, finished, for a compositor to sample
