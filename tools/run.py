@@ -2513,6 +2513,16 @@ def forward_ports(command: list[str], ports: list[int]) -> list[str]:
     raise SystemExit("--forward needs the virtio network, which --hardware and --network do not attach")
 
 
+def use_private_network(command: list[str], socket: str) -> list[str]:
+    """Puts the first virtio network device on the network another QEMU serves at `socket`, a Unix stream socket, in
+    place of the user network, which would reach this machine and everything it reaches."""
+    private = f"stream,id=net0,server=off,addr.type=unix,addr.path={socket},reconnect-ms=1000"
+    networks = [index for index in range(1, len(command)) if command[index - 1] == "-netdev"]
+    if len(networks) != 1 or not command[networks[0]].startswith("user,id=net0"):
+        raise SystemExit("--private-network needs a machine whose one network is the virtio one")
+    return [*command[: networks[0]], private, *command[networks[0] + 1 :]]
+
+
 # The host side of the suite's Bluetooth tests (drivers/bluetooth.md#testing-under-qemu): RootCanal, the virtual
 # controller the guest reaches through a virtio console port of this name, and a simulated mouse on Bumble, from a
 # virtual environment run.py keeps in step with tools/bluetooth/requirements.txt.

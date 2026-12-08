@@ -77,6 +77,8 @@ another volume, as an NVMe drive. One made with mkdesktopfs.py --user-volume has
 start with, which "Asking for the user volume" in the log says. The lock screen goes dark after a minute, and the key or
 click that lights it again does nothing else. --tpm gives the machine a TPM through swtpm, as tools/run.py --tpm does,
 whose state is kept in out/<arch>/production/tpm until --fresh.
+--private-network SOCKET puts the machine on a network another QEMU serves at SOCKET, a Unix socket it listens on with
+-netdev stream,server=on, so the two machines reach each other and neither this machine nor its networks.
 --bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, a gamepad, and a phone
 that broadcasts what it is told to, as one offering a passkey does, simulated on this machine
 (drivers/bluetooth.md#testing-under-qemu), which the bar's Bluetooth item or `bt pair` in a Terminal pairs with;
@@ -435,6 +437,8 @@ class Machine:
             run.set_memory(command, arguments.memory)
         if arguments.forward:
             command = run.forward_ports(command, arguments.forward)
+        if arguments.private_network:
+            command = run.use_private_network(command, os.path.abspath(arguments.private_network))
         for index, image in enumerate(arguments.volume):
             command += [
                 "-drive",
@@ -1030,6 +1034,8 @@ def start(arguments) -> int:
         command += ["--memory", arguments.memory]
     for port in arguments.forward:
         command += ["--forward", str(port)]
+    if arguments.private_network:
+        command += ["--private-network", os.path.abspath(arguments.private_network)]
     if arguments.command_line:
         command += ["--command-line", arguments.command_line]
     if arguments.audio_device:
@@ -1110,6 +1116,12 @@ def main() -> int:
             help="connect TCP PORT on this machine's loopback to the guest's, as tools/run.py --forward does",
         )
         command.add_argument(
+            "--private-network",
+            metavar="SOCKET",
+            help="put the guest on the network another QEMU serves at this Unix socket, and on no other; not with"
+            " --forward",
+        )
+        command.add_argument(
             "--audio-device",
             metavar="LIST",
             help="attach sound controllers, comma-separated, as tools/run.py does, playing into a silent backend",
@@ -1171,6 +1183,8 @@ def main() -> int:
     stopping.add_argument("architecture", choices=ARCHITECTURES)
 
     arguments = parser.parse_args()
+    if getattr(arguments, "private_network", None) and arguments.forward:
+        parser.error("--forward needs the user network, which --private-network takes the place of")
     if arguments.command == "run":
         return run_once(arguments)
     if arguments.command == "start":
