@@ -422,6 +422,37 @@ func loopback() (string, error) {
 	return fmt.Sprintf("%d bytes echoed through %v", len(message), listener.Addr()), nil
 }
 
+// interfaces looks for loopback, which the network service always has, through both of net's listings.
+func interfaces() (string, error) {
+	all, err := net.Interfaces()
+	if err != nil {
+		return "", fmt.Errorf("Interfaces: %v", err)
+	}
+	for _, each := range all {
+		if each.Flags&net.FlagLoopback == 0 {
+			continue
+		}
+		if each.Flags&net.FlagUp == 0 || each.Index == 0 {
+			return "", fmt.Errorf("loopback is %+v", each)
+		}
+		named, err := net.InterfaceByIndex(each.Index)
+		if err != nil || named.Name != each.Name {
+			return "", fmt.Errorf("InterfaceByIndex(%d) gave %v, %v", each.Index, named, err)
+		}
+		addresses, err := each.Addrs()
+		if err != nil {
+			return "", fmt.Errorf("Addrs: %v", err)
+		}
+		for _, address := range addresses {
+			if address.String() == "127.0.0.1/8" {
+				return fmt.Sprintf("%d interfaces, %s among them with %v", len(all), each.Name, address), nil
+			}
+		}
+		return "", fmt.Errorf("%s has %v", each.Name, addresses)
+	}
+	return "", fmt.Errorf("no loopback among %v", all)
+}
+
 func zones() (string, error) {
 	location, err := time.LoadLocation("America/New_York")
 	if err != nil {
@@ -484,6 +515,7 @@ func main() {
 		{"processes", processes},
 		{"signals", signals},
 		{"loopback", loopback},
+		{"interfaces", interfaces},
 		{"zones", zones},
 		{"certificates", certificates},
 	}

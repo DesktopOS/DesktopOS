@@ -11,8 +11,10 @@ are read with posix_getdents.
  src/internal/poll/hook_cloexec.go             |    2 +-
  src/internal/poll/iovec_unix.go               |    2 +-
  src/internal/poll/sock_cloexec.go             |    2 +-
+ src/internal/syscall/unix/asm_desktopos.s     |   10 +
  src/internal/syscall/unix/at_desktopos.go     |   82 +
  .../syscall/unix/getentropy_desktopos.go      |   12 +
+ .../syscall/unix/ifaddrs_desktopos.go         |   86 +
  src/os/dir_unix.go                            |    2 +-
  src/os/dirent_desktopos.go                    |   53 +
  src/os/eloop_other.go                         |    2 +-
@@ -40,9 +42,11 @@ are read with posix_getdents.
  src/syscall/zsyscall_desktopos_arm64.s        |  221 +++
  src/syscall/ztypes_desktopos_amd64.go         |  279 +++
  src/syscall/ztypes_desktopos_arm64.go         |  281 +++
- 34 files changed, 7556 insertions(+), 14 deletions(-)
+ 36 files changed, 7652 insertions(+), 14 deletions(-)
+ create mode 100644 src/internal/syscall/unix/asm_desktopos.s
  create mode 100644 src/internal/syscall/unix/at_desktopos.go
  create mode 100644 src/internal/syscall/unix/getentropy_desktopos.go
+ create mode 100644 src/internal/syscall/unix/ifaddrs_desktopos.go
  create mode 100644 src/os/dirent_desktopos.go
  create mode 100644 src/os/executable_desktopos.go
  create mode 100644 src/os/stat_desktopos.go
@@ -127,6 +131,22 @@ index 466ee3139..dad0d7956 100644
  
  package poll
  
+diff --git a/src/internal/syscall/unix/asm_desktopos.s b/src/internal/syscall/unix/asm_desktopos.s
+new file mode 100644
+index 000000000..5a1d7c746
+--- /dev/null
++++ b/src/internal/syscall/unix/asm_desktopos.s
+@@ -0,0 +1,10 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++#include "textflag.h"
++
++TEXT ·libc_getifaddrs_trampoline(SB),NOSPLIT,$0-0; JMP libc_getifaddrs(SB)
++TEXT ·libc_freeifaddrs_trampoline(SB),NOSPLIT,$0-0; JMP libc_freeifaddrs(SB)
++TEXT ·libc_if_nameindex_trampoline(SB),NOSPLIT,$0-0; JMP libc_if_nameindex(SB)
++TEXT ·libc_if_freenameindex_trampoline(SB),NOSPLIT,$0-0; JMP libc_if_freenameindex(SB)
 diff --git a/src/internal/syscall/unix/at_desktopos.go b/src/internal/syscall/unix/at_desktopos.go
 new file mode 100644
 index 000000000..04c2252a6
@@ -233,6 +253,98 @@ index 000000000..69cf28418
 +//
 +//go:linkname GetEntropy syscall.getentropy
 +func GetEntropy(p []byte) error
+diff --git a/src/internal/syscall/unix/ifaddrs_desktopos.go b/src/internal/syscall/unix/ifaddrs_desktopos.go
+new file mode 100644
+index 000000000..7be8be8b5
+--- /dev/null
++++ b/src/internal/syscall/unix/ifaddrs_desktopos.go
+@@ -0,0 +1,86 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package unix
++
++import (
++	"internal/abi"
++	"syscall"
++	"unsafe"
++)
++
++// An Ifaddrs is one address of one interface, as the C library's getifaddrs
++// lists them.
++type Ifaddrs struct {
++	Next      *Ifaddrs
++	Name      *byte
++	Flags     uint32
++	Addr      *syscall.RawSockaddr
++	Netmask   *syscall.RawSockaddr
++	Broadaddr *syscall.RawSockaddr
++	Dstaddr   *syscall.RawSockaddr
++	Data      unsafe.Pointer
++}
++
++// An IfNameindex is one interface in the array the C library's if_nameindex
++// returns, which ends with an entry whose Index is zero.
++type IfNameindex struct {
++	Index uint32
++	Name  *byte
++}
++
++//go:cgo_import_dynamic libc_getifaddrs getifaddrs "libbase.so"
++func libc_getifaddrs_trampoline()
++
++// Getifaddrs lists every address of every interface in memory of the C
++// library's, which Freeifaddrs frees.
++func Getifaddrs() (*Ifaddrs, error) {
++	var list *Ifaddrs
++	_, _, errno := syscall_syscall(abi.FuncPCABI0(libc_getifaddrs_trampoline), uintptr(unsafe.Pointer(&list)), 0, 0)
++	if errno != 0 {
++		return nil, errno
++	}
++	return list, nil
++}
++
++//go:cgo_import_dynamic libc_freeifaddrs freeifaddrs "libbase.so"
++func libc_freeifaddrs_trampoline()
++
++func Freeifaddrs(list *Ifaddrs) {
++	syscall_syscall(abi.FuncPCABI0(libc_freeifaddrs_trampoline), uintptr(unsafe.Pointer(list)), 0, 0)
++}
++
++//go:cgo_import_dynamic libc_if_nameindex if_nameindex "libbase.so"
++func libc_if_nameindex_trampoline()
++
++// Nameindex lists every interface, with an address or without, in memory of
++// the C library's, which Freenameindex frees. It returns nil on failure.
++func Nameindex() *IfNameindex {
++	var list *IfNameindex
++	r0, _, _ := syscall_syscall(abi.FuncPCABI0(libc_if_nameindex_trampoline), 0, 0, 0)
++	*(*uintptr)(unsafe.Pointer(&list)) = r0
++	return list
++}
++
++//go:cgo_import_dynamic libc_if_freenameindex if_freenameindex "libbase.so"
++func libc_if_freenameindex_trampoline()
++
++func Freenameindex(list *IfNameindex) {
++	syscall_syscall(abi.FuncPCABI0(libc_if_freenameindex_trampoline), uintptr(unsafe.Pointer(list)), 0, 0)
++}
++
++// GoString copies the C string p points to.
++func GoString(p *byte) string {
++	if p == nil {
++		return ""
++	}
++	n := 0
++	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
++		n++
++	}
++	return string(unsafe.Slice(p, n))
++}
++
++//go:linkname syscall_syscall syscall.syscall
++func syscall_syscall(fn, a1, a2, a3 uintptr) (r1, r2 uintptr, err syscall.Errno)
 diff --git a/src/os/dir_unix.go b/src/os/dir_unix.go
 index 8f1aabec5..20f152af3 100644
 --- a/src/os/dir_unix.go

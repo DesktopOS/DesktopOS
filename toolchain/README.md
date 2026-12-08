@@ -459,8 +459,9 @@ Limitations:
 
 - `syscall.Syscall` and its relatives fail with `ENOSYS`: there is no call by number.
 - CPU profiling has no source of samples: `ITIMER_PROF` is not implemented.
-- `net.Interfaces` lists nothing, since the network service does not list its interfaces through the
-  C library.
+- `net.Interfaces` has what the C library's `if_nameindex` and `getifaddrs` give: names, indexes,
+  addresses and flags. An interface has no MTU and no hardware address, one with no address has no
+  flags, and the multicast groups an interface has joined are not listed.
 - `syscall.EpollEvent` on arm64 is aligned to 4 bytes where the C library's `epoll_event` is aligned
   to 8, so a test build's undefined-behavior checks can trap in `syscall.EpollCtl`; the runtime's own
   poller uses an aligned copy.

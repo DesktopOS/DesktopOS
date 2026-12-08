@@ -8,23 +8,23 @@ With cgo, the resolver calls getaddrinfo and getnameinfo with Linux's
 flags and layouts. The C library has no res_search, so a CNAME lookup
 the cgo resolver is asked for falls back to Go's.
 ---
- src/archive/tar/stat_actime1.go               |  2 +-
- src/crypto/internal/sysrand/rand_desktopos.go | 21 +++++++++++
- src/crypto/x509/root_desktopos.go             | 14 +++++++
- src/crypto/x509/root_unix.go                  |  2 +-
- src/net/cgo_desktopos.go                      | 15 ++++++++
- src/net/cgo_resnew.go                         |  2 +-
- src/net/cgo_socknew.go                        |  2 +-
- src/net/cgo_unix_cgo_desktopos.go             | 25 +++++++++++++
- src/net/cgo_unix_cgo_resn.go                  |  2 +-
- src/net/interface_desktopos.go                | 20 ++++++++++
- src/net/sock_cloexec.go                       |  2 +-
- src/net/sock_desktopos.go                     | 13 +++++++
- src/net/sockopt_desktopos.go                  | 37 +++++++++++++++++++
- src/net/sockoptip4_bsdvar.go                  |  2 +-
- src/net/tcpsockopt_unix.go                    |  2 +-
- src/net/unixsock_readmsg_cmsg_cloexec.go      |  2 +-
- 16 files changed, 154 insertions(+), 9 deletions(-)
+ src/archive/tar/stat_actime1.go               |   2 +-
+ src/crypto/internal/sysrand/rand_desktopos.go |  21 ++++
+ src/crypto/x509/root_desktopos.go             |  14 +++
+ src/crypto/x509/root_unix.go                  |   2 +-
+ src/net/cgo_desktopos.go                      |  15 +++
+ src/net/cgo_resnew.go                         |   2 +-
+ src/net/cgo_socknew.go                        |   2 +-
+ src/net/cgo_unix_cgo_desktopos.go             |  25 ++++
+ src/net/cgo_unix_cgo_resn.go                  |   2 +-
+ src/net/interface_desktopos.go                | 111 ++++++++++++++++++
+ src/net/sock_cloexec.go                       |   2 +-
+ src/net/sock_desktopos.go                     |  13 ++
+ src/net/sockopt_desktopos.go                  |  37 ++++++
+ src/net/sockoptip4_bsdvar.go                  |   2 +-
+ src/net/tcpsockopt_unix.go                    |   2 +-
+ src/net/unixsock_readmsg_cmsg_cloexec.go      |   2 +-
+ 16 files changed, 245 insertions(+), 9 deletions(-)
  create mode 100644 src/crypto/internal/sysrand/rand_desktopos.go
  create mode 100644 src/crypto/x509/root_desktopos.go
  create mode 100644 src/net/cgo_desktopos.go
@@ -199,27 +199,118 @@ index 4fc747b5a..c525f48ee 100644
  
 diff --git a/src/net/interface_desktopos.go b/src/net/interface_desktopos.go
 new file mode 100644
-index 000000000..35f9c15ba
+index 000000000..53c689dea
 --- /dev/null
 +++ b/src/net/interface_desktopos.go
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,111 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
 +
 +package net
 +
-+// The network service does not list its interfaces through the C library, so
-+// there are none to report.
++import (
++	"internal/syscall/unix"
++	"syscall"
++	"unsafe"
++)
 +
++// The C library lists the network service's interfaces in two ways:
++// if_nameindex names and numbers all of them, and getifaddrs gives each
++// address with its interface's flags. Neither has an interface's MTU or
++// hardware address, and one with no address has no flags.
++
++// If the ifindex is zero, interfaceTable returns mappings of all
++// network interfaces. Otherwise it returns a mapping of a specific
++// interface.
 +func interfaceTable(ifindex int) ([]Interface, error) {
-+	return nil, nil
++	addrs, err := unix.Getifaddrs()
++	if err != nil {
++		return nil, wrapSyscallError("getifaddrs", err)
++	}
++	defer unix.Freeifaddrs(addrs)
++	flags := make(map[string]Flags)
++	for ifa := addrs; ifa != nil; ifa = ifa.Next {
++		flags[unix.GoString(ifa.Name)] |= linkFlags(ifa.Flags)
++	}
++
++	names := unix.Nameindex()
++	if names == nil {
++		// The one failure POSIX gives it.
++		return nil, wrapSyscallError("if_nameindex", syscall.ENOBUFS)
++	}
++	defer unix.Freenameindex(names)
++	var ift []Interface
++	for entry := names; entry.Index != 0; entry = (*unix.IfNameindex)(unsafe.Add(unsafe.Pointer(entry), unsafe.Sizeof(*entry))) {
++		if ifindex != 0 && ifindex != int(entry.Index) {
++			continue
++		}
++		name := unix.GoString(entry.Name)
++		ift = append(ift, Interface{Index: int(entry.Index), Name: name, Flags: flags[name]})
++	}
++	return ift, nil
 +}
 +
++func linkFlags(rawFlags uint32) Flags {
++	var f Flags
++	if rawFlags&syscall.IFF_UP != 0 {
++		f |= FlagUp
++	}
++	if rawFlags&syscall.IFF_RUNNING != 0 {
++		f |= FlagRunning
++	}
++	if rawFlags&syscall.IFF_BROADCAST != 0 {
++		f |= FlagBroadcast
++	}
++	if rawFlags&syscall.IFF_LOOPBACK != 0 {
++		f |= FlagLoopback
++	}
++	if rawFlags&syscall.IFF_POINTOPOINT != 0 {
++		f |= FlagPointToPoint
++	}
++	if rawFlags&syscall.IFF_MULTICAST != 0 {
++		f |= FlagMulticast
++	}
++	return f
++}
++
++// If the ifi is nil, interfaceAddrTable returns addresses for all
++// network interfaces. Otherwise it returns addresses for a specific
++// interface.
 +func interfaceAddrTable(ifi *Interface) ([]Addr, error) {
-+	return nil, nil
++	addrs, err := unix.Getifaddrs()
++	if err != nil {
++		return nil, wrapSyscallError("getifaddrs", err)
++	}
++	defer unix.Freeifaddrs(addrs)
++	var ifat []Addr
++	for ifa := addrs; ifa != nil; ifa = ifa.Next {
++		if ifi != nil && ifi.Name != unix.GoString(ifa.Name) {
++			continue
++		}
++		if ifa.Addr == nil || ifa.Netmask == nil {
++			continue
++		}
++		switch ifa.Addr.Family {
++		case syscall.AF_INET:
++			addr := (*syscall.RawSockaddrInet4)(unsafe.Pointer(ifa.Addr)).Addr
++			mask := (*syscall.RawSockaddrInet4)(unsafe.Pointer(ifa.Netmask)).Addr
++			ifat = append(ifat, &IPNet{IP: IPv4(addr[0], addr[1], addr[2], addr[3]), Mask: IPv4Mask(mask[0], mask[1], mask[2], mask[3])})
++		case syscall.AF_INET6:
++			addr := (*syscall.RawSockaddrInet6)(unsafe.Pointer(ifa.Addr)).Addr
++			mask := (*syscall.RawSockaddrInet6)(unsafe.Pointer(ifa.Netmask)).Addr
++			ip := make(IP, IPv6len)
++			copy(ip, addr[:])
++			m := make(IPMask, IPv6len)
++			copy(m, mask[:])
++			ifat = append(ifat, &IPNet{IP: ip, Mask: m})
++		}
++	}
++	return ifat, nil
 +}
 +
++// interfaceMulticastAddrTable returns addresses for a specific
++// interface.
 +func interfaceMulticastAddrTable(ifi *Interface) ([]Addr, error) {
 +	return nil, nil
 +}
