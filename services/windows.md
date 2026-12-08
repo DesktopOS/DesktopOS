@@ -1025,7 +1025,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
 | Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
-| Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
+| Super+Q, Super+W | Ask the focused window to close, as its frame's close button does; nothing while the panel has focus, as it does when no window is open |
 | Super+Alt+1, 2 or 3 | Take a screenshot of the screen, of the focused window, or of a selection; see [Screenshots](#screenshots) |
 | Super+L | Lock the session; see [The locked session](#the-locked-session) |
 | Super, held alone | Show the guide to the keys while it is held; see [The guide to the keys](#the-guide-to-the-keys) |

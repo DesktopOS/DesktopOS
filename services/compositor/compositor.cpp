@@ -5238,7 +5238,11 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     return;
 
   case Command::kClose:
-    closeWindow(focused);
+    // The panel has the focus when no window is open, and the desktop is no use without it. What it
+    // opens, such as the launcher, has focus of its own and closes.
+    if (!isPanel(focused)) {
+      closeWindow(focused);
+    }
     return;
 
   case Command::kNextTab:
