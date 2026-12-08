@@ -1111,6 +1111,14 @@ int run() {
       expectView(!view::visible(given, stores.front()) &&
                      view::visible(given, snapshot + "/Home/notes"),
                  "of a snapshot showed the key store in it or lost what is beside it");
+      expectView(view::withheldIn(snapshot, "/") && view::withheldIn(snapshot, snapshot) &&
+                     view::withheldIn(snapshot, "/volumes/data (BEFORE)/state") &&
+                     view::withheldIn(snapshot, snapshot + "/State/Doom/Saves") &&
+                     view::withheldIn(snapshot, snapshot + "/Home") &&
+                     !view::withheldIn(snapshot, snapshot + "/Home/Documents") &&
+                     !view::withheldIn(snapshot, "/Volumes/Data") &&
+                     !view::withheldIn(snapshot, "/User/Home"),
+                 "of folders to give in a snapshot was judged wrongly");
       expectView(view::hide(filesystem::FileView{}, {}).full, "with nothing to hide was not whole");
 
       // Without vfs:boot, nothing on a boot partition's mount is written, however a grant names it,

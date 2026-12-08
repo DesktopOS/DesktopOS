@@ -144,16 +144,28 @@ ui::files::FileDialog::Check checkSaving(const std::string &path) {
   return check;
 }
 
-// Why a folder at `path` may not be chosen for a program to see whole, if it may not
-// (view::withheld).
-ui::files::FileDialog::Check checkChoosingFolder(const std::string &path) {
+// Why a folder at `path` may not be chosen for a program to see whole, if it may not: by its path
+// (view::withheld), or by what it holds of one of `snapshots`, where the user volume's are mounted
+// (view::withheldIn). The reason leaves the path out, which the dialog shows, so that it fits the
+// status line.
+ui::files::FileDialog::Check checkChoosingFolder(const std::vector<std::string> &snapshots,
+                                                 const std::string &path) {
+  constexpr auto kData = "That folder holds applications' data, so no program may see it.";
   ui::files::FileDialog::Check check;
   auto resolved = followingRootLinks(path);
   if (filesystem::view::withheld(resolved)) {
-    check.refused = "No program may be given " + path +
-                    (filesystem::view::same(resolved, "/Volumes")
-                         ? ": it holds every disk attached. Choose one of them."
-                         : ": it holds applications' data.");
+    check.refused = filesystem::view::same(resolved, "/Volumes")
+                        ? "That folder holds every disk attached. Choose one of them."
+                        : kData;
+    return check;
+  }
+  for (const auto &snapshot : snapshots) {
+    if (filesystem::view::withheldIn(snapshot, resolved)) {
+      check.refused = filesystem::view::same(resolved, snapshot + "/Home")
+                          ? "That folder holds hidden configuration. Choose a folder in it."
+                          : kData;
+      return check;
+    }
   }
   return check;
 }
@@ -162,6 +174,13 @@ ui::files::FileDialog::Check checkChoosingFolder(const std::string &path) {
 struct BootMount {
   std::string target;
   std::string label;
+};
+
+// The mounts a file dialog refuses or asks about: the boot partitions, and where the user volume's
+// snapshots are.
+struct GuardedMounts {
+  std::vector<BootMount> boots;
+  std::vector<std::string> snapshots;
 };
 
 // The boot partition among `mounts` that `path` is on; null if none.
@@ -356,9 +375,9 @@ public:
     co_return co_await sees(session, {{"/", true}}) == SystemCallError::kSuccess;
   }
 
-  // The boot partitions mounted now, from the namespace's mount table; nothing if it could not be
-  // read. See services/open.md#the-powerbox.
-  base::Async<std::optional<std::vector<BootMount>>> bootMounts() {
+  // The boot partitions and the user volume's snapshots mounted now, from the namespace's mount
+  // table; nothing if it could not be read. See services/open.md#the-powerbox.
+  base::Async<std::optional<GuardedMounts>> guardedMounts() {
     auto opened = co_await base::openService(executor_, "vfs");
     if (!opened.ok()) {
       co_return std::nullopt;
@@ -371,10 +390,13 @@ public:
     if (!listed.ok()) {
       co_return std::nullopt;
     }
-    std::vector<BootMount> mounts;
+    GuardedMounts mounts;
     for (auto mount : listed.results().getMounts()) {
       if (mount.getBoot()) {
-        mounts.push_back({mount.getTarget().cStr(), mount.getLabel().cStr()});
+        mounts.boots.push_back({mount.getTarget().cStr(), mount.getLabel().cStr()});
+      }
+      if (filesystem::view::same(mount.getSnapshotOf().cStr(), filesystem::view::kUserVolume)) {
+        mounts.snapshots.emplace_back(mount.getTarget().cStr());
       }
     }
     co_return mounts;
@@ -1709,19 +1731,22 @@ public:
 
     // A file on a boot partition is given to save only once the person allows it on the trusted
     // path, and only to a program a file given widens: one that sees the whole namespace is refused
-    // it in the dialog, as a folder there is to change. Without the mount table nothing is given,
-    // since a file there given as chosen could be written. See services/open.md#the-powerbox.
+    // it in the dialog, as a folder there is to change. A folder is refused for what it holds of a
+    // snapshot of the user volume too. Without the mount table nothing is given, since a file on a
+    // boot partition given as chosen could be written. See services/open.md#the-powerbox.
     std::vector<BootMount> boots;
+    std::vector<std::string> snapshots;
     auto whole = false;
-    if (save || write) {
-      auto listed = co_await broker_.bootMounts();
+    if (save || folder) {
+      auto listed = co_await broker_.guardedMounts();
       if (!listed) {
         base::logWarning("%s was shown no file dialog: the mount table could not be read.",
                          application_.c_str());
         context.fail(SystemCallError::kUnexpected);
         co_return;
       }
-      boots = std::move(*listed);
+      boots = std::move(listed->boots);
+      snapshots = std::move(listed->snapshots);
       whole = save && !boots.empty() && co_await broker_.seesWhole(session_);
     }
 
@@ -1747,7 +1772,7 @@ public:
       };
     }
     if (folder) {
-      request.check = [boots, write](const std::string &path) {
+      request.check = [boots, snapshots, write](const std::string &path) {
         if (const auto *boot = write ? bootMountOf(boots, path) : nullptr) {
           ui::files::FileDialog::Check check;
           check.refused = path + " is on " + boot->label +
@@ -1755,7 +1780,7 @@ public:
                           "change.";
           return check;
         }
-        return checkChoosingFolder(path);
+        return checkChoosingFolder(snapshots, path);
       };
       request.note = folderNote(owner, ownerKept, write);
     }
@@ -1782,22 +1807,28 @@ public:
       co_return;
     }
 
-    if (folder) {
-      co_await chooseFolder(context, *chosen, write, other);
-      co_return;
-    }
-
-    // Read again, since a boot partition may have been mounted while the dialog was shown.
+    // Read again, since a boot partition or a snapshot may have been mounted while the dialog was
+    // shown.
     std::optional<BootMount> boot;
-    if (save) {
-      auto now = co_await broker_.bootMounts();
+    if (save || folder) {
+      auto now = co_await broker_.guardedMounts();
       if (!now) {
         base::logWarning("%s was not given %s: the mount table could not be read.",
                          application_.c_str(), chosen->c_str());
         context.fail(SystemCallError::kUnexpected);
         co_return;
       }
-      if (const auto *found = bootMountOf(*now, *chosen)) {
+      if (folder) {
+        if (auto check = checkChoosingFolder(now->snapshots, *chosen); !check.refused.empty()) {
+          base::logWarning("%s was not given %s. %s", owner.c_str(), chosen->c_str(),
+                           check.refused.c_str());
+          context.fail(SystemCallError::kAccessDenied);
+          co_return;
+        }
+        co_await chooseFolder(context, *chosen, write, other);
+        co_return;
+      }
+      if (const auto *found = bootMountOf(now->boots, *chosen)) {
         boot = *found;
       }
     }

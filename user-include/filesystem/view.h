@@ -650,6 +650,15 @@ inline bool withheld(std::string_view path) {
   return holds(path, state) || holds(state, path) || same(path, "/Volumes");
 }
 
+// Whether `path` is such a folder for what it holds of the snapshot of the user volume mounted at
+// `snapshot`: one holding the applications' data in it or within that, and the home directory in
+// it, whose dot entries a view keeps out only in /User/Home (FileView::home). A folder in that home
+// directory may be given.
+inline bool withheldIn(std::string_view snapshot, std::string_view path) {
+  auto state = std::string(snapshot) + "/State";
+  return holds(path, state) || holds(state, path) || same(path, std::string(snapshot) + "/Home");
+}
+
 // `view` with nothing at or below any of `mounts`, the mount points of boot partitions, writable,
 // as the namespace serves a connection not given kBootScope, but a file a person chose: a grant
 // there is made read only unless it is chosen, which only the Open service gives, once the person
