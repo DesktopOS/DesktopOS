@@ -118,8 +118,8 @@ desktop::base::Async<bool> list(setup::Services &services, const setup::Survey &
       }
       std::string holds;
       if (partition->mount) {
-        holds = partition->mount->format + " \"" + partition->mount->label + "\" at " +
-                partition->mount->target;
+        holds = partition->mount->format + " \"" + partition->mount->label + "\"" +
+                partition->mount->where();
       } else {
         holds = co_await setup::recognize(services, *partition);
       }

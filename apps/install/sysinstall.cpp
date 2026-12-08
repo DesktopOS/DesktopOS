@@ -161,7 +161,7 @@ desktop::base::Async<bool> markUserVolume(setup::Services &services, const setup
   const auto *mount = partition ? partition->mount : nullptr;
   if (!mount || !mount->target.starts_with("/Volumes/")) {
     fprintf(stderr, "%s: %s is %s.\n", kProgram, named.c_str(),
-            mount ? "the running system volume" : "no partition holding a mounted volume");
+            mount ? "a system volume" : "no partition holding a mounted volume");
     co_return false;
   }
   if (!co_await setup::markUserVolume(services, *mount, marking)) {

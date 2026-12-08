@@ -327,7 +327,7 @@ written to it survives the machine stopping. On a machine with a user volume of 
 `--command-line "user=desktopfs:…"` names a persistent one instead, on a USB stick or a disk
 partition; see [a persistent user volume](../services/storage.md#a-persistent-user-volume). A copy of the same
 build's system volume on an attached disk is not a conflict: the namespace uses
-the RAM disk and lists the other under `/Volumes`.
+the RAM disk and [leaves the other unmounted](../services/storage.md#the-system-and-user-volumes).
 
 ### Installing to a disk
 
@@ -416,9 +416,9 @@ An install:
    copies the system volume's own length into it, flushes, reads it back and
    compares. On a disk that [discards](../drivers/README.md#discarding-blocks),
    it then discards the rest of the slot, which holds what an earlier install left.
-5. Closes the claim, waits for the VFS to mount the slot under `/Volumes`, and
-   opens it, which makes desktopfs verify the volume against its seal as the next
-   boot would (see [sealing](../services/storage.md#compression-and-sealing)).
+5. Closes the claim, waits for the VFS to find the volume in the slot, and has it
+   check the volume against its seal as the next boot would (`Vfs.verifySystem`; see
+   [sealing](../services/storage.md#compression-and-sealing)).
    A slot that would not boot stops the install here, before the EFI system
    partition names it.
 6. Writes `\EFI\DesktopOS.new\` with the three files, `CommandLine.txt`,

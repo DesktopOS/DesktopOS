@@ -55,8 +55,8 @@ void printPartitions(const setup::Survey &survey,
   for (const auto &partition : survey.partitions) {
     std::string contents = "-";
     if (partition.mount) {
-      contents = partition.mount->format + " \"" + partition.mount->label + "\" at " +
-                 partition.mount->target;
+      contents = partition.mount->format + " \"" + partition.mount->label + "\"" +
+                 partition.mount->where();
       if (!partition.mount->seal.empty()) {
         contents += ", sealed " + partition.mount->seal.substr(0, 12);
       }

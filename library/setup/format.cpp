@@ -362,7 +362,7 @@ std::vector<std::string> holdings(const Survey &survey, const Partition &partiti
   std::vector<std::string> held;
   if (partition.mount) {
     auto mounted = "holds a " + partition.mount->format + " volume \"" + partition.mount->label +
-                   "\" at " + partition.mount->target;
+                   "\"" + partition.mount->where();
     if (survey.user && (partition.mount == survey.user)) {
       mounted += ", which is /User";
     }
@@ -510,8 +510,10 @@ base::Async<bool> relabel(Services &services, const Partition &partition, const 
                           std::string &into) {
   auto &report = services.report();
   const auto *name = partition.name.c_str();
-  if (!partition.mount) {
-    co_return report.fail("%s holds no volume this system mounts", name);
+  if (!partition.mount || partition.mount->target.empty()) {
+    co_return report.fail(partition.mount ? "%s is a system volume, whose label is sealed"
+                                          : "%s holds no volume this system mounts",
+                          name);
   }
   const auto &mount = *partition.mount;
   if (!canLabel(isFat(mount) ? Kind::kFat : Kind::kDesktop, label, report)) {

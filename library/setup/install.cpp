@@ -10,9 +10,6 @@
 
 #include <algorithm>
 #include <base/commandline.h>
-#include <cerrno>
-#include <cstring>
-#include <dirent.h>
 
 namespace desktop::setup {
 namespace {
@@ -252,27 +249,29 @@ base::Async<bool> writeSlot(Services &services, const Partition &slot, Build &bu
   co_return true;
 }
 
-// Waits for the VFS to mount the slot just written, which it does once the claim is closed, and
-// opens it. Opening a sealed volume makes its file system verify the seal against the contents, as
-// the next boot will, so a slot that would not boot is found before the EFI system partition names
-// it.
+// Waits for the VFS to find the slot just written, which it does once the claim is closed, and has
+// it check the volume's contents against its seal, as the next boot will, so a slot that would not
+// boot is found before the EFI system partition names it.
 base::Async<bool> verifySlot(Services &services, const Partition &slot, const std::string &seal) {
   auto &report = services.report();
   auto mount = co_await mountedAgain(services, slot);
   if (!mount) {
-    co_return report.fail("the slot written was not mounted, so its seal is unverified");
+    co_return report.fail("the slot written was not found again, so its seal is unverified");
   }
   if (mount->seal != seal) {
     co_return report.fail("%s is sealed %s after writing, not %s", mount->source.c_str(),
                           mount->seal.c_str(), seal.c_str());
   }
-  auto *directory = opendir(mount->target.c_str());
-  if (!directory) {
-    co_return report.fail("%s, the slot written, does not match its seal: %s",
-                          mount->target.c_str(), strerror(errno));
+  auto request = services.vfs().verifySystemRequest();
+  request.setSource(mount->source.c_str());
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    co_return report.fail((answer.status() == SystemCallError::kBadFormat)
+                              ? "%s, the slot written, does not match its seal (%ld)"
+                              : "%s, the slot written, could not be checked (%ld)",
+                          mount->source.c_str(), static_cast<long>(answer.status()));
   }
-  closedir(directory);
-  report.done("%s matches its seal", mount->target.c_str());
+  report.done("%s matches its seal", mount->source.c_str());
   co_return true;
 }
 } // namespace

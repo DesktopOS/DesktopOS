@@ -37,6 +37,8 @@ int usage(int status) {
           "       fsck --repair [--holes] PARTITION\n"
           "Reads every block of the volume VOLUME is on, such as /User or /Volumes/Data, and\n"
           "checks it, writing a damaged copy of a block kept twice again from its other copy.\n"
+          "VOLUME can be a partition too, as mkdesktopfs --list shows it, which is how to name a\n"
+          "system volume that is not the running one; it is checked against its seal.\n"
           "  --repair  repairs the volume PARTITION holds, named as mkdesktopfs --list shows it\n"
           "            or by where it is mounted, which is not mounted meanwhile: frees what\n"
           "            nothing reaches, and puts back what no directory names\n"
@@ -120,6 +122,49 @@ desktop::base::Task check(desktop::base::Executor &executor, std::string path, i
 
   result = printReport(answer.results()) ? 0 : 1;
   transport.close();
+  executor.stop();
+}
+
+// Finds the volume on the partition `named`: where it is mounted, for check(), or for a system
+// volume that is not the running one, which is mounted nowhere, checks it against its seal here.
+desktop::base::Task checkPartition(desktop::base::Executor &executor, std::string named,
+                                   std::string &target, int &result) {
+  result = 1;
+  desktop::disks::Console console(kProgram);
+  setup::Services services(executor, console);
+  setup::Survey survey;
+  if (!co_await services.connect() || !co_await setup::survey(services, survey)) {
+    executor.stop();
+    co_return;
+  }
+
+  const auto *partition = setup::find(survey, named);
+  if (!partition || !partition->mount) {
+    fprintf(stderr, partition ? "%s: %s holds no volume.\n" : "%s: %s does not exist.\n", kProgram,
+            named.c_str());
+    executor.stop();
+    co_return;
+  }
+  target = partition->mount->target;
+  if (!target.empty()) {
+    executor.stop();
+    co_return;
+  }
+
+  printf("Checking %s against its seal...\n", partition->name.c_str());
+  fflush(stdout);
+  auto request = services.vfs().verifySystemRequest();
+  request.setSource(partition->name.c_str());
+  auto answer = co_await request.send();
+  if (answer.ok()) {
+    printf("  It is the system volume sealed %s.\n", partition->mount->seal.c_str());
+    result = 0;
+  } else if (answer.status() == desktop::SystemCallError::kBadFormat) {
+    printf("  It does not match its seal, %s.\n", partition->mount->seal.c_str());
+  } else {
+    fprintf(stderr, "%s: %s could not be checked (%ld).\n", kProgram, partition->name.c_str(),
+            static_cast<long>(answer.status()));
+  }
   executor.stop();
 }
 
@@ -257,13 +302,24 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // The volume a link such as /User leads to.
-  char resolved[PATH_MAX];
-  if (!realpath(volume.c_str(), resolved)) {
-    fprintf(stderr, "%s: %s does not exist.\n", kProgram, volume.c_str());
-    return 2;
+  // The volume a path's links lead to, or else the one on a partition.
+  std::string target;
+  if (char resolved[PATH_MAX]; realpath(volume.c_str(), resolved)) {
+    target = resolved;
+  } else {
+    executor.spawn(checkPartition(executor, volume, target, result));
+    executor.run();
+    if (target.empty()) {
+      return result;
+    }
   }
-  executor.spawn(check(executor, resolved, result));
-  executor.run();
+
+  desktop::base::Executor checking;
+  if (!checking.valid()) {
+    fprintf(stderr, "%s: could not create an executor.\n", kProgram);
+    return 1;
+  }
+  checking.spawn(check(checking, target, result));
+  checking.run();
   return result;
 }

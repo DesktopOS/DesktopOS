@@ -25962,8 +25962,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // The selected system volume is at /Desktop. Other copies may appear under /Volumes. The
-  // build's data volume is present, although a shared label can qualify its mount point name.
+  // The selected system volume is at /Desktop, and any other has no path. The build's data volume
+  // is present, although a shared label can qualify its mount point name.
   //
   // Nothing above distinguishes the two formats; each volume was mounted by whichever service
   // claimed it.
@@ -26024,6 +26024,11 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     // namespace chose.
     bool ambiguous = false;
     for (auto mount : mountedVolumes.results().getMounts()) {
+      if (mount.getSeal().size() && (mount.getTarget() != "/Desktop")) {
+        debugf("  a system volume that is not the running one is mounted at %s.\n",
+               mount.getTarget().cStr());
+        ++failures;
+      }
       if (!mount.getUser() ||
           !std::string_view(mount.getTarget().cStr()).starts_with("/Volumes/")) {
         continue;
@@ -26038,6 +26043,14 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       testDataRoot = mount.getTarget().cStr();
       testDataSource = mount.getSource().cStr();
       testDataIdentifier = mount.getIdentifier().cStr();
+    }
+    auto spares = co_await vfs.spareSystemsRequest().send();
+    auto verifying = vfs.verifySystemRequest();
+    verifying.setSource("volume/none");
+    if (!spares.ok() ||
+        ((co_await verifying.send()).status() != desktop::SystemCallError::kNotFound)) {
+      debugf("  the system volumes that are not the running one could not be asked about.\n");
+      ++failures;
     }
     if (testDataRoot.empty() && !ambiguous) {
       debugf("  /Volumes has no volume marked as the user volume.\n");
@@ -33324,7 +33337,7 @@ static int marksUserVolumes(const char *target) {
 
   auto refused = runToybox({kProgram, "--set-user-volume", "/Desktop"}, code, failures);
   logOutput("sysinstall --set-user-volume /Desktop", refused);
-  if ((code == 0) || (refused.find("the running system volume") == std::string::npos)) {
+  if ((code == 0) || (refused.find("is a system volume") == std::string::npos)) {
     desktop::base::logError("Formatting: sysinstall marked the system volume.");
     ++failures;
   }
@@ -33809,6 +33822,24 @@ static int installSystem() {
   if ((order == std::string::npos) || (ours == std::string::npos) ||
       (listed.find('\n', order + strlen("The firmware starts, in order:\n")) < ours)) {
     desktop::base::logError("The firmware does not start the installed build first.");
+    ++failures;
+  }
+
+  // The slot written holds a system volume that is not the running one, so it is listed with its
+  // seal and nowhere to find it at, and is checked by its partition's name.
+  auto named = listed.find(kTestSlot);
+  auto start = (named == std::string::npos) ? named : listed.rfind('\n', named) + 1;
+  auto slot = (named == std::string::npos) ? std::string()
+                                           : listed.substr(start, listed.find('\n', named) - start);
+  if ((slot.find(", sealed ") == std::string::npos) || (slot.find(" at /") != std::string::npos)) {
+    desktop::base::logError("The slot written is not listed as a system volume with no path: %s",
+                            slot.c_str());
+    ++failures;
+  }
+  auto checked = runToybox({"/Desktop/Tools/fsck", slot.substr(0, slot.find(' '))}, code, failures);
+  logOutput("fsck", checked);
+  if ((code != 0) || (checked.find("It is the system volume sealed ") == std::string::npos)) {
+    desktop::base::logError("fsck did not check the slot written against its seal.");
     ++failures;
   }
 

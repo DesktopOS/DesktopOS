@@ -49,11 +49,11 @@
 #include <volume.rpc.h>
 
 // Mount namespace: /Desktop is the system volume; other recognized volumes appear under
-// /Volumes. /User links to the configured user volume, and /Home to the Home directory on it. /tmp
-// is held in memory, and /dev, /etc and /usr hold the names POSIX programs look for.
-// Formats serve content below mount points; this service assembles roots and reports mount
-// membership.
-// Clients walk Directory capabilities, including readLink, one component at a time.
+// /Volumes, but for system volumes that are not the running one, which have no path. /User links to
+// the configured user volume, and /Home to the Home directory on it. /tmp is held in memory, and
+// /dev, /etc and /usr hold the names POSIX programs look for. Formats serve content below mount
+// points; this service assembles roots and reports mount membership. Clients walk Directory
+// capabilities, including readLink, one component at a time.
 namespace desktop::vfs {
 namespace {
 
@@ -515,8 +515,8 @@ public:
     system.seal = systemFound.seal;
     systemSource_ = systemName;
 
-    // Everything else, including other copies of the system, is under /Volumes, and each is a
-    // candidate for the user volume, in the same order.
+    // Everything else but the other system volumes is under /Volumes, and each is a candidate for
+    // the user volume, in the same order.
     std::vector<Mounts::Point> volumes;
     std::vector<UserCandidate> candidates;
 
@@ -525,7 +525,7 @@ public:
     auto shares = [&](size_t index) {
       auto base = baseName(recognised[index].second.label);
       for (size_t other = 0; other < recognised.size(); ++other) {
-        if ((other != index) && (other != chosen) &&
+        if ((other != index) && recognised[other].second.seal.empty() &&
             filesystem::sameName(baseName(recognised[other].second.label), base)) {
           return true;
         }
@@ -539,6 +539,11 @@ public:
       }
 
       const auto &[name, found] = recognised[index];
+      if (!found.seal.empty()) {
+        keepSpare(name, found);
+        continue;
+      }
+
       std::vector<std::string> taken;
       taken.reserve(volumes.size());
       for (const auto &point : volumes) {
@@ -1346,6 +1351,54 @@ public:
     co_return;
   }
 
+  // Vfs.spareSystems and verifySystem, asked here as setLabel is: only for a connection that sees
+  // the whole namespace.
+  base::rpc::Handled spareSystems(SpareSystemsContext context) override {
+    auto systems = context.results().initSystems(static_cast<unsigned>(spares_.size()));
+    for (unsigned index = 0; index < spares_.size(); ++index) {
+      systems[index].setSource(spares_[index].source.c_str());
+      systems[index].setFormat(spares_[index].formatName.c_str());
+      systems[index].setLabel(spares_[index].label.c_str());
+      systems[index].setIdentifier(spares_[index].identifier.c_str());
+      systems[index].setSeal(spares_[index].seal.c_str());
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled verifySystem(VerifySystemContext context) override {
+    std::string source = context.params().getSource().cStr();
+    auto spare = std::find_if(spares_.begin(), spares_.end(),
+                              [&](const auto &point) { return point.source == source; });
+    if (spare == spares_.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto format = spare->format;
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    // A volume's first mount checks its seal, and what the file system keeps of the volume is
+    // dropped after, so that the next call reads it again.
+    auto request = formats_[format]->client->mountRequest();
+    request.setSource(source.c_str());
+    request.setReadOnly(true);
+    auto mounted = co_await request.send();
+    auto status = mounted.ok() ? SystemCallError::kSuccess : mounted.status();
+    if (mounted.ok()) {
+      base::Channel root = mounted.handles.root.take();
+    }
+    (void)co_await letGo(source, format);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   // The source and format of the mount whose target this is, found as mounts() builds them. Paths
   // below a mount point are not accepted: the caller has a mount, and choosing the nearest ancestor
   // of an arbitrary path would guess between nested mounts. False if nothing is mounted there.
@@ -1851,10 +1904,9 @@ private:
       co_return false;
     }
 
-    // Another copy of the system, or another build's, is an ordinary volume once /Desktop is
-    // chosen.
-    if (isSystem(found)) {
-      desktop::base::logInfo("%s is another copy of the system volume.", source.c_str());
+    if (!found.seal.empty()) {
+      keepSpare(source, found);
+      co_return true;
     }
 
     // Qualified when a mounted volume has the same label. That volume keeps its name, qualified or
@@ -1934,6 +1986,15 @@ private:
       co_return false;
     }
 
+    auto spare = std::find_if(spares_.begin(), spares_.end(),
+                              [&](const auto &point) { return point.source == source; });
+    if (spare != spares_.end()) {
+      auto format = spare->format;
+      spares_.erase(spare);
+      (void)co_await letGo(source, format);
+      co_return true;
+    }
+
     // The links go before the volume, so nothing walks /User or /Home into a mount that is being
     // withdrawn. Open files on the volume fail with kCanceled as on any removed volume, and
     // watchers of paths under either see the link go and wait for it to return, which addVolume
@@ -1970,15 +2031,21 @@ private:
       userChanged();
     }
 
+    (void)co_await letGo(source, format);
+    desktop::base::logInfo("/%s/%s was withdrawn.", kVolumesMount, name.c_str());
+    co_return true;
+  }
+
+  // Has a volume's file system let go of it, which answers kNotFound for one it no longer holds.
+  base::Async<bool> letGo(std::string source, size_t format) {
     auto request = formats_[format]->client->unmountRequest();
     request.setSource(source.c_str());
     auto answer = co_await request.send();
     if (!answer.ok() && (answer.status() != SystemCallError::kNotFound)) {
-      desktop::base::logError("Unmounting removed volume %s failed with %ld.", source.c_str(),
+      desktop::base::logError("Unmounting %s failed with %ld.", source.c_str(),
                               static_cast<long>(answer.status()));
+      co_return false;
     }
-
-    desktop::base::logInfo("/%s/%s was withdrawn.", kVolumesMount, name.c_str());
     co_return true;
   }
 
@@ -2380,8 +2447,20 @@ private:
 
   // Whether a volume is this build's system volume: whether it claims the seal the build recorded
   // in the boot archive. The seal is a digest of the whole volume as built, so it identifies the
-  // volume by itself; another build's system volume has another seal and is an ordinary volume.
+  // volume by itself; another build's system volume has another seal.
   bool isSystem(const Recognised &found) const { return found.seal == systemSeal_; }
+
+  // Keeps a system volume that is not the running one, for spareSystems. Only a system volume is
+  // sealed.
+  void keepSpare(const std::string &source, const Recognised &found) {
+    Mounts::Point point{std::string(), source, found.format, 0, true};
+    fill(point, found);
+    spares_.push_back(std::move(point));
+    desktop::base::logInfo("%s is %s, sealed as %s, which is not mounted.", source.c_str(),
+                           isSystem(found) ? "another copy of the system volume"
+                                           : "another build's system volume",
+                           found.seal.c_str());
+  }
 
   // Which of several identical copies of the system volume to use, as an index into `recognised`.
   // Their contents are the same, so this decides only where the system is read from: a RAM disk the
@@ -2456,6 +2535,10 @@ private:
   std::unique_ptr<rpc::VolumeRegistry::Client> volumeRegistry_;
   std::unique_ptr<Mounts> root_;
   std::unique_ptr<Mounts> volumes_;
+
+  // The system volumes that are not the running one, which have no name, device or inode; see
+  // keepSpare.
+  std::vector<Mounts::Point> spares_;
 
   // The connections served a view; see enroll.
   std::vector<ViewedNamespace *> viewed_;
@@ -3365,6 +3448,13 @@ public:
     return tree_.setLabel(std::move(context));
   }
 
+  base::rpc::Handled spareSystems(SpareSystemsContext context) override {
+    return whole_ ? tree_.spareSystems(std::move(context)) : deny(std::move(context));
+  }
+  base::rpc::Handled verifySystem(VerifySystemContext context) override {
+    return whole_ ? tree_.verifySystem(std::move(context)) : deny(std::move(context));
+  }
+
   // Adds grants to the view, which every directory served from it reads, so a walk from the root
   // sees them at once. A directory already handed out whole keeps the rights it was given with.
   void widen(const std::vector<filesystem::FileGrant> &grants) {
@@ -3694,6 +3784,12 @@ public:
   }
   base::rpc::Handled setLabel(SetLabelContext context) override {
     return tree_.setLabel(std::move(context));
+  }
+  base::rpc::Handled spareSystems(SpareSystemsContext context) override {
+    return tree_.spareSystems(std::move(context));
+  }
+  base::rpc::Handled verifySystem(VerifySystemContext context) override {
+    return tree_.verifySystem(std::move(context));
   }
 
   base::rpc::Handled unlock(UnlockContext context) override {

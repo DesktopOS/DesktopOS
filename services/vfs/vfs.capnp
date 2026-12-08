@@ -176,6 +176,28 @@ interface Vfs {
   # volume whose label cannot change or that it would not write: sealed, a snapshot, a replica,
   # locked or read-only. See services/storage.md#changing-a-label.
   setLabel @24 (target :Text, label :Text) -> (label :Text);
+
+  # The system volumes that are not the running one: another build's, such as the one kept to fall
+  # back to, or another copy of this one. They have no place in the tree, so `mounts` does not list
+  # them, and an install tells what each slot holds by these. Only a caller that sees the whole
+  # namespace may ask; kAccessDenied for any other. See
+  # services/storage.md#the-system-and-user-volumes.
+  spareSystems @25 () -> (systems :List(SpareSystem));
+
+  # Reads the whole of the spare system volume `source` and checks it against the seal it claims, as
+  # a boot from it would, letting go of it again. kBadFormat if it does not match, and kNotFound for
+  # a source spareSystems does not list. Asked as spareSystems is.
+  verifySystem @26 (source :Text) -> ();
+}
+
+# A system volume that is not the running one, as Vfs.spareSystems lists it, with what the mount
+# table says of a mounted volume.
+struct SpareSystem {
+  source @0 :Text;
+  format @1 :Text;
+  label @2 :Text;
+  identifier @3 :Text;
+  seal @4 :Text;
 }
 
 # A volume a person may make the user volume, as Vfs.userVolumes lists it, with what tells it from

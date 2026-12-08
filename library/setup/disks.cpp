@@ -129,17 +129,37 @@ base::Async<base::Channel> Services::open(const char *name) {
   co_return opened.handles.service.take();
 }
 
-base::Async<bool> survey(Services &services, Survey &into) {
+namespace {
+// Every volume the VFS knows. Both lists are needed, or neither is used: a slot missing from them
+// would look empty to an install.
+base::Async<SystemCallError> readMounts(Services &services, std::vector<Mount> &into) {
   auto mounts = co_await services.vfs().mountsRequest().send();
   if (!mounts.ok()) {
-    co_return services.report().fail("reading the mount table failed (%ld)",
-                                     static_cast<long>(mounts.status()));
+    co_return mounts.status();
+  }
+  auto spares = co_await services.vfs().spareSystemsRequest().send();
+  if (!spares.ok()) {
+    co_return spares.status();
   }
   for (auto mount : mounts.results().getMounts()) {
-    into.mounts.push_back({mount.getTarget().cStr(), mount.getSource().cStr(),
-                           mount.getFormat().cStr(), mount.getLabel().cStr(),
-                           mount.getIdentifier().cStr(), lower(mount.getSeal().cStr()),
-                           mount.getReadOnly(), mount.getUserVolume()});
+    into.push_back({mount.getTarget().cStr(), mount.getSource().cStr(), mount.getFormat().cStr(),
+                    mount.getLabel().cStr(), mount.getIdentifier().cStr(),
+                    lower(mount.getSeal().cStr()), mount.getReadOnly(), mount.getUserVolume()});
+  }
+  for (auto system : spares.results().getSystems()) {
+    into.push_back({std::string(), system.getSource().cStr(), system.getFormat().cStr(),
+                    system.getLabel().cStr(), system.getIdentifier().cStr(),
+                    lower(system.getSeal().cStr()), true});
+  }
+  co_return SystemCallError::kSuccess;
+}
+} // namespace
+
+base::Async<bool> survey(Services &services, Survey &into) {
+  auto status = co_await readMounts(services, into.mounts);
+  if (status != SystemCallError::kSuccess) {
+    co_return services.report().fail("reading the mount table failed (%ld)",
+                                     static_cast<long>(status));
   }
 
   // /User is a link to the user volume's mount point.
@@ -226,7 +246,7 @@ const Partition *find(const Survey &survey, std::string_view named) {
   for (const auto &partition : survey.partitions) {
     if ((partition.name == named) ||
         (!partition.uniqueGuid.empty() && sameText(partition.uniqueGuid, named)) ||
-        (partition.mount && (partition.mount->target == target))) {
+        (partition.mount && !target.empty() && (partition.mount->target == target))) {
       return &partition;
     }
   }
@@ -284,16 +304,13 @@ base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Parti
       continue;
     }
 
-    auto mounts = co_await services.vfs().mountsRequest().send();
-    if (!mounts.ok()) {
+    std::vector<Mount> mounts;
+    if (co_await readMounts(services, mounts) != SystemCallError::kSuccess) {
       continue;
     }
-    for (auto mount : mounts.results().getMounts()) {
-      if (mount.getSource() == name.c_str()) {
-        co_return std::make_unique<Mount>(
-            Mount{mount.getTarget().cStr(), mount.getSource().cStr(), mount.getFormat().cStr(),
-                  mount.getLabel().cStr(), mount.getIdentifier().cStr(),
-                  lower(mount.getSeal().cStr()), mount.getReadOnly()});
+    for (auto &mount : mounts) {
+      if (mount.source == name) {
+        co_return std::make_unique<Mount>(std::move(mount));
       }
     }
   }

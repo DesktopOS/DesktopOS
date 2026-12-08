@@ -220,6 +220,8 @@ which takes a mount the caller can see, as `Vfs.space` does, and `FileSystem.scr
 ([filesystem.capnp](filesystem.capnp)). The volume is written back first, and the pass is recorded
 in the checkpoint with a commit. It prints the counts and the damage, and exits 1 if anything was
 damaged beyond repair. A volume mounted read-only is read and checked, and nothing is written.
+Given a partition, as `mkdesktopfs --list` names it, it scrubs the volume mounted from it, or checks
+a [system volume that is not the running one](#the-system-and-user-volumes) against its seal.
 
 The library also asks after each commit of the writeback timer (`scrubPass` in
 [volume.cpp](../library/filesystem/volume.cpp)), and DesktopFs starts a pass in the background when
@@ -1735,25 +1737,28 @@ one on a device that cannot be written keep the label they have.
 
 ## The system and user volumes
 
-The VFS mounts every recognized volume under `/Volumes`, writable as far as its
-device and format allow, and chooses two of them for particular roles.
+The VFS mounts every recognized volume but system volumes under `/Volumes`, writable as
+far as its device and format allow, and chooses two volumes for particular roles.
 
 The **system volume** is mounted read-only at `/Desktop`. The build records the
 seal of the system volume it made in the boot archive, as
 `/Desktop/System/System.seal`, and the volume claiming that seal is the one. The
 seal is a digest of the whole volume, so it identifies this build's volume by
-itself. Another build's system volume, having another seal, is an ordinary
-volume.
+itself.
 
 - No match stops the namespace, and the boot with it, after logging the seal of
   every sealed volume that was found.
 - Several matches are identical copies, such as a network boot's RAM disk beside
   the same build on a stick. The namespace uses a RAM disk if one is among them
-  (the `memory` medium in Block `info`), else the first found, and the others
-  appear under `/Volumes`.
+  (the `memory` medium in Block `info`), else the first found.
 - Losing the chosen volume while the system runs stops the namespace.
 
-Only the chosen copy is mounted at boot, so only its seal is verified then.
+Only the chosen copy is mounted, so only its seal is verified at boot. Every other
+sealed volume, whether another copy or another build's, such as the one kept to
+[fall back to](../kernel/boot.md#falling-back), has no path: it is not a place for a
+person's files, and nothing can be written to it. `Vfs.spareSystems` lists them with
+their seals, by which an install tells what each slot holds, and `Vfs.verifySystem`
+checks one against its seal. Both are for callers that see the whole namespace.
 
 The **user volume** holds everything that belongs to the person rather than the
 sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`

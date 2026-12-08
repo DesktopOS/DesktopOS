@@ -35,7 +35,8 @@
 // built on. See library/setup/README.md.
 namespace desktop::setup {
 
-// One mount, as the VFS lists it.
+// One volume the VFS knows: a mount, or a system volume that is not the running one, which has no
+// path and so an empty target (Vfs.spareSystems).
 struct Mount {
   std::string target;
   std::string source;
@@ -51,6 +52,9 @@ struct Mount {
 
   // The bytes a FAT one in an EFI system partition has free, unless they could not be read.
   std::optional<uint64_t> free;
+
+  // Where it is, as a line about a partition ends: " at /Volumes/Data", or nothing without a path.
+  std::string where() const { return target.empty() ? std::string() : " at " + target; }
 };
 
 // One disk, as the partition layer describes it.
@@ -72,7 +76,7 @@ struct Disk {
   uint64_t bytes() const { return blockCount * blockSize; }
 };
 
-// One partition, as the partition layer describes it, and what is mounted from it.
+// One partition, as the partition layer describes it, and the volume the VFS found on it.
 struct Partition {
   std::string name;
   std::string disk;
@@ -149,7 +153,7 @@ private:
   std::unique_ptr<rpc::Vfs::Client> vfs_;
 };
 
-// Every mount, disk and partition, which partition each mount is of, and which are /Desktop and
+// Every volume, disk and partition, which partition each volume is on, and which are /Desktop and
 // /User.
 base::Async<bool> survey(Services &services, Survey &into);
 
@@ -163,9 +167,9 @@ const Disk *findDisk(const Survey &survey, std::string_view named);
 // The partitions on a disk, in the order of their blocks.
 std::vector<const Partition *> partitionsOf(const Survey &survey, const Disk &disk);
 
-// The mount the VFS makes of `was` once a claim on it is closed. The partition comes back under a
-// new name, so it is found by where it is on its disk. Null if nothing is mounted from it within
-// thirty seconds.
+// The volume the VFS finds on `was` once a claim on it is closed. The partition comes back under a
+// new name, so it is found by where it is on its disk. Null if the VFS finds none within thirty
+// seconds.
 base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was);
 
 // One partition's Block channel.
