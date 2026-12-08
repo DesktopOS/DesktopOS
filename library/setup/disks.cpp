@@ -3,21 +3,28 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Partitions
- *   Desktop System Utilities
+ *   Disks, partitions and what they hold
+ *   Desktop Setup Library
  **********************************************************/
-#include "partitions.h"
+#include "disks.h"
 
 #include <algorithm>
 #include <base/registry.h>
+#include <base/timer.h>
 #include <cctype>
+#include <chrono>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
-#include <ctime>
 #include <unistd.h>
 
-namespace desktop::partitions {
+namespace desktop::setup {
+namespace {
+
+// How often, and how many times, mountedAgain() looks.
+constexpr std::chrono::milliseconds kMountPause{100};
+constexpr unsigned kMountAttempts = 300;
+} // namespace
 
 std::string lower(std::string text) {
   for (auto &character : text) {
@@ -62,8 +69,7 @@ bool isFat(const Mount &mount) { return lower(mount.format).starts_with("fat"); 
 base::Async<bool> Services::connect() {
   auto registryChannel = base::connectRegistry();
   if (!registryChannel.valid()) {
-    fprintf(stderr, "%s: started without a channel to the services.\n", program_);
-    co_return false;
+    co_return report_.fail("started without a channel to the services");
   }
 
   registryTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(registryChannel),
@@ -94,8 +100,7 @@ base::Async<base::Channel> Services::open(const char *name) {
   request.setName(name);
   auto opened = co_await request.send();
   if (!opened.ok()) {
-    fprintf(stderr, "%s: could not reach the %s service (%ld).\n", program_, name,
-            static_cast<long>(opened.status()));
+    report_.fail("could not reach the %s service (%ld)", name, static_cast<long>(opened.status()));
     co_return base::Channel();
   }
   co_return opened.handles.service.take();
@@ -104,9 +109,8 @@ base::Async<base::Channel> Services::open(const char *name) {
 base::Async<bool> survey(Services &services, Survey &into) {
   auto mounts = co_await services.vfs().mountsRequest().send();
   if (!mounts.ok()) {
-    fprintf(stderr, "%s: reading the mount table failed (%ld).\n", services.program(),
-            static_cast<long>(mounts.status()));
-    co_return false;
+    co_return services.report().fail("reading the mount table failed (%ld)",
+                                     static_cast<long>(mounts.status()));
   }
   for (auto mount : mounts.results().getMounts()) {
     into.mounts.push_back({mount.getTarget().cStr(), mount.getSource().cStr(),
@@ -129,9 +133,8 @@ base::Async<bool> survey(Services &services, Survey &into) {
 
   auto listed = co_await services.volumes().listRequest().send();
   if (!listed.ok()) {
-    fprintf(stderr, "%s: listing partitions failed (%ld).\n", services.program(),
-            static_cast<long>(listed.status()));
-    co_return false;
+    co_return services.report().fail("listing partitions failed (%ld)",
+                                     static_cast<long>(listed.status()));
   }
   for (auto name : listed.results().getVolumes()) {
     auto request = services.volumes().describeRequest();
@@ -164,44 +167,6 @@ base::Async<bool> survey(Services &services, Survey &into) {
   co_return true;
 }
 
-void printPartitions(const Survey &survey,
-                     const std::function<std::string(const Partition &)> &roles) {
-  printf("%-10s %-8s %-9s %9s  %-18s %-36s  %s\n", "PARTITION", "DISK", "MEDIUM", "SIZE",
-         "GPT NAME", "UNIQUE GUID", "CONTENTS");
-  for (const auto &partition : survey.partitions) {
-    std::string contents = "-";
-    if (partition.mount) {
-      contents = partition.mount->format + " \"" + partition.mount->label + "\" at " +
-                 partition.mount->target;
-      if (!partition.mount->seal.empty()) {
-        contents += ", sealed " + partition.mount->seal.substr(0, 12);
-      }
-    }
-    std::string notes;
-    if (survey.system && (partition.name == survey.system->source)) {
-      notes += " [running system]";
-    }
-    if (survey.user && (partition.name == survey.user->source)) {
-      notes += " [/User]";
-    }
-    if (partition.mount && partition.mount->userVolume) {
-      notes += " [user volume]";
-    }
-    if (partition.gpt && (partition.typeGuid == kEspType)) {
-      notes += " [EFI system]";
-    }
-    if (roles) {
-      notes += roles(partition);
-    }
-    printf("%-10s %-8s %-9s %9s  %-18s %-36s  %s%s\n", partition.name.c_str(),
-           partition.disk.c_str(), mediumName(partition.medium),
-           sizeText(partition.bytes()).c_str(),
-           partition.label.empty() ? "-" : partition.label.c_str(),
-           partition.uniqueGuid.empty() ? "-" : partition.uniqueGuid.c_str(), contents.c_str(),
-           notes.c_str());
-  }
-}
-
 const Partition *find(const Survey &survey, std::string_view named) {
   // A path is compared as the VFS lists mounts, with links such as /User followed.
   std::string target(named);
@@ -225,10 +190,13 @@ const Partition *find(const Survey &survey, std::string_view named) {
   return nullptr;
 }
 
-base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was,
-                                                 unsigned attempts, long pause) {
-  timespec interval{0, pause};
-  for (unsigned attempt = 0; attempt < attempts; ++attempt, nanosleep(&interval, nullptr)) {
+base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was) {
+  auto timer = base::Timer::create();
+  for (unsigned attempt = 0; attempt < kMountAttempts; ++attempt) {
+    if (attempt) {
+      timer.setAfter(kMountPause);
+      (void)co_await base::Awaitable(services.executor(), timer.handle());
+    }
     auto listed = co_await services.volumes().listRequest().send();
     if (!listed.ok()) {
       continue;
@@ -267,10 +235,10 @@ base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Parti
   co_return nullptr;
 }
 
-Disk::Disk(base::Executor &executor, base::Channel channel, uint32_t size, const char *name)
-    : blockSize(size), program(name) {
-  transport =
-      std::make_unique<base::rpc::Client>(executor, std::move(channel), rpc::Block::kInterfaceId);
+Disk::Disk(Services &services, base::Channel channel, uint32_t size)
+    : blockSize(size), report(services.report()) {
+  transport = std::make_unique<base::rpc::Client>(services.executor(), std::move(channel),
+                                                  rpc::Block::kInterfaceId);
   block = std::make_unique<rpc::Block::Client>(*transport);
   transport->start();
 }
@@ -281,8 +249,7 @@ base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk, size_t size) {
   auto lent = co_await request.send();
   base::Pageset pages = lent.ok() ? lent.handles.pages.take() : base::Pageset{};
   if (!lent.ok() || (pages.size() < size)) {
-    fprintf(stderr, "%s: a partition would not lend a buffer (%ld).\n", disk.program,
-            static_cast<long>(lent.status()));
+    disk.report.fail("a partition would not lend a buffer (%ld)", static_cast<long>(lent.status()));
     co_return nullptr;
   }
 
@@ -313,9 +280,9 @@ base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t s
       request.setOffset(done);
       auto answer = co_await request.send();
       if (!answer.ok()) {
-        fprintf(stderr, "%s: writing at byte %llu failed (%ld).\n", disk.program,
-                static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));
-        co_return false;
+        co_return disk.report.fail("writing at byte %llu failed (%ld)",
+                                   static_cast<unsigned long long>(offset + done),
+                                   static_cast<long>(answer.status()));
       }
       transferred = answer.results().getTransferred();
     } else {
@@ -327,19 +294,27 @@ base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t s
       segment.setOffset(done);
       auto answer = co_await request.send();
       if (!answer.ok()) {
-        fprintf(stderr, "%s: reading at byte %llu failed (%ld).\n", disk.program,
-                static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));
-        co_return false;
+        co_return disk.report.fail("reading at byte %llu failed (%ld)",
+                                   static_cast<unsigned long long>(offset + done),
+                                   static_cast<long>(answer.status()));
       }
       transferred = answer.results().getTransferred();
     }
 
     if (!transferred) {
-      fprintf(stderr, "%s: a transfer at byte %llu moved nothing.\n", disk.program,
-              static_cast<unsigned long long>(offset + done));
-      co_return false;
+      co_return disk.report.fail("a transfer at byte %llu moved nothing",
+                                 static_cast<unsigned long long>(offset + done));
     }
     done += uint64_t{transferred} * disk.blockSize;
+  }
+  co_return true;
+}
+
+base::Async<bool> flush(Disk &disk, const std::string &name) {
+  auto flushed = co_await disk.block->flushRequest().send();
+  if (!flushed.ok()) {
+    co_return disk.report.fail("flushing %s failed (%ld)", name.c_str(),
+                               static_cast<long>(flushed.status()));
   }
   co_return true;
 }
@@ -354,9 +329,9 @@ base::Async<bool> discard(Disk &disk, uint64_t first, uint64_t end) {
     auto answer = co_await request.send();
     if (!answer.ok() || !answer.results().getDiscarded()) {
       if (answer.status() != SystemCallError::kNoCall) {
-        fprintf(stderr, "%s: discarding blocks %llu to %llu failed (%ld).\n", disk.program,
-                static_cast<unsigned long long>(at), static_cast<unsigned long long>(end),
-                static_cast<long>(answer.status()));
+        disk.report.fail("discarding blocks %llu to %llu failed (%ld)",
+                         static_cast<unsigned long long>(at), static_cast<unsigned long long>(end),
+                         static_cast<long>(answer.status()));
       }
       co_return false;
     }
@@ -364,4 +339,4 @@ base::Async<bool> discard(Disk &disk, uint64_t first, uint64_t end) {
   }
   co_return true;
 }
-} // namespace desktop::partitions
+} // namespace desktop::setup

@@ -571,41 +571,28 @@ program_schemas += {'bt': ['bluetoothdevices', 'bluetooth', 'service_registry', 
 tool_programs += ['bt']
 package_manifests += files('bluetooth/bt.json')
 
-# Copies the running build, or one it fetches, onto a disk it can boot from. Named sysinstall because
-# toybox provides install. It reads the seal from a boot archive, hence the archive reader; and
-# fetches with libcurl and checks what it fetched with libcrypto's SHA-256.
+# The disk utilities, which print what the setup library does (library/setup/README.md).
+#
+# sysinstall copies the running build, or one it fetches, onto a disk it can boot from; it is not
+# named install because toybox provides that. mkdesktopfs formats a partition as an empty desktopfs
+# volume; see services/storage.md#formatting-a-partition. fsck scrubs a mounted volume through the
+# namespace, and repairs one claimed from the partition layer through desktopfs; see
+# services/storage.md#scrubbing and #repairing.
+disk_console_source = files('disks/console.cpp')
 program_sources += {
-  'sysinstall': files('install/sysinstall.cpp', 'disks/partitions.cpp') + boot_archive_source,
+  'sysinstall': files('install/sysinstall.cpp') + disk_console_source,
+  'mkdesktopfs': files('disks/mkdesktopfs.cpp') + disk_console_source,
+  'fsck': files('disks/fsck.cpp') + disk_console_source,
 }
-program_schemas += {
-  'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
-}
-program_libraries += {'sysinstall': ['libcurl', 'libcrypto']}
-program_extra_flags += {'sysinstall': curl_include + openssl_include}
-tool_programs += ['sysinstall']
-package_manifests += files('install/sysinstall.json')
-
-# Formats a partition as an empty desktopfs volume, laid out by the same file the DesktopFs
-# service reads volumes with; see services/storage.md#formatting-a-partition.
-program_sources += {
-  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/partitions.cpp') + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source,
-}
-program_schemas += {
-  'mkdesktopfs': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
-}
-program_libraries += {'mkdesktopfs': ['libcrypto']}
-program_extra_flags += {'mkdesktopfs': openssl_include}
-tool_programs += ['mkdesktopfs']
-package_manifests += files('disks/mkdesktopfs.json')
-
-# Scrubs a mounted volume through the namespace, and repairs one claimed from the partition layer
-# through desktopfs; see services/storage.md#scrubbing and #repairing.
-program_sources += {'fsck': files('disks/fsck.cpp', 'disks/partitions.cpp')}
-program_schemas += {
-  'fsck': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
-}
-tool_programs += ['fsck']
-package_manifests += files('disks/fsck.json')
+foreach name : ['sysinstall', 'mkdesktopfs', 'fsck']
+  program_static_libraries += {name: ['setup']}
+  program_schemas += {
+    name: ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
+  }
+endforeach
+program_libraries += {'sysinstall': ['libcurl', 'libcrypto'], 'mkdesktopfs': ['libcrypto']}
+tool_programs += ['sysinstall', 'mkdesktopfs', 'fsck']
+package_manifests += files('install/sysinstall.json', 'disks/mkdesktopfs.json', 'disks/fsck.json')
 
 # Takes, lists, forgets, mounts and reverts to snapshots through the namespace, and sends and
 # receives them; see services/storage.md#snapshots.

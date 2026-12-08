@@ -1,0 +1,344 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Installing a build
+ *   Desktop Setup Library
+ **********************************************************/
+#include "install.h"
+
+#include <algorithm>
+#include <base/commandline.h>
+#include <cerrno>
+#include <cstring>
+#include <dirent.h>
+
+namespace desktop::setup {
+namespace {
+
+// Chooses the EFI system partition the boot files go into: the one asked for, on any disk, since
+// the boot archive finds its system volume by seal wherever it is; or else the one on `disk`, the
+// slots'. Of several there, the one this boot's loader came from, or else the only one already
+// holding an installed build, so an installed system updates with no more said.
+bool chooseEsp(const Survey &survey, const std::string &asked, const std::string &disk,
+               Target &into, Report &report) {
+  if (!asked.empty()) {
+    const auto *esp = find(survey, asked);
+    if (!esp) {
+      return report.fail(Problem::kNoPartition, "no partition is named %s", asked.c_str());
+    }
+    if (!esp->gpt || (esp->typeGuid != kEspType)) {
+      return report.fail("%s is not an EFI system partition", asked.c_str());
+    }
+    into.esp = esp;
+    return true;
+  }
+
+  std::vector<const Partition *> esps;
+  for (const auto &partition : survey.partitions) {
+    if ((partition.disk == disk) && partition.gpt && (partition.typeGuid == kEspType)) {
+      esps.push_back(&partition);
+    }
+  }
+  if (esps.empty()) {
+    return report.fail(Problem::kNoEsp, "%s has no EFI system partition", disk.c_str());
+  }
+  if (esps.size() == 1) {
+    into.esp = esps.front();
+    return true;
+  }
+
+  Loader loader;
+  SystemCallError error;
+  (void)findLoader(survey, loader, error);
+  std::vector<const Partition *> holding;
+  for (const auto *esp : esps) {
+    if (!loader.partition.empty() && sameText(esp->uniqueGuid, loader.partition)) {
+      into.esp = esp;
+      return true;
+    }
+    if (esp->mount && !readInstalled(esp->mount->target).seal.empty()) {
+      holding.push_back(esp);
+    }
+  }
+  if (holding.size() == 1) {
+    into.esp = holding.front();
+    return true;
+  }
+
+  std::string each;
+  for (const auto *esp : esps) {
+    each += (each.empty() ? "" : "; ") + esp->uniqueGuid + ", " + sizeText(esp->bytes()) + ", " +
+            (esp->mount ? "at " + esp->mount->target : "not mounted");
+  }
+  return report.fail(Problem::kSeveralEsps, "%s has %zu EFI system partitions (%s), and %s",
+                     disk.c_str(), esps.size(), each.c_str(),
+                     holding.empty() ? "none holds an installed build"
+                                     : "more than one holds a build");
+}
+
+// Copies the system volume into the slot, then reads both back and compares them.
+base::Async<bool> writeSlot(Services &services, const Partition &slot, Build &build) {
+  auto &report = services.report();
+  const auto *name = slot.name.c_str();
+  auto request = services.volumes().claimRequest();
+  request.setName(name);
+  auto claimed = co_await request.send();
+  if (!claimed.ok()) {
+    co_return report.fail("claiming %s failed (%ld)", name, static_cast<long>(claimed.status()));
+  }
+  Disk disk(services, claimed.handles.volume.take(), slot.blockSize);
+
+  // What is written, and what the slot reads back.
+  auto writing = co_await borrow(disk, Build::kReadSize);
+  auto checking = co_await borrow(disk, Build::kReadSize);
+  if (!writing || !checking) {
+    co_return false;
+  }
+
+  auto total = build.systemBytes();
+  for (uint64_t at = 0; at < total; at += Build::kReadSize) {
+    auto size = std::min<uint64_t>(Build::kReadSize, total - at);
+    if (!co_await build.read(at, size, writing->bytes) ||
+        !co_await transfer(disk, true, at, size, *writing)) {
+      co_return false;
+    }
+    report.progress(Stage::kWriting, slot.name, at + size, total);
+  }
+  if (!co_await flush(disk, slot.name)) {
+    co_return false;
+  }
+
+  for (uint64_t at = 0; at < total; at += Build::kReadSize) {
+    auto size = std::min<uint64_t>(Build::kReadSize, total - at);
+    if (!co_await build.read(at, size, writing->bytes) ||
+        !co_await transfer(disk, false, at, size, *checking)) {
+      co_return false;
+    }
+    if (memcmp(writing->bytes, checking->bytes, size)) {
+      co_return report.fail("%s reads back differently at byte %llu", name,
+                            static_cast<unsigned long long>(at));
+    }
+    report.progress(Stage::kChecking, slot.name, at + size, total);
+  }
+  report.done("read back and compared");
+
+  // The rest of the slot holds what an earlier install left, which nothing reads, since the volume
+  // is fitted to its contents. A disk that discards is told so; one that cannot refuses, which is
+  // no reason to fail, and neither is a discard that fails.
+  auto first = (total + slot.blockSize - 1) / slot.blockSize;
+  if ((first < slot.blockCount) && co_await discard(disk, first, slot.blockCount)) {
+    report.done("discarded the rest of the slot");
+  }
+
+  // Closing the claim returns the partition, and the VFS mounts what was written.
+  disk.transport->stop();
+  co_return true;
+}
+
+// Waits for the VFS to mount the slot just written, which it does once the claim is closed, and
+// opens it. Opening a sealed volume makes its file system verify the seal against the contents, as
+// the next boot will, so a slot that would not boot is found before the EFI system partition names
+// it.
+base::Async<bool> verifySlot(Services &services, const Partition &slot, const std::string &seal) {
+  auto &report = services.report();
+  auto mount = co_await mountedAgain(services, slot);
+  if (!mount) {
+    co_return report.fail("the slot written was not mounted, so its seal is unverified");
+  }
+  if (mount->seal != seal) {
+    co_return report.fail("%s is sealed %s after writing, not %s", mount->source.c_str(),
+                          mount->seal.c_str(), seal.c_str());
+  }
+  auto *directory = opendir(mount->target.c_str());
+  if (!directory) {
+    co_return report.fail("%s, the slot written, does not match its seal: %s",
+                          mount->target.c_str(), strerror(errno));
+  }
+  closedir(directory);
+  report.done("%s matches its seal", mount->target.c_str());
+  co_return true;
+}
+} // namespace
+
+bool isSlot(const Partition &partition) { return partition.gpt && (partition.label == kSlotName); }
+
+bool chooseTarget(const Survey &survey, const Choice &choice, uint64_t systemBytes, Target &into,
+                  Report &report) {
+  std::vector<const Partition *> slots;
+  for (const auto &partition : survey.partitions) {
+    if (choice.slot.empty() ? isSlot(partition) : sameText(partition.uniqueGuid, choice.slot)) {
+      slots.push_back(&partition);
+    }
+  }
+  if (slots.empty() && !choice.slot.empty()) {
+    return report.fail(Problem::kNoPartition, "no partition has the unique GUID %s",
+                       choice.slot.c_str());
+  }
+  if (slots.empty()) {
+    return report.fail(Problem::kNoSlot,
+                       "no GPT partition is named \"%s\". Create one or two, larger than this "
+                       "build's %s to leave room for later ones",
+                       kSlotName, sizeText(systemBytes).c_str());
+  }
+  for (const auto *slot : slots) {
+    if (slot->disk != slots.front()->disk) {
+      return report.fail(Problem::kSlotsApart, "slots are on more than one disk");
+    }
+  }
+
+  if (!chooseEsp(survey, choice.esp, slots.front()->disk, into, report)) {
+    return false;
+  }
+  if (!into.esp->mount || !isFat(*into.esp->mount) || into.esp->mount->readOnly) {
+    return report.fail("the EFI system partition %s is not mounted as a writable FAT volume",
+                       into.esp->name.c_str());
+  }
+  into.installed = readInstalled(into.esp->mount->target);
+  const auto &installed = into.installed;
+
+  // Not the slot holding the build that will be kept to fall back to, so that build keeps booting
+  // until the EFI system partition changes, and after: the installed one, unless it is still
+  // counting its boots, when it is the previous one. Among the rest, an empty one first, and the
+  // running one last, since checkTarget() turns it down.
+  auto kept = installed.counting ? installed.previousSeal : installed.seal;
+  auto running = [&](const Partition *slot) {
+    return survey.system && (slot->name == survey.system->source);
+  };
+  auto rank = [&](const Partition *slot) { return running(slot) ? 2 : slot->mount ? 1 : 0; };
+  std::vector<const Partition *> free;
+  for (const auto *slot : slots) {
+    auto holds = slot->mount ? slot->mount->seal : std::string();
+    if (kept.empty() || (holds != kept)) {
+      free.push_back(slot);
+    }
+  }
+  std::stable_sort(free.begin(), free.end(), [&](const Partition *left, const Partition *right) {
+    return rank(left) < rank(right);
+  });
+
+  // The running build is the installed one and still counting its boots, so the only slot not
+  // holding the previous build is the one it runs from.
+  if (!free.empty() && running(free.front()) && installed.counting &&
+      (installed.seal == survey.system->seal)) {
+    return report.fail(Problem::kUnconfirmed,
+                       "the running build is the installed one, and its boots are still being "
+                       "counted, so the slot it runs from is the only one not holding the previous "
+                       "build");
+  }
+
+  // Every slot holds the kept build. With two copies, the one not running is written, and the
+  // other still boots; with one, the disk boots nothing until the install finishes.
+  if (free.empty()) {
+    for (const auto *slot : slots) {
+      if (!running(slot)) {
+        free.push_back(slot);
+      }
+    }
+    into.lastCopy = slots.size() == 1;
+  }
+  into.slot = free.empty() ? slots.front() : free.front();
+  return true;
+}
+
+bool checkTarget(const Survey &survey, const Target &target, uint64_t systemBytes, bool overwrite,
+                 Report &report) {
+  const auto &slot = *target.slot;
+  const auto *name = slot.name.c_str();
+  if (slot.medium == ::Medium::MEMORY) {
+    return report.fail("%s is a RAM disk, which does not survive a restart", name);
+  }
+  if (survey.system && (slot.name == survey.system->source)) {
+    return report.fail(Problem::kRunningSystem, "%s is the running system volume", name);
+  }
+  if (survey.user && (slot.name == survey.user->source)) {
+    return report.fail(Problem::kUserVolume, "%s holds /User", name);
+  }
+  if (slot.bytes() < systemBytes) {
+    return report.fail(Problem::kSlotTooSmall, "%s is %s, and the system volume needs %s", name,
+                       sizeText(slot.bytes()).c_str(), sizeText(systemBytes).c_str());
+  }
+  if (slot.mount && ((slot.mount->format != "desktopfs") || slot.mount->seal.empty()) &&
+      !overwrite) {
+    return report.fail(Problem::kHolds,
+                       "%s holds a %s volume labeled \"%s\" that is not a system volume", name,
+                       slot.mount->format.c_str(), slot.mount->label.c_str());
+  }
+  return true;
+}
+
+bool alreadyInstalled(const Survey &survey, const Target &target, const Build &build) {
+  if ((target.installed.seal != build.seal()) ||
+      !holdsBootFiles(target.esp->mount->target, build.digests())) {
+    return false;
+  }
+  return std::any_of(survey.partitions.begin(), survey.partitions.end(), [&](const auto &slot) {
+    return (slot.disk == target.slot->disk) && isSlot(slot) && slot.mount &&
+           (slot.mount->seal == build.seal());
+  });
+}
+
+std::string defaultCommandLine(const Target &target, const Build &build) {
+  auto keeps = !build.source().empty() && target.installed.hasCommandLine;
+  return keeps ? target.installed.commandLine : base::commandLine();
+}
+
+std::string recordedSource(const Target &target, const Build &build) {
+  auto source = build.source();
+  return source.empty() ? target.installed.source : source;
+}
+
+base::Async<bool> install(Services &services, const Target &target, Build &build,
+                          const std::string &commandLine, bool removable) {
+  auto &report = services.report();
+  if (!co_await writeSlot(services, *target.slot, build) ||
+      !co_await verifySlot(services, *target.slot, build.seal())) {
+    co_return false;
+  }
+
+  const auto &root = target.esp->mount->target;
+  BootSettings settings{commandLine, recordedSource(target, build)};
+  if (!writeBuild(root, kInstallDirectory, build.files(), settings, report)) {
+    co_return false;
+  }
+  if (removable) {
+    auto directory = root + "/" + kRemovableDirectory;
+    if (build.source().empty() && (directory == build.location())) {
+      report.done("%s already holds this build", directory.c_str());
+    } else if (!writeBuild(root, kRemovableDirectory, build.files(), settings, report)) {
+      co_return false;
+    }
+  }
+
+  auto flushed = co_await services.vfs().flushRequest().send();
+  if (!flushed.ok() || flushed.results().getFailed()) {
+    co_return report.fail("flushing the volumes afterwards failed");
+  }
+  co_return true;
+}
+
+base::Async<bool> markUserVolume(Services &services, const Mount &mount, bool marking) {
+  auto request = services.vfs().setUserVolumeRequest();
+  request.setTarget(mount.target.c_str());
+  request.setUserVolume(marking);
+  auto answer = co_await request.send();
+  if (answer.ok()) {
+    co_return true;
+  }
+
+  auto status = answer.status();
+  const auto *verb = marking ? "marked" : "unmarked";
+  if (status == SystemCallError::kAccessDenied) {
+    co_return services.report().fail(Problem::kDenied,
+                                     "%s could not be %s: this program was not given vfs:boot",
+                                     mount.target.c_str(), verb);
+  }
+  co_return services.report().fail(
+      "%s could not be %s: %s", mount.target.c_str(), verb,
+      (status == SystemCallError::kNoCall)
+          ? "only a desktopfs volume the system writes can be marked, not a sealed one, a "
+            "snapshot, a replica or a locked one"
+          : "it failed; the log says why");
+}
+} // namespace desktop::setup

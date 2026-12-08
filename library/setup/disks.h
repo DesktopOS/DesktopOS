@@ -3,10 +3,12 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Partitions
- *   Desktop System Utilities
+ *   Disks, partitions and what they hold
+ *   Desktop Setup Library
  **********************************************************/
 #pragma once
+#include "report.h"
+
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -16,7 +18,6 @@
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -28,11 +29,10 @@
 #include <volume.capnp.h>
 #include <volume.rpc.h>
 
-// What the programs that write partitions whole share: a connection to the partition layer and the
-// VFS, a survey of every partition and what is mounted from it, and transfers through a partition's
-// Block channel. sysinstall and mkdesktopfs compile it. Each names itself, as `program`, at the
-// start of what it reports here.
-namespace desktop::partitions {
+// A connection to the partition layer and the VFS, a survey of every partition and what is mounted
+// from it, and transfers through a partition's Block channel, which the rest of the library is
+// built on. See library/setup/README.md.
+namespace desktop::setup {
 
 // One mount, as the VFS lists it.
 struct Mount {
@@ -67,8 +67,15 @@ struct Partition {
   uint64_t bytes() const { return blockCount * blockSize; }
 };
 
-// What the machine has. The pointers are into `mounts`, which is not changed once surveyed.
+// What the machine has. The pointers, and those of its partitions, are into `mounts`, which is not
+// changed once surveyed, so a survey can be moved but not copied.
 struct Survey {
+  Survey() = default;
+  Survey(Survey &&) = default;
+  Survey &operator=(Survey &&) = default;
+  Survey(const Survey &) = delete;
+  Survey &operator=(const Survey &) = delete;
+
   std::vector<Mount> mounts;
   std::vector<Partition> partitions;
 
@@ -88,24 +95,24 @@ std::string sizeText(uint64_t bytes);
 // The FAT service names its format by width, as FAT32 is.
 bool isFat(const Mount &mount);
 
-// A connection to the partition layer and the VFS, each on its own channel, on one executor.
+// A connection to the partition layer and the VFS, each on its own channel, on one executor, and
+// where what is done through it is reported.
 class Services {
 public:
-  Services(base::Executor &executor, const char *program)
-      : executor_(executor), program_(program) {}
+  Services(base::Executor &executor, Report &report) : executor_(executor), report_(report) {}
 
   base::Async<bool> connect();
 
   rpc::VolumeRegistry::Client &volumes() { return *volumes_; }
   rpc::Vfs::Client &vfs() { return *vfs_; }
   base::Executor &executor() { return executor_; }
-  const char *program() const { return program_; }
+  Report &report() { return report_; }
 
 private:
   base::Async<base::Channel> open(const char *name);
 
   base::Executor &executor_;
-  const char *program_;
+  Report &report_;
   std::unique_ptr<base::rpc::Client> registryTransport_;
   std::unique_ptr<rpc::ServiceRegistry::Client> registry_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
@@ -118,29 +125,23 @@ private:
 // /User.
 base::Async<bool> survey(Services &services, Survey &into);
 
-// Prints a table of the partitions and what they hold. `roles` adds a program's own notes to a
-// partition's line, each written as " [note]".
-void printPartitions(const Survey &survey,
-                     const std::function<std::string(const Partition &)> &roles = {});
-
 // The partition that a partition layer name such as `volume/2`, the unique GUID of a GPT
 // partition, or the path of a mount point names. Null if none is.
 const Partition *find(const Survey &survey, std::string_view named);
 
 // The mount the VFS makes of `was` once a claim on it is closed. The partition comes back under a
-// new name, so it is found by where it is on its disk. Null if nothing is mounted from it after
-// `attempts` tries `pause` nanoseconds apart.
-base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was,
-                                                 unsigned attempts, long pause);
+// new name, so it is found by where it is on its disk. Null if nothing is mounted from it within
+// thirty seconds.
+base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was);
 
 // One partition's Block channel.
 struct Disk {
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Block::Client> block;
   uint32_t blockSize = 0;
-  const char *program = nullptr;
+  Report &report;
 
-  Disk(base::Executor &executor, base::Channel channel, uint32_t size, const char *program);
+  Disk(Services &services, base::Channel channel, uint32_t size);
 };
 
 // A buffer lent by a partition's block driver and mapped here. A transfer names a buffer its own
@@ -154,7 +155,7 @@ struct Buffer {
   uint8_t *bytes = nullptr;
 };
 
-// Borrows a buffer of `size` bytes from `disk`. Null, said why, if it would not lend one.
+// Borrows a buffer of `size` bytes from `disk`. Null, reported, if it would not lend one.
 base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk, size_t size);
 
 // Reads or writes `size` bytes at byte `offset` of a partition, retrying a short transfer for the
@@ -163,8 +164,11 @@ base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk, size_t size);
 base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t size,
                            const Buffer &buffer);
 
+// Makes what was written to a partition last.
+base::Async<bool> flush(Disk &disk, const std::string &name);
+
 // Tells the device the blocks from `first` to `end` hold nothing worth keeping. True if all of
 // them were discarded. A device that cannot discard refuses, which is no failure and is not
 // reported; any other refusal is.
 base::Async<bool> discard(Disk &disk, uint64_t first, uint64_t end);
-} // namespace desktop::partitions
+} // namespace desktop::setup

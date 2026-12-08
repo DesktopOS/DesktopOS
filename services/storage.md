@@ -1531,8 +1531,10 @@ as a user volume, which `/User` may link to without `user=` naming it (see
 [encrypts](#encryption) it under a new key, wrapped under a password read from
 standard input, asked twice at a terminal, and under a recovery key it prints, then
 unlocks it. `--dry-run` says what would be formatted and writes nothing. `mkdesktopfs --help` lists the options.
-The partition table is not changed, so the partition keeps its type and name. See
-[mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp).
+The partition table is not changed, so the partition keeps its type and name. The
+[setup library](../library/setup/README.md) does the work
+([format.cpp](../library/setup/format.cpp)), and
+[mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp) is the program over it.
 
 It writes the partition through the partition layer (`volumes`), which only the system grants, so it
 is run from the launcher's Run row, which opens it as itself with its output in a Terminal; started
@@ -1544,7 +1546,7 @@ It refuses the running system volume, and, without `--force`, a partition that:
 - holds a mounted volume, `/User`'s included;
 - is an EFI system, BIOS boot or Microsoft reserved partition;
 - or begins with the signature of a file system another system uses, such as
-  ext4, Btrfs, XFS, Linux swap, LUKS, NTFS or APFS (`kSignatures` in the source),
+  ext4, Btrfs, XFS, Linux swap, LUKS, NTFS or APFS (`kSignatures` in [format.cpp](../library/setup/format.cpp)),
   or a FAT or desktopfs volume nothing mounted.
 
 Recognizing signatures is a guard against naming the wrong partition on a disk

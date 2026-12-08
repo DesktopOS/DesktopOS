@@ -21,7 +21,8 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libdrawing.so` | [Skia drawing support](drawing/README.md): text, icons, raster and Vulkan surfaces | `libskia.so`, `libc++.so`, `libbase.so` |
 | `libui.so` | [Declarative controls](ui/README.md), window host, launchers and file dialogs | `libwindow.so`, `libopen.so`, `libsettings.so`, `liblocale.so`, `libdrawing.so`, `libskia.so`, base C++ libraries |
 
-The [SMB client](smb.md) is compiled into the few programs that speak SMB rather than shared.
+The [SMB client](smb.md) is compiled into the few programs that speak SMB rather than shared, and the
+[setup library](setup/README.md) is linked statically into the disk utilities.
 
 Ported libraries (zlib, zstd, brotli, libpng, libjpeg-turbo, libwebp, dav1d, libavif, opus,
 libva, OpenSSL, curl, SQLite, HarfBuzz, ICU, Skia, the Vulkan loader, and Mesa's Vulkan drivers and

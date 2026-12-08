@@ -6,7 +6,7 @@
  *   fsck: checks and repairs a volume
  *   Desktop Core Program
  **********************************************************/
-#include "partitions.h"
+#include "console.h"
 
 #include <base/executor.h>
 #include <base/registry.h>
@@ -27,13 +27,9 @@
 // services/storage.md#scrubbing and #repairing.
 namespace {
 
-namespace partitions = desktop::partitions;
+namespace setup = desktop::setup;
 
 constexpr const char *kProgram = "fsck";
-
-// How long the volume a repair let go of is waited for, mounted again, as mkdesktopfs waits.
-constexpr unsigned kMountAttempts = 300;
-constexpr long kMountPause = 100 * 1000 * 1000;
 
 int usage(int status) {
   fprintf(status ? stderr : stdout,
@@ -130,14 +126,15 @@ desktop::base::Task check(desktop::base::Executor &executor, std::string path, i
 desktop::base::Task repair(desktop::base::Executor &executor, std::string named, bool holes,
                            int &result) {
   result = 1;
-  partitions::Services services(executor, kProgram);
-  partitions::Survey survey;
-  if (!co_await services.connect() || !co_await partitions::survey(services, survey)) {
+  desktop::disks::Console console(kProgram);
+  setup::Services services(executor, console);
+  setup::Survey survey;
+  if (!co_await services.connect() || !co_await setup::survey(services, survey)) {
     executor.stop();
     co_return;
   }
 
-  const auto *partition = partitions::find(survey, named);
+  const auto *partition = setup::find(survey, named);
   if (!partition) {
     fprintf(stderr, "%s: no partition is %s; mkdesktopfs --list shows them.\n", kProgram,
             named.c_str());
@@ -213,7 +210,7 @@ desktop::base::Task repair(desktop::base::Executor &executor, std::string named,
   }
 
   // The partition comes back once the repair lets go of it, and the VFS mounts it again.
-  auto mount = co_await partitions::mountedAgain(services, *partition, kMountAttempts, kMountPause);
+  auto mount = co_await setup::mountedAgain(services, *partition);
   if (mount) {
     printf("Mounted again at %s.\n", mount->target.c_str());
   } else {

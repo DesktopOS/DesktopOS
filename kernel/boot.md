@@ -304,8 +304,8 @@ the slot's disk. The build is the running one, which a network boot's boot
 partition supplies the files for, or one `--from` fetches, which is how a system
 already booting from the disk updates itself; see
 [Installing over the network](#installing-over-the-network).
-[`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is the program,
-and `sysinstall --help` lists its options. It writes the slot through the partition
+[`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is the program, over the
+[setup library](../library/setup/README.md), and `sysinstall --help` lists its options. It writes the slot through the partition
 layer (`volumes`), and the EFI system partition through the namespace with
 `vfs:boot`, since every [boot partition](../services/files.md#boot-partitions) is read
 only to any program without it. Only the system grants either, so it is run from the

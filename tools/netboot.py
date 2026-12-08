@@ -40,7 +40,7 @@ COMMAND_LINE = "CommandLine.txt"
 
 # The manifest of what sysinstall --from installs, and the files it names by role: the loader, kernel
 # and boot archive it copies onto the EFI system partition, and the system volume's RAM disk file. The
-# format is described in kernel/boot.md#installing-over-the-network, and apps/install/sysinstall.cpp
+# format is described in kernel/boot.md#installing-over-the-network, and library/setup/fetched.cpp
 # reads it.
 MANIFEST = "Install.txt"
 INSTALL_FILES = (("loader", LOADER), ("kernel", "Kernel"), ("archive", "Boot.img"), ("system", "RamDisk0.img"))

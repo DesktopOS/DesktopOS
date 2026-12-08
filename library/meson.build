@@ -68,3 +68,6 @@ subdir('ui')
 subdir('filesystem')
 subdir('pci')
 subdir('virtio')
+
+# What the disk utilities share, linked into each.
+subdir('setup')

@@ -1,0 +1,356 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Formatting a partition
+ *   Desktop Setup Library
+ **********************************************************/
+#include "format.h"
+
+#include "../../services/desktopfs/cipher.h"
+#include "../../services/desktopfs/desktopfs.h"
+#include "../../services/lock/slots.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <text/utf8.h>
+#include <unistd.h>
+
+namespace desktop::setup {
+namespace {
+
+namespace desktopfs = filesystem::desktopfs;
+
+static_assert(kDesktopLabelSize == desktopfs::kLabelSize);
+static_assert(sizeof(Uuid::bytes) == desktopfs::kUuidSize);
+
+// How much is written at once: a multiple of every block size a disk reports, and of the volume's.
+constexpr size_t kChunk = 1024 * 1024;
+
+// How much of the front of a partition is read to recognize what it holds: enough for every
+// signature below, the furthest of which is Btrfs's, 64 bytes past 64 KiB.
+constexpr size_t kFront = 72 * 1024;
+
+// GPT types of partitions that hold no file system of their own, or one another system boots from.
+constexpr const char *kBiosBootType = "21686148-6449-6e6f-744e-656564454649";
+constexpr const char *kMicrosoftReservedType = "e3c9e316-0b5c-4db8-817d-f92df00215ae";
+
+// The MBR type of an EFI system partition.
+constexpr uint8_t kEspMbrType = 0xef;
+
+// What another system's volumes begin with, at their offsets from the start of the partition. FAT
+// is recognized separately, since its signature is in two parts.
+struct Signature {
+  size_t offset;
+  std::string_view magic;
+  const char *what;
+};
+
+using namespace std::string_view_literals;
+constexpr Signature kSignatures[] = {
+    {0, "DTOPFS\0\0"sv, "a desktopfs volume"},
+    {3, "EXFAT   "sv, "an exFAT volume"},
+    {3, "NTFS    "sv, "an NTFS volume"},
+    {1080, "\x53\xef"sv, "an ext2, ext3 or ext4 file system"},
+    {0, "XFSB"sv, "an XFS file system"},
+    {65600, "_BHRfS_M"sv, "a Btrfs file system"},
+    {1024, "\x10\x20\xf5\xf2"sv, "an F2FS file system"},
+    {4086, "SWAPSPACE2"sv, "Linux swap space"},
+    {65526, "SWAPSPACE2"sv, "Linux swap space"},
+    {0, "LUKS\xba\xbe"sv, "a LUKS encrypted volume"},
+    {512, "LABELONE"sv, "an LVM physical volume"},
+    {32, "NXSB"sv, "an APFS container"},
+    {1024, "H+\0\x04"sv, "an HFS+ volume"},
+    {1024, "HX\0\x05"sv, "an HFS+ volume"},
+    {32769, "CD001"sv, "an ISO 9660 file system"},
+};
+
+bool matches(const std::vector<uint8_t> &front, size_t offset, std::string_view magic) {
+  return (offset + magic.size() <= front.size()) &&
+         !memcmp(front.data() + offset, magic.data(), magic.size());
+}
+
+// What the front of a partition says it holds, or empty if nothing this recognizes.
+std::string recognizeFront(const std::vector<uint8_t> &front) {
+  // A desktopfs volume this system does not mount is one of another version.
+  if (matches(front, 0, kSignatures[0].magic)) {
+    desktopfs::Superblock superblock;
+    if (!desktopfs::readSuperblock(front.data(), superblock) && superblock.version &&
+        (superblock.version != desktopfs::kVersion)) {
+      return "a desktopfs volume of version " + std::to_string(superblock.version);
+    }
+    return kSignatures[0].what;
+  }
+
+  if (matches(front, 510, "\x55\xaa"sv) &&
+      (matches(front, 54, "FAT"sv) || matches(front, 82, "FAT32"sv))) {
+    return "a FAT volume";
+  }
+
+  for (const auto &signature : kSignatures) {
+    if (matches(front, signature.offset, signature.magic)) {
+      return signature.what;
+    }
+  }
+  return {};
+}
+
+int hexDigit(char character) {
+  if ((character >= '0') && (character <= '9')) {
+    return character - '0';
+  }
+  character = static_cast<char>(tolower(static_cast<unsigned char>(character)));
+  return ((character >= 'a') && (character <= 'f')) ? character - 'a' + 10 : -1;
+}
+
+// Lays `volume` out over the whole of `partition`, encrypted with `cipher` and `keys` if given.
+bool layOut(const Partition &partition, const NewVolume &volume, desktopfs::EmptyVolume &into,
+            const desktopfs::Cipher *cipher = nullptr, const std::vector<uint8_t> &keys = {}) {
+  return into.layout(partition.bytes() / desktopfs::kBlockSize, volume.label, volume.uuid.bytes,
+                     static_cast<uint64_t>(time(nullptr)), cipher, keys,
+                     volume.user ? desktopfs::kVolumeUser : 0);
+}
+
+// Writes the volume's blocks but its two superblocks, then the superblocks, each followed by a
+// flush, so a superblock naming the new volume is on the device only once everything it describes
+// is. Until then the superblocks are as they were, or discarded, and a mount accepts nothing, or,
+// over a desktopfs volume of the same size, this empty one under that one's label and identity.
+// Pointer checks refuse a checkpoint whose blocks were not all written.
+base::Async<bool> writeVolume(Disk &disk, const desktopfs::EmptyVolume &volume,
+                              const std::string &name) {
+  auto buffer = co_await borrow(disk, kChunk);
+  if (!buffer) {
+    co_return false;
+  }
+
+  // Every block the volume uses but the superblock at its start and its copy in its last block.
+  auto last = volume.tail() + desktopfs::kRootAreaBlocks - 1;
+  constexpr uint64_t kPerChunk = kChunk / desktopfs::kBlockSize;
+  for (auto [from, to] : volume.runs()) {
+    from = std::max<uint64_t>(from, desktopfs::kSuperblockBlock + 1);
+    to = std::min(to, last);
+    for (auto first = from; first < to; first += kPerChunk) {
+      auto count = std::min(kPerChunk, to - first);
+      for (uint64_t block = 0; block < count; ++block) {
+        volume.fill(first + block, buffer->bytes + block * desktopfs::kBlockSize);
+      }
+      if (!co_await transfer(disk, true, first * desktopfs::kBlockSize,
+                             count * desktopfs::kBlockSize, *buffer)) {
+        co_return false;
+      }
+    }
+  }
+  if (!co_await flush(disk, name)) {
+    co_return false;
+  }
+
+  for (auto block : {desktopfs::kSuperblockBlock, last}) {
+    volume.fill(block, buffer->bytes);
+    if (!co_await transfer(disk, true, block * desktopfs::kBlockSize, desktopfs::kBlockSize,
+                           *buffer)) {
+      co_return false;
+    }
+  }
+  co_return co_await flush(disk, name);
+}
+} // namespace
+
+bool parseUuid(std::string_view text, Uuid &into) {
+  if (text.starts_with("desktopfs:")) {
+    text.remove_prefix(strlen("desktopfs:"));
+  }
+  if (text.size() != 36) {
+    return false;
+  }
+
+  size_t at = 0;
+  for (size_t index = 0; index < sizeof(into.bytes); ++index) {
+    if ((index == 4) || (index == 6) || (index == 8) || (index == 10)) {
+      if (text[at++] != '-') {
+        return false;
+      }
+    }
+    auto high = hexDigit(text[at++]);
+    auto low = hexDigit(text[at++]);
+    if ((high < 0) || (low < 0)) {
+      return false;
+    }
+    into.bytes[index] = static_cast<uint8_t>((high << 4) | low);
+  }
+  return true;
+}
+
+bool randomUuid(Uuid &into) {
+  if (getentropy(into.bytes, sizeof(into.bytes))) {
+    return false;
+  }
+  into.bytes[6] = static_cast<uint8_t>((into.bytes[6] & 0x0f) | 0x40);
+  into.bytes[8] = static_cast<uint8_t>((into.bytes[8] & 0x3f) | 0x80);
+  return true;
+}
+
+std::string identity(const Uuid &uuid) {
+  const auto *bytes = uuid.bytes;
+  char text[64];
+  snprintf(text, sizeof(text),
+           "desktopfs:%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
+           bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+  return text;
+}
+
+base::Async<std::string> recognize(Services &services, const Partition &partition) {
+  auto request = services.volumes().openRequest();
+  request.setName(partition.name.c_str());
+  auto opened = co_await request.send();
+  if (!opened.ok() || !partition.blockSize) {
+    co_return std::string();
+  }
+
+  Disk disk(services, opened.handles.volume.take(), partition.blockSize);
+  auto size =
+      std::min<uint64_t>(kFront, partition.bytes()) / partition.blockSize * partition.blockSize;
+  std::string what;
+  if (size) {
+    auto buffer = co_await borrow(disk, kFront);
+    if (buffer && co_await transfer(disk, false, 0, size, *buffer)) {
+      what = recognizeFront(std::vector<uint8_t>(buffer->bytes, buffer->bytes + size));
+    }
+  }
+  disk.transport->stop();
+  co_return what;
+}
+
+std::vector<std::string> holdings(const Survey &survey, const Partition &partition,
+                                  const std::string &recognized) {
+  std::vector<std::string> held;
+  if (partition.mount) {
+    auto mounted = "holds a " + partition.mount->format + " volume \"" + partition.mount->label +
+                   "\" at " + partition.mount->target;
+    if (survey.user && (partition.mount == survey.user)) {
+      mounted += ", which is /User";
+    }
+    held.push_back(mounted);
+  } else if (!recognized.empty()) {
+    held.push_back("holds " + recognized);
+  }
+
+  if ((partition.gpt && (partition.typeGuid == kEspType)) ||
+      (!partition.gpt && (partition.mbrType == kEspMbrType))) {
+    held.push_back("is an EFI system partition");
+  } else if (partition.gpt && (partition.typeGuid == kBiosBootType)) {
+    held.push_back("is a BIOS boot partition");
+  } else if (partition.gpt && (partition.typeGuid == kMicrosoftReservedType)) {
+    held.push_back("is a Microsoft reserved partition");
+  }
+  return held;
+}
+
+std::string joined(const std::vector<std::string> &parts) {
+  std::string text;
+  for (size_t index = 0; index < parts.size(); ++index) {
+    text += (index ? " and " : "") + parts[index];
+  }
+  return text;
+}
+
+bool canFormat(const Survey &survey, const Partition &partition, const NewVolume &volume,
+               Report &report) {
+  if ((volume.label.size() > kDesktopLabelSize) || !text::valid(volume.label)) {
+    return report.fail("a label is at most %zu bytes of UTF-8", kDesktopLabelSize);
+  }
+  const auto *name = partition.name.c_str();
+  if (survey.system && (partition.name == survey.system->source)) {
+    return report.fail(Problem::kRunningSystem, "%s is the running system volume", name);
+  }
+
+  // The volume's blocks are a whole number of the partition's, so a read never straddles one.
+  if (!partition.blockSize || (desktopfs::kBlockSize % partition.blockSize)) {
+    return report.fail("%s has blocks of %u bytes, and desktopfs needs ones that divide %u", name,
+                       partition.blockSize, desktopfs::kBlockSize);
+  }
+
+  desktopfs::EmptyVolume layout;
+  if (!layOut(partition, volume, layout)) {
+    return report.fail("%s is %s, which is too small for a volume", name,
+                       sizeText(partition.bytes()).c_str());
+  }
+  return true;
+}
+
+base::Async<bool> format(Services &services, const Partition &partition, const NewVolume &volume,
+                         Formatted &into) {
+  auto &report = services.report();
+  const auto *name = partition.name.c_str();
+
+  // The volume's key, under the password and a recovery key.
+  desktopfs::EmptyVolume layout;
+  desktopfs::Cipher cipher;
+  lock::Secret volumeKey;
+  std::string recovery;
+  auto encrypted = !volume.password.empty();
+  if (encrypted) {
+    std::vector<uint8_t> keys;
+    if (!lock::makeKeyArea(volume.password, {}, desktopfs::kFirstKey, keys, volumeKey, recovery) ||
+        !cipher.setKey(volumeKey.data()) || !layOut(partition, volume, layout, &cipher, keys)) {
+      co_return report.fail("making the volume's keys failed; nothing was written");
+    }
+  } else if (!layOut(partition, volume, layout)) {
+    co_return report.fail("%s is too small for a volume", name);
+  }
+
+  auto request = services.volumes().claimRequest();
+  request.setName(name);
+  auto claimed = co_await request.send();
+  if (!claimed.ok()) {
+    co_return report.fail("claiming %s failed (%ld)", name, static_cast<long>(claimed.status()));
+  }
+
+  {
+    Disk disk(services, claimed.handles.volume.take(), partition.blockSize);
+
+    // Everything the partition held goes, which a device that discards is told, so an SSD does not
+    // go on keeping it. One that cannot refuses, and the writes overwrite what the volume reads.
+    if (co_await discard(disk, 0, partition.blockCount)) {
+      report.done("discarded the partition");
+    }
+    if (!co_await writeVolume(disk, layout, partition.name)) {
+      co_return report.fail("%s was not formatted, and holds nothing a system can mount", name);
+    }
+    report.done("wrote %llu blocks", static_cast<unsigned long long>(layout.blocksUsed()));
+
+    // Closing the claim returns the partition, and the VFS mounts what was written.
+    disk.transport->stop();
+    into.recovery = recovery;
+  }
+
+  auto mount = co_await mountedAgain(services, partition);
+  if (!mount) {
+    co_return report.fail("%s was formatted, but the VFS did not mount it", name);
+  }
+  if (mount->identifier != identity(volume.uuid)) {
+    co_return report.fail("%s was formatted, but the VFS mounted it as %s, not %s", name,
+                          mount->identifier.c_str(), identity(volume.uuid).c_str());
+  }
+  into.target = mount->target;
+  if (!encrypted) {
+    co_return true;
+  }
+
+  // Unlocked here, since this has the key; the volume is locked again whenever it is next attached.
+  auto unlock = services.vfs().unlockRequest();
+  unlock.setTarget(mount->target.c_str());
+  unlock.setGeneration(desktopfs::kFirstKey);
+  unlock.setKey(capnp::Data::Reader(volumeKey.data(), volumeKey.size()));
+  auto answer = co_await unlock.send();
+  if (!answer.ok()) {
+    co_return report.fail("%s was formatted, but unlocking it failed (%ld)", name,
+                          static_cast<long>(answer.status()));
+  }
+  co_return true;
+}
+} // namespace desktop::setup

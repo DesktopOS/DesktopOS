@@ -740,6 +740,9 @@ program_archives = {}
 # it needs are extracted. Upstream builds that link their own static libraries rely on this: a
 # program defining a function the library also has keeps its own.
 program_link_archives = {}
+# First-party static libraries a program links the same way, by the names library/ registers them
+# under in user_archives.
+program_static_libraries = {}
 program_schemas = {}
 # The first-party libraries a program links, by the names library/ registers them under. Names
 # rather than targets, since these are declared before library/ is read, which lets a library use a
@@ -1070,6 +1073,9 @@ library_builds = {
 }
 test_user_libraries = {}
 user_library_schemas = {}
+# Likewise, the static libraries programs name in program_static_libraries: for each, its production
+# and test builds.
+user_archives = {}
 # The other libraries in user_libraries a library's public headers use, which its pkg-config
 # package in the SDK requires.
 user_library_requires = {}
@@ -1852,6 +1858,10 @@ foreach name, sources : program_sources
 
     # Each build links the same build of the libraries it names.
     build = (variant == 'test') ? 'test' : 'production'
+    variant_archives = program_link_archives.get(name, [])
+    foreach library : program_static_libraries.get(name, [])
+      variant_archives += user_archives[library][build]
+    endforeach
     variant_library_objects = []
     foreach library : program_libraries.get(name, [])
       variant_library_objects += (build == 'test' and test_user_libraries.has_key(library)) ? test_user_libraries[library] : user_libraries[library]
@@ -1879,7 +1889,7 @@ foreach name, sources : program_sources
       # only resolves the undefined symbols outstanding when the linker reaches it.
       #
       # base-rpc, capnp and kj are not listed, since they are inside libbase-cpp.so.
-      link_libraries = program_link_archives.get(name, []) + schema_archives + [base_dynamic_libraries[build]] + variant_library_objects + [
+      link_libraries = variant_archives + schema_archives + [base_dynamic_libraries[build]] + variant_library_objects + [
         base_cpp_shared_libraries[build][0],
         cxx_shared_library[0],
         base_shared_libraries[build][0],
