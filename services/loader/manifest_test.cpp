@@ -577,10 +577,10 @@ int run() {
         loader::covers(full, "policy:manage") || loader::covers(full, "windows:trusted") ||
         loader::covers(full, "windows:automate") || loader::covers(full, "windows:screenshots") ||
         loader::covers(full, "devices:display") || loader::covers(full, "loader:open") ||
-        loader::covers(full, "keys:wireless") || !loader::covers(full, "windows") ||
-        !loader::covers(full, "devices:gpu") || !loader::covers(full, "logger:read") ||
-        !loader::covers(full, "keys:ssh/github") || !loader::covers(full, "bluetooth.passkeys") ||
-        !loader::allows(full, "devices", scopes) ||
+        loader::covers(full, "keys:wireless") || loader::covers(full, "network:tunnel") ||
+        !loader::covers(full, "windows") || !loader::covers(full, "devices:gpu") ||
+        !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
+        !loader::covers(full, "bluetooth.passkeys") || !loader::allows(full, "devices", scopes) ||
         (scopes != std::vector<std::string>{"gpu", "hid"}) || !full.jit) {
       std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;
@@ -950,6 +950,7 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["power"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["crashreporter"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["audio:record"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["network:tunnel"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["network:internet","network:local","wireless"]})",
                  true, "");
     expectBundle(R"({"program":"Doom","uses":["network","stats"]})", true, "");

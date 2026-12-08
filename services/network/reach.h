@@ -7,8 +7,8 @@
  *   Desktop Network Service
  **********************************************************/
 #pragma once
-#include <array>
 #include <cstdint>
+#include <network/address.h>
 #include <string>
 #include <vector>
 
@@ -26,27 +26,20 @@ struct Reach {
   // `network:internet` and `network:local`.
   bool internet = false;
   bool local = false;
+  // `network:tunnel`, which lets it provide one.
+  bool tunnel = false;
+  // Which running program it is, or zero for the Loader's own connections: every connection a
+  // program makes has the same one, and no other program's has.
+  uint64_t session = 0;
 };
 
-// An IPv4 or IPv6 address, most significant byte first; IPv4 uses the first four bytes.
-struct Address {
-  bool ipv6 = false;
-  std::array<uint8_t, 16> bytes{};
-
-  bool operator==(const Address &) const = default;
-};
-
-// An address and how many of its leading bits a prefix keeps.
-struct Prefix {
-  Address address;
-  unsigned length = 0;
-};
-
-// What the service knows of where it is: this machine's addresses on every interface, and every
-// prefix an interface is on.
+// What the service knows of where an address is asked about: this machine's addresses on every
+// interface, every prefix a device interface is on, and whether a tunnel carries the address by a
+// route for particular networks (RouteTable::Route::specific).
 struct Surroundings {
   std::vector<Address> own;
   std::vector<Prefix> onLink;
+  bool tunneled = false;
 };
 
 // Where an address leads, as reach is granted.
@@ -55,9 +48,10 @@ enum class Destination {
   // lwIP delivers through loopback.
   kHost,
   // The local network: private, shared, link-local, unique local and site-local ranges,
-  // multicast and broadcast, and every on-link prefix.
+  // multicast and broadcast, every on-link prefix, and the networks a tunnel has specific routes
+  // for.
   kLocal,
-  // Anywhere else.
+  // Anywhere else, including through a tunnel that carries everything.
   kInternet,
 };
 

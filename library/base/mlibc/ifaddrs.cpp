@@ -15,11 +15,11 @@
 #include <string.h>
 
 // getifaddrs() from the network service's configuration (services/network.md): one entry for each
-// IPv4 and IPv6 address of each interface, named as the service names it, "loopback" or the device
-// it is bound to, such as "ethernet/0". An interface with no address has no entry, since there is
-// no link-layer address family here to give it one. Flags are IFF_UP and IFF_RUNNING while its link
-// is up, and IFF_LOOPBACK for loopback's. There are no broadcast or destination addresses, and
-// ifa_data is null.
+// IPv4 and IPv6 address of each interface, named as the service names it: "loopback", the device it
+// is bound to, such as "ethernet/0", or a tunnel, such as "tunnel/0". An interface with no address
+// has no entry, since there is no link-layer address family here to give it one. Flags are IFF_UP
+// and IFF_RUNNING while its link is up, and IFF_LOOPBACK for loopback's. There are no broadcast or
+// destination addresses, and ifa_data is null.
 //
 // if_nametoindex(), if_indextoname() and if_nameindex() come from the same configuration, with
 // every interface, addressed or not, and the index the service gives it, which lasts as long as

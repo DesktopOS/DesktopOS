@@ -8,7 +8,9 @@
  **********************************************************/
 #include "socket.h"
 
+#include "addresses.h"
 #include "interface.h"
+#include "tunnel.h"
 
 #include <algorithm>
 #include <base/error.h>
@@ -91,51 +93,41 @@ constexpr uint32_t kDoorbellBits = kSocketTransmitted | kSocketConsumed | kSigna
 // The warned_ bit for a refusal to expose a socket.
 constexpr uint8_t kWarnedExposing = 1 << 3;
 
-Address addressOf(const ip_addr_t &address) {
-  Address converted;
-  if (IP_IS_V6_VAL(address)) {
-    converted.ipv6 = true;
-    memcpy(converted.bytes.data(), ip_2_ip6(&address)->addr, 16);
-  } else {
-    memcpy(converted.bytes.data(), &ip_2_ip4(&address)->addr, 4);
-  }
-  return converted;
-}
-
 // This machine's addresses and the prefixes its interfaces are on, as they are now: each IPv4
 // address's subnet, each IPv6 address's /64, which is how lwIP keeps them, and the prefixes routers
-// advertised as on-link.
-Surroundings surroundings() {
+// advertised as on-link. A tunnel's addresses are on no link. `route` is what carries the address
+// being asked about into a tunnel, or null.
+Surroundings surroundings(const RouteTable::Route *route) {
   Surroundings here;
   netif *each = nullptr;
   NETIF_FOREACH(each) {
+    auto linked = !tunnelOf(each);
     if (auto address = *netif_ip4_addr(each); !ip4_addr_isany_val(address)) {
-      ip_addr_t full;
-      ip_addr_copy_from_ip4(full, address);
-      here.own.push_back(addressOf(full));
-      ip4_addr_t network;
-      ip4_addr_get_network(&network, &address, netif_ip4_netmask(each));
-      ip_addr_copy_from_ip4(full, network);
-      here.onLink.push_back({addressOf(full), static_cast<unsigned>(__builtin_popcount(
-                                                  netif_ip4_netmask(each)->addr))});
+      here.own.push_back(addressOf(address));
+      if (linked) {
+        ip4_addr_t network;
+        ip4_addr_get_network(&network, &address, netif_ip4_netmask(each));
+        here.onLink.push_back({addressOf(network), static_cast<unsigned>(__builtin_popcount(
+                                                       netif_ip4_netmask(each)->addr))});
+      }
     }
     for (int slot = 0; slot < LWIP_IPV6_NUM_ADDRESSES; ++slot) {
       if (ip6_addr_isinvalid(netif_ip6_addr_state(each, slot))) {
         continue;
       }
-      ip_addr_t full;
-      ip_addr_copy_from_ip6_packed(full, *netif_ip6_addr(each, slot));
-      here.own.push_back(addressOf(full));
-      here.onLink.push_back({addressOf(full), 64});
+      auto address = addressOf(*netif_ip6_addr(each, slot));
+      here.own.push_back(address);
+      if (linked) {
+        here.onLink.push_back({address, 64});
+      }
     }
   }
   for (int slot = 0; slot < LWIP_ND6_NUM_PREFIXES; ++slot) {
     if (prefix_list[slot].netif && prefix_list[slot].invalidation_timer) {
-      ip_addr_t full;
-      ip_addr_copy_from_ip6(full, prefix_list[slot].prefix);
-      here.onLink.push_back({addressOf(full), 64});
+      here.onLink.push_back({addressOf(prefix_list[slot].prefix), 64});
     }
   }
+  here.tunneled = route && route->specific();
   return here;
 }
 
@@ -146,8 +138,27 @@ bool boundAt(const ip_addr_t &local, uint16_t localPort, const ip_addr_t &addres
 }
 } // namespace
 
-Destination destinationOf(const ip_addr_t &address) {
-  return classify(addressOf(address), surroundings());
+// The route the hooks in interface.cpp would choose.
+Destination destinationOf(const ip_addr_t &address, const Reach &reach, const ip_addr_t &local) {
+  auto converted = addressOf(address);
+  const RouteTable::Route *route = nullptr;
+  if (const auto *routes = tunnelRoutes()) {
+    if (!ip_addr_isany_val(local) && (IP_IS_V6_VAL(local) == IP_IS_V6_VAL(address))) {
+      const auto *tunnel = tunnelOf(holderOf(local));
+      route = tunnel ? routes->find(converted, tunnel) : nullptr;
+    } else if (!providesTunnel(reach)) {
+      route = routes->find(converted);
+    }
+  }
+  return classify(converted, surroundings(route));
+}
+
+Destination originOf(const ip_addr_t &address) {
+  auto converted = addressOf(address);
+  const auto *routes = tunnelRoutes();
+  const auto *tunnel = tunnelOf(ip_current_input_netif());
+  return classify(converted,
+                  surroundings(routes && tunnel ? routes->find(converted, tunnel) : nullptr));
 }
 
 Socket::Socket(Sockets &table, std::shared_ptr<const Reach> reach, Payer payer, bool ipv6,
@@ -509,12 +520,14 @@ void Socket::transmitDatagrams() {
         }
         refused = !sendsTo(address, record.port);
         if (!refused) {
+          OutsideTunnels guard(providesTunnel(*reach_));
           sent = udp_sendto(udp_, packet, &address, record.port);
         }
       } else {
         // Checked again, since where an address leads changes with the interfaces.
         refused = !sendsTo(udp_->remote_ip, udp_->remote_port);
         if (!refused) {
+          OutsideTunnels guard(providesTunnel(*reach_));
           sent = udp_send(udp_, packet);
         }
       }
@@ -647,7 +660,7 @@ err_t Socket::accepted(void *state, tcp_pcb *pcb, err_t error) {
 
   // A connection from this machine is let in only from the listener's sandbox: the connecting
   // pcb, the accepted one's mirror, is a socket's, or the connection is not.
-  auto destination = destinationOf(pcb->remote_ip);
+  auto destination = originOf(pcb->remote_ip);
   auto allowed = false;
   if (destination == Destination::kHost) {
     const Socket *connector = nullptr;
@@ -744,6 +757,11 @@ bool Socket::endpoint(::Socket::Endpoint::Reader from, ip_addr_t &address, uint1
   return false;
 }
 
+Destination Socket::destinationFrom(const ip_addr_t &address) const {
+  auto local = udp_ ? udp_->local_ip : (tcp_ ? tcp_->local_ip : *IP4_ADDR_ANY);
+  return destinationOf(address, *reach_, local);
+}
+
 bool Socket::reaches(const ip_addr_t &address, Destination destination) {
   if (network::reaches(*reach_, destination)) {
     return true;
@@ -787,7 +805,7 @@ bool Socket::exposes(const ip_addr_t &address) {
 // Every socket on this machine bound where the datagram goes must be in this sandbox; the service's
 // own pcbs are not sockets, and take only replies to what they asked.
 bool Socket::sendsTo(const ip_addr_t &address, uint16_t port) {
-  auto destination = destinationOf(address);
+  auto destination = destinationFrom(address);
   if (destination != Destination::kHost) {
     return reaches(address, destination);
   }
@@ -804,7 +822,7 @@ bool Socket::sendsTo(const ip_addr_t &address, uint16_t port) {
 // A datagram from this machine comes from a socket in this sandbox or from the service itself, and
 // one whose sender has gone is dropped, since where it came from cannot be told.
 bool Socket::hears(const ip_addr_t &address, uint16_t port) {
-  auto destination = destinationOf(address);
+  auto destination = originOf(address);
   if (destination != Destination::kHost) {
     return reaches(address, destination);
   }
@@ -858,14 +876,16 @@ base::rpc::Handled Socket::connect(ConnectContext context) {
   }
 
   // Datagrams to and from this machine are checked one by one, since what is bound where changes.
-  auto destination = destinationOf(address);
+  auto destination = destinationFrom(address);
   if ((destination != Destination::kHost) && !reaches(address, destination)) {
     context.fail(errorOf(EACCES));
     co_return;
   }
 
   // A destination no route reaches fails now, as on other systems, rather than at the first send
-  // or after a handshake that never leaves.
+  // or after a handshake that never leaves. The route chosen here is a stream's for good, since its
+  // packets leave from the address it gives.
+  OutsideTunnels guard(providesTunnel(*reach_));
   auto routed = [&](const ip_addr_t &local) {
     ip_addr_t source;
     return (destination == Destination::kHost) || route(local, address, source);
@@ -1047,6 +1067,7 @@ base::rpc::Handled Socket::names(NamesContext context) {
       // An unbound socket sends from the address its route gives, which is what it is named by,
       // as on other systems. lwIP chooses it for each datagram, so it follows address changes.
       ip_addr_t source;
+      OutsideTunnels guard(providesTunnel(*reach_));
       if (ip_addr_isany_val(local) && route(local, remoteAddress_, source)) {
         ip_addr_copy(local, source);
       }

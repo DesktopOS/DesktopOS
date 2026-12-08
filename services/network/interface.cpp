@@ -8,6 +8,8 @@
  **********************************************************/
 #include "interface.h"
 #include "acknowledgments.h"
+#include "addresses.h"
+#include "tunnel.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -20,7 +22,6 @@
 #include <lwip/ip.h>
 #include <lwip/nd6.h>
 #include <lwip/priv/nd6_priv.h>
-#include <lwip/priv/tcp_priv.h>
 #include <lwip/prot/dhcp.h>
 #include <lwip/timeouts.h>
 #include <netif/ethernet.h>
@@ -242,8 +243,8 @@ err_t Interface::initialize(netif *netif) {
 
 // Copies a frame into a transmit buffer already acquired, and queues it to be sent with whatever
 // else this turn of the executor produces. With no buffer to hand the frame is refused, as a full
-// transmit ring refuses one: TCP keeps what it was sending until resumeTcp, and anything else is
-// lost.
+// transmit ring refuses one: TCP keeps what it was sending until Stack::resumeTcp, and anything
+// else is lost.
 err_t Interface::linkOutput(netif *netif, pbuf *packet) {
   auto &self = *static_cast<Interface *>(netif->state);
   if (!self.finished_ && self.mergeAcknowledgment(packet)) {
@@ -296,28 +297,6 @@ bool Interface::mergeAcknowledgment(const pbuf *packet) {
     }
   }
   return false;
-}
-
-// Transmit buffers have come back after a frame was refused for want of one. lwIP keeps the TCP
-// segments and acknowledgments that were refused, but tries them again only when the connection
-// next hears from its peer or on its 250 ms timer. A different connection goes first each time,
-// since one with much to send may take every buffer.
-void Interface::resumeTcp() {
-  std::vector<tcp_pcb *> waiting;
-  for (auto *pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
-    if (pcb->flags & (TF_NAGLEMEMERR | TF_ACK_NOW)) {
-      waiting.push_back(pcb);
-    }
-  }
-  if (waiting.empty()) {
-    return;
-  }
-
-  auto first = resumed_++ % waiting.size();
-  for (size_t index = 0; index < waiting.size() && !stash_.empty(); ++index) {
-    tcp_output(waiting[(first + index) % waiting.size()]);
-  }
-  stack_.poke();
 }
 
 // No transmit buffer for a frame. A moment without one is a burst the device has yet to send; one
@@ -407,7 +386,7 @@ base::Task Interface::acquire() {
 
     // Trying may be refused again, which asks for another turn.
     if (!stash_.empty() && std::exchange(refused_, false)) {
-      resumeTcp();
+      stack_.resumeTcp(netif_, [this] { return !stash_.empty(); });
     }
   }
 }
@@ -688,10 +667,52 @@ netif *ipv6Default() {
   return chosen;
 }
 
+netif *holderOf(const ip_addr_t &address) {
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (!netif_is_up(each)) {
+      continue;
+    }
+    if (!IP_IS_V6_VAL(address)) {
+      if (!ip4_addr_isany_val(*netif_ip4_addr(each)) &&
+          ip4_addr_eq(ip_2_ip4(&address), netif_ip4_addr(each))) {
+        return each;
+      }
+      continue;
+    }
+    for (int index = 0; index < LWIP_IPV6_NUM_ADDRESSES; ++index) {
+      if (ip6_addr_isvalid(netif_ip6_addr_state(each, index)) &&
+          ip6_addr_zoneless_eq(ip_2_ip6(&address), netif_ip6_addr(each, index))) {
+        return each;
+      }
+    }
+  }
+  return nullptr;
+}
+
 namespace {
+// The device interface whose subnet holds `destination`, the preferred one of several, or null.
+netif *onSubnet(const ip4_addr_t *destination) {
+  netif *chosen = nullptr;
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (interfaceOf(each) && netif_is_up(each) && netif_is_link_up(each) &&
+        !ip4_addr_isany_val(*netif_ip4_addr(each)) &&
+        ip4_addr_net_eq(destination, netif_ip4_addr(each), netif_ip4_netmask(each)) &&
+        preferredRoute(each, chosen)) {
+      chosen = each;
+    }
+  }
+  return chosen;
+}
+
 // Whether `destination` is on the link `netif` is on: in one of its addresses' /64s, as lwIP keeps
-// them, or in a prefix a router advertised there as on-link.
+// them, or in a prefix a router advertised there as on-link. Never for a tunnel, whose address is
+// on no link.
 bool onLink(const netif *netif, const ip6_addr_t *destination) {
+  if (tunnelOf(netif)) {
+    return false;
+  }
   for (int index = 0; index < LWIP_IPV6_NUM_ADDRESSES; ++index) {
     if (ip6_addr_isvalid(netif_ip6_addr_state(netif, index)) &&
         ip6_addr_net_eq(destination, netif_ip6_addr(netif, index))) {
@@ -718,6 +739,22 @@ bool advertisedRouter(const netif *netif) {
 }
 } // namespace
 
+bool isNearby(const ip_addr_t &address) {
+  if (holderOf(address)) {
+    return true;
+  }
+  if (!IP_IS_V6_VAL(address)) {
+    return onSubnet(ip_2_ip4(&address)) != nullptr;
+  }
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (netif_is_up(each) && netif_is_link_up(each) && onLink(each, ip_2_ip6(&address))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool route(const ip_addr_t &local, const ip_addr_t &remote, ip_addr_t &source) {
   // ip_route reads the source as the destination's family, and an unbound pcb's may be the other's.
   auto ipv6 = IP_IS_V6_VAL(remote);
@@ -729,6 +766,21 @@ bool route(const ip_addr_t &local, const ip_addr_t &remote, ip_addr_t &source) {
   auto *netif = ip_route(&from, &remote);
   if (!netif) {
     return false;
+  }
+
+  // A tunnel needs no gateway, and has an address of each family it has routes of. From its own
+  // address everything goes there, so only its routes say what that reaches.
+  if (auto *tunnel = tunnelOf(netif)) {
+    const auto *routes = tunnelRoutes();
+    if (ip_addr_isany_val(from)) {
+      auto *address = ip_netif_get_local_ip(netif, &remote);
+      if (address) {
+        ip_addr_copy(source, *address);
+      }
+      return address != nullptr;
+    }
+    ip_addr_copy(source, from);
+    return routes && routes->find(addressOf(remote), tunnel);
   }
 
   auto offLink = false;
@@ -774,57 +826,59 @@ extern "C" void desktopDhcpOption(netif *, u8_t, u8_t option, u8_t length, pbuf 
 }
 
 extern "C" netif *desktopIp4Route(const ip4_addr_t *source, const ip4_addr_t *destination) {
+  using namespace desktop::network;
   // From ip4_route, which has already looked for the subnet and only wants a fallback.
   if (!source) {
     return nullptr;
   }
-  netif *chosen = nullptr;
-  netif *each = nullptr;
-  NETIF_FOREACH(each) {
-    if (!netif_is_up(each) || !netif_is_link_up(each) ||
-        ip4_addr_isany_val(*netif_ip4_addr(each))) {
-      continue;
-    }
-    if (!ip4_addr_isany(source)) {
-      if (ip4_addr_eq(source, netif_ip4_addr(each))) {
-        return each;
-      }
-      continue;
-    }
-    if (ip4_addr_net_eq(destination, netif_ip4_addr(each), netif_ip4_netmask(each)) &&
-        desktop::network::interfaceOf(each) && desktop::network::preferredRoute(each, chosen)) {
-      chosen = each;
-    }
+
+  // This machine's own addresses loop back on the interface that has them, whatever the source.
+  ip_addr_t address;
+  ip_addr_copy_from_ip4(address, *destination);
+  if (auto *holder = holderOf(address)) {
+    return holder;
   }
-  return chosen;
+
+  if (!ip4_addr_isany(source)) {
+    ip_addr_copy_from_ip4(address, *source);
+    auto *holder = holderOf(address);
+    return holder && netif_is_link_up(holder) ? holder : nullptr;
+  }
+
+  // The subnets the machine is on, then the tunnels.
+  if (auto *nearby = onSubnet(destination)) {
+    return nearby;
+  }
+  return tunnelFor(addressOf(*destination));
 }
 
 // Runs before lwIP's own choice for every IPv6 destination with no scope. lwIP would send off-link
-// traffic to the first router it knows, wherever it is; this sends it through ipv6Default's
-// interface, or through the interface that holds the source address when one is given. Null leaves
-// the choice to lwIP, which it makes for on-link destinations.
+// traffic to the first router it knows, wherever it is; this sends it through the tunnel with a
+// route for it, or ipv6Default's interface. Null leaves the choice to lwIP, which it makes for
+// on-link destinations and, by the interface that has it, for traffic from a device's address.
 extern "C" netif *desktopIp6Route(const ip6_addr_t *source, const ip6_addr_t *destination) {
+  using namespace desktop::network;
+  ip_addr_t address;
+  ip_addr_copy_from_ip6(address, *destination);
+  if (auto *holder = holderOf(address)) {
+    return holder;
+  }
+
+  auto bound = source && !ip6_addr_isany(source);
+  if (bound) {
+    ip_addr_copy_from_ip6(address, *source);
+    auto *holder = holderOf(address);
+    return tunnelOf(holder) ? holder : nullptr;
+  }
+
   netif *each = nullptr;
   NETIF_FOREACH(each) {
-    if (!netif_is_up(each) || !netif_is_link_up(each)) {
-      continue;
-    }
-    for (int index = 0; index < LWIP_IPV6_NUM_ADDRESSES; ++index) {
-      if (ip6_addr_isvalid(netif_ip6_addr_state(each, index)) &&
-          ip6_addr_net_eq(destination, netif_ip6_addr(each, index))) {
-        return nullptr;
-      }
-    }
-  }
-  for (int slot = 0; slot < LWIP_ND6_NUM_PREFIXES; ++slot) {
-    if (prefix_list[slot].netif && prefix_list[slot].invalidation_timer &&
-        ip6_addr_net_eq(destination, &prefix_list[slot].prefix)) {
+    if (netif_is_up(each) && netif_is_link_up(each) && onLink(each, destination)) {
       return nullptr;
     }
   }
-
-  if (source && !ip6_addr_isany(source)) {
-    return nullptr;
+  if (auto *tunnel = tunnelFor(addressOf(*destination))) {
+    return tunnel;
   }
-  return desktop::network::ipv6Default();
+  return ipv6Default();
 }

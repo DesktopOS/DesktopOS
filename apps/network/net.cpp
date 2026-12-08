@@ -203,6 +203,8 @@ const char *origin(::Network::Origin origin) {
     return "link-local";
   case ::Network::Origin::AUTOCONFIGURED:
     return "autoconfigured";
+  case ::Network::Origin::TUNNEL:
+    return "tunnel";
   }
   return "?";
 }

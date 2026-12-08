@@ -13,6 +13,7 @@
 #include <base/waiters.h>
 #include <coroutine>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -53,11 +54,17 @@ public:
   // by ipv6Default (interface.h).
   void chooseDefault();
 
+  // `netif` can send again after refusing packets for want of room. lwIP keeps the TCP segments and
+  // acknowledgments that were refused, but tries them again only when the connection next hears
+  // from its peer or on its 250 ms timer, so this sends them for as long as `room` says there is
+  // some. A different connection goes first each time, since one with much to send may take it all.
+  void resumeTcp(const netif &netif, const std::function<bool()> &room);
+
   struct Echo;
 
   // Sends an ICMP or ICMPv6 echo request and waits up to `timeout` microseconds for its reply.
-  // kNotFound when no interface reaches the destination.
-  base::Async<SystemCallError> echo(const ip_addr_t &destination, uint64_t timeout,
+  // kNotFound when no interface reaches the destination. With `outside`, no tunnel carries it.
+  base::Async<SystemCallError> echo(const ip_addr_t &destination, uint64_t timeout, bool outside,
                                     uint64_t &roundTrip);
 
   // Called by the receive callbacks with an echo reply's identifier and sequence. True if it
@@ -71,6 +78,7 @@ private:
   base::Timer timer_;
   base::Waiters changes_;
   uint64_t generation_ = 1;
+  size_t resumed_ = 0;
 
   raw_pcb *icmp_ = nullptr;
   raw_pcb *icmp6_ = nullptr;

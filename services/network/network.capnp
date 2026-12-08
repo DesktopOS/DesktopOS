@@ -4,7 +4,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # The network service, reached by opening "network". Holding a channel is the authority to use the
 # network as far as the caller's scopes reach: `internet` and `local`, and loopback within its
-# sandbox. See services/network.md#reach.
+# sandbox. A third scope, `tunnel`, lets the caller provide one. See services/network.md#reach.
 interface Network {
   # Addresses are always this union, never an integer, so IPv6 needs no new methods.
   struct Address {
@@ -29,6 +29,8 @@ interface Network {
     static @2;
     linkLocal @3;
     autoconfigured @4;
+    # Given by the tunnel's provider.
+    tunnel @5;
   }
 
   struct InterfaceAddress {
@@ -44,9 +46,10 @@ interface Network {
   }
 
   struct Interface {
-    # "loopback", or the name of the device it is bound to, such as "ethernet/0".
+    # "loopback", the name of the device it is bound to, such as "ethernet/0", or a tunnel's, such as
+    # "tunnel/0".
     name @0 :Text;
-    # The MAC address; empty for loopback.
+    # The MAC address; empty for loopback and tunnels.
     hardwareAddress @1 :Data;
     mtu @2 :UInt32;
     link @3 :Link;
@@ -62,7 +65,7 @@ interface Network {
     destination @0 :Address;
     prefixLength @1 :UInt8;
     union {
-      # The destination is on the interface's own link.
+      # The destination is on the interface's own link, or through the tunnel the interface is.
       direct @2 :Void;
       gateway @3 :Address;
     }
@@ -71,8 +74,10 @@ interface Network {
 
   # Frames each device interface moved, counted by the service. Receive drops are frames lwIP
   # refused, and send drops frames with no transmit buffer to hand, of which TCP keeps its own and
-  # sends them once there is one. `overruns`
-  # are the driver's: frames that never reached the service, as Ethernet.receive reports them.
+  # sends them once there is one. `overruns` are the driver's: frames that never reached the service,
+  # as Ethernet.receive reports them. For a tunnel the frames are packets, receive drops include
+  # those its provider may not send (services/network.md#tunnels), and send drops are packets its
+  # provider's ring had no room for.
   struct InterfaceCounters {
     name @0 :Text;
     receivedFrames @1 :UInt64;
@@ -118,7 +123,8 @@ interface Network {
     errors @5 :UInt64;
   }
 
-  # Every interface, the routes they imply and the DNS servers to ask, in preference order.
+  # Every interface, the routes they imply or were given and the DNS servers to ask, in preference
+  # order. The routes are not in the order they are tried (services/network.md#routing).
   # Generations start at 1; 0 reads now. A matching generation waits for a change. One outstanding
   # wait per connection.
   configuration @0 (since :UInt64)
@@ -131,7 +137,7 @@ interface Network {
   # reach.
   echo @1 (destination :Address, timeoutMilliseconds :UInt32) -> (roundTripMicroseconds :UInt64);
 
-  # Device interfaces' counters since each interface was created, and protocols' since the service
+  # Device interfaces' and tunnels' counters since each was created, and protocols' since the service
   # started. Loopback is not counted as an interface.
   counters @2 () -> (interfaces :List(InterfaceCounters), protocols :List(ProtocolCounters),
                      tcpOrder :TcpOrderCounters, tcpRetransmissions :TcpRetransmissions);
@@ -196,6 +202,15 @@ interface Network {
   # its last attempt did: kNotFound for a name that did not resolve or an address with no route,
   # kTimedOut for a server that did not answer, kUnexpected for an unusable answer.
   synchronize @7 () -> (last :TimeSample);
+
+  # Opens a tunnel, whose provider the caller becomes: the packets this machine sends into it are the
+  # caller's to deliver. `tunnel` is its Tunnel channel; `pages` holds the layout in
+  # user-include/network/tunnel.h, to be mapped read/write; `event` is the provider's end of the pair
+  # both sides signal. The tunnel lasts until the channel closes. Failures are errno values: EACCES
+  # without the `tunnel` scope, ENOSPC when there are as many tunnels as the service allows.
+  tunnel @8 ()
+    -> (tunnel :UInt32 $Rpc.handle(channel) $Rpc.speaks("Tunnel"),
+        pages :UInt32 $Rpc.handle(pageset), event :UInt32 $Rpc.handle(event));
 }
 
 # One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves
@@ -251,4 +266,23 @@ interface Socket {
   # Every option but trafficClass is a flag, set by any nonzero value and reported as 0 or 1.
   setOption @6 (option :Option, value :Int32) -> ();
   getOption @7 (option :Option) -> (value :Int32);
+}
+
+# One tunnel, from Network.tunnel. Packets never pass through these calls: they move through the rings
+# in the tunnel's pages. See services/network.md#tunnels.
+interface Tunnel {
+  struct Prefix {
+    address @0 :Network.Address;
+    length @1 :UInt8;
+  }
+
+  # Replaces the tunnel's configuration: its MTU, this machine's addresses in it, at most one of each
+  # family, and the prefixes routed into it. Answers with the interface's name and index, or an empty
+  # name and zero when it was given no address, which leaves the tunnel without an interface. Nothing
+  # changes on failure, which is an errno value: EINVAL for an MTU out of range, an address an
+  # interface may not have, two of one family, or a route that is not a prefix or whose family has no
+  # address; EADDRINUSE for an address another interface has; ENOSPC for more routes than the service
+  # keeps for every tunnel together.
+  configure @0 (mtu :UInt32, addresses :List(Network.Address), routes :List(Prefix))
+    -> (name :Text, index :UInt32);
 }

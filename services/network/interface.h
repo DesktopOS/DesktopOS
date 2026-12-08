@@ -131,7 +131,6 @@ private:
   static err_t initialize(netif *netif);
   static err_t linkOutput(netif *netif, pbuf *packet);
   bool mergeAcknowledgment(const pbuf *packet);
-  void resumeTcp();
   static void freeReceived(pbuf *packet);
 
   base::Task receive();
@@ -189,9 +188,8 @@ private:
   bool flushing_ = false;
 
   // Whether a frame has been refused for want of a transmit buffer since TCP was last told to try
-  // again, and how often it has been told. See resumeTcp.
+  // again (Stack::resumeTcp).
   bool refused_ = false;
-  size_t resumed_ = 0;
 
   // Since when, in monotonic microseconds, the interface has had no transmit buffer for the frames
   // it sends, or zero; how many it has dropped since; and whether it has said so. See starved.
@@ -225,8 +223,15 @@ private:
   std::vector<Advertised> advertisedDns_;
   std::vector<DnsServer> dnsServers_;
 };
-// The interface an lwIP netif belongs to, or null for loopback.
+// The interface an lwIP netif belongs to, or null for loopback and tunnels.
 Interface *interfaceOf(const netif *netif);
+
+// The netif, of any kind, that has `address` as its own, or null.
+netif *holderOf(const ip_addr_t &address);
+
+// Whether `address` is this machine's own, or on a link a device interface is on: what tunnels'
+// routes never apply to. A link-local one is on every link.
+bool isNearby(const ip_addr_t &address);
 
 // Whether off-link traffic should leave through `candidate` rather than `chosen`, among interfaces
 // that can both carry it: wired before wireless, so a laptop on a cable uses the cable while its
@@ -239,8 +244,10 @@ netif *ipv6Default();
 
 // Whether traffic from `local` reaches `remote`, as a connect asks before it is made, and the
 // address it would leave from: `local` unless that is the unspecified address, else the one lwIP
-// chooses. lwIP sends what it has no route for through the default interface, where it is dropped
-// for want of a gateway or router; this reports that as unreachable, as is an off-link IPv6
-// destination with only a link-local address to send from, which no router forwards.
+// chooses. From a tunnel's address only that tunnel's routes are reached. Held for a tunnel's
+// provider within OutsideTunnels (tunnel.h), as its sends are. lwIP sends what it has no route for
+// through the default interface, where it is dropped for want of a gateway or router; this reports
+// that as unreachable, as is an off-link IPv6 destination with only a link-local address to send
+// from, which no router forwards.
 bool route(const ip_addr_t &local, const ip_addr_t &remote, ip_addr_t &source);
 } // namespace desktop::network

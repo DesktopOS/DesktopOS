@@ -11,6 +11,7 @@
 #include "interface.h"
 #include "socket.h"
 #include "timeouts.h"
+#include "tunnel.h"
 
 #include <base/log.h>
 #include <cctype>
@@ -28,6 +29,7 @@
 #include <lwip/ip6_addr.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
+#include <lwip/priv/tcp_priv.h>
 #include <lwip/prot/icmp.h>
 #include <lwip/prot/icmp6.h>
 #include <lwip/prot/ip4.h>
@@ -336,16 +338,16 @@ std::string text(const ip6_addr_t &address) {
   return written;
 }
 
-// Every change to any netif advances the configuration's generation. IPv6 addresses are logged here
-// as they become usable, since autoconfiguration has no other moment to report them at.
+// Every change to any netif advances the configuration's generation. A device's IPv6 addresses are
+// logged here as they become usable, since autoconfiguration has no other moment to report them at.
 void netifChanged(netif *netif, netif_nsc_reason_t reason, const netif_ext_callback_args_t *args) {
   if ((reason & LWIP_NSC_IPV6_ADDR_STATE_CHANGED) && args) {
     auto slot = args->ipv6_addr_state_changed.addr_index;
     auto before = args->ipv6_addr_state_changed.old_state;
-    if (ip6_addr_isvalid(netif_ip6_addr_state(netif, slot)) && !ip6_addr_isvalid(before) &&
-        !ip6_addr_isloopback(netif_ip6_addr(netif, slot))) {
-      auto *interface = static_cast<const Interface *>(netif->state);
-      base::logInfo("%s has %s.", interface ? interface->name().c_str() : "An interface",
+    auto *interface = interfaceOf(netif);
+    if (interface && ip6_addr_isvalid(netif_ip6_addr_state(netif, slot)) &&
+        !ip6_addr_isvalid(before)) {
+      base::logInfo("%s has %s.", interface->name().c_str(),
                     text(*netif_ip6_addr(netif, slot)).c_str());
     }
   }
@@ -409,6 +411,25 @@ void Stack::chooseDefault() {
   }
 }
 
+void Stack::resumeTcp(const netif &netif, const std::function<bool()> &room) {
+  std::vector<tcp_pcb *> waiting;
+  for (auto *pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
+    if ((pcb->flags & (TF_NAGLEMEMERR | TF_ACK_NOW)) &&
+        (ip_route(&pcb->local_ip, &pcb->remote_ip) == &netif)) {
+      waiting.push_back(pcb);
+    }
+  }
+  if (waiting.empty()) {
+    return;
+  }
+
+  auto first = resumed_++ % waiting.size();
+  for (size_t index = 0; index < waiting.size() && room(); ++index) {
+    tcp_output(waiting[(first + index) % waiting.size()]);
+  }
+  poke();
+}
+
 base::Task Stack::timers() {
   for (;;) {
     runTimeouts(base::MonotonicClock::now());
@@ -423,7 +444,7 @@ base::Task Stack::timers() {
 }
 
 base::Async<SystemCallError> Stack::echo(const ip_addr_t &destination, uint64_t timeout,
-                                         uint64_t &roundTrip) {
+                                         bool outside, uint64_t &roundTrip) {
   auto version6 = IP_IS_V6_VAL(destination);
   auto packet = pbuf_alloc(PBUF_IP, sizeof(icmp_echo_hdr) + kEchoPayload, PBUF_RAM);
   if (!packet) {
@@ -448,7 +469,11 @@ base::Async<SystemCallError> Stack::echo(const ip_addr_t &destination, uint64_t 
   }
 
   record->sent = microseconds();
-  auto sent = raw_sendto(version6 ? icmp6_ : icmp_, packet, &destination);
+  err_t sent = ERR_OK;
+  {
+    OutsideTunnels guard(outside);
+    sent = raw_sendto(version6 ? icmp6_ : icmp_, packet, &destination);
+  }
   pbuf_free(packet);
   poke();
 

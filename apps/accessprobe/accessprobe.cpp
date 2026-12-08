@@ -8,6 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <arpa/inet.h>
+#include <atomic>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/event.h>
@@ -35,12 +36,14 @@
 #include <logger.rpc.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <network/tunnel.h>
 #include <open.rpc.h>
 #include <open/instance.h>
 #include <open/intent.h>
 #include <poll.h>
 #include <service_registry.capnp.h>
 #include <signal.h>
+#include <span>
 #include <spawn.h>
 #include <string>
 #include <string_view>
@@ -49,6 +52,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -98,6 +102,9 @@
 //   AccessProbe pair             listens on loopback and starts itself to connect there, exiting
 //                                with its code
 //   AccessProbe lookup <name>    looks a name up; kRefused for EAI_FAIL, which a refusal gives
+//   AccessProbe tunnel <address,...> <prefix,...>
+//                                provides a tunnel with those addresses and routes, and reflects
+//                                what is sent into it: see probeTunnel
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe placement        opens the test plugin and checks that its reference to a name
 //                                only TestSuite defines is null here, though TestSuite may have
@@ -1217,6 +1224,116 @@ int probeNetwork(const char *action, int argc, char *argv[]) {
                                                               : kFailed;
 }
 
+// "a,b,c" as its addresses, each with a prefix length, its family's longest unless "/length"
+// follows.
+bool parsePrefixes(const std::string &list, std::vector<desktop::network::Prefix> &prefixes) {
+  for (size_t start = 0; start < list.size();) {
+    auto end = std::min(list.find(',', start), list.size());
+    auto item = list.substr(start, end - start);
+    start = end + 1;
+    auto slash = item.find('/');
+    auto host = item.substr(0, slash);
+    desktop::network::Prefix prefix;
+    prefix.address.ipv6 = host.find(':') != std::string::npos;
+    if (inet_pton(prefix.address.ipv6 ? AF_INET6 : AF_INET, host.c_str(),
+                  prefix.address.bytes.data()) != 1) {
+      return false;
+    }
+    prefix.length = (slash == std::string::npos)
+                        ? prefix.address.bits()
+                        : static_cast<unsigned>(atoi(item.c_str() + slash + 1));
+    prefixes.push_back(prefix);
+  }
+  return true;
+}
+
+// The address this program's datagrams to an IPv4 address leave from, or the errno for having no
+// way there.
+std::string sourceFor(const std::string &address) {
+  sockaddr_in endpoint{};
+  if (!ipv4Endpoint(address.c_str(), "9", endpoint)) {
+    return "invalid";
+  }
+  int sender = socket(AF_INET, SOCK_DGRAM, 0);
+  socklen_t length = sizeof(endpoint);
+  char text[INET_ADDRSTRLEN] = "";
+  std::string source;
+  if ((sender < 0) || connect(sender, reinterpret_cast<sockaddr *>(&endpoint), length) ||
+      getsockname(sender, reinterpret_cast<sockaddr *>(&endpoint), &length) ||
+      !inet_ntop(AF_INET, &endpoint.sin_addr, text, sizeof(text))) {
+    source = std::to_string(errno);
+  } else {
+    source = text;
+  }
+  close(sender);
+  return source;
+}
+
+// Provides a tunnel whose far end is this machine: each packet goes back with its source and
+// destination addresses exchanged, which leaves every checksum right. A connection to an address in
+// the tunnel then arrives at the same port of the tunnel's own address, from the address it was
+// made to, so a program can talk to itself through the tunnel and the whole stack.
+//
+// Prints the interface's name on a line once it is there, then answers each line it is given with
+// one of its own, until there are no more: `source <address>`, with the address its own datagrams
+// to <address> leave from, and `routes <prefix,...>`, which changes the routes, with an errno.
+int probeTunnel(const std::string &addresses, const std::string &routes) {
+  using namespace desktop;
+  std::vector<network::Prefix> own;
+  network::TunnelConfiguration configuration;
+  if (!parsePrefixes(addresses, own) || !parsePrefixes(routes, configuration.routes)) {
+    return kFailed;
+  }
+  for (const auto &address : own) {
+    configuration.addresses.push_back(address.address);
+  }
+
+  network::TunnelProvider tunnel;
+  if (auto error = tunnel.open()) {
+    return (error == EACCES) ? kRefused : kFailed;
+  }
+  if (tunnel.configure(configuration)) {
+    return kFailed;
+  }
+
+  std::atomic<bool> ending{false};
+  std::thread reflecting([&] {
+    std::vector<uint8_t> packet(network::kTunnelMaxMtu);
+    while (!ending) {
+      size_t length = 0;
+      if (tunnel.receive(packet, length, base::deadlineAfter(std::chrono::milliseconds(100)))) {
+        continue;
+      }
+      auto ipv6 = (packet[0] >> 4) == 6;
+      auto source = packet.begin() + (ipv6 ? 8 : 12);
+      auto size = ipv6 ? 16 : 4;
+      std::swap_ranges(source, source + size, source + size);
+      (void)tunnel.send(std::span(packet).first(length));
+    }
+  });
+
+  printf("%s\n", tunnel.name().c_str());
+  fflush(stdout);
+  char line[4096];
+  while (fgets(line, sizeof(line), stdin)) {
+    std::string_view command = line;
+    command = command.substr(0, command.find('\n'));
+    if (command.starts_with("source ")) {
+      printf("%s\n", sourceFor(std::string(command.substr(7))).c_str());
+    } else if (command.starts_with("routes ")) {
+      configuration.routes.clear();
+      auto parsed = parsePrefixes(std::string(command.substr(7)), configuration.routes);
+      printf("%d\n", parsed ? tunnel.configure(configuration) : EINVAL);
+    } else {
+      printf("unknown\n");
+    }
+    fflush(stdout);
+  }
+  ending = true;
+  reflecting.join();
+  return kAllowed;
+}
+
 // See `AccessProbe agent` above and services/keys.md#the-ssh-agent-protocol.
 int probeAgent(const char *name) {
   int connection = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1561,6 +1678,9 @@ int main(int argc, char *argv[], char *[]) {
       ((argc == 2) && !strcmp(argv[1], "pair"))) {
     return probeNetwork(argv[1], argc, argv);
   }
+  if ((argc == 4) && !strcmp(argv[1], "tunnel")) {
+    return probeTunnel(argv[2], argv[3]);
+  }
   if ((argc == 2) && (!strcmp(argv[1], "partition") || !strcmp(argv[1], "entries"))) {
     desktop::base::Executor executor;
     if (!executor.valid()) {
@@ -1597,7 +1717,8 @@ int main(int argc, char *argv[], char *[]) {
             "intent <url> [<file>...] | (no arguments, opened for files) | "
             "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
             "reach|connect|send <address> <port> | "
-            "listen <address> | pair | lookup <name> | agent <key> | "
+            "listen <address> | pair | lookup <name> | tunnel <address,...> <prefix,...> | "
+            "agent <key> | "
             "password <host> | keys wireless | secret <name> [<file>] | kill <id>|collected\n");
     return kFailed;
   }

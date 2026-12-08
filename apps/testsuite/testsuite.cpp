@@ -35074,6 +35074,7 @@ static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
 int useNetworkReach();
+int useTunnel();
 int useTemporaryFiles();
 int useSymbolicLinks(const std::string &dataRoot);
 int usePermissions(const std::string &dataRoot, const std::string &bootRoot);
@@ -36001,6 +36002,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNetworkReach", useNetworkReach)) {
+    return result;
+  }
+
+  if (auto result = runTest("useTunnel", useTunnel)) {
     return result;
   }
 

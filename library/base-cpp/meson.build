@@ -32,6 +32,7 @@ foreach build, options : library_builds
       'pathwatch.cpp',
       'spawn.cpp',
       'stats.cpp',
+      'tunnel.cpp',
       'power.cpp',
       'registry.cpp',
       'localsockets.cpp',

@@ -54,13 +54,20 @@
 #define LWIP_HOOK_DHCP_PARSE_OPTION(netif, dhcp, state, msg, type, option, length, pbuf, offset)   \
   desktopDhcpOption(netif, type, option, length, pbuf, offset)
 
-// lwIP routes off-link IPv6 traffic to the first router it knows; the service prefers a wired
-// interface's routers to a wireless one's, as it does for IPv4's default interface.
+// lwIP routes off-link IPv6 traffic to the first router it knows; the service looks for a tunnel
+// first, and prefers a wired interface's routers to a wireless one's, as it does for IPv4's default
+// interface.
 #define LWIP_HOOK_IP6_ROUTE(source, destination) desktopIp6Route(source, destination)
 
 // lwIP sends IPv4 to the first interface whose subnet holds the destination; the service prefers a
-// wired one when two share it, and keeps traffic from an address on that address's interface.
+// wired one when two share it, keeps traffic from an address on that address's interface, and has
+// routes into tunnels, which lwIP has no notion of.
 #define LWIP_HOOK_IP4_ROUTE_SRC(source, destination) desktopIp4Route(source, destination)
+
+// A tunnel's address is reached only through the tunnel, and from this machine; lwIP takes a packet
+// for any of the machine's addresses from any interface.
+#define LWIP_HOOK_IP4_INPUT(packet, input) desktopIp4Input(packet, input)
+#define LWIP_HOOK_IP6_INPUT(packet, input) desktopIp6Input(packet, input)
 
 // Counts segments that arrive out of order, for Network.counters.
 #define LWIP_HOOK_TCP_INPACKET_PCB(pcb, header, optionLength, firstLength, second, packet)         \

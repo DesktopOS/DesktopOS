@@ -19,6 +19,7 @@
     "stats",
     "network:internet",
     "network:local",
+    "network:tunnel",
     "keys:ssh",
     "keys:password",
     "keys:ntlm",

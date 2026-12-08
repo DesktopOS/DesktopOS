@@ -822,7 +822,7 @@ what `join` takes.
 It then checks wired and wireless together: off-link traffic of both families stays
 on the wired interface while the radio is joined, moves to the radio when the wired
 interface is disabled, and comes back with it (see
-[Routing](../services/network.md#the-network-service)). The uplink has an IPv6
+[Routing](../services/network.md#routing)). The uplink has an IPv6
 prefix of its own, `fec1::/64`, for this. Hidden and open networks and roaming are
 checked through the [wireless service](#the-wireless-service).
 

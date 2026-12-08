@@ -6,12 +6,14 @@
  *   Network service
  *   Desktop Network Service
  **********************************************************/
+#include "addresses.h"
 #include "clock.h"
 #include "interface.h"
 #include "resolver.h"
 #include "socket.h"
 #include "stack.h"
 #include "timeouts.h"
+#include "tunnel.h"
 
 #include <algorithm>
 #include <base/channel.h>
@@ -193,7 +195,7 @@ public:
     return servers;
   }
 
-  // The interface an lwIP netif belongs to, or null for loopback.
+  // The interface an lwIP netif belongs to, or null for loopback and tunnels.
   const Interface *of(const netif *netif) const {
     for (const auto &interface : interfaces_) {
       if (interface->added() && &interface->lwip() == netif) {
@@ -338,10 +340,11 @@ private:
 // services/network.md#reach.
 class NetworkService : public rpc::Network::Service {
 public:
-  NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver,
-                 Clock &clock, std::shared_ptr<const Reach> reach, Socket::Payer payer)
-      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver),
-        clock_(clock), reach_(std::move(reach)), payer_(std::move(payer)) {}
+  NetworkService(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Sockets &sockets,
+                 Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
+                 Socket::Payer payer)
+      : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), sockets_(sockets),
+        resolver_(resolver), clock_(clock), reach_(std::move(reach)), payer_(std::move(payer)) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     auto since = context.params().getSince();
@@ -384,7 +387,8 @@ public:
       co_return;
     }
 
-    if (auto destination = destinationOf(address); !reaches(*reach_, destination)) {
+    if (auto destination = destinationOf(address, *reach_, *IP4_ADDR_ANY);
+        !reaches(*reach_, destination)) {
       char text[IPADDR_STRLEN_MAX];
       base::logWarning("%s may not reach %s: it was not given %s.", reach_->application.c_str(),
                        ipaddr_ntoa_r(&address, text, sizeof(text)), scopeFor(destination));
@@ -393,7 +397,8 @@ public:
     }
 
     uint64_t roundTrip = 0;
-    auto status = co_await stack_.echo(address, uint64_t{milliseconds} * 1000, roundTrip);
+    auto status = co_await stack_.echo(address, uint64_t{milliseconds} * 1000,
+                                       providesTunnel(*reach_), roundTrip);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -404,17 +409,22 @@ public:
   }
 
   base::rpc::Handled counters(CountersContext context) override {
-    std::vector<const Interface *> live;
+    std::vector<std::pair<std::string, const Interface::Counters *>> live;
     for (const auto &interface : interfaces_.all()) {
       if (interface->added()) {
-        live.push_back(interface.get());
+        live.emplace_back(interface->name(), &interface->counters());
+      }
+    }
+    for (const auto &tunnel : tunnels_.all()) {
+      if (tunnel->added()) {
+        live.emplace_back(tunnel->name(), &tunnel->counters());
       }
     }
 
     auto interfaces = context.results().initInterfaces(static_cast<unsigned>(live.size()));
     for (unsigned index = 0; index < interfaces.size(); ++index) {
-      const auto &counted = live[index]->counters();
-      interfaces[index].setName(live[index]->name());
+      const auto &counted = *live[index].second;
+      interfaces[index].setName(live[index].first);
       interfaces[index].setReceivedFrames(counted.receivedFrames);
       interfaces[index].setReceivedBytes(counted.receivedBytes);
       interfaces[index].setReceiveDrops(counted.receiveDrops);
@@ -542,6 +552,20 @@ public:
     context.reply();
   }
 
+  base::rpc::Handled tunnel(TunnelContext context) override {
+    Handed handed;
+    if (auto error = tunnels_.open(reach_, payer_, handed)) {
+      context.fail(static_cast<SystemCallError>(error));
+      co_return;
+    }
+
+    // As for a socket, handles that are not delivered close, which ends the tunnel.
+    context.handles.tunnel = std::move(handed.channel);
+    context.handles.pages = std::move(handed.pages);
+    context.handles.event = std::move(handed.event);
+    context.reply();
+  }
+
   static void disconnected(void *state) {
     auto &service = *static_cast<NetworkService *>(state);
     service.ended = true;
@@ -599,7 +623,8 @@ private:
     for (size_t index = 0; index < netifs.size(); ++index) {
       auto *netif = netifs[index];
       auto *interface = interfaces_.of(netif);
-      auto name = interface ? interface->name() : std::string("loopback");
+      auto *tunnel = tunnelOf(netif);
+      auto name = interface ? interface->name() : tunnel ? tunnel->name() : std::string("loopback");
       auto entry = interfaces[static_cast<unsigned>(index)];
       entry.setName(name);
       entry.setIndex(netif_get_index(netif));
@@ -612,10 +637,28 @@ private:
 
       std::vector<Assigned> assigned;
 
-      // IPv4: the address, its subnet, and the gateway when this is the default interface. That
-      // is all lwIP routes by.
+      // A tunnel's addresses are on no subnet, so its routes are the ones its provider gave it.
+      if (tunnel) {
+        for (const auto &route : tunnels_.routes().all()) {
+          if (route.tunnel == tunnel) {
+            Routed routed{};
+            routed.destination = lwipAddress(route.prefix.address);
+            routed.prefixLength = route.prefix.length;
+            routed.direct = true;
+            routed.interface = name;
+            routes.push_back(routed);
+          }
+        }
+      }
+
+      // IPv4: the address, and for a device its subnet, and the gateway when it is the default
+      // interface.
       auto address = *netif_ip4_addr(netif);
-      if (!ip4_addr_isany_val(address)) {
+      if (tunnel && !ip4_addr_isany_val(address)) {
+        ip_addr_t full;
+        ip_addr_copy_from_ip4(full, address);
+        assigned.push_back({full, 32, ::Network::Origin::TUNNEL});
+      } else if (!ip4_addr_isany_val(address)) {
         auto length = prefixLength(*netif_ip4_netmask(netif));
         ip_addr_t full;
         ip_addr_copy_from_ip4(full, address);
@@ -653,8 +696,9 @@ private:
         ip_addr_copy_from_ip6_packed(full, *netif_ip6_addr(netif, slot));
         auto linkLocal = ip6_addr_islinklocal(netif_ip6_addr(netif, slot));
         auto loopback = ip6_addr_isloopback(netif_ip6_addr(netif, slot));
-        assigned.push_back({full, loopback ? 128u : 64u,
+        assigned.push_back({full, (loopback || tunnel) ? 128u : 64u,
                             loopback    ? ::Network::Origin::LOOPBACK
+                            : tunnel    ? ::Network::Origin::TUNNEL
                             : linkLocal ? ::Network::Origin::LINK_LOCAL
                                         : ::Network::Origin::AUTOCONFIGURED});
       }
@@ -717,6 +761,7 @@ private:
 
   Stack &stack_;
   Interfaces &interfaces_;
+  Tunnels &tunnels_;
   Sockets &sockets_;
   Resolver &resolver_;
   Clock &clock_;
@@ -789,10 +834,10 @@ base::Task followNetwork(Stack &stack, Clock &clock) {
 
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver,
-                         Clock &clock)
-      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver),
-        clock_(clock) {}
+  ProviderImplementation(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Sockets &sockets,
+                         Resolver &resolver, Clock &clock)
+      : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), sockets_(sockets),
+        resolver_(resolver), clock_(clock) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     // Callers that have gone, with no call still being answered.
@@ -805,14 +850,16 @@ public:
     auto reach = std::make_shared<Reach>();
     reach->application = parameters.getApplication().cStr();
     reach->sandbox = parameters.getSandbox().cStr();
+    reach->session = parameters.getSession();
     for (auto scope : parameters.getScopes()) {
       reach->internet = reach->internet || (scope == "internet");
       reach->local = reach->local || (scope == "local");
+      reach->tunnel = reach->tunnel || (scope == "tunnel");
     }
 
     base::Process payer = context.paramHandles.payer.take();
     auto caller = std::make_unique<Caller>(
-        stack_, interfaces_, sockets_, resolver_, clock_, std::move(reach),
+        stack_, interfaces_, tunnels_, sockets_, resolver_, clock_, std::move(reach),
         payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr);
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), context.paramHandles.client.take(), caller->service);
@@ -826,16 +873,18 @@ public:
 
 private:
   struct Caller {
-    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver, Clock &clock,
-           std::shared_ptr<const Reach> reach, Socket::Payer payer)
-        : service(stack, interfaces, sockets, resolver, clock, std::move(reach), std::move(payer)) {
-    }
+    Caller(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Sockets &sockets,
+           Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
+           Socket::Payer payer)
+        : service(stack, interfaces, tunnels, sockets, resolver, clock, std::move(reach),
+                  std::move(payer)) {}
     NetworkService service;
     std::unique_ptr<rpc::Network::Server> server;
   };
 
   Stack &stack_;
   Interfaces &interfaces_;
+  Tunnels &tunnels_;
   Sockets &sockets_;
   Resolver &resolver_;
   Clock &clock_;
@@ -862,11 +911,12 @@ int main(int, char *[], char *[]) {
   try {
     network::Stack stack(executor);
     network::Interfaces interfaces(stack);
+    network::Tunnels tunnels(stack);
     network::Sockets sockets(stack);
     network::Resolver resolver(stack, [&interfaces] { return interfaces.dnsServers(); });
     network::Clock clock(stack, resolver);
     network::TimeSettings timeSettings(executor, clock);
-    network::ProviderImplementation provided(stack, interfaces, sockets, resolver, clock);
+    network::ProviderImplementation provided(stack, interfaces, tunnels, sockets, resolver, clock);
     rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(interfaces.follow());

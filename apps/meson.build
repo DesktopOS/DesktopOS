@@ -287,6 +287,7 @@ program_sources += {
     'testsuite/launch.cpp',
     'testsuite/views.cpp',
     'testsuite/reach.cpp',
+    'testsuite/tunnel.cpp',
     'testsuite/opening.cpp',
     'testsuite/fuzzing.cpp',
     'testsuite/automation.cpp',

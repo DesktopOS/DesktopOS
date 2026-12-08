@@ -1351,6 +1351,8 @@ program_sources += {
     'network/clock.cpp',
     'network/socket.cpp',
     'network/reach.cpp',
+    'network/routes.cpp',
+    'network/tunnel.cpp',
     'network/acknowledgments.cpp',
   ),
 }
@@ -1368,9 +1370,17 @@ network_reach_test = executable(
   'network-reach-test',
   files('network/reach_test.cpp', 'network/reach.cpp'),
   native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
 )
 test('network reach', network_reach_test)
+
+network_routes_test = executable(
+  'network-routes-test',
+  files('network/routes_test.cpp', 'network/routes.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('network routes', network_routes_test)
 
 network_acknowledgments_test = executable(
   'network-acknowledgments-test',

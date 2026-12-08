@@ -25,6 +25,9 @@ network service                        lwIP, one executor thread
 drivers: wired Ethernet and Wi-Fi, both through the ethernet class
 ```
 
+A [tunnel](#tunnels) is an interface with a program in the driver's place, which exchanges IP packets
+with the service over a `Tunnel` channel and shared rings.
+
 Three boundaries carry the design:
 
 1. **The `ethernet` device class.** A driver moves Ethernet II frames and reports
@@ -85,21 +88,6 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   most three, until their lifetime ends or the link goes down. The service reads
   them from advertisements itself, since lwIP's RDNSS support only feeds its own
   resolver.
-- **Routing.** lwIP routes IPv4 to each interface's subnet, then through one
-  default interface. The service chooses it among interfaces whose link is up and
-  that have an address: one with a gateway before one without, then a wired one
-  before a wireless one (by the device's `medium`), then the first. When two
-  interfaces share the destination's subnet, as a laptop's cable and radio on one
-  home network do, `LWIP_HOOK_IP4_ROUTE_SRC` picks the wired one for traffic from
-  no particular address; traffic from an address leaves through that address's
-  interface. IPv6 goes to the interface whose addresses' or advertised on-link
-  prefixes hold the destination, then to a router advertised on the
-  interface the same preference chooses among those with a router and an address
-  beyond link-local, through lwIP's `LWIP_HOOK_IP6_ROUTE`; a packet whose source
-  address is set leaves through that address's interface. So a laptop on a cable
-  sends through it while its radio stays joined, and moves to the radio when the
-  cable's link goes down. `configuration` lists the IPv4 default route and the IPv6
-  routers of the chosen interface only, since only those carry traffic.
 - **DNS servers.** Recorded per interface from DHCP's option 6 through lwIP's
   option hook and from router advertisements, DHCP's first, or taken from the
   settings in place of both. DHCP's apply while a lease is held, and are taken
@@ -161,6 +149,106 @@ loopback, and through the host echo server when a network is attached) and `sysc
 on real hardware, `net connect` is the hand check for TCP. `useEthernet` disables its
 interface in these settings to test the driver directly; see
 [Ethernet devices](../drivers/ethernet.md#testing).
+
+## Routing
+
+A packet leaves through the first of these that applies:
+
+1. **This machine.** A destination that is one of the machine's own addresses loops back on the
+   interface that has it, whatever the packet's source.
+2. **The source.** A packet whose source address is set leaves through the interface that has that
+   address: one from a tunnel's address goes into that tunnel, and one from any other address into
+   none. A connected TCP socket's packets always have one, so a connection stays on the interface it
+   started on.
+3. **The subnets the machine is on.** For IPv4, those of the device interfaces' addresses; when two
+   share the destination's, as a laptop's cable and radio on one home network do, the wired one. For
+   IPv6, the `/64` of each address and the prefixes routers advertise as on-link.
+4. **Tunnels.** The longest prefix that holds the destination among all the [tunnels'](#tunnels)
+   routes, and of the same prefix in two tunnels, the one whose tunnel had it first. No route
+   carries a loopback, link-local, multicast or broadcast destination.
+5. **The default interface.** For IPv4, chosen among device interfaces whose link is up and that have
+   an address: one with a gateway before one without, then a wired one before a wireless one (by the
+   device's `medium`), then the first. For IPv6, a router advertised on the interface the same
+   preference chooses among those with a router and an address beyond link-local.
+
+So a laptop on a cable sends through it while its radio stays joined, and moves to the radio when the
+cable's link goes down, and no tunnel takes over a printer or a file server on the local network. A
+tunnel carries the machine's internet traffic only when its provider gives it a route for everything.
+
+lwIP itself knows subnets and one default interface. The rest is in the hooks it calls for each packet,
+`desktopIp4Route` and `desktopIp6Route` in [interface.cpp](network/interface.cpp), and the tunnels'
+routes are in a table of the service's own ([routes.cpp](network/routes.cpp)). `configuration` lists
+the subnets, every tunnel's routes, and the IPv4 default route and IPv6 routers of the chosen
+interfaces only, since only those carry traffic.
+
+The host test ([routes_test.cpp](network/routes_test.cpp)) checks the table, and
+[`useTunnel`](#tunnels) the order.
+
+## Tunnels
+
+A tunnel is an interface whose other end is a program, its provider: what the machine sends to the
+tunnel's routes is the provider's to deliver, encrypted to a peer for a VPN, and what the provider
+gives back arrives as if from a network. A program provides one through `TunnelProvider` in
+[network/tunnel.h](../user-include/network/tunnel.h), which ships in the SDK, and needs the scope
+`network:tunnel`. Only programs of the system image can have that scope: no bundle may declare it, and
+full access does not carry it.
+
+- **Configuration.** The provider gives the tunnel an MTU, at most one address of each family, and
+  routes, all replaced together by each `Tunnel.configure`. An address that stays the same keeps its
+  connections. The interface appears with the first address, as `tunnel/0` or the next free number,
+  goes when the provider gives it none, and goes for good when the provider closes the tunnel or ends;
+  connections on its address fail then. A tunnel has no hardware address, no gateway and no DHCP, its
+  addresses are on no subnet, and `configuration` gives them the origin `tunnel`. The service allows
+  eight tunnels, and 512 routes among them, so that `configuration` fits in one reply.
+- **Packets.** The service and the provider share two rings of IP packets, 1 MiB each way, with no link
+  header, and an event pair that says when there are packets or room. The pages are charged to the
+  provider, as a socket's are to its client. The service keeps its own indices and copies each packet
+  out before it looks at it, so a provider that writes nonsense breaks only its own tunnel.
+- **A full ring.** A packet with no room in the ring is refused as a device with no transmit buffer
+  refuses a frame: TCP keeps it and sends again once the provider has emptied half the ring, and
+  anything else is lost.
+- **Other traffic comes first.** The service gives lwIP at most 64 of a tunnel's packets before it
+  looks at what else has arrived, so a busy tunnel does not hold up a device's frames for longer than
+  that. An interface whose traffic stays out of the tunnel does no work for it beyond the hooks' checks.
+- **Providers stay outside.** No tunnel's routes apply to what a provider's own sockets send, or to the
+  echoes it asks for, so the packets it sends to its peers leave by the machine's other interfaces even
+  when the tunnel carries everything, and two providers cannot pass a packet between them without end.
+  The service knows a provider by the session the Loader gives with every connection a running program
+  makes, so a program the provider starts is not covered. A socket bound to a tunnel's address sends
+  into that tunnel whoever owns it.
+- **What a provider may send.** The service drops a packet that is not for the tunnel's own address, or
+  not from where the machine's reply would go into the same tunnel: a source beyond its routes, on a
+  subnet the machine is on, or the machine itself. An IPv6 packet with the hop limit of 255 that neighbor
+  discovery requires has it lowered, so nothing at the far end of a tunnel can pass for a neighbor or a
+  router. Dropped packets count in the interface's receive drops.
+- **What reaches a tunnel's address.** Only packets that came through the tunnel, and this machine. A
+  packet for it that arrives on another interface is dropped, so a host on the local network cannot
+  reach what listens at the address.
+
+**Limitations.**
+
+- A tunnel supplies no DNS servers. The service's [resolver](#name-resolution) asks the servers of the
+  device interfaces, for a provider's lookups too, and its questions follow the routes: with a tunnel
+  that carries everything, a question to a server off the local network goes into it, even one the
+  provider needs answered before the tunnel works.
+- A tunnel carries no multicast and no broadcast, and no packet is forwarded between interfaces.
+- A VPN whose provider would reach its peers through another tunnel does not work, since no provider's
+  traffic enters one.
+
+The suite's `useTunnel` ([apps/testsuite/tunnel.cpp](../apps/testsuite/tunnel.cpp)) has a copy of
+AccessProbe provide a tunnel and send back what it is given with the source and destination exchanged,
+so a connection to an address in the tunnel arrives at the machine's own address in it. It checks
+echoes, fragmented datagrams and 4 MiB each way over TCP, on IPv4 and IPv6, then the order of routes,
+[reach](#reach), the provider's own sockets, and that the tunnel ends with its provider. It also
+provides tunnels itself to check refused configurations, packets a provider may not send, a full ring
+and malformed ones. The drop of a packet that arrives for a tunnel's address on another interface is not
+tested.
+
+An idle tunnel costs other traffic nothing that could be measured. On 2026-12-08, on aarch64 QEMU with
+HVF, a temporary test in the suite alternated eight runs of three seconds with no tunnel and eight with
+an idle one of 200 routes. TCP from the host averaged 3,657 and 3,661 Mb/s, to the host 2,116 and 2,107
+Mb/s, and over loopback 12.21 and 12.14 Gb/s. Runs without a tunnel differed among themselves by up to
+1%, 3% and 4%.
 
 ## Sockets
 
@@ -404,7 +492,7 @@ its manifest declares ([declared use](../library/loader.md#declared-use)):
 | Destination | Needs |
 |---|---|
 | This machine: loopback, the unspecified address and every interface's own addresses | `network`, and the other end in the same sandbox |
-| The local network | `network:local` |
+| The local network, and the networks a tunnel has specific routes for | `network:local` |
 | Anywhere else: the internet | `network:internet` |
 
 `network` with no scope reaches only this machine, and reads the configuration, counters and time,
@@ -419,6 +507,12 @@ started from a terminal with full access reaches everything, as it would on anot
   printer with a global IPv6 address is local. An IPv4-mapped address, and one translated by NAT64
   (`64:ff9b::/96`), leads where its IPv4 address does. [reach.cpp](network/reach.cpp) classifies
   addresses, as the interfaces are when it is asked.
+- **Through a tunnel.** What a [tunnel](#tunnels) carries by a route for particular networks is local
+  too, whatever its address, since it is a network this machine has joined. What it carries by a route
+  shorter than `/8`, or `/16` for IPv6, is judged by its address alone, so the internet through an exit
+  node is still the internet. The tunnel's route counts only for traffic that goes through the tunnel:
+  not for a socket bound to another interface's address, nor for a provider's own sockets, nor for a
+  packet that arrived on another interface.
 - **Addresses, not names.** The address is checked when a stream connects or a connection is
   accepted, when a datagram socket connects, for each datagram sent or received, and for `echo`, so
   a public name that resolves to `192.168.1.1` gains nothing.
@@ -450,7 +544,8 @@ started from a terminal with full access reaches everything, as it would on anot
   that was on the internet becomes on-link; datagrams are.
 - A program with `network:local` and not `network:internet` cannot look names up, and there is no
   mDNS for it to use instead.
-- There are no VPN interfaces. Destinations routed through one will need to count as local.
+- A tunnel whose provider gives it the internet in pieces, each a specific route, makes the internet
+  local to every program while it lasts.
 
 The host test ([reach_test.cpp](network/reach_test.cpp)) checks the classification. The suite's
 `useNetworkReach` ([apps/testsuite/reach.cpp](../apps/testsuite/reach.cpp)) starts copies of
@@ -514,7 +609,8 @@ forward by that day to within five seconds of the time measured on the monotonic
 
 lwIP's known limits are throughput (it sends selective acknowledgements but
 retransmits without the peer's, and runs on one thread) and a simple routing
-model (subnet match, then the default interface). Keeping it behind the network
+model (subnet match, then the default interface), which the service extends
+through its hooks ([Routing](#routing)). Keeping it behind the network
 service and our own socket protocol means it can be replaced without touching
 drivers or applications if measurements call for it. Its own sockets layer
 (`LWIP_SOCKET`) is not used: sockets are implemented in the client's libc over
@@ -536,9 +632,7 @@ device. What lets it do so:
   may have changed, not only when the link drops.
 - **Several interfaces at once.** Interfaces are found dynamically and keyed by
   MAC, configuration is per interface, and wired is preferred to wireless (see
-  [Routing](#the-network-service)). lwIP's subnet-then-default model is enough for
-  that one preference; a routing table of the service's own waits for something
-  that needs per-destination routes.
+  [Routing](#routing)).
 - **Addresses come and go.** Sockets bound to an address that disappears fail
   rather than hang, and DNS servers are queried per lookup rather than written
   into a file.

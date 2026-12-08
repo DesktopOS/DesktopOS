@@ -71,6 +71,16 @@ int main() {
   expect("203.0.114.1", Destination::kInternet, here);
   expect("2001:db8:2::1", Destination::kInternet, here);
 
+  // What a tunnel's specific route carries is local, but for this machine, and for an IPv4 address
+  // written as an IPv6 one, which no tunnel carries.
+  auto tunneled = here;
+  tunneled.tunneled = true;
+  for (auto text : {"198.51.100.9", "2001:db8:5::9", "64:ff9b::198.51.100.9", "203.0.113.200"}) {
+    expect(text, Destination::kLocal, tunneled);
+  }
+  expect("203.0.113.7", Destination::kHost, tunneled);
+  expect("::ffff:198.51.100.9", Destination::kInternet, tunneled);
+
   // Only a loopback address may be bound without network:local.
   check(isLoopback(parse("127.0.0.1")) && isLoopback(parse("127.1.2.3")) &&
             isLoopback(parse("::1")),

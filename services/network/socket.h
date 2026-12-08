@@ -31,8 +31,14 @@ namespace desktop::network {
 
 class Sockets;
 
-// Where an address leads from here, as the interfaces are now. See services/network.md#reach.
-Destination destinationOf(const ip_addr_t &address);
+// Where `address` leads for the program `reach` describes, from `local`, which may be the
+// unspecified address or of the other family, as the interfaces and the tunnels' routes are now.
+// See services/network.md#reach.
+Destination destinationOf(const ip_addr_t &address, const Reach &reach, const ip_addr_t &local);
+
+// Where the packet lwIP is giving a callback came from: `address` is its source. By the interface
+// it arrived on, so a tunnel's route for `address` counts only for what came through that tunnel.
+Destination originOf(const ip_addr_t &address);
 
 // What a client is given for one socket: the far end of its channel, its pages and its end of the
 // event pair.
@@ -128,6 +134,9 @@ private:
   void close();
   void closeStream();
   void finish();
+
+  // Where `address` leads from this socket, which depends on the address it is bound to.
+  Destination destinationFrom(const ip_addr_t &address) const;
 
   // The endpoint a call names, in this socket's family. False if it is not one.
   bool endpoint(::Socket::Endpoint::Reader from, ip_addr_t &address, uint16_t &port) const;

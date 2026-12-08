@@ -12,23 +12,6 @@
 
 namespace desktop::network {
 namespace {
-// Whether the first `length` bits of `address` are `prefix`'s.
-bool within(const Address &address, const Address &prefix, unsigned length) {
-  if (address.ipv6 != prefix.ipv6 || length > (address.ipv6 ? 128u : 32u)) {
-    return false;
-  }
-  auto whole = length / 8;
-  if (!std::equal(address.bytes.begin(), address.bytes.begin() + whole, prefix.bytes.begin())) {
-    return false;
-  }
-  auto bits = length % 8;
-  if (!bits) {
-    return true;
-  }
-  auto mask = static_cast<uint8_t>(0xff << (8 - bits));
-  return (address.bytes[whole] & mask) == (prefix.bytes[whole] & mask);
-}
-
 Address ipv4(uint8_t a, uint8_t b = 0, uint8_t c = 0, uint8_t d = 0) {
   Address address;
   address.bytes[0] = a;
@@ -81,15 +64,19 @@ bool isLoopback(const Address &address) {
 Destination classify(const Address &address, const Surroundings &surroundings) {
   if (address.ipv6) {
     // An IPv4-mapped address, and one translated by NAT64 (RFC 6052), lead where their IPv4
-    // address does; through a translator, this machine's are the translator's network.
+    // address does; through a translator, this machine's are the translator's network. The route
+    // is the IPv6 address's, so it says nothing of where the IPv4 one leads.
     Address mapped = ipv6(0);
     mapped.bytes[10] = mapped.bytes[11] = 0xff;
-    if (within(address, mapped, 96)) {
-      return classify(embedded(address), surroundings);
-    }
-    if (within(address, ipv6(0x64, 0xff9b), 96)) {
-      auto through = classify(embedded(address), surroundings);
-      return (through == Destination::kHost) ? Destination::kLocal : through;
+    auto translated = Prefix{ipv6(0x64, 0xff9b), 96}.contains(address);
+    if (translated || Prefix{mapped, 96}.contains(address)) {
+      auto through = classify(embedded(address), {surroundings.own, surroundings.onLink});
+      if (!translated) {
+        return through;
+      }
+      if (through != Destination::kInternet) {
+        return Destination::kLocal;
+      }
     }
   }
 
@@ -107,16 +94,16 @@ Destination classify(const Address &address, const Surroundings &surroundings) {
     return Destination::kLocal;
   }
   for (const auto &range : kLocalRanges) {
-    if (within(address, range.address, range.length)) {
+    if (range.contains(address)) {
       return Destination::kLocal;
     }
   }
   for (const auto &prefix : surroundings.onLink) {
-    if (within(address, prefix.address, prefix.length)) {
+    if (prefix.contains(address)) {
       return Destination::kLocal;
     }
   }
-  return Destination::kInternet;
+  return surroundings.tunneled ? Destination::kLocal : Destination::kInternet;
 }
 
 bool reaches(const Reach &reach, Destination destination) {
