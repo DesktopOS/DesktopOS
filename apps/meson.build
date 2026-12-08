@@ -329,6 +329,8 @@ program_sources += {
     'testsuite/gpu.cpp',
     'testsuite/amdgpu.cpp',
     'testsuite/wallpaper.cpp',
+    'testsuite/screenshots.cpp',
+    'shell/screenshots.cpp',
     'testsuite/previews.cpp',
     'testsuite/lock.cpp',
     'testsuite/tpm.cpp',
@@ -1478,7 +1480,7 @@ capnp_schemas += {'baritem': 'library/bar/baritem.capnp'}
 # libautomation.so carries; see library/automation/README.md. Registered here for the same reason.
 capnp_schemas += {'automation': 'library/automation/automation.capnp'}
 
-program_sources += {'Shell': files('shell/main.cpp')}
+program_sources += {'Shell': files('shell/main.cpp', 'shell/screenshots.cpp')}
 program_libraries += {
   'Shell': [
     'settings',

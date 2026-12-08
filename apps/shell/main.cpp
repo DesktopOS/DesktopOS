@@ -1,19 +1,25 @@
+#include "../../library/window/color.h"
 #include "hints.h"
 #include "model.h"
+#include "screenshots.h"
 #include <algorithm>
 #include <applications/catalog.h>
 #include <automation/automation.h>
 #include <bar/wire.h>
 #include <baritem.rpc.h>
+#include <base/delivery.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/system.h>
 #include <base/timer.h>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <dirent.h>
 #include <drawing/icons.h>
@@ -33,6 +39,7 @@
 #include <settings/watcher.h>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <ui/control.h>
 #include <ui/host.h>
 #include <ui/launcher/panel.h>
@@ -213,6 +220,7 @@ public:
     findInstalled();
     findSettings();
     followPanel();
+    followScreenshots();
     followRegion();
     rebuildApps();
     noticeTimer_ = base::Timer::create();
@@ -285,8 +293,9 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's events for the panel: Super+Space, Super held alone, and Super+J. Whatever
-    // reaches a bar first makes it the one the surfaces it opens hang from.
+    // The compositor's events for the panel: Super+Space, Super+Shift+V, Super held alone, Super+J
+    // and the screenshots' keys. Whatever reaches a bar first makes it the one the surfaces it
+    // opens hang from.
     options.intercept = [this, which](const window::Event &event) {
       activeOutput_ = which;
       if (event.kind == window::Input::kLauncher) {
@@ -307,6 +316,18 @@ private:
       }
       if (event.kind == window::Input::kGuideEnd) {
         hideGuide();
+        return true;
+      }
+      if (event.kind == window::Input::kScreenshotScreen) {
+        executor_.spawn(takeScreenshot(::ScreenshotSubject::SCREEN));
+        return true;
+      }
+      if (event.kind == window::Input::kScreenshotWindow) {
+        executor_.spawn(takeScreenshot(::ScreenshotSubject::WINDOW));
+        return true;
+      }
+      if (event.kind == window::Input::kScreenshotSelection) {
+        executor_.spawn(takeScreenshot(::ScreenshotSubject::SELECTION));
         return true;
       }
       return false;
@@ -898,6 +919,85 @@ private:
     base::logError("Sleeping failed (%ld).", static_cast<long>(error));
     status_ = (error == SystemCallError::kNoCall) ? "This machine cannot sleep" : "Could not sleep";
     invalidate();
+  }
+
+  // Super+Alt+1, 2 and 3: the picture the compositor gives, saved as a PNG on a thread of its own,
+  // since compressing one takes a while. See apps/shell/README.md#screenshots.
+  base::Task takeScreenshot(::ScreenshotSubject subject) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto request = compositorClient_->screenshotRequest();
+    request.setSubject(subject);
+    auto answered = co_await request.send();
+    if (!running_) {
+      co_return;
+    }
+    auto status = answered.status();
+    // A person who thought better of a selection, or is drawing one already, need not be told.
+    if (status == SystemCallError::kInterrupted || status == SystemCallError::kBusy) {
+      co_return;
+    }
+    if (!answered.ok()) {
+      if (status != SystemCallError::kNotFound) {
+        base::logError("A screenshot could not be taken (%ld).", static_cast<long>(status));
+      }
+      status_ = status == SystemCallError::kNotFound ? "No window to take a screenshot of"
+                                                     : "Could not take the screenshot";
+      invalidate();
+      co_return;
+    }
+
+    // Named for when it was taken rather than when it was written.
+    auto now = std::time(nullptr);
+    std::tm when{};
+    (void)localtime_r(&now, &when);
+    auto results = answered.results();
+    screenshots::Picture picture{answered.handles.pages.take(), results.getWidth(),
+                                 results.getHeight(), results.getStride(),
+                                 window::primariesOf(results.getColor())};
+    const auto *home = std::getenv("HOME");
+    base::Delivery<screenshots::Saved> delivery(executor_);
+    std::thread writer(
+        [picture = std::move(picture),
+         folder = screenshots::folderOf(screenshotFolder_, home ? home : ""), when,
+         sender = delivery.sender()] { sender(screenshots::save(picture, folder, when)); });
+    auto saved = co_await delivery;
+    writer.join();
+    if (!running_) {
+      co_return;
+    }
+    if (!saved || saved->error) {
+      base::logError("A screenshot could not be saved: %s.",
+                     std::strerror(saved ? saved->error : EIO));
+      status_ = "Could not save the screenshot";
+      invalidate();
+      co_return;
+    }
+    base::logInfo("Saved %s.", saved->path.c_str());
+    notify(kScreenshotNotice);
+  }
+
+  // The notification that a screenshot was saved, which `notice_` names as it names an item's.
+  static constexpr const char *kScreenshotNotice = "screenshot";
+
+  ui::Popup screenshotPopup() {
+    auto content = ui::row(
+        "notice",
+        {ui::icon("glyph", ui::Icon::File, "Screenshot"), ui::label("text", "Screenshot saved")},
+        {.gap = 10});
+    auto popup =
+        ui::hud("notice", std::move(content), kNoticeWidth, 22 + fonts_.growth() + 2 * kPadding,
+                ui::HudPlace::Notification, {model_.lifetime.token(), [this] {
+                                               notice_.reset();
+                                               invalidate();
+                                             }});
+    popup.title = "Screenshot";
+    popup.padding = kPadding;
+    popup.colors = surfaceColors_;
+    popup.interactive = false;
+    return popup;
   }
 
   // The notification an item's announcement shows, as a key's change of a level does: its notice,
@@ -2108,6 +2208,36 @@ private:
         });
   }
 
+  // Where screenshots go, from system.screenshots, followed likewise.
+  static constexpr const char *kScreenshotsDomain = "system.screenshots";
+  static constexpr const char *kFolder = "folder";
+
+  void followScreenshots() {
+    settings::Diagnostic error;
+    screenshots_ = settings::domain::open({}, kScreenshotsDomain, error);
+    if (!error.message.empty()) {
+      base::logError("The %s settings were not usable (%s); using their defaults.",
+                     kScreenshotsDomain, error.format().c_str());
+    }
+    if (!screenshots_) {
+      return;
+    }
+    readScreenshotFolder();
+    screenshots_->subscribe(kFolder, [this](std::string_view, const settings::Value *,
+                                            const settings::Value *) { readScreenshotFolder(); });
+    screenshotsWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *screenshots_, settings::Roots{}, kScreenshotsDomain,
+        [](const settings::Diagnostic &error) {
+          base::logError("The %s settings were not applied: %s.", kScreenshotsDomain,
+                         error.format().c_str());
+        });
+  }
+
+  void readScreenshotFolder() {
+    const auto *value = screenshots_->get(kFolder);
+    screenshotFolder_ = value && value->isString() ? value->asString() : std::string();
+  }
+
   void readPinned() {
     pinned_.clear();
     const auto *value = panel_ ? panel_->get(kQuickLaunch) : nullptr;
@@ -2469,6 +2599,8 @@ private:
     if (notice_ && noticeOutput_ == output) {
       if (auto *item = itemOf(*notice_)) {
         bar.popups.push_back(noticePopup(*item));
+      } else if (*notice_ == kScreenshotNotice) {
+        bar.popups.push_back(screenshotPopup());
       }
     }
     if (guide_ && !launcherOpen_ && guideOutput_ == output) {
@@ -2706,8 +2838,8 @@ private:
   std::string shownMenu_;
   FormState form_;
 
-  // The item whose notification is showing, if any, until when, and whether a task is waiting to
-  // hide it.
+  // The item whose notification is showing, if any, or kScreenshotNotice, until when, and whether a
+  // task is waiting to hide it.
   std::optional<std::string> notice_;
   std::chrono::steady_clock::time_point noticeUntil_;
   bool noticing_ = false;
@@ -2781,6 +2913,11 @@ private:
   std::unique_ptr<settings::Store> panel_;
   std::unique_ptr<settings::Watcher> panelWatcher_;
   std::vector<std::string> pinned_;
+
+  // The system.screenshots settings, and the folder they name, empty for the default.
+  std::unique_ptr<settings::Store> screenshots_;
+  std::unique_ptr<settings::Watcher> screenshotsWatcher_;
+  std::string screenshotFolder_;
 
   // The system.region settings, followed for the clock.
   std::unique_ptr<locale::Follower> region_;

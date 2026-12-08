@@ -1,1 +1,1 @@
-{ "program": "Shell", "uses": ["windows:desktop", "windows:automate", "windows:clipboard", "power", "lock", "open:command", "bar.*"] }
+{ "program": "Shell", "uses": ["windows:desktop", "windows:automate", "windows:clipboard", "windows:screenshots", "power", "lock", "open:command", "bar.*"] }

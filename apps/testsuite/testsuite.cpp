@@ -35075,6 +35075,7 @@ int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
 int usePowerHolds();
 int useWallpaper();
+int useScreenshots();
 int usePreviews(std::string media);
 int useLargeReservations();
 int measureReservations();
@@ -36061,6 +36062,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useTrusted", useTrusted)) {
+    return result;
+  }
+  if (auto result = runTest("useScreenshots", useScreenshots)) {
     return result;
   }
   if (auto result = runTest("useLockedSession", useLockedSession)) {

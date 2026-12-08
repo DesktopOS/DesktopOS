@@ -228,6 +228,27 @@ dialog the item answers with opens. Its surface takes the pointer but not focus 
 what a person is typing stays where it was; pressing it focuses it, and focus leaving closes it.
 This was checked on the screen under QEMU with a crash on 2026-11-02.
 
+A saved [screenshot](#screenshots) shows a notice as well, as long as a level's.
+
+## Screenshots
+
+Super+Alt+1 saves a picture of the screen, Super+Alt+2 of the focused window, and Super+Alt+3 of a
+rectangle drawn with the pointer, which Escape or a click cancels. The compositor takes the picture
+([what is in one](../../services/windows.md#screenshots)), and the Shell, the only program with
+`windows:screenshots`, saves it and says so in a [notification](#notifications).
+
+Pictures go to `~/Screenshots`, which is made for the first, or to the folder the
+`system.screenshots.folder` setting names ([screenshots.json](screenshots.json)). Each is named for
+the local date and time it was taken, as `Screenshot 2026-12-08 14.32.05.png`, with a number after
+the time for another in the same second, so none replaces another. It is a PNG in the display's own
+space, which it names, with alpha only where a picture of a window has some. Compressing it takes a
+while, so a thread of its own does ([screenshots.cpp](screenshots.cpp)), and pictures taken one
+after another are each saved.
+
+The bar says when there is no window to take one of, when the screen cannot be pictured, and when
+the file cannot be written. The suite's `useScreenshots` checks the names, the folder and that a saved
+picture decodes to the one taken.
+
 ## Testing
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,

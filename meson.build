@@ -2319,6 +2319,7 @@ settings_schemas = {
   'system.power': files('services/power/settings.json')[0],
   'system.region': region_schema,
   'system.sandbox': files('apps/sandbox/profiles.json')[0],
+  'system.screenshots': files('apps/shell/screenshots.json')[0],
   'system.shares': files('services/smbfs/settings.json')[0],
   'system.time': files('services/time/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],

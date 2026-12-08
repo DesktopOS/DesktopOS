@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Screenshots",
+  "description": "Where pictures of the screen go.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "folder": {
+      "type": "string",
+      "title": "Folder",
+      "description": "The folder Super+Alt+1, 2 and 3 save to, where ~ is the home folder. It is made when the first is saved.",
+      "default": "~/Screenshots"
+    }
+  }
+}
