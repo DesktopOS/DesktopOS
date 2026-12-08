@@ -322,10 +322,13 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   lists them. A grant
   at or below one is dropped, and one above it, such as a profile's `/User`, holds everything but
   it: the directory holding it is served by Vfs, which leaves it out of listings and refuses to
-  walk to it or make it.
+  walk to it or make it. A [snapshot](storage.md#mounting-a-snapshot) of the user volume holds the
+  store as it was, so the same paths are missing from each one mounted, from the moment it is
+  (`snapshotStores` in [vfs.cpp](vfs/vfs.cpp)).
 - **The whole namespace is guarded too.** A program without a view, as a full-access terminal's
   programs, the desktop's applications declaring `"files": "all"` and the services are, sees
-  everything but the key store, which only a program declaring `vfs:keys` sees, and with
+  everything but the key store, in the user volume and in its mounted snapshots, which only a
+  program declaring `vfs:keys` sees, and with
   `/User/State/Policy` read only, which only one declaring `vfs:policy` writes (`kGuarded` and
   `view::guarded` in [view.h](../user-include/filesystem/view.h)). Only the key agent declares the
   one and the Policy service the other, with the test suite writing answers as a person would give

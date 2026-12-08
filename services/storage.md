@@ -899,7 +899,9 @@ mount is withdrawn. `Vfs.forget` therefore withdraws a mount of the snapshot fir
 volume's is, so files open on it fail with `kCanceled`; so does withdrawing the volume itself. The
 mount table lists a mounted snapshot with its name and the volume it is a snapshot of
 (`Mount.snapshot` and `snapshotOf` in [vfs.capnp](vfs/vfs.capnp)), with an identity of its own,
-the volume's with `@` and the name, which never names the user volume.
+the volume's with `@` and the name, which never names the user volume. A snapshot of the user
+volume is mounted without the key store, as `/User` is
+([file views](files.md#file-views)).
 
 ### Reverting
 

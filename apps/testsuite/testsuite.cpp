@@ -10668,6 +10668,46 @@ static int useKeyAgent() {
     }
     (void)unlink("/User/State/Policy/shell-probe");
   }
+
+  // Nor does the suite see the store in a mounted snapshot of the user volume, which holds the rest
+  // of what the volume did.
+  {
+    long code = 0;
+    int ignored = 0;
+    (void)runToybox({"snapshot", "forget", "/User", "suite-keys"}, code, ignored);
+    run({"snapshot", "take", "/User", "suite-keys"}, 0, nullptr);
+    auto said = run({"snapshot", "mount", "/User", "suite-keys"}, 0, "is mounted at /Volumes/");
+    auto start = said.find("/Volumes/");
+    auto end = said.rfind(".\n");
+    auto point = ((start != std::string::npos) && (end != std::string::npos) && (start < end))
+                     ? said.substr(start, end - start)
+                     : std::string("/Volumes/none");
+    auto listed = false;
+    auto state = false;
+    if (DIR *directory = opendir((point + "/State").c_str())) {
+      state = true;
+      while (auto *entry = readdir(directory)) {
+        listed = listed || !strcasecmp(entry->d_name, "KeyAgent");
+      }
+      closedir(directory);
+    }
+    if (!state || access((point + "/Home").c_str(), F_OK)) {
+      desktop::base::logError("The user volume's snapshot at %s does not hold what it did.",
+                              point.c_str());
+      ++failures;
+    }
+    if ((access((point + "/State/KeyAgent/Keys.json").c_str(), F_OK) == 0) || (errno != ENOENT) ||
+        listed) {
+      desktop::base::logError("The key store was seen in a snapshot of the user volume.");
+      ++failures;
+    }
+    run({"snapshot", "forget", "/User", "suite-keys"}, 0, nullptr);
+    if (access(point.c_str(), F_OK) == 0) {
+      desktop::base::logError("The forgotten snapshot stayed mounted at %s.", point.c_str());
+      ++failures;
+    }
+  }
+
   // Git's helper, as Git starts it: the login on its standard input, the answer on its output.
   {
     int request[2] = {-1, -1}, answer[2] = {-1, -1};

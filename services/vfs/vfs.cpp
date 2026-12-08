@@ -709,9 +709,10 @@ public:
   // the whole namespace with the system's guarded paths taken out (view::guarded), is a person's
   // or the system's rather than a confined one, so nothing else is protected in it. Then, unless
   // the connection `boots`, holding vfs:boot, the boot partitions mounted now are made read only
-  // (view::guardMounts), which refreshViews applies again as they come and go. See
-  // services/files.md#file-views.
-  filesystem::FileView prepare(filesystem::FileView view, bool whole, bool boots) const {
+  // (view::guardMounts), and unless it is whole and the connection has the `keys`, holding
+  // vfs:keys, the key store is taken out of the user volume's mounted snapshots. refreshViews
+  // applies both again as those mounts come and go. See services/files.md#file-views.
+  filesystem::FileView prepare(filesystem::FileView view, bool whole, bool boots, bool keys) const {
     for (auto &grant : view.grants) {
       grant.path = resolve(grant.path);
     }
@@ -721,7 +722,26 @@ public:
     if (!boots) {
       view = filesystem::view::guardMounts(std::move(view), bootMounts());
     }
+    if (!whole || !keys) {
+      view = filesystem::view::hide(std::move(view), snapshotStores());
+    }
     return filesystem::view::canonical(std::move(view));
+  }
+
+  // Where the key store is in each snapshot of the user volume mounted now.
+  std::vector<std::string> snapshotStores() const {
+    std::vector<std::string> stores;
+    if (!volumes_ || userSource_.empty()) {
+      return stores;
+    }
+    for (const auto &point : volumes_->points()) {
+      if (point.active && (point.of == userSource_)) {
+        auto hidden =
+            filesystem::view::hiddenAt(std::string("/") + kVolumesMount + "/" + point.name);
+        stores.insert(stores.end(), hidden.begin(), hidden.end());
+      }
+    }
+    return stores;
   }
 
   // Where the boot partitions are mounted now. See services/files.md#boot-partitions.
@@ -740,9 +760,10 @@ public:
     return mounts;
   }
 
-  // The connections served a view, whose views follow the boot partitions mounted: each enrolls as
-  // it is made and leaves as it goes. refreshViews prepares each again, at once, so a boot
-  // partition is read only to them before anything can open it; defined after ViewedNamespace.
+  // The connections served a view, whose views follow the boot partitions and the user volume's
+  // snapshots mounted: each enrolls as it is made and leaves as it goes. refreshViews prepares each
+  // again, at once, so a mount is guarded before anything can open it; defined after
+  // ViewedNamespace.
   void enroll(ViewedNamespace *viewed) { viewed_.push_back(viewed); }
   void leave(ViewedNamespace *viewed) { std::erase(viewed_, viewed); }
   void refreshViews();
@@ -1757,6 +1778,11 @@ public:
     added.snapshot = name;
     added.of = source;
     volumes_->add(std::move(added));
+
+    // As a boot partition is in addVolume: before anything can reach the key store in it.
+    if (source == userSource_) {
+      refreshViews();
+    }
     desktop::base::logInfo("/%s/%s is the snapshot \"%s\" of %s.", kVolumesMount, pointName.c_str(),
                            name.c_str(), target.c_str());
     mounted = std::string("/") + kVolumesMount + "/" + pointName;
@@ -1913,24 +1939,29 @@ public:
 
 private:
   // Withdraws the snapshots of `source` mounted as volumes, or only the one called `name`, as a
-  // removed volume's mount is withdrawn, and has their service let go of each.
+  // removed volume's mount is withdrawn, and has their service let go of each. All are withdrawn
+  // before this first waits, since the views stop guarding the user volume's once it has gone.
   base::Async<bool> withdrawSnapshots(const std::string &source, const std::string *name) {
-    std::vector<std::pair<std::string, size_t>> mounted;
+    std::vector<Mounts::Point> mounted;
     for (const auto &point : volumes_->points()) {
       if (point.active && (point.of == source) && (!name || (point.snapshot == *name))) {
-        mounted.emplace_back(point.source, point.format);
+        mounted.push_back(point);
       }
     }
-    for (const auto &[snapshot, format] : mounted) {
-      const auto *point = volumes_->bySource(snapshot);
-      auto pointName = point ? point->name : std::string();
-      volumes_->withdraw(snapshot);
-      if (formats_[format]->client) {
-        auto request = formats_[format]->client->unmountRequest();
-        request.setSource(snapshot.c_str());
+    if (mounted.empty()) {
+      co_return true;
+    }
+    for (const auto &point : mounted) {
+      volumes_->withdraw(point.source);
+    }
+    refreshViews();
+    for (const auto &point : mounted) {
+      if (formats_[point.format]->client) {
+        auto request = formats_[point.format]->client->unmountRequest();
+        request.setSource(point.source.c_str());
         (void)co_await request.send();
       }
-      desktop::base::logInfo("/%s/%s was withdrawn.", kVolumesMount, pointName.c_str());
+      desktop::base::logInfo("/%s/%s was withdrawn.", kVolumesMount, point.name.c_str());
     }
     co_return true;
   }
@@ -3419,10 +3450,11 @@ ChannelHandle Namespace::serveView(std::unique_ptr<ViewDirectory> directory) {
 class ViewedNamespace : public rpc::Vfs::Service {
 public:
   ViewedNamespace(Namespace &tree, uint64_t session, Payer payer, filesystem::FileView view,
-                  bool whole, bool boots)
+                  bool whole, bool boots, bool keys)
       : tree_(tree), session_(session), payer_(std::move(payer)), whole_(whole), boots_(boots),
-        requested_(std::move(view)),
-        view_(std::make_shared<filesystem::FileView>(tree.prepare(requested_, whole_, boots_))) {
+        keys_(keys), requested_(std::move(view)),
+        view_(std::make_shared<filesystem::FileView>(
+            tree.prepare(requested_, whole_, boots_, keys_))) {
     tree_.enroll(this);
   }
   ~ViewedNamespace() override { tree_.leave(this); }
@@ -3431,10 +3463,10 @@ public:
 
   uint64_t session() const { return session_; }
 
-  // Prepares the view again, as the boot partitions mounted have changed. A directory already
-  // handed out whole keeps the rights it was given with, which for one on a volume that has gone
-  // reaches nothing.
-  void refresh() { *view_ = tree_.prepare(requested_, whole_, boots_); }
+  // Prepares the view again, as the boot partitions or snapshots mounted have changed. A directory
+  // already handed out whole keeps the rights it was given with, which for one on a volume that has
+  // gone reaches nothing.
+  void refresh() { *view_ = tree_.prepare(requested_, whole_, boots_, keys_); }
 
   // For a caller given vfs:unlock, which may unlock volumes and replace key areas whatever it sees,
   // or vfs:snapshot, which may change any volume's snapshots; see GrantedNamespace.
@@ -3618,9 +3650,11 @@ private:
   Payer payer_;
 
   // Whether it is the whole namespace with only the system's guarded paths taken out, rather than
-  // a confined program's view, and whether the connection holds vfs:boot. See Namespace::prepare.
+  // a confined program's view, and whether the connection holds vfs:boot and vfs:keys. See
+  // Namespace::prepare.
   bool whole_;
   bool boots_;
+  bool keys_;
 
   // The view as the Loader gave it, and as it is applied, which the directories served from it
   // share.
@@ -4090,6 +4124,7 @@ public:
     auto unlocks = false;
     auto snapshots = false;
     auto boots = false;
+    auto keys = false;
     std::vector<std::string> scopes;
     for (auto scope : context.params().getScopes()) {
       std::string_view text(scope.cStr());
@@ -4097,6 +4132,7 @@ public:
       unlocks = unlocks || (text == "unlock");
       snapshots = snapshots || (text == "snapshot");
       boots = boots || (text == filesystem::view::kBootScope);
+      keys = keys || (text == filesystem::view::kKeysScope);
       scopes.emplace_back(text);
     }
     auto *granted = (unlocks && snapshots) ? &both_
@@ -4116,8 +4152,8 @@ public:
                                    : granted      ? static_cast<rpc::Vfs::Service *>(granted)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
-      caller.viewed =
-          std::make_unique<ViewedNamespace>(tree_, session, payer, std::move(view), whole, boots);
+      caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, payer, std::move(view),
+                                                        whole, boots, keys);
       if (unlocks) {
         caller.viewed->allowUnlocking(*granted);
       }

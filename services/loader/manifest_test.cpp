@@ -1095,6 +1095,24 @@ int run() {
                  "whole namespace in a view");
       expectView(every.full, "of the whole namespace reaching every guarded path was not whole");
 
+      // The key store is taken out of a mounted snapshot of the user volume, from the whole
+      // namespace and from a grant of the snapshot or of the store in it.
+      const std::string snapshot = "/Volumes/Data (before)";
+      auto stores = view::hiddenAt(snapshot);
+      auto without = view::hide(filesystem::FileView{}, stores);
+      expectView(!without.full && !view::visible(without, snapshot + "/State/KeyAgent/Keys.json") &&
+                     !view::visible(without, "/volumes/data (before)/state/keyagent") &&
+                     view::visible(without, snapshot + "/State/Doom/Settings.json") &&
+                     view::writable(without, "/User/Home/notes"),
+                 "of the whole namespace showed the key store in a snapshot or lost what is beside "
+                 "it");
+      auto given = view::hide(
+          filesystem::FileView{false, {{snapshot, false}, {stores.front(), false}}}, stores);
+      expectView(!view::visible(given, stores.front()) &&
+                     view::visible(given, snapshot + "/Home/notes"),
+                 "of a snapshot showed the key store in it or lost what is beside it");
+      expectView(view::hide(filesystem::FileView{}, {}).full, "with nothing to hide was not whole");
+
       // Without vfs:boot, nothing on a boot partition's mount is written, however a grant names it,
       // while what is beside it is as before.
       const std::vector<std::string> boot = {"/Volumes/BOOT"};

@@ -81,7 +81,8 @@ constraints and its private parts in the form the protocol adds them, in base64,
 with its login, each Wi-Fi network's key, each Bluetooth bond, and each secret with its
 application and name. The path is missing
 from every [file view](files.md#file-views), however a view grants `/User`, and from the whole
-namespace too for every program but the agent, the only one declaring `vfs:keys`, so neither a
+namespace too for every program but the agent, the only one declaring `vfs:keys`, in `/User` and in
+every mounted snapshot of it, so neither a
 confined program nor one a person runs from a full-access terminal reads it, and no other program
 needs to. A full-access program uses the keys through the agent as any other does, signing with
 them and given passwords, but never has the private parts; it cannot reach the store another way

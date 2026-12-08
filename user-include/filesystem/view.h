@@ -516,6 +516,35 @@ inline bool homeDotEntry(std::string_view path, std::string &entry, std::string_
 // services/keys.md#the-store.
 inline constexpr std::string_view kHidden[] = {"/State/KeyAgent"};
 
+// `view` with everything at or below each of `paths` missing: grants there are dropped, and one
+// above it is cut off by a hidden grant at it. A full view becomes the whole namespace with those
+// taken out.
+inline FileView hide(FileView view, const std::vector<std::string> &paths) {
+  if (paths.empty()) {
+    return view;
+  }
+  if (view.full) {
+    view.full = false;
+    view.grants = {{"/", true}};
+  }
+  for (const auto &path : paths) {
+    std::erase_if(view.grants, [&](const FileGrant &grant) { return holds(path, grant.path); });
+    if (covered(view, path)) {
+      view.grants.push_back({path, false, true});
+    }
+  }
+  return canonical(std::move(view));
+}
+
+// Where kHidden's paths are on a volume mounted at `mount`.
+inline std::vector<std::string> hiddenAt(std::string_view mount) {
+  std::vector<std::string> paths;
+  for (auto suffix : kHidden) {
+    paths.push_back(std::string(mount) + std::string(suffix));
+  }
+  return paths;
+}
+
 // The protected path `path` is at or below, with the namespace's links resolved in it; null if
 // none.
 inline const ProtectedPath *protectedAt(std::string_view path) {
@@ -551,16 +580,7 @@ inline FileView protect(FileView view) {
       cut.push_back({std::move(path), false});
     }
   }
-  view = widen(std::move(view), cut);
-
-  for (auto suffix : kHidden) {
-    auto path = std::string(kUserVolume) + std::string(suffix);
-    std::erase_if(view.grants, [&](const FileGrant &grant) { return holds(path, grant.path); });
-    if (covered(view, path)) {
-      view.grants.push_back({std::move(path), false, true});
-    }
-  }
-  return canonical(std::move(view));
+  return hide(widen(std::move(view), cut), hiddenAt(kUserVolume));
 }
 
 // Paths below /User that no program reaches without the scope of `vfs` naming it,
@@ -575,7 +595,11 @@ struct GuardedPath {
   std::string_view scope;
   bool hidden;
 };
-inline constexpr GuardedPath kGuarded[] = {{"/State/KeyAgent", "keys", true},
+
+// The scope of `vfs` that reaches the key store, in /User and in its mounted snapshots.
+inline constexpr std::string_view kKeysScope = "keys";
+
+inline constexpr GuardedPath kGuarded[] = {{"/State/KeyAgent", kKeysScope, true},
                                            {"/State/Policy", "policy", false}};
 
 // The scope of `vfs` that lets a connection change the boot partitions: the EFI system partitions
