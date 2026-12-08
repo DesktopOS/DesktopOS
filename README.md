@@ -74,7 +74,8 @@ The ports in the table ship in the system image. Other software lives in the sep
 the [SDK](library/sdk.md) and installs each port as an application bundle on the user volume. So
 far it has Chromium, Git, FFmpeg and a media extension built from it, a VNC client, eza (written
 in Rust), fzf (written in Go), the Quake3e engine for Quake III Arena, and Doom, and more is
-added as it is ported.
+added as it is ported. Each release has a set of them built for it, which a running system
+installs with one line ([Installing more software](#installing-more-software)).
 
 ### Where it runs
 
@@ -287,6 +288,22 @@ in a Terminal:
   `curl -I https://example.com` answers over TLS, and `ssh` and `python` are there too.
 
 The About page in Settings says which release is running, as `uname -r` does.
+
+### Installing more software
+
+Chromium, Git, Doom and the other [ports](#more-software) are built for each release and kept on
+the ports repository's [releases page](https://github.com/DesktopOS/DesktopOS-Ports/releases),
+which lists them. One line in a Terminal installs one, here Doom:
+
+```
+mkdir -p /User/Apps && curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
+```
+
+The line asks for the bundle built for the running release, and a bundle runs on no other. An
+application such as `Chromium` is in the launcher at once, and a command such as `git` runs by
+name from the next prompt.
+[DesktopOS-Ports](https://github.com/DesktopOS/DesktopOS-Ports#releases) says what a release
+holds.
 
 ### Updating a virtual machine
 
