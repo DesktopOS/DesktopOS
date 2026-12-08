@@ -17,6 +17,7 @@
 #include <filesystem/name.h>
 #include <set>
 #include <string.h>
+#include <text/utf8.h>
 #include <unistd.h>
 #include <utility>
 
@@ -3134,9 +3135,12 @@ bool DesktopFormat::superblockWritable(const Reader &reader) const {
          !halted_ && !reader.readOnly();
 }
 
-base::Async<bool> DesktopFormat::replaceSuperblock(Reader &reader,
-                                                   desktopfs::Superblock replacement) {
+base::Async<bool>
+DesktopFormat::editSuperblock(Reader &reader,
+                              const std::function<void(desktopfs::Superblock &)> &edit) {
   auto turn = co_await committing_->lock();
+  auto replacement = superblock_;
+  edit(replacement);
   uint8_t superblock[desktopfs::kBlockSize];
   desktopfs::writeSuperblock(superblock, replacement);
   for (auto end : {true, false}) {
@@ -3160,14 +3164,16 @@ base::Async<bool> DesktopFormat::renewIdentity(Reader &reader) {
   }
 
   // A random UUID, version 4 in RFC 9562's terms, as tools/mkdesktopfs.py --uuid random makes.
-  auto renewed = superblock_;
-  if (getentropy(renewed.uuid, sizeof(renewed.uuid))) {
+  uint8_t uuid[desktopfs::kUuidSize];
+  if (getentropy(uuid, sizeof(uuid))) {
     co_return false;
   }
-  renewed.uuid[6] = static_cast<uint8_t>((renewed.uuid[6] & 0x0f) | 0x40);
-  renewed.uuid[8] = static_cast<uint8_t>((renewed.uuid[8] & 0x3f) | 0x80);
-  renewed.identifier = "desktopfs:" + desktopfs::formatUuid(renewed.uuid);
-  if (!co_await replaceSuperblock(reader, std::move(renewed))) {
+  uuid[6] = static_cast<uint8_t>((uuid[6] & 0x0f) | 0x40);
+  uuid[8] = static_cast<uint8_t>((uuid[8] & 0x3f) | 0x80);
+  if (!co_await editSuperblock(reader, [&](desktopfs::Superblock &renewed) {
+        memcpy(renewed.uuid, uuid, sizeof(uuid));
+        renewed.identifier = "desktopfs:" + desktopfs::formatUuid(uuid);
+      })) {
     co_return false;
   }
 
@@ -3184,16 +3190,32 @@ base::Async<bool> DesktopFormat::setUserVolume(Reader &reader, bool userVolume) 
     co_return true;
   }
 
-  auto marked = superblock_;
-  marked.flags = static_cast<uint16_t>(userVolume ? (marked.flags | desktopfs::kVolumeUser)
-                                                  : (marked.flags & ~desktopfs::kVolumeUser));
-  if (!co_await replaceSuperblock(reader, std::move(marked))) {
+  if (!co_await editSuperblock(reader, [&](desktopfs::Superblock &marked) {
+        marked.flags = static_cast<uint16_t>(userVolume ? (marked.flags | desktopfs::kVolumeUser)
+                                                        : (marked.flags & ~desktopfs::kVolumeUser));
+      })) {
     co_return false;
   }
 
   desktop::base::logInfo("%s is %s a user volume.", superblock_.label.c_str(),
                          userVolume ? "now" : "no longer");
   co_return true;
+}
+
+base::Async<SystemCallError> DesktopFormat::setLabel(Reader &reader, const std::string &label,
+                                                     uint64_t) {
+  if (!superblockWritable(reader)) {
+    co_return SystemCallError::kNoCall;
+  }
+  if ((label.size() > desktopfs::kLabelSize) || !text::valid(label)) {
+    co_return SystemCallError::kInvalid;
+  }
+  if (!co_await editSuperblock(reader,
+                               [&](desktopfs::Superblock &labeled) { labeled.label = label; })) {
+    co_return SystemCallError::kUnexpected;
+  }
+  label_ = superblock_.label;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> DesktopFormat::grow(Reader &reader) {

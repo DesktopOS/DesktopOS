@@ -238,6 +238,13 @@ interface FileSystem {
   # format with no such mark or a volume it would not write, which a locked volume is until it is
   # unlocked.
   setUserVolume @20 (source :Text, userVolume :Bool) -> ();
+
+  # Gives the volume another label, written to it, and answers it as the format keeps it, as FAT
+  # keeps its letters in upper case: what Vfs.setLabel asks for. Empty for none. kNotFound for an
+  # unknown source, kInvalid for a label the format cannot hold, kNoMemory for a volume with no room
+  # for one, and kNoCall for a format whose labels cannot change or a volume it would not write,
+  # which a locked volume is until it is unlocked.
+  setLabel @21 (source :Text, label :Text) -> (label :Text);
 }
 
 # One snapshot of a volume, as FileSystem.snapshots lists it.

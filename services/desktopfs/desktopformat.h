@@ -68,6 +68,10 @@ public:
   // kVolumeUser set or cleared, in both copies of the superblock. See Format::setUserVolume.
   base::Async<bool> setUserVolume(Reader &reader, bool userVolume) override;
 
+  // In both copies of the superblock. See Format::setLabel.
+  base::Async<SystemCallError> setLabel(Reader &reader, const std::string &label,
+                                        uint64_t when) override;
+
   // A volume formatted as a user volume (kVolumeUser) that it would write.
   bool userVolume() const override {
     return (superblock_.flags & desktopfs::kVolumeUser) && !readOnly();
@@ -755,16 +759,17 @@ private:
   // naming it, and a commit to both ends that frees the old one. See services/storage.md#growing.
   base::Async<bool> grow(Reader &reader);
 
-  // Whether the superblock may be rewritten in place, as renewIdentity and setUserVolume do: not
-  // for a volume that is locked, sealed, a snapshot or a replica, halted, or on a device it may not
-  // write.
+  // Whether the superblock may be rewritten in place, as renewIdentity, setUserVolume and setLabel
+  // do: not for a volume that is locked, sealed, a snapshot or a replica, halted, or on a device it
+  // may not write.
   bool superblockWritable(const Reader &reader) const;
 
-  // Writes `replacement` over both copies of the superblock and keeps it as superblock_: the copy
-  // at the end, then block 0, which is what a probe reads, each behind a barrier, so a stop between
-  // them leaves the volume as it was. Takes committing_, so no commit or grow writes them
-  // meanwhile. False if either could not be written.
-  base::Async<bool> replaceSuperblock(Reader &reader, desktopfs::Superblock replacement);
+  // Writes the superblock as `edit` changes it over both copies and keeps it as superblock_: the
+  // copy at the end, then block 0, which is what a probe reads, each behind a barrier, so a stop
+  // between them leaves the volume as it was. Takes committing_, so no commit, grow or other edit
+  // writes them meanwhile. False if either could not be written.
+  base::Async<bool> editSuperblock(Reader &reader,
+                                   const std::function<void(desktopfs::Superblock &)> &edit);
 
   // Makes an object durable by writing a record of it to the intent log, rather than committing,
   // with committing_ held. False, having written nothing the log reaches, for what a record cannot

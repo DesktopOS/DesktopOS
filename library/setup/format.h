@@ -16,15 +16,29 @@
 #include <string_view>
 #include <vector>
 
-// Makes an empty desktopfs volume in a partition, as tools/mkdesktopfs.py does from another system:
-// the layout is desktopfs::EmptyVolume's, which matches that tool's byte for byte. The partition is
-// claimed from the partition layer while it is written, which withdraws whatever the VFS had
-// mounted from it, and the VFS mounts the new volume once the claim is closed. See
-// services/storage.md#formatting-a-partition.
+// Makes an empty desktopfs or FAT32 volume in a partition, and changes a volume's label. The
+// layouts are the file systems' own: desktopfs::EmptyVolume, which matches tools/mkdesktopfs.py's
+// byte for byte, and fat::EmptyVolume. The partition is claimed from the partition layer while it
+// is written, which withdraws whatever the VFS had mounted from it, and the VFS mounts the new
+// volume once the claim is closed. See services/storage.md#formatting-a-partition.
 namespace desktop::setup {
 
-// The longest label a desktopfs volume has, in bytes of UTF-8.
+// The kinds of volume there are to make. FAT32 is for what other systems and firmware have to read.
+enum class Kind {
+  kDesktop,
+  kFat,
+};
+
+// The longest label each has: in bytes of UTF-8, and in characters, which are ASCII and which FAT
+// keeps in upper case.
 inline constexpr size_t kDesktopLabelSize = 64;
+inline constexpr size_t kFatLabelSize = 11;
+
+// Whether a volume of a kind can have a label. None, the empty string, always can be.
+bool canLabel(Kind kind, const std::string &label, Report &report);
+
+// A label it can have, as it keeps it.
+std::string keptLabel(Kind kind, std::string label);
 
 // A volume's identity, which user= names.
 struct Uuid {
@@ -37,9 +51,6 @@ bool parseUuid(std::string_view text, Uuid &into);
 
 // Makes a random UUID, version 4 in RFC 9562's terms, as tools/mkdesktopfs.py --uuid random does.
 bool randomUuid(Uuid &into);
-
-// `desktopfs:` and the UUID, as a mount's identifier gives it.
-std::string identity(const Uuid &uuid);
 
 // What the front of a partition says it holds, such as "an NTFS volume", or empty if it holds
 // nothing recognized or cannot be read.
@@ -59,17 +70,24 @@ base::Async<std::string> holding(Services &services, const Survey &survey, const
 // The same as one clause.
 std::string joined(const std::vector<std::string> &parts);
 
-// A desktopfs volume to make.
+// A volume to make.
 struct NewVolume {
+  Kind kind = Kind::kDesktop;
   std::string label;
+
+  // A FAT volume's identity is the first four bytes.
   Uuid uuid;
 
-  // Marked as a user volume, which /User may link to without user= naming it.
+  // The rest are a desktopfs volume's alone. Marked as a user volume, which /User may link to
+  // without user= naming it.
   bool user = false;
 
   // Encrypted under a new key, which this password and a recovery key both unlock, unless empty.
   std::string password;
 };
+
+// The volume's identity, as its mount's identifier will give it.
+std::string identity(const NewVolume &volume);
 
 // Whether `volume` is one that can be made in `partition`. The running system's is refused; what
 // else the partition holds is holdings()'s to say.
@@ -91,4 +109,10 @@ struct Formatted {
 // encrypted one is unlocked, which needs vfs:unlock.
 base::Async<bool> format(Services &services, const Partition &partition, const NewVolume &volume,
                          Formatted &into);
+
+// Gives the volume mounted from `partition` another label, or none. `into` receives it as the
+// volume keeps it. The volume stays mounted where it is, and its mount point is named by the label
+// the next time it is mounted.
+base::Async<bool> relabel(Services &services, const Partition &partition, const std::string &label,
+                          std::string &into);
 } // namespace desktop::setup

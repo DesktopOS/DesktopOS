@@ -166,6 +166,16 @@ interface Vfs {
   # kNotReady if nothing waits for a choice, and kUnexpected if the volume could not be written,
   # which leaves the choice open. Only a caller given `vfs:unlock` may ask, as for unlock.
   chooseUser @23 (target :Text) -> ();
+
+  # Gives the volume mounted at `target` under /Volumes another label, or none if it is empty, as
+  # FileSystem.setLabel does, and answers it as the volume keeps it. The mount table has it at once.
+  # The mount point keeps its name, through which files may be open, until the volume is next
+  # mounted. Only a caller that sees the whole namespace may ask, and of a boot partition only one
+  # given `vfs:boot`; kAccessDenied for any other. kNotFound if no volume is mounted there, kInvalid
+  # for a label its format cannot hold, kNoMemory if it has no room for one, and kNoCall for a
+  # volume whose label cannot change or that it would not write: sealed, a snapshot, a replica,
+  # locked or read-only. See services/storage.md#changing-a-label.
+  setLabel @24 (target :Text, label :Text) -> (label :Text);
 }
 
 # A volume a person may make the user volume, as Vfs.userVolumes lists it, with what tells it from

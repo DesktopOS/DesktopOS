@@ -9,6 +9,7 @@
 #include "../../library/setup/format.h"
 #include "../../services/lock/slots.h"
 #include "console.h"
+#include "formatting.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -33,12 +34,8 @@ constexpr const char *kProgram = "mkdesktopfs";
 
 struct Options {
   bool list = false;
-  bool force = false;
-  bool dryRun = false;
-  bool encrypt = false;
   std::string uuid;
-  std::string partition;
-  setup::NewVolume volume;
+  desktop::disks::Formatting formatting;
 };
 
 desktop::base::Async<bool> listPartitions(setup::Services &services, const setup::Survey &survey) {
@@ -91,63 +88,12 @@ desktop::base::Async<bool> format(desktop::base::Executor &executor, Options &op
     co_return co_await listPartitions(services, survey);
   }
 
-  const auto *partition = setup::find(survey, options.partition);
-  if (!partition) {
-    fprintf(stderr, "%s: no partition is %s; --list shows them.\n", kProgram,
-            options.partition.c_str());
-    co_return false;
-  }
-  auto &volume = options.volume;
-  if (options.uuid.empty() ? !setup::randomUuid(volume.uuid)
-                           : !setup::parseUuid(options.uuid, volume.uuid)) {
+  auto &uuid = options.formatting.volume.uuid;
+  if (options.uuid.empty() ? !setup::randomUuid(uuid) : !setup::parseUuid(options.uuid, uuid)) {
     fprintf(stderr, "%s: %s is not a UUID.\n", kProgram, options.uuid.c_str());
     co_return false;
   }
-  if (!setup::canFormat(survey, *partition, volume, console)) {
-    co_return false;
-  }
-
-  const auto &name = partition->name;
-  auto recognized =
-      partition->mount ? std::string() : co_await setup::recognize(services, *partition);
-  auto held = setup::joined(setup::holdings(survey, *partition, recognized));
-  if (!held.empty() && !options.force) {
-    fprintf(stderr, "%s: %s %s. --force formats it anyway.\n", kProgram, name.c_str(),
-            held.c_str());
-    co_return false;
-  }
-
-  printf("Formatting %s, %s on %s (%s)%s%s:\n", name.c_str(),
-         setup::sizeText(partition->bytes()).c_str(), partition->disk.c_str(),
-         setup::mediumName(partition->medium), partition->gpt ? ", GPT partition " : "",
-         partition->gpt ? partition->uniqueGuid.c_str() : "");
-  printf("  desktopfs, labeled \"%s\", identity %s%s%s\n", volume.label.c_str(),
-         setup::identity(volume.uuid).c_str(), options.encrypt ? ", encrypted" : "",
-         volume.user ? ", a user volume" : "");
-  if (!held.empty()) {
-    printf("  replacing what it holds: it %s\n", held.c_str());
-  }
-  fflush(stdout);
-
-  if (options.dryRun) {
-    printf("Nothing was written (--dry-run).\n");
-    co_return true;
-  }
-  if (options.encrypt && !readPassword(volume.password)) {
-    co_return false;
-  }
-
-  setup::Formatted formatted;
-  auto made = co_await setup::format(services, *partition, volume, formatted);
-  std::fill(volume.password.begin(), volume.password.end(), '\0');
-  if (!formatted.recovery.empty()) {
-    printf("Its recovery key, which unlocks it if the password is lost, is\n  %s\n",
-           formatted.recovery.c_str());
-  }
-  if (made) {
-    printf("Formatted, and mounted at %s.\n", formatted.target.c_str());
-  }
-  co_return made;
+  co_return co_await desktop::disks::format(services, survey, options.formatting);
 }
 
 desktop::base::Task run(desktop::base::Executor &executor, Options &options, int &result) {
@@ -182,33 +128,35 @@ int usage(int status) {
 
 int main(int argc, char *argv[], char *[]) {
   Options options;
+  auto &formatting = options.formatting;
+  formatting.program = kProgram;
   for (int index = 1; index < argc; ++index) {
     std::string_view argument = argv[index];
     if (argument == "--list") {
       options.list = true;
     } else if (argument == "--force") {
-      options.force = true;
+      formatting.force = true;
     } else if (argument == "--dry-run") {
-      options.dryRun = true;
+      formatting.dryRun = true;
     } else if (argument == "--encrypt") {
-      options.encrypt = true;
+      formatting.password = readPassword;
     } else if (argument == "--user") {
-      options.volume.user = true;
+      formatting.volume.user = true;
     } else if ((argument == "--label") && (index + 1 < argc)) {
-      options.volume.label = argv[++index];
+      formatting.volume.label = argv[++index];
     } else if ((argument == "--uuid") && (index + 1 < argc)) {
       options.uuid = argv[++index];
     } else if ((argument == "-h") || (argument == "--help")) {
       return usage(0);
-    } else if (!argument.starts_with("-") && options.partition.empty()) {
-      options.partition = argument;
+    } else if (!argument.starts_with("-") && formatting.partition.empty()) {
+      formatting.partition = argument;
     } else {
       fprintf(stderr, "%s: %s is not an option.\n", kProgram, argv[index]);
       return usage(1);
     }
   }
 
-  if (options.list == !options.partition.empty()) {
+  if (options.list == !formatting.partition.empty()) {
     fprintf(stderr, "%s: name one partition to format, or --list them.\n", kProgram);
     return usage(1);
   }

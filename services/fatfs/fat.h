@@ -7,9 +7,11 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include <optional>
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The on-disk format only.
@@ -61,13 +63,16 @@ struct Geometry {
   // authority: the FAT says what is free, and the hint only says where to start looking.
   uint64_t fsInfoBlock = 0;
 
+  // The location of the boot block's backup, or zero if the volume has none.
+  uint64_t backupBlock = 0;
+
   // The volume serial the formatter assigned, from the extended BIOS parameter block. Unlike the
   // label it is an identity, not a display name, and does not change when the volume is renamed.
   uint32_t volumeSerial = 0;
 
   // The boot block's volume label, with trailing spaces trimmed. The less authoritative of the two
-  // labels: renaming updates the root directory record, while this reflects the label at format
-  // time. Empty when the field holds "NO NAME", which formatters write to mean no label.
+  // labels: every system renames a volume in its root directory's record, and not every one here as
+  // well. Empty when the field holds "NO NAME", which formatters write to mean no label.
   std::string bootLabel;
 
   uint32_t bytesPerCluster() const { return bytesPerBlock * blocksPerCluster; }
@@ -204,6 +209,48 @@ bool recordIsFree(const uint8_t *record);
 // Whether a record is the end-of-directory marker, after which nothing has been written.
 bool recordEndsDirectory(const uint8_t *record);
 
+// A label as the boot block and the root directory's label record hold one: eleven characters,
+// padded with spaces, with ASCII letters in upper case, as other systems write them. Zero or more
+// of letters, digits, spaces between them and the punctuation a short name may have; false for
+// anything else. No characters is no label.
+constexpr size_t kLabelSize = 11;
+bool encodeLabel(std::string_view label, uint8_t into[kLabelSize]);
+
+// Writes the root directory's label record, and the boot block's copy of the label, for which no
+// label is "NO NAME" rather than no record. A boot block without a label's field is left as it is.
+void writeLabelRecord(uint8_t *record, const uint8_t label[kLabelSize], uint64_t modified);
+void writeBootLabel(uint8_t *bootBlock, const uint8_t label[kLabelSize]);
+
+// An empty FAT32 volume, as tools/mkfatimage.py has mformat make one from another system: the boot
+// block and its backup, the free-cluster hints and theirs, two copies of the FAT, and the root
+// directory's one cluster, holding the label. Those are the blocks below used(), and all a writer
+// writes: the FAT marks every cluster but the root directory's free, and nothing reads a free one.
+class EmptyVolume {
+public:
+  // For a partition of `blockCount` blocks of `blockSize` bytes that starts at block `first` of its
+  // disk, which the boot block records. False if it cannot hold FAT32, which takes at least 65525
+  // clusters of a block or more and has no more than 2^32 - 1 blocks: 33 MB to 2 TB with blocks of
+  // 512 bytes, and 257 MB to 16 TB with blocks of 4096. `label` is encodeLabel()'s, `serial` the
+  // volume's identity and `time` the label's, in seconds since the epoch.
+  bool layout(uint32_t blockSize, uint64_t blockCount, uint64_t first,
+              const uint8_t label[kLabelSize], uint32_t serial, uint64_t time);
+
+  uint64_t used() const { return geometry_.firstDataBlock + geometry_.blocksPerCluster; }
+  const Geometry &geometry() const { return geometry_; }
+
+  // The contents of a block below used().
+  void fill(uint64_t block, uint8_t *into) const;
+
+private:
+  void fillBoot(uint8_t *into) const;
+
+  Geometry geometry_;
+  uint64_t blockCount_ = 0;
+  uint64_t first_ = 0;
+  uint8_t label_[kLabelSize] = {};
+  uint64_t time_ = 0;
+};
+
 // Decodes a directory's 32-byte records, delivered a cluster at a time.
 //
 // One per directory rather than per cluster, since a long name spans several records and a
@@ -221,6 +268,9 @@ public:
   // decoder must not be used on it.
   const std::string &label() const { return label_; }
 
+  // Where that record is, counted in records from the directory's start.
+  std::optional<uint32_t> labelRecord() const { return labelRecord_; }
+
 private:
   void forget();
 
@@ -228,6 +278,7 @@ private:
   // arrives, so a surrogate pair split across records still decodes.
   std::u16string longName_;
   std::string label_;
+  std::optional<uint32_t> labelRecord_;
   unsigned expected_ = 0;
   uint8_t checksum_ = 0;
 

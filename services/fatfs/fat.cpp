@@ -8,6 +8,7 @@
  **********************************************************/
 #include "fat.h"
 
+#include <algorithm>
 #include <ctype.h>
 #include <string.h>
 #include <string_view>
@@ -29,8 +30,22 @@ constexpr size_t kSectorsPerFat32 = 36;
 constexpr size_t kRootClusterOffset = 44;
 constexpr size_t kVolumeSerial = 67;
 constexpr size_t kBootLabel = 71;
-constexpr size_t kLabelSize = 11;
 constexpr size_t kSignature = 510;
+
+// And those only a formatter writes.
+constexpr size_t kOemName = 3;
+constexpr size_t kMedia = 21;
+constexpr size_t kSectorsPerTrack = 24;
+constexpr size_t kHeads = 26;
+constexpr size_t kHiddenSectors = 28;
+constexpr size_t kBackupBootSector = 50;
+constexpr size_t kDriveNumber = 64;
+constexpr size_t kExtendedSignature = 66;
+constexpr size_t kFormatName = 82;
+constexpr size_t kBootCode = 90;
+
+// The extended signature of a boot block whose serial, label and format name are there.
+constexpr uint8_t kHasLabel = 0x29;
 
 // The FSInfo block: its location from the boot block, and the two signatures that identify it. Both
 // hints sit between them.
@@ -41,6 +56,16 @@ constexpr size_t kFsInfoFreeCount = 488;
 constexpr size_t kFsInfoNextFree = 492;
 constexpr uint32_t kFsInfoLeadSignature = 0x41615252;
 constexpr uint32_t kFsInfoStructSignature = 0x61417272;
+constexpr size_t kFsInfoTrail = 508;
+constexpr uint32_t kFsInfoTrailSignature = 0xaa550000;
+
+// Where a formatter puts the hints, and the boot block's backup, which the hints' follows; and the
+// fewest blocks it keeps before the first FAT.
+constexpr uint64_t kFsInfoBlock = 1;
+constexpr uint64_t kBackupBlock = 6;
+constexpr uint64_t kReservedBlocks = 32;
+constexpr uint32_t kFatCopies = 2;
+constexpr uint8_t kMediaFixed = 0xf8;
 
 // What formatters write into the boot block's label field when given no label. It means no label,
 // so it is read as empty.
@@ -532,6 +557,8 @@ bool readGeometry(const uint8_t *bootBlock, size_t size, Geometry &geometry, con
   // is treated as having no hints.
   auto fsInfo = read16(bootBlock + kFsInfoSector);
   geometry.fsInfoBlock = (fsInfo && (fsInfo < reserved)) ? fsInfo : 0;
+  auto backup = read16(bootBlock + kBackupBootSector);
+  geometry.backupBlock = (backup < reserved) ? backup : 0;
   geometry.volumeSerial = read32(bootBlock + kVolumeSerial);
   geometry.bootLabel = volumeLabel(bootBlock + kBootLabel);
 
@@ -846,6 +873,7 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
     // scanners of other directories never see it.
     if (attributes & kAttributeVolumeLabel) {
       label_ = volumeLabel(record + kNameOffset);
+      labelRecord_ = position_;
       continue;
     }
 
@@ -881,5 +909,160 @@ bool Scanner::scan(const uint8_t *records, size_t size, std::vector<Entry> &into
   }
 
   return true;
+}
+
+bool encodeLabel(std::string_view label, uint8_t into[kLabelSize]) {
+  memset(into, ' ', kLabelSize);
+  if ((label.size() > kLabelSize) || label.starts_with(' ') || label.ends_with(' ')) {
+    return false;
+  }
+  for (size_t index = 0; index < label.size(); ++index) {
+    auto character = static_cast<uint8_t>(label[index]);
+    if ((character >= 'a') && (character <= 'z')) {
+      character = static_cast<uint8_t>(character - 'a' + 'A');
+    }
+    if ((character != ' ') && !shortNameCharacter(character)) {
+      return false;
+    }
+    into[index] = character;
+  }
+  return volumeLabel(into).empty() == label.empty();
+}
+
+void writeLabelRecord(uint8_t *record, const uint8_t label[kLabelSize], uint64_t modified) {
+  memset(record, 0, kRecordSize);
+  memcpy(record + kNameOffset, label, kLabelSize);
+  record[kAttributesOffset] = kAttributeVolumeLabel;
+  uint16_t time = 0;
+  uint16_t date = 0;
+  encodeTimestamp(modified, time, date);
+  write16(record + kWriteTimeOffset, time);
+  write16(record + kWriteDateOffset, date);
+}
+
+void writeBootLabel(uint8_t *bootBlock, const uint8_t label[kLabelSize]) {
+  if (bootBlock[kExtendedSignature] != kHasLabel) {
+    return;
+  }
+  auto empty = label[0] == ' ';
+  memset(bootBlock + kBootLabel, ' ', kLabelSize);
+  memcpy(bootBlock + kBootLabel, empty ? reinterpret_cast<const uint8_t *>(kNoLabel.data()) : label,
+         empty ? kNoLabel.size() : kLabelSize);
+}
+
+bool EmptyVolume::layout(uint32_t blockSize, uint64_t blockCount, uint64_t first,
+                         const uint8_t label[kLabelSize], uint32_t serial, uint64_t time) {
+  if ((blockSize < 512) || (blockSize > 4096) || (blockSize & (blockSize - 1)) ||
+      (blockCount > 0xffffffff)) {
+    return false;
+  }
+
+  // The cluster sizes Microsoft's specification gives by the volume's size, or the next smaller
+  // that makes enough clusters for FAT32.
+  auto bytes = blockCount * blockSize;
+  uint32_t cluster = (bytes <= (uint64_t{260} << 20))  ? 512
+                     : (bytes <= (uint64_t{8} << 30))  ? 4096
+                     : (bytes <= (uint64_t{16} << 30)) ? 8192
+                     : (bytes <= (uint64_t{32} << 30)) ? 16384
+                                                       : 32768;
+  for (cluster = std::max(cluster, blockSize); cluster >= blockSize; cluster /= 2) {
+    auto perCluster = cluster / blockSize;
+
+    // The FAT has an entry for each cluster and for the two numbers before the first, and what it
+    // takes is not there for clusters, so its size is found by taking it from what is left until
+    // that stops changing it. The clusters start on a multiple of their size, so that one is never
+    // in two of the blocks a flash device writes; `first` is the partition's, on a megabyte.
+    uint64_t perFat = 1;
+    uint64_t data = 0;
+    uint64_t clusters = 0;
+    for (;;) {
+      data = kReservedBlocks + kFatCopies * perFat;
+      data = (data + perCluster - 1) / perCluster * perCluster;
+      clusters = (blockCount > data) ? (blockCount - data) / perCluster : 0;
+      auto needed = ((clusters + kFirstCluster) * 4 + blockSize - 1) / blockSize;
+      if (needed <= perFat) {
+        break;
+      }
+      perFat = needed;
+    }
+    if (clusters < kMinimumClusters) {
+      continue;
+    }
+    if (clusters > kEntryMask - 15) {
+      return false;
+    }
+
+    geometry_ = {};
+    geometry_.bytesPerBlock = blockSize;
+    geometry_.blocksPerCluster = perCluster;
+    geometry_.rootCluster = kFirstCluster;
+    geometry_.clusterCount = static_cast<uint32_t>(clusters);
+    geometry_.firstFatBlock = data - kFatCopies * perFat;
+    geometry_.firstDataBlock = data;
+    geometry_.fatCount = kFatCopies;
+    geometry_.blocksPerFat = static_cast<uint32_t>(perFat);
+    geometry_.fsInfoBlock = kFsInfoBlock;
+    geometry_.backupBlock = kBackupBlock;
+    geometry_.volumeSerial = serial;
+    memcpy(label_, label, kLabelSize);
+    blockCount_ = blockCount;
+    first_ = first;
+    time_ = time;
+    return true;
+  }
+  return false;
+}
+
+void EmptyVolume::fillBoot(uint8_t *into) const {
+  // A jump past the parameters to code that halts, since nothing here boots through it; firmware
+  // reads the volume itself.
+  static constexpr uint8_t kJump[] = {0xeb, kBootCode - 2, 0x90};
+  static constexpr uint8_t kHalt[] = {0xfa, 0xf4, 0xeb, 0xfd};
+  memcpy(into, kJump, sizeof(kJump));
+  memcpy(into + kBootCode, kHalt, sizeof(kHalt));
+
+  // The name Microsoft's specification recommends, since some readers refuse others.
+  memcpy(into + kOemName, "MSWIN4.1", 8);
+  write16(into + kBytesPerSector, static_cast<uint16_t>(geometry_.bytesPerBlock));
+  into[kSectorsPerCluster] = static_cast<uint8_t>(geometry_.blocksPerCluster);
+  write16(into + kReservedSectors, static_cast<uint16_t>(geometry_.firstFatBlock));
+  into[kFatCount] = static_cast<uint8_t>(geometry_.fatCount);
+  into[kMedia] = kMediaFixed;
+  write16(into + kSectorsPerTrack, 63);
+  write16(into + kHeads, 255);
+  write32(into + kHiddenSectors, (first_ > 0xffffffff) ? 0 : static_cast<uint32_t>(first_));
+  write32(into + kTotalSectors32, static_cast<uint32_t>(blockCount_));
+  write32(into + kSectorsPerFat32, geometry_.blocksPerFat);
+  write32(into + kRootClusterOffset, geometry_.rootCluster);
+  write16(into + kFsInfoSector, static_cast<uint16_t>(geometry_.fsInfoBlock));
+  write16(into + kBackupBootSector, static_cast<uint16_t>(kBackupBlock));
+  into[kDriveNumber] = 0x80;
+  into[kExtendedSignature] = kHasLabel;
+  write32(into + kVolumeSerial, geometry_.volumeSerial);
+  writeBootLabel(into, label_);
+  memcpy(into + kFormatName, "FAT32   ", 8);
+  into[kSignature] = 0x55;
+  into[kSignature + 1] = 0xaa;
+}
+
+void EmptyVolume::fill(uint64_t block, uint8_t *into) const {
+  memset(into, 0, geometry_.bytesPerBlock);
+  if ((block == 0) || (block == kBackupBlock)) {
+    fillBoot(into);
+  } else if ((block == kFsInfoBlock) || (block == kBackupBlock + kFsInfoBlock)) {
+    write32(into + kFsInfoLead, kFsInfoLeadSignature);
+    write32(into + kFsInfoStruct, kFsInfoStructSignature);
+    write32(into + kFsInfoFreeCount, geometry_.clusterCount - 1);
+    write32(into + kFsInfoNextFree, kFirstCluster + 1);
+    write32(into + kFsInfoTrail, kFsInfoTrailSignature);
+  } else if ((block == geometry_.firstFatBlock) ||
+             (block == geometry_.firstFatBlock + geometry_.blocksPerFat)) {
+    // The media byte, a volume that was shut down and has no known errors, and the root directory.
+    write32(into, 0x0fffff00 | kMediaFixed);
+    write32(into + 4, kEntryMask);
+    write32(into + 4 * kFirstCluster, kEntryMask);
+  } else if ((block == geometry_.firstDataBlock) && (label_[0] != ' ')) {
+    writeLabelRecord(into, label_, time_);
+  }
 }
 } // namespace desktop::filesystem::fat

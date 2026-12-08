@@ -1,9 +1,9 @@
-# What sysinstall, mkdesktopfs, partition and fsck do to disks, linked into each as a static library rather than
+# What sysinstall, mkdesktopfs, mkfat, partition and fsck do to disks, linked into each as a static library rather than
 # shared, since only they use it. Linked as an archive, so a program takes the files it uses: only
 # one that fetches builds needs libcurl, and one that formats or installs, libcrypto. See README.md.
 #
-# The layout of an empty desktopfs volume and an encrypted one's key area are the services' own
-# sources.
+# The layouts of an empty desktopfs volume and a FAT one, and an encrypted one's key area, are the
+# services' own sources.
 setup_archives = {}
 foreach build, options : library_builds
   setup_archives += {
@@ -19,7 +19,7 @@ foreach build, options : library_builds
         'partition.cpp',
         'report.cpp',
         'running.cpp',
-      ) + boot_archive_source + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source,
+      ) + boot_archive_source + desktopfs_layout_source + fat_layout_source + desktopfs_cipher_source + lock_slots_source,
       sources: system_call_generated_headers + [
         capnp_generated['block'][0],
         capnp_rpc_generated['block'],

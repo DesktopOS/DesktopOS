@@ -21,8 +21,9 @@
 #include <utility>
 #include <vector>
 
-// Lists disks, and makes, deletes, renames and lengthens the partitions on them, through the setup
-// library (library/setup/partition.h). See services/storage.md#partitioning-a-disk.
+// Lists disks, makes, deletes, renames and lengthens the partitions on them, and labels the volumes
+// in those, through the setup library (library/setup/partition.h). See
+// services/storage.md#partitioning-a-disk.
 namespace {
 
 namespace setup = desktop::setup;
@@ -46,6 +47,7 @@ int usage(int status) {
       "       partition create DISK [--size SIZE] [--type TYPE] [--name NAME]\n"
       "       partition delete PARTITION [--force]\n"
       "       partition rename PARTITION NAME\n"
+      "       partition label PARTITION LABEL\n"
       "       partition grow PARTITION [--size SIZE]\n"
       "Changes what partitions a disk has. DISK is a name list shows, such as block/0, and\n"
       "PARTITION one such as volume/2, a partition's unique GUID, or the mount point of the\n"
@@ -54,7 +56,9 @@ int usage(int status) {
       "  table   gives the disk a new GUID partition table, with no partitions\n"
       "  create  makes an empty partition, in the first free space with room for it\n"
       "  delete  deletes a partition and what it holds\n"
-      "  rename  changes a partition's name in the table, which is not its volume's label\n"
+      "  rename  changes a partition's name in the table\n"
+      "  label   changes the label of the volume in a partition, which names its mount point\n"
+      "          from when it is next mounted; \"\" takes the label away\n"
       "  grow    makes a partition longer, into the free space after it; a desktopfs volume\n"
       "          fills it when it is next mounted\n"
       "  --size SIZE  how long to make it, such as 512M or 100G (default: as long as it can be)\n"
@@ -263,6 +267,13 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
       co_return false;
     }
     printf("Renamed %s.\n", partition->name.c_str());
+  } else if (options.command == "label") {
+    std::string label;
+    if (!co_await setup::relabel(services, *partition, options.name, label)) {
+      co_return false;
+    }
+    printf("%s is labeled \"%s\". It stays mounted at %s until it is next mounted.\n",
+           partition->name.c_str(), label.c_str(), partition->mount->target.c_str());
   } else {
     if (!co_await setup::growPartition(services, survey, *partition, options.bytes)) {
       co_return false;
@@ -323,7 +334,8 @@ int main(int argc, char *argv[], char *[]) {
   static constexpr Command kCommands[] = {
       {"list", 0, false, false, false},   {"table", 1, false, false, true},
       {"create", 1, true, true, false},   {"delete", 1, false, false, true},
-      {"rename", 2, false, false, false}, {"grow", 1, true, false, false},
+      {"rename", 2, false, false, false}, {"label", 2, false, false, false},
+      {"grow", 1, true, false, false},
   };
   const Command *command = nullptr;
   for (const auto &candidate : kCommands) {

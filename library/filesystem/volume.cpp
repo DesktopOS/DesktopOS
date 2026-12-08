@@ -3949,6 +3949,13 @@ base::Async<bool> Volume::setUserVolume(bool userVolume) {
       co_await state_->format->setUserVolume(*state_->reader, userVolume);
 }
 
+base::Async<SystemCallError> Volume::setLabel(const std::string &label) {
+  if (state_->readOnly || state_->format->locked()) {
+    co_return SystemCallError::kNoCall;
+  }
+  co_return co_await state_->format->setLabel(*state_->reader, label, state_->now());
+}
+
 base::Async<bool> Volume::open() {
   // The most this volume can allow: what the device and the volume itself permit. A mount wanting
   // less uses restrict().

@@ -587,28 +587,35 @@ package_manifests += files('bluetooth/bt.json')
 #
 # sysinstall copies the running build, or one it fetches, onto a disk it can boot from; it is not
 # named install because toybox provides that. mkdesktopfs formats a partition as an empty desktopfs
-# volume; see services/storage.md#formatting-a-partition. partition changes what partitions a disk
-# has; see services/storage.md#partitioning-a-disk. fsck scrubs a mounted volume through the
-# namespace, and repairs one claimed from the partition layer through desktopfs; see
-# services/storage.md#scrubbing and #repairing.
+# volume, and mkfat as an empty FAT one; see services/storage.md#formatting-a-partition and
+# #making-a-fat-volume. partition changes what partitions a disk has, and what the volumes in them
+# are labeled; see services/storage.md#partitioning-a-disk and #changing-a-label. fsck scrubs a
+# mounted volume through the namespace, and repairs one claimed from the partition layer through
+# desktopfs; see services/storage.md#scrubbing and #repairing.
 disk_console_source = files('disks/console.cpp')
 program_sources += {
   'sysinstall': files('install/sysinstall.cpp') + disk_console_source,
-  'mkdesktopfs': files('disks/mkdesktopfs.cpp') + disk_console_source,
+  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/formatting.cpp') + disk_console_source,
+  'mkfat': files('disks/mkfat.cpp', 'disks/formatting.cpp') + disk_console_source,
   'fsck': files('disks/fsck.cpp') + disk_console_source,
   'partition': files('disks/partition.cpp') + disk_console_source,
 }
-foreach name : ['sysinstall', 'mkdesktopfs', 'fsck', 'partition']
+foreach name : ['sysinstall', 'mkdesktopfs', 'mkfat', 'fsck', 'partition']
   program_static_libraries += {name: ['setup']}
   program_schemas += {
     name: ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
   }
 endforeach
-program_libraries += {'sysinstall': ['libcurl', 'libcrypto'], 'mkdesktopfs': ['libcrypto']}
-tool_programs += ['sysinstall', 'mkdesktopfs', 'fsck', 'partition']
+program_libraries += {
+  'sysinstall': ['libcurl', 'libcrypto'],
+  'mkdesktopfs': ['libcrypto'],
+  'mkfat': ['libcrypto'],
+}
+tool_programs += ['sysinstall', 'mkdesktopfs', 'mkfat', 'fsck', 'partition']
 package_manifests += files(
   'install/sysinstall.json',
   'disks/mkdesktopfs.json',
+  'disks/mkfat.json',
   'disks/fsck.json',
   'disks/partition.json',
 )

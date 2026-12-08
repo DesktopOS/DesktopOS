@@ -12,6 +12,9 @@
 # desktopfs's on-disk layout, which mkdesktopfs also compiles to write an empty volume.
 desktopfs_layout_source = files('desktopfs/desktopfs.cpp')
 
+# FAT's, which mkfat compiles for the same.
+fat_layout_source = files('fatfs/fat.cpp')
+
 # desktopfs's cipher, which mkdesktopfs also compiles to write an encrypted volume and the test
 # suite to check it on each architecture.
 desktopfs_cipher_source = files('desktopfs/cipher.cpp')
@@ -69,9 +72,8 @@ program_sources += {
   # questions.
   'FatFs': files(
     'fatfs/fatfs.cpp',
-    'fatfs/fat.cpp',
     'fatfs/fatformat.cpp',
-  ),
+  ) + fat_layout_source,
   # The copy-on-write format used by this system's own volumes: desktopfs.cpp interprets the bytes
   # and desktopformat.cpp answers the library's questions. See services/storage.md.
   'DesktopFs': files(
@@ -830,6 +832,20 @@ emptyvolume_test = executable(
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
+# The empty volume mkfat writes, for tools/fatvolume_test.py to read back and have mtools use.
+fatvolume_tool = executable(
+  'fatvolume-tool',
+  files('fatfs/emptyvolume_test.cpp') + fat_layout_source,
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + meson.project_source_root() / 'user-include'] + first_party_warning_flags,
+)
+test(
+  'FAT empty volume',
+  libc_python,
+  args: [files('../tools/fatvolume_test.py'), fatvolume_tool],
+  timeout: 120,
+)
+
 # desktopfs's cipher against its known answers, on the build machine's AES instructions.
 cipher_test = executable(
   'cipher-test',

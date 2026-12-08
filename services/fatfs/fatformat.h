@@ -70,6 +70,11 @@ public:
                            const std::string &to, bool replace, Entry &renamed,
                            Inode &displaced) override;
 
+  // Changed in the root directory's label record, which is made or deleted as it has to be, and in
+  // the boot block's copy. See Format::setLabel.
+  base::Async<SystemCallError> setLabel(Reader &reader, const std::string &label,
+                                        uint64_t when) override;
+
   // Writes the free-cluster hints, which modifications only change in memory.
   base::Async<bool> commit(Reader &reader) override;
 
@@ -96,6 +101,10 @@ private:
     fat::Entry entry;
     bool found = false;
   };
+
+  // Reads a directory's records, up to its end, through `scanner`.
+  base::Async<bool> scan(Reader &reader, Inode directory, fat::Scanner &scanner,
+                         std::vector<fat::Entry> &into);
 
   // Reads a directory and finds one name, recording where its records are. Uses the same scan as
   // list(), repeated rather than cached, since a listing is a snapshot and the caller is about to
@@ -227,6 +236,7 @@ private:
 
   fat::Geometry geometry_;
   std::string label_;
+  bool labelRead_ = false;
   std::string identifier_;
   std::vector<std::pair<Inode, std::shared_ptr<std::vector<uint32_t>>>> chains_;
 

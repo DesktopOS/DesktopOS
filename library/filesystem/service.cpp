@@ -280,6 +280,24 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setLabel(SetLabelContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    const auto *known = co_await reach(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto status = co_await known->volume->setLabel(context.params().getLabel().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setLabel(known->volume->label().c_str());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled convert(ConvertContext context) override {
     std::string wanted = context.params().getSource().cStr();
     const auto *known = co_await reach(wanted);

@@ -378,7 +378,8 @@ namespace, the whole of it included, as the Policy service's answers are without
   mounted or withdrawn, before anything can open it, and `Vfs.mounts` lists the mount as read only
   to such a caller.
 - **Who holds the scope.** [`sysinstall`](../kernel/boot.md#installing-to-a-disk), which writes a
-  build, its boot counter and its command line, and the test suite. A bundle cannot declare it and full access does
+  build, its boot counter and its command line, [`partition`](storage.md#changing-a-label), which
+  changes its label, and the test suite. A bundle cannot declare it and full access does
   not cover it, so no command line starts `sysinstall` with it: it is run from the launcher's Run
   row, or by the Shell, either of which opens it as itself
   ([bounded launches](../library/loader.md#bounded-launches)).

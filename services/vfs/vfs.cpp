@@ -347,6 +347,14 @@ public:
     }
   }
 
+  void relabeled(const std::string &source, const std::string &label) {
+    for (auto &point : points_) {
+      if (point.active && (point.source == source)) {
+        point.label = label;
+      }
+    }
+  }
+
   void renamed(const std::string &source, const std::string &identifier) {
     for (auto &point : points_) {
       if (point.active && (point.source == source)) {
@@ -1299,6 +1307,41 @@ public:
     userChanged();
     desktop::base::logInfo("%s is %s a user volume, from the next boot.", target.c_str(),
                            userVolume ? "now" : "no longer");
+    context.reply();
+    co_return;
+  }
+
+  // Vfs.setLabel, asked here as setUserVolume is.
+  base::rpc::Handled setLabel(SetLabelContext context) override {
+    std::string target = context.params().getTarget().cStr();
+    std::string label = context.params().getLabel().cStr();
+    std::string source;
+    size_t format = kNoFormat;
+    if (!sourceOf(target, source, format)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto request = formats_[format]->client->setLabelRequest();
+    request.setSource(source.c_str());
+    request.setLabel(label.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      // A format without the call answers as it does for a source it does not know.
+      auto status = answer.status();
+      context.fail((status == SystemCallError::kNotFound) ? SystemCallError::kNoCall : status);
+      co_return;
+    }
+
+    label = answer.results().getLabel().cStr();
+    volumes_->relabeled(source, label);
+    userChanged();
+    desktop::base::logInfo("%s is now labeled \"%s\".", target.c_str(), label.c_str());
+    context.results().setLabel(label.c_str());
     context.reply();
     co_return;
   }
@@ -3312,6 +3355,16 @@ public:
     return tree_.setUserVolume(std::move(context));
   }
 
+  // Only of a volume that is the caller's to write whole: a view of the whole namespace holds every
+  // one but, without vfs:boot, the boot partitions.
+  base::rpc::Handled setLabel(SetLabelContext context) override {
+    auto target = tree_.resolve(context.params().getTarget().cStr());
+    if (!whole_ || !filesystem::view::writable(*view_, target)) {
+      return deny(std::move(context));
+    }
+    return tree_.setLabel(std::move(context));
+  }
+
   // Adds grants to the view, which every directory served from it reads, so a walk from the root
   // sees them at once. A directory already handed out whole keeps the rights it was given with.
   void widen(const std::vector<filesystem::FileGrant> &grants) {
@@ -3638,6 +3691,9 @@ public:
   // says.
   base::rpc::Handled setUserVolume(SetUserVolumeContext context) override {
     return tree_.setUserVolume(std::move(context));
+  }
+  base::rpc::Handled setLabel(SetLabelContext context) override {
+    return tree_.setLabel(std::move(context));
   }
 
   base::rpc::Handled unlock(UnlockContext context) override {

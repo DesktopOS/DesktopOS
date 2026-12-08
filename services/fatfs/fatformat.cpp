@@ -162,51 +162,50 @@ base::AsyncMutex &FatFormat::changing(Reader &reader) {
   return *changing_;
 }
 
-base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
+base::Async<bool> FatFormat::scan(Reader &reader, Inode directory, fat::Scanner &scanner,
+                                  std::vector<fat::Entry> &into) {
   auto chain = co_await chainOf(reader, directory);
   if (!chain || chain->empty()) {
     desktop::base::logWarning("A directory occupies no clusters.");
     co_return false;
   }
 
+  // A cluster larger than the buffer is read in pieces, and one scanner spanning them lets a long
+  // name split across the boundary decode.
   auto perCluster = geometry_.bytesPerCluster();
   auto perBlock = geometry_.bytesPerBlock;
-  fat::Scanner scanner;
-  std::vector<fat::Entry> records;
-  auto ended = false;
-
   for (auto cluster : *chain) {
-    if (ended) {
-      break;
-    }
-
-    // A cluster larger than the buffer is read in pieces, and one scanner spanning them lets a long
-    // name split across the boundary decode.
     for (uint32_t done = 0; done < perCluster;) {
-      auto want = perCluster - done;
-      if (want > reader.bufferSize()) {
-        want = static_cast<uint32_t>(reader.bufferSize());
-      }
-
-      auto at = geometry_.blockOf(cluster) + done / perBlock;
-      auto read = co_await reader.read(at, want / perBlock);
+      auto want = std::min(perCluster - done, static_cast<uint32_t>(reader.bufferSize()));
+      auto read =
+          co_await reader.read(geometry_.blockOf(cluster) + done / perBlock, want / perBlock);
       if (!read) {
         co_return false;
       }
-
-      if (!scanner.scan(read.data(), want, records)) {
-        ended = true;
-        break;
+      if (!scanner.scan(read.data(), want, into)) {
+        co_return true;
       }
-
       done += want;
     }
   }
+  co_return true;
+}
+
+base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
+  fat::Scanner scanner;
+  std::vector<fat::Entry> records;
+  if (!co_await scan(reader, directory, scanner, records)) {
+    co_return false;
+  }
 
   // The label from a root directory record, which a rename updates and so takes precedence over the
-  // boot block's copy. Only the root may hold one.
-  if ((directory == root()) && !scanner.label().empty()) {
-    label_ = scanner.label();
+  // boot block's copy. Only the root may hold one. Taken from the first listing alone, which
+  // mounting makes: a later one may have been read before setLabel() changed the record.
+  if ((directory == root()) && !labelRead_) {
+    labelRead_ = true;
+    if (!scanner.label().empty()) {
+      label_ = scanner.label();
+    }
   }
 
   into.reserve(records.size());
@@ -259,43 +258,10 @@ base::Async<Extent> FatFormat::extent(Reader &reader, Inode file, uint64_t offse
 base::Async<FatFormat::Located> FatFormat::locate(Reader &reader, Inode directory,
                                                   const std::string &name) {
   Located found;
-
-  std::vector<Entry> listed;
-  std::vector<fat::Entry> records;
-  auto chain = co_await chainOf(reader, directory);
-  if (!chain || chain->empty()) {
-    co_return found;
-  }
-
-  auto perCluster = geometry_.bytesPerCluster();
-  auto perBlock = geometry_.bytesPerBlock;
   fat::Scanner scanner;
-  auto ended = false;
-
-  for (auto cluster : *chain) {
-    if (ended) {
-      break;
-    }
-
-    for (uint32_t done = 0; done < perCluster;) {
-      auto want = perCluster - done;
-      if (want > reader.bufferSize()) {
-        want = static_cast<uint32_t>(reader.bufferSize());
-      }
-
-      auto at = geometry_.blockOf(cluster) + done / perBlock;
-      auto read = co_await reader.read(at, want / perBlock);
-      if (!read) {
-        co_return found;
-      }
-
-      if (!scanner.scan(read.data(), want, records)) {
-        ended = true;
-        break;
-      }
-
-      done += want;
-    }
+  std::vector<fat::Entry> records;
+  if (!co_await scan(reader, directory, scanner, records)) {
+    co_return found;
   }
 
   for (auto &record : records) {
@@ -1470,6 +1436,73 @@ base::Async<bool> FatFormat::release(Reader &reader, Inode orphan) {
   }
 
   co_return true;
+}
+
+base::Async<SystemCallError> FatFormat::setLabel(Reader &reader, const std::string &label,
+                                                 uint64_t when) {
+  if (reader.readOnly()) {
+    co_return SystemCallError::kNoCall;
+  }
+  uint8_t encoded[fat::kLabelSize];
+  if (!fat::encodeLabel(label, encoded)) {
+    co_return SystemCallError::kInvalid;
+  }
+
+  auto guard = co_await changing(reader).lock();
+  fat::Scanner scanner;
+  std::vector<fat::Entry> records;
+  if (!co_await scan(reader, root(), scanner, records)) {
+    co_return SystemCallError::kUnexpected;
+  }
+
+  // The root directory's record first, since it is what names the volume wherever the two differ.
+  auto at = scanner.labelRecord();
+  if (!label.empty() && !at) {
+    uint32_t first = 0;
+    if (!co_await makeRoom(reader, root(), 1, first)) {
+      co_return SystemCallError::kNoMemory;
+    }
+    at = first;
+  }
+  if (at) {
+    auto edit = [&](uint8_t *record, uint32_t) {
+      if (label.empty()) {
+        fat::deleteRecords(record, fat::kRecordSize, 1);
+      } else {
+        fat::writeLabelRecord(record, encoded, when);
+      }
+    };
+    auto chain = co_await chainOf(reader, root());
+    if (!chain || !co_await editRecords(reader, chain, *at, 1, edit)) {
+      co_return SystemCallError::kUnexpected;
+    }
+  }
+  std::string shown(reinterpret_cast<const char *>(encoded), sizeof(encoded));
+  shown.erase(shown.find_last_not_of(' ') + 1);
+  label_ = shown;
+
+  // Then the boot block's copy, and its backup's, unless that is another volume's.
+  std::vector<uint64_t> copies{0};
+  if (geometry_.backupBlock) {
+    copies.push_back(geometry_.backupBlock);
+  }
+  for (auto block : copies) {
+    auto held = co_await reader.read(block, 1);
+    if (!held) {
+      co_return SystemCallError::kUnexpected;
+    }
+    fat::Geometry geometry;
+    const char *error = nullptr;
+    if (!fat::readGeometry(held.data(), geometry_.bytesPerBlock, geometry, error) ||
+        (geometry.volumeSerial != geometry_.volumeSerial)) {
+      continue;
+    }
+    fat::writeBootLabel(held.data(), encoded);
+    if (!co_await reader.write(block, 1, held)) {
+      co_return SystemCallError::kUnexpected;
+    }
+  }
+  co_return co_await reader.flush() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
 }
 
 base::Async<bool> FatFormat::commit(Reader &reader) {

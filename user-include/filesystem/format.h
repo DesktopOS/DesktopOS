@@ -490,6 +490,17 @@ public:
     co_return false;
   }
 
+  // Gives the volume another label and writes it to the volume, so label() answers it from then on,
+  // as the format keeps it: FAT's are in upper case. None is the empty string. `when` is the time
+  // now, for a format that records when its label changed. kInvalid for a label the format cannot
+  // hold, kNoMemory for a volume with no room for one, and kNoCall for a format whose labels cannot
+  // change and for a volume it would not write, which a locked one is until it is unlocked.
+  virtual base::Async<SystemCallError> setLabel(Reader &reader, const std::string &label,
+                                                uint64_t when) {
+    (void)reader, (void)label, (void)when;
+    co_return SystemCallError::kNoCall;
+  }
+
   // Whether writeback is likely to hand file data to sending(), so it keeps a copy of what it
   // collected from the start. What decides is the key each run is placed under.
   virtual bool encrypts() const { return false; }

@@ -72,6 +72,9 @@ public:
   // Marks the volume as a user volume, or no longer one; see Format::setUserVolume.
   base::Async<bool> setUserVolume(bool userVolume);
 
+  // Gives the volume another label; see Format::setLabel.
+  base::Async<SystemCallError> setLabel(const std::string &label);
+
   // Starts converting the volume to key generation `generation` under `key`, or to the clear with
   // generation zero and no key, and goes on with it in the background once whatever was being
   // written when it started has been written back; and how the volume is encrypted now. See

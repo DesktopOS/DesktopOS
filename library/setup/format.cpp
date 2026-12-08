@@ -10,6 +10,7 @@
 
 #include "../../services/desktopfs/cipher.h"
 #include "../../services/desktopfs/desktopfs.h"
+#include "../../services/fatfs/fat.h"
 #include "../../services/lock/slots.h"
 
 #include <algorithm>
@@ -24,8 +25,10 @@ namespace desktop::setup {
 namespace {
 
 namespace desktopfs = filesystem::desktopfs;
+namespace fat = filesystem::fat;
 
 static_assert(kDesktopLabelSize == desktopfs::kLabelSize);
+static_assert(kFatLabelSize == fat::kLabelSize);
 static_assert(sizeof(Uuid::bytes) == desktopfs::kUuidSize);
 
 // How much is written at once: a multiple of every block size a disk reports, and of the volume's.
@@ -116,12 +119,38 @@ base::Async<std::vector<uint8_t>> readFront(Services &services, base::Channel ch
   co_return front;
 }
 
+// Writes zeros over blocks [first, end), through a buffer of kChunk bytes.
+base::Async<bool> clear(Blocks &disk, uint64_t first, uint64_t end, const Buffer &buffer) {
+  memset(buffer.bytes, 0, kChunk);
+  auto perChunk = kChunk / disk.blockSize;
+  for (; first < end; first += std::min<uint64_t>(perChunk, end - first)) {
+    auto count = std::min<uint64_t>(perChunk, end - first);
+    if (!co_await transfer(disk, true, first * disk.blockSize, count * disk.blockSize, buffer)) {
+      co_return false;
+    }
+  }
+  co_return true;
+}
+
 int hexDigit(char character) {
   if ((character >= '0') && (character <= '9')) {
     return character - '0';
   }
   character = static_cast<char>(tolower(static_cast<unsigned char>(character)));
   return ((character >= 'a') && (character <= 'f')) ? character - 'a' + 10 : -1;
+}
+
+// A FAT volume's identity.
+uint32_t serialOf(const Uuid &uuid) {
+  return (uint32_t{uuid.bytes[0]} << 24) | (uint32_t{uuid.bytes[1]} << 16) |
+         (uint32_t{uuid.bytes[2]} << 8) | uuid.bytes[3];
+}
+
+bool layOut(const Partition &partition, const NewVolume &volume, fat::EmptyVolume &into) {
+  uint8_t label[fat::kLabelSize];
+  return fat::encodeLabel(volume.label, label) &&
+         into.layout(partition.blockSize, partition.blockCount, partition.firstBlock, label,
+                     serialOf(volume.uuid), static_cast<uint64_t>(time(nullptr)));
 }
 
 // Lays `volume` out over the whole of `partition`, encrypted with `cipher` and `keys` if given.
@@ -174,7 +203,68 @@ base::Async<bool> writeVolume(Blocks &disk, const desktopfs::EmptyVolume &volume
   }
   co_return co_await flush(disk, name);
 }
+
+// Writes the volume's blocks, the first of them last: without it nothing is mounted, so it is
+// cleared before the rest are written and is on the device only once they are. The end of the
+// partition is cleared too, where a desktopfs volume this replaces keeps a superblock by which it
+// would still be known.
+base::Async<bool> writeVolume(Blocks &disk, const fat::EmptyVolume &volume,
+                              const Partition &partition) {
+  auto buffer = co_await borrow(disk, kChunk);
+  if (!buffer) {
+    co_return false;
+  }
+  auto perChunk = kChunk / disk.blockSize;
+  auto tail = std::max(partition.blockCount - std::min<uint64_t>(perChunk, partition.blockCount),
+                       volume.used());
+  if (!co_await clear(disk, 0, 1, *buffer) ||
+      !co_await clear(disk, tail, partition.blockCount, *buffer) ||
+      !co_await flush(disk, partition.name)) {
+    co_return false;
+  }
+
+  for (uint64_t first = 1; first < volume.used(); first += perChunk) {
+    auto count = std::min<uint64_t>(perChunk, volume.used() - first);
+    for (uint64_t block = 0; block < count; ++block) {
+      volume.fill(first + block, buffer->bytes + block * disk.blockSize);
+    }
+    if (!co_await transfer(disk, true, first * disk.blockSize, count * disk.blockSize, *buffer)) {
+      co_return false;
+    }
+  }
+  if (!co_await flush(disk, partition.name)) {
+    co_return false;
+  }
+
+  volume.fill(0, buffer->bytes);
+  co_return co_await transfer(disk, true, 0, disk.blockSize, *buffer) &&
+      co_await flush(disk, partition.name);
+}
 } // namespace
+
+bool canLabel(Kind kind, const std::string &label, Report &report) {
+  if (kind == Kind::kFat) {
+    uint8_t encoded[fat::kLabelSize];
+    return fat::encodeLabel(label, encoded) ||
+           report.fail("a FAT volume's label is at most %zu characters, which are letters and "
+                       "digits without accents, spaces between them, and the punctuation an old "
+                       "file name may have",
+                       kFatLabelSize);
+  }
+  return ((label.size() <= kDesktopLabelSize) && text::valid(label)) ||
+         report.fail("a label is at most %zu bytes of UTF-8", kDesktopLabelSize);
+}
+
+std::string keptLabel(Kind kind, std::string label) {
+  if (kind == Kind::kFat) {
+    for (auto &character : label) {
+      if ((character >= 'a') && (character <= 'z')) {
+        character = static_cast<char>(character - ('a' - 'A'));
+      }
+    }
+  }
+  return label;
+}
 
 bool parseUuid(std::string_view text, Uuid &into) {
   if (text.starts_with("desktopfs:")) {
@@ -210,9 +300,13 @@ bool randomUuid(Uuid &into) {
   return true;
 }
 
-std::string identity(const Uuid &uuid) {
-  const auto *bytes = uuid.bytes;
+std::string identity(const NewVolume &volume) {
+  const auto *bytes = volume.uuid.bytes;
   char text[64];
+  if (volume.kind == Kind::kFat) {
+    snprintf(text, sizeof(text), "fat:%08x", serialOf(volume.uuid));
+    return text;
+  }
   snprintf(text, sizeof(text),
            "desktopfs:%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
@@ -298,12 +392,23 @@ std::string joined(const std::vector<std::string> &parts) {
 
 bool canFormat(const Survey &survey, const Partition &partition, const NewVolume &volume,
                Report &report) {
-  if ((volume.label.size() > kDesktopLabelSize) || !text::valid(volume.label)) {
-    return report.fail("a label is at most %zu bytes of UTF-8", kDesktopLabelSize);
+  if (!canLabel(volume.kind, volume.label, report)) {
+    return false;
   }
   const auto *name = partition.name.c_str();
   if (survey.system && (partition.name == survey.system->source)) {
     return report.fail(Problem::kRunningSystem, "%s is the running system volume", name);
+  }
+
+  if (volume.kind == Kind::kFat) {
+    if (volume.user || !volume.password.empty()) {
+      return report.fail("a FAT volume cannot be encrypted or be a user volume");
+    }
+    fat::EmptyVolume layout;
+    return layOut(partition, volume, layout) ||
+           report.fail("%s is %s in blocks of %u bytes, which is too %s for a FAT32 volume", name,
+                       sizeText(partition.bytes()).c_str(), partition.blockSize,
+                       (partition.blockCount > UINT32_MAX) ? "large" : "small");
   }
 
   // The volume's blocks are a whole number of the partition's, so a read never straddles one.
@@ -326,12 +431,17 @@ base::Async<bool> format(Services &services, const Partition &partition, const N
   const auto *name = partition.name.c_str();
 
   // The volume's key, under the password and a recovery key.
+  fat::EmptyVolume fatLayout;
   desktopfs::EmptyVolume layout;
   desktopfs::Cipher cipher;
   lock::Secret volumeKey;
   std::string recovery;
   auto encrypted = !volume.password.empty();
-  if (encrypted) {
+  if (volume.kind == Kind::kFat) {
+    if (!layOut(partition, volume, fatLayout)) {
+      co_return report.fail("%s cannot hold a FAT32 volume", name);
+    }
+  } else if (encrypted) {
     std::vector<uint8_t> keys;
     if (!lock::makeKeyArea(volume.password, {}, desktopfs::kFirstKey, keys, volumeKey, recovery) ||
         !cipher.setKey(volumeKey.data()) || !layOut(partition, volume, layout, &cipher, keys)) {
@@ -356,10 +466,14 @@ base::Async<bool> format(Services &services, const Partition &partition, const N
     if (co_await discard(disk, 0, partition.blockCount)) {
       report.done("discarded the partition");
     }
-    if (!co_await writeVolume(disk, layout, partition.name)) {
+    auto written = (volume.kind == Kind::kFat) ? co_await writeVolume(disk, fatLayout, partition)
+                                               : co_await writeVolume(disk, layout, partition.name);
+    if (!written) {
       co_return report.fail("%s was not formatted, and holds nothing a system can mount", name);
     }
-    report.done("wrote %llu blocks", static_cast<unsigned long long>(layout.blocksUsed()));
+    report.done("wrote %llu blocks",
+                static_cast<unsigned long long>((volume.kind == Kind::kFat) ? fatLayout.used()
+                                                                            : layout.blocksUsed()));
 
     // Closing the claim returns the partition, and the VFS mounts what was written.
     disk.transport->stop();
@@ -370,9 +484,9 @@ base::Async<bool> format(Services &services, const Partition &partition, const N
   if (!mount) {
     co_return report.fail("%s was formatted, but the VFS did not mount it", name);
   }
-  if (mount->identifier != identity(volume.uuid)) {
+  if (mount->identifier != identity(volume)) {
     co_return report.fail("%s was formatted, but the VFS mounted it as %s, not %s", name,
-                          mount->identifier.c_str(), identity(volume.uuid).c_str());
+                          mount->identifier.c_str(), identity(volume).c_str());
   }
   into.target = mount->target;
   if (!encrypted) {
@@ -390,5 +504,45 @@ base::Async<bool> format(Services &services, const Partition &partition, const N
                           static_cast<long>(answer.status()));
   }
   co_return true;
+}
+
+base::Async<bool> relabel(Services &services, const Partition &partition, const std::string &label,
+                          std::string &into) {
+  auto &report = services.report();
+  const auto *name = partition.name.c_str();
+  if (!partition.mount) {
+    co_return report.fail("%s holds no volume this system mounts", name);
+  }
+  const auto &mount = *partition.mount;
+  if (!canLabel(isFat(mount) ? Kind::kFat : Kind::kDesktop, label, report)) {
+    co_return false;
+  }
+
+  auto request = services.vfs().setLabelRequest();
+  request.setTarget(mount.target.c_str());
+  request.setLabel(label.c_str());
+  auto answer = co_await request.send();
+  if (answer.ok()) {
+    into = answer.results().getLabel().cStr();
+    co_return true;
+  }
+  const auto *target = mount.target.c_str();
+  switch (answer.status()) {
+  case SystemCallError::kAccessDenied:
+    co_return report.fail(Problem::kDenied,
+                          "this program may not change the label of %s; a boot partition's needs "
+                          "vfs:boot",
+                          target);
+  case SystemCallError::kNotFound:
+    co_return report.fail("nothing is mounted at %s under /Volumes", target);
+  case SystemCallError::kNoMemory:
+    co_return report.fail("%s has no room for a label", target);
+  case SystemCallError::kNoCall:
+    co_return report.fail("the label of %s cannot be changed: it is locked, or cannot be written",
+                          target);
+  default:
+    co_return report.fail("changing the label of %s failed (%ld)", target,
+                          static_cast<long>(answer.status()));
+  }
 }
 } // namespace desktop::setup

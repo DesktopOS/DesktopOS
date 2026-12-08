@@ -33331,6 +33331,43 @@ static int marksUserVolumes(const char *target) {
   return failures;
 }
 
+// Has partition label the volume mounted at `target`, whose mount point keeps its name while the
+// mount table says `shown`, until it is mounted again at `next`. Back as it was if `next` is the
+// name the volume had.
+static int labelsVolume(const std::string &target, const char *label, const char *shown,
+                        const std::string &next) {
+  int failures = 0;
+  long code = 0;
+  auto said = runToybox({"/Desktop/Tools/partition", "label", target, label}, code, failures);
+  logOutput("partition label", said);
+  auto quoted = "\"" + std::string(shown) + "\"";
+  if ((code != 0) || (said.find(quoted) == std::string::npos)) {
+    desktop::base::logError("Formatting: %s was not labeled %s.", target.c_str(), label);
+    return failures + 1;
+  }
+  auto listed = runToybox({"/Desktop/Tools/partition", "list"}, code, failures);
+  if (listed.find(quoted + " at " + target) == std::string::npos) {
+    logOutput("partition list", listed);
+    desktop::base::logError("Formatting: the mount table does not have %s labeled %s.",
+                            target.c_str(), shown);
+    ++failures;
+  }
+
+  if (!withdrawMount(target.c_str(), false, {}, false)) {
+    return failures + 1;
+  }
+  timespec pause{0, 100 * 1000 * 1000};
+  for (unsigned attempt = 0; attempt < 100; ++attempt) {
+    if (!sourceOf(next.c_str()).empty()) {
+      return failures;
+    }
+    nanosleep(&pause, nullptr);
+  }
+  desktop::base::logError("Formatting: %s was not mounted again as %s.", target.c_str(),
+                          next.c_str());
+  return failures + 1;
+}
+
 // mkdesktopfs on the partition tools/run.py attaches for it, which formattest= names by its unique
 // GUID, and which starts with an ext2 superblock's magic number. --list shows that, and it is
 // refused without --force.
@@ -33420,6 +33457,8 @@ static int useFormatting() {
   failures += keepsReplicas(kMount);
   failures += readsFromCopies(kMount, *partition);
   failures += marksUserVolumes(kMount);
+  failures += labelsVolume(kMount, "Étiquette", "Étiquette", "/Volumes/Étiquette");
+  failures += labelsVolume("/Volumes/Étiquette", kLabel, kLabel, kMount);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
   logOutput("mkdesktopfs", again);
@@ -33438,6 +33477,74 @@ static int useFormatting() {
 
   failures += convertsEncryption(kMount);
   failures += formatsEncrypted(kProgram, kLabel, kMount, kUuid);
+  return failures;
+}
+
+// mkfat on a partition that takes all of `disk`, first as a desktopfs volume, whose superblock at
+// the partition's end must not bring it back. The volume takes a file, which stays when its label
+// changes and is taken away; and what a FAT label cannot be is refused. Deletes the partition.
+static int useFatFormatting(const std::string &disk) {
+  constexpr const char *kMount = "/Volumes/FAT TEST";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("FAT formatting: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+  auto run = [&](const char *program, std::vector<std::string> arguments) {
+    arguments.insert(arguments.begin(), std::string("/Desktop/Tools/") + program);
+    auto output = runToybox(arguments, code, failures);
+    logOutput(program, output);
+    return output;
+  };
+
+  auto made = run("partition", {"create", disk, "--type", "fat"});
+  auto at = made.find("volume/");
+  if (!expect((code == 0) && (at != std::string::npos), "no partition was made.")) {
+    return failures;
+  }
+  auto partition = made.substr(at, made.find(' ', at) - at);
+  run("mkdesktopfs", {"--label", "WAS", partition});
+  expect(code == 0, "the partition was not formatted as desktopfs first.");
+  auto refused = run("mkfat", {"--label", "Fat Test", "/Volumes/WAS"});
+  expect((code != 0) && (refused.find("--force") != std::string::npos),
+         "a partition holding a volume was formatted without --force.");
+  refused = run("mkfat", {"--label", "Twelve chars", "--force", "/Volumes/WAS"});
+  expect((code != 0) && (refused.find("at most 11") != std::string::npos),
+         "a label FAT cannot hold was taken.");
+  run("mkfat", {"--label", "Fat Test", "--force", "/Volumes/WAS"});
+  if (!expect((code == 0) && !sourceOf(kMount).empty(),
+              "the partition was not formatted and mounted.")) {
+    return failures;
+  }
+
+  std::error_code error;
+  expect(std::filesystem::is_empty(kMount, error) && !error, "a new volume is not empty.");
+  struct statvfs space = {};
+  expect(!statvfs(kMount, &space) && (space.f_blocks * space.f_frsize > 40 * 1024 * 1024) &&
+             (space.f_bavail * space.f_frsize > 40 * 1024 * 1024),
+         "the volume is not the size of its partition, or not free.");
+  auto file = std::string(kMount) + "/A long name.txt";
+  auto descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  expect((descriptor >= 0) && (write(descriptor, "kept\n", 5) == 5) && !fsync(descriptor),
+         "writing to the new volume failed.");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+
+  // To another label, to none, which deletes its record, and to one again, which makes a record.
+  failures += labelsVolume(kMount, "Other", "OTHER", "/Volumes/OTHER");
+  refused = run("partition", {"label", "/Volumes/OTHER", "a/b"});
+  expect(code != 0, "a label FAT cannot hold was taken for a mounted volume.");
+  failures += labelsVolume("/Volumes/OTHER", "", "", "/Volumes/Untitled");
+  failures += labelsVolume("/Volumes/Untitled", "FAT TEST", "FAT TEST", kMount);
+  expect(contentsOf(file) == "kept\n", "changing the label lost the volume's file.");
+
+  run("partition", {"delete", kMount, "--force"});
+  expect(code == 0, "the partition was not deleted.");
   return failures;
 }
 
@@ -33568,6 +33675,7 @@ static int usePartitioning() {
   auto third = lineWith(run({"list"}), "Third Test");
   run({"delete", third});
   expect(code == 0, "a new partition was taken to hold the volume that was there before.");
+  failures += useFatFormatting(disk);
 
   for (const auto *path : {"/Desktop", "/User"}) {
     run({"delete", path, "--force"});

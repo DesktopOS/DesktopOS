@@ -1521,6 +1521,7 @@ partition table block/1
 partition create block/1 --size 512M --type efi --name EFI
 partition create block/1 --name Data
 partition rename volume/5 Archive
+partition label volume/5 Archive
 partition grow volume/5
 partition delete volume/4
 ```
@@ -1534,6 +1535,9 @@ slot](../kernel/boot.md#installing-to-a-disk), have the type Linux gives its own
 Windows does not offer to format; `fat` has Microsoft's, and `efi` the EFI system partition's.
 `grow` makes a partition longer, into the free space after it, and a desktopfs volume in it
 [fills it](#growing) when it is next mounted. `partition --help` lists the options.
+
+A partition's name is in the disk's table, and the label of the volume in it is the volume's own:
+`rename` changes the one, and `label` [the other](#changing-a-label).
 
 Nothing is moved or made shorter. The partitions holding the running system and `/User` are never
 deleted, and one that holds anything `mkdesktopfs` would
@@ -1572,11 +1576,13 @@ and its volume stays mounted.
 ## Formatting a partition
 
 `mkdesktopfs` formats a partition as an empty desktopfs volume from the running
-system, as `tools/mkdesktopfs.py --output` does from another:
+system, as `tools/mkdesktopfs.py --output` does from another, and `mkfat` as an
+empty [FAT32](#making-a-fat-volume) one:
 
 ```sh
 mkdesktopfs --list
 mkdesktopfs --label Data volume/5
+mkfat --label CAMERA volume/6
 ```
 
 The partition is named as `--list` shows it, such as `volume/5`, by a GPT
@@ -1589,12 +1595,14 @@ as a user volume, which `/User` may link to without `user=` naming it (see
 [encrypts](#encryption) it under a new key, wrapped under a password read from
 standard input, asked twice at a terminal, and under a recovery key it prints, then
 unlocks it. `--dry-run` says what would be formatted and writes nothing. `mkdesktopfs --help` lists the options.
-The partition table is not changed, so the partition keeps its type and name. The
+The partition table is not changed, so the partition keeps its type and name. `mkfat` takes
+`--label`, `--force` and `--dry-run`. The
 [setup library](../library/setup/README.md) does the work
 ([format.cpp](../library/setup/format.cpp)), and
-[mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp) is the program over it.
+[mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp) and [mkfat.cpp](../apps/disks/mkfat.cpp) are the
+programs over it. What follows is true of both, but for the layout, which is desktopfs's.
 
-It writes the partition through the partition layer (`volumes`), which only the system grants, so it
+Each writes the partition through the partition layer (`volumes`), which only the system grants, so it
 is run from the launcher's Run row, which opens it as itself with its output in a Terminal; started
 from a shell, it is refused the partition layer, as any program a command line starts is
 ([bounded launches](../library/loader.md#bounded-launches)).
@@ -1647,6 +1655,44 @@ machine beside its data volume and names to the suite as `formattest=` and, for 
 [replica](#sending-and-receiving), `replicatest=`, with their unique GUIDs. The
 suite formats no other, and a run without them, such as a network boot, skips the
 test.
+
+### Making a FAT volume
+
+The volume is `EmptyVolume` in [fat.h](fatfs/fat.h): the boot block and the free-cluster hints, a
+backup of each, two copies of the file allocation table, and the root directory's one cluster, which
+holds the label. Its clusters are of the sizes Microsoft's specification gives for the volume's size,
+and start on a multiple of that size. A partition is too small for FAT32's least number of clusters,
+65525, below 33 MB with blocks of 512 bytes, and below 257 MB with blocks of 4096; `mkfat` makes no
+FAT12 or FAT16, which this system does not read.
+
+The boot block, without which nothing is mounted, is cleared first and written last, each behind a
+flush. The last megabyte of the partition is cleared too, where a desktopfs volume has the second
+copy of its superblock, so that one formatted over is not found by it.
+
+[fatvolume_test.py](../tools/fatvolume_test.py) checks the fields on the build machine, and has
+mtools write a file to the volume and read it back. `useFatFormatting`, in the suite's
+`usePartitioning`, formats a partition with `mkfat`.
+
+## Changing a label
+
+`partition label` changes the label of the volume mounted from a partition, and `""` takes it away:
+
+```sh
+partition label /Volumes/Data Archive
+```
+
+The mount table has the new label at once. The mount point keeps its name, since files may be open
+through it, and takes the new one when the volume is next mounted, such as at the next boot. A
+desktopfs label is any text of at most 64 bytes of UTF-8, and is written to both copies of the
+superblock as [a mark](#marking-a-user-volume) is. A FAT one is at most eleven characters, ASCII
+letters, digits, spaces and the punctuation a short name may have, and the letters are kept in upper
+case, as other systems write them. It is written to the root directory's label record, which is the
+one that counts, and then to the boot block and its backup.
+
+This is `Vfs.setLabel` ([vfs.capnp](vfs/vfs.capnp)), which any program that sees the whole namespace
+may ask, since it could change everything else on the volume. A [boot partition's](files.md#boot-partitions)
+takes `vfs:boot`, as writing one does. A sealed volume, a snapshot, a replica, a locked volume and
+one on a device that cannot be written keep the label they have.
 
 ## The system and user volumes
 
@@ -1959,7 +2005,7 @@ namespace identities are monotonic within a boot.
 `VolumeRegistry.describe` reports where a partition is: its disk, scheme, first
 block and length, and for a GPT its type GUID, unique GUID (Linux's `PARTUUID`)
 and name. `VolumeRegistry.claim` hands out the only working channel to a partition
-for rewriting it whole, as `sysinstall` and `mkdesktopfs` do: channels opened earlier fail with `kCanceled`, the
+for rewriting it whole, as `sysinstall`, `mkdesktopfs` and `mkfat` do: channels opened earlier fail with `kCanceled`, the
 partition leaves the membership, and the VFS withdraws its mount as it would a
 removed disk's. When that channel closes, the partition returns under a new name,
 so the VFS probes what was written rather than trusting what it cached. See
