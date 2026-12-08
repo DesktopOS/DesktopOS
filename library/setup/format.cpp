@@ -385,7 +385,7 @@ std::vector<std::string> holdings(const Survey &survey, const Partition &partiti
 std::string joined(const std::vector<std::string> &parts) {
   std::string text;
   for (size_t index = 0; index < parts.size(); ++index) {
-    text += (index ? " and " : "") + parts[index];
+    text += (!index ? "" : (index + 1 == parts.size()) ? " and " : ", ") + parts[index];
   }
   return text;
 }

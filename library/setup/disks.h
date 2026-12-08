@@ -19,6 +19,7 @@
 #include <block.rpc.h>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -47,6 +48,9 @@ struct Mount {
   // Marked as a user volume, which the next boot may link /User to without user=; see
   // services/storage.md#marking-a-user-volume.
   bool userVolume = false;
+
+  // The bytes a FAT one in an EFI system partition has free, unless they could not be read.
+  std::optional<uint64_t> free;
 };
 
 // One disk, as the partition layer describes it.

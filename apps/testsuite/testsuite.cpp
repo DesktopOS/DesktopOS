@@ -33551,7 +33551,7 @@ static int useFatFormatting(const std::string &disk) {
 // The partition command on the disk tools/run.py attaches beside Format.disk, known by its length,
 // which has an ext2 superblock's magic number and no partition table. It is given a table, which
 // that has to be forced for, and partitions, which are formatted, renamed, lengthened and deleted,
-// and is left with none.
+// then prepared for an install, and is left with none.
 static int usePartitioning() {
   if (!desktop::base::commandLineOption("formattest")) {
     debugf("  no disk for it, so nothing is partitioned.\n");
@@ -33587,8 +33587,19 @@ static int usePartitioning() {
     return listed.substr(start, listed.find(' ', start) - start);
   };
 
+  // The line of what `list` prints that holds `text`.
+  auto wholeLine = [](const std::string &listed, std::string_view text) {
+    auto at = listed.find(text);
+    if (at == std::string::npos) {
+      return std::string();
+    }
+    auto start = listed.rfind('\n', at);
+    start = (start == std::string::npos) ? 0 : start + 1;
+    return listed.substr(start, listed.find('\n', at) - start);
+  };
+
   auto listed = run({"list"});
-  auto disk = lineWith(listed, "  49 MB  ");
+  auto disk = lineWith(listed, "  5.0 GB  ");
   if (!expect((code == 0) && disk.starts_with("block/"), "the disk was not listed.")) {
     return failures;
   }
@@ -33643,9 +33654,8 @@ static int usePartitioning() {
   run({"grow", kMount});
   expect(code == 0, "the partition was not made longer.");
   listed = run({"list"});
-  expect((listed.find("Renamed Test") != std::string::npos) &&
-             (listed.find("Second Test") == std::string::npos) &&
-             (listed.find("  47 MB  ") != std::string::npos),
+  expect((wholeLine(listed, "Renamed Test").find("  5.0 GB  ") != std::string::npos) &&
+             (listed.find("Second Test") == std::string::npos),
          "the disk does not have the one partition, renamed and as long as it can be.");
   expect(contentsOf(file) == "kept\n", "changing its partition lost the volume's file.");
 
@@ -33653,7 +33663,8 @@ static int usePartitioning() {
   struct statvfs space = {};
   if (withdrawMount(kMount)) {
     expect(contentsOf(file) == "kept\n", "growing the volume lost its file.");
-    expect(!statvfs(kMount, &space) && (space.f_blocks * space.f_frsize > 40 * 1024 * 1024),
+    expect(!statvfs(kMount, &space) &&
+               (space.f_blocks * space.f_frsize > 4ull * 1024 * 1024 * 1024),
            "the volume did not fill the partition when it was mounted again.");
   } else {
     ++failures;
@@ -33676,6 +33687,37 @@ static int usePartitioning() {
   run({"delete", third});
   expect(code == 0, "a new partition was taken to hold the volume that was there before.");
   failures += useFatFormatting(disk);
+
+  // What an install needs is made once, in the order it is placed, and what is there already is
+  // kept. The user volume is marked, so it is deleted before anything restarts.
+  auto partitionsOf = [&](const std::string &text) {
+    std::vector<std::string> found;
+    auto at = text.find(disk + "  ");
+    at = (at == std::string::npos) ? at : text.find('\n', at);
+    while ((at != std::string::npos) && (text.compare(at, 3, "\n  ") == 0)) {
+      auto end = text.find('\n', at + 1);
+      found.push_back(text.substr(at + 1, end - at - 1));
+      at = end;
+    }
+    return found;
+  };
+  run({"prepare", disk});
+  expect(code == 0, "the disk was not prepared for an install.");
+  auto made = partitionsOf(run({"list"}));
+  expect((made.size() == 4) && (made[0].find("EFI system") != std::string::npos) &&
+             (made[0].find("  512 MB  ") != std::string::npos) &&
+             (made[0].find("FAT32 \"EFI\" at ") != std::string::npos) &&
+             (made[1].find("Desktop System") != std::string::npos) &&
+             (made[2].find("Desktop System") != std::string::npos) &&
+             (made[3].find("desktopfs \"Data\" at ") != std::string::npos),
+         "the disk does not have what an install needs.");
+  auto kept = run({"prepare", disk});
+  expect((code == 0) && (kept.find("everything an install needs") != std::string::npos) &&
+             (partitionsOf(run({"list"})).size() == made.size()),
+         "a disk that was ready for an install was given more.");
+  run({"table", disk, "--force"});
+  expect((code == 0) && (partitionsOf(run({"list"})).size() == 1),
+         "the prepared disk was not erased.");
 
   for (const auto *path : {"/Desktop", "/User"}) {
     run({"delete", path, "--force"});
@@ -33771,8 +33813,15 @@ static int installSystem() {
   }
 
   // Once one of the two holds a build, an install finds it by itself, so --update needs no --esp.
-  auto again = runToybox({kProgram, "--dry-run"}, code, failures);
-  logOutput("sysinstall --dry-run", again);
+  // The running build is installed already, which has to be asked for again.
+  auto already = runToybox({kProgram, "--dry-run"}, code, failures);
+  logOutput("sysinstall --dry-run", already);
+  if ((code != 0) || (already.find("is already installed") == std::string::npos)) {
+    desktop::base::logError("sysinstall would install the installed build again by itself.");
+    ++failures;
+  }
+  auto again = runToybox({kProgram, "--dry-run", "--reinstall"}, code, failures);
+  logOutput("sysinstall --dry-run --reinstall", again);
   if ((code != 0) ||
       (again.find("boot files into /Volumes/EFI/EFI/DesktopOS") == std::string::npos)) {
     desktop::base::logError("sysinstall did not choose the EFI system partition holding a build.");

@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "../../library/setup/disks.h"
+#include "../../library/setup/install.h"
 
 #include <base/async.h>
 #include <base/delivery.h>
@@ -24,6 +25,20 @@
 
 namespace desktop::setup::app {
 
+// Whether the running build can be installed on a disk: everything in the way, or where it would
+// go. The pointers are into the survey beside it.
+struct Prospect {
+  std::vector<Obstacle> obstacles;
+  Target target;
+};
+
+// The running build, and whether it can be installed anywhere, or why not.
+struct Running {
+  std::string version;
+  bool installable = false;
+  Obstacle problem;
+};
+
 // What the machine's disks hold, as one survey found them. The worker hands it to the window whole,
 // and neither changes it afterward.
 struct Disks {
@@ -32,15 +47,27 @@ struct Disks {
   // What an unmounted partition holds, by its name, and what a disk without partitions does, by the
   // disk's, as recognize() and holding() say it. Nothing for one that holds nothing recognized.
   std::map<std::string, std::string, std::less<>> held;
+
+  Running running;
+
+  // By the disk's name.
+  std::map<std::string, Prospect, std::less<>> prospects;
 };
 using Found = std::shared_ptr<const Disks>;
 
-// How an operation ended: why it failed, the cause first, and what it has to tell the person, such
-// as a recovery key.
+// What an operation has to tell the person besides whether it failed: the recovery key of a volume
+// it made, the build it installed, or why there was nothing to do.
+struct Told {
+  std::string recovery;
+  std::string installed;
+  std::string note;
+};
+
+// How an operation ended, and why it failed, the cause first.
 struct Outcome {
   bool okay = false;
   std::vector<std::string> problems;
-  std::string told;
+  Told told;
 };
 
 // How far an operation has got: what it last finished, or the stage it is in.
@@ -68,7 +95,7 @@ public:
   };
 
   // What an operation does, on the worker's thread. `told` is the outcome's.
-  using Operation = std::function<base::Async<bool>(Services &services, std::string &told)>;
+  using Operation = std::function<base::Async<bool>(Services &services, Told &told)>;
 
   Worker(base::Executor &window, Events events);
   ~Worker() { stop(); }

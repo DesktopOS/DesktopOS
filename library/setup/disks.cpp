@@ -192,9 +192,17 @@ base::Async<bool> survey(Services &services, Survey &into) {
     partition.typeGuid = place.getTypeGuid().cStr();
     partition.uniqueGuid = place.getUniqueGuid().cStr();
     partition.label = place.getName().cStr();
-    for (const auto &mount : into.mounts) {
-      if (mount.source == partition.name) {
-        partition.mount = &mount;
+    for (auto &mount : into.mounts) {
+      if (mount.source != partition.name) {
+        continue;
+      }
+      partition.mount = &mount;
+      if (partition.gpt && (partition.typeGuid == kEspType) && isFat(mount)) {
+        auto space = services.vfs().spaceRequest();
+        space.setTarget(mount.target.c_str());
+        if (auto room = co_await space.send(); room.ok()) {
+          mount.free = room.results().getFreeBlocks() * room.results().getBlockSize();
+        }
       }
     }
     into.partitions.push_back(std::move(partition));

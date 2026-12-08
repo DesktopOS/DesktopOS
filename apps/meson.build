@@ -610,6 +610,7 @@ program_libraries += {
   'sysinstall': ['libcurl', 'libcrypto'],
   'mkdesktopfs': ['libcrypto'],
   'mkfat': ['libcrypto'],
+  'partition': ['libcrypto'],
 }
 tool_programs += ['sysinstall', 'mkdesktopfs', 'mkfat', 'fsck', 'partition']
 package_manifests += files(
@@ -1368,7 +1369,13 @@ test('activity model', activity_model_test)
 # The machine's disks, and what can be done to them, in a window, through the setup library the disk
 # utilities share; see apps/setup/README.md.
 program_sources += {
-  'Setup': files('setup/main.cpp', 'setup/disks.cpp', 'setup/page.cpp', 'setup/worker.cpp'),
+  'Setup': files(
+    'setup/main.cpp',
+    'setup/disks.cpp',
+    'setup/installpage.cpp',
+    'setup/page.cpp',
+    'setup/worker.cpp',
+  ),
 }
 program_static_libraries += {'Setup': ['setup']}
 program_libraries += {

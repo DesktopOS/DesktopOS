@@ -54,20 +54,14 @@ std::vector<Entry> entriesOf(const Survey &survey, const Disk &disk) {
   return entries;
 }
 
-// Whether a disk is one whose table can be changed at all.
-bool canPartition(const Disk &disk, Report &report) {
-  if (disk.medium == ::Medium::MEMORY) {
-    return report.fail("%s is a RAM disk, which is gone when the machine stops", disk.name.c_str());
+// Adds what there is of [from, to) on megabyte boundaries.
+void addSpace(const Disk &disk, uint64_t from, uint64_t to, std::vector<Space> &into) {
+  auto unit = alignment(disk);
+  auto first = (from + unit - 1) / unit * unit;
+  auto end = to / unit * unit;
+  if (end > first) {
+    into.push_back({first, end - first});
   }
-  if (disk.readOnly) {
-    return report.fail("%s cannot be written", disk.name.c_str());
-  }
-  if (!disk.endUsable) {
-    return report.fail("%s is too small for a partition table, or its blocks are of a size whose "
-                       "tables are not read",
-                       disk.name.c_str());
-  }
-  return true;
 }
 
 bool hasTable(const Disk &disk, Report &report) {
@@ -139,6 +133,21 @@ uint64_t blocksFor(const Disk &disk, uint64_t bytes) {
 }
 } // namespace
 
+bool canPartition(const Disk &disk, Report &report) {
+  if (disk.medium == ::Medium::MEMORY) {
+    return report.fail("%s is a RAM disk, which is gone when the machine stops", disk.name.c_str());
+  }
+  if (disk.readOnly) {
+    return report.fail("%s cannot be written", disk.name.c_str());
+  }
+  if (!disk.endUsable) {
+    return report.fail("%s is too small for a partition table, or its blocks are of a size whose "
+                       "tables are not read",
+                       disk.name.c_str());
+  }
+  return true;
+}
+
 const char *typeOf(Use use) {
   switch (use) {
   case Use::kFat:
@@ -150,6 +159,8 @@ const char *typeOf(Use use) {
   }
   return kLinuxType;
 }
+
+bool isSlot(const Partition &partition) { return partition.gpt && (partition.label == kSlotName); }
 
 std::string typeName(std::string_view guid) {
   for (const auto &known : kKnownTypes) {
@@ -165,20 +176,18 @@ std::vector<Space> freeSpace(const Survey &survey, const Disk &disk) {
   if (disk.scheme != ::Scheme::GPT) {
     return spaces;
   }
-  auto unit = alignment(disk);
-  auto add = [&](uint64_t from, uint64_t to) {
-    auto first = (from + unit - 1) / unit * unit;
-    auto end = to / unit * unit;
-    if (end > first) {
-      spaces.push_back({first, end - first});
-    }
-  };
   auto at = disk.firstUsable;
   for (const auto *partition : partitionsOf(survey, disk)) {
-    add(at, partition->firstBlock);
+    addSpace(disk, at, partition->firstBlock, spaces);
     at = std::max(at, partition->firstBlock + partition->blockCount);
   }
-  add(at, disk.endUsable);
+  addSpace(disk, at, disk.endUsable, spaces);
+  return spaces;
+}
+
+std::vector<Space> emptySpace(const Disk &disk) {
+  std::vector<Space> spaces;
+  addSpace(disk, disk.firstUsable, disk.endUsable, spaces);
   return spaces;
 }
 
@@ -272,6 +281,18 @@ base::Async<bool> createPartition(Services &services, const Survey &survey, cons
     }
   }
   co_return report.fail("%s has gone", name.c_str());
+}
+
+base::Async<bool> createPartitions(Services &services, const Survey &survey, const Disk &disk,
+                                   const std::vector<PlacedPartition> &wanted) {
+  if (!hasTable(disk, services.report())) {
+    co_return false;
+  }
+  auto entries = entriesOf(survey, disk);
+  for (const auto &each : wanted) {
+    entries.push_back({"", each.type, each.name, each.space.first, each.space.count});
+  }
+  co_return co_await layOut(services, disk, false, std::move(entries));
 }
 
 bool canDelete(const Survey &survey, const Partition &partition, Report &report) {

@@ -67,7 +67,7 @@ std::vector<std::string> holdings(const Survey &survey, const Partition &partiti
 // table that is read.
 base::Async<std::string> holding(Services &services, const Survey &survey, const Disk &disk);
 
-// The same as one clause.
+// Phrases as one, such as "a, b and c".
 std::string joined(const std::vector<std::string> &parts);
 
 // A volume to make.

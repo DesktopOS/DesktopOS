@@ -7,6 +7,7 @@
  *   Desktop Applications
  **********************************************************/
 #include "worker.h"
+#include "../../library/setup/build.h"
 #include "../../library/setup/format.h"
 
 #include <chrono>
@@ -157,6 +158,25 @@ base::Async<bool> Worker::look() {
     if (auto what = co_await holding(services_, disks->survey, disk); !what.empty()) {
       disks->held[disk.name] = std::move(what);
     }
+  }
+
+  // Which build is running, whether it can be installed, and what is in the way on each disk.
+  RunningBuild running(services_, disks->survey);
+  relay_.problems.clear();
+  auto identified = co_await running.identify();
+  disks->running.version = running.version();
+  disks->running.installable = identified && !running.directory().empty();
+  if (!identified) {
+    disks->running.problem = {Problem::kFailed, relay_.problems.empty()
+                                                    ? std::string("the running build is not known")
+                                                    : relay_.problems.front()};
+  } else if (running.directory().empty()) {
+    disks->running.problem = {Problem::kNoBootFiles, RunningBuild::missing()};
+  }
+  relay_.problems.clear();
+  for (const auto &disk : disks->survey.disks) {
+    auto &prospect = disks->prospects[disk.name];
+    prospect.obstacles = obstacles(disks->survey, disk, running, prospect.target);
   }
   window_.post([this, found = Found(std::move(disks))] { events_.surveyed(found); });
   co_return true;

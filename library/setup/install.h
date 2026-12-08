@@ -10,6 +10,7 @@
 #include "bootfiles.h"
 #include "build.h"
 #include "disks.h"
+#include "partition.h"
 
 #include <base/async.h>
 #include <cstdint>
@@ -20,21 +21,18 @@
 // loader, kernel, boot archive and command line into \EFI\DesktopOS\ on the same disk's EFI system
 // partition, or another that is asked for. See kernel/boot.md#installing-to-a-disk.
 //
-// A system slot is a GPT partition named "Desktop System". With two, the slot written is the one
+// A system slot is a GPT partition named kSlotName. With two, the slot written is the one
 // the build kept to fall back to does not occupy, and the EFI system partition is changed last,
 // once the file system has verified the written slot's seal, so a failed install leaves the
 // installed build bootable. The new build counts its boots until it is confirmed to have reached
 // the desktop, and the loader starts the kept one instead if it never does.
 namespace desktop::setup {
 
-inline constexpr const char *kSlotName = "Desktop System";
-
-// Whether a partition is a system slot.
-bool isSlot(const Partition &partition);
-
-// The partitions asked for in place of the ones an install chooses: a slot by its unique GUID, and
-// an EFI system partition, on any disk, as find() names one. Empty for its own choice.
+// What an install is told to use in place of its own choice: the disk whose slots to choose from, a
+// slot by its unique GUID, and an EFI system partition, on any disk, as find() names one. Empty for
+// its own choice.
 struct Choice {
+  std::string disk;
   std::string slot;
   std::string esp;
 };
@@ -64,10 +62,22 @@ bool findInstalled(const Survey &survey, const std::string &asked, const Partiti
                    Report &report);
 
 // Whether writing the chosen slot would destroy nothing but a system volume, and there is room for
-// one of `systemBytes`. With `overwrite`, a slot holding another kind of volume will do, though
-// never the running system's or /User's.
-bool checkTarget(const Survey &survey, const Target &target, uint64_t systemBytes, bool overwrite,
+// what is known of `build`'s size, in the slot and on the EFI system partition. With `overwrite`, a
+// slot holding another kind of volume will do, though never the running system's or /User's.
+bool checkTarget(const Survey &survey, const Target &target, const Build &build, bool overwrite,
                  Report &report);
+
+// Something in the way of an install, as it would be reported.
+struct Obstacle {
+  Problem kind = Problem::kFailed;
+  std::string text;
+};
+
+// Everything found in the way of installing `build`, which has been identified, on `disk`, so that
+// a person can be told all of it before anything is tried. `into` is where it would go, if nothing
+// is.
+std::vector<Obstacle> obstacles(const Survey &survey, const Disk &disk, const Build &build,
+                                Target &into);
 
 // Whether the disk already boots `build`, which has been identified: the EFI system partition holds
 // its boot files, and a slot the system volume their archive names.

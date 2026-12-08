@@ -27,7 +27,8 @@ enum class Problem {
   // The partition holds something that formatting it, or installing into it, would destroy.
   kHolds,
 
-  // The disk has no GUID partition table, or too little free space for what was asked.
+  // The disk has no GUID partition table, or it or a volume too little free space for what was
+  // asked.
   kNoTable,
   kNoSpace,
 
@@ -39,9 +40,11 @@ enum class Problem {
   kSlotsApart,
   kSlotTooSmall,
 
-  // No EFI system partition on the slots' disk, or several with nothing to choose between them by.
+  // No EFI system partition on the slots' disk, several with nothing to choose between them by, or
+  // one that is not mounted as a FAT volume that can be written.
   kNoEsp,
   kSeveralEsps,
+  kEspNotMounted,
 
   // The only slot an install could write is the running one, until this boot is confirmed.
   kUnconfirmed,

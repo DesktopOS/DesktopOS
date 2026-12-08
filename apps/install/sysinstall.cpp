@@ -76,14 +76,15 @@ std::string advice(Problem problem) {
     return ". A network boot of this build provides them at /Volumes/BOOT, and --from installs a "
            "build from elsewhere";
   case Problem::kNoSlot:
-    return ", as \"partition create DISK --type system --size 1G\" does, or name a partition with "
-           "--slot PARTUUID";
+    return ", as \"partition prepare DISK\" does, or name a partition with --slot PARTUUID";
   case Problem::kSlotsApart:
     return "; choose one with --slot";
   case Problem::kNoEsp:
-    return "; name one with --esp";
+    return "; name one with --esp, or make one with \"partition prepare DISK\"";
   case Problem::kSeveralEsps:
     return "; choose one with --esp, by its unique GUID or where it is mounted";
+  case Problem::kEspNotMounted:
+    return "; \"mkfat --force\" formats it, if nothing in it is needed";
   case Problem::kUnconfirmed:
     return ". sysinstall --confirm ends the count, keeping the running build to fall back to";
   case Problem::kHolds:
@@ -272,9 +273,18 @@ desktop::base::Async<bool> install(setup::Services &services, const setup::Surve
   }
 
   setup::Target target;
-  if (!setup::chooseTarget(survey, {options.slot, options.esp}, running.systemBytes(), target,
-                           report)) {
+  if (!setup::chooseTarget(survey, {.slot = options.slot, .esp = options.esp},
+                           running.systemBytes(), target, report)) {
     co_return false;
+  }
+
+  // The running build is written again only when asked to, since that would replace the build kept
+  // to fall back to with a copy of it.
+  if (!fetching && !options.reinstall && !options.commandLine &&
+      setup::alreadyInstalled(survey, target, running)) {
+    printf("The running build, sealed %s, is already installed; --reinstall installs it again.\n",
+           shortSeal(running.seal()).c_str());
+    co_return true;
   }
 
   // The build: a fetched one is named by its manifest first, and the rest is fetched once an
@@ -316,7 +326,7 @@ desktop::base::Async<bool> install(setup::Services &services, const setup::Surve
 
   auto commandLine =
       options.commandLine ? *options.commandLine : setup::defaultCommandLine(target, *build);
-  if (!setup::checkTarget(survey, target, build->systemBytes(), options.force, report) ||
+  if (!setup::checkTarget(survey, target, *build, options.force, report) ||
       !setup::checkCommandLine(commandLine, report)) {
     co_return false;
   }
@@ -431,7 +441,7 @@ int usage(int status) {
       "                  with --from or --update the installed one\n"
       "  --removable     also write \\EFI\\BOOT\\, for a disk nothing else boots from\n"
       "  --force         overwrite a slot holding a volume that is not a system volume\n"
-      "  --reinstall     install a fetched build even if the disk already boots it\n"
+      "  --reinstall     install a build even if the disk already boots it\n"
       "  --reboot        restart the machine once the install has finished; not when it\n"
       "                  fails or finds the build already installed\n"
       "  --dry-run       say what would be written, and write nothing; a fetched build is\n"

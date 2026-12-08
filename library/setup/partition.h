@@ -37,6 +37,13 @@ enum class Use {
 };
 const char *typeOf(Use use);
 
+// Whether a disk is one whose table can be changed at all. Reported if not.
+bool canPartition(const Disk &disk, Report &report);
+
+// A system slot, which an install writes a system volume into, is a GPT partition of this name.
+inline constexpr const char *kSlotName = "Desktop System";
+bool isSlot(const Partition &partition);
+
 // What a type GUID is called, or empty for one this does not know.
 std::string typeName(std::string_view guid);
 
@@ -48,6 +55,9 @@ struct Space {
 
 // Where a disk with a GUID partition table has room for a partition, in order.
 std::vector<Space> freeSpace(const Survey &survey, const Disk &disk);
+
+// The same of the disk with an empty table, whatever it has now.
+std::vector<Space> emptySpace(const Disk &disk);
 
 // How many blocks a partition could reach, with what is free after it.
 uint64_t reach(const Survey &survey, const Partition &partition);
@@ -71,6 +81,17 @@ struct NewPartition {
 // receives its name in the partition layer.
 base::Async<bool> createPartition(Services &services, const Survey &survey, const Disk &disk,
                                   const NewPartition &wanted, std::string &made);
+
+// A partition to make in blocks that are free and start on a megabyte, as freeSpace() gives them.
+struct PlacedPartition {
+  std::string type;
+  std::string name;
+  Space space;
+};
+
+// Makes several partitions, empty, in one change to the table.
+base::Async<bool> createPartitions(Services &services, const Survey &survey, const Disk &disk,
+                                   const std::vector<PlacedPartition> &wanted);
 
 // Whether the running system can do without a partition, as deletePartition() and createTable()
 // check of each that goes. Reported if not.

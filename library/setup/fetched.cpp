@@ -173,6 +173,7 @@ base::Async<bool> FetchedBuild::identify() {
     for (size_t index = 0; index < kBootFileCount; ++index) {
       if (!strcmp(role, kBootRoles[index])) {
         boot_[index] = listed;
+        bootBytes_ += size;
         digests_[index] = listed.digest;
         found[index] = true;
       }

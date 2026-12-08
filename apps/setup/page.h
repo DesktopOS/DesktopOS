@@ -7,6 +7,7 @@
  *   Desktop Applications
  **********************************************************/
 #pragma once
+#include "../../library/setup/format.h"
 #include "worker.h"
 
 #include <cstdint>
@@ -53,10 +54,40 @@ public:
   std::string text;
 };
 
-// The library's texts start in lower case, and have no final period: one with its first letter in
-// upper case, and that as a sentence.
+// What a disk is called: its model, or what kind of device it is.
+std::string titleOf(const Disk &disk);
+
+// What a partition is called: its volume's label, or its name in the table.
+std::string titleOf(const Partition &partition);
+
+// Overwrites a password once it has been used.
+void wipe(std::string &secret);
+
+// The library's texts start in lower case or with a disk's or partition's name, and have no final
+// period: one with its first letter in upper case, and one as a sentence, which says what it is
+// that a name at its start names.
 std::string capitalized(std::string text);
 std::string sentence(std::string text);
+
+// The fields describing a volume to make.
+class VolumeForm {
+public:
+  ui::State<std::string> label{std::string()};
+
+  void clear();
+
+  // Its rows of a grid. `marks` asks whether a desktopfs one is a user volume.
+  std::vector<ui::Element> rows(Kind kind, bool marks);
+
+  // The volume they describe, if it can be one, or why not, as a sentence.
+  bool read(Kind kind, NewVolume &into, std::string &wrong) const;
+
+private:
+  ui::State<bool> user_{false};
+  ui::State<bool> encrypt_{false};
+  ui::State<std::string> password_{std::string()};
+  ui::State<std::string> again_{std::string()};
+};
 
 // A dialog's parts, from the top down, which is as tall as they are.
 class Sheet {
@@ -64,6 +95,9 @@ public:
   Sheet(ui::Fonts &fonts, float width) : fonts_(fonts), width_(width) {}
 
   void say(std::string text, ui::LabelStyle style = ui::LabelStyle::Normal);
+
+  // A checkbox on a line of its own.
+  void option(ui::Element checkbox);
 
   // A grid of ui::labelled rows, each with one control of a line's height.
   void fields(std::vector<ui::Element> rows);

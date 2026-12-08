@@ -1521,6 +1521,7 @@ partition list
 partition table block/1
 partition create block/1 --size 512M --type efi --name EFI
 partition create block/1 --name Data
+partition prepare block/1
 partition rename volume/5 Archive
 partition label volume/5 Archive
 partition grow volume/5
@@ -1534,6 +1535,7 @@ it, or with no `--size` in all of the largest. `--type` says what it is for, as 
 table: `desktop`, for a desktopfs volume, and `system`, a [system
 slot](../kernel/boot.md#installing-to-a-disk), have the type Linux gives its own file systems, which
 Windows does not offer to format; `fat` has Microsoft's, and `efi` the EFI system partition's.
+`prepare` makes what an install needs ([below](#preparing-a-disk)).
 `grow` makes a partition longer, into the free space after it, and a desktopfs volume in it
 [fills it](#growing) when it is next mounted. `partition --help` lists the options.
 
@@ -1572,7 +1574,21 @@ and its volume stays mounted.
 
 [guidtable_test.py](../tools/guidtable_test.py) checks the table rules on the build machine against
 [tools/gpt.py](../tools/gpt.py), and the suite's `usePartitioning` runs the command on a disk
-`tools/run.py` attaches to a test machine, `Whole.disk`.
+`tools/run.py` attaches to a test machine, `Whole.disk`, which it also prepares.
+
+## Preparing a disk
+
+An [install](../kernel/boot.md#installing-to-a-disk) needs an EFI system partition and a system slot,
+two to keep one build while the next is written, and the installed system a
+[user volume](#a-persistent-user-volume). `partition prepare` and [Setup](../apps/setup/README.md)
+make those a disk does not have, in its free space, and change nothing that is there
+([prepare.cpp](../library/setup/prepare.cpp)): an EFI system partition of 512 MB, formatted as FAT32;
+enough slots of 1 GB to make two, left empty, or one where there is no room for another; and, unless
+the disk has a volume that is marked as a user volume or is `/User`, one in all of the largest space
+left, if that is 1 GB at least. All are made in one change to the table, then formatted.
+
+A disk without a GUID partition table is given one first, with `partition table`, or by Setup when it
+erases the disk.
 
 ## Boot entries
 
@@ -1581,8 +1597,8 @@ installed system, the EFI program to start and the partition that is on, and the
 in. `VolumeRegistry.bootEntries` lists them in that order, and `addBootEntry` puts one first for a
 program on a partition, unless an entry starts it already, which is left where it is: someone may
 have chosen the order ([volume.capnp](volumes/volume.capnp)). Both are only for a program given
-`volumes:boot`, and `sysinstall` is the one that has it. They are Volumes's to offer because an entry names
-a partition by the GUID, the number and the blocks its table gives it.
+`volumes:boot`, which `sysinstall` and [Setup](../apps/setup/README.md) have. They are Volumes's to
+offer because an entry names a partition by the GUID, the number and the blocks its table gives it.
 
 An entry is the variable `Boot####`, an EFI_LOAD_OPTION, and the order is `BootOrder`; the kernel
 [reads and writes](../kernel/boot.md#runtime-services) both for Volumes, and no other variable.

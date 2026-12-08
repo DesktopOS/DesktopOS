@@ -1,6 +1,6 @@
 {
   "program": "Setup",
-  "uses": ["windows", "open", "volumes", "volumes:partition", "vfs:boot", "vfs:unlock"],
+  "uses": ["windows", "open", "volumes", "volumes:partition", "volumes:boot", "vfs:boot", "vfs:unlock", "network:internet", "network:local", "power"],
   "files": "all",
   "application": {
     "launch": [

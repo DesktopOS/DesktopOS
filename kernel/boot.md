@@ -356,11 +356,13 @@ grows from build to build, and a slot needs room for later ones; make two:
 
 ```sh
 partition list
-partition create block/0 --type system --size 1G
+partition prepare block/0
 ```
 
-[`partition`](../services/storage.md#partitioning-a-disk) makes one in free space, and moves and
-shortens nothing, so room is made on a disk another system fills with that system's own tools.
+[`partition prepare`](../services/storage.md#preparing-a-disk) makes them, with an EFI system
+partition and a user volume if the disk has none, in its free space. `partition` moves and shortens
+nothing, so room is made on a disk another system fills with that system's own tools.
+[Setup](../apps/setup/README.md) prepares a disk and installs on it in a window.
 
 The EFI system partition is the disk's own, shared with whatever else it boots.
 A disk with more than one, as one that had two systems installed may have, uses
@@ -390,9 +392,12 @@ as the user volume
 An install:
 
 1. Takes the system volume from the mount at `/Desktop`, and the boot files from
-   the FAT volume whose `\EFI\BOOT\Boot.img` names that volume's seal: the boot
-   partition of a network boot, or a stick's. With `--from`, it fetches and checks
-   them instead, as below.
+   a directory on a FAT volume whose `Boot.img` names that volume's seal: the one
+   this boot's loader came from, or else an `\EFI\BOOT\` or `\EFI\DesktopOS\`, as
+   the boot partition of a network boot has, or a stick's. With `--from`, it fetches
+   and checks them instead, as below. A build the disk already boots is not written
+   again without `--reinstall`, or for the running one a `--command-line`, since it
+   would take the place of the one kept to fall back to.
 2. Chooses a slot that does not hold the build that will be kept to
    [fall back to](#falling-back), preferring an empty one, or the partition
    `--slot` names by its unique GUID. The kept build is the installed one, or, if
@@ -405,7 +410,8 @@ An install:
    the other slot, so it keeps booting until the last step and after.
 3. Refuses a slot on a RAM disk, one holding the running system volume or the
    user volume, one smaller than the volume, and one holding a recognized volume that is
-   not a sealed desktopfs volume unless `--force` is given.
+   not a sealed desktopfs volume unless `--force` is given; and an EFI system partition
+   without room for another set of boot files.
 4. Claims the slot (see [VolumeRegistry.claim](../services/storage.md#block-cache-and-removable-media)),
    copies the system volume's own length into it, flushes, reads it back and
    compares. On a disk that [discards](../drivers/README.md#discarding-blocks),
@@ -442,7 +448,8 @@ second, empty EFI system partition; the suite runs `sysinstall --list`, a
 `--dry-run` that has to be told which EFI system partition to write and one that
 `--esp` tells by mount point, refusals, an install naming the first by its
 GUID with `--removable`, and `--boot-entry`, which adds one entry and then finds it,
-then a `--dry-run` that finds that partition by the build it now holds. run.py starts
+then a `--dry-run` that finds the build installed already, and one with `--reinstall`
+that finds that partition by the build it now holds. run.py starts
 the first boot with a new variable store, and gives QEMU no boot order for the others,
 so edk2 starts them through that entry. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the

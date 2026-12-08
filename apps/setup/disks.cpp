@@ -9,6 +9,7 @@
 #include "disks.h"
 #include "../../library/setup/install.h"
 #include "../../library/setup/partition.h"
+#include "../../library/setup/prepare.h"
 
 #include <algorithm>
 #include <memory>
@@ -27,38 +28,10 @@ constexpr const char *kBoot = "EFI system partition";
 constexpr const char *kDesktopFormat = "desktopfs";
 constexpr const char *kFatFormat = "FAT32";
 
-// What a system slot and an EFI system partition are made, unless another size is typed. A slot has
-// to hold the system volume, and an EFI system partition three copies of the boot files.
-constexpr const char *kSlotSize = "1 GB";
-constexpr const char *kEfiSize = "512 MB";
-
 constexpr float kDialogWidth = 400;
 
 Kind kindOf(const std::string &format) {
   return (format == kFatFormat) ? Kind::kFat : Kind::kDesktop;
-}
-
-// What a disk is called: its model, or what kind of device it is.
-std::string titleOf(const Disk &disk) {
-  if (!disk.model.empty()) {
-    return disk.model;
-  }
-  switch (disk.medium) {
-  case ::Medium::MEMORY:
-    return mediumName(disk.medium);
-  case ::Medium::UNKNOWN:
-    return "Disk";
-  default:
-    return mediumName(disk.medium) + std::string(" disk");
-  }
-}
-
-// What a partition is called: its volume's label, or its name in the table.
-std::string titleOf(const Partition &partition) {
-  if (partition.mount && !partition.mount->label.empty()) {
-    return partition.mount->label;
-  }
-  return partition.label.empty() ? "No name" : partition.label;
 }
 
 // What recognize() found, without its article.
@@ -92,9 +65,6 @@ std::string usesOf(const Survey &survey, const Partition &partition) {
   // The type is worth saying only of what this system does not use.
   return (uses.empty() && !partition.mount) ? typeName(partition.typeGuid) : uses;
 }
-
-// Overwrites a password once it has been used.
-void wipe(std::string &secret) { std::fill(secret.begin(), secret.end(), '\0'); }
 
 bool needed(const Survey &survey, const Partition &partition) {
   return (survey.system && (partition.name == survey.system->source)) ||
@@ -375,15 +345,13 @@ void DisksPage::ask(Asking what) {
   kind_.set(kDesktopFormat);
   size_.set("");
   name_.set("");
-  user_.set(false);
-  encrypt_.set(false);
-  password_.set("");
-  again_.set("");
+  volume_.clear();
   if (const auto *partition = this->partition()) {
     if (what == Asking::kRename) {
       name_.set(partition->label);
     } else if (partition->mount) {
       name_.set(partition->mount->label);
+      volume_.label.set(partition->mount->label);
       kind_.set(isFat(*partition->mount) ? kFatFormat : kDesktopFormat);
     } else if (partition->gpt && (partition->typeGuid != typeOf(Use::kDesktop))) {
       kind_.set(kFatFormat);
@@ -394,35 +362,8 @@ void DisksPage::ask(Asking what) {
 
 void DisksPage::dismiss() {
   asking_ = Asking::kNothing;
-  password_.set("");
-  again_.set("");
+  volume_.clear();
   frame_.changed();
-}
-
-std::vector<ui::Element> DisksPage::volumeFields(Kind kind) {
-  std::vector<ui::Element> rows;
-  auto limit = (kind == Kind::kFat) ? kFatLabelSize : kDesktopLabelSize;
-  rows.push_back(ui::labelled(
-      "label", ui::label("caption", "Label"),
-      {ui::field("text", "None", name_.bind(), {.compact = true, .maxLength = limit})}));
-  if (kind == Kind::kFat) {
-    return rows;
-  }
-  auto user = ui::checkbox("user", "User volume", user_.bind());
-  user.tooltip = "One that /User, where your files are, can be.";
-  rows.push_back(ui::labelled("user-row", ui::label("caption", ""), {std::move(user)}));
-  rows.push_back(ui::labelled(
-      "encrypt-row", ui::label("caption", ""),
-      {ui::checkbox("encrypt", "Encrypt", encrypt_.bind(), act([this] { frame_.changed(); }))}));
-  if (encrypt_.get()) {
-    rows.push_back(ui::labelled(
-        "password", ui::label("caption", "Password"),
-        {ui::field("text", "Password", password_.bind(), {.compact = true, .secret = true})}));
-    rows.push_back(ui::labelled(
-        "again", ui::label("caption", "Again"),
-        {ui::field("text", "Password again", again_.bind(), {.compact = true, .secret = true})}));
-  }
-  return rows;
 }
 
 void DisksPage::dialogs(ui::Element &root) {
@@ -445,7 +386,7 @@ void DisksPage::dialogs(ui::Element &root) {
 
   // Whether what it does cannot be undone, when Enter does not do it.
   auto destroys = false;
-  auto sizeRow = [&](const char *hint) {
+  auto sizeRow = [&](const std::string &hint) {
     auto field = ui::field("text", hint, size_.bind(), {.compact = true, .maxLength = 16});
     field.tooltip = "Such as 512 MB or 100 GB.";
     rows.push_back(ui::labelled("size", ui::label("caption", "Size"), {std::move(field)}));
@@ -466,9 +407,11 @@ void DisksPage::dialogs(ui::Element &root) {
                      {ui::comboBox("choice", {kFiles, kShared, kSystem, kBoot}, purpose_.bind(),
                                    act([this] { frame_.changed(); }))}));
     auto purpose = purpose_.get();
-    sizeRow((purpose == kSystem) ? kSlotSize : (purpose == kBoot) ? kEfiSize : "All of it");
+    sizeRow((purpose == kSystem) ? sizeText(kSlotBytes)
+            : (purpose == kBoot) ? sizeText(kEfiBytes)
+                                 : "All of it");
     if ((purpose == kFiles) || (purpose == kShared)) {
-      for (auto &row : volumeFields((purpose == kShared) ? Kind::kFat : Kind::kDesktop)) {
+      for (auto &row : volume_.rows((purpose == kShared) ? Kind::kFat : Kind::kDesktop, true)) {
         rows.push_back(std::move(row));
       }
     }
@@ -483,7 +426,7 @@ void DisksPage::dialogs(ui::Element &root) {
     rows.push_back(ui::labelled("format", ui::label("caption", "Format"),
                                 {ui::comboBox("choice", {kDesktopFormat, kFatFormat}, kind_.bind(),
                                               act([this] { frame_.changed(); }))}));
-    for (auto &row : volumeFields(kindOf(kind_.get()))) {
+    for (auto &row : volume_.rows(kindOf(kind_.get()), true)) {
       rows.push_back(std::move(row));
     }
     break;
@@ -560,33 +503,6 @@ void DisksPage::perform(std::string doing, Worker::Operation operation) {
   frame_.perform(std::move(doing), std::move(operation));
 }
 
-// The volume the fields describe, if it can be one.
-bool DisksPage::volumeAsked(Kind kind, NewVolume &into) {
-  FirstProblem problem;
-  into.kind = kind;
-  into.label = name_.get();
-  if (!canLabel(kind, into.label, problem) || !randomUuid(into.uuid)) {
-    wrong_ = problem.text.empty() ? "No identity could be made for it." : sentence(problem.text);
-    return false;
-  }
-  if (kind == Kind::kFat) {
-    return true;
-  }
-  into.user = user_.get();
-  if (encrypt_.get()) {
-    if (password_.get().empty()) {
-      wrong_ = "An encrypted volume needs a password.";
-      return false;
-    }
-    if (password_.get() != again_.get()) {
-      wrong_ = "The two passwords differ.";
-      return false;
-    }
-    into.password = password_.get();
-  }
-  return true;
-}
-
 void DisksPage::submit() {
   if (frame_.busy()) {
     return;
@@ -612,7 +528,7 @@ void DisksPage::submit() {
     return;
   case Asking::kLabel:
     perform("Changing the label of " + titleOf(*partition),
-            [found, name, label = name_.get()](Services &services, std::string &) {
+            [found, name, label = name_.get()](Services &services, Told &) {
               return [](Services &services, Found found, std::string name,
                         std::string label) -> base::Async<bool> {
                 std::string kept;
@@ -622,24 +538,23 @@ void DisksPage::submit() {
     return;
   case Asking::kRename:
     perform("Renaming " + titleOf(*partition),
-            [found, name, to = name_.get()](Services &services, std::string &) {
+            [found, name, to = name_.get()](Services &services, Told &) {
               return renamePartition(services, found->survey, *find(found->survey, name), to);
             });
     return;
   case Asking::kGrow:
-    perform("Growing " + titleOf(*partition),
-            [found, name, bytes](Services &services, std::string &) {
-              return growPartition(services, found->survey, *find(found->survey, name), bytes);
-            });
+    perform("Growing " + titleOf(*partition), [found, name, bytes](Services &services, Told &) {
+      return growPartition(services, found->survey, *find(found->survey, name), bytes);
+    });
     return;
   case Asking::kDelete:
-    perform("Deleting " + titleOf(*partition), [found, name](Services &services, std::string &) {
+    perform("Deleting " + titleOf(*partition), [found, name](Services &services, Told &) {
       return deletePartition(services, found->survey, *find(found->survey, name));
     });
     return;
   case Asking::kTable:
     perform("Erasing " + titleOf(*findDisk(found->survey, subject_.disk)),
-            [found, disk = subject_.disk](Services &services, std::string &) {
+            [found, disk = subject_.disk](Services &services, Told &) {
               return createTable(services, found->survey, *findDisk(found->survey, disk));
             });
     return;
@@ -652,19 +567,17 @@ void DisksPage::create() {
   auto purpose = purpose_.get();
   auto files = (purpose == kFiles) || (purpose == kShared);
   NewVolume volume;
-  if (files && !volumeAsked((purpose == kShared) ? Kind::kFat : Kind::kDesktop, volume)) {
+  if (files && !volume_.read((purpose == kShared) ? Kind::kFat : Kind::kDesktop, volume, wrong_)) {
     frame_.changed();
     return;
   }
 
   NewPartition wanted;
   wanted.first = subject_.space;
-  auto size = size_.get();
-  if (size.empty() && !files) {
-    size = (purpose == kSystem) ? kSlotSize : kEfiSize;
-  }
-  if (!size.empty()) {
-    (void)parseSize(size, wanted.bytes);
+  if (!size_.get().empty()) {
+    (void)parseSize(size_.get(), wanted.bytes);
+  } else if (!files) {
+    wanted.bytes = (purpose == kSystem) ? kSlotBytes : kEfiBytes;
   }
   if (purpose == kSystem) {
     wanted.type = typeOf(Use::kDesktop);
@@ -688,10 +601,9 @@ void DisksPage::create() {
   auto formatting = purpose != kSystem;
   auto making = std::make_shared<NewVolume>(std::move(volume));
   perform("Making a partition", [found = found_, disk = subject_.disk, wanted, making,
-                                 formatting](Services &services, std::string &told) {
-    return [](Services &services, std::string &told, Found found, std::string disk,
-              NewPartition wanted, std::shared_ptr<NewVolume> volume,
-              bool formatting) -> base::Async<bool> {
+                                 formatting](Services &services, Told &told) {
+    return [](Services &services, Told &told, Found found, std::string disk, NewPartition wanted,
+              std::shared_ptr<NewVolume> volume, bool formatting) -> base::Async<bool> {
       std::string made;
       const auto *on = findDisk(found->survey, disk);
       if (!co_await createPartition(services, found->survey, *on, wanted, made)) {
@@ -712,7 +624,7 @@ void DisksPage::create() {
       auto okay = canFormat(after, *partition, *volume, services.report()) &&
                   co_await setup::format(services, *partition, *volume, formatted);
       wipe(volume->password);
-      told = formatted.recovery;
+      told.recovery = formatted.recovery;
       co_return okay;
     }(services, told, found, disk, wanted, making, formatting);
   });
@@ -722,7 +634,7 @@ void DisksPage::format() {
   NewVolume volume;
   FirstProblem problem;
   const auto *partition = find(found_->survey, subject_.partition);
-  if (!volumeAsked(kindOf(kind_.get()), volume)) {
+  if (!volume_.read(kindOf(kind_.get()), volume, wrong_)) {
     frame_.changed();
     return;
   }
@@ -733,13 +645,13 @@ void DisksPage::format() {
   }
   auto making = std::make_shared<NewVolume>(std::move(volume));
   perform("Formatting " + titleOf(*partition), [found = found_, name = subject_.partition,
-                                                making](Services &services, std::string &told) {
-    return [](Services &services, std::string &told, Found found, std::string name,
+                                                making](Services &services, Told &told) {
+    return [](Services &services, Told &told, Found found, std::string name,
               std::shared_ptr<NewVolume> volume) -> base::Async<bool> {
       Formatted formatted;
       auto okay = co_await setup::format(services, *find(found->survey, name), *volume, formatted);
       wipe(volume->password);
-      told = formatted.recovery;
+      told.recovery = formatted.recovery;
       co_return okay;
     }(services, told, found, name, making);
   });
@@ -751,10 +663,9 @@ void DisksPage::mark() {
   }
   const auto *partition = this->partition();
   auto marking = !partition->mount->userVolume;
-  frame_.perform(
-      (marking ? "Marking " : "Unmarking ") + titleOf(*partition),
-      [found = found_, name = partition->name, marking](Services &services, std::string &) {
-        return markUserVolume(services, *find(found->survey, name)->mount, marking);
-      });
+  frame_.perform((marking ? "Marking " : "Unmarking ") + titleOf(*partition),
+                 [found = found_, name = partition->name, marking](Services &services, Told &) {
+                   return markUserVolume(services, *find(found->survey, name)->mount, marking);
+                 });
 }
 } // namespace desktop::setup::app

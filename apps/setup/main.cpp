@@ -7,6 +7,7 @@
  *   Desktop Applications
  **********************************************************/
 #include "disks.h"
+#include "installpage.h"
 #include "page.h"
 #include "worker.h"
 
@@ -24,10 +25,14 @@
 #include <utility>
 #include <vector>
 
-// Setup: the machine's disks, and what can be done to them, in a window. See apps/setup/README.md.
+// Setup: installs a build on a disk, and shows the machine's disks and what can be done to them, in
+// a window. See apps/setup/README.md.
 namespace desktop::setup::app {
 
 namespace {
+
+constexpr const char *kInstallTab = "install";
+constexpr const char *kDisksTab = "disks";
 
 class Setup : public Frame {
   // Counts a coroutine of this application's, so stopping waits for it.
@@ -46,9 +51,9 @@ public:
         worker_(executor, {.surveyed = [this](Found found) { surveyed(std::move(found)); },
                            .progress = [this](Progress progress) { advanced(std::move(progress)); },
                            .failed = [this](std::string why) { unreachable(std::move(why)); }}),
-        disks_(*this), host(
-                           executor, [this] { return view(); }, fonts_, pictures_,
-                           appearance_.current().colors, hostOptions()),
+        install_(*this), disks_(*this), host(
+                                            executor, [this] { return view(); }, fonts_, pictures_,
+                                            appearance_.current().colors, hostOptions()),
         menu_(executor, host.window(), commands_, appearance_.current(),
               {.program = "Setup", .idle = [this] { stopIfIdle(); }}) {
     commands_.declare([this] { return commands(); });
@@ -79,9 +84,6 @@ public:
     });
     if (!host.start()) {
       co_return;
-    }
-    if (const auto *table = host.tree().find("disks")) {
-      host.tree().focusOn(table->id);
     }
     if (!worker_.start()) {
       fail("Could not start the thread that works on disks.");
@@ -168,17 +170,21 @@ private:
     Work held(*this);
     auto outcome = co_await worker_.perform(std::move(operation));
     auto did = std::exchange(doing_, {});
+    refused_ = false;
     if (!running_ || !outcome) {
       co_return;
     }
     if (then) {
       then(*outcome);
     }
-    if (!outcome->told.empty()) {
+    if (!outcome->told.recovery.empty()) {
       notices_.push_back({"Recovery Key",
                           "This key unlocks the volume if its password is lost. It is not kept "
                           "anywhere, so write it down:",
-                          outcome->told});
+                          outcome->told.recovery});
+    }
+    if (!outcome->told.note.empty()) {
+      notices_.push_back({"Setup", outcome->told.note, ""});
     }
     if (!outcome->okay) {
       std::string why;
@@ -193,6 +199,7 @@ private:
 
   void surveyed(Found found) {
     found_ = std::move(found);
+    install_.surveyed(found_);
     disks_.surveyed(found_);
     changed();
   }
@@ -207,18 +214,24 @@ private:
       fail("The disks could not be reached.");
     }
   }
+  void turn(const char *page) {
+    page_.set(page);
+    changed();
+  }
   void refuseClose() {
-    if (notices_.empty()) {
-      notices_.push_back(
-          {"Setup", doing_ + " has not finished. Setup can be closed once it has.", ""});
-      host.invalidate();
-    }
+    refused_ = true;
+    host.invalidate();
   }
 
   // ---- The window ----
 
   ui::Element view() {
-    auto body = ui::column("body", {disks_.view()}, {.inset = 8});
+    auto shown = page_.get() == kDisksTab;
+    auto tabs = ui::tabs("tabs", {{kInstallTab, "Install"}, {kDisksTab, "Disks"}}, page_.bind(),
+                         shown ? disks_.view() : install_.view());
+    tabs.height = ui::fill();
+    tabs.label = "Pages";
+    auto body = ui::column("body", {std::move(tabs)}, {.inset = 8});
     body.height = ui::fill();
 
     std::vector<ui::Element> cells;
@@ -234,7 +247,11 @@ private:
                            {.gap = 0});
     root.width = ui::fill();
     root.height = ui::fill();
-    disks_.dialogs(root);
+    if (shown) {
+      disks_.dialogs(root);
+    } else {
+      install_.dialogs(root);
+    }
     noticeDialog(root);
     return root;
   }
@@ -252,14 +269,23 @@ private:
     return doing_ + ": " + stage + progress_.name;
   }
 
-  // The first of what there is to say, until it is dismissed.
+  // The first of what there is to say, until it is dismissed, or else why the window did not close,
+  // until it can.
   void noticeDialog(ui::Element &root) {
-    if (notices_.empty()) {
+    if (notices_.empty() && !refused_) {
       return;
     }
-    const auto &notice = notices_.front();
-    auto dismiss = ui::Action{lifetime_.token(), [this] {
-                                notices_.erase(notices_.begin());
+    auto refusal = notices_.empty();
+    auto notice =
+        refusal
+            ? Notice{"Setup", doing_ + " has not finished. Setup can be closed once it has.", ""}
+            : notices_.front();
+    auto dismiss = ui::Action{lifetime_.token(), [this, refusal] {
+                                if (refusal) {
+                                  refused_ = false;
+                                } else {
+                                  notices_.erase(notices_.begin());
+                                }
                                 host.invalidate();
                               }};
     Sheet sheet(fonts_, 420);
@@ -273,7 +299,22 @@ private:
 
   std::vector<ui::Command> commands() {
     std::vector<ui::Command> commands;
-    disks_.addCommands(commands);
+    if (page_.get() == kDisksTab) {
+      disks_.addCommands(commands);
+    } else {
+      install_.addCommands(commands);
+    }
+    commands.push_back({.id = "page-install",
+                        .title = "Show Install",
+                        .separated = true,
+                        .keywords = {"tab", "page"},
+                        .enabled = page_.get() != kInstallTab,
+                        .run = [this] { turn(kInstallTab); }});
+    commands.push_back({.id = "page-disks",
+                        .title = "Show Disks",
+                        .keywords = {"tab", "page", "partitions"},
+                        .enabled = page_.get() != kDisksTab,
+                        .run = [this] { turn(kDisksTab); }});
     commands.push_back({.id = "refresh",
                         .title = "Refresh",
                         .separated = true,
@@ -329,8 +370,13 @@ private:
   std::string doing_;
   Progress progress_;
   std::vector<Notice> notices_;
+
+  // Whether the window was asked to close during it.
+  bool refused_ = false;
   Found found_;
   Worker worker_;
+  ui::State<std::string> page_{std::string(kInstallTab)};
+  InstallPage install_;
   DisksPage disks_;
 
 public:

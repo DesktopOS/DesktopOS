@@ -17,12 +17,12 @@
 namespace desktop::setup {
 namespace {
 
-// Chooses the EFI system partition the boot files go into: the one asked for, on any disk, since
-// the boot archive finds its system volume by seal wherever it is; or else the one on `disk`, the
+// Finds the EFI system partition the boot files go into: the one asked for, on any disk, since the
+// boot archive finds its system volume by seal wherever it is; or else the one on `disk`, the
 // slots'. Of several there, the one this boot's loader came from, or else the only one already
 // holding an installed build, so an installed system updates with no more said.
-bool chooseEsp(const Survey &survey, const std::string &asked, const std::string &disk,
-               Target &into, Report &report) {
+bool findEsp(const Survey &survey, const std::string &asked, const std::string &disk, Target &into,
+             Report &report) {
   if (!asked.empty()) {
     const auto *esp = find(survey, asked);
     if (!esp) {
@@ -78,6 +78,78 @@ bool chooseEsp(const Survey &survey, const std::string &asked, const std::string
                                      : "more than one holds a build");
 }
 
+// Chooses the EFI system partition, and reads what is installed on it.
+bool chooseEsp(const Survey &survey, const std::string &asked, const std::string &disk,
+               Target &into, Report &report) {
+  if (!findEsp(survey, asked, disk, into, report)) {
+    return false;
+  }
+  if (!into.esp->mount || !isFat(*into.esp->mount) || into.esp->mount->readOnly) {
+    return report.fail(Problem::kEspNotMounted,
+                       "the EFI system partition %s is not mounted as a writable FAT volume",
+                       into.esp->name.c_str());
+  }
+  into.installed = readInstalled(into.esp->mount->target);
+  return true;
+}
+
+// Chooses one of `slots`, all on one disk, once the EFI system partition is chosen: not the one
+// holding the build that will be kept to fall back to, so that build keeps booting until the EFI
+// system partition changes, and after. That is the installed one, unless it is still counting its
+// boots, when it is the previous one. Among the rest, an empty one first, and the running one last,
+// since checkTarget() turns it down.
+bool chooseSlot(const Survey &survey, const std::vector<const Partition *> &slots, Target &into,
+                Report &report) {
+  const auto &installed = into.installed;
+  auto kept = installed.counting ? installed.previousSeal : installed.seal;
+  auto running = [&](const Partition *slot) {
+    return survey.system && (slot->name == survey.system->source);
+  };
+  auto rank = [&](const Partition *slot) { return running(slot) ? 2 : slot->mount ? 1 : 0; };
+  std::vector<const Partition *> free;
+  for (const auto *slot : slots) {
+    auto holds = slot->mount ? slot->mount->seal : std::string();
+    if (kept.empty() || (holds != kept)) {
+      free.push_back(slot);
+    }
+  }
+  std::stable_sort(free.begin(), free.end(), [&](const Partition *left, const Partition *right) {
+    return rank(left) < rank(right);
+  });
+
+  // The running build is the installed one and still counting its boots, so the only slot not
+  // holding the previous build is the one it runs from.
+  if (!free.empty() && running(free.front()) && installed.counting &&
+      (installed.seal == survey.system->seal)) {
+    return report.fail(Problem::kUnconfirmed,
+                       "the running build is the installed one, and its boots are still being "
+                       "counted, so the slot it runs from is the only one not holding the previous "
+                       "build");
+  }
+
+  // Every slot holds the kept build. With two copies, the one not running is written, and the
+  // other still boots; with one, the disk boots nothing until the install finishes.
+  if (free.empty()) {
+    for (const auto *slot : slots) {
+      if (!running(slot)) {
+        free.push_back(slot);
+      }
+    }
+    into.lastCopy = slots.size() == 1;
+  }
+  into.slot = free.empty() ? slots.front() : free.front();
+  return true;
+}
+
+// Keeps what is reported as obstacles.
+class Collector : public Report {
+public:
+  void problem(Problem kind, const std::string &text) override { found.push_back({kind, text}); }
+  void step(const std::string &) override {}
+  void progress(Stage, const std::string &, uint64_t, uint64_t) override {}
+
+  std::vector<Obstacle> found;
+};
 } // namespace
 
 bool findInstalled(const Survey &survey, const std::string &asked, const Partition *&esp,
@@ -205,13 +277,12 @@ base::Async<bool> verifySlot(Services &services, const Partition &slot, const st
 }
 } // namespace
 
-bool isSlot(const Partition &partition) { return partition.gpt && (partition.label == kSlotName); }
-
 bool chooseTarget(const Survey &survey, const Choice &choice, uint64_t systemBytes, Target &into,
                   Report &report) {
   std::vector<const Partition *> slots;
   for (const auto &partition : survey.partitions) {
-    if (choice.slot.empty() ? isSlot(partition) : sameText(partition.uniqueGuid, choice.slot)) {
+    if ((choice.disk.empty() || (partition.disk == choice.disk)) &&
+        (choice.slot.empty() ? isSlot(partition) : sameText(partition.uniqueGuid, choice.slot))) {
       slots.push_back(&partition);
     }
   }
@@ -231,63 +302,14 @@ bool chooseTarget(const Survey &survey, const Choice &choice, uint64_t systemByt
     }
   }
 
-  if (!chooseEsp(survey, choice.esp, slots.front()->disk, into, report)) {
-    return false;
-  }
-  if (!into.esp->mount || !isFat(*into.esp->mount) || into.esp->mount->readOnly) {
-    return report.fail("the EFI system partition %s is not mounted as a writable FAT volume",
-                       into.esp->name.c_str());
-  }
-  into.installed = readInstalled(into.esp->mount->target);
-  const auto &installed = into.installed;
-
-  // Not the slot holding the build that will be kept to fall back to, so that build keeps booting
-  // until the EFI system partition changes, and after: the installed one, unless it is still
-  // counting its boots, when it is the previous one. Among the rest, an empty one first, and the
-  // running one last, since checkTarget() turns it down.
-  auto kept = installed.counting ? installed.previousSeal : installed.seal;
-  auto running = [&](const Partition *slot) {
-    return survey.system && (slot->name == survey.system->source);
-  };
-  auto rank = [&](const Partition *slot) { return running(slot) ? 2 : slot->mount ? 1 : 0; };
-  std::vector<const Partition *> free;
-  for (const auto *slot : slots) {
-    auto holds = slot->mount ? slot->mount->seal : std::string();
-    if (kept.empty() || (holds != kept)) {
-      free.push_back(slot);
-    }
-  }
-  std::stable_sort(free.begin(), free.end(), [&](const Partition *left, const Partition *right) {
-    return rank(left) < rank(right);
-  });
-
-  // The running build is the installed one and still counting its boots, so the only slot not
-  // holding the previous build is the one it runs from.
-  if (!free.empty() && running(free.front()) && installed.counting &&
-      (installed.seal == survey.system->seal)) {
-    return report.fail(Problem::kUnconfirmed,
-                       "the running build is the installed one, and its boots are still being "
-                       "counted, so the slot it runs from is the only one not holding the previous "
-                       "build");
-  }
-
-  // Every slot holds the kept build. With two copies, the one not running is written, and the
-  // other still boots; with one, the disk boots nothing until the install finishes.
-  if (free.empty()) {
-    for (const auto *slot : slots) {
-      if (!running(slot)) {
-        free.push_back(slot);
-      }
-    }
-    into.lastCopy = slots.size() == 1;
-  }
-  into.slot = free.empty() ? slots.front() : free.front();
-  return true;
+  return chooseEsp(survey, choice.esp, slots.front()->disk, into, report) &&
+         chooseSlot(survey, slots, into, report);
 }
 
-bool checkTarget(const Survey &survey, const Target &target, uint64_t systemBytes, bool overwrite,
+bool checkTarget(const Survey &survey, const Target &target, const Build &build, bool overwrite,
                  Report &report) {
   const auto &slot = *target.slot;
+  auto systemBytes = build.systemBytes();
   const auto *name = slot.name.c_str();
   if (slot.medium == ::Medium::MEMORY) {
     return report.fail("%s is a RAM disk, which does not survive a restart", name);
@@ -308,7 +330,45 @@ bool checkTarget(const Survey &survey, const Target &target, uint64_t systemByte
                        "%s holds a %s volume labeled \"%s\" that is not a system volume", name,
                        slot.mount->format.c_str(), slot.mount->label.c_str());
   }
+
+  // The new boot files are written whole beside those there are, of which one set goes once they
+  // are in place.
+  const auto &esp = *target.esp->mount;
+  if (esp.free && (*esp.free < build.bootBytes())) {
+    return report.fail(
+        Problem::kNoSpace, "the EFI system partition at %s has %s free, and the boot files need %s",
+        esp.target.c_str(), sizeText(*esp.free).c_str(), sizeText(build.bootBytes()).c_str());
+  }
   return true;
+}
+
+std::vector<Obstacle> obstacles(const Survey &survey, const Disk &disk, const Build &build,
+                                Target &into) {
+  into = {};
+  Collector said;
+  if (!canPartition(disk, said)) {
+    return said.found;
+  }
+  if (disk.scheme != ::Scheme::GPT) {
+    said.fail(Problem::kNoTable, "%s has no GUID partition table", disk.name.c_str());
+    return said.found;
+  }
+
+  std::vector<const Partition *> slots;
+  for (const auto *partition : partitionsOf(survey, disk)) {
+    if (isSlot(*partition)) {
+      slots.push_back(partition);
+    }
+  }
+  if (slots.empty()) {
+    said.fail(Problem::kNoSlot, "%s has no partition for the system, which is one named \"%s\"",
+              disk.name.c_str(), kSlotName);
+  }
+  if (chooseEsp(survey, "", disk.name, into, said) && !slots.empty() &&
+      chooseSlot(survey, slots, into, said)) {
+    checkTarget(survey, into, build, false, said);
+  }
+  return said.found;
 }
 
 bool alreadyInstalled(const Survey &survey, const Target &target, const Build &build) {

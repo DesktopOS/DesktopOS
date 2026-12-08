@@ -72,9 +72,7 @@ private:
 
   void create();
   void format();
-  bool volumeAsked(Kind kind, NewVolume &into);
   ui::Action act(std::function<void()> run);
-  std::vector<ui::Element> volumeFields(Kind kind);
   std::vector<ui::Element> menu();
 
   Frame &frame_;
@@ -93,9 +91,6 @@ private:
   ui::State<std::string> kind_{std::string()};
   ui::State<std::string> size_{std::string()};
   ui::State<std::string> name_{std::string()};
-  ui::State<bool> user_{false};
-  ui::State<bool> encrypt_{false};
-  ui::State<std::string> password_{std::string()};
-  ui::State<std::string> again_{std::string()};
+  VolumeForm volume_;
 };
 } // namespace desktop::setup::app

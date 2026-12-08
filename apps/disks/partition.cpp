@@ -8,7 +8,7 @@
  **********************************************************/
 #include "../../library/setup/partition.h"
 #include "../../library/setup/format.h"
-#include "../../library/setup/install.h"
+#include "../../library/setup/prepare.h"
 #include "console.h"
 
 #include <base/async.h>
@@ -28,6 +28,9 @@ namespace setup = desktop::setup;
 
 constexpr const char *kProgram = "partition";
 
+// What the user volume `prepare` makes is called.
+constexpr const char *kUserLabel = "Data";
+
 struct Options {
   std::string command;
   std::string subject;
@@ -42,6 +45,7 @@ int usage(int status) {
       status ? stderr : stdout,
       "usage: partition list\n"
       "       partition table DISK [--force]\n"
+      "       partition prepare DISK\n"
       "       partition create DISK [--size SIZE] [--type TYPE] [--name NAME]\n"
       "       partition delete PARTITION [--force]\n"
       "       partition rename PARTITION NAME\n"
@@ -52,6 +56,9 @@ int usage(int status) {
       "volume it holds.\n"
       "  list    each disk, its partitions in order and the free space between them\n"
       "  table   gives the disk a new GUID partition table, with no partitions\n"
+      "  prepare makes what an install needs that the disk does not have, in its free space:\n"
+      "          an EFI system partition, two partitions for the system, and in the rest a user\n"
+      "          volume labeled \"%s\"\n"
       "  create  makes an empty partition, in the first free space with room for it\n"
       "  delete  deletes a partition and what it holds\n"
       "  rename  changes a partition's name in the table\n"
@@ -65,7 +72,7 @@ int usage(int status) {
       "  --name NAME  its name in the table, of at most 36 characters\n"
       "  --force      delete what holds a volume or another system's files\n"
       "It is run from the launcher's Run row.\n",
-      setup::kSlotName);
+      kUserLabel, setup::kSlotName);
   return status;
 }
 
@@ -157,6 +164,33 @@ desktop::base::Async<bool> mayGo(setup::Services &services, const setup::Survey 
   co_return okay;
 }
 
+desktop::base::Async<bool> prepare(setup::Services &services, const setup::Survey &survey,
+                                   const setup::Disk &disk) {
+  auto user = !setup::hasUserVolume(survey, disk);
+  setup::Preparation wanted;
+  if (!setup::plan(survey, disk, false, user, wanted, services.report())) {
+    co_return false;
+  }
+  if (wanted.empty()) {
+    printf("%s has everything an install needs.\n", disk.name.c_str());
+    co_return true;
+  }
+  setup::NewVolume volume;
+  volume.label = kUserLabel;
+  volume.user = true;
+  setup::Formatted made;
+  if (!setup::randomUuid(volume.uuid)) {
+    fprintf(stderr, "%s: no identity could be made for the user volume.\n", kProgram);
+    co_return false;
+  }
+  if (!co_await setup::prepare(services, survey, disk, wanted, volume, made)) {
+    co_return false;
+  }
+  printf("%s is ready for an install.%s\n", disk.name.c_str(),
+         made.target.empty() ? "" : (" The user volume is at " + made.target + ".").c_str());
+  co_return true;
+}
+
 desktop::base::Async<bool> change(desktop::base::Executor &executor, const Options &options) {
   desktop::disks::Console console(kProgram, [&](setup::Problem kind) -> std::string {
     switch (kind) {
@@ -177,7 +211,8 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
     co_return co_await list(services, survey);
   }
 
-  if ((options.command == "table") || (options.command == "create")) {
+  if ((options.command == "table") || (options.command == "create") ||
+      (options.command == "prepare")) {
     const auto *disk = setup::findDisk(survey, options.subject);
     if (!disk) {
       fprintf(stderr, "%s: no disk is %s; \"partition list\" shows them.\n", kProgram,
@@ -197,6 +232,10 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
       }
       printf("%s has a new partition table.\n", disk->name.c_str());
       co_return true;
+    }
+
+    if (options.command == "prepare") {
+      co_return co_await prepare(services, survey, *disk);
     }
 
     setup::NewPartition wanted{options.type, options.name, options.bytes};
@@ -304,7 +343,7 @@ int main(int argc, char *argv[], char *[]) {
       {"list", 0, false, false, false},   {"table", 1, false, false, true},
       {"create", 1, true, true, false},   {"delete", 1, false, false, true},
       {"rename", 2, false, false, false}, {"label", 2, false, false, false},
-      {"grow", 1, true, false, false},
+      {"grow", 1, true, false, false},    {"prepare", 1, false, false, false},
   };
   const Command *command = nullptr;
   for (const auto &candidate : kCommands) {

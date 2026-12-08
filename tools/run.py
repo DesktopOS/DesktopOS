@@ -1561,11 +1561,12 @@ def make_format_disk(directory: str) -> str:
 
 
 # The disk the suite partitions, made again for every test run beside Format.disk. The suite knows it by this length,
-# which no other disk has. It has no partition table, and starts with an ext2 superblock's magic number, as a disk
-# another system's file system has all of does, which is given a table only with --force
+# which no other disk has, and which is enough for what an install needs (services/storage.md#preparing-a-disk); the
+# file is sparse. It has no partition table, and starts with an ext2 superblock's magic number, as a disk another
+# system's file system has all of does, which is given a table only with --force
 # (services/storage.md#partitioning-a-disk).
 WHOLE_DISK = "Whole.disk"
-WHOLE_DISK_SIZE = 49 * 1024 * 1024
+WHOLE_DISK_SIZE = 5 * 1024 * 1024 * 1024
 
 
 def make_whole_disk(directory: str) -> str:

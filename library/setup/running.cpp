@@ -10,7 +10,9 @@
 #include "digest.h"
 
 #include <cstring>
+#include <sys/stat.h>
 #include <sys/utsname.h>
+#include <vector>
 
 namespace desktop::setup {
 
@@ -35,26 +37,43 @@ base::Async<bool> RunningBuild::identify() {
   }
   systemBytes_ = room.results().getTotalBlocks() * room.results().getBlockSize();
 
-  for (const auto &mount : survey_.mounts) {
-    if (!isFat(mount)) {
-      continue;
+  std::vector<std::string> directories;
+  Loader loader;
+  SystemCallError error;
+  if (findLoader(survey_, loader, error) && !loader.directory.empty()) {
+    directories.push_back(loader.directory);
+  }
+  for (const auto *directory : {kRemovableDirectory, kInstallDirectory}) {
+    for (const auto &mount : survey_.mounts) {
+      if (isFat(mount)) {
+        directories.push_back(mount.target + "/" + directory);
+      }
     }
-    auto directory = mount.target + "/" + kRemovableDirectory;
+  }
+  for (const auto &directory : directories) {
     if (archiveSeal(directory + "/" + kBootFiles[kArchive]) == seal_) {
       directory_ = directory;
       break;
     }
   }
+  for (const auto *name : kBootFiles) {
+    struct stat found = {};
+    if (!directory_.empty() && (stat((directory_ + "/" + name).c_str(), &found) == 0)) {
+      bootBytes_ += static_cast<uint64_t>(found.st_size);
+    }
+  }
   co_return true;
+}
+
+const char *RunningBuild::missing() {
+  return "no FAT volume holds boot files naming the running system volume, so there are none to "
+         "install";
 }
 
 base::Async<bool> RunningBuild::load() {
   auto &report = services_.report();
   if (directory_.empty()) {
-    co_return report.fail(Problem::kNoBootFiles,
-                          "no FAT volume holds %s/%s naming the running system volume, so there "
-                          "are no boot files to install",
-                          kRemovableDirectory, kBootFiles[kArchive]);
+    co_return report.fail(Problem::kNoBootFiles, "%s", missing());
   }
 
   files_.resize(kBootFileCount);

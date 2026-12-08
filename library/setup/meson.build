@@ -19,6 +19,7 @@ foreach build, options : library_builds
         'format.cpp',
         'install.cpp',
         'partition.cpp',
+        'prepare.cpp',
         'report.cpp',
         'running.cpp',
       ) + boot_archive_source + desktopfs_layout_source + fat_layout_source + desktopfs_cipher_source + lock_slots_source,

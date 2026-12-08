@@ -54,6 +54,9 @@ public:
   // Its system volume's size: zero for a fetched build until load().
   uint64_t systemBytes() const { return systemBytes_; }
 
+  // The size of the boot files together, or zero if it is not known.
+  uint64_t bootBytes() const { return bootBytes_; }
+
   // The three kBootFiles once load() has got them, and their digests, which a fetched build's
   // manifest gives before.
   const BootFileContents &files() const { return files_; }
@@ -63,12 +66,13 @@ protected:
   std::string seal_;
   std::string version_;
   uint64_t systemBytes_ = 0;
+  uint64_t bootBytes_ = 0;
   BootFileContents files_;
   BootFileDigests digests_;
 };
 
-// The running build: the system volume /Desktop is mounted from, and the boot files on the FAT
-// volume whose archive names it.
+// The running build: the system volume /Desktop is mounted from, and boot files whose archive names
+// it: those this boot's loader came from, or else any on a FAT volume.
 class RunningBuild : public Build {
 public:
   RunningBuild(Services &services, const Survey &survey) : services_(services), survey_(survey) {}
@@ -79,8 +83,9 @@ public:
   std::string location() const override { return directory_; }
 
   // The directory holding its boot files, such as /Volumes/BOOT/EFI/BOOT, or empty if no volume
-  // has them, when load() fails.
+  // has them, when load() fails, and why, for a program to say before it tries.
   const std::string &directory() const { return directory_; }
+  static const char *missing();
 
 private:
   Services &services_;

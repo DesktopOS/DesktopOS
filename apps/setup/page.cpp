@@ -23,6 +23,29 @@ constexpr float kTextHeight = 18;
 constexpr float kControlHeight = 22;
 } // namespace
 
+std::string titleOf(const Disk &disk) {
+  if (!disk.model.empty()) {
+    return disk.model;
+  }
+  switch (disk.medium) {
+  case ::Medium::MEMORY:
+    return mediumName(disk.medium);
+  case ::Medium::UNKNOWN:
+    return "Disk";
+  default:
+    return mediumName(disk.medium) + std::string(" disk");
+  }
+}
+
+std::string titleOf(const Partition &partition) {
+  if (partition.mount && !partition.mount->label.empty()) {
+    return partition.mount->label;
+  }
+  return partition.label.empty() ? "No name" : partition.label;
+}
+
+void wipe(std::string &secret) { std::fill(secret.begin(), secret.end(), '\0'); }
+
 std::string capitalized(std::string text) {
   if (!text.empty() && (text[0] >= 'a') && (text[0] <= 'z')) {
     text[0] = static_cast<char>(text[0] - ('a' - 'A'));
@@ -31,7 +54,77 @@ std::string capitalized(std::string text) {
 }
 
 std::string sentence(std::string text) {
-  return text.empty() ? text : capitalized(std::move(text)) + ".";
+  if (text.empty()) {
+    return text;
+  }
+  if (text.starts_with("block/")) {
+    return "Disk " + text + ".";
+  }
+  if (text.starts_with("volume/")) {
+    return "Partition " + text + ".";
+  }
+  return capitalized(std::move(text)) + ".";
+}
+
+void VolumeForm::clear() {
+  label.set("");
+  user_.set(false);
+  encrypt_.set(false);
+  password_.set("");
+  again_.set("");
+}
+
+std::vector<ui::Element> VolumeForm::rows(Kind kind, bool marks) {
+  std::vector<ui::Element> rows;
+  auto limit = (kind == Kind::kFat) ? kFatLabelSize : kDesktopLabelSize;
+  rows.push_back(ui::labelled(
+      "label", ui::label("caption", "Label"),
+      {ui::field("text", "None", label.bind(), {.compact = true, .maxLength = limit})}));
+  if (kind == Kind::kFat) {
+    return rows;
+  }
+  if (marks) {
+    auto user = ui::checkbox("user", "User volume", user_.bind());
+    user.tooltip = "One that /User, where your files are, can be.";
+    rows.push_back(ui::labelled("user-row", ui::label("caption", ""), {std::move(user)}));
+  }
+  rows.push_back(ui::labelled("encrypt-row", ui::label("caption", ""),
+                              {ui::checkbox("encrypt", "Encrypt", encrypt_.bind())}));
+  if (encrypt_.get()) {
+    rows.push_back(ui::labelled(
+        "password", ui::label("caption", "Password"),
+        {ui::field("text", "Password", password_.bind(), {.compact = true, .secret = true})}));
+    rows.push_back(ui::labelled(
+        "again", ui::label("caption", "Again"),
+        {ui::field("text", "Password again", again_.bind(), {.compact = true, .secret = true})}));
+  }
+  return rows;
+}
+
+bool VolumeForm::read(Kind kind, NewVolume &into, std::string &wrong) const {
+  FirstProblem problem;
+  into.kind = kind;
+  into.label = label.get();
+  if (!canLabel(kind, into.label, problem) || !randomUuid(into.uuid)) {
+    wrong = problem.text.empty() ? "No identity could be made for it." : sentence(problem.text);
+    return false;
+  }
+  if (kind == Kind::kFat) {
+    return true;
+  }
+  into.user = user_.get();
+  if (encrypt_.get()) {
+    if (password_.get().empty()) {
+      wrong = "An encrypted volume needs a password.";
+      return false;
+    }
+    if (password_.get() != again_.get()) {
+      wrong = "The two passwords differ.";
+      return false;
+    }
+    into.password = password_.get();
+  }
+  return true;
 }
 
 void Sheet::add(ui::Element part, float height) {
@@ -48,6 +141,10 @@ void Sheet::say(std::string text, ui::LabelStyle style) {
   }
   add(ui::paragraph("text" + std::to_string(parts_.size()), std::move(text), style),
       static_cast<float>(lines) * (kTextHeight + fonts_.growth()));
+}
+
+void Sheet::option(ui::Element checkbox) {
+  add(std::move(checkbox), kTextHeight + fonts_.growth());
 }
 
 void Sheet::fields(std::vector<ui::Element> rows) {
