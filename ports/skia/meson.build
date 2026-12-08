@@ -73,7 +73,21 @@ skia_codec_sources = files(
   '../../external/skia/src/codec/SkWebpCodec.cpp',
   '../../external/skia/src/codec/SkWuffsCodec.cpp',
 ) + skia_patched_codec_sources
+# The PNG encoder, over libpng too, which BUILD.gn's png_encode_common and png_encode_libpng name. It
+# takes the place of the stub the source lists give, which the host build keeps.
+skia_encoder_sources = files(
+  '../../external/skia/src/encode/SkPngEncoderBase.cpp',
+  '../../external/skia/src/encode/SkPngEncoderImpl.cpp',
+)
+skia_target_sources = []
+foreach source : skia_sources
+  if not source.full_path().endswith('/SkPngEncoder_none.cpp')
+    skia_target_sources += source
+  endif
+endforeach
 skia_codec_flags = [
+  '-DSK_CODEC_ENCODES_PNG',
+  '-DSK_CODEC_ENCODES_PNG_WITH_LIBPNG',
   '-DSK_CODEC_DECODES_ICO',
   '-DSK_CODEC_DECODES_JPEG',
   '-DSK_CODEC_DECODES_PNG',

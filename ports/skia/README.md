@@ -16,7 +16,8 @@ The build includes CPU raster surfaces, Graphite's Vulkan backend, SPIR-V genera
 paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
 decoding, the bundled skcms color management implementation, whose API libskia.so exports
 (`SKCMS_DLL`) for the compositor's display profiles, and the text stack described below.
-Ganesh, the PDF and SVG writers, encoders, other codecs and Perfetto are not enabled.
+Ganesh, the PDF and SVG writers, the JPEG and WebP encoders, other codecs and Perfetto are not
+enabled.
 
 `libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md), JPEG through
 [libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps, WebP, still and animated,
@@ -28,7 +29,9 @@ inline rather than in a `.gni`. Wuffs is the release mirror's single C file at t
 LZW modules into `libskia.so`; its Apache-2.0 license is installed as `/Desktop/Licenses/wuffs`. They
 are compiled only into the target library, so `SkCodec::MakeFromData` finds them there, and the
 host build used by tests decodes BMP alone. The [wallpaper](../../services/windows.md#the-desktop)
-is their first user. The suite's `useWallpaper` checks the PNG and JPEG decoders, its
+is their first user. The target library also encodes PNG through libpng, with the files of upstream's
+`png_encode_common` and `png_encode_libpng`, in place of the stub the host build keeps;
+[screenshots](../../apps/shell/README.md#screenshots) are its first user. The suite's `useWallpaper` checks the PNG and JPEG decoders, its
 `ImageFixture` the WebP and AVIF ones, through the SDK, and `usePreviews` the GIF one, animated. The one
 GPU dependency is AMD's Vulkan Memory Allocator (VMA), the allocator behind Skia's own
 `VulkanMemoryAllocator`, pinned in `external/vulkanmemoryallocator` at the revision
