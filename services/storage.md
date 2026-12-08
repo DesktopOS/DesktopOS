@@ -1511,6 +1511,64 @@ kernel and archive QEMU is also given. The stick's data volume and the user disk
 take the rest of a larger disk at [its first boot](#a-first-boot). See
 [kernel/boot.md](../kernel/boot.md).
 
+## Partitioning a disk
+
+`partition` changes what partitions a disk has:
+
+```sh
+partition list
+partition table block/1
+partition create block/1 --size 512M --type efi --name EFI
+partition create block/1 --name Data
+partition rename volume/5 Archive
+partition grow volume/5
+partition delete volume/4
+```
+
+`list` shows each disk, its partitions in the order of their blocks and the free space between them.
+`table` gives a disk a new GUID partition table, which a disk with a master boot record or none
+needs before anything else. `create` makes an empty partition in the first free space with room for
+it, or with no `--size` in all of the largest. `--type` says what it is for, as its type in the
+table: `desktop`, for a desktopfs volume, and `system`, a [system
+slot](../kernel/boot.md#installing-to-a-disk), have the type Linux gives its own file systems, which
+Windows does not offer to format; `fat` has Microsoft's, and `efi` the EFI system partition's.
+`grow` makes a partition longer, into the free space after it, and a desktopfs volume in it
+[fills it](#growing) when it is next mounted. `partition --help` lists the options.
+
+Nothing is moved or made shorter. The partitions holding the running system and `/User` are never
+deleted, and one that holds anything `mkdesktopfs` would
+[ask about](#formatting-a-partition) is deleted only with `--force`. So is what a disk with no
+partitions holds, which may be a file system in the whole of it: `table` needs `--force` unless the
+disk is blank, has a GUID partition table, or has a master boot record and starts with no signature
+`mkdesktopfs` recognizes. It is run from the launcher's Run row, as `mkdesktopfs` is.
+
+[partition.cpp](../library/setup/partition.cpp) in the
+[setup library](../library/setup/README.md) works out the layout, and
+[partition.cpp](../apps/disks/partition.cpp) is the program over it. Volumes writes the table, for
+the library holds no disk, only partitions: `VolumeRegistry.layOut` takes every partition the disk
+is to have, and is answered only for a program given `volumes:partition`
+([volume.capnp](volumes/volume.capnp)). The caller says which table it read, so a layout worked out
+from one that has since changed is refused. Volumes:
+
+1. Reads the table again and checks the whole layout (`layOut` in
+   [guidtable.cpp](volumes/guidtable.cpp)). A partition the disk has is known by its unique GUID,
+   and keeps its place in the array, which is the number Linux knows it by.
+2. Stops serving the partitions that go: their channels fail and their mounts are withdrawn, as for
+   a [claim](#block-cache-and-removable-media), so nothing writes to blocks another is given. One
+   that is claimed is refused instead.
+3. Clears the first and last megabyte of each new partition, where what identifies a file system is
+   kept, so that a volume whose blocks it was given is not found in it.
+4. Writes the backup table at the disk's end and flushes, then the primary and the protective MBR,
+   and flushes. A stop between the two leaves a primary that checks, or a backup the next boot makes
+   it again from.
+
+A partition that stays is not withdrawn: its channels keep the length it had when they were opened,
+and its volume stays mounted.
+
+[guidtable_test.py](../tools/guidtable_test.py) checks the table rules on the build machine against
+[tools/gpt.py](../tools/gpt.py), and the suite's `usePartitioning` runs the command on a disk
+`tools/run.py` attaches to a test machine, `Whole.disk`.
+
 ## Formatting a partition
 
 `mkdesktopfs` formats a partition as an empty desktopfs volume from the running
@@ -1800,9 +1858,9 @@ of its own:
   its own at its first boot. Each package's `update.sh` copies a later release's
   system disk into an earlier copy of the machine and keeps its user disk; see
   [tools/release.py](../tools/release.py).
-- **A partition of a disk**, such as one beside Linux on the internal SSD. Create
-  an empty partition of any type with the partitioning tool of your choice, then
-  [format it](#formatting-a-partition) from this system with `mkdesktopfs`, or
+- **A partition of a disk**, such as one beside Linux on the internal SSD. Make an
+  empty partition with [`partition create`](#partitioning-a-disk) or another
+  system's partitioning tool, of any type, then [format it](#formatting-a-partition) from this system with `mkdesktopfs`, or
   from Linux with a checkout of this tree, which needs only Python 3:
 
   ```sh

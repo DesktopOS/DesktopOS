@@ -812,10 +812,11 @@ guidtable_tool = executable(
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.current_source_dir() / 'volumes',
+    '-I' + meson.project_source_root() / 'user-include',
   ] + first_party_warning_flags,
 )
 test(
-  'partition tables taken and restored',
+  'partition tables laid out, taken and restored',
   libc_python,
   args: [files('../tools/guidtable_test.py'), guidtable_tool],
 )

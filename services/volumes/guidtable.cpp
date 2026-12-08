@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <text/utf8.h>
 
 namespace desktop::volumes {
 
@@ -46,17 +47,21 @@ uint32_t checksum(const uint8_t *from, size_t size) {
   return ~crc;
 }
 
-// The first three fields are little-endian on disk and printed most significant byte first; the
-// last two are printed in stored order.
+namespace {
+
+// Where each byte of a GUID's text is stored. The first three fields are little-endian on disk and
+// printed most significant byte first; the last two are printed in stored order.
+constexpr unsigned kGuidOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+} // namespace
+
 std::string guidText(const uint8_t *guid) {
-  static constexpr unsigned kOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
   static constexpr char kDigits[] = "0123456789abcdef";
   std::string text;
   for (unsigned at = 0; at < 16; ++at) {
     if ((at == 4) || (at == 6) || (at == 8) || (at == 10)) {
       text += '-';
     }
-    auto byte = guid[kOrder[at]];
+    auto byte = guid[kGuidOrder[at]];
     text += kDigits[byte >> 4];
     text += kDigits[byte & 0xf];
   }
@@ -124,6 +129,31 @@ void place(uint8_t *into, const uint8_t *primary, uint32_t blockSize, uint64_t a
   writeLittle64(into + kGptEntryBlockOffset, entries);
   seal(into);
 }
+
+// The protective entry covers the disk, saturated at what four bytes count.
+void protect(uint8_t *record, uint64_t diskBlocks) {
+  writeLittle(record + kProtectiveCountOffset,
+              static_cast<uint32_t>(std::min<uint64_t>(diskBlocks - 1, 0xffffffff)));
+}
+
+// Completes a table whose array and header, in `front`, hold what they are to but for where its two
+// copies are and their checksums, and writes the backup into `back`.
+void finish(uint8_t *front, uint8_t *back, uint32_t blockSize, uint64_t diskBlocks,
+            const ArrayShape &shape) {
+  auto *header = front + kGptHeaderBlock * blockSize;
+  const auto *entries = front + (kGptHeaderBlock + 1) * blockSize;
+  auto arrayBlocks = shape.blocks(blockSize);
+  writeLittle(header + kGptEntryChecksumOffset, checksum(entries, shape.bytes()));
+
+  memset(back, 0, (arrayBlocks + 1) * blockSize);
+  memcpy(back, entries, shape.bytes());
+  place(back + arrayBlocks * blockSize, header, blockSize, diskBlocks - 1, kGptHeaderBlock,
+        diskBlocks - 1 - arrayBlocks);
+  writeLittle64(header + kGptMyBlockOffset, kGptHeaderBlock);
+  writeLittle64(header + kGptAlternateBlockOffset, diskBlocks - 1);
+  writeLittle64(header + kGptEntryBlockOffset, kGptHeaderBlock + 1);
+  seal(header);
+}
 } // namespace
 
 bool takeDisk(uint8_t *front, uint8_t *back, uint32_t blockSize, uint64_t diskBlocks,
@@ -172,19 +202,8 @@ bool takeDisk(uint8_t *front, uint8_t *back, uint32_t blockSize, uint64_t diskBl
   writeLittle64(last + kGptLastBlockOffset, end - 1);
   memcpy(last + kGptUniqueOffset, fresh, 16);
   writeLittle64(header + kGptLastUsableOffset, lastUsable);
-  writeLittle(header + kGptEntryChecksumOffset, checksum(entries, shape.bytes()));
-
-  auto backupEntries = diskBlocks - 1 - arrayBlocks;
-  memset(back, 0, (arrayBlocks + 1) * blockSize);
-  memcpy(back, entries, shape.bytes());
-  place(back + arrayBlocks * blockSize, header, blockSize, diskBlocks - 1, kGptHeaderBlock,
-        backupEntries);
-  writeLittle64(header + kGptAlternateBlockOffset, diskBlocks - 1);
-  seal(header);
-
-  // The protective entry covers the disk, saturated at what four bytes count.
-  writeLittle(front + kProtectiveCountOffset,
-              static_cast<uint32_t>(std::min<uint64_t>(diskBlocks - 1, 0xffffffff)));
+  finish(front, back, blockSize, diskBlocks, shape);
+  protect(front, diskBlocks);
   return true;
 }
 
@@ -195,5 +214,277 @@ void restoreFront(uint8_t *front, const uint8_t *header, const uint8_t *entries,
   auto arrayBlocks = shape.blocks(blockSize);
   memset(front + (kGptHeaderBlock + 1) * blockSize, 0, arrayBlocks * blockSize);
   memcpy(front + (kGptHeaderBlock + 1) * blockSize, entries, shape.bytes());
+}
+
+bool parseGuid(std::string_view text, uint8_t into[16]) {
+  if (text.size() != 36) {
+    return false;
+  }
+  size_t at = 0;
+  for (unsigned index = 0; index < 16; ++index) {
+    if (((index == 4) || (index == 6) || (index == 8) || (index == 10)) && (text[at++] != '-')) {
+      return false;
+    }
+    uint8_t value = 0;
+    for (unsigned digit = 0; digit < 2; ++digit) {
+      auto character = text[at++];
+      auto letter = static_cast<char>(character | 0x20);
+      if ((character >= '0') && (character <= '9')) {
+        value = static_cast<uint8_t>((value << 4) | (character - '0'));
+      } else if ((letter >= 'a') && (letter <= 'f')) {
+        value = static_cast<uint8_t>((value << 4) | (letter - 'a' + 10));
+      } else {
+        return false;
+      }
+    }
+    into[kGuidOrder[index]] = value;
+  }
+  return true;
+}
+
+bool encodeName(std::string_view name, uint8_t into[2 * kGptNameUnits]) {
+  memset(into, 0, 2 * kGptNameUnits);
+  if (!text::valid(name) || (name.find('\0') != std::string_view::npos)) {
+    return false;
+  }
+
+  size_t units = 0;
+  auto add = [&](uint32_t unit) {
+    if (units == kGptNameUnits) {
+      return false;
+    }
+    into[2 * units] = static_cast<uint8_t>(unit);
+    into[2 * units + 1] = static_cast<uint8_t>(unit >> 8);
+    ++units;
+    return true;
+  };
+  for (size_t offset = 0; offset < name.size();) {
+    auto character = static_cast<uint32_t>(text::next(name, offset));
+    auto fits = (character < 0x10000) ? add(character)
+                                      : add(0xd800 + ((character - 0x10000) >> 10)) &&
+                                            add(0xdc00 + ((character - 0x10000) & 0x3ff));
+    if (!fits) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string decodeName(const uint8_t *from) {
+  auto unit = [&](size_t at) -> uint32_t {
+    return (at < kGptNameUnits) ? from[2 * at] | static_cast<uint32_t>(from[2 * at + 1]) << 8 : 0;
+  };
+
+  std::string name;
+  for (size_t at = 0; at < kGptNameUnits; ++at) {
+    char32_t character = unit(at);
+    if (!character) {
+      break;
+    }
+    if ((character >= 0xd800) && (character < 0xdc00) && (unit(at + 1) >= 0xdc00) &&
+        (unit(at + 1) < 0xe000)) {
+      character = 0x10000 + ((character - 0xd800) << 10) + (unit(at + 1) - 0xdc00);
+      ++at;
+    }
+    text::append(name, character);
+  }
+  return name;
+}
+
+namespace {
+
+bool isUsed(const uint8_t *entry) {
+  return std::any_of(entry, entry + kGptTypeSize, [](uint8_t byte) { return byte != 0; });
+}
+
+bool hasName(const ArrayShape &shape) { return shape.size >= kGptNameOffset + 2 * kGptNameUnits; }
+} // namespace
+
+std::vector<TableEntry> readEntries(const uint8_t *entries, const ArrayShape &shape) {
+  std::vector<TableEntry> read;
+  for (uint32_t index = 0; index < shape.count; ++index) {
+    const auto *entry = entries + static_cast<size_t>(index) * shape.size;
+    if (!isUsed(entry)) {
+      continue;
+    }
+    TableEntry into;
+    into.index = index;
+    memcpy(into.type, entry, kGptTypeSize);
+    memcpy(into.unique, entry + kGptUniqueOffset, sizeof(into.unique));
+    into.first = readLittle64(entry + kGptFirstBlockOffset);
+    auto last = readLittle64(entry + kGptLastBlockOffset);
+    into.count = (last < into.first) ? 0 : last - into.first + 1;
+    if (hasName(shape)) {
+      into.name = decodeName(entry + kGptNameOffset);
+    }
+    read.push_back(std::move(into));
+  }
+  return read;
+}
+
+namespace {
+
+// Between the front's array and the back's, from no sooner than `first`.
+Usable between(uint64_t first, uint64_t arrayBlocks, uint64_t diskBlocks) {
+  Usable range{std::max(first, kGptHeaderBlock + 1 + arrayBlocks), 0};
+  if (diskBlocks > range.first + arrayBlocks + 1) {
+    range.end = diskBlocks - 1 - arrayBlocks;
+  }
+  return range.end ? range : Usable{};
+}
+
+constexpr ArrayShape kNewArray{kGptMaxEntryCount, kGptMaxEntrySize, kGptHeaderBlock + 1};
+} // namespace
+
+Usable usable(uint32_t blockSize, uint64_t diskBlocks) {
+  return between(0, kNewArray.blocks(blockSize), diskBlocks);
+}
+
+Usable usable(const uint8_t *header, const ArrayShape &shape, uint32_t blockSize,
+              uint64_t diskBlocks) {
+  return between(readLittle64(header + kGptFirstUsableOffset), shape.blocks(blockSize), diskBlocks);
+}
+
+const char *problemText(LayoutProblem problem) {
+  switch (problem) {
+  case LayoutProblem::kNone:
+    return "nothing is wrong with it";
+  case LayoutProblem::kNoTable:
+    return "the disk has no partition table that can be changed";
+  case LayoutProblem::kAmbiguous:
+    return "two partitions have the same unique GUID";
+  case LayoutProblem::kNoType:
+    return "a partition has no type";
+  case LayoutProblem::kTooMany:
+    return "the table has no room for that many partitions";
+  case LayoutProblem::kName:
+    return "a partition's name is too long, or not UTF-8";
+  case LayoutProblem::kMoved:
+    return "a partition would start somewhere else";
+  case LayoutProblem::kShorter:
+    return "a partition would be shorter";
+  case LayoutProblem::kOutside:
+    return "a partition is empty, or reaches outside the disk";
+  case LayoutProblem::kOverlap:
+    return "two partitions overlap";
+  }
+  return "it is not understood";
+}
+
+LayoutProblem layOut(uint8_t *front, uint8_t *back, uint32_t blockSize, uint64_t diskBlocks,
+                     const std::vector<TableEntry> &wanted, const uint8_t *disk,
+                     uint64_t &arrayBlocks) {
+  auto *header = front + kGptHeaderBlock * blockSize;
+  auto *entries = front + (kGptHeaderBlock + 1) * blockSize;
+  auto shape = kNewArray;
+  if (!disk && (!checkHeader(header, blockSize, diskBlocks, kGptHeaderBlock, shape) ||
+                !checkArray(header, entries, shape) || !hasName(shape))) {
+    return LayoutProblem::kNoTable;
+  }
+  arrayBlocks = shape.blocks(blockSize);
+  auto range = disk ? usable(blockSize, diskBlocks) : usable(header, shape, blockSize, diskBlocks);
+  if (!range.end) {
+    return LayoutProblem::kNoTable;
+  }
+  if (wanted.size() > shape.count) {
+    return LayoutProblem::kTooMany;
+  }
+
+  // The new array, made apart, so `front` is changed only once everything is found to be right.
+  std::vector<uint8_t> was(shape.bytes());
+  if (!disk) {
+    memcpy(was.data(), entries, was.size());
+  }
+  std::vector<uint8_t> array(shape.bytes());
+  auto at = [&](std::vector<uint8_t> &of, size_t index) { return of.data() + index * shape.size; };
+  auto placed = std::vector<bool>(wanted.size());
+  for (uint32_t index = 0; index < shape.count; ++index) {
+    const auto *old = at(was, index);
+    if (!isUsed(old)) {
+      continue;
+    }
+    for (size_t which = 0; which < wanted.size(); ++which) {
+      const auto &entry = wanted[which];
+      if (memcmp(old + kGptUniqueOffset, entry.unique, sizeof(entry.unique))) {
+        continue;
+      }
+      if (placed[which]) {
+        return LayoutProblem::kAmbiguous;
+      }
+      if (entry.first != readLittle64(old + kGptFirstBlockOffset)) {
+        return LayoutProblem::kMoved;
+      }
+      if (entry.first + entry.count - 1 < readLittle64(old + kGptLastBlockOffset)) {
+        return LayoutProblem::kShorter;
+      }
+      placed[which] = true;
+      memcpy(at(array, index), old, shape.size);
+    }
+  }
+
+  // Each wanted partition into its entry, the new ones in the first entries free.
+  for (size_t which = 0; which < wanted.size(); ++which) {
+    const auto &entry = wanted[which];
+    if (!isUsed(entry.type)) {
+      return LayoutProblem::kNoType;
+    }
+    if (!entry.count || (entry.first < range.first) || (entry.first >= range.end) ||
+        (entry.count > range.end - entry.first)) {
+      return LayoutProblem::kOutside;
+    }
+    for (size_t other = 0; other < which; ++other) {
+      if (!memcmp(wanted[other].unique, entry.unique, sizeof(entry.unique))) {
+        return LayoutProblem::kAmbiguous;
+      }
+      if ((entry.first < wanted[other].first + wanted[other].count) &&
+          (wanted[other].first < entry.first + entry.count)) {
+        return LayoutProblem::kOverlap;
+      }
+    }
+
+    uint8_t *into = nullptr;
+    for (uint32_t index = 0; !into && (index < shape.count); ++index) {
+      auto *candidate = at(array, index);
+      auto mine = placed[which] && isUsed(candidate) &&
+                  !memcmp(candidate + kGptUniqueOffset, entry.unique, sizeof(entry.unique));
+      if (mine || (!placed[which] && !isUsed(candidate))) {
+        into = candidate;
+      }
+    }
+    if (!into) {
+      return LayoutProblem::kTooMany;
+    }
+    memcpy(into, entry.type, kGptTypeSize);
+    memcpy(into + kGptUniqueOffset, entry.unique, sizeof(entry.unique));
+    writeLittle64(into + kGptFirstBlockOffset, entry.first);
+    writeLittle64(into + kGptLastBlockOffset, entry.first + entry.count - 1);
+    if (!encodeName(entry.name, into + kGptNameOffset)) {
+      return LayoutProblem::kName;
+    }
+  }
+
+  if (disk) {
+    memset(front, 0, (kGptHeaderBlock + 1 + arrayBlocks) * blockSize);
+    front[kProtectiveEntryOffset + 1] = 0x00;
+    front[kProtectiveEntryOffset + 2] = 0x02;
+    front[kProtectiveEntryOffset + kTypeOffset] = kTypeProtective;
+    front[kProtectiveEntryOffset + 5] = front[kProtectiveEntryOffset + 6] =
+        front[kProtectiveEntryOffset + 7] = 0xff;
+    writeLittle(front + kProtectiveEntryOffset + 8, 1);
+    front[kSignatureOffset] = 0x55;
+    front[kSignatureOffset + 1] = 0xaa;
+    memcpy(header, kGptSignature, kGptSignatureSize);
+    writeLittle(header + kGptRevisionOffset, kGptRevision);
+    writeLittle(header + kGptHeaderSizeOffset, kGptHeaderSize);
+    writeLittle64(header + kGptFirstUsableOffset, range.first);
+    memcpy(header + kGptDiskGuidOffset, disk, 16);
+    writeLittle(header + kGptEntryCountOffset, shape.count);
+    writeLittle(header + kGptEntrySizeOffset, shape.size);
+  }
+  memcpy(entries, array.data(), array.size());
+  writeLittle64(header + kGptLastUsableOffset, range.end - 1);
+  finish(front, back, blockSize, diskBlocks, shape);
+  protect(front, diskBlocks);
+  return LayoutProblem::kNone;
 }
 } // namespace desktop::volumes

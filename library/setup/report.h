@@ -27,6 +27,10 @@ enum class Problem {
   // The partition holds something that formatting it, or installing into it, would destroy.
   kHolds,
 
+  // The disk has no GUID partition table, or too little free space for what was asked.
+  kNoTable,
+  kNoSpace,
+
   // No boot files for the running build, which an install of it copies.
   kNoBootFiles,
 

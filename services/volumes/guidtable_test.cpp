@@ -9,20 +9,30 @@
 #include "guidtable.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sys/random.h>
 #include <vector>
 
-// Does to a disk image of 512-byte blocks what the partition layer does to a GPT disk before
-// carving it (Registry::mendGuidTable in volumes.cpp): a primary table that does not check is made
-// again from the backup, and a first-boot image's last partition takes the rest of the disk, the
-// backup written before the primary. tools/guidtable_test.py makes the images with tools/gpt.py
-// and reads the result back.
+// Does to a disk image of 512-byte blocks what the partition layer does to a GPT disk.
+// tools/guidtable_test.py makes the images with tools/gpt.py and reads the result back.
 //
 //   guidtable-tool IMAGE
 //
-// Prints what it did: "restored", "took" or "nothing", one per line, or "another layout" for a
-// primary table it does not read, which it leaves alone.
+// What is done before the disk is carved (Registry::mendGuidTable in volumes.cpp): a primary table
+// that does not check is made again from the backup, and a first-boot image's last partition takes
+// the rest of the disk, the backup written before the primary. Prints what it did: "restored",
+// "took" or "nothing", one per line, or "another layout" for a primary table it does not read,
+// which it leaves alone.
+//
+//   guidtable-tool IMAGE lay DISK [TYPE UNIQUE FIRST COUNT NAME]...
+//
+// Gives the disk exactly these partitions (Registry::changeTable), in a new table if DISK is a GUID
+// rather than "-". Prints "laid out", or why it did not and changes nothing.
+//
+//   guidtable-tool IMAGE show
+//
+// Prints each partition's unique GUID and its name, one per line.
 namespace {
 
 using namespace desktop::volumes;
@@ -37,11 +47,67 @@ bool transfer(FILE *file, bool writing, uint8_t *data, uint64_t block, uint64_t 
   return writing ? (fwrite(data, 1, bytes, file) == bytes) && !fflush(file)
                  : (fread(data, 1, bytes, file) == bytes);
 }
+
+bool writeBoth(FILE *file, std::vector<uint8_t> &front, std::vector<uint8_t> &back,
+               uint64_t diskBlocks, uint64_t arrayBlocks) {
+  return transfer(file, true, back.data(), diskBlocks - 1 - arrayBlocks, arrayBlocks + 1) &&
+         transfer(file, true, front.data(), 0, kGptHeaderBlock + 1 + arrayBlocks);
+}
+
+int show(std::vector<uint8_t> &front, uint64_t diskBlocks) {
+  ArrayShape shape;
+  auto *header = front.data() + kGptHeaderBlock * kBlock;
+  if (!checkHeader(header, kBlock, diskBlocks, kGptHeaderBlock, shape)) {
+    return 1;
+  }
+  for (const auto &entry : readEntries(front.data() + shape.block * kBlock, shape)) {
+    printf("%s %s\n", guidText(entry.unique).c_str(), entry.name.c_str());
+  }
+  return 0;
+}
+
+int lay(FILE *file, std::vector<uint8_t> &front, std::vector<uint8_t> &back, uint64_t diskBlocks,
+        int count, char *arguments[]) {
+  uint8_t disk[16];
+  auto fresh = strcmp(arguments[0], "-") != 0;
+  if (fresh && !parseGuid(arguments[0], disk)) {
+    return 2;
+  }
+  std::vector<TableEntry> wanted;
+  for (auto at = 1; at + 4 < count; at += 5) {
+    TableEntry entry;
+    if (!parseGuid(arguments[at], entry.type) || !parseGuid(arguments[at + 1], entry.unique)) {
+      return 2;
+    }
+    entry.first = strtoull(arguments[at + 2], nullptr, 10);
+    entry.count = strtoull(arguments[at + 3], nullptr, 10);
+    entry.name = arguments[at + 4];
+    wanted.push_back(std::move(entry));
+  }
+
+  uint64_t arrayBlocks = 0;
+  auto before = front;
+  auto problem = layOut(front.data(), back.data(), kBlock, diskBlocks, wanted,
+                        fresh ? disk : nullptr, arrayBlocks);
+  if (problem != LayoutProblem::kNone) {
+    printf("%s\n", problemText(problem));
+    return (front == before) ? 0 : 1;
+  }
+  if (!writeBoth(file, front, back, diskBlocks, arrayBlocks)) {
+    perror("writing the table");
+    return 1;
+  }
+  printf("laid out\n");
+  return 0;
+}
 } // namespace
 
 int main(int argc, char *argv[]) {
-  if (argc != 2) {
-    fprintf(stderr, "usage: guidtable-tool IMAGE\n");
+  auto laying = (argc >= 4) && !strcmp(argv[2], "lay") && !((argc - 4) % 5);
+  auto showing = (argc == 3) && !strcmp(argv[2], "show");
+  if ((argc != 2) && !laying && !showing) {
+    fprintf(stderr, "usage: guidtable-tool IMAGE [show | lay DISK "
+                    "[TYPE UNIQUE FIRST COUNT NAME]...]\n");
     return 2;
   }
 
@@ -59,6 +125,12 @@ int main(int argc, char *argv[]) {
   if (!transfer(file, false, front.data(), 0, front.size() / kBlock)) {
     fprintf(stderr, "%s is too short.\n", argv[1]);
     return 1;
+  }
+
+  if (laying || showing) {
+    auto result =
+        laying ? lay(file, front, back, diskBlocks, argc - 3, argv + 3) : show(front, diskBlocks);
+    return fclose(file) ? 1 : result;
   }
 
   ArrayShape shape;
@@ -103,9 +175,7 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
-  auto arrayBlocks = shape.blocks(kBlock);
-  if (!transfer(file, true, back.data(), diskBlocks - 1 - arrayBlocks, arrayBlocks + 1) ||
-      !transfer(file, true, front.data(), 0, kGptHeaderBlock + 1 + arrayBlocks)) {
+  if (!writeBoth(file, front, back, diskBlocks, shape.blocks(kBlock))) {
     perror(argv[1]);
     return 1;
   }

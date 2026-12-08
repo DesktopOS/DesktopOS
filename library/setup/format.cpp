@@ -99,6 +99,23 @@ std::string recognizeFront(const std::vector<uint8_t> &front) {
   return {};
 }
 
+// The first kFront bytes of a partition or disk `bytes` long, or all of a shorter one. Empty if
+// they cannot be read.
+base::Async<std::vector<uint8_t>> readFront(Services &services, base::Channel channel,
+                                            uint32_t blockSize, uint64_t bytes) {
+  std::vector<uint8_t> front;
+  Blocks disk(services, std::move(channel), blockSize);
+  auto size = blockSize ? std::min<uint64_t>(kFront, bytes) / blockSize * blockSize : 0;
+  if (size) {
+    auto buffer = co_await borrow(disk, kFront);
+    if (buffer && co_await transfer(disk, false, 0, size, *buffer)) {
+      front.assign(buffer->bytes, buffer->bytes + size);
+    }
+  }
+  disk.transport->stop();
+  co_return front;
+}
+
 int hexDigit(char character) {
   if ((character >= '0') && (character <= '9')) {
     return character - '0';
@@ -120,7 +137,7 @@ bool layOut(const Partition &partition, const NewVolume &volume, desktopfs::Empt
 // is. Until then the superblocks are as they were, or discarded, and a mount accepts nothing, or,
 // over a desktopfs volume of the same size, this empty one under that one's label and identity.
 // Pointer checks refuse a checkpoint whose blocks were not all written.
-base::Async<bool> writeVolume(Disk &disk, const desktopfs::EmptyVolume &volume,
+base::Async<bool> writeVolume(Blocks &disk, const desktopfs::EmptyVolume &volume,
                               const std::string &name) {
   auto buffer = co_await borrow(disk, kChunk);
   if (!buffer) {
@@ -207,22 +224,43 @@ base::Async<std::string> recognize(Services &services, const Partition &partitio
   auto request = services.volumes().openRequest();
   request.setName(partition.name.c_str());
   auto opened = co_await request.send();
-  if (!opened.ok() || !partition.blockSize) {
+  if (!opened.ok()) {
     co_return std::string();
   }
+  co_return recognizeFront(co_await readFront(services, opened.handles.volume.take(),
+                                              partition.blockSize, partition.bytes()));
+}
 
-  Disk disk(services, opened.handles.volume.take(), partition.blockSize);
-  auto size =
-      std::min<uint64_t>(kFront, partition.bytes()) / partition.blockSize * partition.blockSize;
-  std::string what;
-  if (size) {
-    auto buffer = co_await borrow(disk, kFront);
-    if (buffer && co_await transfer(disk, false, 0, size, *buffer)) {
-      what = recognizeFront(std::vector<uint8_t>(buffer->bytes, buffer->bytes + size));
-    }
+base::Async<std::string> holding(Services &services, const Survey &survey, const Disk &disk) {
+  if (disk.scheme == ::Scheme::GPT) {
+    co_return std::string();
   }
-  disk.transport->stop();
-  co_return what;
+  if (disk.scheme == ::Scheme::UNKNOWN) {
+    co_return std::string("has a partition table that is not read");
+  }
+
+  // A FAT volume in the whole of a disk ends its first block as a master boot record does, and what
+  // is then read as partitions is its boot code, which seldom describes any.
+  if (!partitionsOf(survey, disk).empty()) {
+    co_return std::string();
+  }
+  auto request = services.volumes().openDiskRequest();
+  request.setDisk(disk.name.c_str());
+  auto opened = co_await request.send();
+  std::vector<uint8_t> front;
+  if (opened.ok()) {
+    front = co_await readFront(services, opened.handles.disk.take(), disk.blockSize, disk.bytes());
+  }
+  if (front.empty()) {
+    co_return std::string("cannot be read");
+  }
+  if (auto what = recognizeFront(front); !what.empty()) {
+    co_return "holds " + what;
+  }
+  auto blank = std::all_of(front.begin(), front.end(), [](uint8_t byte) { return byte == 0; });
+  co_return ((disk.scheme == ::Scheme::NONE) && !blank)
+      ? std::string("has no partition table, but is not blank")
+      : std::string();
 }
 
 std::vector<std::string> holdings(const Survey &survey, const Partition &partition,
@@ -311,7 +349,7 @@ base::Async<bool> format(Services &services, const Partition &partition, const N
   }
 
   {
-    Disk disk(services, claimed.handles.volume.take(), partition.blockSize);
+    Blocks disk(services, claimed.handles.volume.take(), partition.blockSize);
 
     // Everything the partition held goes, which a device that discards is told, so an SSD does not
     // go on keeping it. One that cannot refuses, and the writes overwrite what the volume reads.

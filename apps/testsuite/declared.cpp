@@ -94,6 +94,8 @@ void installed(Checks &checks) {
   checks.expect(run(kProbe, {"list"}), kAllowed, "listing devices with no scope");
   checks.expect(run(kProbe, {"device", "block/0"}), kRefused, "a device of an undeclared class");
   checks.expect(run(kProbe, {"rescan"}), kRefused, "rescanning without the scope");
+  checks.expect(run(kProbe, {"partition"}), kRefused,
+                "partitioning a disk without volumes:partition");
   checks.expect(run(kProbe, {"execute"}), kRefused, "making executable memory without jit");
   checks.expect(run(kProbe, {"logger", "levels"}), kRefused,
                 "changing log levels without logger:levels");

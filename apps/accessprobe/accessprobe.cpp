@@ -52,6 +52,8 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#include <volume.capnp.h>
+#include <volume.rpc.h>
 #include <window.capnp.h>
 #include <window.rpc.h>
 
@@ -63,6 +65,8 @@
 //   AccessProbe device <name>    opens `devices`, then the device <name>
 //   AccessProbe list             opens `devices` and lists every device
 //   AccessProbe rescan           opens `devices` and asks it to rescan
+//   AccessProbe partition        asks the partition layer to change the table of a disk no machine
+//                                has; finding no such disk counts as allowed
 //   AccessProbe logger <call>    asks the Logger to clear a level no tag has (`levels`), to read
 //                                the kernel's log (`read`) or to keep it (`keep`); a cleared level
 //                                that was not set counts as allowed
@@ -947,6 +951,30 @@ desktop::base::Task probeLogger(desktop::base::Executor &executor, std::string c
   executor.stop();
 }
 
+// Asks the partition layer to change the table of a disk no machine has, which is not found when
+// the program may ask. See services/volumes/volume.capnp.
+desktop::base::Task probePartition(desktop::base::Executor &executor, int &result) {
+  auto opened = co_await desktop::base::openService(executor, "volumes");
+  if (!opened.ok()) {
+    result = exitFor(opened.status());
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(transport);
+  transport.start();
+
+  auto request = volumes.layOutRequest();
+  request.setDisk("AccessProbe has no disk");
+  auto answered = co_await request.send();
+  transport.stop();
+  result = exitFor((answered.status() == SystemCallError::kNotFound) ? SystemCallError::kSuccess
+                                                                     : answered.status());
+  executor.stop();
+}
+
 // One call to the compositor that only the desktop may make, or that only a program with focus may.
 // See services/windows.md.
 desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string call, int &result) {
@@ -1517,6 +1545,16 @@ int main(int argc, char *argv[], char *[]) {
       ((argc == 2) && !strcmp(argv[1], "pair"))) {
     return probeNetwork(argv[1], argc, argv);
   }
+  if ((argc == 2) && !strcmp(argv[1], "partition")) {
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      return kFailed;
+    }
+    int result = kFailed;
+    executor.spawn(probePartition(executor, result));
+    executor.run();
+    return result;
+  }
   if ((argc == 3) && (!strcmp(argv[1], "logger") || !strcmp(argv[1], "windows"))) {
     desktop::base::Executor executor;
     if (!executor.valid()) {
@@ -1531,19 +1569,20 @@ int main(int argc, char *argv[], char *[]) {
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
-    fprintf(stderr,
-            "usage: AccessProbe service|device <name> | list | rescan | logger <call> | "
-            "windows <call> | execute | handles | "
-            "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
-            "[--temporary <name>] [--memory <bytes>] "
-            "<arguments> | limit <bytes> | run <program> <arguments> | read|write|remove <path> | "
-            "lists <dir> <name> | command <program> <arguments> | "
-            "open <path> <entry> <url> [<file>...] | files <file>... | "
-            "intent <url> [<file>...] | (no arguments, opened for files) | "
-            "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
-            "reach|connect|send <address> <port> | "
-            "listen <address> | pair | lookup <name> | agent <key> | "
-            "password <host> | keys wireless | secret <name> [<file>] | kill <id>|collected\n");
+    fprintf(
+        stderr,
+        "usage: AccessProbe service|device <name> | list | rescan | partition | logger <call> | "
+        "windows <call> | execute | handles | "
+        "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
+        "[--temporary <name>] [--memory <bytes>] "
+        "<arguments> | limit <bytes> | run <program> <arguments> | read|write|remove <path> | "
+        "lists <dir> <name> | command <program> <arguments> | "
+        "open <path> <entry> <url> [<file>...] | files <file>... | "
+        "intent <url> [<file>...] | (no arguments, opened for files) | "
+        "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
+        "reach|connect|send <address> <port> | "
+        "listen <address> | pair | lookup <name> | agent <key> | "
+        "password <host> | keys wireless | secret <name> [<file>] | kill <id>|collected\n");
     return kFailed;
   }
 

@@ -33441,6 +33441,141 @@ static int useFormatting() {
   return failures;
 }
 
+// The partition command on the disk tools/run.py attaches beside Format.disk, known by its length,
+// which has an ext2 superblock's magic number and no partition table. It is given a table, which
+// that has to be forced for, and partitions, which are formatted, renamed, lengthened and deleted,
+// and is left with none.
+static int usePartitioning() {
+  if (!desktop::base::commandLineOption("formattest")) {
+    debugf("  no disk for it, so nothing is partitioned.\n");
+    return 0;
+  }
+
+  constexpr const char *kProgram = "/Desktop/Tools/partition";
+  constexpr const char *kMount = "/Volumes/PARTITIONTEST";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Partitioning: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+  auto run = [&](std::vector<std::string> arguments) {
+    auto name = "partition " + arguments[0];
+    arguments.insert(arguments.begin(), kProgram);
+    auto output = runToybox(arguments, code, failures);
+    logOutput(name.c_str(), output);
+    return output;
+  };
+  // The word starting a line of what `list` prints that holds `text`.
+  auto lineWith = [](const std::string &listed, std::string_view text) {
+    auto at = listed.find(text);
+    if (at == std::string::npos) {
+      return std::string();
+    }
+    auto start = listed.rfind('\n', at);
+    start = listed.find_first_not_of(" \n", (start == std::string::npos) ? 0 : start);
+    return listed.substr(start, listed.find(' ', start) - start);
+  };
+
+  auto listed = run({"list"});
+  auto disk = lineWith(listed, "  49 MB  ");
+  if (!expect((code == 0) && disk.starts_with("block/"), "the disk was not listed.")) {
+    return failures;
+  }
+  expect(listed.find("no partition table; holds an ext2") != std::string::npos,
+         "the list did not show what the whole disk holds.");
+  auto refused = run({"create", disk});
+  expect((code != 0) && (refused.find("no GUID partition table") != std::string::npos),
+         "a partition was made on a disk with no table.");
+  refused = run({"table", disk});
+  expect((code != 0) && (refused.find("--force") != std::string::npos),
+         "a disk holding a file system was given a table without --force.");
+  run({"table", disk, "--force"});
+  expect(code == 0, "the disk was not given a table.");
+  run({"create", disk, "--size", "20M", "--name", "First Test"});
+  expect(code == 0, "the first partition was not made.");
+  run({"create", disk, "--type", "efi", "--name", "Second Test"});
+  expect(code == 0, "the second partition was not made.");
+
+  listed = run({"list"});
+  auto first = lineWith(listed, "First Test");
+  auto second = lineWith(listed, "Second Test");
+  if (!expect(first.starts_with("volume/") && second.starts_with("volume/"),
+              "the new partitions were not listed.")) {
+    return failures;
+  }
+  refused = run({"grow", first});
+  expect((code != 0) && (refused.find("no free space") != std::string::npos),
+         "a partition with another after it was made longer.");
+
+  // A volume in the first, which a change to its partition leaves mounted.
+  auto formatted =
+      runToybox({"/Desktop/Tools/mkdesktopfs", "--label", "PARTITIONTEST", first}, code, failures);
+  logOutput("mkdesktopfs", formatted);
+  if (!expect(code == 0, "the new partition was not formatted.")) {
+    return failures;
+  }
+  auto file = std::string(kMount) + "/Written.txt";
+  auto descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  expect((descriptor >= 0) && (write(descriptor, "kept\n", 5) == 5) && !fsync(descriptor),
+         "writing to the new volume failed.");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+
+  refused = run({"delete", second});
+  expect((code != 0) && (refused.find("--force") != std::string::npos),
+         "an EFI system partition was deleted without --force.");
+  run({"delete", second, "--force"});
+  expect(code == 0, "the second partition was not deleted.");
+  run({"rename", kMount, "Renamed Test"});
+  expect(code == 0, "the partition was not renamed.");
+  run({"grow", kMount});
+  expect(code == 0, "the partition was not made longer.");
+  listed = run({"list"});
+  expect((listed.find("Renamed Test") != std::string::npos) &&
+             (listed.find("Second Test") == std::string::npos) &&
+             (listed.find("  47 MB  ") != std::string::npos),
+         "the disk does not have the one partition, renamed and as long as it can be.");
+  expect(contentsOf(file) == "kept\n", "changing its partition lost the volume's file.");
+
+  // The volume fills its partition once it is mounted again.
+  struct statvfs space = {};
+  if (withdrawMount(kMount)) {
+    expect(contentsOf(file) == "kept\n", "growing the volume lost its file.");
+    expect(!statvfs(kMount, &space) && (space.f_blocks * space.f_frsize > 40 * 1024 * 1024),
+           "the volume did not fill the partition when it was mounted again.");
+  } else {
+    ++failures;
+  }
+
+  // A partition made of the same blocks holds nothing, though the volume's are still there.
+  refused = run({"delete", kMount});
+  expect((code != 0) && (refused.find("--force") != std::string::npos),
+         "a partition holding a volume was deleted without --force.");
+  run({"delete", kMount, "--force"});
+  expect(code == 0, "the partition holding the volume was not deleted.");
+  timespec pause{0, 100 * 1000 * 1000};
+  for (unsigned attempt = 0; (attempt < 100) && !sourceOf(kMount).empty(); ++attempt) {
+    nanosleep(&pause, nullptr);
+  }
+  expect(sourceOf(kMount).empty(), "a deleted partition stayed mounted.");
+  run({"create", disk, "--name", "Third Test"});
+  expect(code == 0, "a partition was not made in the place of one deleted.");
+  auto third = lineWith(run({"list"}), "Third Test");
+  run({"delete", third});
+  expect(code == 0, "a new partition was taken to hold the volume that was there before.");
+
+  for (const auto *path : {"/Desktop", "/User"}) {
+    run({"delete", path, "--force"});
+    expect(code != 0, "a partition the running system uses was deleted.");
+  }
+  return failures;
+}
+
 // The first boot of tools/run.py --install: a network boot with a blank disk attached, which
 // installs this build onto it and ends. The installed command line asks the second boot, from
 // that disk alone, to check where it came from; see useInstalledSystem.
@@ -35848,6 +35983,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useFormatting", useFormatting)) {
+    return result;
+  }
+
+  if (auto result = runTest("usePartitioning", usePartitioning)) {
     return result;
   }
 

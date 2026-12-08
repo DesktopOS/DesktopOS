@@ -86,7 +86,7 @@ private:
   Services &services_;
   const Survey &survey_;
   std::string directory_;
-  std::unique_ptr<Disk> disk_;
+  std::unique_ptr<Blocks> disk_;
   std::unique_ptr<Buffer> buffer_;
 };
 

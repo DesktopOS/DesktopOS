@@ -1,14 +1,15 @@
 # The setup library
 
-What the disk utilities do to disks: `sysinstall`, `mkdesktopfs` and `fsck` print what this library
-does, and hold little more than their options. It is a static library, linked as an archive into
-each of them, so a program takes only the files it uses: one that does not fetch builds needs no
-`libcurl`. It is not part of the [SDK](../sdk.md).
+What the disk utilities do to disks: `sysinstall`, `mkdesktopfs`, `partition` and `fsck` print what
+this library does, and hold little more than their options. It is a static library, linked as an
+archive into each of them, so a program takes only the files it uses: one that does not fetch builds
+needs no `libcurl`. It is not part of the [SDK](../sdk.md).
 
 | Header | What it does |
 |---|---|
 | [report.h](report.h) | How an operation says what it is doing and why it could not |
-| [disks.h](disks.h) | Surveys partitions and mounts, and reads and writes a partition whole |
+| [disks.h](disks.h) | Surveys disks, partitions and mounts, and reads and writes a partition whole |
+| [partition.h](partition.h) | Changes what partitions a disk [has](../../services/storage.md#partitioning-a-disk) |
 | [format.h](format.h) | Recognizes what a partition holds, and [formats](../../services/storage.md#formatting-a-partition) one |
 | [build.h](build.h) | Where a build to install comes from |
 | [bootfiles.h](bootfiles.h) | A build's files on an EFI system partition: installing them, the command line, the boot counter |

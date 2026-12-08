@@ -1,0 +1,353 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   partition
+ *   Desktop System Utilities
+ **********************************************************/
+#include "../../library/setup/partition.h"
+#include "../../library/setup/format.h"
+#include "../../library/setup/install.h"
+#include "console.h"
+
+#include <base/async.h>
+#include <base/executor.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// Lists disks, and makes, deletes, renames and lengthens the partitions on them, through the setup
+// library (library/setup/partition.h). See services/storage.md#partitioning-a-disk.
+namespace {
+
+namespace setup = desktop::setup;
+
+constexpr const char *kProgram = "partition";
+
+struct Options {
+  std::string command;
+  std::string subject;
+  std::string name;
+  std::string type = "desktop";
+  uint64_t bytes = 0;
+  bool force = false;
+};
+
+int usage(int status) {
+  fprintf(
+      status ? stderr : stdout,
+      "usage: partition list\n"
+      "       partition table DISK [--force]\n"
+      "       partition create DISK [--size SIZE] [--type TYPE] [--name NAME]\n"
+      "       partition delete PARTITION [--force]\n"
+      "       partition rename PARTITION NAME\n"
+      "       partition grow PARTITION [--size SIZE]\n"
+      "Changes what partitions a disk has. DISK is a name list shows, such as block/0, and\n"
+      "PARTITION one such as volume/2, a partition's unique GUID, or the mount point of the\n"
+      "volume it holds.\n"
+      "  list    each disk, its partitions in order and the free space between them\n"
+      "  table   gives the disk a new GUID partition table, with no partitions\n"
+      "  create  makes an empty partition, in the first free space with room for it\n"
+      "  delete  deletes a partition and what it holds\n"
+      "  rename  changes a partition's name in the table, which is not its volume's label\n"
+      "  grow    makes a partition longer, into the free space after it; a desktopfs volume\n"
+      "          fills it when it is next mounted\n"
+      "  --size SIZE  how long to make it, such as 512M or 100G (default: as long as it can be)\n"
+      "  --type TYPE  what it is for: desktop, for a desktopfs volume (the default), system, for\n"
+      "               an installed system, which is named \"%s\", fat, efi, or a type GUID\n"
+      "  --name NAME  its name in the table, of at most 36 characters\n"
+      "  --force      delete what holds a volume or another system's files\n"
+      "It is run from the launcher's Run row.\n",
+      setup::kSlotName);
+  return status;
+}
+
+// A size such as 512M. False for anything else, and for zero.
+bool parseSize(const char *text, uint64_t &into) {
+  char *end = nullptr;
+  errno = 0;
+  auto value = strtoull(text, &end, 10);
+  if (errno || (end == text) || (*text == '-') || !value) {
+    return false;
+  }
+  unsigned shift = 0;
+  switch (*end) {
+  case 'M':
+  case 'm':
+    shift = 20;
+    break;
+  case 'G':
+  case 'g':
+    shift = 30;
+    break;
+  case 'T':
+  case 't':
+    shift = 40;
+    break;
+  default:
+    return false;
+  }
+  into = uint64_t{value} << shift;
+  return !end[1] && ((into >> shift) == value);
+}
+
+const char *schemeName(::Scheme scheme) {
+  switch (scheme) {
+  case ::Scheme::GPT:
+    return "GUID partition table";
+  case ::Scheme::MBR:
+    return "master boot record";
+  case ::Scheme::NONE:
+    return "no partition table";
+  default:
+    return "a partition table that is not read";
+  }
+}
+
+desktop::base::Async<bool> list(setup::Services &services, const setup::Survey &survey) {
+  for (const auto &disk : survey.disks) {
+    auto whole = (disk.scheme == ::Scheme::UNKNOWN)
+                     ? std::string()
+                     : co_await setup::holding(services, survey, disk);
+    printf("%s  %s  %s%s%s, %s%s%s%s\n", disk.name.c_str(), setup::sizeText(disk.bytes()).c_str(),
+           setup::mediumName(disk.medium), disk.model.empty() ? "" : " ", disk.model.c_str(),
+           schemeName(disk.scheme), disk.readOnly ? ", read only" : "", whole.empty() ? "" : "; ",
+           whole.c_str());
+
+    // The partitions and the free space between them, in the order of their blocks.
+    auto spaces = setup::freeSpace(survey, disk);
+    size_t next = 0;
+    auto showSpaces = [&](uint64_t until) {
+      for (; (next < spaces.size()) && (spaces[next].first < until); ++next) {
+        printf("  %-10s %9s\n", "free",
+               setup::sizeText(spaces[next].count * disk.blockSize).c_str());
+      }
+    };
+    for (const auto *partition : setup::partitionsOf(survey, disk)) {
+      showSpaces(partition->firstBlock);
+      auto type = setup::typeName(partition->typeGuid);
+      if (!partition->gpt) {
+        char number[16];
+        snprintf(number, sizeof(number), "MBR type %02x", partition->mbrType);
+        type = number;
+      }
+      std::string holds;
+      if (partition->mount) {
+        holds = partition->mount->format + " \"" + partition->mount->label + "\" at " +
+                partition->mount->target;
+      } else {
+        holds = co_await setup::recognize(services, *partition);
+      }
+      printf("  %-10s %9s  %-18s %-18s %-36s  %s\n", partition->name.c_str(),
+             setup::sizeText(partition->bytes()).c_str(),
+             type.empty() ? partition->typeGuid.substr(0, 8).c_str() : type.c_str(),
+             partition->label.empty() ? "-" : partition->label.c_str(),
+             partition->uniqueGuid.empty() ? "-" : partition->uniqueGuid.c_str(),
+             holds.empty() ? "-" : holds.c_str());
+    }
+    showSpaces(UINT64_MAX);
+  }
+  co_return true;
+}
+
+// Whether partitions may be deleted: what they hold is said, and needs --force.
+desktop::base::Async<bool> mayGo(setup::Services &services, const setup::Survey &survey,
+                                 std::vector<const setup::Partition *> partitions, bool force) {
+  auto okay = true;
+  for (const auto *partition : partitions) {
+    okay = setup::canDelete(survey, *partition, services.report()) && okay;
+  }
+  if (!okay) {
+    co_return false;
+  }
+  for (const auto *partition : partitions) {
+    auto recognized =
+        partition->mount ? std::string() : co_await setup::recognize(services, *partition);
+    auto held = setup::joined(setup::holdings(survey, *partition, recognized));
+    if (held.empty()) {
+      continue;
+    }
+    if (force) {
+      printf("%s goes, which %s.\n", partition->name.c_str(), held.c_str());
+    } else {
+      fprintf(stderr, "%s: %s %s. --force deletes it anyway.\n", kProgram, partition->name.c_str(),
+              held.c_str());
+      okay = false;
+    }
+  }
+  fflush(stdout);
+  co_return okay;
+}
+
+desktop::base::Async<bool> change(desktop::base::Executor &executor, const Options &options) {
+  desktop::disks::Console console(kProgram, [&](setup::Problem kind) -> std::string {
+    switch (kind) {
+    case setup::Problem::kNoTable:
+      return "; \"partition table\" gives it one, and deletes what it holds";
+    case setup::Problem::kDenied:
+      return "; run it from the launcher's Run row";
+    default:
+      return {};
+    }
+  });
+  setup::Services services(executor, console);
+  setup::Survey survey;
+  if (!co_await services.connect() || !co_await setup::survey(services, survey)) {
+    co_return false;
+  }
+  if (options.command == "list") {
+    co_return co_await list(services, survey);
+  }
+
+  if ((options.command == "table") || (options.command == "create")) {
+    const auto *disk = setup::findDisk(survey, options.subject);
+    if (!disk) {
+      fprintf(stderr, "%s: no disk is %s; \"partition list\" shows them.\n", kProgram,
+              options.subject.c_str());
+      co_return false;
+    }
+    if (options.command == "table") {
+      auto held = co_await setup::holding(services, survey, *disk);
+      if (!held.empty() && !options.force) {
+        fprintf(stderr, "%s: %s %s. --force replaces it.\n", kProgram, disk->name.c_str(),
+                held.c_str());
+        co_return false;
+      }
+      if (!co_await mayGo(services, survey, setup::partitionsOf(survey, *disk), options.force) ||
+          !co_await setup::createTable(services, survey, *disk)) {
+        co_return false;
+      }
+      printf("%s has a new partition table.\n", disk->name.c_str());
+      co_return true;
+    }
+
+    setup::NewPartition wanted{options.type, options.name, options.bytes};
+    if (options.type == "desktop") {
+      wanted.type = setup::typeOf(setup::Use::kDesktop);
+    } else if (options.type == "system") {
+      wanted.type = setup::typeOf(setup::Use::kDesktop);
+      wanted.name = setup::kSlotName;
+    } else if (options.type == "fat") {
+      wanted.type = setup::typeOf(setup::Use::kFat);
+    } else if (options.type == "efi") {
+      wanted.type = setup::typeOf(setup::Use::kEfi);
+    }
+    std::string made;
+    if (!co_await setup::createPartition(services, survey, *disk, wanted, made)) {
+      co_return false;
+    }
+    printf("Made %s on %s.\n", made.c_str(), disk->name.c_str());
+    co_return true;
+  }
+
+  const auto *partition = setup::find(survey, options.subject);
+  if (!partition) {
+    fprintf(stderr, "%s: no partition is %s; \"partition list\" shows them.\n", kProgram,
+            options.subject.c_str());
+    co_return false;
+  }
+  if (options.command == "delete") {
+    std::vector<const setup::Partition *> going{partition};
+    if (!co_await mayGo(services, survey, std::move(going), options.force) ||
+        !co_await setup::deletePartition(services, survey, *partition)) {
+      co_return false;
+    }
+    printf("Deleted %s.\n", partition->name.c_str());
+  } else if (options.command == "rename") {
+    if (!co_await setup::renamePartition(services, survey, *partition, options.name)) {
+      co_return false;
+    }
+    printf("Renamed %s.\n", partition->name.c_str());
+  } else {
+    if (!co_await setup::growPartition(services, survey, *partition, options.bytes)) {
+      co_return false;
+    }
+    printf("%s is longer. A desktopfs volume fills it when it is next mounted.\n",
+           partition->name.c_str());
+  }
+  co_return true;
+}
+
+desktop::base::Task run(desktop::base::Executor &executor, const Options &options, int &result) {
+  result = co_await change(executor, options) ? 0 : 1;
+  executor.stop();
+}
+} // namespace
+
+int main(int argc, char *argv[], char *[]) {
+  Options options;
+  std::vector<std::string> words;
+  auto sized = false;
+  auto typed = false;
+  auto named = false;
+  for (int index = 1; index < argc; ++index) {
+    std::string_view argument = argv[index];
+    if ((argument == "-h") || (argument == "--help")) {
+      return usage(0);
+    }
+    if (argument == "--force") {
+      options.force = true;
+    } else if ((argument == "--size") && (index + 1 < argc)) {
+      if (!parseSize(argv[++index], options.bytes)) {
+        fprintf(stderr, "%s: %s is not a size such as 512M or 100G.\n", kProgram, argv[index]);
+        return 1;
+      }
+      sized = true;
+    } else if ((argument == "--type") && (index + 1 < argc)) {
+      options.type = argv[++index];
+      typed = true;
+    } else if ((argument == "--name") && (index + 1 < argc)) {
+      options.name = argv[++index];
+      named = true;
+    } else if (argument.starts_with("--")) {
+      fprintf(stderr, "%s: %s is not an option.\n", kProgram, argv[index]);
+      return usage(1);
+    } else {
+      words.emplace_back(argument);
+    }
+  }
+
+  // What each command takes after its name, and the options it has.
+  struct Command {
+    const char *name;
+    size_t words;
+    bool size;
+    bool details;
+    bool force;
+  };
+  static constexpr Command kCommands[] = {
+      {"list", 0, false, false, false},   {"table", 1, false, false, true},
+      {"create", 1, true, true, false},   {"delete", 1, false, false, true},
+      {"rename", 2, false, false, false}, {"grow", 1, true, false, false},
+  };
+  const Command *command = nullptr;
+  for (const auto &candidate : kCommands) {
+    if (!words.empty() && (words[0] == candidate.name)) {
+      command = &candidate;
+    }
+  }
+  if (!command || (words.size() != command->words + 1) || (sized && !command->size) ||
+      ((typed || named) && !command->details) || (options.force && !command->force)) {
+    return usage(1);
+  }
+  options.command = words[0];
+  options.subject = (words.size() > 1) ? words[1] : "";
+  if (words.size() > 2) {
+    options.name = words[2];
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    fprintf(stderr, "%s: could not create an executor.\n", kProgram);
+    return 1;
+  }
+  int result = 1;
+  executor.spawn(run(executor, options, result));
+  executor.run();
+  return result;
+}

@@ -10,12 +10,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
 
-// What the partition layer writes to a GUID partition table: a first-boot image's last partition
-// taking the rest of the disk it was written to, and a primary table made again from the backup at
-// the disk's end. Kept apart from the service, which reads and writes the blocks, so the rules can
-// be tested on the build machine (services/volumes/guidtable_test.cpp). See
-// services/storage.md#a-first-boot.
+// What the partition layer writes to a GUID partition table: the layout a program asks for, a
+// first-boot image's last partition taking the rest of the disk it was written to, and a primary
+// table made again from the backup at the disk's end. Kept apart from the service, which reads and
+// writes the blocks, so the rules can be tested on the build machine
+// (services/volumes/guidtable_test.cpp). See services/storage.md#partitioning-a-disk and
+// #a-first-boot.
 namespace desktop::volumes {
 
 // The unique GUID of a partition that takes the rest of its disk the first time the system finds
@@ -28,11 +31,15 @@ inline constexpr size_t kGptHeaderSize = 92;
 inline constexpr size_t kGptSignatureSize = 8;
 inline constexpr uint8_t kGptSignature[kGptSignatureSize] = {'E', 'F', 'I', ' ',
                                                              'P', 'A', 'R', 'T'};
+inline constexpr uint32_t kGptRevision = 0x00010000;
+inline constexpr size_t kGptRevisionOffset = 8;
 inline constexpr size_t kGptHeaderSizeOffset = 12;
 inline constexpr size_t kGptHeaderChecksumOffset = 16;
 inline constexpr size_t kGptMyBlockOffset = 24;
 inline constexpr size_t kGptAlternateBlockOffset = 32;
+inline constexpr size_t kGptFirstUsableOffset = 40;
 inline constexpr size_t kGptLastUsableOffset = 48;
+inline constexpr size_t kGptDiskGuidOffset = 56;
 inline constexpr size_t kGptEntryBlockOffset = 72;
 inline constexpr size_t kGptEntryCountOffset = 80;
 inline constexpr size_t kGptEntrySizeOffset = 84;
@@ -56,6 +63,12 @@ inline constexpr uint32_t kGptMaxEntrySize = 128;
 inline constexpr size_t kRecordSize = 512;
 inline constexpr size_t kProtectiveEntryOffset = 446;
 inline constexpr size_t kProtectiveCountOffset = kProtectiveEntryOffset + 12;
+
+// The MBR's signature, in its last two bytes, and the type of a protective entry: one entry
+// covering the disk, so a tool that only understands MBR sees no free space.
+inline constexpr size_t kSignatureOffset = 510;
+inline constexpr size_t kTypeOffset = 4;
+inline constexpr uint8_t kTypeProtective = 0xee;
 
 // Partitions end on a megabyte boundary, as every partitioning tool places them, and flash
 // devices that erase in blocks of that size write faster for.
@@ -113,4 +126,79 @@ bool takeDisk(uint8_t *front, uint8_t *back, uint32_t blockSize, uint64_t diskBl
 // layout this does not read is another tool's, and is left alone.
 void restoreFront(uint8_t *front, const uint8_t *header, const uint8_t *entries,
                   const ArrayShape &shape, uint32_t blockSize, uint64_t diskBlocks);
+
+// One partition of a table. A GUID is as a GPT stores it.
+struct TableEntry {
+  uint8_t type[16] = {};
+  uint8_t unique[16] = {};
+  uint64_t first = 0;
+  uint64_t count = 0;
+
+  // As UTF-8, from at most kGptNameUnits units of UTF-16.
+  std::string name;
+
+  // Its place in the array, as readEntries() found it, which layOut() does not read.
+  uint32_t index = 0;
+};
+
+// Reads a GUID in canonical form, in either case, into the form a GPT stores it in.
+bool parseGuid(std::string_view text, uint8_t into[16]);
+
+// A partition's name as an entry stores it, and back. False for a name that is not UTF-8, or is
+// longer than an entry holds. An unpaired surrogate is read as U+FFFD.
+bool encodeName(std::string_view name, uint8_t into[2 * kGptNameUnits]);
+std::string decodeName(const uint8_t *from);
+
+// The partitions of a table whose header and array check, in the array's order.
+std::vector<TableEntry> readEntries(const uint8_t *entries, const ArrayShape &shape);
+
+// The blocks a disk's partitions can take, [first, end): those of the table whose header is
+// `header` and shape `shape`, or without one those of a new table, as layOut() makes it. Empty for
+// a disk too small.
+struct Usable {
+  uint64_t first = 0;
+  uint64_t end = 0;
+};
+Usable usable(uint32_t blockSize, uint64_t diskBlocks);
+Usable usable(const uint8_t *header, const ArrayShape &shape, uint32_t blockSize,
+              uint64_t diskBlocks);
+
+// Why a layout is not one layOut() writes.
+enum class LayoutProblem {
+  kNone,
+
+  // The disk is too small for a table, or has none that checks to change.
+  kNoTable,
+
+  // Two partitions have one unique GUID, so which is meant cannot be told.
+  kAmbiguous,
+
+  // A partition has no type, or more are asked for than the table holds.
+  kNoType,
+  kTooMany,
+
+  // A name is not UTF-8, or is longer than an entry holds.
+  kName,
+
+  // A partition the table has would start elsewhere, or end sooner.
+  kMoved,
+  kShorter,
+
+  // A partition is empty, reaches outside the blocks partitions can take, or overlaps another.
+  kOutside,
+  kOverlap,
+};
+const char *problemText(LayoutProblem problem);
+
+// Writes into `front` and `back`, laid out as for takeDisk(), a table with exactly the partitions
+// `wanted`. One the table in `front` already has, by its unique GUID, keeps its place in the array,
+// which is the number another system knows it by, and its attributes; it has to start where it did
+// and be no shorter. Its type, its name and its end may change. The others are new.
+//
+// With `disk`, a GUID, the table is a new one for the whole disk, whatever is in `front`, and each
+// partition is new. `back` has room for the largest array. `arrayBlocks` receives how many blocks
+// the array takes in each.
+LayoutProblem layOut(uint8_t *front, uint8_t *back, uint32_t blockSize, uint64_t diskBlocks,
+                     const std::vector<TableEntry> &wanted, const uint8_t *disk,
+                     uint64_t &arrayBlocks);
 } // namespace desktop::volumes

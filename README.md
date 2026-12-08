@@ -427,9 +427,13 @@ tools/deploy.py write production --disk /dev/disk4
 [kernel/boot.md](kernel/boot.md#network-boot) covers booting a PC over the network, which also
 needs `brew install dnsmasq`.
 
-To install on a PC's internal SSD, boot it from the stick or the network and use two programs.
-Both need disk access that a shell cannot give, so run them from the launcher's Run row:
+To install on a PC's internal SSD, boot it from the stick or the network and use three programs.
+They need disk access that a shell cannot give, so run them from the launcher's Run row:
 
+- `partition` makes the partitions the other two fill. `partition list` shows the disks, their
+  partitions and the free space between them; `partition create block/0 --type system --size 1G`
+  sets one aside for the system, and `partition create block/0` gives the rest to another
+  ([services/storage.md](services/storage.md#partitioning-a-disk)).
 - `mkdesktopfs` formats a partition as an empty desktopfs volume, optionally encrypted, to be the
   user volume that holds your files. `mkdesktopfs --list` shows the partitions, and
   `mkdesktopfs --user --label Data volume/5` formats one as a user volume, which the system finds by
@@ -443,8 +447,9 @@ Both need disk access that a shell cannot give, so run them from the launcher's 
   `sysinstall --update` fetches from the same place again. The build an install replaces is kept
   to fall back to ([kernel/boot.md](kernel/boot.md#installing-to-a-disk)).
 
-The disk's partitions are made beforehand with another system's partitioning tool, as
-[kernel/boot.md](kernel/boot.md#installing-to-a-disk) describes.
+`partition` moves and shortens nothing, so make room on a disk another system fills with that
+system's own tools first. [kernel/boot.md](kernel/boot.md#installing-to-a-disk) describes what the
+disk needs.
 
 ## Background
 

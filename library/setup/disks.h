@@ -49,6 +49,25 @@ struct Mount {
   bool userVolume = false;
 };
 
+// One disk, as the partition layer describes it.
+struct Disk {
+  std::string name;
+  ::Medium medium = ::Medium::UNKNOWN;
+  std::string model;
+  uint32_t blockSize = 0;
+  uint64_t blockCount = 0;
+  bool readOnly = false;
+  ::Scheme scheme = ::Scheme::UNKNOWN;
+
+  // The blocks partitions can take, [firstUsable, endUsable), and which table this was read from,
+  // for changing it (partition.h).
+  uint64_t firstUsable = 0;
+  uint64_t endUsable = 0;
+  uint64_t table = 0;
+
+  uint64_t bytes() const { return blockCount * blockSize; }
+};
+
 // One partition, as the partition layer describes it, and what is mounted from it.
 struct Partition {
   std::string name;
@@ -77,6 +96,7 @@ struct Survey {
   Survey &operator=(const Survey &) = delete;
 
   std::vector<Mount> mounts;
+  std::vector<Disk> disks;
   std::vector<Partition> partitions;
 
   // What /Desktop and /User are mounted from, if anything.
@@ -121,7 +141,7 @@ private:
   std::unique_ptr<rpc::Vfs::Client> vfs_;
 };
 
-// Every mount and every partition, which partition each mount is of, and which are /Desktop and
+// Every mount, disk and partition, which partition each mount is of, and which are /Desktop and
 // /User.
 base::Async<bool> survey(Services &services, Survey &into);
 
@@ -129,19 +149,25 @@ base::Async<bool> survey(Services &services, Survey &into);
 // partition, or the path of a mount point names. Null if none is.
 const Partition *find(const Survey &survey, std::string_view named);
 
+// The disk with a name such as `block/0`. Null if none has it.
+const Disk *findDisk(const Survey &survey, std::string_view named);
+
+// The partitions on a disk, in the order of their blocks.
+std::vector<const Partition *> partitionsOf(const Survey &survey, const Disk &disk);
+
 // The mount the VFS makes of `was` once a claim on it is closed. The partition comes back under a
 // new name, so it is found by where it is on its disk. Null if nothing is mounted from it within
 // thirty seconds.
 base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was);
 
 // One partition's Block channel.
-struct Disk {
+struct Blocks {
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Block::Client> block;
   uint32_t blockSize = 0;
   Report &report;
 
-  Disk(Services &services, base::Channel channel, uint32_t size);
+  Blocks(Services &services, base::Channel channel, uint32_t size);
 };
 
 // A buffer lent by a partition's block driver and mapped here. A transfer names a buffer its own
@@ -156,19 +182,19 @@ struct Buffer {
 };
 
 // Borrows a buffer of `size` bytes from `disk`. Null, reported, if it would not lend one.
-base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk, size_t size);
+base::Async<std::unique_ptr<Buffer>> borrow(Blocks &disk, size_t size);
 
 // Reads or writes `size` bytes at byte `offset` of a partition, retrying a short transfer for the
 // remainder as the Block class allows. `buffer` is one `disk` lent, and both are multiples of its
 // block size.
-base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t size,
+base::Async<bool> transfer(Blocks &disk, bool writing, uint64_t offset, uint64_t size,
                            const Buffer &buffer);
 
 // Makes what was written to a partition last.
-base::Async<bool> flush(Disk &disk, const std::string &name);
+base::Async<bool> flush(Blocks &disk, const std::string &name);
 
 // Tells the device the blocks from `first` to `end` hold nothing worth keeping. True if all of
 // them were discarded. A device that cannot discard refuses, which is no failure and is not
 // reported; any other refusal is.
-base::Async<bool> discard(Disk &disk, uint64_t first, uint64_t end);
+base::Async<bool> discard(Blocks &disk, uint64_t first, uint64_t end);
 } // namespace desktop::setup

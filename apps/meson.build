@@ -383,7 +383,19 @@ program_libraries += {
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
-  'AccessProbe': ['device', 'open', 'keys', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger', 'window'],
+  'AccessProbe': [
+    'device',
+    'open',
+    'keys',
+    'service_registry',
+    'vfs',
+    'filesystem',
+    'terminal',
+    'logger',
+    'volume',
+    'block',
+    'window',
+  ],
   'TestSuite': [
     'testservice',
     'playback',
@@ -575,7 +587,8 @@ package_manifests += files('bluetooth/bt.json')
 #
 # sysinstall copies the running build, or one it fetches, onto a disk it can boot from; it is not
 # named install because toybox provides that. mkdesktopfs formats a partition as an empty desktopfs
-# volume; see services/storage.md#formatting-a-partition. fsck scrubs a mounted volume through the
+# volume; see services/storage.md#formatting-a-partition. partition changes what partitions a disk
+# has; see services/storage.md#partitioning-a-disk. fsck scrubs a mounted volume through the
 # namespace, and repairs one claimed from the partition layer through desktopfs; see
 # services/storage.md#scrubbing and #repairing.
 disk_console_source = files('disks/console.cpp')
@@ -583,16 +596,22 @@ program_sources += {
   'sysinstall': files('install/sysinstall.cpp') + disk_console_source,
   'mkdesktopfs': files('disks/mkdesktopfs.cpp') + disk_console_source,
   'fsck': files('disks/fsck.cpp') + disk_console_source,
+  'partition': files('disks/partition.cpp') + disk_console_source,
 }
-foreach name : ['sysinstall', 'mkdesktopfs', 'fsck']
+foreach name : ['sysinstall', 'mkdesktopfs', 'fsck', 'partition']
   program_static_libraries += {name: ['setup']}
   program_schemas += {
     name: ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
   }
 endforeach
 program_libraries += {'sysinstall': ['libcurl', 'libcrypto'], 'mkdesktopfs': ['libcrypto']}
-tool_programs += ['sysinstall', 'mkdesktopfs', 'fsck']
-package_manifests += files('install/sysinstall.json', 'disks/mkdesktopfs.json', 'disks/fsck.json')
+tool_programs += ['sysinstall', 'mkdesktopfs', 'fsck', 'partition']
+package_manifests += files(
+  'install/sysinstall.json',
+  'disks/mkdesktopfs.json',
+  'disks/fsck.json',
+  'disks/partition.json',
+)
 
 # Takes, lists, forgets, mounts and reverts to snapshots through the namespace, and sends and
 # receives them; see services/storage.md#snapshots.

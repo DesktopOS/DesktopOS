@@ -51,6 +51,11 @@ base::Async<std::string> recognize(Services &services, const Partition &partitio
 std::vector<std::string> holdings(const Survey &survey, const Partition &partition,
                                   const std::string &recognized);
 
+// What giving a disk a new partition table would destroy besides its partitions, which a file
+// system in the whole of the disk is, read as above. Empty for a disk that is blank, or has a
+// table that is read.
+base::Async<std::string> holding(Services &services, const Survey &survey, const Disk &disk);
+
 // The same as one clause.
 std::string joined(const std::vector<std::string> &parts);
 

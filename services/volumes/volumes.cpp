@@ -30,6 +30,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -53,20 +54,14 @@ constexpr unsigned kMostReadSegments = 256;
 constexpr size_t kTableOffset = 446;
 constexpr size_t kEntrySize = 16;
 constexpr unsigned kEntryCount = 4;
-constexpr size_t kSignatureOffset = 510;
 
-// Within one entry.
-constexpr size_t kTypeOffset = 4;
+// Within one entry, whose type is at kTypeOffset.
 constexpr size_t kFirstBlockOffset = 8;
 constexpr size_t kBlockCountOffset = 12;
 
 // A slot with no type is unused, so a table with one partition does not describe three zero-block
 // partitions.
 constexpr uint8_t kTypeEmpty = 0x00;
-
-// The protective MBR entry type for a GPT disk: one entry covering the disk, so a tool that only
-// understands MBR sees no free space.
-constexpr uint8_t kTypeProtective = 0xee;
 
 // The GUID partition table is read and written by the rules in guidtable.h.
 
@@ -91,30 +86,19 @@ static_assert(kBackOffset >= frontBytes(kLargestBlock),
 static_assert(kBufferSize - kBackOffset >= kLargestBlock + kGptMaxEntryCount * kGptMaxEntrySize,
               "the back of a disk has to fit in the buffer it is read into");
 
-// A GPT partition name, UTF-16LE up to its first NUL, as UTF-8. A unit that is half of a surrogate
-// pair becomes U+FFFD, since partitioning tools do not write characters outside the first plane.
-std::string gptName(const uint8_t *from) {
-  std::string text;
-  for (size_t at = 0; at < kGptNameUnits; ++at) {
-    uint32_t unit = from[2 * at] | static_cast<uint32_t>(from[2 * at + 1]) << 8;
-    if (!unit) {
-      break;
-    }
-    if (unit >= 0xd800 && unit < 0xe000) {
-      unit = 0xfffd;
-    }
-    if (unit < 0x80) {
-      text += static_cast<char>(unit);
-    } else if (unit < 0x800) {
-      text += static_cast<char>(0xc0 | unit >> 6);
-      text += static_cast<char>(0x80 | (unit & 0x3f));
-    } else {
-      text += static_cast<char>(0xe0 | unit >> 12);
-      text += static_cast<char>(0x80 | ((unit >> 6) & 0x3f));
-      text += static_cast<char>(0x80 | (unit & 0x3f));
-    }
+// How much of each end of a new partition is cleared, so that a file system whose blocks it was
+// given is not found in it: what tells one is kept at the ends (services/desktopfs/desktopfs.h has
+// a copy of its superblock at each), and partitions are placed by the megabyte.
+constexpr uint64_t kClearedBytes = 1024 * 1024;
+
+// A random GUID, version 4 in RFC 9562's terms, with the first three fields little-endian.
+bool randomGuid(uint8_t into[16]) {
+  if (getentropy(into, 16) != 0) {
+    return false;
   }
-  return text;
+  into[7] = static_cast<uint8_t>((into[7] & 0x0f) | 0x40);
+  into[8] = static_cast<uint8_t>((into[8] & 0x3f) | 0x80);
+  return true;
 }
 
 // One block device, held open for the life of the process: the volumes carved from it forward to
@@ -131,6 +115,15 @@ struct Disk {
   bool discards = false;
   uint32_t maximumTransfer = 0;
   bool active = true;
+
+  // What its table is, the blocks partitions can take, and a number no other table this has read
+  // or written has.
+  ::Scheme scheme = ::Scheme::UNKNOWN;
+  Usable usable;
+  uint64_t table = 0;
+
+  // Its table is being replaced.
+  bool changing = false;
 };
 
 // One channel's access to a partition, which a claim revokes from every channel but its own. A
@@ -557,13 +550,7 @@ public:
     // its mount. A window's driver is told to close it, which it does before the claim's channel
     // is handed out below.
     std::vector<uint32_t> windows;
-    for (auto &access : named->opened) {
-      access->revoked = true;
-      if (access->window) {
-        windows.push_back(access->window);
-      }
-    }
-    named->opened.clear();
+    revoke(*named, windows);
     auto claimed = std::make_shared<Access>();
     named->claimed = claimed;
     membershipChanged();
@@ -572,12 +559,7 @@ public:
     // Copied out before waiting, as in open().
     auto &disk = *named->disk;
     auto place = named->place;
-
-    for (auto window : windows) {
-      auto close = disk.block->closeWindowRequest();
-      close.setWindow(window);
-      (void)co_await close.send();
-    }
+    (void)co_await closeWindows(disk, std::move(windows));
 
     auto connection = co_await connect(disk);
     if (!connection.valid()) {
@@ -621,7 +603,118 @@ public:
     co_return;
   }
 
+  base::rpc::Handled disks(DisksContext context) override {
+    std::vector<const Disk *> active;
+    for (const auto &disk : disks_) {
+      if (disk->active) {
+        active.push_back(disk.get());
+      }
+    }
+
+    auto into = context.results().initDisks(static_cast<unsigned>(active.size()));
+    for (unsigned index = 0; index < active.size(); ++index) {
+      const auto &disk = *active[index];
+      into[index].setName(disk.name.c_str());
+      into[index].setMedium(disk.medium);
+      into[index].setModel(disk.model.c_str());
+      into[index].setBlockSize(disk.blockSize);
+      into[index].setBlockCount(disk.blockCount);
+      into[index].setReadOnly(disk.readOnly);
+      into[index].setScheme(disk.scheme);
+      into[index].setFirstUsable(disk.usable.first);
+      into[index].setEndUsable(disk.usable.end);
+      into[index].setTable(disk.table);
+    }
+    context.reply();
+    co_return;
+  }
+
+  // Never one to write through, so not kept to be revoked: reading what a disk holds while its
+  // partitions are claimed or change harms nothing.
+  base::rpc::Handled openDisk(OpenDiskContext context) override {
+    auto *disk = findDisk(context.params().getDisk().cStr());
+    if (!disk) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto window = disk->block->openWindowRequest();
+    window.setBlock(0);
+    window.setCount(disk->blockCount);
+    window.setReadOnly(true);
+    auto opened = co_await window.send();
+    if (!opened.ok()) {
+      context.fail(opened.status());
+      co_return;
+    }
+    context.handles.disk = std::move(opened.handles.channel);
+    context.reply();
+    co_return;
+  }
+
+  // Asked only through CallerRegistry, which says whether the caller may.
+  base::rpc::Handled layOut(LayOutContext context) override {
+    auto params = context.params();
+    auto *found = findDisk(params.getDisk().cStr());
+    if (!found) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto &disk = *found;
+    if (disk.readOnly) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    if (disk.changing) {
+      context.fail(SystemCallError::kBusy);
+      co_return;
+    }
+    if (params.getTable() != disk.table) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+
+    Layout layout;
+    layout.fresh = params.getFresh();
+    for (auto entry : params.getPartitions()) {
+      TableEntry wanted;
+      std::string_view unique = entry.getUniqueGuid().cStr();
+      auto isNew = unique.empty();
+      if (!parseGuid(entry.getTypeGuid().cStr(), wanted.type) ||
+          (isNew ? !randomGuid(wanted.unique) : !parseGuid(unique, wanted.unique)) ||
+          (layout.fresh && !isNew)) {
+        refuse(disk, "a partition's GUID is not one it can have");
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      wanted.first = entry.getFirstBlock();
+      wanted.count = entry.getBlockCount();
+      wanted.name = entry.getName().cStr();
+      layout.partitions.push_back(std::move(wanted));
+      layout.isNew.push_back(isNew);
+    }
+
+    disk.changing = true;
+    auto status = co_await changeTable(disk, std::move(layout));
+    disk.changing = false;
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
+  // What a disk's table is to hold, and which of its partitions are not in it yet. `fresh` is for a
+  // new table, in which all of them are.
+  struct Layout {
+    std::vector<TableEntry> partitions;
+    std::vector<bool> isNew;
+    bool fresh = false;
+  };
+
   // Where a partition is, as its table describes it.
   struct Place {
     ::Scheme scheme = ::Scheme::MBR;
@@ -646,12 +739,22 @@ private:
     bool listed() const { return active && !claimed; }
   };
 
-  // A partition that can be opened, described or claimed by its name. Stable while the executor
-  // does not suspend: volumes_ does not grow inside a handler, since only discovery calls take.
+  // A partition that can be opened, described or claimed by its name. Good only until the handler
+  // waits: volumes_ grows as disks are found and partitions made.
   Named *find(const std::string &wanted) {
     for (auto &candidate : volumes_) {
       if (candidate.listed() && (candidate.name == wanted)) {
         return &candidate;
+      }
+    }
+    return nullptr;
+  }
+
+  // A disk that has not gone, by its name. Kept for the life of the process, withdrawn or not.
+  Disk *findDisk(std::string_view wanted) {
+    for (auto &disk : disks_) {
+      if (disk->active && (disk->name == wanted)) {
+        return disk.get();
       }
     }
     return nullptr;
@@ -674,6 +777,31 @@ private:
     }
 
     co_return opened.handles.device.take();
+  }
+
+  // Has every channel open on a partition fail from here on. `windows` receives those its driver
+  // serves, which closeWindows() ends.
+  static void revoke(Named &named, std::vector<uint32_t> &windows) {
+    for (auto &access : named.opened) {
+      access->revoked = true;
+      if (access->window) {
+        windows.push_back(access->window);
+      }
+    }
+    named.opened.clear();
+  }
+
+  // Through the connection that opened them, unless the disk has gone, and they with it.
+  base::Async<bool> closeWindows(Disk &disk, std::vector<uint32_t> windows) {
+    for (auto window : windows) {
+      if (!disk.active) {
+        co_return false;
+      }
+      auto close = disk.block->closeWindowRequest();
+      close.setWindow(window);
+      (void)co_await close.send();
+    }
+    co_return true;
   }
 
   // One channel per caller, answered here rather than passed on. Unlike the Device Manager, which
@@ -730,7 +858,7 @@ private:
       if (named.claimed == channel.claimed) {
         named.claimed.reset();
         auto previous = named.name;
-        named.name = "volume/" + std::to_string(registry.nextVolumeIndex_++);
+        named.name = registry.nextName();
         desktop::base::logInfo("%s was released and is now %s.", previous.c_str(),
                                named.name.c_str());
         registry.membershipChanged();
@@ -771,6 +899,7 @@ private:
     disk->discards = described.results().getDiscards();
     disk->maximumTransfer = described.results().getMaximumTransfer();
 
+    disk->table = nextTable_++;
     auto blockSize = disk->blockSize;
     if ((blockSize >= kSmallestBlock) && (blockSize <= kLargestBlock) &&
         !(blockSize & (blockSize - 1))) {
@@ -813,6 +942,7 @@ private:
       if (isProtective(record)) {
         (void)co_await mendGuidTable(*disk, buffer, record, blocks);
       }
+      disk->usable = usable(blockSize, disk->blockCount);
       cut(*disk, record, blocks);
 
       auto release = disk->block->releaseRequest();
@@ -828,13 +958,13 @@ private:
   }
 
   // Moves `count` blocks at `block` between the disk and the buffer at `offset`, all of them or
-  // false.
-  base::Async<bool> transfer(Disk &disk, bool writing, uint32_t buffer, size_t offset,
+  // false. `disk` is the connection that lent the buffer.
+  base::Async<bool> transfer(rpc::Block::Client &disk, bool writing, uint32_t buffer, size_t offset,
                              uint64_t block, uint32_t count) {
     uint32_t transferred = 0;
     auto ok = false;
     if (writing) {
-      auto request = disk.block->writeRequest();
+      auto request = disk.writeRequest();
       request.setBlock(block);
       request.setCount(count);
       request.setBuffer(buffer);
@@ -843,7 +973,7 @@ private:
       ok = answer.ok();
       transferred = ok ? answer.results().getTransferred() : 0;
     } else {
-      auto request = disk.block->readRequest();
+      auto request = disk.readRequest();
       request.setBuffer(buffer);
       auto segment = request.initSegments(1)[0];
       segment.setBlock(block);
@@ -858,10 +988,230 @@ private:
 
   // Writes `count` blocks at `block` from the buffer at `offset` and waits for the device to have
   // them.
-  base::Async<bool> writeThrough(Disk &disk, uint32_t buffer, size_t offset, uint64_t block,
-                                 uint32_t count) {
+  base::Async<bool> writeThrough(rpc::Block::Client &disk, uint32_t buffer, size_t offset,
+                                 uint64_t block, uint32_t count) {
     co_return co_await transfer(disk, true, buffer, offset, block, count) &&
-        (co_await disk.block->flushRequest().send()).ok();
+        (co_await disk.flushRequest().send()).ok();
+  }
+
+  // Writes both copies of a table, the backup first, behind a barrier, so a stop before the primary
+  // is whole leaves a backup that mendGuidTable() reads. The front is at the buffer's start.
+  base::Async<bool> writeTable(rpc::Block::Client &disk, uint32_t buffer, uint64_t diskBlocks,
+                               uint32_t arrayBlocks) {
+    co_return co_await writeThrough(disk, buffer, kBackOffset, diskBlocks - 1 - arrayBlocks,
+                                    arrayBlocks + 1) &&
+        co_await writeThrough(disk, buffer, 0, 0,
+                              static_cast<uint32_t>(kGptHeaderBlock + 1) + arrayBlocks);
+  }
+
+  // Clears the blocks from `first` to `end`, through a buffer of zeroes.
+  base::Async<bool> clear(rpc::Block::Client &disk, uint32_t buffer, uint32_t blockSize,
+                          uint64_t first, uint64_t end) {
+    while (first < end) {
+      auto count = static_cast<uint32_t>(std::min<uint64_t>(end - first, kBufferSize / blockSize));
+      if (!co_await transfer(disk, true, buffer, 0, first, count)) {
+        co_return false;
+      }
+      first += count;
+    }
+    co_return true;
+  }
+
+  static void refuse(const Disk &disk, const char *reason) {
+    desktop::base::logWarning("%s's partition table was not changed: %s.", disk.name.c_str(),
+                              reason);
+  }
+
+  // A buffer the driver lends, mapped here, of kBufferSize. Returned when its connection ends.
+  struct Lent {
+    uint32_t id = 0;
+    base::Pageset pages;
+    base::Vmar vmar;
+    uint8_t *bytes = nullptr;
+  };
+
+  base::Async<std::unique_ptr<Lent>> borrow(rpc::Block::Client &disk) {
+    auto request = disk.allocateRequest();
+    request.setSize(kBufferSize);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return nullptr;
+    }
+    auto lent = std::make_unique<Lent>();
+    lent->id = answer.results().getBuffer();
+    lent->pages = answer.handles.pages.take();
+    lent->vmar = base::Vmar::reserve(kCurrentAddressSpace, kBufferSize);
+    lent->bytes = reinterpret_cast<uint8_t *>(
+        lent->vmar.map(lent->pages, kBufferSize, MemoryPermissions::kReadWrite,
+                       MemoryCache::kWriteBack, 0, lent->vmar.start()));
+    co_return lent;
+  }
+
+  // Gives a disk the table `layout` describes; see VolumeRegistry.layOut. The disk's table is read
+  // again rather than kept, and everything is checked before anything changes.
+  //
+  // The partitions that go stop being served first, so nothing writes to blocks the new table gives
+  // to another. The new ones are cleared before the table names them, so none is ever found to hold
+  // what its blocks held before.
+  base::Async<SystemCallError> changeTable(Disk &disk, Layout layout) {
+    // A connection of its own, which outlasts the disk's being withdrawn while this waits.
+    auto connection = co_await connect(disk);
+    if (!connection.valid()) {
+      co_return SystemCallError::kCanceled;
+    }
+    base::rpc::Client transport(executor_, std::move(connection), rpc::Block::kInterfaceId);
+    rpc::Block::Client block(transport);
+    transport.start();
+
+    auto blockSize = disk.blockSize;
+    auto diskBlocks = disk.blockCount;
+    if (!disk.usable.end) {
+      refuse(disk,
+             "it is too small for one, or its blocks are of a size whose tables are not read");
+      co_return SystemCallError::kInvalid;
+    }
+    auto table = co_await borrow(block);
+    auto zeroes = co_await borrow(block);
+    auto blocks = static_cast<uint32_t>((frontBytes(blockSize) + blockSize - 1) / blockSize);
+    if (!table || !zeroes || !co_await transfer(block, false, table->id, 0, 0, blocks)) {
+      desktop::base::logError("Reading %s's partition table failed.", disk.name.c_str());
+      co_return SystemCallError::kUnexpected;
+    }
+    memset(zeroes->bytes, 0, kBufferSize);
+
+    // What the table holds and this does not list would go unseen.
+    if (!layout.fresh && (disk.scheme == ::Scheme::GPT)) {
+      ArrayShape shape;
+      auto *header = table->bytes + kGptHeaderBlock * blockSize;
+      if (checkHeader(header, blockSize, diskBlocks, kGptHeaderBlock, shape)) {
+        for (const auto &entry : readEntries(table->bytes + shape.block * blockSize, shape)) {
+          if (!holds(disk, guidText(entry.unique))) {
+            refuse(disk, "it has a partition that lies outside the disk");
+            co_return SystemCallError::kInvalid;
+          }
+        }
+      }
+    }
+
+    uint8_t identity[16];
+    if (layout.fresh && !randomGuid(identity)) {
+      co_return SystemCallError::kUnexpected;
+    }
+    uint64_t arrayBlocks = 0;
+    auto problem =
+        volumes::layOut(table->bytes, table->bytes + kBackOffset, blockSize, diskBlocks,
+                        layout.partitions, layout.fresh ? identity : nullptr, arrayBlocks);
+    if (problem != LayoutProblem::kNone) {
+      refuse(disk, problemText(problem));
+      co_return SystemCallError::kInvalid;
+    }
+
+    // A partition named by a GUID no partition has would otherwise be made without being cleared.
+    std::vector<std::string> kept;
+    for (size_t index = 0; index < layout.partitions.size(); ++index) {
+      if (!layout.isNew[index]) {
+        kept.push_back(guidText(layout.partitions[index].unique));
+        if (!holds(disk, kept.back())) {
+          refuse(disk, "it has no partition with a GUID that was named");
+          co_return SystemCallError::kInvalid;
+        }
+      }
+    }
+    auto goes = [&](const Named &named) {
+      return named.active && (named.disk == &disk) &&
+             (std::find(kept.begin(), kept.end(), named.place.uniqueGuid) == kept.end());
+    };
+    if (std::any_of(volumes_.begin(), volumes_.end(),
+                    [&](const Named &named) { return goes(named) && named.claimed; })) {
+      refuse(disk, "a partition that would go is claimed");
+      co_return SystemCallError::kBusy;
+    }
+    if (!disk.active) {
+      co_return SystemCallError::kCanceled;
+    }
+
+    // From here the disk changes. volumes_ can grow while this waits, so the partitions that go are
+    // kept by their places in it, which do not change.
+    std::vector<size_t> gone;
+    std::vector<uint32_t> windows;
+    for (size_t index = 0; index < volumes_.size(); ++index) {
+      if (goes(volumes_[index])) {
+        volumes_[index].active = false;
+        revoke(volumes_[index], windows);
+        gone.push_back(index);
+      }
+    }
+    if (!gone.empty()) {
+      membershipChanged();
+    }
+    auto changed = co_await closeWindows(disk, std::move(windows));
+
+    auto ends = std::max<uint64_t>(kClearedBytes / blockSize, 1);
+    for (size_t index = 0; changed && (index < layout.partitions.size()); ++index) {
+      if (layout.isNew[index]) {
+        auto first = layout.partitions[index].first;
+        auto end = first + layout.partitions[index].count;
+        auto front = std::min(end, first + ends);
+        changed = co_await clear(block, zeroes->id, blockSize, first, front) &&
+                  co_await clear(block, zeroes->id, blockSize, std::max(front, end - ends), end);
+      }
+    }
+    changed = changed &&
+              co_await writeTable(block, table->id, diskBlocks, static_cast<uint32_t>(arrayBlocks));
+    if (!disk.active) {
+      co_return SystemCallError::kCanceled;
+    }
+    if (!changed) {
+      // Those that were to go are still in the table, as far as can be told.
+      desktop::base::logError("Writing %s's partition table failed.", disk.name.c_str());
+      for (auto index : gone) {
+        volumes_[index].active = true;
+        volumes_[index].name = nextName();
+      }
+      membershipChanged();
+      co_return SystemCallError::kUnexpected;
+    }
+
+    ArrayShape shape;
+    auto *header = table->bytes + kGptHeaderBlock * blockSize;
+    (void)checkHeader(header, blockSize, diskBlocks, kGptHeaderBlock, shape);
+    disk.scheme = ::Scheme::GPT;
+    disk.usable = usable(header, shape, blockSize, diskBlocks);
+    disk.table = nextTable_++;
+    desktop::base::logInfo("%s was given a partition table of %u partition(s).", disk.name.c_str(),
+                           static_cast<unsigned>(layout.partitions.size()));
+    for (size_t index = 0; index < layout.partitions.size(); ++index) {
+      auto place = placeOf(layout.partitions[index]);
+      if (layout.isNew[index]) {
+        take(disk, std::move(place), "new partition", static_cast<unsigned>(index));
+        continue;
+      }
+      for (auto &named : volumes_) {
+        if (named.active && (named.disk == &disk) && (named.place.uniqueGuid == place.uniqueGuid)) {
+          named.place = place;
+        }
+      }
+    }
+    membershipChanged();
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Whether a disk has a partition of this unique GUID, claimed or not.
+  bool holds(const Disk &disk, const std::string &unique) const {
+    return std::any_of(volumes_.begin(), volumes_.end(), [&](const Named &named) {
+      return named.active && (named.disk == &disk) && (named.place.uniqueGuid == unique);
+    });
+  }
+
+  static Place placeOf(const TableEntry &entry) {
+    Place place;
+    place.scheme = ::Scheme::GPT;
+    place.first = entry.first;
+    place.count = entry.count;
+    place.typeGuid = guidText(entry.type);
+    place.uniqueGuid = guidText(entry.unique);
+    place.name = entry.name;
+    return place;
   }
 
   // Before a GPT disk is carved, as far as the device allows writing: a primary table that does not
@@ -869,8 +1219,6 @@ private:
   // first-boot image's last partition takes the rest of the disk it was written to
   // (services/storage.md#a-first-boot). `front` is the first `blocks` blocks, read into the start
   // of the lent `buffer`, which it changes to what it writes; its back half is room for the backup.
-  // The backup is written first, behind a barrier, so a stop before the primary is whole leaves a
-  // backup that this reads.
   base::Async<bool> mendGuidTable(Disk &disk, uint32_t buffer, uint8_t *front, uint32_t blocks) {
     auto blockSize = disk.blockSize;
     auto *back = front + kBackOffset;
@@ -889,10 +1237,10 @@ private:
 
       // The backup header in the disk's last block, and the array it names after it in the buffer.
       ArrayShape backup;
-      if (!co_await transfer(disk, false, buffer, kBackOffset, disk.blockCount - 1, 1) ||
+      if (!co_await transfer(*disk.block, false, buffer, kBackOffset, disk.blockCount - 1, 1) ||
           !checkHeader(back, blockSize, disk.blockCount, disk.blockCount - 1, backup) ||
           (kGptHeaderBlock + 1 + backup.blocks(blockSize) > blocks) ||
-          !co_await transfer(disk, false, buffer, kBackOffset + blockSize, backup.block,
+          !co_await transfer(*disk.block, false, buffer, kBackOffset + blockSize, backup.block,
                              static_cast<uint32_t>(backup.blocks(blockSize))) ||
           !checkArray(back, back + blockSize, backup)) {
         co_return false;
@@ -903,7 +1251,7 @@ private:
                                 "copy at the disk's end.",
                                 disk.name.c_str());
       if (!disk.readOnly &&
-          !co_await writeThrough(disk, buffer, kGptHeaderBlock * blockSize, kGptHeaderBlock,
+          !co_await writeThrough(*disk.block, buffer, kGptHeaderBlock * blockSize, kGptHeaderBlock,
                                  static_cast<uint32_t>(1 + backup.blocks(blockSize)))) {
         desktop::base::logError("Writing %s's partition table again failed.", disk.name.c_str());
       }
@@ -916,13 +1264,10 @@ private:
       co_return true;
     }
 
-    // A random GUID, version 4 in RFC 9562's terms, with the first three fields little-endian.
     uint8_t fresh[16];
-    if (getentropy(fresh, sizeof(fresh)) != 0) {
+    if (!randomGuid(fresh)) {
       co_return false;
     }
-    fresh[7] = static_cast<uint8_t>((fresh[7] & 0x0f) | 0x40);
-    fresh[8] = static_cast<uint8_t>((fresh[8] & 0x3f) | 0x80);
 
     auto arrayBlocks = static_cast<uint32_t>(shape.blocks(blockSize));
     std::vector<uint8_t> was(front, front + (kGptHeaderBlock + 1 + arrayBlocks) * blockSize);
@@ -930,12 +1275,9 @@ private:
       co_return true;
     }
 
-    // The backup, then the primary and the protective MBR. Should either fail, the disk is carved
-    // as it was, which every table it may now hold agrees with as far as the old partition goes.
-    if (!co_await writeThrough(disk, buffer, kBackOffset, disk.blockCount - 1 - arrayBlocks,
-                               arrayBlocks + 1) ||
-        !co_await writeThrough(disk, buffer, 0, 0,
-                               static_cast<uint32_t>(kGptHeaderBlock + 1) + arrayBlocks)) {
+    // Should either copy fail, the disk is carved as it was, which every table it may now hold
+    // agrees with as far as the old partition goes.
+    if (!co_await writeTable(*disk.block, buffer, disk.blockCount, arrayBlocks)) {
       desktop::base::logError("Writing %s's partition table failed, so its last partition keeps "
                               "its length.",
                               disk.name.c_str());
@@ -1004,6 +1346,8 @@ private:
     desktop::base::logInfo("Withdrew the volumes on %s.", disk.name.c_str());
   }
 
+  std::string nextName() { return "volume/" + std::to_string(nextVolumeIndex_++); }
+
   void membershipChanged() {
     ++generation_;
     volumeWaiters_.clear();
@@ -1023,7 +1367,7 @@ private:
       return;
     }
 
-    std::string name = "volume/" + std::to_string(nextVolumeIndex_++);
+    auto name = nextName();
     desktop::base::logInfo("%s is %s %s %u: %llu blocks at %llu.", name.c_str(), disk.name.c_str(),
                            where, index, static_cast<unsigned long long>(count),
                            static_cast<unsigned long long>(first));
@@ -1086,31 +1430,10 @@ private:
       return;
     }
 
-    auto entryCount = shape.count;
-    auto entrySize = shape.size;
-    for (uint32_t index = 0; index < entryCount; ++index) {
-      const auto *entry = entries + static_cast<size_t>(index) * entrySize;
-
-      bool used = false;
-      for (size_t at = 0; at < kGptTypeSize; ++at) {
-        used = used || entry[at];
-      }
-
-      if (!used) {
-        continue;
-      }
-
-      Place place;
-      place.scheme = ::Scheme::GPT;
-      place.first = readLittle64(entry + kGptFirstBlockOffset);
-      auto last = readLittle64(entry + kGptLastBlockOffset);
-      place.count = last < place.first ? 0 : last - place.first + 1;
-      place.typeGuid = guidText(entry);
-      place.uniqueGuid = guidText(entry + kGptUniqueOffset);
-      if (entrySize >= kGptNameOffset + 2 * kGptNameUnits) {
-        place.name = gptName(entry + kGptNameOffset);
-      }
-      take(disk, std::move(place), "partition", index);
+    disk.scheme = ::Scheme::GPT;
+    disk.usable = usable(header, shape, disk.blockSize, disk.blockCount);
+    for (const auto &entry : readEntries(entries, shape)) {
+      take(disk, placeOf(entry), "partition", entry.index);
     }
   }
 
@@ -1119,13 +1442,17 @@ private:
   void cut(Disk &disk, const uint8_t *front, uint32_t blocks) {
     if ((front[kSignatureOffset] != 0x55) || (front[kSignatureOffset + 1] != 0xaa)) {
       desktop::base::logDebug("%s has no partition table.", disk.name.c_str());
+      disk.scheme = ::Scheme::NONE;
       return;
     }
 
+    // Unknown unless the table turns out to be one this reads.
     if (isProtective(front)) {
       cutGuidTable(disk, front, blocks);
       return;
     }
+
+    disk.scheme = ::Scheme::MBR;
 
     for (unsigned index = 0; index < kEntryCount; ++index) {
       const auto *entry = front + kTableOffset + index * kEntrySize;
@@ -1155,6 +1482,54 @@ private:
   uint64_t deviceGeneration_ = 0;
   uint64_t generation_ = 1;
   uint64_t nextVolumeIndex_ = 0;
+  uint64_t nextTable_ = 1;
+};
+
+// The partition layer as one caller sees it. Any caller given `volumes` may open and claim
+// partitions; changing a disk's table takes `volumes:partition` as well.
+class CallerRegistry : public rpc::VolumeRegistry::Service {
+public:
+  CallerRegistry(Registry &registry, std::string application, bool partitions)
+      : registry_(registry), application_(std::move(application)), partitions_(partitions) {}
+
+  base::rpc::Handled list(ListContext context) override {
+    return registry_.list(std::move(context));
+  }
+  base::rpc::Handled open(OpenContext context) override {
+    return registry_.open(std::move(context));
+  }
+  base::rpc::Handled watch(WatchContext context) override {
+    return registry_.watch(std::move(context));
+  }
+  base::rpc::Handled describe(DescribeContext context) override {
+    return registry_.describe(std::move(context));
+  }
+  base::rpc::Handled claim(ClaimContext context) override {
+    return registry_.claim(std::move(context));
+  }
+  base::rpc::Handled disks(DisksContext context) override {
+    return registry_.disks(std::move(context));
+  }
+  base::rpc::Handled openDisk(OpenDiskContext context) override {
+    return registry_.openDisk(std::move(context));
+  }
+
+  base::rpc::Handled layOut(LayOutContext context) override {
+    if (!partitions_) {
+      desktop::base::logWarning("%s asked to partition a disk without declaring volumes:%s.",
+                                application_.c_str(), kPartitionScope);
+      context.fail(SystemCallError::kAccessDenied);
+      return {};
+    }
+    return registry_.layOut(std::move(context));
+  }
+
+  static constexpr const char *kPartitionScope = "partition";
+
+private:
+  Registry &registry_;
+  const std::string application_;
+  const bool partitions_;
 };
 
 // Called by the Loader when someone opens this service's name.
@@ -1165,22 +1540,38 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     // Callers that have gone, with no call still being answered.
-    std::erase_if(callers_,
-                  [](const auto &caller) { return caller->finished() && caller->idle(); });
+    std::erase_if(callers_, [](const Caller &caller) {
+      return caller.server->finished() && caller.server->idle();
+    });
 
-    auto server = std::make_unique<rpc::VolumeRegistry::Server>(
-        executor_, context.paramHandles.client.take(), registry_);
-    server->start();
-    callers_.push_back(std::move(server));
+    auto partitions = false;
+    for (auto scope : context.params().getScopes()) {
+      partitions =
+          partitions || (std::string_view(scope.cStr()) == CallerRegistry::kPartitionScope);
+    }
+
+    Caller caller;
+    caller.registry = std::make_unique<CallerRegistry>(
+        registry_, context.params().getApplication().cStr(), partitions);
+    caller.server = std::make_unique<rpc::VolumeRegistry::Server>(
+        executor_, context.paramHandles.client.take(), *caller.registry);
+    caller.server->start();
+    callers_.push_back(std::move(caller));
 
     context.reply();
     co_return;
   }
 
 private:
+  // A caller's server and what it serves, which is destroyed after it.
+  struct Caller {
+    std::unique_ptr<CallerRegistry> registry;
+    std::unique_ptr<rpc::VolumeRegistry::Server> server;
+  };
+
   base::Executor &executor_;
   Registry &registry_;
-  std::vector<std::unique_ptr<rpc::VolumeRegistry::Server>> callers_;
+  std::vector<Caller> callers_;
 };
 } // namespace
 } // namespace desktop::volumes

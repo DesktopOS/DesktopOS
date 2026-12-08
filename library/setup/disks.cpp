@@ -131,6 +131,18 @@ base::Async<bool> survey(Services &services, Survey &into) {
     }
   }
 
+  auto disks = co_await services.volumes().disksRequest().send();
+  if (!disks.ok()) {
+    co_return services.report().fail("listing disks failed (%ld)",
+                                     static_cast<long>(disks.status()));
+  }
+  for (auto disk : disks.results().getDisks()) {
+    into.disks.push_back({disk.getName().cStr(), disk.getMedium(), disk.getModel().cStr(),
+                          disk.getBlockSize(), disk.getBlockCount(), disk.getReadOnly(),
+                          disk.getScheme(), disk.getFirstUsable(), disk.getEndUsable(),
+                          disk.getTable()});
+  }
+
   auto listed = co_await services.volumes().listRequest().send();
   if (!listed.ok()) {
     co_return services.report().fail("listing partitions failed (%ld)",
@@ -190,6 +202,28 @@ const Partition *find(const Survey &survey, std::string_view named) {
   return nullptr;
 }
 
+const Disk *findDisk(const Survey &survey, std::string_view named) {
+  for (const auto &disk : survey.disks) {
+    if (disk.name == named) {
+      return &disk;
+    }
+  }
+  return nullptr;
+}
+
+std::vector<const Partition *> partitionsOf(const Survey &survey, const Disk &disk) {
+  std::vector<const Partition *> on;
+  for (const auto &partition : survey.partitions) {
+    if (partition.disk == disk.name) {
+      on.push_back(&partition);
+    }
+  }
+  std::sort(on.begin(), on.end(), [](const Partition *left, const Partition *right) {
+    return left->firstBlock < right->firstBlock;
+  });
+  return on;
+}
+
 base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Partition &was) {
   auto timer = base::Timer::create();
   for (unsigned attempt = 0; attempt < kMountAttempts; ++attempt) {
@@ -235,7 +269,7 @@ base::Async<std::unique_ptr<Mount>> mountedAgain(Services &services, const Parti
   co_return nullptr;
 }
 
-Disk::Disk(Services &services, base::Channel channel, uint32_t size)
+Blocks::Blocks(Services &services, base::Channel channel, uint32_t size)
     : blockSize(size), report(services.report()) {
   transport = std::make_unique<base::rpc::Client>(services.executor(), std::move(channel),
                                                   rpc::Block::kInterfaceId);
@@ -243,7 +277,7 @@ Disk::Disk(Services &services, base::Channel channel, uint32_t size)
   transport->start();
 }
 
-base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk, size_t size) {
+base::Async<std::unique_ptr<Buffer>> borrow(Blocks &disk, size_t size) {
   auto request = disk.block->allocateRequest();
   request.setSize(size);
   auto lent = co_await request.send();
@@ -264,7 +298,7 @@ base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk, size_t size) {
   co_return buffer;
 }
 
-base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t size,
+base::Async<bool> transfer(Blocks &disk, bool writing, uint64_t offset, uint64_t size,
                            const Buffer &buffer) {
   uint64_t done = 0;
   while (done < size) {
@@ -310,7 +344,7 @@ base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t s
   co_return true;
 }
 
-base::Async<bool> flush(Disk &disk, const std::string &name) {
+base::Async<bool> flush(Blocks &disk, const std::string &name) {
   auto flushed = co_await disk.block->flushRequest().send();
   if (!flushed.ok()) {
     co_return disk.report.fail("flushing %s failed (%ld)", name.c_str(),
@@ -319,7 +353,7 @@ base::Async<bool> flush(Disk &disk, const std::string &name) {
   co_return true;
 }
 
-base::Async<bool> discard(Disk &disk, uint64_t first, uint64_t end) {
+base::Async<bool> discard(Blocks &disk, uint64_t first, uint64_t end) {
   auto at = first;
   while (at < end) {
     auto request = disk.block->discardRequest();

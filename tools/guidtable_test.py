@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Test what the partition layer writes to a GUID partition table: a first-boot image's last partition taking the rest
-of a larger disk, and a primary table made again from the backup. Images are made with tools/gpt.py and read back here,
-so the C++ rules in services/volumes/guidtable.cpp are checked against a second implementation.
+"""Test what the partition layer writes to a GUID partition table: a layout a program asks for, a first-boot image's
+last partition taking the rest of a larger disk, and a primary table made again from the backup. Images are made with
+tools/gpt.py and read back here, so the C++ rules in services/volumes/guidtable.cpp are checked against a second
+implementation.
 
 Run with the path of the guidtable-tool program, which services/volumes/guidtable_test.cpp builds for the build
 machine."""
@@ -74,7 +75,9 @@ class Table:
                 self.entries.append((uuid.UUID(bytes_le=entry[16:32]), first, last))
 
 
-class TakingTheDisk(unittest.TestCase):
+class OnAnImage(unittest.TestCase):
+    """A disk image to run the tool on."""
+
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.directory.name, "disk.img")
@@ -104,14 +107,16 @@ class TakingTheDisk(unittest.TestCase):
                 handle.write(data)
             handle.truncate((sectors + grown) * SECTOR)
 
-    def run_tool(self) -> str:
-        result = subprocess.run([PROGRAM, self.path], capture_output=True, text=True, check=True)
+    def run_tool(self, *arguments: str) -> str:
+        result = subprocess.run([PROGRAM, self.path, *arguments], capture_output=True, text=True, check=True)
         return result.stdout.strip()
 
     def read(self) -> bytes:
         with open(self.path, "rb") as handle:
             return handle.read()
 
+
+class TakingTheDisk(OnAnImage):
     def test_takes_the_disk(self) -> None:
         sectors = 9 * MEGABYTE
         grown = 100 * MEGABYTE + 17
@@ -202,6 +207,109 @@ class TakingTheDisk(unittest.TestCase):
 
         self.assertEqual(self.run_tool(), "another layout")
         self.assertEqual(self.read(), before)
+
+
+class LayingOut(OnAnImage):
+    """The partitions are (unique GUID, first sector, sectors, name)."""
+
+    SECTORS = 64 * MEGABYTE
+    NEW = uuid.UUID("5a0b7a9e-5d0c-4c1f-8f6e-0d3f9b1c2a44")
+    DISK = uuid.UUID("0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f0")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.image(False, self.SECTORS, 0)
+        self.system, self.data = (unique for unique, _, _ in Table(self.read(), 1).entries)
+
+    def lay(self, partitions, disk: uuid.UUID | None = None, kind: uuid.UUID = gpt.GPT_TYPE_DATA) -> str:
+        arguments = ["lay", str(disk) if disk else "-"]
+        for unique, first, sectors, name in partitions:
+            arguments += [str(kind), str(unique), str(first), str(sectors), name]
+        return self.run_tool(*arguments)
+
+    def assert_laid_out(self, partitions) -> Table:
+        """Both copies check, agree, and hold exactly the partitions, in the array's order."""
+        image = self.read()
+        disk = len(image) // SECTOR
+        primary = Table(image, 1)
+        backup = Table(image, disk - 1)
+        self.assertEqual(primary.array, backup.array)
+        self.assertEqual((primary.alternate_lba, backup.alternate_lba), (disk - 1, 1))
+        self.assertEqual((primary.entry_lba, backup.entry_lba), (2, disk - 1 - ARRAY_SECTORS))
+        self.assertEqual(primary.last_usable, disk - 2 - ARRAY_SECTORS)
+        self.assertEqual(
+            primary.entries, [(unique, first, first + sectors - 1) for unique, first, sectors, _ in partitions]
+        )
+        shown = self.run_tool("show").splitlines()
+        self.assertEqual(shown, [f"{unique} {name}" for unique, _, _, name in partitions])
+        return primary
+
+    def assert_refused(self, partitions, reason: str, **options) -> None:
+        before = self.read()
+        self.assertIn(reason, self.lay(partitions, **options))
+        self.assertEqual(self.read(), before)
+
+    def test_changes(self) -> None:
+        before = Table(self.read(), 1)
+        system = (self.system, MEGABYTE, 4 * MEGABYTE, "System")
+        data = (self.data, 5 * MEGABYTE, 3 * MEGABYTE, "Data")
+
+        # A new one, and the last one longer and renamed, with a character outside the first plane.
+        data = (self.data, 5 * MEGABYTE, 10 * MEGABYTE, "Café 💾")
+        new = (self.NEW, 20 * MEGABYTE, 8 * MEGABYTE, "x" * 36)
+        self.assertEqual(self.lay([system, new, data]), "laid out")
+        after = self.assert_laid_out([system, data, new])
+        self.assertEqual(after.disk_guid, before.disk_guid)
+
+        # One gone leaves the others where they were in the array, and the next new one takes its place.
+        self.assertEqual(self.lay([new, system]), "laid out")
+        after = self.assert_laid_out([system, new])
+        self.assertEqual(after.array[128:256], bytes(128))
+        again = (uuid.uuid4(), 5 * MEGABYTE, MEGABYTE, "")
+        self.assertEqual(self.lay([system, new, again]), "laid out")
+        self.assert_laid_out([system, again, new])
+
+        # None at all.
+        self.assertEqual(self.lay([]), "laid out")
+        self.assert_laid_out([])
+
+    def test_new_table(self) -> None:
+        with open(self.path, "r+b") as handle:
+            handle.write(b"\xa5" * 64 * SECTOR)
+        self.assert_refused([], "no partition table")
+
+        first = 2 + ARRAY_SECTORS
+        whole = (self.NEW, first, self.SECTORS - 2 * ARRAY_SECTORS - 3, "Whole")
+        self.assertEqual(self.lay([whole], disk=self.DISK), "laid out")
+        table = self.assert_laid_out([whole])
+        self.assertEqual(table.disk_guid, self.DISK)
+        self.assertEqual(table.first_usable, first)
+
+        # The protective MBR is the one tools/gpt.py writes, but for the cylinder, head and sector it ends at, which
+        # says only that they cannot be told.
+        record = bytearray(self.read()[:SECTOR])
+        self.assertEqual(record[451:454], b"\xff\xff\xff")
+        self.image(False, self.SECTORS, 0)
+        protective = self.read()[:SECTOR]
+        record[451:454] = protective[451:454]
+        self.assertEqual(bytes(record), protective)
+
+    def test_refuses(self) -> None:
+        system = (self.system, MEGABYTE, 4 * MEGABYTE, "System")
+        data = (self.data, 5 * MEGABYTE, 3 * MEGABYTE, "Data")
+        self.assert_refused([system, (self.data, 6 * MEGABYTE, 3 * MEGABYTE, "Data")], "start somewhere else")
+        self.assert_refused([system, (self.data, 5 * MEGABYTE, 2 * MEGABYTE, "Data")], "shorter")
+        self.assert_refused([system, (self.data, 5 * MEGABYTE, 0, "Data")], "")
+        self.assert_refused([system, data, (self.NEW, 7 * MEGABYTE, MEGABYTE, "")], "overlap")
+        self.assert_refused([system, data, (self.NEW, 1, MEGABYTE, "")], "outside")
+        self.assert_refused([system, data, (self.NEW, 60 * MEGABYTE, 4 * MEGABYTE, "")], "outside")
+        self.assert_refused([system, data, (self.NEW, 60 * MEGABYTE, 2**64 - 1, "")], "outside")
+        self.assert_refused([system, data, (self.NEW, 60 * MEGABYTE, 0, "")], "empty")
+        self.assert_refused([system, data, (self.NEW, 60 * MEGABYTE, MEGABYTE, "x" * 37)], "too long")
+        self.assert_refused([system, data, (self.data, 60 * MEGABYTE, MEGABYTE, "")], "")
+        self.assert_refused([data], "no type", kind=uuid.UUID(int=0))
+        many = [(uuid.uuid4(), (10 * MEGABYTE) + at, 1, "") for at in range(129)]
+        self.assert_refused(many, "no room")
 
 
 if __name__ == "__main__":

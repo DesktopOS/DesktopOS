@@ -88,7 +88,7 @@ base::Async<bool> RunningBuild::read(uint64_t offset, uint64_t size, uint8_t *in
       co_return report.fail("opening %s failed (%ld)", source->name.c_str(),
                             static_cast<long>(opened.status()));
     }
-    disk_ = std::make_unique<Disk>(services_, opened.handles.volume.take(), source->blockSize);
+    disk_ = std::make_unique<Blocks>(services_, opened.handles.volume.take(), source->blockSize);
     buffer_ = co_await borrow(*disk_, kReadSize);
   }
 

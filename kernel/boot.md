@@ -314,16 +314,19 @@ Shell starts `sysinstall --confirm`; started from a shell, it is refused both, a
 program a command line starts is
 ([bounded launches](../library/loader.md#bounded-launches)).
 
-The disk is prepared once, from Linux when it is shared with Linux as the
-laptop's SSD is. A system slot is a GPT partition named `Desktop System`, at
+The disk is prepared once. A system slot is a GPT partition named `Desktop System`, at
 least as large as the system volume, with anything or nothing in it. The system
 volume is only as large as what it holds (see
 [Compression and sealing](../services/storage.md#compression-and-sealing)), so it
 grows from build to build, and a slot needs room for later ones; make two:
 
 ```sh
-sudo sgdisk -n 0:0:+256M -c 0:"Desktop System" /dev/nvme0n1
+partition list
+partition create block/0 --type system --size 1G
 ```
+
+[`partition`](../services/storage.md#partitioning-a-disk) makes one in free space, and moves and
+shortens nothing, so room is made on a disk another system fills with that system's own tools.
 
 The EFI system partition is the disk's own, shared with whatever else it boots.
 A disk with more than one, as one that had two systems installed may have, uses

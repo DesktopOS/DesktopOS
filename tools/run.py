@@ -1551,14 +1551,36 @@ def make_format_disk(directory: str) -> str:
     return disk
 
 
-def format_drive(command: list[str], disk: str) -> list[str]:
-    """Format.disk as the same kind of device as the data volume, on the next port of its bus if it is on one. Nothing
-    for a machine with no data volume, such as a network boot."""
+# The disk the suite partitions, made again for every test run beside Format.disk. The suite knows it by this length,
+# which no other disk has. It has no partition table, and starts with an ext2 superblock's magic number, as a disk
+# another system's file system has all of does, which is given a table only with --force
+# (services/storage.md#partitioning-a-disk).
+WHOLE_DISK = "Whole.disk"
+WHOLE_DISK_SIZE = 49 * 1024 * 1024
+
+
+def make_whole_disk(directory: str) -> str:
+    disk = os.path.join(directory, WHOLE_DISK)
+    with open(disk, "wb") as handle:
+        handle.truncate(WHOLE_DISK_SIZE)
+        handle.seek(EXT2_MAGIC_OFFSET)
+        handle.write(b"\x53\xef")
+    return disk
+
+
+def scratch_drives(command: list[str], disks: list[str]) -> list[str]:
+    """Disks of the same kind of device as the data volume, on the next ports of its bus if it is on one. Nothing for a
+    machine with no data volume, such as a network boot."""
     for index in range(len(command) - 1):
         if command[index] == "-device" and "drive=data0" in command[index + 1]:
-            device = command[index + 1].replace("drive=data0", "drive=format0")
-            device = re.sub(r"bus=(\w+)\.(\d+)", lambda found: f"bus={found[1]}.{int(found[2]) + 1}", device)
-            return ["-drive", f"if=none,format=raw,id=format0,discard=unmap,file={disk}", "-device", device]
+            options = []
+            for at, disk in enumerate(disks, 1):
+                device = command[index + 1].replace("drive=data0", f"drive=scratch{at}")
+                device = re.sub(
+                    r"bus=(\w+)\.(\d+)", lambda found, at=at: f"bus={found[1]}.{int(found[2]) + at}", device
+                )
+                options += ["-drive", f"if=none,format=raw,id=scratch{at},discard=unmap,file={disk}", "-device", device]
+            return options
     return []
 
 
@@ -2265,8 +2287,8 @@ def main() -> int:
                 command = add_bluetooth(command, bluetooth[0])
                 line = (line + f" btmouse={bluetooth[1]} btkeyboard={bluetooth[2]} btphone={bluetooth[3]}").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
-        if drive := format_drive(command, make_format_disk(directory)):
-            command = command[: command.index("-m")] + drive + command[command.index("-m") :]
+        if drives := scratch_drives(command, [make_format_disk(directory), make_whole_disk(directory)]):
+            command = command[: command.index("-m")] + drives + command[command.index("-m") :]
             line = (line + f" formattest={FORMAT_PARTITION} replicatest={REPLICA_PARTITION}").strip()
         # The user disk is a disk image after its first boot, which useFirstBoot checks.
         if medium == "System.disk":

@@ -88,7 +88,7 @@ base::Async<bool> writeSlot(Services &services, const Partition &slot, Build &bu
   if (!claimed.ok()) {
     co_return report.fail("claiming %s failed (%ld)", name, static_cast<long>(claimed.status()));
   }
-  Disk disk(services, claimed.handles.volume.take(), slot.blockSize);
+  Blocks disk(services, claimed.handles.volume.take(), slot.blockSize);
 
   // What is written, and what the slot reads back.
   auto writing = co_await borrow(disk, Build::kReadSize);

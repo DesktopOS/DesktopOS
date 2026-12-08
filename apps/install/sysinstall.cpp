@@ -71,8 +71,8 @@ std::string advice(Problem problem) {
     return ". A network boot of this build provides them at /Volumes/BOOT, and --from installs a "
            "build from elsewhere";
   case Problem::kNoSlot:
-    return std::string(", from Linux for example:\n  sudo sgdisk -n 0:0:+256M -c 0:\"") +
-           setup::kSlotName + "\" /dev/nvme0n1\nor name a partition with --slot PARTUUID";
+    return ", as \"partition create DISK --type system --size 1G\" does, or name a partition with "
+           "--slot PARTUUID";
   case Problem::kSlotsApart:
     return "; choose one with --slot";
   case Problem::kNoEsp:

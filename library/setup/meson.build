@@ -1,4 +1,4 @@
-# What sysinstall, mkdesktopfs and fsck do to disks, linked into each as a static library rather than
+# What sysinstall, mkdesktopfs, partition and fsck do to disks, linked into each as a static library rather than
 # shared, since only they use it. Linked as an archive, so a program takes the files it uses: only
 # one that fetches builds needs libcurl, and one that formats or installs, libcrypto. See README.md.
 #
@@ -16,6 +16,7 @@ foreach build, options : library_builds
         'fetched.cpp',
         'format.cpp',
         'install.cpp',
+        'partition.cpp',
         'report.cpp',
         'running.cpp',
       ) + boot_archive_source + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source,
