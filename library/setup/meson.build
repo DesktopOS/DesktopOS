@@ -1,6 +1,7 @@
-# What sysinstall, mkdesktopfs, mkfat, partition and fsck do to disks, linked into each as a static library rather than
-# shared, since only they use it. Linked as an archive, so a program takes the files it uses: only
-# one that fetches builds needs libcurl, and one that formats or installs, libcrypto. See README.md.
+# What sysinstall, mkdesktopfs, mkfat, partition, fsck and Setup do to disks, linked into each as a
+# static library rather than shared, since only they use it. Linked as an archive, so a program takes
+# the files it uses: only one that fetches builds needs libcurl, and one that formats or installs,
+# libcrypto. See README.md.
 #
 # The layouts of an empty desktopfs volume and a FAT one, and an encrypted one's key area, are the
 # services' own sources.

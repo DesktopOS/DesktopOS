@@ -1,7 +1,8 @@
 # The setup library
 
-What the disk utilities do to disks: `sysinstall`, `mkdesktopfs`, `mkfat`, `partition` and `fsck` print what
-this library does, and hold little more than their options. It is a static library, linked as an
+What the disk utilities do to disks: `sysinstall`, `mkdesktopfs`, `mkfat`, `partition` and `fsck`
+print what this library does, and hold little more than their options, and
+[Setup](../../apps/setup/README.md) shows it in a window. It is a static library, linked as an
 archive into each of them, so a program takes only the files it uses: one that does not fetch builds
 needs no `libcurl`. It is not part of the [SDK](../sdk.md).
 
@@ -37,4 +38,5 @@ Installing is the same for both, and another place to get builds from is another
 ## Threads
 
 An operation runs on one executor, which its `Services` was made with. Fetching and writing files
-block the thread, so a program with a window runs operations on a thread of its own.
+block the thread, so a program with a window runs operations on a thread of its own, as Setup's
+[worker](../../apps/setup/worker.h) does.

@@ -12,6 +12,7 @@
 #include <base/registry.h>
 #include <base/timer.h>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -62,6 +63,28 @@ std::string sizeText(uint64_t bytes) {
     snprintf(text, sizeof(text), "%llu MB", static_cast<unsigned long long>(bytes >> 20));
   }
   return text;
+}
+
+bool parseSize(std::string_view text, uint64_t &into) {
+  uint64_t value = 0;
+  auto [rest, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if ((error != std::errc()) || !value) {
+    return false;
+  }
+  text.remove_prefix(static_cast<size_t>(rest - text.data()));
+  while (text.starts_with(' ')) {
+    text.remove_prefix(1);
+  }
+  auto unit = lower(std::string(text));
+  if (unit.ends_with('b')) {
+    unit.pop_back();
+  }
+  auto shift = (unit == "m") ? 20 : (unit == "g") ? 30 : (unit == "t") ? 40 : 0;
+  if (!shift || (value > (UINT64_MAX >> shift))) {
+    return false;
+  }
+  into = value << shift;
+  return true;
 }
 
 bool isFat(const Mount &mount) { return lower(mount.format).starts_with("fat"); }

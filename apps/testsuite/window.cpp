@@ -3294,7 +3294,8 @@ int testWindowPresentation() {
     removeSettingsTree(root);
     failures += test.failures;
   }
-  for (const char *program : {"Settings", "Shell", "Files", "Editor", "Viewer", "Activity"}) {
+  for (const char *program :
+       {"Settings", "Shell", "Files", "Editor", "Viewer", "Activity", "Setup"}) {
     const char *arguments[] = {program, "--smoke"};
     base::SpawnRequest request;
     request.name = program;

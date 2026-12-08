@@ -63,7 +63,7 @@ from this repository, so any interface can change from one commit to the next.
 | Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL | [services/network.md](services/network.md) |
 | Graphics and UI | A compositor that draws on the GPU where there is a driver for it, a native UI framework that draws with Skia, and text through HarfBuzz and ICU | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
 | Media | A media engine for pictures, audio and video, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
-| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Viewer, Activity and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
+| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Viewer, Activity, Setup and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
 | Ports | zsh, toybox, Python, OpenSSH, rsync, curl, jq, SQLite and lldb-server, plus the libraries the rest of the system builds on, such as Mesa, Skia and ICU | [ports/](ports) |
 
@@ -427,8 +427,10 @@ tools/deploy.py write production --disk /dev/disk4
 [kernel/boot.md](kernel/boot.md#network-boot) covers booting a PC over the network, which also
 needs `brew install dnsmasq`.
 
-To install on a PC's internal SSD, boot it from the stick or the network and use these programs.
-They need disk access that a shell cannot give, so run them from the launcher's Run row:
+To install on a PC's internal SSD, boot it from the stick or the network. Setup, in the launcher,
+makes and formats partitions in a window ([apps/setup](apps/setup/README.md)). These programs do the
+same and install the system. They need disk access that a shell cannot give, so run them from the
+launcher's Run row:
 
 - `partition` makes the partitions the others fill. `partition list` shows the disks, their
   partitions and the free space between them; `partition create block/0 --type system --size 1G`

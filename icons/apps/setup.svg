@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A hard disk seen from its front, gray with a light top and a green light, and the disc it is
+       set up from standing before it, with a blue label and a hole. -->
+  <path d="M2.5 2.5 H12.5 L14.5 6.5 H0.5 Z" fill="#e8e4dc" stroke="#404040" stroke-linejoin="round"/>
+  <rect x="0.5" y="6.5" width="14" height="6" fill="#b8b4ac" stroke="#404040"/>
+  <path d="M1.5 11.5 V7.5 H13.5" fill="none" stroke="#f4f2ee"/>
+  <rect x="2.5" y="9" width="2" height="1.5" fill="#30b040"/>
+  <circle cx="11" cy="11" r="4" fill="#f4f4fa" stroke="#404040"/>
+  <circle cx="11" cy="11" r="2.75" fill="#5078d8"/>
+  <circle cx="11" cy="11" r="1" fill="#ffffff" stroke="#404040" stroke-width="0.5"/>
+</svg>

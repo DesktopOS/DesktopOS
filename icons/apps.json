@@ -5,6 +5,7 @@
     "files": { "source": "apps/files.svg" },
     "inspector": { "source": "apps/inspector.svg" },
     "settings": { "source": "apps/settings.svg" },
+    "setup": { "source": "apps/setup.svg" },
     "terminal": { "source": "apps/terminal.svg" },
     "viewer": { "source": "apps/viewer.svg" }
   }

@@ -112,6 +112,10 @@ bool sameText(std::string_view left, std::string_view right);
 const char *mediumName(::Medium medium);
 std::string sizeText(uint64_t bytes);
 
+// Reads a size a person typed, such as 512M, 512 MB or 100 GB, in the powers of 1024 sizeText()
+// shows. False for anything else, and for zero.
+bool parseSize(std::string_view text, uint64_t &into);
+
 // The FAT service names its format by width, as FAT32 is.
 bool isFat(const Mount &mount);
 

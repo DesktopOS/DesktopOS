@@ -11,6 +11,7 @@
 
 #include <base/async.h>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,10 +62,13 @@ struct NewPartition {
 
   // Rounded up to a megabyte; zero for all of the largest space there is.
   uint64_t bytes = 0;
+
+  // The free space to make it in, by its first block as freeSpace() gives it, or any.
+  std::optional<uint64_t> first;
 };
 
-// Makes a partition, empty, in the first space with room for it. `made` receives its name in the
-// partition layer.
+// Makes a partition, empty, in the first space with room for it that `wanted` allows. `made`
+// receives its name in the partition layer.
 base::Async<bool> createPartition(Services &services, const Survey &survey, const Disk &disk,
                                   const NewPartition &wanted, std::string &made);
 

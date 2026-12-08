@@ -1214,9 +1214,9 @@ VFS lists it at its mount point with `Mount.locked` set, opens nothing there (`k
 reports no space; `FileSystem.mount` fails with `kNotReady`, and a flush passes over it.
 `Vfs.unlock` gives it the key of a generation, which the file system service passes to the format
 (`Format::unlock`); `Vfs.keyArea` and `Vfs.setKeyArea` read and replace its key area, locked or
-not. All three need the `vfs:unlock` scope, which `lock`, `mkdesktopfs` and the suite declare, so
-they are run from the launcher's Run row ([bounded
-launches](../library/loader.md#bounded-launches)).
+not. All three need the `vfs:unlock` scope, which `lock`, `mkdesktopfs`,
+[Setup](../apps/setup/README.md) and the suite declare, so the first two are run from the launcher's
+Run row ([bounded launches](../library/loader.md#bounded-launches)).
 
 Given the key its checkpoint is under, DesktopFs decrypts the checkpoint, then reads everything a
 probe of a volume in the clear reads, the intent log's replay included, each block checked against
@@ -1513,7 +1513,8 @@ take the rest of a larger disk at [its first boot](#a-first-boot). See
 
 ## Partitioning a disk
 
-`partition` changes what partitions a disk has:
+`partition` changes what partitions a disk has, as [Setup](../apps/setup/README.md) does in a
+window:
 
 ```sh
 partition list
@@ -1599,7 +1600,7 @@ settings. The virt board has no firmware that keeps any, so both calls return `k
 
 `mkdesktopfs` formats a partition as an empty desktopfs volume from the running
 system, as `tools/mkdesktopfs.py --output` does from another, and `mkfat` as an
-empty [FAT32](#making-a-fat-volume) one:
+empty [FAT32](#making-a-fat-volume) one. [Setup](../apps/setup/README.md) does both in a window:
 
 ```sh
 mkdesktopfs --list

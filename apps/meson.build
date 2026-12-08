@@ -1365,6 +1365,22 @@ activity_model_test = executable(
 )
 test('activity model', activity_model_test)
 
+# The machine's disks, and what can be done to them, in a window, through the setup library the disk
+# utilities share; see apps/setup/README.md.
+program_sources += {
+  'Setup': files('setup/main.cpp', 'setup/disks.cpp', 'setup/page.cpp', 'setup/worker.cpp'),
+}
+program_static_libraries += {'Setup': ['setup']}
+program_libraries += {
+  'Setup': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'libcurl', 'libcrypto'],
+}
+program_schemas += {
+  'Setup': ['keyboard', 'pointer', 'open', 'service_registry', 'volume', 'block', 'vfs', 'filesystem'],
+}
+program_extra_flags += {'Setup': skia_public_flags}
+app_programs += ['Setup']
+package_manifests += files('setup/setup.json')
+
 # Shows pictures, films, recordings and documents in a window, one at a time, through the same pane
 # and helper as a preview; see apps/viewer/README.md.
 program_sources += {'Viewer': files('viewer/main.cpp', 'viewer/playlist.cpp')}

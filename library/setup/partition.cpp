@@ -220,6 +220,9 @@ base::Async<bool> createPartition(Services &services, const Survey &survey, cons
   }
 
   auto spaces = freeSpace(survey, disk);
+  if (wanted.first) {
+    std::erase_if(spaces, [&](const Space &space) { return space.first != *wanted.first; });
+  }
   Space place;
   if (wanted.bytes) {
     auto blocks = blocksFor(disk, wanted.bytes);

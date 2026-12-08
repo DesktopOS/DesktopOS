@@ -1,0 +1,15 @@
+{
+  "program": "Setup",
+  "uses": ["windows", "open", "volumes", "volumes:partition", "vfs:boot", "vfs:unlock"],
+  "files": "all",
+  "application": {
+    "launch": [
+      {
+        "name": "Setup",
+        "keywords": ["disk", "partition", "format", "drive", "install", "volume", "label", "usb", "fat", "desktopfs"],
+        "icon": "setup"
+      }
+    ],
+    "instances": "single"
+  }
+}

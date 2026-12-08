@@ -13,9 +13,7 @@
 
 #include <base/async.h>
 #include <base/executor.h>
-#include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,35 +67,6 @@ int usage(int status) {
       "It is run from the launcher's Run row.\n",
       setup::kSlotName);
   return status;
-}
-
-// A size such as 512M. False for anything else, and for zero.
-bool parseSize(const char *text, uint64_t &into) {
-  char *end = nullptr;
-  errno = 0;
-  auto value = strtoull(text, &end, 10);
-  if (errno || (end == text) || (*text == '-') || !value) {
-    return false;
-  }
-  unsigned shift = 0;
-  switch (*end) {
-  case 'M':
-  case 'm':
-    shift = 20;
-    break;
-  case 'G':
-  case 'g':
-    shift = 30;
-    break;
-  case 'T':
-  case 't':
-    shift = 40;
-    break;
-  default:
-    return false;
-  }
-  into = uint64_t{value} << shift;
-  return !end[1] && ((into >> shift) == value);
 }
 
 const char *schemeName(::Scheme scheme) {
@@ -304,7 +273,7 @@ int main(int argc, char *argv[], char *[]) {
     if (argument == "--force") {
       options.force = true;
     } else if ((argument == "--size") && (index + 1 < argc)) {
-      if (!parseSize(argv[++index], options.bytes)) {
+      if (!setup::parseSize(argv[++index], options.bytes)) {
         fprintf(stderr, "%s: %s is not a size such as 512M or 100G.\n", kProgram, argv[index]);
         return 1;
       }
