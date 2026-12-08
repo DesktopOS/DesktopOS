@@ -462,7 +462,10 @@ template <typename Scopes> FileView fromScopes(const Scopes &scopes) {
   return canonical(view);
 }
 
-// A path below where /User leads that no file view lets be written, however its grants name it, so
+// Where the user volume is mounted, which the paths below are on.
+inline constexpr std::string_view kUserVolume = "/User";
+
+// A path below /User that no file view lets be written, however its grants name it, so
 // a program confined to a view cannot plant code or policy that an unconfined one later follows.
 // See services/files.md#file-views.
 struct ProtectedPath {
@@ -488,13 +491,12 @@ inline constexpr StartupFile kStartupFiles[] = {
     {".zlogout", "zsh"}, {".ssh", "ssh"},    {".gitconfig", "git"}, {".config", "git"},
 };
 
-// The dot entry directly in the home directory, below `user`, where /User leads, that `path` is at
-// or below, with the namespace's links resolved in both, and the program that reads it as it
-// starts where kStartupFiles knows one; false if it is in none.
-inline bool homeDotEntry(std::string_view user, std::string_view path, std::string &entry,
-                         std::string_view &reader) {
+// The dot entry directly in the home directory that `path` is at or below, with the namespace's
+// links resolved in it, and the program that reads it as it starts where kStartupFiles knows one;
+// false if it is in none.
+inline bool homeDotEntry(std::string_view path, std::string &entry, std::string_view &reader) {
   FileView view;
-  view.home = std::string(user) + "/Home";
+  view.home = std::string(kUserVolume) + "/Home";
   if (!inHomeDotEntry(view, path)) {
     return false;
   }
@@ -509,36 +511,36 @@ inline bool homeDotEntry(std::string_view user, std::string_view path, std::stri
   return true;
 }
 
-// Paths below where /User leads that are missing from every file view, whatever its grants say:
+// Paths below /User that are missing from every file view, whatever its grants say:
 // where the key agent keeps the person's keys, which programs use through it and never read. See
 // services/keys.md#the-store.
 inline constexpr std::string_view kHidden[] = {"/State/KeyAgent"};
 
-// The protected path `path` is at or below, given `user`, where /User leads, with the namespace's
-// links resolved in both; null if none.
-inline const ProtectedPath *protectedAt(std::string_view user, std::string_view path) {
+// The protected path `path` is at or below, with the namespace's links resolved in it; null if
+// none.
+inline const ProtectedPath *protectedAt(std::string_view path) {
   for (const auto &guarded : kProtected) {
-    if (holds(std::string(user) + std::string(guarded.path), path)) {
+    if (holds(std::string(kUserVolume) + std::string(guarded.path), path)) {
       return &guarded;
     }
   }
   return nullptr;
 }
 
-// `view` as the namespace serves it, given `user`, where /User leads, with the namespace's links
-// already resolved in its grants' paths. Nothing at or below a protected path is writable: a grant
+// `view` as the namespace serves it, with the namespace's links already resolved in its grants'
+// paths. Nothing at or below a protected path is writable: a grant
 // there is made read-only, and one above it that would let it be written is cut off by a read-only
 // one at it. Nothing at or below a hidden path is seen: grants there are dropped, and one above it
 // is cut off by a hidden grant at it. The home directory's dot entries are seen only where a grant
 // names them, and written only where a person chose the file (FileView::home).
-inline FileView protect(FileView view, std::string_view user) {
+inline FileView protect(FileView view) {
   if (view.full) {
     return view;
   }
-  view.home = std::string(user) + "/Home";
+  view.home = std::string(kUserVolume) + "/Home";
   std::vector<FileGrant> cut;
   for (const auto &guarded : kProtected) {
-    auto path = std::string(user) + std::string(guarded.path);
+    auto path = std::string(kUserVolume) + std::string(guarded.path);
     for (auto &grant : view.grants) {
       if (holds(path, grant.path)) {
         grant.write = false;
@@ -552,7 +554,7 @@ inline FileView protect(FileView view, std::string_view user) {
   view = widen(std::move(view), cut);
 
   for (auto suffix : kHidden) {
-    auto path = std::string(user) + std::string(suffix);
+    auto path = std::string(kUserVolume) + std::string(suffix);
     std::erase_if(view.grants, [&](const FileGrant &grant) { return holds(path, grant.path); });
     if (covered(view, path)) {
       view.grants.push_back({std::move(path), false, true});
@@ -561,7 +563,7 @@ inline FileView protect(FileView view, std::string_view user) {
   return canonical(std::move(view));
 }
 
-// Paths below where /User leads that no program reaches without the scope of `vfs` naming it,
+// Paths below /User that no program reaches without the scope of `vfs` naming it,
 // whatever its view, the whole namespace's included: the key agent's store, missing without
 // `vfs:keys`, and what the Policy service keeps of what a person approved, read only without
 // `vfs:policy`. Only the system's manifests give either, and full access covers neither, so
@@ -584,37 +586,44 @@ inline constexpr GuardedPath kGuarded[] = {{"/State/KeyAgent", "keys", true},
 // the machine starts. See services/files.md#boot-partitions.
 inline constexpr std::string_view kBootScope = "boot";
 
-// The guarded paths below `user`, where /User leads, that `scopes` do not reach, as the grants that
-// hide them or make them read only.
-inline std::vector<FileGrant> guards(std::string_view user,
-                                     const std::vector<std::string> &scopes) {
+// The guarded paths that `scopes` do not reach, as the grants that hide them or make them read
+// only.
+inline std::vector<FileGrant> guards(const std::vector<std::string> &scopes) {
   std::vector<FileGrant> grants;
   for (const auto &guarded : kGuarded) {
     if (std::find(scopes.begin(), scopes.end(), guarded.scope) == scopes.end()) {
-      grants.push_back({std::string(user) + std::string(guarded.path), false, guarded.hidden});
+      grants.push_back(
+          {std::string(kUserVolume) + std::string(guarded.path), false, guarded.hidden});
     }
   }
   return grants;
 }
 
-// The whole namespace as the namespace serves it to a program holding `scopes` of `vfs`, given
-// `user`, where /User leads, or empty before the user volume is mounted: every path from the root,
-// as writable as each mount allows, with each guarded path the scopes do not reach missing or read
-// only. The whole view itself when they reach every one and kBootScope; otherwise it is not, even
-// before the user volume is mounted, since the namespace guards it and the boot partitions in the
-// view as they come and go.
-inline FileView guarded(std::string_view user, const std::vector<std::string> &scopes) {
+// The whole namespace as the namespace serves it to a program holding `scopes` of `vfs`: every path
+// from the root, as writable as each mount allows, with each guarded path the scopes do not reach
+// missing or read only, whether or not the user volume is mounted yet. The whole view itself when
+// they reach every one and kBootScope; otherwise it is not, since the namespace guards the boot
+// partitions in the view as they come and go.
+inline FileView guarded(const std::vector<std::string> &scopes) {
   FileView view;
   auto reaching = std::find(scopes.begin(), scopes.end(), kBootScope) != scopes.end();
-  if (reaching && guards("/User", scopes).empty()) {
+  view.grants = guards(scopes);
+  if (reaching && view.grants.empty()) {
     return view;
-  }
-  if (!user.empty()) {
-    view.grants = guards(user, scopes);
   }
   view.full = false;
   view.grants.push_back({"/", true});
   return canonical(std::move(view));
+}
+
+// Whether `path`, with the namespace's links resolved in it, is a folder that no program may be
+// given whole, by a person choosing it or by a bundle's manifest: one holding /User/State, where
+// every application's data is, or within it, which / and /User hold; and /Volumes, which holds
+// every other volume, those attached later included. One volume there may be given.
+// See services/open.md#chosen-folders.
+inline bool withheld(std::string_view path) {
+  auto state = std::string(kUserVolume) + "/State";
+  return holds(path, state) || holds(state, path) || same(path, "/Volumes");
 }
 
 // `view` with nothing at or below any of `mounts`, the mount points of boot partitions, writable,

@@ -21,8 +21,8 @@ namespace desktop::compositor {
 ClipboardPins::ClipboardPins(base::Executor &executor,
                              std::function<void(std::vector<PinnedCopy>)> restore)
     : executor_(executor), restore_(std::move(restore)) {
-  // /User is a link the namespace publishes once the user volume attaches, which can be after the
-  // compositor starts. Following it calls back at the start and when it appears.
+  // The namespace publishes /User once the user volume attaches, which can be after the compositor
+  // starts. Following it calls back at the start and when it appears.
   user_ = std::make_unique<vfs::PathWatch>(executor_, "/User", [this] { load(); });
 }
 

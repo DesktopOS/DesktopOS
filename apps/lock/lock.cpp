@@ -295,7 +295,9 @@ desktop::base::Async<int> unlock(Volumes &volumes, const Options &options) {
   }
 
   printf("%s is unlocked.\n", target.c_str());
-  (void)co_await volumes.prune(target);
+
+  // The user volume is at /User once it is unlocked.
+  (void)co_await volumes.prune(user ? "/User" : target);
   co_return 0;
 }
 
@@ -521,7 +523,7 @@ int usage(int status) {
                "  decrypt   decrypts a volume in place, in the background\n"
                "  rekey     rewrites a volume in place under a new key, in the background, after\n"
                "            its password or recovery key may have leaked\n"
-               "VOLUME is where the volume is mounted, such as /Volumes/Data. Its password, or\n"
+               "VOLUME is where the volume is mounted, such as /Volumes/Backup. Its password, or\n"
                "with --recovery its recovery key, is read from standard input.\n");
   return status;
 }

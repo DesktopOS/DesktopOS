@@ -99,7 +99,7 @@ session with it. Any other asks for its password, or its recovery key: a locked 
 clear whose record has a password, for the [key store](#the-key-store). What is typed is tried
 against the selected volume's own key area, which is that person's record, through the TPM where its
 password is sealed to one. Then `Vfs.chooseUser` makes the volume the user volume, and a locked one's
-keys go to `Vfs.unlock`, oldest generation first. The VFS links `/User` and `/Home` to it, the
+keys go to `Vfs.unlock`, oldest generation first. The VFS moves it to `/User`, the
 session is unlocked, and the Loader starts the initial program. Until it does, another can be
 chosen, so a wrong password for one leaves the rest to choose from. A wrong password or recovery key
 waits as at the lock screen, whichever volume it was for.

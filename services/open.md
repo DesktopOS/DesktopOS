@@ -477,8 +477,11 @@ for its folders and passes them to the Loader (`Loader.launch`'s `kept`), which 
 no program passes them on. They are not chosen, so the home directory's dot entries inside one
 stay out of sight unless a grant names them, and read only if one does.
 
-The dialog refuses a folder that holds `/User/State`, where every application's data is, `/`,
-`/User` and `/Volumes` among them, or that is within it, and says so in its status line. The
+The dialog refuses a folder that holds `/User/State`, where every application's data is, as `/`
+and `/User` do, or that is within it, and `/Volumes`, which would give the program every disk
+attached from then on, though any one volume there may be chosen. It says so in its status line.
+`view::withheld` in [view.h](../user-include/filesystem/view.h) is the rule, and a
+[bundle's manifest](../library/loader.md#application-bundles) is held to it too. The
 system's own policy within a folder chosen stays read only as it is in every view.
 
 The Privacy page's Add Folder chooses a folder for an application rather than for itself: Settings

@@ -17,7 +17,6 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
-#include <unistd.h>
 
 namespace desktop::setup {
 namespace {
@@ -162,14 +161,10 @@ base::Async<bool> survey(Services &services, Survey &into) {
                                      static_cast<long>(status));
   }
 
-  // /User is a link to the user volume's mount point.
-  char link[512];
-  auto length = readlink("/User", link, sizeof(link) - 1);
-  std::string user = length > 0 ? std::string(link, static_cast<size_t>(length)) : std::string();
   for (const auto &mount : into.mounts) {
     if (mount.target == "/Desktop") {
       into.system = &mount;
-    } else if (!user.empty() && (mount.target == user)) {
+    } else if (mount.target == "/User") {
       into.user = &mount;
     }
   }

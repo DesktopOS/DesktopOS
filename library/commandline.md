@@ -20,7 +20,7 @@ the log and trace settings to child environments.
 | `hybrid=0` | none | On a machine with two kinds of processor, place threads without regard to kind, as on any other machine; see [kernel/scheduling.md](../kernel/scheduling.md#placement) |
 | `watchdog=0` | none | Seconds the hardware watchdog waits for the kernel's next sign of life before resetting the machine, at least 45; `0` leaves it off. Absent is 60. See [kernel/watchdog.md](../kernel/watchdog.md#the-hardware-watchdog) |
 | `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
-| `user=desktopfs:<uuid>` | none | The volume `/User` links to, in place of the one volume marked as a user volume or the lock screen's question when several are; if it is encrypted, the lock screen starts at it. `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
+| `user=desktopfs:<uuid>` | none | The volume mounted at `/User`, in place of the one volume marked as a user volume or the lock screen's question when several are; if it is encrypted, the lock screen starts at it. `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |
 | `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound |
 | `audiodevices=N` | 1 | Set by `tools/run.py test --audio` with more than one `--audio-device`; with two or more, the audio suite chooses between their outputs |
@@ -95,7 +95,7 @@ For a USB stick, [tools/deploy.py](../tools/deploy.py) accepts `--command-line`
 with `write`, `update`, `system`, and `boot-args`:
 
 ```sh
-tools/deploy.py write test --disk /dev/disk4 --command-line "log=debug keeplog=/Volumes/Data/log.txt"
+tools/deploy.py write test --disk /dev/disk4 --command-line "log=debug keeplog=/User/log.txt"
 tools/deploy.py update test --disk /dev/disk4 --command-line "log=info"
 tools/deploy.py boot-args test --disk /dev/disk4 --command-line ""
 ```

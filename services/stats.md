@@ -180,15 +180,15 @@ already committed slabs and do not change page accounting when objects move.
 
 ## Mounts, devices and space
 
-`Vfs.mounts` owns the mount table; Stats relays it. `/User` and `/Home` are links into
-a mounted volume, and `/Volumes` is served by VFS itself, so none creates a separate
+`Vfs.mounts` owns the mount table; Stats relays it. `/Home` is a link into
+the volume mounted at `/User`, and `/Volumes` is served by VFS itself, so neither has a
 mount entry. The `mount` command reports mounts; it does not accept mount requests.
 
 `lsdev` reports devices claimed by drivers. Firmware devices with no bound driver
 are not listed.
 
 `df` and `statvfs` use the same volume-space information. Path-based queries resolve the path's
-symbolic links first, so `/Home` and `/User` measure the volume they reach, then select the
+symbolic links first, so `/Home` measures the volume it reaches, then select the
 longest containing mount path on whole components. Toybox's `statfs` compatibility
 wrapper uses `statvfs` as well.
 

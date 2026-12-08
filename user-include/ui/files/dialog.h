@@ -52,7 +52,8 @@ public:
 
     // Checks a path a Save or a Folder would choose, before it asks whether to replace it.
     // Optional: the Open service has a person agree before a program saves a startup file the
-    // namespace protects, and refuses a folder that holds applications' data.
+    // namespace protects, and refuses a folder no program may be given whole
+    // (filesystem::view::withheld).
     std::function<Check(const std::string &path)> check;
 
     // Hears the dialog closed without a choice. Optional.

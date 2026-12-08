@@ -159,7 +159,7 @@ desktop::base::Async<bool> markUserVolume(setup::Services &services, const setup
                                           const std::string &named, bool marking) {
   const auto *partition = setup::find(survey, named);
   const auto *mount = partition ? partition->mount : nullptr;
-  if (!mount || !mount->target.starts_with("/Volumes/")) {
+  if (!mount || !mount->seal.empty()) {
     fprintf(stderr, "%s: %s is %s.\n", kProgram, named.c_str(),
             mount ? "a system volume" : "no partition holding a mounted volume");
     co_return false;
@@ -425,8 +425,8 @@ int usage(int status) {
       "                  which its next boot reads, and install nothing\n"
       "  --set-user-volume VOLUME\n"
       "                  mark the volume, by its mount point, partition or unique GUID, as a\n"
-      "                  user volume, which /User may link to from the next boot when the\n"
-      "                  command line has no user=, and install nothing\n"
+      "                  user volume, which may be mounted at /User from the next boot when\n"
+      "                  the command line has no user=, and install nothing\n"
       "  --clear-user-volume VOLUME\n"
       "                  take that mark away\n"
       "  --from SOURCE   fetch the build from an http or https URL, or a directory, holding\n"

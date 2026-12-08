@@ -229,7 +229,7 @@ reader and the one Vfs holds can only be given away once. So the C library
 ([files.cpp](../library/base-cpp/files.cpp)) asks for each of the namespace's own names once and
 keeps the answer for as long as the process lives: the channel for a mount point or `/Volumes`,
 and the target of a link. A walk starts at the deepest mount it knows along the path, and a path
-through `/User` or `/Home` has its links replaced before anything is sent. Each process pays one
+through `/Home` has its link replaced before anything is sent. Each process pays one
 `FileSystem.mount` and one `readLink` for a volume, and nothing per path after that; what is on a
 volume is walked every time, since the file system can change it without the namespace knowing.
 
@@ -282,8 +282,8 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   `read:` or `write:` and a path), and walks a program it launches, with its bundle's manifest and
   libraries, as the launcher sees the namespace, so a program outside the launcher's view is
   missing too.
-- Vfs resolves a grant through the links it makes, `/User`, `/Home`, `/usr` and `/bin`, since a walk
-  through `/User` continues on the volume it names.
+- Vfs resolves a grant through the links it makes, `/Home`, `/usr` and `/bin`, since a walk
+  through `/Home` continues in the directory it names.
 - Where a grant holds a directory whole, opening it returns the file system's own channel,
   restricted if the grant gives it only to read, and nothing passes through Vfs. A directory the
   view holds only part of, the root, `/Volumes`, or a directory that leads to a grant or has one of
@@ -507,7 +507,7 @@ Where links can be made:
 | desktopfs | The target is the object's contents, one block; the image writer makes them too |
 | TmpFs | Held in memory, each charged a page against the [limit](#temporary-files) |
 | FAT | None; `createLink` answers `kNoCall`, which `symlink()` reports as `EPERM` |
-| Namespace, PosixFs, boot archive | Read-only; `/User`, `/Home`, `/usr` and `/bin` are links the namespace makes, and `/etc/localtime` one PosixFs makes |
+| Namespace, PosixFs, boot archive | Read-only; `/Home`, `/usr` and `/bin` are links the namespace makes, and `/etc/localtime` one PosixFs makes |
 
 There are no hard links: `link()` and `linkat()` fail with `EPERM` on every file system
 ([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)).

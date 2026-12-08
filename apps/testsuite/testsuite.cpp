@@ -249,8 +249,7 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height);
 static void debugf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 // The volume the suite writes to is the user volume, which useNamespace finds through Vfs.mounts:
-// its mount point, its source and its identity. A physical PC can also have a persistent volume
-// labeled Data, so its mount point need not be /Volumes/Data.
+// its mount point, /User, its source and its identity.
 static std::string testDataRoot;
 static std::string testDataSource;
 static std::string testDataIdentifier;
@@ -23023,12 +23022,15 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
 
   failures += !sawSystem;
 
-  // A link is not a mount. /User and /Home name places on a volume already mounted under /Volumes,
-  // so they must not appear here, and neither may /Volumes, which the namespace serves itself.
+  // /User is the user volume's mount. A link is not one, so /Home, which names a place on it, must
+  // not appear here, and neither may /Volumes, which the namespace serves itself.
+  bool sawUser = false;
   for (auto mount : listedMounts) {
     std::string target = mount.getTarget().cStr();
-    failures += (target == "/User") || (target == "/Home") || (target == "/Volumes");
+    sawUser = sawUser || (target == "/User");
+    failures += (target == "/Home") || (target == "/Volumes");
   }
+  failures += !sawUser;
 
   // The threads of this process. Any other process could end between the listing and the question,
   // which is a valid answer rather than a failure.
@@ -25840,13 +25842,13 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     system = system || !strcmp(entry.getName().cStr(), "Desktop");
     volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
 
-    // /User and /Home are links rather than directories: the namespace points at where user state
-    // lives rather than mounting the same volume twice.
-    for (const char *name : {"User", "Home"}) {
+    // /User is where the user volume is mounted, and /Home a link to a directory on it.
+    for (auto [name, expected, seen] : {std::tuple{"User", ::Kind::DIRECTORY, &user},
+                                        std::tuple{"Home", ::Kind::SYMLINK, &home}}) {
       if (!strcmp(entry.getName().cStr(), name)) {
-        (name[0] == 'U' ? user : home) = true;
-        if (kind != ::Kind::SYMLINK) {
-          debugf("  /%s is listed as kind %d rather than a link.\n", name, static_cast<int>(kind));
+        *seen = true;
+        if (kind != expected) {
+          debugf("  /%s is listed as kind %d.\n", name, static_cast<int>(kind));
           ++failures;
         }
       }
@@ -25860,38 +25862,27 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  // /User's target must be a mounted volume. The volume can be named by the command line, and its
-  // mount point can be qualified when another volume shares its label. /Home names the Home
-  // directory through /User.
-  std::string userTarget;
-  std::string homeTarget;
-  for (auto [name, target] : {std::pair{"User", &userTarget}, std::pair{"Home", &homeTarget}}) {
-    auto request = root.readLinkRequest();
-    request.setName(name);
-    auto link = co_await request.send();
-    if (!link.ok()) {
-      debugf("  reading /%s as a link failed with %ld.\n", name, static_cast<long>(link.status()));
-      ++failures;
-    } else {
-      *target = link.results().getTarget().cStr();
-    }
-  }
-
-  if (homeTarget != "/User/Home") {
-    debugf("  /Home names %s rather than /User/Home.\n", homeTarget.c_str());
+  // /Home names the Home directory on the user volume.
+  auto homeLink = root.readLinkRequest();
+  homeLink.setName("Home");
+  auto link = co_await homeLink.send();
+  if (!link.ok() || strcmp(link.results().getTarget().cStr(), "/User/Home")) {
+    debugf("  /Home is not a link to /User/Home (%ld).\n", static_cast<long>(link.status()));
     ++failures;
   }
 
   // A mount point is not a link.
-  auto notLink = root.readLinkRequest();
-  notLink.setName("Volumes");
-  if ((co_await notLink.send()).status() != desktop::SystemCallError::kInvalid) {
-    debugf("  /Volumes answered readLink as though it were a link.\n");
-    ++failures;
+  for (const char *name : {"User", "Volumes"}) {
+    auto notLink = root.readLinkRequest();
+    notLink.setName(name);
+    if ((co_await notLink.send()).status() != desktop::SystemCallError::kInvalid) {
+      debugf("  /%s answered readLink as though it were a link.\n", name);
+      ++failures;
+    }
   }
 
-  // Walking through /Home lands on the user volume, since the walker follows both links; nothing
-  // is mounted at /Home.
+  // Walking through /Home lands on the user volume, since the walker follows the link; nothing is
+  // mounted at /Home.
   {
     auto opened = co_await desktop::vfs::openPath(executor, root, "/Home", rootDevice);
     if (!opened.ok() || !opened.directory.valid()) {
@@ -25962,8 +25953,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // The selected system volume is at /Desktop, and any other has no path. The build's data volume
-  // is present, although a shared label can qualify its mount point name.
+  // The selected system volume is at /Desktop, and any other has no path. The user volume is at
+  // /User, and not under /Volumes as well.
   //
   // Nothing above distinguishes the two formats; each volume was mounted by whichever service
   // claimed it.
@@ -25985,7 +25976,6 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   volumesTransport.start();
 
   std::vector<std::string> mountNames;
-  bool userMounted = false;
   bool mountsListed = true;
   uint32_t mountCursor = 0;
   for (;;) {
@@ -25998,20 +25988,13 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
 
     for (auto entry : mounts.results().getEntries()) {
-      std::string_view name = entry.getName().cStr();
-      mountNames.emplace_back(name);
-      userMounted = userMounted || (userTarget == std::string("/Volumes/") + std::string(name));
+      mountNames.emplace_back(entry.getName().cStr());
     }
 
     if (!mounts.results().getMore()) {
       break;
     }
     mountCursor = mounts.results().getNext();
-  }
-
-  if (mountsListed && !userTarget.empty() && !userMounted) {
-    debugf("  /User names %s rather than a mounted volume.\n", userTarget.c_str());
-    ++failures;
   }
 
   auto mountedVolumes = co_await vfs.mountsRequest().send();
@@ -26022,27 +26005,30 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   } else {
     // The data volume the suite writes to is the user volume, whichever volume and identity the
     // namespace chose.
-    bool ambiguous = false;
+    size_t volumesMounted = 0;
     for (auto mount : mountedVolumes.results().getMounts()) {
+      std::string target = mount.getTarget().cStr();
+      volumesMounted += target.starts_with("/Volumes/");
       if (mount.getSeal().size() && (mount.getTarget() != "/Desktop")) {
         debugf("  a system volume that is not the running one is mounted at %s.\n",
                mount.getTarget().cStr());
         ++failures;
       }
-      if (!mount.getUser() ||
-          !std::string_view(mount.getTarget().cStr()).starts_with("/Volumes/")) {
-        continue;
-      }
-      if (!testDataRoot.empty()) {
-        debugf("  more than one volume is marked as the user volume.\n");
+      if (mount.getUser() != (target == "/User")) {
+        debugf("  %s is %s the user volume.\n", target.c_str(),
+               mount.getUser() ? "listed as" : "not listed as");
         ++failures;
-        testDataRoot.clear();
-        ambiguous = true;
-        break;
       }
-      testDataRoot = mount.getTarget().cStr();
-      testDataSource = mount.getSource().cStr();
-      testDataIdentifier = mount.getIdentifier().cStr();
+      if (target == "/User") {
+        testDataRoot = target;
+        testDataSource = mount.getSource().cStr();
+        testDataIdentifier = mount.getIdentifier().cStr();
+      }
+    }
+    if (mountsListed && (volumesMounted != mountNames.size())) {
+      debugf("  /Volumes lists %zu names and the mount table %zu.\n", mountNames.size(),
+             volumesMounted);
+      ++failures;
     }
     auto spares = co_await vfs.spareSystemsRequest().send();
     auto verifying = vfs.verifySystemRequest();
@@ -26052,21 +26038,10 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       debugf("  the system volumes that are not the running one could not be asked about.\n");
       ++failures;
     }
-    if (testDataRoot.empty() && !ambiguous) {
-      debugf("  /Volumes has no volume marked as the user volume.\n");
+    if (testDataRoot.empty()) {
+      debugf("  no volume is mounted at /User.\n");
       ++failures;
     }
-    if (!testDataRoot.empty() && (testDataRoot != userTarget)) {
-      debugf("  /User names %s, and the user volume is %s.\n", userTarget.c_str(),
-             testDataRoot.c_str());
-      ++failures;
-    }
-  }
-  if (mountsListed && !testDataRoot.empty() &&
-      std::find(mountNames.begin(), mountNames.end(), testDataRoot.substr(strlen("/Volumes/"))) ==
-          mountNames.end()) {
-    debugf("  /Volumes did not list the build's data volume at %s.\n", testDataRoot.c_str());
-    ++failures;
   }
 
   volumesTransport.close();
@@ -26575,12 +26550,11 @@ static int usePosixFiles() {
       ++failures;
     }
 
-    // getcwd() names the directory itself, through both links (/Home, then /User in its target),
-    // as realpath() does.
+    // getcwd() names the directory itself rather than the link, as realpath() does.
     char inside[256] = {};
     char resolved[PATH_MAX] = {};
     if (!getcwd(inside, sizeof(inside)) || !realpath("/Home", resolved) ||
-        strcmp(inside, resolved) || !strncmp(inside, "/Home", 5) || !strncmp(inside, "/User", 5)) {
+        strcmp(inside, resolved) || strcmp(inside, "/User/Home")) {
       debugf("  getcwd() in /Home said %s, realpath() %s.\n", inside, resolved);
       ++failures;
     }
@@ -33307,8 +33281,8 @@ static int marksUserVolumes(const char *target) {
     return std::nullopt;
   };
 
-  std::error_code error;
-  auto user = std::filesystem::canonical("/User", error);
+  struct stat before = {};
+  auto had = stat("/User", &before) == 0;
   if (listedMarked() != false) {
     desktop::base::logError("Formatting: sysinstall did not list %s as unmarked.", target);
     ++failures;
@@ -33329,8 +33303,8 @@ static int marksUserVolumes(const char *target) {
     }
   }
 
-  std::error_code since;
-  if ((std::filesystem::canonical("/User", since) != user) || (since != error)) {
+  struct stat after = {};
+  if (!had || stat("/User", &after) || (after.st_dev != before.st_dev)) {
     desktop::base::logError("Formatting: /User changed with a volume's mark.");
     ++failures;
   }

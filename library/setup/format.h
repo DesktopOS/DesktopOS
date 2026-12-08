@@ -78,8 +78,8 @@ struct NewVolume {
   // A FAT volume's identity is the first four bytes.
   Uuid uuid;
 
-  // The rest are a desktopfs volume's alone. Marked as a user volume, which /User may link to
-  // without user= naming it.
+  // The rest are a desktopfs volume's alone. Marked as a user volume, which may be
+  // mounted at /User without user= naming it.
   bool user = false;
 
   // Encrypted under a new key, which this password and a recovery key both unlock, unless empty.

@@ -766,20 +766,17 @@ int run() {
     // The namespace's protection: a folder's grant does not reach the home directory's dot entries,
     // a grant naming one shows it to read, one a person chose writes it, and nothing reaches the
     // system's policy or the key store.
-    const std::string user = "/Volumes/Data";
+    const std::string user = "/User";
     auto guarded = view::protect(FileView{false,
                                           {{user, true},
                                            {user + "/Home/.zshrc", true, false, true},
                                            {user + "/Home/.ssh/config", true, false, true},
-                                           {user + "/Settings/system.json", true, false, true}}},
-                                 user);
+                                           {user + "/Settings/system.json", true, false, true}}});
     std::string entry;
     std::string_view reader;
-    auto named = view::protect(
-        FileView{
-            false,
-            {{user, true}, {user + "/Home/.gitconfig", false}, {user + "/Home/.config/app", true}}},
-        user);
+    auto named = view::protect(FileView{
+        false,
+        {{user, true}, {user + "/Home/.gitconfig", false}, {user + "/Home/.config/app", true}}});
     if (!view::writable(guarded, user + "/Home/notes") ||
         !view::writable(guarded, user + "/Home/.zshrc") ||
         view::writable(guarded, user + "/Home/.zshenv") ||
@@ -791,13 +788,12 @@ int run() {
         !view::divided(guarded, user + "/Home") || view::divided(guarded, user + "/Home/notes") ||
         view::writable(guarded, user + "/Settings/system.json") ||
         view::visible(guarded, user + "/State/KeyAgent") ||
-        view::writable(view::protect(FileView{false, {{user + "/Home/.zshrc", true}}}, user),
+        view::writable(view::protect(FileView{false, {{user + "/Home/.zshrc", true}}}),
                        user + "/Home/.zshrc") ||
-        view::writable(view::protect(FileView{false, {{user + "/Home", true, false, true}}}, user),
+        view::writable(view::protect(FileView{false, {{user + "/Home", true, false, true}}}),
                        user + "/Home/.zshrc") ||
-        !view::protect(FileView{}, user).full ||
-        !view::protectedAt(user, user + "/settings/system.json") ||
-        view::protectedAt(user, user + "/Home/.zshrc")) {
+        !view::protect(FileView{}).full || !view::protectedAt(user + "/settings/system.json") ||
+        view::protectedAt(user + "/Home/.zshrc")) {
       std::fprintf(stderr, "The namespace's protection was applied wrongly.\n");
       ++failures;
     }
@@ -812,11 +808,11 @@ int run() {
                            "wrongly.\n");
       ++failures;
     }
-    if (!view::homeDotEntry(user, user + "/home/.SSH/config", entry, reader) ||
+    if (!view::homeDotEntry(user + "/home/.SSH/config", entry, reader) ||
         (entry != user + "/Home/.SSH") || (reader != "ssh") ||
-        !view::homeDotEntry(user, user + "/Home/.zshrc.backup", entry, reader) || !reader.empty() ||
-        view::homeDotEntry(user, user + "/Home/notes", entry, reader) ||
-        view::homeDotEntry(user, user + "/Home/Projects/.git/config", entry, reader)) {
+        !view::homeDotEntry(user + "/Home/.zshrc.backup", entry, reader) || !reader.empty() ||
+        view::homeDotEntry(user + "/Home/notes", entry, reader) ||
+        view::homeDotEntry(user + "/Home/Projects/.git/config", entry, reader)) {
       std::fprintf(stderr, "The home directory's dot entries were found wrongly.\n");
       ++failures;
     }
@@ -929,32 +925,12 @@ int run() {
                  "");
     expectBundle(R"({"program":"Doom","uses":["keys"]})", true, "");
     // Folders a Choose Folder dialog would refuse: those holding applications' data or within it,
-    // through /User or where it leads.
+    // and /Volumes, though not one volume there.
     expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
-    {
-      loader::Declaration bundle;
-      std::string bundleError;
-      auto expect = [&](bool okay, const char *what) {
-        if (!okay) {
-          std::fprintf(stderr, "A bundle manifest's folders: %s.\n", what);
-          ++failures;
-        }
-      };
-      auto parsed = loader::parseManifest(
-          R"({"program":"Doom","files":{"/Volumes/Data/Games":"write"}})", bundle, bundleError);
-      expect(parsed && loader::checkBundleDeclaration(bundle, "Doom", bundleError, "/Volumes/Data"),
-             "a folder on the user volume outside its state was refused");
-      parsed = loader::parseManifest(
-          R"({"program":"Doom","files":{"/Volumes/Data/State/Mail":"read"}})", bundle, bundleError);
-      expect(parsed &&
-                 !loader::checkBundleDeclaration(bundle, "Doom", bundleError, "/Volumes/Data"),
-             "a folder within applications' data, reached through where /User leads, was allowed");
-      parsed = loader::parseManifest(R"({"program":"Doom","files":{"/Volumes":"read"}})", bundle,
-                                     bundleError);
-      expect(parsed &&
-                 !loader::checkBundleDeclaration(bundle, "Doom", bundleError, "/Volumes/Data"),
-             "a folder holding the user volume was allowed");
-    }
+    expectBundle(R"({"program":"Doom","files":{"/User/Games":"write"}})", true, "");
+    expectBundle(R"({"program":"Doom","files":{"/Volumes/Games":"write"}})", true, "");
+    expectBundle(R"({"program":"Doom","files":{"/Volumes":"read"}})", false, "every volume");
+    expectBundle(R"({"program":"Doom","files":{"/volumes/":"read"}})", false, "every volume");
     expectBundle(R"({"program":"Doom","files":{"/User/State/Chromium":"read"}})", false,
                  "applications' data");
     expectBundle(R"({"program":"Doom","files":{"/user/state":"read"}})", false,
@@ -1092,36 +1068,32 @@ int run() {
     // The whole namespace keeps out only the system's guarded paths a program's scopes of vfs do
     // not reach: the key store, missing, and the Policy service's answers, read only.
     {
-      const std::string user = "/Volumes/Data";
-      auto plain = view::guarded(user, {});
-      auto keys = view::guarded(user, {"keys"});
-      auto both = view::guarded(user, {"keys", "policy", "attach"});
-      auto every = view::guarded(user, {"keys", "policy", "boot"});
-      auto early = view::guarded("", {});
-      expectView(!plain.full && view::writable(plain, "/Volumes/Data/Home/notes") &&
-                     view::writable(plain, "/Volumes/Data/State/Doom/Settings.json") &&
-                     view::writable(plain, "/Volumes/Data/Apps/Doom/Doom") &&
+      auto plain = view::guarded({});
+      auto keys = view::guarded({"keys"});
+      auto both = view::guarded({"keys", "policy", "attach"});
+      auto every = view::guarded({"keys", "policy", "boot"});
+      expectView(!plain.full && view::writable(plain, "/User/Home/notes") &&
+                     view::writable(plain, "/User/State/Doom/Settings.json") &&
+                     view::writable(plain, "/User/Apps/Doom/Doom") &&
                      view::writable(plain, "/tmp/file") && view::visible(plain, "/Desktop/Apps"),
                  "of the whole namespace kept out more than the system's guarded paths");
-      expectView(!view::visible(plain, "/Volumes/Data/State/KeyAgent/Keys.json") &&
-                     !view::visible(plain, "/Volumes/Data/State/keyagent") &&
-                     view::visible(plain, "/Volumes/Data/State/Policy/Approvals.json") &&
-                     !view::writable(plain, "/Volumes/Data/State/Policy/Approvals.json"),
+      expectView(!view::visible(plain, "/User/State/KeyAgent/Keys.json") &&
+                     !view::visible(plain, "/User/State/keyagent") &&
+                     view::visible(plain, "/User/State/Policy/Approvals.json") &&
+                     !view::writable(plain, "/User/State/Policy/Approvals.json"),
                  "of the whole namespace showed the key store or let the answers be written");
       expectView(
-          view::visible(keys, "/Volumes/Data/State/KeyAgent/Keys.json") &&
-              view::writable(keys, "/Volumes/Data/State/KeyAgent/Keys.json") &&
-              !view::writable(keys, "/Volumes/Data/State/Policy/Approvals.json"),
+          view::visible(keys, "/User/State/KeyAgent/Keys.json") &&
+              view::writable(keys, "/User/State/KeyAgent/Keys.json") &&
+              !view::writable(keys, "/User/State/Policy/Approvals.json"),
           "of the whole namespace with vfs:keys kept the store out or let answers be written");
       // The boot partitions' mounts come and go, so the namespace guards them as they do: without
-      // vfs:boot the view is never whole, before the user volume is mounted included.
+      // vfs:boot the view is never whole.
       expectView(!both.full && view::writable(both, "/Volumes/BOOT/EFI/BOOT/Kernel") &&
-                     view::writable(both, "/Volumes/Data/State/Policy/Approvals.json"),
+                     view::writable(both, "/User/State/Policy/Approvals.json"),
                  "of the whole namespace reaching every guarded path but vfs:boot was not the "
                  "whole namespace in a view");
       expectView(every.full, "of the whole namespace reaching every guarded path was not whole");
-      expectView(!early.full && view::writable(early, "/Volumes/Data/State/Policy/Approvals.json"),
-                 "of the whole namespace before the user volume guarded a path or was whole");
 
       // Without vfs:boot, nothing on a boot partition's mount is written, however a grant names it,
       // while what is beside it is as before.
@@ -1131,8 +1103,8 @@ int run() {
                      view::visible(guarded, "/Volumes/BOOT/EFI/BOOT/Kernel") &&
                      !view::writable(guarded, "/volumes/boot") &&
                      view::writable(guarded, "/Volumes/BOOTS/file") &&
-                     view::writable(guarded, "/Volumes/Data/Home/notes") &&
-                     !view::visible(guarded, "/Volumes/Data/State/KeyAgent/Keys.json"),
+                     view::writable(guarded, "/User/Home/notes") &&
+                     !view::visible(guarded, "/User/State/KeyAgent/Keys.json"),
                  "of the whole namespace guarding a boot partition let it be written or changed "
                  "what is beside it");
       filesystem::FileView granted{false, {{"/Desktop", false}, {"/Volumes/BOOT/EFI", true}}};

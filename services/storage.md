@@ -1631,7 +1631,7 @@ partition's unique GUID, or by the mount point of the volume it holds. `--label`
 names the mount point, and is at most 64 bytes of UTF-8; with none the volume is
 mounted as `Untitled`. `--uuid` gives the volume's identity, which `user=` names,
 and by default it is a new random one, printed as `desktopfs:…`. `--user` marks it
-as a user volume, which `/User` may link to without `user=` naming it (see
+as a user volume, which may be mounted at `/User` without `user=` naming it (see
 [The system and user volumes](#the-system-and-user-volumes)). `--encrypt`
 [encrypts](#encryption) it under a new key, wrapped under a password read from
 standard input, asked twice at a terminal, and under a recovery key it prints, then
@@ -1719,7 +1719,7 @@ mtools write a file to the volume and read it back. `useFatFormatting`, in the s
 `partition label` changes the label of the volume mounted from a partition, and `""` takes it away:
 
 ```sh
-partition label /Volumes/Data Archive
+partition label /Volumes/Photos Archive
 ```
 
 The mount table has the new label at once. The mount point keeps its name, since files may be open
@@ -1737,8 +1737,9 @@ one on a device that cannot be written keep the label they have.
 
 ## The system and user volumes
 
-The VFS mounts every recognized volume but system volumes under `/Volumes`, writable as
-far as its device and format allow, and chooses two volumes for particular roles.
+The VFS chooses two volumes for particular roles and mounts each at a path of its own,
+and mounts every other recognized volume but system volumes under `/Volumes`, writable as
+far as its device and format allow.
 
 The **system volume** is mounted read-only at `/Desktop`. The build records the
 seal of the system volume it made in the boot archive, as
@@ -1761,9 +1762,10 @@ their seals, by which an install tells what each slot holds, and `Vfs.verifySyst
 checks one against its seal. Both are for callers that see the whole namespace.
 
 The **user volume** holds everything that belongs to the person rather than the
-sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`
+sealed system. It is mounted at `/User`, and not under `/Volumes`, and `/Home`
 links to `/User/Home`, a directory the VFS creates if absent; what else it holds is
-in [What the user volume adds](#what-the-user-volume-adds).
+in [What the user volume adds](#what-the-user-volume-adds). With `user=none` it is an
+ordinary volume under `/Volumes`.
 
 It is chosen from the volumes found at boot. Those that can be it are the
 desktopfs volumes made to be one, [formatted](#formatting-a-partition) or
@@ -1782,6 +1784,11 @@ volume is one.
   so.
 - None leaves `/User` and `/Home` absent for the rest of the boot.
 
+The volumes a person chooses between are under `/Volumes` until they choose, and so is
+a locked one until it is unlocked. Then it moves to `/User`, which is the same mount
+under another path: directories already open on it go on working. The others stay
+where they are, and so does one that cannot be written, which cannot be the user volume.
+
 `user=` on the boot command line names the user volume by identity, a volume's
 format-qualified UUID or serial, whether or not it is marked, or names none with
 `user=none` (see [library/commandline.md](../library/commandline.md)):
@@ -1799,9 +1806,9 @@ Once the boot has its user volume:
 - A volume appearing while `/User` is in use is left under `/Volumes`. One whose
   disk is found only after the boot had a single volume to use, such as a slow USB
   disk, is not offered. While the lock screen waits, it joins the list.
-- Removing the user volume withdraws both links and the system carries on. Files
-  open on it fail with `kCanceled`, and the same volume coming back, by its
-  identity, establishes them again. No other volume becomes the user volume after
+- Removing the user volume withdraws `/User` and `/Home` and the system carries on.
+  Files open on it fail with `kCanceled`, and the same volume coming back, by its
+  identity, is mounted at `/User` again, at once unless it is locked. No other volume becomes the user volume after
   boot, except one `user=` names when none was chosen, so plugging one in cannot
   change a running system's `/User`.
 - An [encrypted](#encryption) user volume leaves both absent until it is
@@ -1810,7 +1817,7 @@ Once the boot has its user volume:
   a locked volume can be chosen; whether it is a replica is known only once it is
   unlocked.
 
-`Mount.user` in `Vfs.mounts` marks the volume `/User` links to, or waits to. The
+`Mount.user` in `Vfs.mounts` marks the volume at `/User`, or the locked one to be. The
 rule is [uservolume.cpp](vfs/uservolume.cpp), tested on the build machine.
 `Vfs.userVolumes` and `Vfs.chooseUser` ([vfs.capnp](vfs/vfs.capnp)) are the lock
 screen's half, which need `vfs:unlock`.
@@ -1829,8 +1836,10 @@ tools that walk a home directory do not walk installed software:
 | `Fonts/` | A family and style here hides the system's; see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found) |
 | `Color/` | Display profiles, a name here hiding the system's; see [color management](color-proposal.md#characterizing-a-display) |
 
-The VFS creates only `Home/`. A consumer treats a missing directory as empty, and
-whatever installs into one creates it. Each consumer searches `/User` and then
+The VFS creates `Home/` and `Apps/` before it mounts the volume at `/User`, so a bundle
+can be unpacked into `/User/Apps` on a new one. Only `Home/` is needed: a volume with no
+room for `Apps/` is mounted without it. The others are made by whatever first installs
+into them, and a consumer treats a missing directory as empty. Each consumer searches `/User` and then
 `/Desktop` itself, in the order [layers.h](../user-include/base/layers.h) gives,
 and knows which root a file came from. The VFS does not union directories: a union
 would need rules for shadowing, deletion and watching, and would hide whether a file
@@ -1981,10 +1990,10 @@ formatted again.
 `--clear-user-volume` takes the mark away. Each names the volume as `sysinstall`'s
 other options name a partition: by mount point, partition layer name or unique
 GUID. `sysinstall --list` notes each marked volume as `[user volume]`, and the one
-`/User` links to as `[/User]`:
+at `/User` as `[/User]`:
 
 ```sh
-sysinstall --set-user-volume /Volumes/Data
+sysinstall --set-user-volume /Volumes/Photos
 ```
 
 The mark is the superblock's flag, written to both copies of the superblock as
@@ -2015,9 +2024,11 @@ and `Data (Virtual)` for virtio. Two of one kind are numbered, as in
 
 At boot every volume sharing a label is qualified. A volume that arrives later is
 qualified if a mounted volume has its label, and the mounted one keeps its name,
-since paths through it may be in use. So a stick labelled `Data` plugged into a
-machine with one other `Data` volume becomes `Data (USB)` beside a plain `Data`.
-Numbers depend on the order volumes are found; `/Home` and the system volume are
+since paths through it may be in use. So a stick labeled `Photos` plugged into a
+machine with one other `Photos` volume becomes `Photos (USB)` beside a plain `Photos`.
+The user volume has no name here, but its label counts as a mounted volume's: where it
+is labeled `Data`, a stick labeled `Data` is `Data (USB)`.
+Numbers depend on the order volumes are found; the user and system volumes are
 chosen by identity and seal, never by these names. The rule is
 [naming.cpp](vfs/naming.cpp), tested on the build machine.
 

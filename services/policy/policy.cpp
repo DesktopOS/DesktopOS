@@ -103,15 +103,6 @@ std::string bundleOf(const std::string &program) {
   return bundle;
 }
 
-// Where /User leads, the user volume's mount under /Volumes, or empty if it leads nowhere.
-std::string userVolume() {
-  char target[1024];
-  auto length = ::readlink("/User", target, sizeof(target));
-  return ((length > 0) && (static_cast<size_t>(length) < sizeof(target)))
-             ? std::string(target, static_cast<size_t>(length))
-             : std::string();
-}
-
 // Reads a file whole. False, with `missing` set, for one that is not there.
 bool readFile(const std::string &path, std::string &text, bool &missing) {
   missing = false;
@@ -657,7 +648,7 @@ private:
     loader::Application application;
     std::string error;
     if (!loader::parseManifest(text, declaration, error) ||
-        !loader::checkBundleDeclaration(declaration, asked.name, error, userVolume())) {
+        !loader::checkBundleDeclaration(declaration, asked.name, error)) {
       base::logWarning("%s is not a manifest the Loader would accept: %s.", path.c_str(),
                        error.c_str());
       return SystemCallError::kNotFound;

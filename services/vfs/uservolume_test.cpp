@@ -12,8 +12,8 @@
 #include <string>
 #include <vector>
 
-// Which volume /User links to is policy, tested on the build machine as naming_test.cpp tests mount
-// point names.
+// Which volume is mounted at /User is policy, tested on the build machine as naming_test.cpp tests
+// mount point names.
 namespace {
 
 using desktop::vfs::becomesUserVolume;

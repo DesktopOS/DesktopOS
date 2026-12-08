@@ -717,9 +717,9 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files`,
   `application` and `media`, which makes the bundle a [media extension](media/extensions.md), may
   appear. `uses` may name only what [a bundle may use](#what-a-bundle-may-use),
-  and `files` may not be `"all"`, nor name a folder holding applications' data or within it,
-  `/User/State` reached through `/User` or where it leads, as a
-  [Choose Folder dialog](../services/open.md#chosen-folders) refuses one. The manifest is not authenticated, so it limits honest programs rather
+  and `files` may not be `"all"`, nor name a folder that a
+  [Choose Folder dialog](../services/open.md#chosen-folders) refuses: one holding applications'
+  data, `/User/State`, or within it, or `/Volumes`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with

@@ -3490,20 +3490,12 @@ private:
       co_return false;
     }
 
-    // Where /User leads, so a folder holding applications' data is refused however it is named.
-    std::string user;
-    auto reading = root.readLinkRequest();
-    reading.setName("User");
-    if (auto read = co_await reading.send(); read.ok()) {
-      user = read.results().getTarget().cStr();
-    }
-
     std::string error;
     auto text =
         std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
     loader::Declaration parsed;
     if (!loader::parseManifest(text, parsed, error) ||
-        !loader::checkBundleDeclaration(parsed, name, error, user)) {
+        !loader::checkBundleDeclaration(parsed, name, error)) {
       desktop::base::logError("%s is not a bundle manifest: %s.", path.c_str(), error.c_str());
       co_return false;
     }

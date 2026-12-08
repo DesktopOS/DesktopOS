@@ -40,13 +40,13 @@
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
+#include <sys/stat.h>
 #include <ui/appearance.h>
 #include <ui/files/browser.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
 #include <ui/launcher/rows.h>
 #include <ui/paint.h>
-#include <unistd.h>
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
@@ -579,7 +579,7 @@ private:
   base::Task followConversion();
   bool following_ = false;
 
-  // The user volume's mount point, from /User, or empty without one.
+  // The user volume's mount point, /User, or empty without one.
   std::string userTarget() const;
 
   // The person's record, the user volume's key area, empty if it has none.
@@ -1182,7 +1182,7 @@ base::Task Lock::tryUnlock(std::string target, std::string typed, bool recovery)
     if (recovery) {
       executor_.spawn(resetPassword());
     } else if (stretched.key.size() && !stretched.sealed) {
-      executor_.spawn(sealToTpm(volume ? volume->target : userTarget(), std::move(stretched)));
+      executor_.spawn(sealToTpm(userTarget(), std::move(stretched)));
     }
   } else {
     tell(why);
@@ -1226,7 +1226,7 @@ base::Async<bool> Lock::startWith(Volume volume, const Secret &wrapping, std::st
     why = volume.locked ? "Your files could not be unlocked." : "That volume could not be used.";
     co_return false;
   }
-  base::logInfo("The session starts with %s.", volume.target.c_str());
+  base::logInfo("The session starts, with %s chosen.", volume.target.c_str());
   if (volume.locked) {
     executor_.spawn(followConversion());
   }
@@ -1513,12 +1513,8 @@ uint64_t Lock::idleLimit() {
 }
 
 std::string Lock::userTarget() const {
-  char target[256];
-  auto length = readlink("/User", target, sizeof(target) - 1);
-  if (length <= 0) {
-    return {};
-  }
-  return std::string(target, static_cast<size_t>(length));
+  struct stat found = {};
+  return stat("/User", &found) ? std::string() : std::string("/User");
 }
 
 base::Async<std::vector<uint8_t>> Lock::readRecord(const std::string &target) {

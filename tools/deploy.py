@@ -3,7 +3,7 @@
 
     tools/deploy.py list                                       what could be written to
     tools/deploy.py write     test --disk /dev/disk4           the whole image, once
-    tools/deploy.py write     test --disk /dev/disk4 --command-line "log=debug keeplog=/Volumes/Data/log.txt"
+    tools/deploy.py write     test --disk /dev/disk4 --command-line "log=debug keeplog=/User/log.txt"
     tools/deploy.py write     test --disk /dev/disk4 --image out/x86_64/test/boot-captures/example/Desktop.usb
     tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
     tools/deploy.py update    test --disk /dev/disk4 --image out/x86_64/test/boot-captures/example/Desktop.usb

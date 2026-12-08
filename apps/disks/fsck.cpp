@@ -35,7 +35,7 @@ int usage(int status) {
   fprintf(status ? stderr : stdout,
           "usage: fsck VOLUME\n"
           "       fsck --repair [--holes] PARTITION\n"
-          "Reads every block of the volume VOLUME is on, such as /User or /Volumes/Data, and\n"
+          "Reads every block of the volume VOLUME is on, such as /User or /Volumes/Backup, and\n"
           "checks it, writing a damaged copy of a block kept twice again from its other copy.\n"
           "VOLUME can be a partition too, as mkdesktopfs --list shows it, which is how to name a\n"
           "system volume that is not the running one; it is checked against its seal.\n"

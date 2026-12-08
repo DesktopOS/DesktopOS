@@ -169,15 +169,6 @@ void addExtension(const loader::Application &application, const loader::Media &m
 // whose manifest could not be read or that the Loader would refuse, since it could not be started
 // from the launcher either. A single instance it could not claim is a problem too, and it runs as
 // many times as it is opened.
-// Where /User leads, the user volume's mount under /Volumes, or empty if it leads nowhere.
-std::string userVolume() {
-  char target[1024];
-  auto length = ::readlink("/User", target, sizeof(target));
-  return ((length > 0) && (static_cast<size_t>(length) < sizeof(target)))
-             ? std::string(target, static_cast<size_t>(length))
-             : std::string();
-}
-
 bool readBundle(const std::string &directory, const std::string &name,
                 loader::Declaration &declaration, loader::Application &application,
                 loader::Media &media, std::vector<std::string> &problems) {
@@ -193,7 +184,7 @@ bool readBundle(const std::string &directory, const std::string &name,
 
   std::string error;
   if (!loader::parseManifest(text, declaration, error) ||
-      !loader::checkBundleDeclaration(declaration, name, error, userVolume()) ||
+      !loader::checkBundleDeclaration(declaration, name, error) ||
       !loader::parseApplication(text, application, error) ||
       !loader::parseMedia(text, media, error)) {
     problems.push_back(path + " is not a bundle manifest: " + error + ".");

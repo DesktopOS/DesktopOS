@@ -508,10 +508,9 @@ BundleUse bundleUse(std::string_view entry);
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
 // bundle directory named `bundle`. A bundle declares what it uses, whether it compiles code (`jit`)
 // and what it sees when opened (`files`) and nothing else, names itself, uses only what bundleUse
-// does not refuse, does not ask for the whole namespace when opened, and names no folder holding
-// applications' data or within it: /User/State, or the same reached through `user`, where /User
-// leads, when that is known. False, with `error` set, if it breaks any of those rules. See
-// library/loader.md#application-bundles.
+// does not refuse, does not ask for the whole namespace when opened, and names no folder that no
+// program may be given (filesystem::view::withheld). False, with `error` set, if it breaks any of
+// those rules. See library/loader.md#application-bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
-                            std::string &error, std::string_view user = {});
+                            std::string &error);
 } // namespace desktop::loader

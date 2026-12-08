@@ -4165,7 +4165,7 @@ int Files::access(int directory, const char *path, int mode) {
 }
 
 // The working directory with its symbolic links resolved, as POSIX's getcwd() reports the
-// directory itself rather than a name for it: /Home/repo is /Volumes/Data/Home/repo. Programs such
+// directory itself rather than a name for it: /Home/repo is /User/Home/repo. Programs such
 // as Git take what getcwd() returns as already resolved and compare it with other resolved paths.
 // Resolved on first use after a change, so constructing the table from PWD needs no storage, and
 // kept as named if resolving fails.
@@ -5446,8 +5446,8 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
     return ENOSYS;
   }
 
-  // No mount point is under the namespace's links, /User, /Home, /usr and /bin, so the path is
-  // matched with its links resolved: /User/Home is on the volume mounted at /Volumes/Data. A path
+  // No mount point is under the namespace's links, /Home, /usr and /bin, so the path is matched
+  // with its links resolved: /Home is /User/Home, on the volume mounted at /User. A path
   // that no longer resolves, such as an open file's after its removal, is matched as named.
   char real[PATH_MAX];
   if (::realpath(resolved.c_str(), real)) {

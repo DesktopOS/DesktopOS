@@ -2,7 +2,7 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# Namespace root, including /Volumes, /Desktop, /tmp, /dev and /etc. Callers walk Directory
+# Namespace root, including /Volumes, /Desktop, /User, /tmp, /dev and /etc. Callers walk Directory
 # channels one component at a time through the VFS client library. Mounted filesystems serve their
 # subtrees directly. See services/files.md.
 interface Vfs {
@@ -72,7 +72,7 @@ interface Vfs {
   # for a source attach did not mount; kNotFound if it is not mounted.
   detach @6 (source :Text) -> ();
 
-  # Gives the locked volume mounted at `target`, such as /Volumes/Data, the key of one of its key
+  # Gives the locked volume mounted at `target`, such as /Volumes/Backup, the key of one of its key
   # generations, and reads and replaces its key area, as FileSystem.unlock, keyArea and setKeyArea
   # do. Only a caller given `vfs:unlock` may ask, which only the Lock service and the `lock`
   # command declare; kAccessDenied for any other. kNotFound if nothing is mounted there.
@@ -140,11 +140,11 @@ interface Vfs {
   receive @20 (target :Text, stream :UInt32 $Rpc.handle(channel) $Rpc.speaks("Stream")) ->
       (snapshot :Text);
 
-  # Marks the volume mounted at `target` under /Volumes as a user volume, which the namespace may
+  # Marks the volume mounted at `target`, /User or under /Volumes, as a user volume, which the namespace may
   # choose as the user volume at boot without user= naming it, or no longer one, as
   # FileSystem.setUserVolume does; `userVolume` in the mount table says which it is. Nothing changes
   # until the next boot: /User stays as it is. Only a caller given `vfs:boot` may ask, since what
-  # the next boot links /User to is the boot configuration's to say, as user= is; kAccessDenied for
+  # the next boot mounts at /User is the boot configuration's to say, as user= is; kAccessDenied for
   # any other. kNotFound if no volume is mounted there, and kNoCall for a volume whose format has no
   # such mark or that it would not write: sealed, a snapshot, a replica, locked or read-only. See
   # services/storage.md#marking-a-user-volume.
@@ -153,7 +153,7 @@ interface Vfs {
   # Whether the boot waits for a person to choose or unlock the user volume, and the volumes they
   # may make it, answered at once when `seen` is not the current generation, and otherwise when
   # either changes. `volumes` is every volume marked as a user volume and any user= names, as they
-  # come and go, while the choice is open, which it is until /User is linked; and after that, a
+  # come and go, while the choice is open, which it is until one is at /User; and after that, a
   # locked user volume alone, such as one attached since. The Loader holds the initial program while
   # `waiting`, and the lock screen shows them. Only the Loader and a caller given `vfs:unlock` may
   # ask; kAccessDenied for any other. See services/storage.md#the-system-and-user-volumes.
@@ -161,13 +161,13 @@ interface Vfs {
       (generation :UInt32, waiting :Bool, volumes :List(UserVolume));
 
   # Makes the volume mounted at `target`, one userVolumes lists, the user volume for this boot,
-  # answering once /User links to it, or for a locked one, at once, /User following when unlock
+  # answering once it has moved to /User, or for a locked one, at once, the volume moving when unlock
   # gives it its key; until then another may be chosen. kNotFound for a volume that is not listed,
   # kNotReady if nothing waits for a choice, and kUnexpected if the volume could not be written,
   # which leaves the choice open. Only a caller given `vfs:unlock` may ask, as for unlock.
   chooseUser @23 (target :Text) -> ();
 
-  # Gives the volume mounted at `target` under /Volumes another label, or none if it is empty, as
+  # Gives the volume mounted at `target`, /User or under /Volumes, another label, or none if it is empty, as
   # FileSystem.setLabel does, and answers it as the volume keeps it. The mount table has it at once.
   # The mount point keeps its name, through which files may be open, until the volume is next
   # mounted. Only a caller that sees the whole namespace may ask, and of a boot partition only one
@@ -241,8 +241,8 @@ struct VolumeSnapshot {
 
 # One mount, as the namespace made it.
 struct Mount {
-  # The absolute path of the mount: "/Desktop", "/Volumes/Work". A link such as /Home is not a mount
-  # and is not listed; it is a second name for a place, not a second mount.
+  # The absolute path of the mount: "/Desktop", "/User", "/Volumes/Work". A link such as /Home is
+  # not a mount and is not listed; it is a second name for a place, not a second mount.
   target @0 :Text;
 
   # The mounted source, as the partition layer names it in services/volumes/volume.capnp, or, for a
@@ -272,16 +272,16 @@ struct Mount {
   identifier @7 :Text;
 
   # The digest a sealed volume claims, in hexadecimal, as the probe reported it; empty if the volume
-  # is not sealed. The system volume's is the seal the boot archive names, and another build's
-  # system volume has its own. See services/storage.md.
+  # is not sealed. Only the system volume at /Desktop is, with the seal the boot archive names. See
+  # services/storage.md.
   seal @8 :Text;
 
   # Whether the volume is encrypted and waits for its key, which Vfs.unlock gives it. A locked
   # volume's mount point opens nothing until then, failing with kAccessDenied.
   locked @9 :Bool;
 
-  # Whether it is the user volume: the one /User links to, or, if it is encrypted, links to once it
-  # is unlocked. See services/storage.md#the-system-and-user-volumes.
+  # Whether it is the user volume: the one at /User, or, if it is encrypted, the one under /Volumes
+  # that moves there once it is unlocked. See services/storage.md#the-system-and-user-volumes.
   user @10 :Bool;
 
   # For a snapshot mounted as a volume (Vfs.mountSnapshot), its name, and the target of the volume

@@ -167,7 +167,7 @@ tools/trace-report.py out/aarch64/test/run.log --messages
 
 On the desktop, boot with the category and start the program from a terminal with the
 variable set. A step file that opens a terminal from the bar at 1280x800 and runs one:
-`[{"wait": "Desktop shell is ready"}, {"click": [288, 28]}, {"sleep": 6},
+`[{"wait": "Desktop shell is ready"}, {"click": [148, 14]}, {"sleep": 6},
 {"type": "DESKTOP_TRACE_MESSAGES=1 ls /User\n"}, {"sleep": 5}]`.
 
 ```sh
@@ -175,20 +175,22 @@ tools/drive.py run aarch64 STEPS.json --size 1280x800 --command-line "trace=mess
 tools/trace-report.py out/aarch64/production/drive.log --messages
 ```
 
-Part of what that recorded on 2026-11-06 (aarch64 production build, HVF on an Apple M4 Mac
+Part of what that recorded on 2026-12-08 (aarch64 production build, HVF on an Apple M4 Mac
 mini), lines shortened: `ls` opening the system volume through VFS, with the mount VFS made to
-answer it beneath, then following the `/User` link to the data volume and listing it.
+answer it beneath, then opening the user volume the same way and listing it, which VFS passes on to
+the file system since it leaves the key store out of what is below.
 
 ```
-ls (process 13365): 79 messages
-+    9.411  Vfs.root() = (root = channel #13382, device = 1)  0.029 ms (served 0.004 ms)
-+   11.676  Directory.openDirectory(name = "Desktop") = (directory = channel #13387, device = 2)  0.068 ms (served 0.048 ms)
-+   11.690    Vfs: FileSystem.mount(source = "volume/1", readOnly = true) = (root = channel #13387, label = "DESKTOPOS", …)  0.041 ms (served 0.016 ms)
-+   17.851  Directory.open(name = "locale-archive") = (file = channel #13392, device = 0, stream = false, …)  0.043 ms (served 0.008 ms)
-+   20.034  File.map() = (pages = pageset #13394, offset = 0, size = 529064, …)  0.023 ms (served 0.003 ms)
-+   39.856  Directory.open(name = "User") = kInvalid  0.020 ms (served 0.002 ms)
-+   43.286  Directory.readLink(name = "User") = (target = "/Volumes/Data", modified = 0, readOnly = false, inode = 6)  0.026 ms (served 0.002 ms)
-+   76.556  Directory.list(cursor = 0) = (entries = [(name = "Apps", size = 4096, kind = directory, …), …])  0.020 ms (served 0.003 ms)
+ls (process 20472): 43 messages
++   11.793  Vfs.root() = (root = channel #20489, device = 1)  0.022 ms (served 0.006 ms)
++   14.357  Directory.openDirectory(name = "Desktop") = (directory = channel #20493, device = 2)  0.059 ms (served 0.047 ms)
++   14.371    Vfs: FileSystem.mount(source = "volume/1", readOnly = true, …) = (root = channel #20493, label = "DESKTOPOS", …)  0.032 ms (served 0.012 ms)
++   18.921  Directory.open(name = "locale-archive") = (file = channel #20497, device = 0, stream = false, …)  0.025 ms (served 0.006 ms)
++   21.391  File.map() = (pages = pageset #20498, offset = 0, size = 529064, …)  0.013 ms (served 0.002 ms)
++   23.792  Directory.openDirectory(name = "User") = (directory = channel #20502, device = 3)  0.036 ms (served 0.024 ms)
++   23.801    Vfs: FileSystem.mount(source = "volume/0", readOnly = false, …) = (root = channel #20500, label = "Data", …)  0.017 ms (served 0.003 ms)
++   37.468  Directory.list(cursor = 0) = (entries = [(name = "Home", size = 4096, kind = directory, …), …])  0.042 ms (served 0.027 ms)
++   37.473    Vfs: Directory.list(cursor = 0) = (entries = [(name = "Home", size = 4096, kind = directory, …), …])  0.017 ms (served 0.003 ms)
 ```
 
 Each line is a round trip, at its time from the program's first, in Cap'n Proto's text format;

@@ -53,7 +53,8 @@ struct Mount {
   // The bytes a FAT one in an EFI system partition has free, unless they could not be read.
   std::optional<uint64_t> free;
 
-  // Where it is, as a line about a partition ends: " at /Volumes/Data", or nothing without a path.
+  // Where it is, as a line about a partition ends: " at /Volumes/Backup", or nothing without a
+  // path.
   std::string where() const { return target.empty() ? std::string() : " at " + target; }
 };
 

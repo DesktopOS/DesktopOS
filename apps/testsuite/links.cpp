@@ -238,8 +238,7 @@ void descriptorWalks(Checks &checks, const std::string &root) {
     for (auto steps = std::count(below.begin(), below.end(), '/') + 1; steps; --steps) {
       climbing += "../";
     }
-    auto volume = linkText("/User");
-    climbing += volume.substr(volume.rfind('/') + 1) + below + "/file";
+    climbing += "User" + below + "/file";
   }
   checks.check(symlink(climbing.c_str(), (after + "/inner").c_str()) == 0, "making a link failed");
   checks.check(fstatat(directory, "inner", &described, 0) == 0,

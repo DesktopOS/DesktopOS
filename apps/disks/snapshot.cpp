@@ -47,7 +47,7 @@ int usage(int status) {
       "       snapshot revert --cancel VOLUME\n"
       "       snapshot send VOLUME NAME [--from OLDER] TO\n"
       "       snapshot receive FILE REPLICA\n"
-      "Keeps the volume VOLUME is on, such as /User or /Volumes/Data, as it is now under NAME,\n"
+      "Keeps the volume VOLUME is on, such as /User or /Volumes/Backup, as it is now under NAME,\n"
       "and lists, forgets, mounts and returns to what was kept, and copies it to other volumes.\n"
       "  list     each snapshot, when it was taken and what forgetting it would free; every\n"
       "           volume's without VOLUME\n"
@@ -250,6 +250,11 @@ public:
   };
   const std::vector<Mount> &mounts() const { return mounts_; }
 
+  // Whether a mount is a volume of its own: the user volume, or one under /Volumes.
+  static bool isVolume(const Mount &mount) {
+    return (mount.target == "/User") || mount.target.starts_with("/Volumes/");
+  }
+
   // The mount a path is on: the one whose target is the longest leading part of it, as fsck finds
   // it. Null, having said why, if there is none.
   const Mount *mountOf(const std::string &named) const {
@@ -288,9 +293,9 @@ public:
       std::string of;
       replica = co_await snapshots(*mount, kept, of) && !of.empty();
     }
-    const char *problem = !mount->target.starts_with("/Volumes/") ? "is no volume of its own"
-                          : !mount->snapshot.empty()              ? "is a snapshot"
-                          : mount->locked                         ? "is locked"
+    const char *problem = !isVolume(*mount)          ? "is no volume of its own"
+                          : !mount->snapshot.empty() ? "is a snapshot"
+                          : mount->locked            ? "is locked"
                           : (replica && !replicas)
                               ? "is a replica, whose snapshots are those it receives"
                           : (mount->readOnly && !replica) ? "is read-only"
@@ -624,7 +629,7 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
       // which cannot say.
       result = 0;
       for (const auto &mount : command.mounts()) {
-        if (mount.snapshot.empty() && !mount.locked && mount.target.starts_with("/Volumes/") &&
+        if (mount.snapshot.empty() && !mount.locked && command.isVolume(mount) &&
             !co_await command.list(mount, true)) {
           result = 1;
         }

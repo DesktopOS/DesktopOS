@@ -130,12 +130,12 @@ def overlay_posix_stdlib(source: str) -> str:
     """Resolve the links an absolute link target passes through in realpath().
 
     mlibc's realpath() replaced the path so far with an absolute link's target and went on from
-    there, so /Home, a link to /User/Home where /User is itself a link, resolved to /User/Home. A
-    relative target was resolved, but joined to the components still to come without a slash when
-    it was found inside another link's target. Both now go back on the queue of components to
-    resolve: an absolute target from the root, a relative one from the link's directory, with the
-    rest of the queue after it. More than 40 links in one path is ELOOP, where a loop of links
-    used to queue forever. Worth sending upstream.
+    there, so a link in the target itself was left in the answer. A relative target was resolved,
+    but joined to the components still to come without a slash when it was found inside another
+    link's target. Both now go back on the queue of components to resolve: an absolute target from
+    the root, a relative one from the link's directory, with the rest of the queue after it. More
+    than 40 links in one path is ELOOP, where a loop of links used to queue forever. Worth sending
+    upstream.
 
     strcoll_l and strxfrm_l are renamed for library/base/mlibc/collate.cpp; see rename_collation.
 

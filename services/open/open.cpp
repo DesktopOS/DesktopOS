@@ -93,7 +93,7 @@ struct Approval {
   std::vector<IntentFile> files;
 };
 
-// `path` with the links the namespace makes at its root, such as /Home and /User, followed, as the
+// `path` with the links the namespace makes at its root, such as /Home and /bin, followed, as the
 // namespace resolves a grant's path before it protects it.
 std::string followingRootLinks(std::string path) {
   for (int step = 0; step < 4; ++step) {
@@ -115,7 +115,7 @@ std::string followingRootLinks(std::string path) {
 // The system's own policy, which a file chosen at `path` is at or below; null if none. See
 // services/files.md#file-views.
 const filesystem::view::ProtectedPath *protectedFile(const std::string &path) {
-  return filesystem::view::protectedAt(followingRootLinks("/User"), followingRootLinks(path));
+  return filesystem::view::protectedAt(followingRootLinks(path));
 }
 
 // Whether a file chosen at `path` is in one of the home directory's dot entries, which a confined
@@ -123,8 +123,7 @@ const filesystem::view::ProtectedPath *protectedFile(const std::string &path) {
 // starts where the system knows one. See services/files.md#file-views.
 bool homeDotFile(const std::string &path, std::string_view &reader) {
   std::string entry;
-  return filesystem::view::homeDotEntry(followingRootLinks("/User"), followingRootLinks(path),
-                                        entry, reader);
+  return filesystem::view::homeDotEntry(followingRootLinks(path), entry, reader);
 }
 
 // What a person must agree to before a program saves at `path`: what reads it, for the home
@@ -145,14 +144,16 @@ ui::files::FileDialog::Check checkSaving(const std::string &path) {
   return check;
 }
 
-// Why a folder at `path` may not be chosen for a program to see whole: it holds /User/State, where
-// every application's data is, or is within it. See services/open.md#chosen-folders.
+// Why a folder at `path` may not be chosen for a program to see whole, if it may not
+// (view::withheld).
 ui::files::FileDialog::Check checkChoosingFolder(const std::string &path) {
   ui::files::FileDialog::Check check;
-  auto state = followingRootLinks("/User") + "/State";
   auto resolved = followingRootLinks(path);
-  if (filesystem::view::holds(resolved, state) || filesystem::view::holds(state, resolved)) {
-    check.refused = "No program may be given " + path + ": it holds applications' data.";
+  if (filesystem::view::withheld(resolved)) {
+    check.refused = "No program may be given " + path +
+                    (filesystem::view::same(resolved, "/Volumes")
+                         ? ": it holds every disk attached. Choose one of them."
+                         : ": it holds applications' data.");
   }
   return check;
 }
