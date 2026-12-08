@@ -492,11 +492,14 @@ message, and checks against it. Known cases:
   ([clipboard history](services/windows.md#clipboard-history)); and the panel,
   overlays, closing every window, brightness and workspaces need `windows:desktop`
   ([windows.md](services/windows.md#clipboard)); arranging the displays needs that or
-  `windows:displays`, which Settings declares and no bundle may. There is no capture or synthesized input; each
-  would be a scope of its own. [Automation](library/automation/README.md), which reads and drives
-  another window's controls in its own process rather than through the compositor's input, is
-  one, `windows:automate`, which no bundle may declare, and it never reaches the trusted window or
-  the powerbox's dialogs.
+  `windows:displays`, which Settings declares and no bundle may. Reading what the screen shows needs
+  `windows:screenshots`, which only the Shell declares and no bundle may, full access does not
+  cover, and the trusted window is never in ([screenshots](services/windows.md#screenshots)); the
+  Shell takes one only for a person's keys. A saved one is a file like any other in the home
+  folder. There is no synthesized input, which would be a scope of its own.
+  [Automation](library/automation/README.md), which reads and drives another window's controls in
+  its own process rather than through the compositor's input, is one, `windows:automate`, which no
+  bundle may declare, and it never reaches the trusted window or the powerbox's dialogs.
 - **Loader, Files and Terminal**, which start and open programs for their callers.
 - **System applications that read untrusted content** run as sandboxed applications. Files can
   reach all of the user's files, so its thumbnails and previews run in

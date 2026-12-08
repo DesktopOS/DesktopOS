@@ -1435,8 +1435,110 @@ void soleBuffer() {
   check("and a buffer the output's size is alone again", scene.sole() != nullptr);
 }
 
+// What a screenshot shows: everything but the windows it leaves out, or only the windows it is of,
+// clear around them, and none of what is drawn over the windows.
+void stills() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  using Surface = desktop::compositor::Scene::Surface;
+  for (auto effects : {false, true}) {
+    Picture screen(40, 30, kNothing);
+    Picture under(20, 30, kRed);
+    Picture over(10, 10, kGreen);
+    Picture notice(8, 6, kBlue);
+    TestScene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.setEffects(effects);
+    scene.place(1, {0, 0, 20, 30}, {0, 0, 20, 30});
+    scene.show(1, under.asBuffer(kUnitScale));
+    scene.place(2, {15, 10, 10, 10}, {15, 10, 10, 10}, Surface::kPopup);
+    scene.show(2, over.asBuffer(kUnitScale));
+    scene.place(3, {30, 2, 8, 6}, {30, 2, 8, 6}, Surface::kPopup);
+    scene.show(3, notice.asBuffer(kUnitScale));
+    scene.advance(1'000'000);
+    scene.advance(2'000'000);
+    (void)scene.composite();
+    scene.setCursor(arrow());
+    scene.placeCursor(5, 5);
+    scene.highlight({0, 0, 10, 10});
+    scene.select({2, 2, 6, 6});
+
+    auto still = [&scene](const Rectangle &area, const TestScene::Still &still) {
+      auto surface = SkSurfaces::Raster(
+          SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
+                            kBGRA_8888_SkColorType, kPremul_SkAlphaType));
+      surface->getCanvas()->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
+      scene.paintStill(*surface->getCanvas(), area, still);
+      SkBitmap read;
+      read.allocPixels(surface->imageInfo());
+      surface->readPixels(read, 0, 0);
+      return read;
+    };
+
+    auto all = still({0, 0, 40, 30}, {{3}, false});
+    check("a still has the windows, without the cursor, highlight or selection",
+          all.getColor(5, 5) == (0xff000000 | kRed) && all.getColor(0, 0) == (0xff000000 | kRed) &&
+              all.getColor(20, 15) == (0xff000000 | kGreen));
+    check("and the desktop, opaque, where one was left out",
+          all.getColor(33, 4) == (0xff000000 | kBackground));
+    check("drawing one leaves the damage to composite", scene.dirty());
+
+    auto part = still({18, 12, 4, 4}, {{}, false});
+    check("a part of it is from its own corner", part.getColor(0, 0) == (0xff000000 | kGreen));
+
+    checkRectangle("what some windows lie within", scene.extentOf({1, 2}), {0, 0, 25, 30});
+    checkRectangle("and one that is not there", scene.extentOf({9}), {});
+    auto only = still(scene.extentOf({1, 2}), {{1, 2}, true});
+    check("a still of windows has them", only.getColor(5, 5) == (0xff000000 | kRed) &&
+                                             only.getColor(22, 15) == (0xff000000 | kGreen));
+    check("and is clear around them, with no shadow",
+          only.getColor(22, 5) == SK_ColorTRANSPARENT &&
+              only.getColor(22, 21) == SK_ColorTRANSPARENT);
+  }
+}
+
+// The shade a selection is drawn over: all of the output but what is selected.
+void selecting() {
+  using desktop::compositor::kUnitScale;
+  constexpr uint32_t kSelection = 0x000a246a;
+  Picture screen(40, 30, kNothing);
+  Picture content(40, 30, kRed);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {0, 0, 40, 30}, {0, 0, 40, 30});
+  scene.show(1, content.asBuffer(kUnitScale));
+  (void)scene.composite();
+  auto before = screen.pixels;
+
+  scene.select({});
+  check("a window is not alone beneath a selection", scene.sole() == nullptr);
+  (void)scene.composite();
+  auto shaded = screen.at(3, 3);
+  check("with nothing selected the output is shaded",
+        shaded != kRed && count(screen, shaded) == size_t{40} * 30);
+
+  scene.select({10, 8, 12, 9});
+  (void)scene.composite();
+  check("what is selected is as it was", count(screen, kRed) == size_t{12} * 9 &&
+                                             screen.at(10, 8) == kRed && screen.at(21, 16) == kRed);
+  check("with a rule around it", screen.at(9, 7) == kSelection && screen.at(8, 6) == kSelection &&
+                                     screen.at(23, 18) == kSelection);
+  check("and shade beyond", screen.at(7, 5) == shaded && screen.at(24, 19) == shaded);
+
+  scene.select({12, 10, 3, 3});
+  (void)scene.composite();
+  check("a smaller one shades what it gave up, once",
+        count(screen, kRed) == 9 && screen.at(20, 15) == shaded && screen.at(8, 6) == shaded);
+
+  scene.stopSelecting();
+  (void)scene.composite();
+  check("and nothing is left once it ends", screen.pixels == before);
+}
+
 int main() {
   soleBuffer();
+  stills();
+  selecting();
   wallpaperPlacements();
   wallpaperBackground();
   wallpaperSlides();

@@ -575,11 +575,12 @@ int run() {
     if (loader::covers(full, "devices:block") || loader::covers(full, "driver.*") ||
         loader::covers(full, "volumes") || loader::covers(full, "filesystem.desktopfs") ||
         loader::covers(full, "policy:manage") || loader::covers(full, "windows:trusted") ||
-        loader::covers(full, "windows:automate") || loader::covers(full, "devices:display") ||
-        loader::covers(full, "loader:open") || loader::covers(full, "keys:wireless") ||
-        !loader::covers(full, "windows") || !loader::covers(full, "devices:gpu") ||
-        !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
-        !loader::covers(full, "bluetooth.passkeys") || !loader::allows(full, "devices", scopes) ||
+        loader::covers(full, "windows:automate") || loader::covers(full, "windows:screenshots") ||
+        loader::covers(full, "devices:display") || loader::covers(full, "loader:open") ||
+        loader::covers(full, "keys:wireless") || !loader::covers(full, "windows") ||
+        !loader::covers(full, "devices:gpu") || !loader::covers(full, "logger:read") ||
+        !loader::covers(full, "keys:ssh/github") || !loader::covers(full, "bluetooth.passkeys") ||
+        !loader::allows(full, "devices", scopes) ||
         (scopes != std::vector<std::string>{"gpu", "hid"}) || !full.jit) {
       std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;

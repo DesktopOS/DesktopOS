@@ -138,7 +138,7 @@ bool Seat::ownsPopup(uint32_t owner, uint32_t window) const {
 }
 
 uint32_t Seat::windowAt(int32_t x, int32_t y) const {
-  if (x < 0 || y < 0) {
+  if (withheld_ || x < 0 || y < 0) {
     return 0;
   }
 
@@ -359,7 +359,7 @@ bool Seat::setRelativePointer(uint32_t window, bool enabled, std::vector<Deliver
   }
   auto *owner = placementOf(window);
   if (!owner || owner->modal || focus_ != window || blockedCapture_ == window || drag_.source ||
-      (grabbed_ && (grabbed_ != window || grab_ != Part::kContent))) {
+      withheld_ || (grabbed_ && (grabbed_ != window || grab_ != Part::kContent))) {
     return false;
   }
   if (relativeOwner_ == window) {
@@ -383,6 +383,28 @@ void Seat::releasePointer(std::vector<Delivery> &into) {
   if (relativeOwner_) {
     blockedCapture_ = relativeOwner_;
     setRelativePointer(relativeOwner_, false, into);
+  }
+}
+
+bool Seat::withholdPointer(std::vector<Delivery> &into) {
+  if (buttons_ || grabbed_ || drag_.source || relativeOwner_) {
+    return false;
+  }
+  withheld_ = true;
+  leave(into);
+  pointing_ = {};
+  return true;
+}
+
+void Seat::returnPointer(std::vector<Delivery> &into) {
+  if (!withheld_) {
+    return;
+  }
+  withheld_ = false;
+  suppressedButtons_ |= buttons_;
+  if (placed_ && !relativeOwner_) {
+    repoint();
+    enter(insideOf(x_, y_), into);
   }
 }
 

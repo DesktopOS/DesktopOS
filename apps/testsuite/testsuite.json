@@ -10,6 +10,7 @@
     "windows:automate",
     "windows:activate",
     "windows:clipboard",
+    "windows:screenshots",
     "audio",
     "media",
     "power",

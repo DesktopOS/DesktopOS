@@ -96,6 +96,12 @@ enum class Command {
 
   // Lock the session. See services/windows.md, The locked session.
   kLock,
+
+  // Tell the panel to take a screenshot of the screen, the focused window or what a person selects.
+  // See apps/shell/README.md#screenshots.
+  kScreenshotScreen,
+  kScreenshotWindow,
+  kScreenshotSelection,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any, with the
@@ -139,9 +145,9 @@ public:
   // A key pressed while Super is held is kept with its repeats and release, even if Super comes up
   // first, so no window sees half of a keystroke. A key held since before Super went down was seen
   // by its window and is released to it normally. A press or repeat of a bound key gives its
-  // command, except that the toggles, fullscreen, the launcher and the menu, and settings, which
-  // opens a window, answer only the press. Shift, Control and Alt count whether or not a window saw
-  // them go down.
+  // command, except that the toggles, fullscreen, the launcher and the menu, settings, which opens
+  // a window, and the screenshots answer only the press. Shift, Control and Alt count whether or
+  // not a window saw them go down.
   //
   // `captured` says the focused window has captured the keyboard. Then a Super press passes, and
   // so does a key pressed while a Super that passed is held, unless it is bound to
@@ -225,7 +231,9 @@ private:
   static bool isToggle(Command command) {
     return (command == Command::kFullScreen) || (command == Command::kLauncher) ||
            (command == Command::kClipboard) || (command == Command::kMenu) ||
-           (command == Command::kSettings) || (command == Command::kSelectAll);
+           (command == Command::kSettings) || (command == Command::kSelectAll) ||
+           (command == Command::kScreenshotScreen) || (command == Command::kScreenshotWindow) ||
+           (command == Command::kScreenshotSelection);
   }
 
   // Keeps `held` to the keys of `kind` that are down.

@@ -73,6 +73,7 @@ Shortcuts make() {
   shortcuts.bind(kLeft, Modifier::kShift | Modifier::kControl, Command::kCarryToPreviousWorkspace);
   shortcuts.bind(kLeft, Modifier::kAlt, Command::kWorkspaceToLeft);
   shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
+  shortcuts.bind(kTwo, Modifier::kAlt, Command::kScreenshotWindow);
   shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(kSpace, Modifier::kNone, Command::kLauncher);
   shortcuts.bind(kM, Modifier::kNone, Command::kMenu);
@@ -192,6 +193,16 @@ int main() {
     command("holding Super+Space does not close it again", shortcuts, kSpace, kRepeat,
             Command::kNone);
     command("Space release remains consumed", shortcuts, kSpace, kRelease, Command::kNone);
+  }
+  {
+    auto shortcuts = make();
+    shortcuts.take(kLeftSuper, kPress);
+    shortcuts.take(kAlt, kPress);
+    command("Super+Alt+2 takes a screenshot", shortcuts, kTwo, kPress, Command::kScreenshotWindow);
+    command("and only one while it is held", shortcuts, kTwo, kRepeat, Command::kNone);
+    command("and its release does nothing", shortcuts, kTwo, kRelease, Command::kNone);
+    shortcuts.take(kAlt, kRelease);
+    command("without Alt it shows a workspace", shortcuts, kTwo, kPress, Command::kShowWorkspace);
   }
   for (auto [code, wanted] :
        {std::pair{kM, Command::kMenu}, {kComma, Command::kSettings}, {kA, Command::kSelectAll}}) {

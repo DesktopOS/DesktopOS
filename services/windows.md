@@ -1026,6 +1026,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
+| Super+Alt+1, 2 or 3 | Take a screenshot of the screen, of the focused window, or of a selection; see [Screenshots](#screenshots) |
 | Super+L | Lock the session; see [The locked session](#the-locked-session) |
 | Super, held alone | Show the guide to the keys while it is held; see [The guide to the keys](#the-guide-to-the-keys) |
 
@@ -2228,7 +2229,9 @@ Super+Shift+V is the panel's as well: `clipboard`, which opens the launcher at i
 A Super key held alone is the panel's too: `guide` asks it to show
 [the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it. So is Super+J, `hints`,
 which asks it to label the focused window's controls for activation by typing, or take the labels
-away ([keyboard hints](../apps/shell/README.md#keyboard-hints)).
+away ([keyboard hints](../apps/shell/README.md#keyboard-hints)). Super+Alt+1, 2 and 3 are
+`screenshotScreen`, `screenshotWindow` and `screenshotSelection`, for which it takes a
+[screenshot](#screenshots).
 
 ### Cursors
 
@@ -2285,8 +2288,8 @@ these at every leaf, and the compositor draws a frame around the one shown.
 [desktop shell](../apps/shell/README.md#compositor-integration) owns, one on every output in use.
 `createWindow` names the output, and a panel is shown while its output is in use. Panel input
 is client input even along its top edge. A second request for one output's is refused. Each
-panel's workspace targets are its own, the panel events (Super+Space, Super held alone, Super+J)
-go to the current output's, and a HUD surface is the panel's of the output it opens on and
+panel's workspace targets are its own, the [panel events](#panel-events) go to the current
+output's, and a HUD surface is the panel's of the output it opens on and
 closes with it.
 
 **overlay** is an undecorated surface outside the layout. A client creates an
@@ -2501,6 +2504,46 @@ comes back. There is one at a time; a new one replaces it, and an empty rectangl
 going, or the connection that asked for it closing takes it away. The suite's `useAutomation`
 checks these calls; how the highlight looks is checked by eye.
 
+## Screenshots
+
+`Compositor.screenshot` answers with a picture of what the screen shows, for a program given
+`windows:screenshots`, which only the Shell is and no bundle may be. The
+[Shell](../apps/shell/README.md#screenshots) asks for one when it hears Super+Alt+1, 2 or 3, and
+saves it. The call says what the picture is of:
+
+- **The screen** is the whole of the current output.
+- **The window** is the one whose frame is active, so the window a focused popup or menu belongs to,
+  or the [current window](#the-current-window) while the panel or the launcher has focus. It comes
+  with its frame and what it has open: dialogs, popups and menus. The picture is as large as they
+  reach on its output, shows them whatever covers them, and is clear around them, without shadows.
+- **A selection** is a rectangle of one output that a person draws with the pointer, and the call
+  waits for it. The screen goes on changing beneath a shade that leaves out what is selected, the
+  cursor is a crosshair, and no window hears the pointer (`Seat::withholdPointer`). Dragging with
+  the left button selects, as far as the edges of the output it was pressed on
+  ([selection.h](compositor/selection.h), tested on the build machine), and letting go takes the
+  picture. Escape, another button, or letting go where it was pressed cancels it, failing the call
+  with `kInterrupted`. So does anything that would leave the wrong thing selected, or keep the
+  screen from being pictured: a change to the outputs, the session locking, the screen going dark,
+  or a trusted window opening. A selection ends a window's [pointer
+  capture](#relative-pointer-capture), and cannot start while a button is held.
+
+No picture has the cursor, notifications, the guide to the keys, keyboard hints, a drag's icon, or
+what the compositor itself draws over the windows, and a window on its way out is not in one. Every
+pixel is opaque but around a window. There is no picture of a locked session, of a
+[trusted window](#the-trusted-path) or of anything while one is open, or of a dark output:
+`kNotReady`.
+
+The pixels are in the space the output [prefers](#window-colors), which the answer describes, so a
+wide display's colors are kept and [night light](color-proposal.md#night-light) is not in them. They are drawn
+for the picture rather than read back from the display, by `Scene::paintStill`: on the CPU into the
+answer's memory, or on the GPU into an image then copied there, which the compositor waits for. The
+memory is charged to the caller.
+
+The suite's `useScreenshots` checks the pictures of the screen and of a window, who may take one, one
+selection at a time, and that a trusted window ends a selection and allows no picture. What is in a
+picture and how a selection is drawn are tested on the build machine by `compositing`, and the
+pointer being withheld by `input routing`.
+
 ## The guide to the keys
 
 Holding a Super key alone asks for a guide to the keys that apply: those of the focused window's
@@ -2581,8 +2624,9 @@ open at a time; a second is `kBusy`.
 - **Focus goes back** when it closes to the window that had it, as an interactive HUD surface's
   does.
 
-There is no screen capture or synthesized input, which the trusted path would also have to keep from
-it, and a trusted window cannot offer its controls to [automation](#automation). The suite's `useTrusted` checks the refusals, placement, modality and focus.
+No [screenshot](#screenshots) is taken while one is open, and it cannot offer its controls to
+[automation](#automation). There is no synthesized input, which would also have to be kept from it.
+The suite's `useTrusted` checks the refusals, placement, modality and focus.
 
 ## The locked session
 
@@ -2614,8 +2658,8 @@ does next.
 
 The compositor's rules have host tests: `compositing` (the Scene), `window
 placement`, `floating windows`, `workspaces`, `window frames`, `input routing` (the Seat),
-`idle blanking`, `touchpad gestures`, `GPU pass pacing`, `display cursor`, `brightness` and
-`window shortcuts`,
+`idle blanking`, `touchpad gestures`, `GPU pass pacing`, `display cursor`, `brightness`,
+`window shortcuts` and `screenshot selection`,
 run with `meson test -C build/aarch64 <name> --print-errorlogs`. The Scene's tests compare
 scaled partial composition, with padded strides, against full redraws, and incremental effect
 damage against full redraws at scales 120, 180 and 240: screen-edge shadows, window fades,

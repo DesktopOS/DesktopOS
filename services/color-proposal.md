@@ -301,7 +301,8 @@ Display P3 numbers; and the golden images were unchanged with neither.
   preferred space, in eight bits or ten. Since DCN's blocks are per pipe, the plane could later
   convert any description they can express (degamma by ROM or table, the matrix, the same regamma),
   programmed with the flip that shows it.
-- **Screen capture,** which does not exist, would tag what it captures with the composition space.
+- **Screenshots** ([windows.md](windows.md#screenshots)) are drawn in the space the output prefers
+  and say which it is (built).
 
 ## Windows
 
@@ -434,10 +435,10 @@ converted by the compositor wherever the composition space is wide.
   exactly, so a phone's Display P3 photograph keeps its colors.
 - **Gaps in the decoders.** The PNG decoder, over libpng, does not read `cICP`. A JPEG that marks
   Adobe RGB only in its EXIF interoperability index is read as sRGB.
-- **Writing.** Skia is built without encoders, and nothing in the system writes pictures. Whatever
-  first does, a screen capture or a picture copied to the clipboard, embeds its description: PNG's
-  `cICP` for a named one, an ICC profile otherwise, which Skia's `SkWriteICCProfile` writes once
-  its source is built.
+- **Writing.** The Shell saves screenshots as PNG with Skia's encoder, which embeds the picture's
+  space as an ICC profile, or as an `sRGB` chunk for sRGB (built;
+  [screenshots](../apps/shell/README.md#screenshots)). It writes no `cICP`. A picture copied to the
+  clipboard would embed its description too.
 - **Thumbnails** are not cached anywhere yet; a cache would keep each with its description.
 
 ## Gamut
@@ -503,8 +504,7 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 - **Links in 10 bits** and the explicit full range of [The display engine](#the-display-engine).
 
 Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their
-matrix, range and chroma siting into the window protocol; HDR; tagging screen captures and copied
-pictures.
+matrix, range and chroma siting into the window protocol; HDR; tagging copied pictures.
 
 ## Decisions
 

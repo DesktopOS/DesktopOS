@@ -148,6 +148,12 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::CLIPBOARD_CHANGED;
     case desktop::compositor::Input::kClipboard:
       return ::InputKind::CLIPBOARD;
+    case desktop::compositor::Input::kScreenshotScreen:
+      return ::InputKind::SCREENSHOT_SCREEN;
+    case desktop::compositor::Input::kScreenshotWindow:
+      return ::InputKind::SCREENSHOT_WINDOW;
+    case desktop::compositor::Input::kScreenshotSelection:
+      return ::InputKind::SCREENSHOT_SELECTION;
     }
 
     return ::InputKind::MOTION;
@@ -617,6 +623,39 @@ public:
     uint32_t refreshMillihertz = 0;
     uint32_t slowestRefreshMillihertz = 0;
   };
+
+  // What an output composing as `composition` says prefers, by name or chromaticities, with sRGB's
+  // curve.
+  static void describe(const Composition &composition, ::ColorDescription::Builder into) {
+    auto described = into.initDescribed();
+    if (composition.named) {
+      switch (*composition.named) {
+      case desktop::display::color::Named::kDisplayP3:
+        described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
+        break;
+      case desktop::display::color::Named::kAdobeRgb:
+        described.getPrimaries().setNamed(::ColorPrimaries::ADOBE_RGB);
+        break;
+      case desktop::display::color::Named::kBt2020:
+        described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
+        break;
+      default:
+        described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
+        break;
+      }
+    } else {
+      auto custom = described.getPrimaries().initCustom();
+      auto set = [](::Chromaticity::Builder point, desktop::display::color::Point at) {
+        point.setX(static_cast<float>(at.x));
+        point.setY(static_cast<float>(at.y));
+      };
+      set(custom.initRed(), composition.primaries.red);
+      set(custom.initGreen(), composition.primaries.green);
+      set(custom.initBlue(), composition.primaries.blue);
+      set(custom.initWhite(), composition.primaries.white);
+    }
+    described.getTransfer().setSrgb();
+  }
 
   // The window's output composes as `composition` says. A change of what it prefers or how fast it
   // refreshes is a new configuration, and a window drawing in the preferred space is drawn in the
@@ -2359,35 +2398,7 @@ private:
     context.results().setResized(bounds_.resized);
     context.results().setRefreshMillihertz(composition_.refreshMillihertz);
     context.results().setSlowestRefreshMillihertz(composition_.slowestRefreshMillihertz);
-    // What the output prefers, by name or chromaticities, with sRGB's curve.
-    auto described = context.results().initColor().initDescribed();
-    if (composition_.named) {
-      switch (*composition_.named) {
-      case desktop::display::color::Named::kDisplayP3:
-        described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
-        break;
-      case desktop::display::color::Named::kAdobeRgb:
-        described.getPrimaries().setNamed(::ColorPrimaries::ADOBE_RGB);
-        break;
-      case desktop::display::color::Named::kBt2020:
-        described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
-        break;
-      default:
-        described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
-        break;
-      }
-    } else {
-      auto custom = described.getPrimaries().initCustom();
-      auto set = [](::Chromaticity::Builder point, desktop::display::color::Point at) {
-        point.setX(static_cast<float>(at.x));
-        point.setY(static_cast<float>(at.y));
-      };
-      set(custom.initRed(), composition_.primaries.red);
-      set(custom.initGreen(), composition_.primaries.green);
-      set(custom.initBlue(), composition_.primaries.blue);
-      set(custom.initWhite(), composition_.primaries.white);
-    }
-    described.getTransfer().setSrgb();
+    describe(composition_, context.results().initColor());
     context.reply();
   }
 

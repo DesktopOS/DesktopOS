@@ -118,7 +118,7 @@ compositor uses that for its icons and cursor.
 
 Drawing goes through a Graphite `Recorder` and `SkSurfaces::RenderTarget`. `readPixels`
 inserts the recorder's work, reads a surface back and waits for the GPU; it exists for
-tests and measurement. The context is not thread-safe.
+screenshots, tests and measurement. The context is not thread-safe.
 
 Graphite renders into a target the driver may compress, as RADV compresses with DCC, except in a
 render pass with a draw that reads what is beneath it, such as a multiply blend, which reads the

@@ -156,6 +156,12 @@ enum class Input {
   // Sent to the panel only. Super+Shift+V asked for the launcher's Clipboard menu. See
   // apps/shell/launcher.md#the-clipboard-menu.
   kClipboard,
+
+  // Sent to the panel only. Super+Alt+1, 2 or 3 asked for a screenshot of the screen, of the
+  // focused window, or of what a person selects. See apps/shell/README.md#screenshots.
+  kScreenshotScreen,
+  kScreenshotWindow,
+  kScreenshotSelection,
 };
 
 // Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says

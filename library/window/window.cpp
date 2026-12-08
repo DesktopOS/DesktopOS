@@ -7,6 +7,7 @@
  *   Desktop Window Library
  **********************************************************/
 #include "buffer-state.h"
+#include "color.h"
 #include <algorithm>
 #include <base/channel.h>
 #include <base/files.h>
@@ -539,34 +540,6 @@ base::Async<Frame> Window::acquireAs(uint32_t width, uint32_t height,
     co_return Frame(buffer, configuration, 0);
   }
 }
-
-namespace {
-// The primaries of configure's `color`, which the compositor describes by name or chromaticities.
-display::color::Primaries primariesOf(::ColorDescription::Reader color) {
-  if (!color.isDescribed()) {
-    return display::color::kSrgb;
-  }
-  auto primaries = color.getDescribed().getPrimaries();
-  if (primaries.isCustom()) {
-    auto custom = primaries.getCustom();
-    auto point = [](::Chromaticity::Reader at) {
-      return display::color::Point{at.getX(), at.getY()};
-    };
-    return {point(custom.getRed()), point(custom.getGreen()), point(custom.getBlue()),
-            point(custom.getWhite())};
-  }
-  switch (primaries.getNamed()) {
-  case ::ColorPrimaries::DISPLAY_P3:
-    return display::color::kDisplayP3;
-  case ::ColorPrimaries::ADOBE_RGB:
-    return display::color::kAdobeRgb;
-  case ::ColorPrimaries::BT2020:
-    return display::color::kBt2020;
-  default:
-    return display::color::kSrgb;
-  }
-}
-} // namespace
 
 base::Async<bool> Window::configure(uint32_t since) {
   if (!valid()) {
@@ -1398,6 +1371,12 @@ Input kindOf(::InputKind kind) {
     return Input::kClipboardChanged;
   case ::InputKind::CLIPBOARD:
     return Input::kClipboard;
+  case ::InputKind::SCREENSHOT_SCREEN:
+    return Input::kScreenshotScreen;
+  case ::InputKind::SCREENSHOT_WINDOW:
+    return Input::kScreenshotWindow;
+  case ::InputKind::SCREENSHOT_SELECTION:
+    return Input::kScreenshotSelection;
   }
 
   return Input::kMotion;

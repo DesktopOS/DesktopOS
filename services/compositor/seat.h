@@ -89,6 +89,11 @@ enum class Input {
 
   // Sent to the panel only: Super+Shift+V asked for the launcher's Clipboard menu.
   kClipboard,
+
+  // Sent to the panel only: take a screenshot of the screen, the focused window or a selection.
+  kScreenshotScreen,
+  kScreenshotWindow,
+  kScreenshotSelection,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.
@@ -341,6 +346,14 @@ public:
   void releaseKeyboard(std::vector<Delivery> &into);
   uint32_t keyboardOwner() const { return keyboardOwner_; }
 
+  // Keeps the pointer from every window, as while a person draws a screenshot's selection: the
+  // content under it hears it leave, and until it is let go the cursor moves with nothing under it,
+  // so a press reaches no window and moves no focus. A button held as it is let go is not released
+  // to anyone. False, changing nothing, while a button is held, a drag is under way or a window has
+  // captured the pointer.
+  bool withholdPointer(std::vector<Delivery> &into);
+  void returnPointer(std::vector<Delivery> &into);
+
   // The cursor position in output pixels.
   int32_t x() const { return x_; }
   int32_t y() const { return y_; }
@@ -412,7 +425,8 @@ public:
   uint8_t dragAction() const { return drag_.accepted; }
 
 private:
-  // The window whose frame contains a point, or zero. Searches topmost first.
+  // The window whose frame contains a point, or zero, as it is everywhere while the pointer is
+  // withheld. Searches topmost first.
   uint32_t windowAt(int32_t x, int32_t y) const;
 
   // The window whose content contains a point, the only window that can deliver events to its
@@ -469,6 +483,7 @@ private:
   uint32_t blockedKeyboard_ = 0;
   uint32_t buttons_ = 0;
   uint32_t suppressedButtons_ = 0;
+  bool withheld_ = false;
   uint32_t over_ = 0;
   Pointing pointing_;
 

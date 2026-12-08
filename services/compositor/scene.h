@@ -210,9 +210,9 @@ public:
 
   // The buffer that alone makes up the whole output, if one does, and in `window` whose: a window's
   // drawn pixel for pixel over all of it, without chrome, opaque, fully faded in and neither dimmed
-  // nor emphasized, with nothing drawn over it (no other window, closing image, hint, drop outline
-  // or cursor) and nothing animating. Showing that buffer as it is shows what composite() would
-  // draw. Null for none.
+  // nor emphasized, with nothing drawn over it (no other window, closing image, hint, drop outline,
+  // selection or cursor) and nothing animating. Showing that buffer as it is shows what composite()
+  // would draw. Null for none.
   const Buffer *sole(uint32_t *window = nullptr) const;
 
   // Consumes the damage as composite() does, for a pass that shows sole()'s buffer instead.
@@ -236,6 +236,28 @@ public:
   // under the cursor. Empty removes it. See Compositor.highlight.
   void highlight(const Rectangle &area);
   const Rectangle &highlight() const { return highlight_; }
+
+  // While a person draws a screenshot's selection, the output is shaded but for `area`, in output
+  // pixels, which has a two-unit rule of the selection color around it; an empty one leaves it all
+  // shaded. Over everything else and under the cursor. stopSelecting() takes it away.
+  void select(const Rectangle &area);
+  void stopSelecting();
+
+  // What a screenshot shows; see services/windows.md, Screenshots.
+  struct Still {
+    // Windows left out of a picture of everything, or with `only`, the windows a picture is of,
+    // over nothing and without their shadows.
+    std::vector<uint32_t> windows;
+    bool only = false;
+  };
+
+  // Paints `area` of the output as `still` says, in output pixels: the live windows where they are
+  // placed, without closing images, a workspace slide, a hint, a highlight, a selection or the
+  // cursor. Leaves what `still` does not cover as it was. Does not consume damage.
+  void paintStill(SkCanvas &canvas, const Rectangle &area, const Still &still);
+
+  // The part of the output the frames of those of `windows` that are drawn lie within.
+  Rectangle extentOf(const std::vector<uint32_t> &windows) const;
 
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
   // point.
@@ -421,9 +443,11 @@ private:
   SkRegion hiding(const Window &window) const;
 
   // A missing stationary selector draws the whole stack. Workspace and global passes select
-  // their respective surfaces; only the workspace pass fills the uncovered background.
+  // their respective surfaces; only the workspace pass fills the uncovered background. A still
+  // selects the live windows it shows.
   void drawWindows(SkCanvas &canvas, const Rectangle &what,
-                   std::optional<bool> stationary = std::nullopt, bool background = true);
+                   std::optional<bool> stationary = std::nullopt, bool background = true,
+                   const Still *still = nullptr);
   void drawScene(SkCanvas &canvas, const Rectangle &what);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   // The wallpaper where it fits the output, otherwise the desktop color.
@@ -432,13 +456,18 @@ private:
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   // The window's buffer over its embedded surfaces, into `part` of its content.
   void drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part);
-  void drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what);
+  void drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what, bool shadow);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
   void drawHint(SkCanvas &canvas, const Rectangle &what);
   void advanceHint(uint64_t now);
   void finishTransitions();
   void drawEmphasis(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawOutline(SkCanvas &canvas, const Rectangle &area, float alpha);
+  void drawSelecting(SkCanvas &canvas, const Rectangle &what);
+  // The selection with the rule around it.
+  Rectangle ruled(const Rectangle &selection) const;
+  // Whether `still` shows the window.
+  static bool shows(const Still &still, const Window &window);
   void drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what);
   void prepareShadows();
   Rectangle footprint(const Window &window) const;
@@ -488,6 +517,9 @@ private:
 
   // What an inspector is pointing at; see highlight().
   Rectangle highlight_;
+
+  // A screenshot's selection, engaged while one is being drawn; see select().
+  std::optional<Rectangle> selecting_;
 
   // Where a dragged window would land, and the color it is shown in. See hint().
   Rectangle hint_;

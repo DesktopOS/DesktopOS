@@ -567,6 +567,23 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
   return failed ? nullptr : image;
 }
 
+bool GpuBackend::readStill(Scene &scene, const Rectangle &area, const Scene::Still &still,
+                           const SkPixmap &into) {
+  if (!display_ || area.empty()) {
+    return false;
+  }
+  auto &recorder = display_->recorder();
+  auto surface = SkSurfaces::RenderTarget(&recorder, into.info());
+  if (!surface) {
+    return false;
+  }
+  auto *canvas = surface->getCanvas();
+  canvas->clear(SK_ColorTRANSPARENT);
+  canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
+  scene.paintStill(*canvas, area, still);
+  return device_->context().readPixels(recorder, *surface, into);
+}
+
 bool GpuBackend::start(desktop::base::Executor &executor) {
   executor_ = &executor;
   started_ = pthread_create(&thread_, nullptr, &GpuBackend::wait, this) == 0;

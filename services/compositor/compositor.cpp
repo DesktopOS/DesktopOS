@@ -30,6 +30,7 @@
 #include "recovery.h"
 #include "scene.h"
 #include "seat.h"
+#include "selection.h"
 #include "shortcuts.h"
 #include "trusted.h"
 #include "wallpaper.h"
@@ -783,6 +784,9 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::RIGHT), Modifier::kAlt, Command::kWorkspaceToRight);
   shortcuts.bind(code(::Key::UP), Modifier::kAlt, Command::kWorkspaceToUp);
   shortcuts.bind(code(::Key::DOWN), Modifier::kAlt, Command::kWorkspaceToDown);
+  shortcuts.bind(code(::Key::DIGIT1), Modifier::kAlt, Command::kScreenshotScreen);
+  shortcuts.bind(code(::Key::DIGIT2), Modifier::kAlt, Command::kScreenshotWindow);
+  shortcuts.bind(code(::Key::DIGIT3), Modifier::kAlt, Command::kScreenshotSelection);
   return shortcuts;
 }
 
@@ -890,11 +894,14 @@ constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kNextTab, "Next or previous tab", "Page Down, Up"},
     {desktop::compositor::Command::kShowWorkspace, "Show a workspace", "1\u20139"},
     {desktop::compositor::Command::kSendToWorkspace, "Send the window there", "1\u20139"},
-    {desktop::compositor::Command::kNextWorkspace, "Next or previous workspace", "Right, Left"},
+    {desktop::compositor::Command::kNextWorkspace, "Workspace beside", "Right, Left"},
     {desktop::compositor::Command::kCarryToNextWorkspace, "Carry the window", "Right, Left"},
     {desktop::compositor::Command::kNewWorkspace, "New workspace"},
     {desktop::compositor::Command::kDeleteWorkspace, "Delete the workspace"},
-    {desktop::compositor::Command::kWorkspaceToLeft, "Move the workspace to a display", "Arrows"},
+    {desktop::compositor::Command::kWorkspaceToLeft, "Move the workspace", "Arrows"},
+    {desktop::compositor::Command::kScreenshotScreen, "Screenshot of the screen"},
+    {desktop::compositor::Command::kScreenshotWindow, "Screenshot of the window"},
+    {desktop::compositor::Command::kScreenshotSelection, "Screenshot of a selection"},
     {desktop::compositor::Command::kReleaseCapture, "Release keyboard capture"},
     {desktop::compositor::Command::kLock, "Lock the screen"},
 };
@@ -1415,6 +1422,11 @@ public:
   // Highlights a rectangle of `window`'s content in its logical units for `caller`, or takes the
   // highlight away for an empty one; false for a window not listed. See Compositor.highlight.
   bool highlight(uint32_t window, Rectangle area, const desktop::base::rpc::Server &caller);
+
+  // Answers `context` with the picture it asks for, held in memory charged to `payer`, or fails it:
+  // at once, or for a selection once a person has drawn it or will not. See Compositor.screenshot
+  // and services/windows.md, Screenshots.
+  void screenshot(desktop::rpc::Compositor::ScreenshotContext context, Payer payer);
 
   Rectangle hold(uint32_t key, int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
@@ -2691,6 +2703,40 @@ private:
   std::optional<Highlight> highlight_;
   void placeHighlight();
 
+  // The screenshot whose selection a person is drawing, if one is. The pointer is withheld from
+  // every window meanwhile (Seat::withholdPointer), and each output in use is shaded but for what
+  // is selected (Scene::select).
+  struct Selecting {
+    desktop::rpc::Compositor::ScreenshotContext context;
+    Payer payer;
+    desktop::compositor::Selection selection;
+  };
+  std::optional<Selecting> selecting_;
+
+  // Starts drawing one; follows the pointer, now that the seat has its report, with the button it
+  // carried, if any; and ends it, giving back the pointer and taking the shade away.
+  // cancelSelecting fails its call too, for anything that keeps it from being finished, and does
+  // nothing when none is being drawn.
+  void startSelecting(desktop::rpc::Compositor::ScreenshotContext context, Payer payer);
+  void followSelecting(uint16_t button, uint8_t action);
+  std::optional<Selecting> stopSelecting();
+  void cancelSelecting();
+
+  // Why `output` cannot be pictured now, or kSuccess.
+  desktop::SystemCallError unpicturable(const Output &output) const;
+
+  // The window a screenshot of the window is of, or zero; those it shows with it; and what a
+  // screenshot of the screen leaves out, besides the cursor: what the desktop shows unasked over
+  // everything, such as notifications and the guide to the keys, and a drag's icon.
+  uint32_t pictured();
+  std::vector<uint32_t> picturedWith(uint32_t window);
+  std::vector<uint32_t> unpictured() const;
+
+  // Draws `area` of `output` as `still` says into new memory charged to `payer`, in the space the
+  // output prefers, so night light does not warm it, and answers `context` with it.
+  void takePicture(desktop::rpc::Compositor::ScreenshotContext &context, const Payer &payer,
+                   Output &output, const Rectangle &area, const Scene::Still &still);
+
   // The window whose menu the last press took focus from, or zero, so Compositor.currentMenu from
   // the panel control pressed closes the menu rather than opening it again.
   uint32_t menuDismissed_ = 0;
@@ -3245,9 +3291,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     return {};
   }
 
-  // Nothing is dragged while the system asks the person something.
+  // Nothing is dragged or selected while the system asks the person something.
   if (trusted) {
     cancelDrag();
+    cancelSelecting();
   }
 
   // Bounded so a client cannot fill the screen with overlays. A menu with a few submenus beside the
@@ -4578,6 +4625,10 @@ void Screen::recursor() {
     name = {};
     picture.reset();
   }
+  if (selecting_) {
+    name = desktop::icons::cursors::kCrosshair;
+    picture.reset();
+  }
 
   // A drag shows what dropping it where it is would do.
   if (seat_.dragSource()) {
@@ -4829,6 +4880,18 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   auto gesture = seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal,
                                deliveries, scrollPhase);
 
+  // While a selection is drawn, the pointer is its alone.
+  if (selecting_) {
+    deliver(deliveries);
+    followSelecting(button, action);
+    recursor();
+    if (seat_.placed()) {
+      placeCursor();
+      cursorChanged(false);
+    }
+    return;
+  }
+
   // A drag that carried a window, released over nothing that took it, leaves where it was for a
   // window of its program to go, which its source hears with the end.
   if (gesture.dragEnded && dragCarries_ && !gesture.dropTarget) {
@@ -5067,10 +5130,14 @@ void Screen::key(uint16_t code, uint8_t action) {
     return;
   }
 
-  // Escape ends a drag without a drop, and goes no further. Its release does, so a window that saw
-  // it pressed before the drag sees it let go.
+  // Escape ends a drag without a drop, or a screenshot's selection without a picture, and goes no
+  // further. Its release does, so a window that saw it pressed before sees it let go.
   if (seat_.dragSource() && code == static_cast<uint16_t>(::Key::ESCAPE) && down) {
     cancelDrag();
+    return;
+  }
+  if (selecting_ && code == static_cast<uint16_t>(::Key::ESCAPE) && down) {
+    cancelSelecting();
     return;
   }
 
@@ -5246,6 +5313,18 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kHints:
     tellPanel(desktop::compositor::Input::kHints);
+    return;
+
+  case Command::kScreenshotScreen:
+    tellPanel(desktop::compositor::Input::kScreenshotScreen);
+    return;
+
+  case Command::kScreenshotWindow:
+    tellPanel(desktop::compositor::Input::kScreenshotWindow);
+    return;
+
+  case Command::kScreenshotSelection:
+    tellPanel(desktop::compositor::Input::kScreenshotSelection);
     return;
 
   // To the window whose caption is active: a popup's owner, so Super+M closes the menu it shows.
@@ -6288,6 +6367,255 @@ desktop::base::Task Screen::watchGuide() {
   guideWatching_ = false;
 }
 
+void Screen::screenshot(desktop::rpc::Compositor::ScreenshotContext context, Payer payer) {
+  auto subject = context.params().getSubject();
+  if (subject == ::ScreenshotSubject::SELECTION) {
+    startSelecting(std::move(context), std::move(payer));
+    return;
+  }
+
+  Scene::Still still;
+  auto key = workspaces_.current();
+  Rectangle area;
+  if (subject == ::ScreenshotSubject::WINDOW) {
+    auto window = pictured();
+    if (window) {
+      key = outputOf(window);
+      still = {picturedWith(window), true};
+      area = outputAt(key).scene.extentOf(still.windows);
+    }
+  } else if (subject == ::ScreenshotSubject::SCREEN) {
+    still = {unpictured(), false};
+    const auto &size = outputAt(key).scene.output();
+    area = {0, 0, size.width, size.height};
+  } else {
+    context.fail(desktop::SystemCallError::kInvalid);
+    return;
+  }
+
+  auto &output = outputAt(key);
+  if (auto why = unpicturable(output); why != desktop::SystemCallError::kSuccess) {
+    context.fail(why);
+    return;
+  }
+  if (area.empty()) {
+    context.fail(desktop::SystemCallError::kNotFound);
+    return;
+  }
+  takePicture(context, payer, output, area, still);
+}
+
+desktop::SystemCallError Screen::unpicturable(const Output &output) const {
+  // A picture of what the system asks on the trusted path would let it be imitated, and may show
+  // what is typed there.
+  if (locked_ || trusted_ || idle_.blank() || output.dark || !inUse(keyOf(output))) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  return desktop::SystemCallError::kSuccess;
+}
+
+uint32_t Screen::pictured() {
+  auto window = seat_.active();
+  if (!window || !workspaces_.holding(window)) {
+    noticeCurrent();
+    window = current_;
+  }
+  return window;
+}
+
+std::vector<uint32_t> Screen::picturedWith(uint32_t window) {
+  std::vector<uint32_t> found;
+  auto on = outputOf(window);
+  for (const auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    if (entry.placedOn == on && !entry.dragIcon && !entry.server->finished() &&
+        visible(identifier) && belongsTo(identifier, window)) {
+      found.push_back(identifier);
+    }
+  }
+  return found;
+}
+
+std::vector<uint32_t> Screen::unpictured() const {
+  std::vector<uint32_t> found;
+  for (const auto &entry : windows_) {
+    auto unasked = entry.hud && (entry.tooltip || entry.hudRequest.place ==
+                                                      desktop::compositor::HudPlace::kNotification);
+    if (unasked || entry.dragIcon) {
+      found.push_back(entry.service->identifier());
+    }
+  }
+  return found;
+}
+
+void Screen::takePicture(desktop::rpc::Compositor::ScreenshotContext &context, const Payer &payer,
+                         Output &output, const Rectangle &area, const Scene::Still &still) {
+  auto composition = compositionOf(output);
+  auto info =
+      SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
+                        kBGRA_8888_SkColorType, kPremul_SkAlphaType,
+                        composition.preferred ? composition.preferred : SkColorSpace::MakeSRGB());
+  auto stride = info.minRowBytes();
+  auto bytes = info.computeByteSize(stride);
+
+  desktop::base::Pageset pages;
+  desktop::base::Vmar mapping;
+  void *pixels = nullptr;
+  try {
+    pages = desktop::base::Pageset::create(bytes);
+    pages.alloc(0, bytes);
+    if (payer && payer->valid()) {
+      pages.chargeIfRunning(payer->handle());
+    }
+    mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, bytes);
+    pixels =
+        reinterpret_cast<void *>(mapping.map(pages, bytes, desktop::MemoryPermissions::kReadWrite,
+                                             desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+  } catch (const std::exception &thrown) {
+    desktop::base::logWarning("A screenshot of %zu bytes could not be held: %s.", bytes,
+                              thrown.what());
+  }
+  if (!pixels) {
+    context.fail(desktop::SystemCallError::kNoMemory);
+    return;
+  }
+
+  SkPixmap into(info, pixels, stride);
+  auto drawn = false;
+  if (onGpu(output)) {
+    // A mirror a queued present may still sample is as its last pass drew it.
+    if (output.presentsQueued.empty()) {
+      refreshMirrors(output);
+    }
+    drawn = output.gpu->readStill(output.scene, area, still, into);
+    gpuWorked();
+  } else if (auto surface = SkSurfaces::WrapPixels(into)) {
+    // New pages are zero, which is clear.
+    auto *canvas = surface->getCanvas();
+    canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
+    output.scene.paintStill(*canvas, area, still);
+    drawn = true;
+  }
+  if (!drawn) {
+    desktop::base::logWarning("A screenshot could not be drawn.");
+    context.fail(desktop::SystemCallError::kUnexpected);
+    return;
+  }
+
+  auto results = context.results();
+  results.setWidth(area.width);
+  results.setHeight(area.height);
+  results.setStride(static_cast<uint32_t>(stride));
+  WindowService::describe(composition, results.initColor());
+  context.handles.pages = std::move(pages);
+  context.reply();
+}
+
+void Screen::startSelecting(desktop::rpc::Compositor::ScreenshotContext context, Payer payer) {
+  if (selecting_) {
+    context.fail(desktop::SystemCallError::kBusy);
+    return;
+  }
+  if (auto why = unpicturable(outputAt(workspaces_.current()));
+      why != desktop::SystemCallError::kSuccess) {
+    context.fail(why);
+    return;
+  }
+
+  // A window that captured the pointer gives it up, as Super+Escape has it do, so there is a cursor
+  // to select with.
+  std::vector<Delivery> deliveries;
+  seat_.releasePointer(deliveries);
+  auto withheld = seat_.withholdPointer(deliveries);
+  deliver(deliveries);
+  if (!withheld) {
+    recursor();
+    context.fail(desktop::SystemCallError::kNotReady);
+    return;
+  }
+  selecting_.emplace(Selecting{std::move(context), std::move(payer), {}});
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    if (inUse(key)) {
+      outputAt(key).scene.select({});
+    }
+  }
+  recursor();
+  if (seat_.placed()) {
+    placeCursor();
+    cursorChanged(false);
+  }
+  wake();
+}
+
+void Screen::followSelecting(uint16_t button, uint8_t action) {
+  // Nobody is left to take the picture, or another button says not to.
+  const auto *caller = selecting_->context.replyTarget().server;
+  auto pressed = button && action == static_cast<uint8_t>(::ButtonAction::PRESS);
+  auto left = button == static_cast<uint16_t>(::Button::LEFT);
+  if (!caller || caller->finished() || (pressed && !left)) {
+    cancelSelecting();
+    return;
+  }
+
+  // The cursor's place in an output's own pixels, as placeCursor() draws it.
+  auto &selection = selecting_->selection;
+  auto at = [this](const Output &output) {
+    return std::pair(toOwn(output, seat_.x() - static_cast<int32_t>(output.x)),
+                     toOwn(output, seat_.y() - static_cast<int32_t>(output.y)));
+  };
+  if (pressed) {
+    auto key = outputUnder(seat_.x(), seat_.y());
+    const auto &size = outputAt(key).scene.output();
+    auto [x, y] = at(outputAt(key));
+    selection.press(key, size.width, size.height, x, y);
+    return;
+  }
+  if (!selection.pressed()) {
+    return;
+  }
+  auto key = selection.output();
+  auto &output = outputAt(key);
+  auto [x, y] = at(output);
+  if (selection.move(x, y)) {
+    output.scene.select(selection.area());
+    wake(output);
+  }
+  if (!button || !left) {
+    return;
+  }
+
+  // Let go, where it was pressed for a person who thought better of it.
+  auto area = selection.area();
+  if (area.empty()) {
+    cancelSelecting();
+    return;
+  }
+  auto finished = stopSelecting();
+  takePicture(finished->context, finished->payer, output, area, {unpictured(), false});
+}
+
+std::optional<Screen::Selecting> Screen::stopSelecting() {
+  auto stopped = std::exchange(selecting_, std::nullopt);
+  if (!stopped) {
+    return stopped;
+  }
+  for (auto &output : outputs_) {
+    output->scene.stopSelecting();
+  }
+  std::vector<Delivery> deliveries;
+  seat_.returnPointer(deliveries);
+  deliver(deliveries);
+  recursor();
+  wake();
+  return stopped;
+}
+
+void Screen::cancelSelecting() {
+  if (auto stopped = stopSelecting()) {
+    stopped->context.fail(desktop::SystemCallError::kInterrupted);
+  }
+}
+
 void Screen::desktopKeys(::Compositor::DesktopKeysResults::Builder results) const {
   using desktop::compositor::Modifier;
   std::vector<std::pair<std::string, const char *>> keys;
@@ -6301,6 +6629,9 @@ void Screen::desktopKeys(::Compositor::DesktopKeysResults::Builder results) cons
     std::string written = "Super";
     if (found->modifiers & Modifier::kControl) {
       written += "+Ctrl";
+    }
+    if (found->modifiers & Modifier::kAlt) {
+      written += "+Alt";
     }
     if (found->modifiers & Modifier::kShift) {
       written += "+Shift";
@@ -7830,6 +8161,8 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
 // the set of displays put it, in the pixels the outputs share. One placed nowhere, as a display not
 // seen with these before, goes to the right of the others, its top level with theirs.
 void Screen::arrangeOutputs() {
+  // What was being selected may be on an output that went, or of another size now.
+  cancelSelecting();
   namespace arrangement = desktop::compositor::arrangement;
   std::vector<uint32_t> keys;
   if (primaryKey() < outputs_.size() && inUse(primaryKey())) {
@@ -8973,6 +9306,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
     highlight_.reset();
     placeHighlight();
   }
+  if (selecting_ && selecting_->context.replyTarget().server == &caller) {
+    (void)stopSelecting();
+  }
 }
 
 // This thread in the interactive latency class for as long as it lives, and back in the normal
@@ -9658,6 +9994,7 @@ desktop::base::Task Screen::watchIdle() {
 }
 
 void Screen::darken() {
+  cancelSelecting();
   // Pointer capture hides the cursor, which the press that lights the screen would need; keyboard
   // capture costs nothing while the screen is dark, so it stays.
   {
@@ -9951,8 +10288,10 @@ void Screen::lockSession() {
     clipboardChanged();
   }
 
-  // Nothing is dragged or captured across the lock: every window but the lock screen goes.
+  // Nothing is dragged, captured or selected across the lock: every window but the lock screen
+  // goes.
   cancelDrag();
+  cancelSelecting();
   std::vector<Delivery> deliveries;
   seat_.releasePointer(deliveries);
   seat_.releaseKeyboard(deliveries);
@@ -10143,13 +10482,13 @@ public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
-                    std::vector<uint64_t> launchers, bool clipboard)
+                    std::vector<uint64_t> launchers, bool clipboard, bool screenshots)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
-        activate_(activate), lock_(lock), clipboard_(clipboard) {
+        activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -10622,6 +10961,18 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled screenshot(ScreenshotContext context) override {
+    if (!screenshots_) {
+      desktop::base::logWarning("%s may not take screenshots: it was not given "
+                                "windows:screenshots.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.screenshot(std::move(context), payer_);
+    co_return;
+  }
+
   desktop::base::rpc::Handled automate(AutomateContext context) override {
     if (!automating(context, "reach a window's controls")) {
       co_return;
@@ -10701,10 +11052,8 @@ private:
     return false;
   }
 
-  // Whether this connection may list the windows and reach their controls, failing the call with
-  // kAccessDenied and saying what it lacks if not.
   // Whether this connection may read and change the clipboard's history, failing the call with
-  // kAccessDenied if not.
+  // kAccessDenied and saying what it lacks if not.
   template <typename Context> bool historian(Context &context, const char *what) {
     if (clipboard_) {
       return true;
@@ -10715,6 +11064,8 @@ private:
     return false;
   }
 
+  // Whether this connection may list the windows and reach their controls, failing the call with
+  // kAccessDenied and saying what it lacks if not.
   template <typename Context> bool automating(Context &context, const char *what) {
     if (automate_) {
       return true;
@@ -10752,6 +11103,9 @@ private:
 
   // `windows:clipboard`: the clipboard's history.
   bool clipboard_ = false;
+
+  // `windows:screenshots`: pictures of what the screen shows.
+  bool screenshots_ = false;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -10831,6 +11185,8 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "lock"; });
     auto clipboard =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "clipboard"; });
+    auto screenshots = std::any_of(scopes.begin(), scopes.end(),
+                                   [](auto scope) { return scope == "screenshots"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -10840,7 +11196,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard);
+        std::move(launchers), clipboard, screenshots);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

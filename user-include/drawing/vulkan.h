@@ -112,8 +112,8 @@ public:
   const std::string &deviceName() const;
 
   // Runs everything recorded on `recorder`, then copies the surface into `into`, which must match
-  // its dimensions, waiting for the GPU to finish. For tests and measurements: a synchronous
-  // readback is not a presentation path.
+  // its dimensions, waiting for the GPU to finish. For screenshots, tests and measurements: a
+  // synchronous readback is not a presentation path.
   bool readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface, const SkPixmap &into);
 
   // An image of `holds` another process can map and write while Graphite samples it, wrapped for

@@ -108,6 +108,12 @@ const char *nameOf(Input kind) {
     return "clipboardChanged";
   case Input::kClipboard:
     return "clipboard";
+  case Input::kScreenshotScreen:
+    return "screenshotScreen";
+  case Input::kScreenshotWindow:
+    return "screenshotWindow";
+  case Input::kScreenshotSelection:
+    return "screenshotSelection";
   }
 
   return "?";
@@ -1379,6 +1385,45 @@ int main() {
     check("relative capture waits for the drag", !seat.setRelativePointer(1, true, out));
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
     checkValue("and the drag ends with the release", seat.dragSource(), 0);
+  }
+
+  // The pointer withheld, as while a screenshot's selection is drawn: it moves, over nothing.
+  {
+    desktop::compositor::Seat seat;
+    std::vector<Delivery> out;
+    seat.attach(400, 300, 120);
+    seat.axes(true, 400, 300);
+    desktop::compositor::Placement left{1, {0, 0, 200, 300}, {0, 0, 200, 300}};
+    desktop::compositor::Placement right{2, {200, 0, 200, 300}, {200, 0, 200, 300}};
+    seat.place({left, right}, out);
+    seat.focusOn(1, out);
+    seat.pointer(kAbsolute, 20, 40, 0, 0, 0, 0, out);
+    out.clear();
+
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    check("a held button keeps the pointer where it is", !seat.withholdPointer(out));
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    out.clear();
+
+    check("the pointer is withheld", seat.withholdPointer(out));
+    checkDelivery("the content under it hears it leave", out, 0, 1, Input::kLeave);
+    out.clear();
+    seat.pointer(kAbsolute, 300, 50, 0, 0, 0, 0, out);
+    auto gesture = seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    seat.pointer(kAbsolute, 320, 60, 0, 0, 120, 0, out);
+    seat.place({left, right}, out);
+    check("nothing else reaches a window", out.empty() && !gesture.window && !gesture.pressed);
+    checkValue("the cursor moves", seat.x(), 320);
+    checkValue("the focus stays", seat.focus(), 1);
+    check("and no window captures the pointer", !seat.setRelativePointer(1, true, out));
+
+    seat.returnPointer(out);
+    checkDelivery("let go, it enters what is under it", out, 0, 2, Input::kEnter);
+    out.clear();
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("which does not see the held button come up", out.empty());
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    checkValue("the next press is its own", seat.focus(), 2);
   }
 
   // What Shift and Control leave of a drag's actions.

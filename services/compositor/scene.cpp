@@ -34,6 +34,10 @@ constexpr SkColor kCursorShadowColor = 0x73000000;
 // The shade a trusted window casts across the whole output, which no client's window can draw.
 constexpr SkColor kTrustedShade = 0x80000000;
 
+// What is outside the selection while one is drawn for a screenshot: light enough to see what to
+// select.
+constexpr SkColor kSelectingShade = 0x50000000;
+
 float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) {
   if (!start) {
     start = now;
@@ -970,6 +974,85 @@ void Scene::highlight(const Rectangle &area) {
   damage(highlight_);
 }
 
+Rectangle Scene::ruled(const Rectangle &selection) const {
+  if (selection.empty()) {
+    return {};
+  }
+  auto rule = std::max(1u, pixelsFor(2, output_.scale));
+  return {selection.x - static_cast<int32_t>(rule), selection.y - static_cast<int32_t>(rule),
+          selection.width + 2 * rule, selection.height + 2 * rule};
+}
+
+void Scene::select(const Rectangle &area) {
+  auto clipped = area.meet({0, 0, output_.width, output_.height});
+  if (selecting_ && *selecting_ == clipped) {
+    return;
+  }
+  if (selecting_) {
+    damage(ruled(*selecting_).join(ruled(clipped)));
+  } else {
+    damage(Rectangle{0, 0, output_.width, output_.height});
+  }
+  selecting_ = clipped;
+}
+
+void Scene::stopSelecting() {
+  if (selecting_) {
+    selecting_.reset();
+    damage(Rectangle{0, 0, output_.width, output_.height});
+  }
+}
+
+void Scene::drawSelecting(SkCanvas &canvas, const Rectangle &what) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(what));
+  if (!selecting_->empty()) {
+    // The selection itself is as it will be in the picture.
+    canvas.clipRect(drawing::rectangle(*selecting_), SkClipOp::kDifference);
+  }
+  SkPaint shade;
+  shade.setColor(kSelectingShade);
+  canvas.drawRect(drawing::rectangle(what), shade);
+  drawOutline(canvas, ruled(*selecting_), 1);
+}
+
+bool Scene::shows(const Still &still, const Window &window) {
+  return !window.closing && std::ranges::contains(still.windows, window.identifier) == still.only;
+}
+
+void Scene::paintStill(SkCanvas &canvas, const Rectangle &area, const Still &still) {
+  drawWindows(canvas, area, std::nullopt, !still.only, &still);
+
+  // The alpha an opaque buffer's pixels hold means nothing, and on the CPU it is copied with them.
+  // A picture keeps its alpha, as the screen does not, so it is set wherever something opaque is;
+  // adding opaque black changes nothing else.
+  SkRegion solid;
+  if (still.only) {
+    for (const auto &window : windows_) {
+      if (shows(still, window)) {
+        solid.op(hiding(window), SkRegion::kUnion_Op);
+      }
+    }
+    solid.op(irect(area), SkRegion::kIntersect_Op);
+  } else {
+    solid.setRect(irect(area));
+  }
+  SkPaint opaque;
+  opaque.setColor(SK_ColorBLACK);
+  opaque.setBlendMode(SkBlendMode::kPlus);
+  canvas.drawRegion(solid, opaque);
+}
+
+Rectangle Scene::extentOf(const std::vector<uint32_t> &windows) const {
+  Rectangle extent;
+  for (const auto &window : windows_) {
+    if (!window.closing && window.shown() && std::ranges::contains(windows, window.identifier)) {
+      extent = extent.join(window.frame);
+    }
+  }
+  return extent.meet({0, 0, output_.width, output_.height});
+}
+
 void Scene::drawEmphasis(SkCanvas &canvas, const Window &window, const Rectangle &what) {
   if (window.dim.value == 0 && window.attention.value == 0) {
     return;
@@ -1265,10 +1348,11 @@ SkRegion Scene::hiding(const Window &window) const {
 }
 
 void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<bool> stationary,
-                        bool paintBackground) {
-  auto selected = [stationary](const Window &window) {
-    return !stationary || window.stationary == *stationary;
+                        bool paintBackground, const Still *still) {
+  auto selected = [stationary, still](const Window &window) {
+    return (!still || shows(*still, window)) && (!stationary || window.stationary == *stationary);
   };
+  auto shadows = !still || !still->only;
   // The lowest window covering this entire rectangle hides everything below it, so drawing starts
   // there and the background is skipped.
   size_t from = 0;
@@ -1323,7 +1407,7 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
         auto *layer = surface->getCanvas();
         layer->clear(SK_ColorTRANSPARENT);
         layer->translate(-static_cast<float>(covered.x), -static_cast<float>(covered.y));
-        drawWindow(*layer, window, covered);
+        drawWindow(*layer, window, covered, shadows);
         if (auto image = surface->makeImageSnapshot()) {
           SkPaint paint;
           paint.setAlphaf(window.opacity.value);
@@ -1336,18 +1420,18 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
       auto bounds = drawing::rectangle(covered);
       canvas.saveLayerAlphaf(&bounds, window.opacity.value);
     }
-    drawWindow(canvas, window, what);
+    drawWindow(canvas, window, what, shadows);
   }
 }
 
-void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what) {
+void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what, bool cast) {
   auto area = window.frame;
   if (window.surface == Surface::kTrusted) {
     SkPaint shade;
     shade.setColor(kTrustedShade);
     canvas.drawRect(drawing::rectangle(what), shade);
   }
-  if (effects_ && window.castsShadow()) {
+  if (effects_ && cast && window.castsShadow()) {
     auto shadow = shadowBounds(area).meet(what);
     if (!shadow.empty()) {
       drawShadow(canvas, area, shadow);
@@ -1364,7 +1448,7 @@ void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &
 
 const Buffer *Scene::sole(uint32_t *identifier) const {
   if (animating() || workspaceImage_ || !hintDrawn_.empty() || !drop_.empty() ||
-      !highlight_.empty() || !cursor().empty()) {
+      !highlight_.empty() || selecting_ || !cursor().empty()) {
     return nullptr;
   }
 
@@ -1426,6 +1510,10 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
         canvas.drawRect(drawing::rectangle(highlight_), fill);
         drawOutline(canvas, highlight_, 1);
       }
+    }
+
+    if (selecting_) {
+      drawSelecting(canvas, what);
     }
 
     // Last, over everything. Any window redrawn under the arrow drew over it, so the arrow is

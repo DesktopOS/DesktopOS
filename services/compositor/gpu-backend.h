@@ -224,6 +224,13 @@ public:
   // set on recording/submission failure, which requires the usual CPU fallback.
   sk_sp<SkImage> snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed);
 
+  // Draws `area` of `scene` as `still` says, over nothing, and copies it into `into`, which has the
+  // area's size and says what space it is drawn in. Waits for the GPU, which finishes everything
+  // submitted before it too, so it is for a picture a person asked for and not for a pass. False if
+  // it could not be drawn or read.
+  bool readStill(Scene &scene, const Rectangle &area, const Scene::Still &still,
+                 const SkPixmap &into);
+
   // Starts the thread that waits for presents, which resumes the coroutine awaiting shown() on
   // `executor`.
   bool start(desktop::base::Executor &executor);

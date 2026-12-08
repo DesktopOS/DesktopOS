@@ -191,6 +191,13 @@ enum InputKind {
   # Sent to the panel only. Super+Shift+V was pressed: open the launcher at the clipboard's history.
   # See apps/shell/launcher.md#the-clipboard-menu.
   clipboard @33;
+
+  # Sent to the panel only. Super+Alt+1, 2 or 3 was pressed: take a screenshot of the screen, of the
+  # focused window, or of what a person selects, with Compositor.screenshot. See
+  # apps/shell/README.md#screenshots.
+  screenshotScreen @34;
+  screenshotWindow @35;
+  screenshotSelection @36;
 }
 
 # Where a scroll is in the gesture that made it, for `scroll` events.
@@ -769,7 +776,8 @@ struct WorkspaceTarget {
 # is what makes a trusted window, which only the Policy service is given, and `windows:automate`
 # what lists the windows and reaches their controls (windows and automate). `windows:activate`, which
 # only the Open service is given, lets a program bring one of its windows forward
-# (allowActivation). Who a caller is comes from its connection (Provider.connect), never from a
+# (allowActivation). `windows:screenshots`, which only the Shell is given, reads what the screen
+# shows (screenshot). Who a caller is comes from its connection (Provider.connect), never from a
 # message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
@@ -1055,6 +1063,35 @@ interface Compositor {
 
   # What the compositor holds in GPU memory, for measuring it; see services/windows.md, GPU memory.
   memory @37 () -> (memory :CompositorMemory);
+
+  # A picture of what the screen shows, without the cursor, as `subject` says. The pixels are
+  # `pages`, `height` rows of `stride` bytes, each pixel as argb8888 has it: every one opaque but in
+  # a picture of a window, which is clear where neither it nor what it opened is. They are in the
+  # space `color` describes, and charged to the connection's payer as a window's buffers are.
+  #
+  # Answers at once, except that `selection` waits for a person to draw a rectangle, and fails with
+  # kInterrupted if they do not. kNotReady while the session is locked, a trusted window is open, the
+  # output is dark, or, for a selection, a button is held; kBusy for a selection while another is
+  # being drawn; kNotFound for `window` with no window shown; kNoMemory when the picture cannot be
+  # held; kUnexpected when the GPU could not draw it; and kAccessDenied without
+  # `windows:screenshots`. See services/windows.md, Screenshots.
+  screenshot @38 (subject :ScreenshotSubject)
+      -> (pages :UInt32 $Rpc.handle(pageset), width :UInt32, height :UInt32, stride :UInt32,
+          color :ColorDescription);
+}
+
+# What Compositor.screenshot takes a picture of.
+enum ScreenshotSubject {
+  # The whole of the current output.
+  screen @0;
+
+  # The focused window with its frame, and its dialogs, popups and menus, wherever they reach on its
+  # output. While a popup or menu has focus, the window it belongs to, and while the panel or the
+  # launcher has, the current window (currentWindow).
+  window @1;
+
+  # A rectangle of one output, which a person draws with the pointer.
+  selection @2;
 }
 
 # One entry of the clipboard's history (Compositor.clipboardHistory).

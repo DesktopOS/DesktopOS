@@ -1201,6 +1201,19 @@ shortcuts_test = executable(
 )
 test('window shortcuts', shortcuts_test)
 
+# Drawing a screenshot's selection: the rectangle between a press and the pointer, on one output.
+selection_test = executable(
+  'selection-test',
+  files('compositor/selection_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+    '-I' + src_root / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('screenshot selection', selection_test)
+
 # The trusted path: which keys and buttons reach a trusted window, with the clock passed in.
 trusted_test = executable(
   'trusted-test',
