@@ -176,6 +176,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "boot-variables") {
+    right = desktop::SystemRights::kBootVariables;
+    return true;
+  }
+
   return false;
 }
 } // namespace

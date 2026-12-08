@@ -299,7 +299,7 @@ Only the PC suspends; the virt board's SMMUv3 keeps its state for as long as the
 - **The GPU's carve-out.** The integrated GPU reaches its firmware-reserved memory by its own path,
   not through the IOMMU, and AmdGpu holds `physical-memory` to map it, which lets it map, from the
   processor, any hole in the memory map, ACPI tables among them, though not RAM the kernel uses or
-  the firmware's runtime services, which a panic calls.
+  the firmware's [runtime services](boot.md#runtime-services), which the kernel calls.
 - **Units whose IVRS has IVMD entries**, which the kernel leaves as firmware left it, so every
   device behind them is untranslated. The laptop's IVRS has none.
 - **Before translation starts:** the firmware and the boot loader.

@@ -428,7 +428,8 @@ creation and whole-space I/O port grants each require their corresponding System
 right; the Device Manager holds the first three. Even with its right, a physical
 pageset may not cover RAM the kernel uses: memory its allocator manages, or what it
 reserved for itself at boot, such as its own image, the page database and the boot
-archive, or the firmware's runtime services, which a panic calls on the PC.
+archive, or the firmware's
+[runtime services](../kernel/boot.md#runtime-services), which the kernel calls on the PC.
 `pagesetCreatePhysical` refuses such a range with `kAccessDenied`. It accepts the
 other holes in the memory map, such as device registers and memory firmware keeps
 for itself, and RAM disks, the one part of RAM the kernel publishes as a device.

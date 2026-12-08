@@ -1481,10 +1481,10 @@ void describeMemory(BootInfo *info, const uint8_t *map, uint64_t mapSize, uint64
   }
 }
 
-// Lists the runtime services' memory for the kernel, which refuses physical pagesets over it: a
-// panic calls SetVariable with every address mapped, so a program that could change that code, or
-// the table that leads to it, could have the panic run its own. The kernel calls them only when the
-// list is whole and holds both; otherwise a panic keeps no text. Runs after ExitBootServices, like
+// Lists the runtime services' memory for the kernel, which refuses physical pagesets over it: the
+// kernel calls GetVariable and SetVariable with every address mapped, so a program that could
+// change that code, or the table that leads to it, could have the kernel run its own. It calls them
+// only when the list is whole and holds all three. Runs after ExitBootServices, like
 // describeMemory, and reads the table where the firmware left it, since the kernel never calls
 // SetVirtualAddressMap.
 void describeRuntime(BootInfo *info, const uint8_t *map, uint64_t mapSize,
@@ -1521,9 +1521,10 @@ void describeRuntime(BootInfo *info, const uint8_t *map, uint64_t mapSize,
   const auto *table = reinterpret_cast<const RuntimeServices *>(info->runtimeServices);
   info->runtimeContained = table && whole &&
                            listed(info->runtimeServices, sizeof(RuntimeServices)) &&
+                           listed(reinterpret_cast<uint64_t>(table->getVariable), 1) &&
                            listed(reinterpret_cast<uint64_t>(table->setVariable), 1);
   if (table && !info->runtimeContained) {
-    debug("boot: the runtime services are not all in their own memory; a panic keeps no text");
+    debug("boot: the runtime services are not all in their own memory, so the kernel calls none");
   }
 }
 

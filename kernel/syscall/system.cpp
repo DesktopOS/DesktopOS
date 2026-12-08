@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <kernel/boot.h>
+#include <kernel/boot_variables.h>
 
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
@@ -497,5 +498,77 @@ SystemCallError systemSuspendToIdle(SystemHandle system, const uint32_t *wakeLin
     space.copyIn(wake, &woke, sizeof(woke));
   }
   return result;
+}
+
+namespace {
+
+// Whether a call may reach a boot variable, and the variable is one.
+SystemCallError checkBootVariable(SystemHandle system, desktop::BootVariable variable,
+                                  uint32_t number) {
+  SystemRights rights;
+  if (!currentProcess()->handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kBootVariables)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  switch (variable) {
+  case desktop::BootVariable::kEntry:
+    return (number > 0xffff) ? SystemCallError::kInvalid : SystemCallError::kSuccess;
+  case desktop::BootVariable::kOrder:
+    return number ? SystemCallError::kInvalid : SystemCallError::kSuccess;
+  }
+  return SystemCallError::kInvalid;
+}
+} // namespace
+
+SystemCallError bootVariableRead(SystemHandle system, desktop::BootVariable variable,
+                                 uint32_t number, void *buffer, size_t size, size_t *actual) {
+  auto result = checkBootVariable(system, variable, number);
+  if (result != SystemCallError::kSuccess) {
+    return result;
+  }
+
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, actual)) {
+    return SystemCallError::kFault;
+  }
+
+  // The firmware writes to kernel memory, which a fault cannot interrupt.
+  std::vector<uint8_t> local(std::min(size, desktop::kMaxBootVariable));
+  size_t length = local.size();
+  result = machineBootVariableRead(variable, static_cast<uint16_t>(number), local.data(), length);
+  if ((result != SystemCallError::kSuccess) && (result != SystemCallError::kBufferTooSmall)) {
+    return result;
+  }
+
+  if (result == SystemCallError::kSuccess) {
+    space.copyIn(buffer, local.data(), length);
+  }
+  space.copyIn(actual, &length, sizeof(length));
+  return result;
+}
+
+SystemCallError bootVariableWrite(SystemHandle system, desktop::BootVariable variable,
+                                  uint32_t number, const void *buffer, size_t size) {
+  auto result = checkBootVariable(system, variable, number);
+  if (result != SystemCallError::kSuccess) {
+    return result;
+  }
+
+  if (size > desktop::kMaxBootVariable) {
+    return SystemCallError::kOutOfBounds;
+  }
+  if (!size && (variable == desktop::BootVariable::kOrder)) {
+    return SystemCallError::kInvalid;
+  }
+
+  std::vector<uint8_t> local(size);
+  if (!currentProcess()->addressSpace().copyOut(local.data(), buffer, size)) {
+    return SystemCallError::kFault;
+  }
+  return machineBootVariableWrite(variable, static_cast<uint16_t>(number), local.data(), size);
 }
 } // namespace desktop::kernel::syscall

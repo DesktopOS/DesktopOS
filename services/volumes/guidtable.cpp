@@ -242,53 +242,60 @@ bool parseGuid(std::string_view text, uint8_t into[16]) {
   return true;
 }
 
-bool encodeName(std::string_view name, uint8_t into[2 * kGptNameUnits]) {
-  memset(into, 0, 2 * kGptNameUnits);
-  if (!text::valid(name) || (name.find('\0') != std::string_view::npos)) {
+bool appendUtf16(std::string_view text, std::vector<uint8_t> &into) {
+  if (!text::valid(text) || (text.find('\0') != std::string_view::npos)) {
     return false;
   }
 
-  size_t units = 0;
   auto add = [&](uint32_t unit) {
-    if (units == kGptNameUnits) {
-      return false;
-    }
-    into[2 * units] = static_cast<uint8_t>(unit);
-    into[2 * units + 1] = static_cast<uint8_t>(unit >> 8);
-    ++units;
-    return true;
+    into.push_back(static_cast<uint8_t>(unit));
+    into.push_back(static_cast<uint8_t>(unit >> 8));
   };
-  for (size_t offset = 0; offset < name.size();) {
-    auto character = static_cast<uint32_t>(text::next(name, offset));
-    auto fits = (character < 0x10000) ? add(character)
-                                      : add(0xd800 + ((character - 0x10000) >> 10)) &&
-                                            add(0xdc00 + ((character - 0x10000) & 0x3ff));
-    if (!fits) {
-      return false;
+  for (size_t offset = 0; offset < text.size();) {
+    auto character = static_cast<uint32_t>(text::next(text, offset));
+    if (character < 0x10000) {
+      add(character);
+    } else {
+      add(0xd800 + ((character - 0x10000) >> 10));
+      add(0xdc00 + ((character - 0x10000) & 0x3ff));
     }
   }
   return true;
 }
 
-std::string decodeName(const uint8_t *from) {
+std::string utf16Text(const uint8_t *from, size_t units) {
   auto unit = [&](size_t at) -> uint32_t {
-    return (at < kGptNameUnits) ? from[2 * at] | static_cast<uint32_t>(from[2 * at + 1]) << 8 : 0;
+    return (at < units) ? from[2 * at] | static_cast<uint32_t>(from[2 * at + 1]) << 8 : 0;
   };
 
-  std::string name;
-  for (size_t at = 0; at < kGptNameUnits; ++at) {
+  std::string text;
+  for (size_t at = 0; at < units; ++at) {
     char32_t character = unit(at);
-    if (!character) {
-      break;
-    }
     if ((character >= 0xd800) && (character < 0xdc00) && (unit(at + 1) >= 0xdc00) &&
         (unit(at + 1) < 0xe000)) {
-      character = 0x10000 + ((character - 0xd800) << 10) + (unit(at + 1) - 0xdc00);
-      ++at;
+      character = 0x10000 + ((character - 0xd800) << 10) + (unit(++at) - 0xdc00);
     }
-    text::append(name, character);
+    text::append(text, character);
   }
-  return name;
+  return text;
+}
+
+bool encodeName(std::string_view name, uint8_t into[2 * kGptNameUnits]) {
+  memset(into, 0, 2 * kGptNameUnits);
+  std::vector<uint8_t> encoded;
+  if (!appendUtf16(name, encoded) || (encoded.size() > 2 * kGptNameUnits)) {
+    return false;
+  }
+  std::copy(encoded.begin(), encoded.end(), into);
+  return true;
+}
+
+std::string decodeName(const uint8_t *from) {
+  size_t units = 0;
+  while ((units < kGptNameUnits) && (from[2 * units] || from[2 * units + 1])) {
+    ++units;
+  }
+  return utf16Text(from, units);
 }
 
 namespace {

@@ -1573,6 +1573,28 @@ and its volume stays mounted.
 [tools/gpt.py](../tools/gpt.py), and the suite's `usePartitioning` runs the command on a disk
 `tools/run.py` attaches to a test machine, `Whole.disk`.
 
+## Boot entries
+
+A PC's firmware keeps what it can start as *boot entries*, each a description and, for an
+installed system, the EFI program to start and the partition that is on, and the order it tries them
+in. `VolumeRegistry.bootEntries` lists them in that order, and `addBootEntry` puts one first for a
+program on a partition, unless an entry starts it already, which is left where it is: someone may
+have chosen the order ([volume.capnp](volumes/volume.capnp)). Both are only for a program given
+`volumes:boot`, and `sysinstall` is the one that has it. They are Volumes's to offer because an entry names
+a partition by the GUID, the number and the blocks its table gives it.
+
+An entry is the variable `Boot####`, an EFI_LOAD_OPTION, and the order is `BootOrder`; the kernel
+[reads and writes](../kernel/boot.md#runtime-services) both for Volumes, and no other variable.
+[bootentry.cpp](volumes/bootentry.cpp) adds an entry under the first number that is free, or that of
+one for the same program that the order leaves out, and writes it before the order that names it, so
+a stop between the two changes nothing the firmware does. Programs are told apart without regard to
+case or a first backslash, as firmware and other systems' tools differ in both. Its host test is the
+`boot entries` test, and `tools/run.py --install`
+[boots through](../kernel/boot.md#installing-to-a-disk) an entry.
+
+Firmware can be slow to write a variable, and may put the entries in another order by its own
+settings. The virt board has no firmware that keeps any, so both calls return `kNoCall` there.
+
 ## Formatting a partition
 
 `mkdesktopfs` formats a partition as an empty desktopfs volume from the running

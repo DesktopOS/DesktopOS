@@ -21,12 +21,10 @@ the RAM disk already wins.
 
 ## Smaller gaps
 
-- **The firmware boot entry.** Runtime variable services in the kernel would let
-  `sysinstall` make the `Boot####` entry itself instead of leaving it to
-  `efibootmgr` from Linux.
 - **Raw access.** A program given `volumes`, which only the system grants, can open or claim
   any partition, the running system's and the boot partitions included. Changing a
-  disk's partitions takes `volumes:partition` as well.
+  disk's partitions takes `volumes:partition` as well, and the firmware's boot entries
+  `volumes:boot`.
 - **A refused page faults a mapping's writer.** `write` copies into a file's pages
   with `pagesetWrite` ([files.cpp](../library/base-cpp/files.cpp)), so a page the
   file system refuses is an error from `write`. A program that stores into a file

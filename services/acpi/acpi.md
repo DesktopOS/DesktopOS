@@ -265,8 +265,9 @@ write lands. See [services/power.md](../power.md).
 ## Firmware variables
 
 Some drivers read settings the machine's maker keeps in UEFI variables, as Intel's
-Wi-Fi reads its transmit power limits. The kernel calls no runtime service but to
-record [a panic's text](../../kernel/watchdog.md#the-panics-text), so the PC's
+Wi-Fi reads its transmit power limits. The kernel's
+[runtime service calls](../../kernel/boot.md#runtime-services) reach only the
+boot variables and a panic's text, so the PC's
 [loader](../../kernel/machine/pc/efi/loader.cpp) reads the variables before it
 leaves boot services: every variable of the vendors `kPassedVendors` names, which
 are Intel's connectivity vendors for Wi-Fi, for both radios, and for Bluetooth, and Cirrus

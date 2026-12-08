@@ -65,6 +65,21 @@ interface VolumeRegistry {
   # holds, which may be a file system in all of it, has no partition to open. kNotFound if no disk
   # has the name.
   openDisk @7 (disk :Text) -> (disk :UInt32 $Rpc.handle(channel));
+
+  # What the firmware starts, in the order it tries. Only a caller given `volumes:boot` may ask for
+  # this or the next; another gets kAccessDenied. kNoCall on a machine whose firmware keeps no
+  # entries, or cannot be asked.
+  bootEntries @8 () -> (entries :List(BootEntry));
+
+  # Has the firmware try the EFI program at `path` on the named partition before anything else, under
+  # `description`. The path is from the partition's root, with backslashes, such as
+  # `\\EFI\\DesktopOS\\BOOTX64.EFI`. An entry that starts it already is left as it is, wherever it
+  # comes in the order, and `added` is false.
+  #
+  # kNotFound if no partition has the name; kInvalid for one that is not on a GUID partition table,
+  # or text that is not UTF-8; kNoMemory if the firmware has no room; and kAccessDenied if the
+  # firmware refuses.
+  addBootEntry @9 (partition :Text, path :Text, description :Text) -> (number :UInt16, added :Bool);
 }
 
 enum Scheme {
@@ -109,6 +124,22 @@ struct Description {
   # What the disk calls itself, for a person to know it by: its Block model, which a virtual disk
   # and a RAM disk have none of.
   model @10 :Text;
+}
+
+# One of the firmware's boot entries.
+struct BootEntry {
+  # What it is called: `Boot0003` for 3.
+  number @0 :UInt16;
+  description @1 :Text;
+
+  # Whether the firmware starts it in its turn, rather than passing over it.
+  active @2 :Bool;
+
+  # The program it starts, as addBootEntry names one, and the unique GUID of the partition that is
+  # on, in lowercase canonical form. Both empty for an entry that starts anything else, such as a
+  # network card.
+  partition @3 :Text;
+  path @4 :Text;
 }
 
 # One disk, as a whole.

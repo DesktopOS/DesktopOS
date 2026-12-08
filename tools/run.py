@@ -431,9 +431,12 @@ def parse_size(text: str) -> int:
     return int(match.group(1)) << (10 * " KMGT".index(match.group(2) or " "))
 
 
-def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool = False) -> str:
+def prepare(
+    mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool = False, variables: bool = False
+) -> str:
     """Builds the mode's media, and `medium` if it is not among them, stages them in out/<arch>/<mode>, and returns
-    that directory. `fresh` stages a new data volume and user disk in place of those earlier runs wrote to."""
+    that directory. `fresh` stages a new data volume and user disk in place of those earlier runs wrote to, and
+    `variables` a new store for the firmware's variables."""
     directory = build_directory(architecture)
     output = output_directory(architecture, mode)
     with buildlock.locked(directory):
@@ -455,6 +458,8 @@ def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool
         # The suite plugs in a drive it expects to find as the build made it, and the data volume starts over when asked
         # to. Staging copies each again.
         removed = (["UsbTest.img"] if mode == "test" else []) + (["Data.img", USER_DISK] if fresh else [])
+        if variables:
+            removed.append("Uefi-vars.fd")
         for name in removed:
             with suppress(FileNotFoundError):
                 os.remove(os.path.join(output, name))
@@ -1459,13 +1464,17 @@ def make_install_disk(directory: str) -> str:
 
 
 def spend_boot_count(disk: str, line: str) -> None:
-    """Spends the boot count of the build in Install.disk's \\EFI\\BOOT\\, so its loader starts the build kept in
-    \\EFI\\BOOT.previous\\ instead, and gives that build `line` as its command line. See kernel/boot.md#falling-back."""
+    """Spends the boot count of the build in Install.disk's \\EFI\\DesktopOS\\, so its loader starts the build kept in
+    \\EFI\\DesktopOS.previous\\ instead, and gives that build `line` as its command line. See
+    kernel/boot.md#falling-back."""
     check_command_line(line)
     with open(disk + ".map.json", encoding="utf-8") as source:
         esp = next(partition for partition in json.load(source)["partitions"] if partition["kind"] == "esp")
     environment = dict(os.environ, MTOOLS_SKIP_CHECK="1")
-    for path, contents in (("::/EFI/BOOT/Tries", "0\n"), ("::/EFI/BOOT.previous/CommandLine.txt", line + "\n")):
+    for path, contents in (
+        ("::/EFI/DesktopOS/Tries", "0\n"),
+        ("::/EFI/DesktopOS.previous/CommandLine.txt", line + "\n"),
+    ):
         subprocess.run(
             ["mcopy", "-o", "-i", f"{disk}@@{esp['offset']:d}", "-", path],
             input=contents.encode("utf-8"),
@@ -1474,18 +1483,18 @@ def spend_boot_count(disk: str, line: str) -> None:
         )
 
 
-def install_drive(disk: str, boot: bool) -> list[str]:
-    """Install.disk as an NVMe drive, as the laptop's SSD is, and the firmware's first choice on the second boot. Its
-    discards reach the image, as they reach the SSD."""
-    device = "nvme,drive=install0,serial=install0" + (",bootindex=0" if boot else "")
-    return ["-drive", f"if=none,format=raw,id=install0,discard=unmap,file={disk}", "-device", device]
+def install_drive(disk: str) -> list[str]:
+    """Install.disk as an NVMe drive, as the laptop's SSD is. Its discards reach the image, as they reach the SSD."""
+    drive = f"if=none,format=raw,id=install0,discard=unmap,file={disk}"
+    return ["-drive", drive, "-device", "nvme,drive=install0,serial=install0"]
 
 
 def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[str]:
     """The later boots of --install: the build's usual machine, with the simulated radio's uplink, the USB adapter's
     network and, when the first boot had one, the Bluetooth controller at RootCanal's HCI port `bluetooth`, which the
-    installed command line expects, and Install.disk in place of the boot disk and the system volume. The data volume
-    stays, since the suite writes to it."""
+    installed command line expects, and Install.disk in place of the boot disk and the system volume. No device has a
+    bootindex, which would be tried first, so the firmware goes by its own entries, as a PC does. The data volume stays,
+    since the suite writes to it."""
     command = add_usb_network(add_wireless_uplink(qemu_command(directory, False)))
     if bluetooth:
         command = add_bluetooth(command, bluetooth)
@@ -1502,7 +1511,7 @@ def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[
         kept.append(option)
         at += 1
     at = kept.index("-m")
-    return kept[:at] + install_drive(disk, True) + kept[at:]
+    return kept[:at] + install_drive(disk) + kept[at:]
 
 
 # The disk the suite formats with mkdesktopfs, made again for every test run, and the unique GUIDs of its
@@ -2215,7 +2224,8 @@ def main() -> int:
             if not os.path.exists(os.path.join(directory, name)):
                 raise SystemExit(os.path.join(directory, name) + " is not there for --no-build to boot.")
     else:
-        directory = prepare(arguments.mode, arguments.architecture, medium, arguments.fresh)
+        # --install's later boots start through the entry the first adds, which an earlier run's would stand in for.
+        directory = prepare(arguments.mode, arguments.architecture, medium, arguments.fresh, arguments.install)
     if medium == "System.disk":
         # Sparse, so the room costs nothing until the guest writes to it.
         disk = os.path.join(directory, USER_DISK)
@@ -2241,7 +2251,7 @@ def main() -> int:
         global install_fixture
         install_fixture = os.path.join(directory, "Netboot")
         install_disk = make_install_disk(directory)
-        command = command[: command.index("-m")] + install_drive(install_disk, False) + command[command.index("-m") :]
+        command = command[: command.index("-m")] + install_drive(install_disk) + command[command.index("-m") :]
 
     line = arguments.command_line
     bluetooth = None

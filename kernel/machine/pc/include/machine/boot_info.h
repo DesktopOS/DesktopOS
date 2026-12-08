@@ -165,8 +165,9 @@ struct BootInfo {
   uint32_t bootTriesLeft;
   uint32_t bootFlags;
 
-  // Optional tail. The firmware's runtime services table, at its physical address, which a panic
-  // calls to keep the end of the log; zero if the firmware gave none. And the text the last boot's
+  // Optional tail. The firmware's runtime services table, at its physical address, which the kernel
+  // calls for the firmware's boot entries, and a panic to keep the end of the log; zero if the
+  // firmware gave none. And the text the last boot's
   // panic kept that way, oldest byte first, in loader pages `reserved` lists; zero if there was
   // none.
   uint64_t runtimeServices;
@@ -174,9 +175,10 @@ struct BootInfo {
   uint64_t panicTextSize;
 
   // Optional tail. The runtime services' memory, their code and data as the memory map types them,
-  // coalesced and ascending, which the kernel refuses physical pagesets over, since a panic runs
-  // that code with every address mapped. `runtimeContained` is 1 when the list is whole and holds
-  // both `runtimeServices` and its SetVariable, and 0 otherwise, when the kernel calls nothing.
+  // coalesced and ascending, which the kernel refuses physical pagesets over, since it runs that
+  // code with every address mapped. `runtimeContained` is 1 when the list is whole and holds
+  // `runtimeServices` and its GetVariable and SetVariable, and 0 otherwise, when the kernel calls
+  // nothing.
   uint32_t runtimeRangeCount;
   uint32_t runtimeContained;
   BootRange runtimeRanges[kBootInfoMaxRuntimeRanges];

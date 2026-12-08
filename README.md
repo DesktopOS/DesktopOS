@@ -427,10 +427,10 @@ tools/deploy.py write production --disk /dev/disk4
 [kernel/boot.md](kernel/boot.md#network-boot) covers booting a PC over the network, which also
 needs `brew install dnsmasq`.
 
-To install on a PC's internal SSD, boot it from the stick or the network and use three programs.
+To install on a PC's internal SSD, boot it from the stick or the network and use these programs.
 They need disk access that a shell cannot give, so run them from the launcher's Run row:
 
-- `partition` makes the partitions the other two fill. `partition list` shows the disks, their
+- `partition` makes the partitions the others fill. `partition list` shows the disks, their
   partitions and the free space between them; `partition create block/0 --type system --size 1G`
   sets one aside for the system, and `partition create block/0` gives the rest to another
   ([services/storage.md](services/storage.md#partitioning-a-disk)).
@@ -439,9 +439,11 @@ They need disk access that a shell cannot give, so run them from the launcher's 
   `mkdesktopfs --user --label Data volume/5` formats one as a user volume, which the system finds by
   itself, and prints its identity, which the system's command line can name with `user=`
   ([services/storage.md](services/storage.md#a-persistent-user-volume)). With several, the lock
-  screen asks which to start with at each boot.
+  screen asks which to start with at each boot. `mkfat` formats one as FAT32, as a disk with no EFI
+  system partition yet needs: `partition create block/0 --type efi --size 512M` makes it.
 - `sysinstall` copies the running build onto the disk: the system volume into a partition set
-  aside for it, and the loader, the kernel and the command line onto the EFI system partition.
+  aside for it, and the loader, the kernel and the command line onto the EFI system partition. It
+  then has the PC's firmware start the installed system first.
   Its `--command-line` option sets the installed system's command line, which is where `user=`
   goes. Later, `sysinstall --from URL` installs a newer build from a web server, and
   `sysinstall --update` fetches from the same place again. The build an install replaces is kept

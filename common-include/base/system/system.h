@@ -341,6 +341,19 @@ inline constexpr uint32_t kNoWakeLine = ~uint32_t{0};
 // SystemIdleWake::shallowestProcessor when the processors do not count their cores' idle time.
 inline constexpr uint32_t kNoProcessor = ~uint32_t{0};
 
+// The firmware variables that say what the machine starts, which bootVariableRead and
+// bootVariableWrite reach. They reach no others.
+enum class BootVariable : uint32_t {
+  // `Boot####`, an EFI_LOAD_OPTION, by its number.
+  kEntry,
+
+  // `BootOrder`, the numbers of the entries the firmware tries, in order, two bytes each.
+  kOrder,
+};
+
+// The most a boot variable can hold.
+constexpr size_t kMaxBootVariable = 4096;
+
 // What ended a suspend to idle, and how it slept. See systemSuspendToIdle.
 struct SystemIdleWake {
   // The vector raised, and the wired line it is, or kNoWakeLine.
@@ -596,6 +609,26 @@ SystemCall SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aContr
 // services/acpi/acpi.md#suspending.
 SystemCall SystemCallError systemSuspendToIdle(SystemHandle system, const uint32_t *wakeLines,
                                                size_t count, desktop::SystemIdleWake *wake);
+
+// Reads one of the firmware's boot variables into `buffer`, which holds `size` bytes, and sets
+// `actual` to its size. `number` is which entry, from 0 to 0xffff, and zero for the order.
+//
+// Calls the firmware, which may stop every processor for as long as it takes.
+//
+// Returns kAccessDenied without SystemRights::kBootVariables, kInvalid for an unknown variable or
+// number, kNotFound if the firmware has no such variable, kBufferTooSmall if it holds more than
+// `size` or kMaxBootVariable, kBusy while the firmware is being called, and kNoCall on a machine
+// whose firmware cannot be called (every aarch64 board). See kernel/boot.md#runtime-services.
+SystemCall SystemCallError bootVariableRead(SystemHandle system, desktop::BootVariable variable,
+                                            uint32_t number, void *buffer, size_t size,
+                                            size_t *actual);
+
+// Writes one, which lasts across a restart. An entry written with no bytes is deleted.
+//
+// Returns what bootVariableRead does, and kNoMemory if the firmware has no room, kAccessDenied if
+// it refuses, kOutOfBounds for more than kMaxBootVariable, and kInvalid for an empty order.
+SystemCall SystemCallError bootVariableWrite(SystemHandle system, desktop::BootVariable variable,
+                                             uint32_t number, const void *buffer, size_t size);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

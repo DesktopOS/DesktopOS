@@ -58,6 +58,11 @@ struct Target {
 bool chooseTarget(const Survey &survey, const Choice &choice, uint64_t systemBytes, Target &into,
                   Report &report);
 
+// Finds the EFI system partition holding an installed build: the one asked for, as find() names
+// one, or else the one this boot's loader came from, or the only one that does, on any disk.
+bool findInstalled(const Survey &survey, const std::string &asked, const Partition *&esp,
+                   Report &report);
+
 // Whether writing the chosen slot would destroy nothing but a system volume, and there is room for
 // one of `systemBytes`. With `overwrite`, a slot holding another kind of volume will do, though
 // never the running system's or /User's.

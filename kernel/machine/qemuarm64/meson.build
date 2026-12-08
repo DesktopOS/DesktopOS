@@ -9,6 +9,7 @@
 #############################################################
 
 kernel_cpp_sources += files(
+  'boot_variables.cpp',
   'devices.cpp',
   'devicetree.cpp',
   'main.cpp',

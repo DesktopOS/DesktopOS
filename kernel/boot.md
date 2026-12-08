@@ -61,8 +61,8 @@ address in `rdi`.
 
 `BootInfo` carries the memory map, the ACPI RSDP, the framebuffer, the command
 line, an optional firmware random seed, where the boot archive was placed, any
-[RAM disks](#ram-disks), the runtime services' memory, which the kernel keeps
-from programs since [a panic calls them](watchdog.md#the-panics-text), and a copy
+[RAM disks](#ram-disks), the [runtime services'](#runtime-services) memory, which
+the kernel keeps from programs since it calls them, and a copy
 of the [firmware variables](../services/acpi/acpi.md#firmware-variables) drivers
 read.
 Four things about it are easy to break:
@@ -131,6 +131,40 @@ kernel's own stack is taken at its high alias.
 The kernel command line is a file, `CommandLine.txt` beside the loader, because UEFI
 boots a file rather than a command. Its absence is an empty line. See
 [library/commandline.md](../library/commandline.md).
+
+### Runtime services
+
+The kernel calls two of the firmware's runtime services, `GetVariable` and
+`SetVariable`
+([runtime_services.cpp](machine/pc/runtime_services.cpp)): for the variables that
+say what the firmware starts, which `bootVariableRead` and `bootVariableWrite`
+reach, and for [a panic's text](watchdog.md#the-panics-text). The two system calls
+take which boot variable rather than a name, so they reach no others, and need
+`SystemRights::kBootVariables`, the `boot-variables` manifest right, which only
+[Volumes](../services/storage.md#boot-entries) has.
+
+- **How.** The kernel never calls `SetVirtualAddressMap`, so the services run in
+  physical mode, reaching their code, data and devices at addresses equal to the
+  physical ones. Boot makes an address space whose user half maps the low 4 GB that
+  way, and beyond with 1 GB pages where the processor has them, every entry
+  write-back by the PAT so that the firmware's MTRRs give the memory types they gave
+  the firmware. A call raises to dispatch level, loads that address space, calls the
+  firmware on the thread's kernel stack and loads the caller's again. Interrupts stay
+  on, since the kernel's half is every address space's, but nothing else runs on that
+  processor until the firmware returns, and firmware that writes its flash from system
+  management mode stops every processor meanwhile.
+- **One at a time.** The firmware allows no second call until the first returns, so
+  another gets `kBusy`, and a panic during one keeps no text.
+- **Who can change what it calls.** Nothing but the firmware. The loader lists the
+  runtime services' code and data, as the memory map types them, and the kernel
+  refuses physical pagesets over that memory as it refuses its own, so a holder of
+  `physical-memory`, such as AmdGpu, cannot plant code for the kernel to run. The
+  kernel calls the two only when the loader found them and the runtime services table
+  in that memory and every range of it is withheld; otherwise the system calls return
+  `kNoCall`, and the boot log says
+  `Runtime services: not all in the memory the firmware marks as theirs, so it is not called.`
+  The runtime code may still read memory the firmware typed otherwise, such as ACPI
+  NVS, which the ACPI service maps for AML.
 
 ### The kept log
 
@@ -335,21 +369,19 @@ holding `\EFI\DesktopOS\Boot.img`, so an installed system updates with no more
 said; otherwise `sysinstall` lists them and stops. `--esp` names one by its
 unique GUID or mount point, on any disk, since the boot archive finds its system
 volume by seal wherever it is. `\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
-so it is left alone unless `--removable` says the disk is ours alone. The firmware
-needs a boot entry naming the loader. The kernel calls UEFI runtime services
-only for [a panic's text](watchdog.md#the-panics-text), so `sysinstall` cannot
-make one; make it once from Linux, and every
-later install keeps the path it names:
-
-```sh
-sudo efibootmgr --create --disk /dev/nvme0n1 --part 1 --label DesktopOS \
-  --loader '\EFI\DesktopOS\BOOTX64.EFI'
-```
+so it is left alone unless `--removable` says the disk is ours alone. Without
+`--removable`, the firmware needs a
+[boot entry](../services/storage.md#boot-entries) naming the loader, which an
+install ends by making, first in the firmware's order. One that is there already is
+left where it is, so every later install keeps it. `sysinstall --boot-entry` makes
+it alone. Where the firmware cannot be given one, the build is installed all the
+same, and `sysinstall` says how Linux makes the entry.
 
 `sysinstall --list` shows every partition, what it holds and which is the running
 system volume, the user volume, a volume marked as one, an EFI system partition or
-a slot, and the directory of the loader that started this boot with the command
-line beside it, and writes nothing. `sysinstall --set-command-line` changes that
+a slot, the directory of the loader that started this boot with the command
+line beside it, and what the firmware starts, and writes nothing.
+`sysinstall --set-command-line` changes that
 command line alone
 ([on an installed system](../library/commandline.md#on-an-installed-system)), and
 `--set-user-volume` and `--clear-user-volume` which volumes the next boot may use
@@ -408,23 +440,25 @@ first is a network boot with a blank NVMe disk shaped like the laptop's (an EFI
 system partition holding another system's file, and two empty slots) with a
 second, empty EFI system partition; the suite runs `sysinstall --list`, a
 `--dry-run` that has to be told which EFI system partition to write and one that
-`--esp` tells by mount point, refusals, and an install naming the first by its
-GUID with `--removable`, since edk2's fresh variable store names no boot entry,
-then a `--dry-run` that finds that partition by the build it now holds. The second
+`--esp` tells by mount point, refusals, an install naming the first by its
+GUID with `--removable`, and `--boot-entry`, which adds one entry and then finds it,
+then a `--dry-run` that finds that partition by the build it now holds. run.py starts
+the first boot with a new variable store, and gives QEMU no boot order for the others,
+so edk2 starts them through that entry. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the
 slot and that the other system's file is still there, that the loader in
-`\EFI\BOOT\` counted the boot and that `sysinstall --confirm`, opened through
+`\EFI\DesktopOS\` counted the boot and that `sysinstall --confirm`, opened through
 the Open service with no Terminal as the Shell opens it, clears its counter alone,
-that `sysinstall --set-command-line` changes `\EFI\BOOT\CommandLine.txt`, which
+that `sysinstall --set-command-line` changes `\EFI\DesktopOS\CommandLine.txt`, which
 `--list` then shows, refuses a line of two or of more than 511 bytes and puts it
 back, and runs the whole suite.
 Near its end, it installs the same build again with `--from`, from run.py's HTTP
 fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is
 refused, the build is found already installed, which records the source in
 `\EFI\DesktopOS\Source.txt`, and `--update --reinstall --removable`, fetching
-from there, writes the other slot and `Source.txt` beside both builds, keeping the confirmed build in `\EFI\BOOT.previous\` and
-dropping the one in `\EFI\DesktopOS\`, which never booted. Before the third
-boot, run.py spends `\EFI\BOOT\`'s count with mtools, and that boot checks that
+from there, writes the other slot and `Source.txt` beside both builds, keeping the confirmed build in
+`\EFI\DesktopOS.previous\` and dropping the one in `\EFI\BOOT\`, which never booted. Before the third
+boot, run.py spends `\EFI\DesktopOS\`'s count with mtools, and that boot checks that
 the loader started the kept build, which says it fell back. The first two boots'
 consoles are kept as `install.log` and `installed.log` beside `run.log` in
 `out/x86_64/test/`.

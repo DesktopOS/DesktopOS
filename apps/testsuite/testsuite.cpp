@@ -33747,6 +33747,29 @@ static int installSystem() {
   logOutput("sysinstall", installed);
   failures += code != 0;
 
+  // The firmware starts it from now on, by an entry that is first and is made once. The install
+  // above was for a removable disk, which the firmware needs none for, so this asks for it alone,
+  // as an install without --removable ends. The later boots start through it; see
+  // confirmInstalledBoot.
+  auto entry = runToybox({kProgram, "--boot-entry"}, code, failures);
+  logOutput("sysinstall --boot-entry", entry);
+  failures += code != 0;
+  entry = runToybox({kProgram, "--boot-entry"}, code, failures);
+  logOutput("sysinstall --boot-entry", entry);
+  if ((code != 0) || (entry.find("already has an entry") == std::string::npos)) {
+    desktop::base::logError("sysinstall --boot-entry made a second entry for one build.");
+    ++failures;
+  }
+  listed = runToybox({kProgram, "--list"}, code, failures);
+  logOutput("sysinstall --list", listed);
+  auto order = listed.find("The firmware starts, in order:\n");
+  auto ours = listed.find("\"DesktopOS\": \\EFI\\DesktopOS\\BOOTX64.EFI on volume/");
+  if ((order == std::string::npos) || (ours == std::string::npos) ||
+      (listed.find('\n', order + strlen("The firmware starts, in order:\n")) < ours)) {
+    desktop::base::logError("The firmware does not start the installed build first.");
+    ++failures;
+  }
+
   // Once one of the two holds a build, an install finds it by itself, so --update needs no --esp.
   auto again = runToybox({kProgram, "--dry-run"}, code, failures);
   logOutput("sysinstall --dry-run", again);
@@ -33860,32 +33883,33 @@ static long openCommandAlone(const std::vector<const char *> &arguments) {
   return code;
 }
 
-// The second boot was counted: edk2's fresh variable store names no boot entry, so the firmware
-// started \EFI\BOOT's loader, which lowered the count the install left there and says so.
-// sysinstall --confirm, which the Shell opens with no Terminal once the desktop is up, removes that
-// counter and leaves \EFI\DesktopOS's, whose loader did not run. Opened as the Shell opens it, so
-// it sees what an opened sysinstall sees. See kernel/boot.md#falling-back.
+// The second boot was counted: the entry the first made has the firmware start \EFI\DesktopOS's
+// loader, rather than \EFI\BOOT's, which it falls back to, and that lowered the count the install
+// left there and says so. sysinstall --confirm, which the Shell opens with no Terminal once the
+// desktop is up, removes that counter and leaves \EFI\BOOT's, whose loader did not run. Opened as
+// the Shell opens it, so it sees what an opened sysinstall sees. See kernel/boot.md#falling-back.
 static int confirmInstalledBoot() {
-  int failures = expectBootSource("/EFI/BOOT", 2, 0);
+  int failures = expectBootSource("/EFI/DesktopOS", 2, 0);
   auto code = openCommandAlone({"sysinstall", "--confirm"});
 
   std::error_code error;
-  if ((code != 0) || std::filesystem::exists(installedEsp + "/EFI/BOOT/Tries", error) ||
-      !std::filesystem::exists(installedEsp + "/EFI/DesktopOS/Tries", error)) {
-    desktop::base::logError("sysinstall --confirm did not remove /EFI/BOOT/Tries alone.");
+  if ((code != 0) || std::filesystem::exists(installedEsp + "/EFI/DesktopOS/Tries", error) ||
+      !std::filesystem::exists(installedEsp + "/EFI/BOOT/Tries", error)) {
+    desktop::base::logError("sysinstall --confirm did not remove /EFI/DesktopOS/Tries alone.");
     ++failures;
   }
   return failures;
 }
 
 // sysinstall --set-command-line writes the command line beside the loader that started this boot,
-// \EFI\BOOT here, which --list then shows, and refuses one of two lines or of more than the loader
-// passes on. The line is put back as it was. See library/commandline.md#on-an-installed-system.
+// \EFI\DesktopOS here, which --list then shows, and refuses one of two lines or of more than the
+// loader passes on. The line is put back as it was. See
+// library/commandline.md#on-an-installed-system.
 static int setInstalledCommandLine() {
   constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
   int failures = 0;
   long code = 0;
-  const auto path = installedEsp + "/EFI/BOOT/CommandLine.txt";
+  const auto path = installedEsp + "/EFI/DesktopOS/CommandLine.txt";
   auto lineIn = [&] {
     std::ifstream file(path);
     std::string line;
@@ -33926,11 +33950,11 @@ static int setInstalledCommandLine() {
   return failures;
 }
 
-// The third boot of tools/run.py --install: the harness spent \EFI\BOOT's count, so its loader
-// started the build kept in \EFI\BOOT.previous, which says so, and whose boots nothing counts.
+// The third boot of tools/run.py --install: the harness spent \EFI\DesktopOS's count, so its loader
+// started the build kept in \EFI\DesktopOS.previous, which says so, and whose boots nothing counts.
 static int useFallenBackSystem() {
   int failures =
-      expectBootSource("/EFI/BOOT.previous", desktop::kBootUncounted, desktop::kBootFellBack);
+      expectBootSource("/EFI/DesktopOS.previous", desktop::kBootUncounted, desktop::kBootFellBack);
   long code = 0;
   auto confirmed = runToybox({"/Desktop/Tools/sysinstall", "--confirm"}, code, failures);
   logOutput("sysinstall --confirm", confirmed);
@@ -33995,17 +34019,17 @@ static int installFetchedSystem() {
   recorded("/EFI/DesktopOS");
   recorded("/EFI/BOOT");
 
-  // In \EFI\BOOT, the build this boot confirmed is kept to fall back to, and the new one counts
-  // its boots. \EFI\DesktopOS's build never booted, so it was dropped rather than kept.
+  // In \EFI\DesktopOS, the build this boot confirmed is kept to fall back to, and the new one
+  // counts its boots. \EFI\BOOT's build never booted, so it was dropped rather than kept.
   std::error_code present;
   for (const auto *path :
-       {"/EFI/BOOT/Tries", "/EFI/BOOT.previous/Boot.img", "/EFI/DesktopOS/Tries"}) {
+       {"/EFI/DesktopOS/Tries", "/EFI/DesktopOS.previous/Boot.img", "/EFI/BOOT/Tries"}) {
     if (!std::filesystem::exists(installedEsp + path, present)) {
       desktop::base::logError("After the reinstall, the EFI system partition has no %s.", path);
       ++failures;
     }
   }
-  for (const auto *path : {"/EFI/BOOT.previous/Tries", "/EFI/DesktopOS.previous"}) {
+  for (const auto *path : {"/EFI/DesktopOS.previous/Tries", "/EFI/BOOT.previous"}) {
     if (std::filesystem::exists(installedEsp + path, present)) {
       desktop::base::logError("After the reinstall, the EFI system partition has %s.", path);
       ++failures;

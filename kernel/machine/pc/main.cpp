@@ -10,7 +10,7 @@
 #include "boot_int.h"
 #include "chipset.h"
 #include "panic_record.h"
-#include "panic_variables.h"
+#include "runtime_services.h"
 #include <kernel/interrupt.h>
 #include <kernel/layout.h>
 #include <kernel/placement.h>
@@ -119,10 +119,10 @@ static void markKeptLogPages() {
   }
 }
 
-// Refuses physical pagesets over the runtime services' memory, since a panic calls their
-// SetVariable with every address mapped, and says whether a panic may: only when the loader found
-// the table and SetVariable in that memory, and all of it is withheld. Before user space, which
-// could otherwise map the memory first. See kernel/watchdog.md#the-panics-text.
+// Refuses physical pagesets over the runtime services' memory, since the kernel calls them with
+// every address mapped, and says whether it may: only when the loader found the table, GetVariable
+// and SetVariable in that memory, and all of it is withheld. Before user space, which could
+// otherwise map the memory first. See kernel/boot.md#runtime-services.
 static bool withholdRuntimeServices() {
   if ((Boot.size < offsetof(BootInfo, runtimeRanges) + sizeof(Boot.runtimeRanges)) ||
       !Boot.runtimeServices) {
@@ -140,14 +140,14 @@ static bool withholdRuntimeServices() {
   }
 
   if (!Boot.runtimeContained) {
-    printf("Panic text: the firmware's runtime services are not all in the memory it marks as "
-           "theirs, so a panic keeps no text.\n");
+    printf("Runtime services: not all in the memory the firmware marks as theirs, so it is not "
+           "called.\n");
     return false;
   }
 
   if (!withheld) {
-    printf("Panic text: the firmware's runtime services are in more ranges than the kernel can "
-           "withhold, so a panic keeps no text.\n");
+    printf("Runtime services: in more ranges than the kernel can withhold, so the firmware is not "
+           "called.\n");
     return false;
   }
 
@@ -381,7 +381,7 @@ int initializationThread(void *context) {
     }
   }
   if (withholdRuntimeServices()) {
-    panicvariables::prepare(Boot.runtimeServices);
+    runtimeservices::prepare(Boot.runtimeServices);
   }
   startLockupWatchdog();
 

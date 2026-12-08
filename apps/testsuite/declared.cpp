@@ -96,6 +96,8 @@ void installed(Checks &checks) {
   checks.expect(run(kProbe, {"rescan"}), kRefused, "rescanning without the scope");
   checks.expect(run(kProbe, {"partition"}), kRefused,
                 "partitioning a disk without volumes:partition");
+  checks.expect(run(kProbe, {"entries"}), kRefused,
+                "reading the firmware's boot entries without volumes:boot");
   checks.expect(run(kProbe, {"execute"}), kRefused, "making executable memory without jit");
   checks.expect(run(kProbe, {"logger", "levels"}), kRefused,
                 "changing log levels without logger:levels");

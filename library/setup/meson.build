@@ -14,6 +14,7 @@ foreach build, options : library_builds
         'digest.cpp',
         'disks.cpp',
         'fetched.cpp',
+        'firmware.cpp',
         'format.cpp',
         'install.cpp',
         'partition.cpp',

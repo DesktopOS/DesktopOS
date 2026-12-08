@@ -8,6 +8,7 @@
 
 kernel_cpp_sources += files(
   'amd_vi.cpp',
+  'boot_variables.cpp',
   'chipset.cpp',
   'debugcon.cpp',
   'firmware_tables.cpp',
@@ -17,5 +18,6 @@ kernel_cpp_sources += files(
   'panic_record.cpp',
   'panic_variables.cpp',
   'power.cpp',
+  'runtime_services.cpp',
   'watchdog.cpp',
 )

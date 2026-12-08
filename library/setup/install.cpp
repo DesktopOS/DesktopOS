@@ -78,6 +78,49 @@ bool chooseEsp(const Survey &survey, const std::string &asked, const std::string
                                      : "more than one holds a build");
 }
 
+} // namespace
+
+bool findInstalled(const Survey &survey, const std::string &asked, const Partition *&esp,
+                   Report &report) {
+  auto holds = [](const Partition &partition) {
+    return partition.gpt && (partition.typeGuid == kEspType) && partition.mount &&
+           !readInstalled(partition.mount->target).seal.empty();
+  };
+  if (!asked.empty()) {
+    esp = find(survey, asked);
+    if (!esp) {
+      return report.fail(Problem::kNoPartition, "no partition is named %s", asked.c_str());
+    }
+    return holds(*esp) ||
+           report.fail("%s is not an EFI system partition holding an installed build",
+                       asked.c_str());
+  }
+
+  Loader loader;
+  SystemCallError error;
+  (void)findLoader(survey, loader, error);
+  std::vector<const Partition *> holding;
+  for (const auto &partition : survey.partitions) {
+    if (!holds(partition)) {
+      continue;
+    }
+    if (!loader.partition.empty() && sameText(partition.uniqueGuid, loader.partition)) {
+      esp = &partition;
+      return true;
+    }
+    holding.push_back(&partition);
+  }
+  if (holding.empty()) {
+    return report.fail("no EFI system partition holds an installed build");
+  }
+  esp = holding.front();
+  return (holding.size() == 1) ||
+         report.fail(Problem::kSeveralEsps, "%zu EFI system partitions hold an installed build",
+                     holding.size());
+}
+
+namespace {
+
 // Copies the system volume into the slot, then reads both back and compares them.
 base::Async<bool> writeSlot(Services &services, const Partition &slot, Build &build) {
   auto &report = services.report();

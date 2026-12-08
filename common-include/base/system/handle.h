@@ -451,9 +451,12 @@ enum class SystemRights : uint64_t {
   // processSetEssential.
   kMarkEssential = 1ull << 13,
 
+  // Reading and changing what the machine's firmware starts. See bootVariableRead.
+  kBootVariables = 1ull << 14,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateInterrupt |
       kCreateDevice | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog | kProcessorPower |
-      kSetClock | kRaisePriority | kMarkEssential
+      kSetClock | kRaisePriority | kMarkEssential | kBootVariables
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

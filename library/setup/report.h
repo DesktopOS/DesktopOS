@@ -46,6 +46,9 @@ enum class Problem {
   // The only slot an install could write is the running one, until this boot is confirmed.
   kUnconfirmed,
 
+  // The firmware keeps no boot entries this system can change.
+  kNoFirmware,
+
   // The program was not given the right the operation needs.
   kDenied,
 };

@@ -6,6 +6,7 @@
  *   Volumes
  *   Desktop Core Program
  **********************************************************/
+#include "bootentry.h"
 #include "guidtable.h"
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/system.h>
 #include <base/vmar.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
@@ -39,13 +41,43 @@
 
 // Exposes partitions as Block services. Requests are checked against the partition
 // bounds and translated by its starting block. Devices come from Device Manager;
-// this service needs no System authority or direct hardware access.
+// this service needs no direct hardware access. Its System authority is for the
+// firmware's boot entries, which name partitions.
 namespace desktop::volumes {
 namespace {
 
 // The most ranges one Block.discard names, and segments one Block.read does (drivers/block.capnp).
 constexpr unsigned kMostDiscardRanges = 256;
 constexpr unsigned kMostReadSegments = 256;
+
+// The firmware's boot variables, through the kernel.
+class FirmwareVariables : public BootVariables {
+public:
+  SystemCallError readEntry(uint16_t number, std::vector<uint8_t> &into) override {
+    return read(BootVariable::kEntry, number, into);
+  }
+  SystemCallError readOrder(std::vector<uint8_t> &into) override {
+    return read(BootVariable::kOrder, 0, into);
+  }
+  SystemCallError writeEntry(uint16_t number, const std::vector<uint8_t> &from) override {
+    return base::bootVariableWrite(base::systemHandle(), BootVariable::kEntry, number, from.data(),
+                                   from.size());
+  }
+  SystemCallError writeOrder(const std::vector<uint8_t> &from) override {
+    return base::bootVariableWrite(base::systemHandle(), BootVariable::kOrder, 0, from.data(),
+                                   from.size());
+  }
+
+private:
+  static SystemCallError read(BootVariable variable, uint16_t number, std::vector<uint8_t> &into) {
+    into.resize(kMaxBootVariable);
+    size_t size = 0;
+    auto status = base::bootVariableRead(base::systemHandle(), variable, number, into.data(),
+                                         into.size(), &size);
+    into.resize((status == SystemCallError::kSuccess) ? size : 0);
+    return status;
+  }
+};
 
 // Both partitioning schemes are read, since both are used: UEFI machines boot from a GUID partition
 // table, and the test media and many removable disks carry a master boot record. A GPT is
@@ -706,6 +738,74 @@ public:
     co_return;
   }
 
+  // This and addBootEntry are asked only through CallerRegistry, as layOut is. They wait for the
+  // firmware with everything else here, which its calls stop every processor for anyway.
+  base::rpc::Handled bootEntries(BootEntriesContext context) override {
+    FirmwareVariables variables;
+    std::vector<NumberedEntry> found;
+    auto status = listBootEntries(variables, found);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    auto into = context.results().initEntries(static_cast<unsigned>(found.size()));
+    for (unsigned index = 0; index < found.size(); ++index) {
+      const auto &entry = found[index].entry;
+      into[index].setNumber(found[index].number);
+      into[index].setDescription(entry.description.c_str());
+      into[index].setActive(entry.active);
+      if (entry.hasLoader) {
+        into[index].setPartition(guidText(entry.loader.unique).c_str());
+        into[index].setPath(entry.loader.path.c_str());
+      }
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled addBootEntry(AddBootEntryContext context) override {
+    auto params = context.params();
+    const auto *named = find(params.getPartition().cStr());
+    if (!named) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    NewBootEntry wanted;
+    const auto &place = named->place;
+    std::string_view path = params.getPath().cStr();
+    if ((place.scheme != ::Scheme::GPT) || !parseGuid(place.uniqueGuid, wanted.loader.unique) ||
+        !path.starts_with('\\')) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    wanted.description = params.getDescription().cStr();
+    wanted.loader.path = path;
+    wanted.partition = place.number;
+    wanted.first = place.first;
+    wanted.count = place.count;
+
+    FirmwareVariables variables;
+    uint16_t number = 0;
+    auto added = false;
+    auto status = volumes::addBootEntry(variables, wanted, number, added);
+    if (status != SystemCallError::kSuccess) {
+      desktop::base::logWarning("Adding a boot entry for %s on %s failed with %ld.",
+                                wanted.loader.path.c_str(), named->name.c_str(),
+                                static_cast<long>(status));
+      context.fail(status);
+      co_return;
+    }
+    if (added) {
+      desktop::base::logInfo("The firmware now starts %s on %s first, as Boot%04X.",
+                             wanted.loader.path.c_str(), named->name.c_str(), number);
+    }
+    context.results().setNumber(number);
+    context.results().setAdded(added);
+    context.reply();
+    co_return;
+  }
+
 private:
   // What a disk's table is to hold, and which of its partitions are not in it yet. `fresh` is for a
   // new table, in which all of them are.
@@ -721,6 +821,9 @@ private:
     uint64_t first = 0;
     uint64_t count = 0;
     uint8_t mbrType = 0;
+
+    // Its place in a GPT's array, from 1, which is the number another system knows it by.
+    uint32_t number = 0;
     std::string typeGuid;
     std::string uniqueGuid;
     std::string name;
@@ -1180,6 +1283,13 @@ private:
     disk.table = nextTable_++;
     desktop::base::logInfo("%s was given a partition table of %u partition(s).", disk.name.c_str(),
                            static_cast<unsigned>(layout.partitions.size()));
+    for (const auto &entry : readEntries(table->bytes + shape.block * blockSize, shape)) {
+      for (auto &partition : layout.partitions) {
+        if (!memcmp(partition.unique, entry.unique, sizeof(entry.unique))) {
+          partition.index = entry.index;
+        }
+      }
+    }
     for (size_t index = 0; index < layout.partitions.size(); ++index) {
       auto place = placeOf(layout.partitions[index]);
       if (layout.isNew[index]) {
@@ -1208,6 +1318,7 @@ private:
     place.scheme = ::Scheme::GPT;
     place.first = entry.first;
     place.count = entry.count;
+    place.number = entry.index + 1;
     place.typeGuid = guidText(entry.type);
     place.uniqueGuid = guidText(entry.unique);
     place.name = entry.name;
@@ -1486,11 +1597,13 @@ private:
 };
 
 // The partition layer as one caller sees it. Any caller given `volumes` may open and claim
-// partitions; changing a disk's table takes `volumes:partition` as well.
+// partitions; changing a disk's table takes `volumes:partition` as well, and the firmware's boot
+// entries `volumes:boot`.
 class CallerRegistry : public rpc::VolumeRegistry::Service {
 public:
-  CallerRegistry(Registry &registry, std::string application, bool partitions)
-      : registry_(registry), application_(std::move(application)), partitions_(partitions) {}
+  CallerRegistry(Registry &registry, std::string application, bool partitions, bool boots)
+      : registry_(registry), application_(std::move(application)), partitions_(partitions),
+        boots_(boots) {}
 
   base::rpc::Handled list(ListContext context) override {
     return registry_.list(std::move(context));
@@ -1524,12 +1637,38 @@ public:
     return registry_.layOut(std::move(context));
   }
 
+  base::rpc::Handled bootEntries(BootEntriesContext context) override {
+    if (!mayBoot()) {
+      context.fail(SystemCallError::kAccessDenied);
+      return {};
+    }
+    return registry_.bootEntries(std::move(context));
+  }
+  base::rpc::Handled addBootEntry(AddBootEntryContext context) override {
+    if (!mayBoot()) {
+      context.fail(SystemCallError::kAccessDenied);
+      return {};
+    }
+    return registry_.addBootEntry(std::move(context));
+  }
+
   static constexpr const char *kPartitionScope = "partition";
+  static constexpr const char *kBootScope = "boot";
 
 private:
+  bool mayBoot() const {
+    if (!boots_) {
+      desktop::base::logWarning(
+          "%s asked for the firmware's boot entries without declaring volumes:%s.",
+          application_.c_str(), kBootScope);
+    }
+    return boots_;
+  }
+
   Registry &registry_;
   const std::string application_;
   const bool partitions_;
+  const bool boots_;
 };
 
 // Called by the Loader when someone opens this service's name.
@@ -1545,14 +1684,16 @@ public:
     });
 
     auto partitions = false;
+    auto boots = false;
     for (auto scope : context.params().getScopes()) {
-      partitions =
-          partitions || (std::string_view(scope.cStr()) == CallerRegistry::kPartitionScope);
+      std::string_view name = scope.cStr();
+      partitions = partitions || (name == CallerRegistry::kPartitionScope);
+      boots = boots || (name == CallerRegistry::kBootScope);
     }
 
     Caller caller;
     caller.registry = std::make_unique<CallerRegistry>(
-        registry_, context.params().getApplication().cStr(), partitions);
+        registry_, context.params().getApplication().cStr(), partitions, boots);
     caller.server = std::make_unique<rpc::VolumeRegistry::Server>(
         executor_, context.paramHandles.client.take(), *caller.registry);
     caller.server->start();

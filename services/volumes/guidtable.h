@@ -141,11 +141,17 @@ struct TableEntry {
   uint32_t index = 0;
 };
 
+// Adds text to `into` as UTF-16LE. False, for text that is not UTF-8 or has a zero in it.
+bool appendUtf16(std::string_view text, std::vector<uint8_t> &into);
+
+// UTF-8 from `units` units of UTF-16LE. An unpaired surrogate is read as U+FFFD.
+std::string utf16Text(const uint8_t *from, size_t units);
+
 // Reads a GUID in canonical form, in either case, into the form a GPT stores it in.
 bool parseGuid(std::string_view text, uint8_t into[16]);
 
 // A partition's name as an entry stores it, and back. False for a name that is not UTF-8, or is
-// longer than an entry holds. An unpaired surrogate is read as U+FFFD.
+// longer than an entry holds.
 bool encodeName(std::string_view name, uint8_t into[2 * kGptNameUnits]);
 std::string decodeName(const uint8_t *from);
 

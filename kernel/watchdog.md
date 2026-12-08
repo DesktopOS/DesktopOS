@@ -215,26 +215,11 @@ also writes the end of the log, which its report ends, into firmware variables
   variables of 1 KB, `DesktopPanic00` onwards under the loader's vendor GUID.
   `00` holds the newest text, so a variable store that fills part way keeps the
   report.
-- **How.** Through the runtime services' `SetVariable`, whose table the loader
-  passes the kernel. The kernel calls the runtime services for nothing else,
-  and never calls `SetVirtualAddressMap`, so they run in physical mode, reaching
-  their code, data and devices at addresses equal to the physical ones. Boot
-  builds page tables that map the low 4 GB that way, and beyond with 1 GB pages
-  where the processor has them, every entry write-back by the PAT so that the
-  firmware's MTRRs give the memory types they gave the firmware. The panic loads
-  those tables, with the kernel's half copied in, and calls the firmware on a
-  16 KB stack of its own, since the one it panicked on may be the stack that
-  overflowed.
-- **Who can change what it calls.** Nothing but the firmware. The loader lists
-  the runtime services' code and data, as the memory map types them, and the
-  kernel refuses physical pagesets over that memory as it refuses its own, so a
-  holder of `physical-memory`, such as AmdGpu, cannot plant code for the panic
-  to run. The kernel calls `SetVariable` only when the loader found it and the
-  runtime services table in that memory and every range of it is withheld;
-  otherwise the boot log says
-  `Panic text: the firmware's runtime services are not all in the memory it marks as theirs, so a panic keeps no text.`
-  The runtime code may still read memory the firmware typed otherwise, such
-  as ACPI NVS, which the ACPI service maps for AML.
+- **How.** Through the [runtime services'](boot.md#runtime-services)
+  `SetVariable`, as the kernel calls them at any other time, but with their address
+  space loaded for good and on a 16 KB stack of its own, since the one it panicked on
+  may be the stack that overflowed. Where they cannot be called, or the panic came
+  during a call, it keeps no text.
 - **The next boot.** The loader reads the variables, deletes them, and hands
   the text to the kernel, which takes it as the last boot's log only where the
   kept log's pages hold none, since those hold the whole megabyte. `logview -p`
@@ -242,7 +227,7 @@ also writes the end of the log, which its report ends, into firmware variables
   which it was:
   `Panic text: the last boot's log came from the firmware variables its panic wrote: 16384 bytes.`
   or `Panic text: the last boot's panic wrote 16384 bytes to firmware variables, and memory kept the whole log.`
-- **Cost.** Nothing until a panic, beyond 32 KB of page tables and the 17 KB of
+- **Cost.** Nothing until a panic, beyond the 17 KB of
   stack and buffer. A panic writes at most 16 KB to the variable store, which
   the next boot deletes. It writes them last, after the record, so a firmware
   that never returns from `SetVariable` leaves the machine to the hardware

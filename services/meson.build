@@ -46,7 +46,7 @@ program_sources += {
     'logger/keeper.cpp',
     'loader/json.cpp',
   ) + boot_archive_source,
-  'Volumes': files('volumes/volumes.cpp', 'volumes/guidtable.cpp'),
+  'Volumes': files('volumes/volumes.cpp', 'volumes/guidtable.cpp', 'volumes/bootentry.cpp'),
   'Terminal': files('terminal/terminal.cpp', 'terminal/screen.cpp', 'terminal/findbar.cpp') + terminal_input_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
   # tested on the build machine, like the terminal's line discipline.
@@ -822,6 +822,20 @@ test(
   libc_python,
   args: [files('../tools/guidtable_test.py'), guidtable_tool],
 )
+
+# What the partition layer makes of the firmware's boot entries, and how it adds one.
+bootentry_test = executable(
+  'bootentry-test',
+  files('volumes/bootentry_test.cpp', 'volumes/bootentry.cpp', 'volumes/guidtable.cpp') + system_call_generated_headers,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'volumes',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + first_party_warning_flags,
+)
+test('boot entries', bootentry_test)
 
 # The empty volume mkdesktopfs writes on the running system, written here on the build machine for
 # tools/emptyvolume_test.py to compare with what tools/mkdesktopfs.py writes and to check with its

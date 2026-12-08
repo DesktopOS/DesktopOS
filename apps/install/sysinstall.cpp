@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../../library/setup/bootfiles.h"
 #include "../../library/setup/build.h"
+#include "../../library/setup/firmware.h"
 #include "../../library/setup/install.h"
 #include "../disks/console.h"
 
@@ -26,6 +27,9 @@
 // (library/setup/install.h): the running build, whose boot files a network boot's boot partition
 // holds, or one fetched from the manifest --from names, which tools/publish.py serves; see
 // kernel/boot.md#installing-to-a-disk.
+//
+// An install beside another system ends by having the firmware start it, through
+// library/setup/firmware.h, which --boot-entry does alone; see services/storage.md#boot-entries.
 //
 // --reboot restarts the machine through the Power service once an install has written everything
 // and flushed the volumes; see services/power.md.
@@ -53,6 +57,7 @@ struct Options {
   bool reinstall = false;
   bool reboot = false;
   bool confirm = false;
+  bool bootEntry = false;
   std::string slot;
   std::string esp;
   std::string from;
@@ -176,6 +181,48 @@ desktop::base::Async<bool> markUserVolume(setup::Services &services, const setup
   co_return true;
 }
 
+// What the firmware starts, in the order it tries.
+desktop::base::Async<bool> printEntries(setup::Services &services, const setup::Survey &survey) {
+  std::vector<setup::BootEntry> entries;
+  auto supported = false;
+  if (!co_await setup::bootEntries(services, entries, supported)) {
+    co_return false;
+  }
+  if (!supported) {
+    co_return true;
+  }
+
+  printf("\nThe firmware starts, in order:\n");
+  for (const auto &entry : entries) {
+    const auto *partition =
+        entry.partition.empty() ? nullptr : setup::find(survey, entry.partition);
+    printf("  Boot%04X \"%s\"%s", entry.number, entry.description.c_str(),
+           entry.active ? "" : ", which is off");
+    if (!entry.path.empty()) {
+      printf(": %s on %s", entry.path.c_str(),
+             partition ? partition->name.c_str() : entry.partition.c_str());
+    }
+    printf("\n");
+  }
+  if (entries.empty()) {
+    printf("  nothing it has an entry for\n");
+  }
+  co_return true;
+}
+
+// Has the firmware start the build installed on `esp`.
+desktop::base::Async<bool> addEntry(setup::Services &services, const setup::Partition &esp) {
+  auto added = false;
+  if (!co_await setup::addBootEntry(services, esp, added)) {
+    co_return false;
+  }
+  printf(added ? "The firmware now starts \"%s\" first: %s on %s.\n"
+               : "The firmware already has an entry for \"%s\", which was left as it is: %s on "
+                 "%s.\n",
+         setup::kEntryName, setup::installedLoader().c_str(), esp.name.c_str());
+  co_return true;
+}
+
 // What an install is about to write, and what it replaces.
 void printPlan(const setup::Target &target, const setup::Build &build,
                const std::string &commandLine, bool removable) {
@@ -284,11 +331,18 @@ desktop::base::Async<bool> install(setup::Services &services, const setup::Surve
     co_return false;
   }
 
-  printf("Installed. If the firmware has no boot entry for \\EFI\\DesktopOS\\BOOTX64.EFI yet, "
-         "make one from Linux:\n"
-         "  sudo efibootmgr --create --disk /dev/<disk> --part <EFI partition number> "
-         "--label DesktopOS --loader '\\EFI\\DesktopOS\\BOOTX64.EFI'\n");
   installed = true;
+  printf("Installed.\n");
+
+  // The firmware finds a removable disk's build by itself. Without an entry the build is installed
+  // all the same.
+  if (!options.removable && !co_await addEntry(services, *target.esp)) {
+    printf("Until the firmware has an entry for %s, it will not start the installed build; Linux "
+           "can make one:\n"
+           "  sudo efibootmgr --create --disk /dev/<disk> --part <EFI partition number> "
+           "--label %s --loader '%s'\n",
+           setup::installedLoader().c_str(), setup::kEntryName, setup::installedLoader().c_str());
+  }
   co_return true;
 }
 
@@ -307,13 +361,18 @@ desktop::base::Async<bool> act(desktop::base::Executor &executor, const Options 
 
   if (options.list) {
     printList(survey, running);
-    co_return true;
+    co_return co_await printEntries(services, survey);
   }
   if (options.confirm) {
     co_return confirmBoot(survey, console);
   }
   if (options.setCommandLine) {
     co_return setCommandLine(survey, *options.setCommandLine, console);
+  }
+  if (options.bootEntry) {
+    const setup::Partition *esp = nullptr;
+    co_return setup::findInstalled(survey, options.esp, esp, console) &&
+        co_await addEntry(services, *esp);
   }
   if (options.markVolume) {
     co_return co_await markUserVolume(services, survey, *options.markVolume, options.marking);
@@ -334,6 +393,7 @@ int usage(int status) {
       out,
       "usage: sysinstall --list\n"
       "       sysinstall --confirm\n"
+      "       sysinstall --boot-entry [--esp PARTITION]\n"
       "       sysinstall --set-command-line TEXT\n"
       "       sysinstall --set-user-volume VOLUME | --clear-user-volume VOLUME\n"
       "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--esp PARTITION]\n"
@@ -343,9 +403,13 @@ int usage(int status) {
       "named \"%s\", and the boot files into \\EFI\\DesktopOS\\ on that disk's EFI\n"
       "system partition, or the one --esp names. The build is the running one unless --from\n"
       "or --update names another.\n"
-      "  --list          show every partition and what it holds, and write nothing\n"
+      "  --list          show every partition and what it holds, and what the firmware\n"
+      "                  starts, and write nothing\n"
       "  --confirm       say the running build reached the desktop, so the loader stops\n"
       "                  counting its boots and will not fall back to the previous build\n"
+      "  --boot-entry    have the firmware start the installed build first, unless it has an\n"
+      "                  entry for it, as an install without --removable does, and install\n"
+      "                  nothing\n"
       "  --set-command-line TEXT\n"
       "                  change the command line beside the loader that started this boot,\n"
       "                  which its next boot reads, and install nothing\n"
@@ -385,6 +449,8 @@ int main(int argc, char *argv[], char *[]) {
       options.list = true;
     } else if (argument == "--confirm") {
       options.confirm = true;
+    } else if (argument == "--boot-entry") {
+      options.bootEntry = true;
     } else if (argument == "--dry-run") {
       options.dryRun = true;
     } else if (argument == "--removable") {
@@ -423,6 +489,13 @@ int main(int argc, char *argv[], char *[]) {
   auto anythingElse = options.list || options.confirm || options.update || !options.from.empty() ||
                       options.commandLine || options.reboot || options.dryRun ||
                       options.removable || !options.slot.empty() || !options.esp.empty();
+  if (options.bootEntry &&
+      (options.list || options.confirm || options.update || !options.from.empty() ||
+       options.commandLine || options.setCommandLine || options.markVolume || options.reboot ||
+       options.dryRun || options.removable || !options.slot.empty())) {
+    fprintf(stderr, "sysinstall: --boot-entry adds an entry alone, for the build --esp names.\n");
+    return usage(1);
+  }
   if (options.setCommandLine && (anythingElse || options.markVolume)) {
     fprintf(stderr, "sysinstall: --set-command-line changes the command line alone; to install "
                     "with one, --command-line gives it.\n");
