@@ -10,6 +10,7 @@
 #include <drawing/raster.h>
 #include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <icons/controls.h>
 #include <icons/cursors.h>
 #include <iterator>
@@ -3318,6 +3319,7 @@ void tables() {
       pasted = 0;
   std::optional<size_t> removedRow;
   std::string contents = "/one";
+  std::function<void()> chosen;
   auto view = [&] {
     ui::Table table;
     table.columns = {{"name", "Name"}, {"size", "Size", ui::fixed(80), true}};
@@ -3327,7 +3329,12 @@ void tables() {
     table.sort = sort.bind();
     table.widths = widths.bind();
     table.contents = contents;
-    table.selectionChanged = {lifetime.token(), [&] { ++changes; }};
+    table.selectionChanged = {lifetime.token(), [&] {
+                                ++changes;
+                                if (chosen) {
+                                  chosen();
+                                }
+                              }};
     table.sorted = {lifetime.token(), [&] { ++sorts; }};
     table.resized = {lifetime.token(), [&] { ++resized; }};
     table.menu = [&] {
@@ -3491,6 +3498,12 @@ void tables() {
   check(tree.overlay().empty(), "new contents close a menu opened on the rows before");
   check(!tree.context(40, ui::TableGeometry::of(*tree.find("files")).header.y + 5),
         "the header opens no menu");
+  selected.set(0);
+  tree.update(view());
+  tree.layout(300, 252, 0);
+  chosen = [&] { tree.update(view()); };
+  check(tree.context(40, rowY(1)) && selected.get() == 1 && ui::names(tree.overlay(), "files"),
+        "the menu opens though selecting the row rebuilt the tree");
 }
 
 // A table as an outline: a press on a triangle and Right and Left ask for the rows beneath a row,

@@ -307,7 +307,8 @@ Shift or typing selects one row again. A press without Control or Shift on a row
 selected leaves them until its release, which then selects that row alone, and with Control, a
 press on a selected row takes it away only at its release; either way, a press that becomes a
 drag leaves the selection as it was. A table without the binding ignores Control and Shift with a
-press and selects one row. `selectionChanged` runs after either binding changes.
+press and selects one row. `selectionChanged` runs after either binding changes, and may rebuild the
+tree.
 
 A secondary press on the rows selects the row under it, or nothing below the last row, and opens
 the [context menu](#context-menus) whose items `Table::menu` returns, so its items can act on the

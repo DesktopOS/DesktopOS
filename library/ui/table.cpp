@@ -459,6 +459,8 @@ public:
 
   // A secondary press on the rows selects the row under it, or none below them, and opens the
   // declared menu at the pointer. On a row already among several selected, it keeps them.
+  // selectionChanged may rebuild the tree, which replaces this control and its node, so the menu is
+  // opened on the node there afterward.
   bool context(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
@@ -467,14 +469,16 @@ public:
       return false;
     }
     auto row = geometry.rowAt(x, y);
+    auto id = node.id;
+    auto menu = table_.menu;
     if (row && multiple() && isSelected(*row)) {
       choose(tree, node, row, table_.selection.get());
     } else {
       select(tree, node, row);
     }
-    auto items = table_.menu();
-    if (!items.empty()) {
-      openMenu(tree, node, x, y, std::move(items));
+    auto items = menu();
+    if (auto *now = tree.node(id); now && !items.empty()) {
+      openMenu(tree, *now, x, y, std::move(items));
     }
     return true;
   }
@@ -746,10 +750,12 @@ private:
   // A press on a row of a table that selects more than one: Shift selects from the anchor to it,
   // Control adds it, and on a row already selected, the release decides, so that what is selected
   // can be dragged. The anchor moves to a row pressed without Shift. A press is held until its
-  // release when the rows can be dragged or the release has something to do.
+  // release when the rows can be dragged or the release has something to do. selectionChanged may
+  // rebuild the tree, which keeps the state but replaces this control.
   Grip pressMany(Tree &tree, Node &node, const PointerPress &press, size_t index) const {
     auto &state = *stateOf<TableState>(node);
     using Then = TableState::Then;
+    bool draggable = static_cast<bool>(table_.drag);
     if (press.extend) {
       extend(tree, node, index, press.toggle);
     } else if (isSelected(index) && (press.toggle || selectedCount() > 1)) {
@@ -764,7 +770,7 @@ private:
     } else {
       select(tree, node, index);
     }
-    if (!table_.drag && state.then == Then::Nothing) {
+    if (!draggable && state.then == Then::Nothing) {
       return Grip::Taken;
     }
     state.dragFrom = index;
