@@ -331,10 +331,18 @@ public:
   void begin();
   void end(uint64_t sleptMicroseconds);
 
+  // Just before the first wait and just after the last: log which of the chipset's blocks are
+  // powered, and which of them changed.
+  void sleeping();
+  void woke();
+
 private:
+  std::vector<std::string> powered() const;
+
   uint64_t base_ = 0;
   uint32_t ignored_ = 0;
   std::vector<uint32_t> before_;
+  std::vector<std::string> powered_;
 };
 
 // Tell a suspend to idle under way what happened while it was briefly awake: the power or sleep

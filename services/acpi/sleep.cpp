@@ -780,6 +780,7 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
   platform.begin();
   measure(probe, "after ignoring the latency limits");
   enterLps0(lps0, probe);
+  platform.sleeping();
 
   // What the firmware reported while the machine was awake is no part of the sleep.
   (void)takeEvents();
@@ -828,6 +829,7 @@ SystemCallError suspendToIdle(const std::vector<PciFunction> &wakers,
                   slept / 1000000, events.c_str());
   }
 
+  platform.woke();
   leaveLps0(lps0);
   platform.end(slept);
   AcpiRemoveNotifyHandler(ACPI_ROOT_OBJECT, ACPI_DEVICE_NOTIFY, notifiedWake);

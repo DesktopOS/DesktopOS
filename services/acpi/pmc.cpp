@@ -15,6 +15,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The controller (PMC) decides whether the platform may enter S0ix once the processor package is in
@@ -157,6 +158,27 @@ constexpr const char *kWildcatLakeBlockers[] = {
     "Int_Timer_SS_Wake5",
 };
 
+// Which of the chipset's blocks are powered down now, a bit each, set if it is (PPFEAR), eight to a
+// byte from here on, and the blocks by the names Linux's intel_pmc_core gives them.
+constexpr uint64_t kPowerGating = 0x1d90;
+constexpr const char *kWildcatLakeBlocks[] = {
+    "PMC_0",     "FUSE_OSSE", "ESPISPI", "XHCI",      "SPA",        "RSVD",      "MPFPW2",
+    "GBE",       "SBR16B21",  "SBR16B5", "SBR8B1",    "SBR8B0",     "P2SB0",     "D2D_DISP_1",
+    "LPSS",      "LPC",       "SMB",     "ISH",       "DBG_SBR16B", "NPK_0",     "D2D_NOC_1",
+    "FIA_P",     "FUSE",      "DBG_PSF", "DISP_PGA1", "XDCI",       "EXI",       "CSE",
+    "KVMCC",     "PMT",       "CLINK",   "PTIO",      "USBR0",      "SBR16B22",  "SMT1",
+    "MPFPW1",    "SMS2",      "SMS1",    "CSMERTC",   "CSMEPSF",    "D2D_NOC_0", "ESE",
+    "FIACPCB_P", "RSVD",      "SBR8B2",  "OSSE_SMT1", "D2D_DISP",   "P2SB1",     "U3FPW1",
+    "SBR16B3",   "PSF4",      "CNVI",    "UFSX2",     "ENDBG",      "DBC",       "SBRG",
+    "RSVD",      "NPK1",      "SBR16B7", "SBR16B4",   "FIA_XG",     "PSF6",      "UFSPW1",
+    "FIA_U",     "PSF8",      "PSF0",    "RSVD",      "FIACPCB_U",  "TAM",       "SBR16B0",
+    "TBTLSX",    "THC0",      "THC1",    "PMC_1",     "FIACPCB_XG", "TCSS",      "DISP_PGA",
+    "SBR16B20",  "SBR8B20",   "DBG_SBR", "SPC",       "ACE_0",      "ACE_1",     "ACE_2",
+    "ACE_3",     "ACE_4",     "ACE_5",   "ACE_6",     "ACE_7",      "ACE_8",     "ACE_9",
+    "ACE_10",    "SBR16B2",   "SBR8B4",  "OSSE",      "SBR16B1",
+};
+static_assert(std::size(kWildcatLakeBlocks) % 32 == 0);
+
 bool onWildcatLake() {
   unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
   if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
@@ -237,6 +259,47 @@ void PlatformSleep::begin() {
   for (size_t i = 0; i < std::size(kWildcatLakeBlockers); ++i) {
     before_.push_back(read(base_ + kBlockers + 4 * i));
   }
+}
+
+std::vector<std::string> PlatformSleep::powered() const {
+  std::vector<std::string> names;
+  for (size_t i = 0; i < std::size(kWildcatLakeBlocks); i += 32) {
+    auto off = read(base_ + kPowerGating + i / 8);
+    for (size_t bit = 0; bit < 32; ++bit) {
+      if (!(off & (1u << bit)) && (kWildcatLakeBlocks[i + bit] != std::string_view("RSVD"))) {
+        names.push_back(kWildcatLakeBlocks[i + bit]);
+      }
+    }
+  }
+  return names;
+}
+
+void PlatformSleep::sleeping() {
+  if (!base_) {
+    return;
+  }
+  powered_ = powered();
+  logList("Chipset blocks powered before sleeping", powered_);
+}
+
+void PlatformSleep::woke() {
+  if (!base_) {
+    return;
+  }
+  auto now = powered();
+  std::vector<std::string> changed;
+  for (const auto &name : now) {
+    if (std::find(powered_.begin(), powered_.end(), name) == powered_.end()) {
+      changed.push_back(name + " on");
+    }
+  }
+  for (const auto &name : powered_) {
+    if (std::find(now.begin(), now.end(), name) == now.end()) {
+      changed.push_back(name + " off");
+    }
+  }
+  logList("Chipset blocks changed on waking", changed);
+  powered_.clear();
 }
 
 void PlatformSleep::end(uint64_t sleptMicroseconds) {

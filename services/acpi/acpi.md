@@ -654,6 +654,14 @@ what Linux's `intel_pmc_core` does and logs what that shows:
   After the sleep the log names those that did throughout (95% of it or more) and
   those that did for part of it, by Linux's names without their `_STS`. A shallower
   S0ix state needs fewer of them off, so some that are named block only the deepest.
+  In an 11233 s sleep the package spent in C10 they counted 27%, which fits their
+  wrapping after 2^28 counts, 8187 s (*inferred*), so a longer sleep's shares are short.
+- **Powered blocks.** The controller says which of the chipset's blocks are powered
+  down. The log names those that are not just before the first wait, and those that
+  changed just after the last, by Linux's names. The machine is awake for both, so a
+  block that is always listed, as many are under Linux too, holds nothing up by
+  itself. The list is for comparing a sleep the package spent in C2 with one it spent
+  in C10.
 
 On the XPS 13 it found no latency limit, and no blocker in a 355 s sleep the package
 spent in C2 but eighteen throughout a 213 s one it spent in C10 (2026-12-06;

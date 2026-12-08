@@ -1099,7 +1099,8 @@ void Gpu::suspending() {
 }
 
 // In seconds rather than a share, since the monotonic clock does not count the time asleep; the
-// Acpi service logs how long that was.
+// Acpi service logs how long that was. The counters wrap every 5498 s (kResidencyWrap), so a longer
+// sleep's figures are short.
 void Gpu::resumed() {
   auto before = std::exchange(asleep_, std::nullopt);
   if (!before) {
@@ -1109,7 +1110,7 @@ void Gpu::resumed() {
     return static_cast<double>(now - (*before)[index]) * gt::kResidencyNanoseconds / 1e9;
   };
   base::logInfo("GPU: while suspended to idle, the graphics GT slept in RC6 for %.1f s and the "
-                "media GT in MC6 for %.1f s.",
+                "media GT in MC6 for %.1f s, counted modulo 5498 s.",
                 seconds(0, primary_.read(gt::kRc6Residency)),
                 seconds(1, primary_.read(gt::kMediaMc6Residency)));
 }
