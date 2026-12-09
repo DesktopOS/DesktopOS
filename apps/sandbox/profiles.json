@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Sandbox",
-  "description": "Profiles a Terminal runs its shell under and the sandbox command runs a command under. A profile never gives more than wherever it is started from has.",
+  "description": "Profiles for Terminal and the sandbox command. A profile cannot grant more than its parent has.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "profiles": {
       "type": "object",
       "title": "Profiles",
-      "description": "Sandbox profiles by name. Full access restricts nothing; any other profile names the services it keeps besides the ones every program has, and, with files, the only parts of the namespace it sees. Paths the namespace protects, such as the settings and shell startup files, are read-only under any profile.",
+      "description": "Protected paths, such as settings and shell startup files, are read-only under every profile.",
       "default": {
         "Full access": { "full": true },
         "Agent": {
@@ -30,29 +30,29 @@
           "full": {
             "type": "boolean",
             "title": "Full access",
-            "description": "Restricts nothing: what is started has whatever it was started from has."
+            "description": "No restrictions beyond the parent's."
           },
           "uses": {
             "type": "array",
             "title": "Services",
-            "description": "The services it may open besides logging, files, starting programs and the time zone, written as a manifest's uses are.",
+            "description": "Services allowed besides logging, files, starting programs and the time zone, written as in a manifest's uses.",
             "items": { "type": "string", "minLength": 1 }
           },
           "jit": {
             "type": "boolean",
             "title": "Compiles code",
-            "description": "Whether it may make executable memory."
+            "description": "May create executable memory."
           },
           "files": {
             "type": "object",
             "title": "Files",
-            "description": "The only paths it sees, each read or write. Without this it sees what it was started from sees.",
+            "description": "The only paths visible, each read or write. Unset: everything the parent sees.",
             "additionalProperties": { "type": "string", "enum": ["read", "write"] }
           },
           "temporary": {
             "type": "boolean",
             "title": "Private /tmp",
-            "description": "Whether it sees a /tmp of its own, shared only with others started under the same profile, rather than the one it was started from sees."
+            "description": "A separate /tmp, shared only within this profile."
           }
         }
       },

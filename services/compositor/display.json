@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Display",
-  "description": "The screen the compositor draws on.",
+  "description": "Scaling, resolution, color, night light and brightness.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "scale": {
       "type": "number",
       "title": "Display scaling",
-      "description": "The size of text and interface elements on a display with no scaling of its own whose EDID gives no size, or that has no EDID. 2.0 draws every logical unit as two pixels. Each display's own is set in Settings' Display page.",
+      "description": "The scale of a display that reports no size and has none set. 2.0 doubles everything.",
       "minimum": 0.5,
       "maximum": 4.0,
       "default": 2.0,
@@ -18,7 +18,7 @@
     "displays": {
       "type": "object",
       "title": "Displays",
-      "description": "Each display's own settings, by its identity as the compositor reports it, which Settings' Display page sets. A display without a scale takes the one its EDID's size gives, then the display scaling; one without a mode is lit at its preferred mode; one without a color is what its EDID says.",
+      "description": "Per-display settings, keyed by display identity. Anything left out is automatic.",
       "x-ui-hidden": true,
       "additionalProperties": {
         "type": "object",
@@ -34,7 +34,7 @@
           "mode": {
             "type": "object",
             "title": "Resolution",
-            "description": "The mode it is lit at, where the display offers it: its width and height in pixels and its refresh rate in hertz.",
+            "description": "Width and height in pixels, and refresh rate in hertz.",
             "additionalProperties": false,
             "required": ["width", "height"],
             "properties": {
@@ -46,7 +46,7 @@
           "color": {
             "type": "string",
             "title": "Color",
-            "description": "What the display shows: automatic, what its EDID says; the standard space it is set to show, sRGB, Display P3 or Adobe RGB, as a monitor set to its sRGB mode on its own menu is; or an ICC profile that measured it, by its file's name in /User/Color or /Desktop/Color, or its path. See services/color-proposal.md."
+            "description": "automatic (from the EDID), sRGB, Display P3 or Adobe RGB, or an ICC profile by path or by file name in /User/Color."
           }
         }
       },
@@ -55,7 +55,7 @@
     "nightLight": {
       "type": "string",
       "title": "Night light",
-      "description": "When every display's colors are made warmer: never, from sunset to sunrise where the system's time zone is, or between the two times below. See services/color-proposal.md.",
+      "description": "Warms display colors at night. Sunset and sunrise follow the time zone.",
       "enum": ["off", "sunset", "hours"],
       "x-ui-enum-titles": ["Off", "Sunset to sunrise", "Between these times"],
       "default": "off"
@@ -63,19 +63,19 @@
     "nightFrom": {
       "type": "string",
       "title": "Night light from",
-      "description": "When the night light comes on, as HH:MM in local time, where it follows the clock.",
+      "description": "HH:MM, local time.",
       "default": "21:00"
     },
     "nightTo": {
       "type": "string",
       "title": "Night light until",
-      "description": "When it goes off, as HH:MM in local time.",
+      "description": "HH:MM, local time.",
       "default": "07:00"
     },
     "nightTemperature": {
       "type": "integer",
       "title": "Night light warmth",
-      "description": "The color temperature white is shown at while the night light is on, in kelvin: 6500 changes nothing, and lower is warmer.",
+      "description": "Color temperature in kelvin. Lower is warmer; 6500 changes nothing.",
       "minimum": 1900,
       "maximum": 6500,
       "default": 3400,
@@ -86,7 +86,7 @@
     "brightness": {
       "type": "number",
       "title": "Brightness",
-      "description": "How bright a laptop's built-in screen is, from 0, the dimmest it stays lit at, to 100. A screen whose backlight the system cannot set ignores it.",
+      "description": "Brightness of a built-in screen. 0 is the dimmest it stays lit.",
       "minimum": 0,
       "maximum": 100,
       "default": 100,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Log",
-  "description": "What the Logger keeps. The Logger reads the defaults out of the boot archive before any volume is mounted, so no settings file can override them; the boot command line's log= can.",
+  "description": "Log levels. Set them with log= on the boot command line.",
   "type": "object",
   "additionalProperties": false,
   "readOnly": true,
@@ -9,14 +9,14 @@
     "level": {
       "type": "string",
       "title": "Level",
-      "description": "The least severe level kept for a tag with no level of its own.",
+      "description": "The least severe level kept.",
       "enum": ["trace", "debug", "info", "warning", "error", "fatal"],
       "default": "info"
     },
     "tags": {
       "type": "object",
       "title": "Tag levels",
-      "description": "Levels for individual tags, which override level.",
+      "description": "Levels for individual tags.",
       "additionalProperties": {
         "type": "string",
         "enum": ["trace", "debug", "info", "warning", "error", "fatal"]

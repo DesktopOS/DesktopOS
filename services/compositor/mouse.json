@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Mouse",
-  "description": "How the compositor reads mice, pointing sticks and tablets. Touchpads have their own settings.",
+  "description": "Mice, pointing sticks and tablets.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "speed": {
       "type": "number",
       "title": "Pointer speed",
-      "description": "How far the pointer moves for a given movement of the mouse or stick, at every speed: 2.0 moves it twice as far. With acceleration off, 1.0 moves it one pixel at 100% scale for each count a mouse reports. Tablets and other devices that report a position are not affected.",
+      "description": "2.0 moves the pointer twice as far. With acceleration off, 1.0 is one pixel per count at 100% scale. Tablets are not affected.",
       "minimum": 0.25,
       "maximum": 4.0,
       "default": 1.0,
@@ -19,25 +19,25 @@
     "acceleration": {
       "type": "boolean",
       "title": "Acceleration",
-      "description": "A quick movement takes the pointer further than a slow one over the same distance, so a careful movement is precise and a quick one crosses the screen. Off, the distance is the same at any speed.",
+      "description": "Fast movements move the pointer farther than slow ones.",
       "default": true
     },
     "naturalScrolling": {
       "type": "boolean",
       "title": "Natural scrolling",
-      "description": "Reverses the wheel, so content moves the way the wheel's top edge does, as with natural scrolling on a touchpad.",
+      "description": "Reverses the wheel's scroll direction.",
       "default": false
     },
     "wheelAcceleration": {
       "type": "boolean",
       "title": "Wheel acceleration",
-      "description": "A quick spin of the wheel scrolls further than a slow one. A detent at a time, or a slow turn, scrolls a detent each.",
+      "description": "Fast spins scroll farther than slow ones.",
       "default": true
     },
     "devices": {
       "type": "object",
       "title": "Devices",
-      "description": "Each pointer's own settings, by its identity as the compositor reports it, which Settings' Mouse page sets. A pointer without an entry, or a setting its entry leaves out, takes the value above.",
+      "description": "Per-device overrides, keyed by device identity.",
       "x-ui-hidden": true,
       "additionalProperties": {
         "type": "object",
@@ -46,7 +46,7 @@
           "speed": {
             "type": "number",
             "title": "Pointer speed",
-            "description": "How far the pointer moves for a given movement of the mouse or stick, at every speed: 2.0 moves it twice as far. With acceleration off, 1.0 moves it one pixel at 100% scale for each count a mouse reports. Tablets and other devices that report a position are not affected.",
+            "description": "2.0 moves the pointer twice as far. With acceleration off, 1.0 is one pixel per count at 100% scale. Tablets are not affected.",
             "minimum": 0.25,
             "maximum": 4.0,
             "x-ui-unit": "x",
@@ -56,17 +56,17 @@
           "acceleration": {
             "type": "boolean",
             "title": "Acceleration",
-            "description": "A quick movement takes the pointer further than a slow one over the same distance, so a careful movement is precise and a quick one crosses the screen. Off, the distance is the same at any speed."
+            "description": "Fast movements move the pointer farther than slow ones."
           },
           "naturalScrolling": {
             "type": "boolean",
             "title": "Natural scrolling",
-            "description": "Reverses the wheel, so content moves the way the wheel's top edge does, as with natural scrolling on a touchpad."
+            "description": "Reverses the wheel's scroll direction."
           },
           "wheelAcceleration": {
             "type": "boolean",
             "title": "Wheel acceleration",
-            "description": "A quick spin of the wheel scrolls further than a slow one. A detent at a time, or a slow turn, scrolls a detent each."
+            "description": "Fast spins scroll farther than slow ones."
           }
         }
       }

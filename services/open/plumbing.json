@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Open Selection",
-  "description": "What text a person selects and sends to be opened with Super+O becomes: a URL or a file, which the application chosen for the URL's scheme or the file's type opens.",
+  "description": "How Super+O turns selected text into a URL or file to open.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "rules": {
       "type": "object",
       "title": "Rules",
-      "description": "What text a person selects and sends to be opened, with Super+O, becomes. Each rule's pattern, an ECMAScript regular expression, must match all of the text, and the first rule whose pattern does makes a URL or a file of it, which the application chosen for the URL's scheme or the file's type opens; a relative file is in the folder the text came from. In url, file, line and column, $1 to $9 stand for what the pattern's groups matched, $0 for all of it and $$ for a dollar sign. Rules are tried in order, the system's first; a rule named as one of the system's replaces it, and null removes one. A rule starts no command.",
+      "description": "The first rule whose pattern matches all of the text makes a URL or file from it. In url, file, line and column, $1 to $9 are the pattern's groups, $0 the whole match and $$ a dollar sign. The system's rules are tried first; a rule with the same name replaces one, and null removes it.",
       "default": {
         "path-line": {
           "pattern": "([^\\s:]+):([0-9]+)(?::([0-9]+))?:?",
@@ -50,27 +50,27 @@
           "url": {
             "type": "string",
             "title": "URL",
-            "description": "The URL the rule makes, opened by the application chosen for its scheme.",
+            "description": "The URL to open.",
             "minLength": 1,
             "maxLength": 4096
           },
           "file": {
             "type": "string",
             "title": "File",
-            "description": "The file the rule makes, opened by the application chosen for its type.",
+            "description": "The file to open. A relative path starts from the folder the text came from.",
             "minLength": 1,
             "maxLength": 4096
           },
           "line": {
             "type": "string",
             "title": "Line",
-            "description": "The line of the file to start at, a number.",
+            "description": "The line to start at.",
             "maxLength": 64
           },
           "column": {
             "type": "string",
             "title": "Column",
-            "description": "The column of that line, a number.",
+            "description": "The column on that line.",
             "maxLength": 64
           }
         }

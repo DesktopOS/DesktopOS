@@ -1,27 +1,27 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Date and Time",
-  "description": "The time zone, and setting the clock from time servers over SNTP.",
+  "description": "Time zone and clock synchronization.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "zone": {
       "type": "string",
       "title": "Time zone",
-      "description": "The time zone local times are shown in, by its name in the time zone database, such as America/Los_Angeles or Europe/London. A program whose TZ environment variable is set uses that instead.",
+      "description": "A time zone database name, such as America/Los_Angeles. The TZ variable overrides it per program.",
       "default": "UTC",
       "x-ui-control": "zone"
     },
     "synchronize": {
       "type": "boolean",
       "title": "Set the clock automatically",
-      "description": "Whether the network service sets the clock from the servers below once the network is up, and hourly after that.",
+      "description": "Sync with the time servers when the network comes up, and hourly after.",
       "default": true
     },
     "servers": {
       "type": "array",
       "title": "Time servers",
-      "description": "Servers to ask in order, each a host name or an IPv4 or IPv6 address, optionally with a port, such as pool.ntp.org, 192.0.2.123:1123 or [2001:db8::123]:1123.",
+      "description": "SNTP servers, tried in order: host names or addresses, optionally with a port, such as pool.ntp.org or 192.0.2.123:1123.",
       "default": ["pool.ntp.org"],
       "items": {"type": "string"},
       "x-ui-enabled-when": {"key": "synchronize", "value": true}

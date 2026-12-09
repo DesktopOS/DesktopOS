@@ -1,28 +1,28 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Panel",
-  "description": "What the bar along the top of the screen shows. See apps/shell/README.md.",
+  "description": "The bar at the top of the screen.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "quickLaunch": {
       "type": "array",
       "title": "Quick Launch",
-      "description": "The programs whose icons follow the launcher's on the bar, in order, each named as the Loader names it: its name for a program in /Desktop/Apps, such as Terminal, or the path of a bundle's program. One with no launcher entry is left off the bar.",
+      "description": "Programs pinned to the bar, in order: a system program's name, such as Terminal, or the path of a bundle's program.",
       "default": ["Terminal", "Files"],
       "items": {"type": "string"}
     },
     "items": {
       "type": "array",
       "title": "Bar items",
-      "description": "The order of the icons services and applications put on the bar before the clock, each named by the service that shows it, or for an application's, by the application as the Loader names it: the path of a bundle's program. Any not listed follow in order of name.",
+      "description": "Order of the status icons before the clock, each by its service's name or its application's program path. Unlisted icons follow by name.",
       "default": ["bar.processor", "bar.memory", "bar.gpu", "bar.battery", "bar.brightness", "bar.volume", "bar.bluetooth", "bar.wireless"],
       "items": {"type": "string"}
     },
     "hidden": {
       "type": "array",
       "title": "Hidden bar items",
-      "description": "The icons left off the bar, each named as in Bar items. Hide from the Bar on an application's icon adds it here; removing it puts the icon back.",
+      "description": "Status icons not shown, named as in Bar items.",
       "default": [],
       "items": {"type": "string"}
     }

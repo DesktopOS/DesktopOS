@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Shares",
-  "description": "Shares other machines serve that are connected again each time the machine starts.",
+  "description": "Network shares connected at startup.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "saved": {
       "type": "array",
       "title": "Connected at startup",
-      "description": "Each share is connected once the network reaches its server, logging on with the password the key agent keeps for its user. Connect to Server adds one when asked to. Removing one leaves it connected until it is disconnected.",
+      "description": "Removing a share here does not disconnect it.",
       "default": [],
       "x-ui-entry-title": "url",
       "x-ui-entry-noun": "share",
@@ -20,13 +20,13 @@
           "url": {
             "type": "string",
             "title": "Share",
-            "description": "The share's address: smb://USER@HOST[:PORT]/SHARE.",
+            "description": "smb://USER@HOST[:PORT]/SHARE",
             "minLength": 7
           },
           "encrypt": {
             "type": "boolean",
             "title": "Encrypt everything sent",
-            "description": "Whether everything sent to the share is encrypted even where the server does not ask for it.",
+            "description": "Encrypt even when the server does not require it.",
             "default": false
           }
         }

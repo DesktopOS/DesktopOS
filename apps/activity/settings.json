@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Activity",
-  "description": "How often Activity reads what the machine is doing. A change reaches an open window at once.",
+  "description": "How often Activity updates.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "interval": {
       "type": "number",
       "title": "Update every",
-      "description": "Seconds between readings. Each reading wakes the window, the statistics service and the services it asks, so a shorter one costs more power.",
+      "description": "Shorter intervals use more power.",
       "minimum": 0.5,
       "maximum": 10,
       "default": 1,
@@ -20,7 +20,7 @@
     "shortcuts": {
       "type": "object",
       "title": "Keyboard shortcuts",
-      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"page-memory\": \"Ctrl+M\". An empty value leaves a command without keys. apps/activity/README.md lists the commands.",
+      "description": "Command ids mapped to keys, such as \"page-memory\": \"Ctrl+M\". An empty value removes a command's shortcut.",
       "x-ui-entry-noun": "command",
       "default": {},
       "additionalProperties": {

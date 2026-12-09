@@ -1,20 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wireless",
-  "description": "Wi-Fi networks the system joins on its own, and the radios it joins them with.",
+  "description": "Known Wi-Fi networks and radios.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "off": {
       "type": "boolean",
       "title": "Wi-Fi off",
-      "description": "Whether every radio the wireless service manages is off: it joins nothing, and scans nothing, until this is turned back. A laptop's wireless key changes it.",
+      "description": "Turns every Wi-Fi radio off. A laptop's wireless key toggles it.",
       "default": false
     },
     "networks": {
       "type": "array",
       "title": "Known networks",
-      "description": "Networks the wireless service joins when a radio hears one, the strongest first. Joining a network adds it here.",
+      "description": "Networks joined when in range, strongest first.",
       "default": [],
       "items": {
         "type": "object",
@@ -24,21 +24,20 @@
           "ssid": {
             "type": "string",
             "title": "Name",
-            "description": "The network's name, as UTF-8 text.",
+            "description": "The network's SSID.",
             "minLength": 1,
             "maxLength": 32
           },
           "security": {
             "enum": ["open", "wpa2Personal"],
             "title": "Security",
-            "description": "What the network asks of a station joining it: nothing, or WPA2 with a pre-shared key.",
             "default": "wpa2Personal",
             "x-ui-enum-titles": ["None", "WPA2 Personal"]
           },
           "key": {
             "type": "string",
             "title": "Key",
-            "description": "A WPA2 pairwise master key to give the key agent: 64 hexadecimal digits, which a passphrase stands for. The wireless service moves a key written here to the agent, which keeps the networks' keys, and removes it from here; it never writes one.",
+            "description": "A WPA2 pairwise master key: 64 hexadecimal digits. A key written here is moved to the key agent.",
             "minLength": 64,
             "maxLength": 64,
             "x-ui-hidden": true
@@ -46,19 +45,18 @@
           "hidden": {
             "type": "boolean",
             "title": "Hidden",
-            "description": "Whether the network leaves its name out of its beacons, so it is found by probing for the name.",
+            "description": "The network does not broadcast its name.",
             "default": false
           },
           "autoJoin": {
             "type": "boolean",
             "title": "Join automatically",
-            "description": "Whether the wireless service joins this network without being asked.",
             "default": true
           },
           "channels": {
             "type": "array",
             "title": "Channels",
-            "description": "The channels the network was last joined on, by frequency in MHz, the latest first. The wireless service keeps these, and scans them before every other channel when it looks for a known network.",
+            "description": "Frequencies in MHz the network was last joined on, newest first. Kept automatically.",
             "items": { "type": "integer", "minimum": 2400, "maximum": 7200 },
             "maxItems": 4,
             "default": [],
@@ -72,7 +70,7 @@
     "radios": {
       "type": "object",
       "title": "Radios",
-      "description": "Settings for each radio, keyed by its hardware address in lowercase hexadecimal separated by colons, such as 8c:8d:28:12:34:56. A radio with no entry is managed by the wireless service.",
+      "description": "Per-radio settings, keyed by hardware address, such as 8c:8d:28:12:34:56.",
       "default": {},
       "additionalProperties": {
         "type": "object",
@@ -81,7 +79,7 @@
           "enabled": {
             "type": "boolean",
             "title": "Managed",
-            "description": "Whether the wireless service joins networks with this radio. A radio it does not manage is left as other programs set it.",
+            "description": "An unmanaged radio is left for other programs.",
             "default": true
           }
         }

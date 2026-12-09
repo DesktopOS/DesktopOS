@@ -1,20 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Bluetooth",
-  "description": "Bluetooth devices the system has paired with, which it lets connect again on their own, and whether Bluetooth is on.",
+  "description": "Paired devices, and whether Bluetooth is on.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "off": {
       "type": "boolean",
       "title": "Bluetooth off",
-      "description": "Whether every Bluetooth controller is off: nothing connects to it, and it listens for nothing, until this is turned back.",
+      "description": "Turns every Bluetooth controller off.",
       "default": false
     },
     "devices": {
       "type": "array",
       "title": "Paired devices",
-      "description": "Devices paired with. Pairing adds one here, and its keys to the key agent; removing one forgets it.",
+      "description": "Pairing adds a device here. Removing one forgets it.",
       "default": [],
       "items": {
         "type": "object",
@@ -24,32 +24,31 @@
           "address": {
             "type": "string",
             "title": "Address",
-            "description": "The device's identity address: six bytes in lowercase hexadecimal separated by colons, most significant first.",
+            "description": "Identity address, such as 8c:8d:28:12:34:56.",
             "minLength": 17,
             "maxLength": 17
           },
           "random": {
             "type": "boolean",
             "title": "Random address",
-            "description": "Whether the address is a random static one, as most LE devices' are, rather than one its maker was assigned.",
+            "description": "The address is random static, not one assigned to its maker.",
             "default": false
           },
           "controller": {
             "type": "string",
             "title": "Controller",
-            "description": "The address of the controller it is paired with, which alone it shares keys with, written as the device's is.",
+            "description": "Address of the controller it is paired with.",
             "minLength": 17,
             "maxLength": 17
           },
           "name": {
             "type": "string",
-            "title": "Name",
-            "description": "What the device calls itself."
+            "title": "Name"
           },
           "autoConnect": {
             "type": "boolean",
             "title": "Connect automatically",
-            "description": "Whether the device may connect when it asks to, which it does when it wakes. Its keys are handed to its controller when the controller comes up, so a change applies from then.",
+            "description": "Let the device reconnect by itself. A change applies when its controller next starts.",
             "default": true
           }
         }

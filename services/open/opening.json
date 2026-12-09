@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Default Apps",
-  "description": "The applications chosen to open files of a type and URLs of a scheme. An application is named as the system knows it: a system program by its name, such as Terminal, an installed bundle by its program's path, such as /User/Apps/Doom/Doom, and an entry an application keeps for itself, such as a browser's web app, by the application, two slashes and the entry's id. A choice counts only while that application is installed and opens what it was chosen for; otherwise the one the system would choose opens it.",
+  "description": "Applications chosen for file types and URL schemes. Name a system program (Terminal), a bundle's program path (/User/Apps/Doom/Doom), or an application's own entry, such as a web app, as the application, two slashes and the entry's id.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "types": {
       "type": "object",
       "title": "File types",
-      "description": "The application chosen for each type of file, by its media type, such as text/plain. A choice covers the narrower types too, such as text/html for text/plain, except one with a choice of its own or an application that declares that type in particular.",
+      "description": "By media type, such as text/plain. A choice also covers narrower types, such as text/html, that have none of their own.",
       "default": {},
       "additionalProperties": {
         "type": "string",
@@ -21,7 +21,7 @@
     "schemes": {
       "type": "object",
       "title": "URLs",
-      "description": "The application chosen for URLs of each scheme, such as https, written without the colon.",
+      "description": "By scheme, such as https.",
       "default": {},
       "additionalProperties": {
         "type": "string",

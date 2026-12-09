@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Viewer",
-  "description": "How Viewer windows go through what they show. A change reaches open windows at once.",
+  "description": "Playback and slide shows in Viewer.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "interval": {
       "type": "integer",
       "title": "Slide show interval",
-      "description": "How long the slide show shows a picture or a page before going on. A recording or film plays to its end.",
+      "description": "Time each picture or page is shown. Audio and video play to the end.",
       "minimum": 1,
       "maximum": 3600,
       "x-ui-unit": "seconds",
@@ -18,7 +18,7 @@
     "shortSkip": {
       "type": "integer",
       "title": "Short skip",
-      "description": "How far Back and Forward by a short skip go through a recording or film, with , and . unless the shortcuts say otherwise.",
+      "description": "How far , and . skip.",
       "minimum": 1,
       "maximum": 3600,
       "x-ui-unit": "seconds",
@@ -28,7 +28,7 @@
     "longSkip": {
       "type": "integer",
       "title": "Long skip",
-      "description": "How far Back and Forward by a long skip go through a recording or film, with ; and ' unless the shortcuts say otherwise.",
+      "description": "How far ; and ' skip.",
       "minimum": 1,
       "maximum": 3600,
       "x-ui-unit": "seconds",
@@ -38,13 +38,11 @@
     "playlist": {
       "type": "boolean",
       "title": "Show the playlist",
-      "description": "Show every file a window goes through in a list along its left side.",
       "default": false
     },
     "playlistWidth": {
       "type": "integer",
       "title": "Playlist width",
-      "description": "How wide the playlist is. Dragging the bar between it and what is shown changes it.",
       "minimum": 120,
       "maximum": 2000,
       "x-ui-unit": "units",
@@ -54,7 +52,7 @@
     "volume": {
       "type": "integer",
       "title": "Volume",
-      "description": "How loud recordings and films play, as a percentage on the same scale as the system's volume: 100 plays them as loud as they were recorded, and each 10 below that is 5 dB quieter.",
+      "description": "100 is the recorded level; each 10 below is 5 dB quieter.",
       "minimum": 0,
       "maximum": 100,
       "x-ui-unit": "%",
@@ -64,25 +62,23 @@
     "muted": {
       "type": "boolean",
       "title": "Muted",
-      "description": "Play recordings and films without sound, keeping the volume for when they are unmuted.",
       "default": false
     },
     "shuffle": {
       "type": "boolean",
       "title": "Shuffle",
-      "description": "Go through what a window shows in a random order.",
       "default": false
     },
     "repeat": {
       "type": "boolean",
       "title": "Repeat",
-      "description": "Go on from the last to the first, and back from the first to the last.",
+      "description": "Continue from the last item to the first.",
       "default": false
     },
     "shortcuts": {
       "type": "object",
       "title": "Keyboard shortcuts",
-      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"slideshow\": \"Ctrl+F5\". An empty value leaves a command without keys. apps/viewer/README.md lists the commands.",
+      "description": "Command ids mapped to keys, such as \"slideshow\": \"Ctrl+F5\". An empty value removes a command's shortcut.",
       "x-ui-entry-noun": "command",
       "default": {},
       "additionalProperties": {

@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Touchpad",
-  "description": "How the compositor reads touchpads: what finger movement, taps and two-finger scrolling do. Mice and pointing sticks have their own settings.",
+  "description": "Pointer speed, taps and scrolling on touchpads.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "speed": {
       "type": "number",
       "title": "Pointer speed",
-      "description": "How far the pointer moves for a given finger movement, at every speed: 2.0 moves it twice as far.",
+      "description": "2.0 moves the pointer twice as far.",
       "minimum": 0.25,
       "maximum": 4.0,
       "default": 1.0,
@@ -19,19 +19,19 @@
     "acceleration": {
       "type": "boolean",
       "title": "Acceleration",
-      "description": "A quick stroke takes the pointer further than a slow one over the same distance, so a careful movement is precise and a quick one crosses the screen. Off, the distance is the same at any speed.",
+      "description": "Fast strokes move the pointer farther than slow ones.",
       "default": true
     },
     "tapToClick": {
       "type": "boolean",
       "title": "Tap to click",
-      "description": "A quick tap clicks without pressing the touchpad down: one finger for the left button, two for the right, three for the middle.",
+      "description": "Tap with one finger for a left click, two for right, three for middle.",
       "default": true
     },
     "tapSensitivity": {
       "type": "number",
       "title": "Tap sensitivity",
-      "description": "How readily a touch counts as a tap. Higher accepts longer, less steady touches, so fewer taps are missed but a brush while typing clicks more often; lower is the reverse. At 1.0 a tap lasts at most 180 ms and moves at most 1.5 mm, and both scale with this. Two fingers also move this far before they start scrolling.",
+      "description": "Higher accepts longer, less steady taps, and more accidental ones. At 1.0 a tap lasts at most 180 ms and moves at most 1.5 mm.",
       "minimum": 0.5,
       "maximum": 2.0,
       "default": 1.0,
@@ -43,7 +43,7 @@
     "naturalScrolling": {
       "type": "boolean",
       "title": "Natural scrolling",
-      "description": "Content follows your fingers when scrolling with two, as on a touchscreen. Off scrolls the way a mouse wheel turned in the same direction would.",
+      "description": "Content follows your fingers.",
       "default": true
     }
   }

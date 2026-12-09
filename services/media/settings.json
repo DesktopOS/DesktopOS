@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Media Extensions",
-  "description": "Programs installed in /User/Apps that read film and sound formats, or decode codecs, the system has no reader or decoder of its own for. Previewer uses one, restricted to the file it plays, only for what the system cannot play itself.",
+  "description": "Installed programs that add media formats and codecs.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "disabled": {
       "type": "array",
       "title": "Turned off",
-      "description": "The extensions not to use, each by its program's path.",
+      "description": "Extensions not to use, by program path.",
       "items": {"type": "string"},
       "default": [],
       "x-ui-hidden": true

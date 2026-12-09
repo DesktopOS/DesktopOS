@@ -1,48 +1,47 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Terminal",
-  "description": "What Terminal windows run and how they look.",
+  "description": "Terminal's shell, sandbox and appearance.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "program": {
       "type": "string",
       "title": "Program",
-      "description": "What a Terminal runs when it is not given a program: a name the Loader resolves, or a path. Read when a Terminal starts.",
+      "description": "The shell: a program's name or path. Applies to new Terminals.",
       "minLength": 1,
       "default": "/Desktop/Tools/zsh"
     },
     "editor": {
       "type": "string",
       "title": "Editor",
-      "description": "What a Terminal runs on a text file it is opened with, as from the Files window: a name the Loader resolves, or a path. It is given the file's path, under the same sandbox profile as the program.",
+      "description": "The program that opens text files in a Terminal: a name or path.",
       "minLength": 1,
       "default": "/Desktop/Tools/vi"
     },
     "lineArgument": {
       "type": "string",
       "title": "Editor's line argument",
-      "description": "What the editor is given before the file when it is opened at a line, as a path:line is, with {line} and {column} standing for where: +{line} for most editors. Empty gives nothing, as for vi, which cannot be told a line.",
+      "description": "The argument that opens the editor at a line, with {line} and {column} filled in. Most editors take +{line}.",
       "default": ""
     },
     "profile": {
       "type": "string",
       "title": "Sandbox profile",
-      "description": "The sandbox profile, from the system's sandbox settings, that a Terminal runs its program under: Full access restricts nothing. A profile that cannot be found runs nothing. Read when a Terminal starts.",
+      "description": "A profile from the Sandbox settings. Applies to new Terminals.",
       "minLength": 1,
       "default": "Full access"
     },
     "scheme": {
       "type": "string",
       "title": "Color scheme",
-      "description": "The scheme below that Terminal windows draw in. A name no scheme has draws in Classic's colors.",
       "x-ui-keys-of": "schemes",
       "default": "Lamplight"
     },
     "scrollback": {
       "type": "integer",
       "title": "Scrollback",
-      "description": "How many rows that leave the top of the screen are kept to scroll back to. Fewer drops the oldest at once.",
+      "description": "Rows kept above the screen.",
       "minimum": 0,
       "maximum": 10000,
       "x-ui-unit": "rows",
@@ -53,7 +52,6 @@
     "wheelRows": {
       "type": "integer",
       "title": "Rows per wheel notch",
-      "description": "How far one notch of a mouse wheel scrolls the view.",
       "minimum": 1,
       "maximum": 12,
       "x-ui-control": "slider",
@@ -63,7 +61,7 @@
       "x-ui-entry-noun": "scheme",
       "type": "object",
       "title": "Color schemes",
-      "description": "Color schemes by name: the default text and background colors and the sixteen ANSI colors programs choose from. Each color a scheme leaves out is Classic's.",
+      "description": "Colors a scheme leaves out are Classic's.",
       "default": {
         "Classic": {},
         "Paper": {
@@ -101,14 +99,14 @@
             "type": "string",
             "format": "color",
             "title": "Text",
-            "description": "Text drawn in the default color.",
+            "description": "The default text color.",
             "default": "#C8C8C8"
           },
           "background": {
             "type": "string",
             "format": "color",
             "title": "Background",
-            "description": "The background of cells drawn in the default color.",
+            "description": "The default background color.",
             "default": "#000000"
           },
           "black": {
@@ -229,7 +227,7 @@
     "shortcuts": {
       "type": "object",
       "title": "Keyboard shortcuts",
-      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"find\": \"Ctrl+Alt+F\". An empty value leaves a command without keys. services/terminal.md lists the commands.",
+      "description": "Command ids mapped to keys, such as \"find\": \"Ctrl+Alt+F\". An empty value removes a command's shortcut.",
       "x-ui-entry-noun": "command",
       "default": {},
       "additionalProperties": {

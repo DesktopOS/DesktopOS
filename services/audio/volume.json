@@ -1,14 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Audio",
-  "description": "Application audio output.",
+  "description": "Sound output.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "volume": {
       "type": "number",
       "title": "Volume",
-      "description": "Master output volume, from 0 (silent) to 100 (full volume), on a scale where each step sounds like the same change. Applies to all application streams.",
       "minimum": 0,
       "maximum": 100,
       "default": 75,
@@ -18,13 +17,12 @@
     "muted": {
       "type": "boolean",
       "title": "Mute",
-      "description": "Silences all application streams and keeps the volume for when sound is turned back on.",
       "default": false
     },
     "output": {
       "type": "string",
       "title": "Output",
-      "description": "The identity of the output chosen to play through, which plays whenever it is connected. Empty plays through the machine's own.",
+      "description": "The output to play through while it is connected. Empty uses the built-in output.",
       "default": "",
       "x-ui-hidden": true
     }
