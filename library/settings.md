@@ -17,8 +17,10 @@ A schema can describe a date-time as a string with a JSON Schema `format` annota
 `Schema` accepts the JSON Schema shape used by settings files. The validator implements
 types, properties, required members, additional properties, array items, enum and const values,
 numeric and collection limits, defaults, `readOnly` (see
-[Read-only domains](#read-only-domains)), and one `format`: `"color"`, a string written `#RRGGBB`.
-Any other `format` is an annotation only. Presentation annotations such as `x-ui-control` are
+[Read-only domains](#read-only-domains)), and two `format`s: `"color"`, a string written `#RRGGBB`,
+and `"hostname"`, a host name of one label: at most 63 letters, digits and hyphens, neither first
+nor last a hyphen. JSON Schema's `hostname` also allows several labels separated by dots, which
+this refuses. Any other `format` is an annotation only. Presentation annotations such as `x-ui-control` are
 retained in the schema document for GUI and tooling consumers; `apps/settings/README.md` lists the
 `x-ui-` annotations the Settings window reads.
 

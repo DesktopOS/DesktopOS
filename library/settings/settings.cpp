@@ -91,12 +91,25 @@ void addDiagnostic(std::vector<Diagnostic> &diagnostics, std::string_view path,
   diagnostics.push_back({std::string(path), std::move(message)});
 }
 
-// The one `format` the validator asserts: a color written `#RRGGBB`. Other formats, such as
-// `date-time`, remain annotations for the GUI and tooling.
+// The formats the validator asserts are `color` and `hostname`. Others, such as `date-time`,
+// remain annotations for the GUI and tooling.
+
+// A color written `#RRGGBB`.
 bool isColor(std::string_view text) {
   return text.size() == 7 && text[0] == '#' &&
          std::all_of(text.begin() + 1, text.end(), [](char c) {
            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+         });
+}
+
+// A host name of one label (RFC 1123): letters, digits and hyphens, from 1 to 63 of them, neither
+// first nor last a hyphen. JSON Schema's `hostname` also allows a name of several labels, which
+// this refuses.
+bool isHostName(std::string_view text) {
+  return !text.empty() && text.size() <= 63 && text.front() != '-' && text.back() != '-' &&
+         std::all_of(text.begin(), text.end(), [](char c) {
+           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  c == '-';
          });
 }
 
@@ -185,11 +198,16 @@ bool validateNode(const Value &value, const Value &schema, std::string_view path
       addDiagnostic(diagnostics, path, "is longer than the schema maximum length");
       valid = false;
     }
-    if (const auto *format = keyword(schema, "format"); format && format->isString() &&
-                                                        format->asString() == "color" &&
-                                                        !isColor(value.asString())) {
-      addDiagnostic(diagnostics, path, "must be a color written #RRGGBB");
-      valid = false;
+    if (const auto *format = keyword(schema, "format"); format && format->isString()) {
+      if (format->asString() == "color" && !isColor(value.asString())) {
+        addDiagnostic(diagnostics, path, "must be a color written #RRGGBB");
+        valid = false;
+      } else if (format->asString() == "hostname" && !isHostName(value.asString())) {
+        addDiagnostic(diagnostics, path,
+                      "must be a host name of at most 63 letters, digits and hyphens, neither "
+                      "starting nor ending with a hyphen");
+        valid = false;
+      }
     }
   }
 

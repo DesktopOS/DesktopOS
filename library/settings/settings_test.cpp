@@ -85,7 +85,7 @@ std::string readAll(const char *path) {
   std::fclose(file);
   return result;
 }
-// `format: "color"` is asserted; any other format is only an annotation.
+// `format: "color"` and `format: "hostname"` are asserted; any other format is only an annotation.
 void formatTests() {
   using desktop::settings::Diagnostic;
   using desktop::settings::Schema;
@@ -95,24 +95,34 @@ void formatTests() {
   Diagnostic error;
   check(Schema::parse(R"json({"type": "object", "properties": {
           "face": {"type": "string", "format": "color", "default": "#D4D0C8"},
+          "host": {"type": "string", "format": "hostname", "default": "desktop"},
           "when": {"type": "string", "format": "date-time"}}})json",
                       schema, error),
         "a schema with formats was refused");
 
-  auto accepts = [&](const char *color) {
+  auto accepts = [&](const char *key, const std::string &text) {
     Value value(Value::Object{});
-    value.set("face", Value(std::string(color)));
+    value.set(key, Value(text));
     std::vector<Diagnostic> diagnostics;
     return schema.validate(value, diagnostics);
   };
-  check(accepts("#D4D0C8") && accepts("#0a246a"), "a #RRGGBB color was refused");
-  check(!accepts("#D4D0C") && !accepts("D4D0C8") && !accepts("#D4D0C8F") && !accepts("#GGGGGG"),
+  check(accepts("face", "#D4D0C8") && accepts("face", "#0a246a"), "a #RRGGBB color was refused");
+  check(!accepts("face", "#D4D0C") && !accepts("face", "D4D0C8") && !accepts("face", "#D4D0C8F") &&
+            !accepts("face", "#GGGGGG"),
         "a malformed color was accepted");
+
+  check(accepts("host", "desktop") && accepts("host", "XPS-13") && accepts("host", "7") &&
+            accepts("host", std::string(63, 'a')),
+        "a host name was refused");
+  check(!accepts("host", "") && !accepts("host", "-laptop") && !accepts("host", "laptop-") &&
+            !accepts("host", "my laptop") && !accepts("host", "laptop.home.arpa") &&
+            !accepts("host", "lap_top") && !accepts("host", std::string(64, 'a')),
+        "a malformed host name was accepted");
 
   Value annotated(Value::Object{});
   annotated.set("when", Value(std::string("not a date")));
   std::vector<Diagnostic> diagnostics;
-  check(schema.validate(annotated, diagnostics), "a format other than color was asserted");
+  check(schema.validate(annotated, diagnostics), "an annotation-only format was asserted");
 
   check(!Schema::parse(R"json({"type": "string", "format": 3})json", schema, error),
         "a non-string format was accepted");
