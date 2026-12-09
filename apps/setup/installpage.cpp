@@ -29,29 +29,28 @@ constexpr float kDialogWidth = 420;
 const char *advice(Problem problem) {
   switch (problem) {
   case Problem::kNoBootFiles:
-    return "A build from the web or a folder can be installed instead.";
+    return "Install a build from the web or a folder instead.";
   case Problem::kNoTable:
-    return "Preparing the disk gives it one, and erases it.";
+    return "Prepare Disk creates one, and erases the disk.";
   case Problem::kNoSlot:
-    return "Preparing the disk makes two, so that one build is kept while the next is written.";
+    return "Prepare Disk creates two.";
   case Problem::kNoEsp:
-    return "Preparing the disk makes one.";
+    return "Prepare Disk creates one.";
   case Problem::kRunningSystem:
-    return "Preparing the disk makes a second system partition.";
+    return "Prepare Disk creates a second system partition.";
   case Problem::kSlotTooSmall:
     return "Grow it on the Disks page, or delete it and prepare the disk.";
   case Problem::kHolds:
-    return "Rename the partition on the Disks page to keep what it holds, or delete it, and "
-           "prepare "
-           "the disk.";
+    return "To keep its contents, rename the partition on the Disks page; otherwise delete it. "
+           "Then prepare the disk.";
   case Problem::kSeveralEsps:
-    return "The command “sysinstall --esp” can be told which.";
+    return "Use “sysinstall --esp” to choose one.";
   case Problem::kNoSpace:
-    return "Delete what is not needed there.";
+    return "Free some space there.";
   case Problem::kEspNotMounted:
-    return "Format it as FAT32 on the Disks page if nothing in it is needed.";
+    return "If nothing on it is needed, format it as FAT32 on the Disks page.";
   case Problem::kUnconfirmed:
-    return "Keep This Build ends the count.";
+    return "Choose Keep This Build first.";
   default:
     return "";
   }
@@ -91,17 +90,15 @@ bool inUse(const Survey &survey, const Disk &disk) {
 
 // Where an install goes and what it replaces.
 std::string planned(const Target &target) {
-  auto text = "The system goes into partition " + target.slot->name;
+  auto text = "Installs the system to partition " + target.slot->name;
   if (target.slot->mount && !target.slot->mount->seal.empty()) {
-    text += ", over the build sealed " + shortSeal(target.slot->mount->seal);
+    text += ", replacing build " + shortSeal(target.slot->mount->seal);
   }
-  text += ", and its boot files into " + target.esp->mount->target + ".";
+  text += ", with boot files on " + target.esp->mount->target + ".";
   if (target.lastCopy) {
-    text += " There is one system partition, so the disk starts nothing until the install has "
-            "finished.";
+    text += " With one system partition, the disk cannot start until the install finishes.";
   } else if (!target.installed.seal.empty() && !target.installed.counting) {
-    text += " The build installed now, sealed " + shortSeal(target.installed.seal) +
-            ", is kept to fall back to.";
+    text += " The current build, " + shortSeal(target.installed.seal) + ", is kept as a fallback.";
   }
   return text;
 }
@@ -124,10 +121,10 @@ base::Async<bool> installing(Services &services, Told &told, Found found, std::s
       !chooseTarget(survey, {.disk = name}, build->systemBytes(), target, report)) {
     co_return false;
   }
-  auto title = "DesktopOS" + (build->version().empty() ? "" : " " + build->version()) +
-               ", sealed " + shortSeal(build->seal()) + ",";
+  auto title = "DesktopOS" + (build->version().empty() ? "" : " " + build->version()) + " (seal " +
+               shortSeal(build->seal()) + ")";
   if (alreadyInstalled(survey, target, *build)) {
-    told.note = title + " is installed there already, so nothing was written.";
+    told.note = title + " is already installed there. Nothing was written.";
     co_return source.empty() || (source == target.installed.source) ||
         recordSource(target.esp->mount->target, source, report);
   }
@@ -147,9 +144,9 @@ base::Async<bool> installing(Services &services, Told &told, Found found, std::s
   // all the same.
   auto added = false;
   if (!removable && !co_await addBootEntry(services, *target.esp, added)) {
-    told.installed += " The firmware could not be told to start it, so it has to be chosen in the "
-                      "firmware's own menu: " +
-                      installedLoader() + ".";
+    told.installed +=
+        " The firmware could not be set to start it. Choose it in the firmware's boot menu: " +
+        installedLoader() + ".";
   }
   co_return true;
 }
@@ -298,16 +295,16 @@ ui::Element InstallPage::view() {
   if (fetching()) {
     auto field = ui::field("text", "https://example.com/desktop", source_.bind(),
                            {.compact = true, .maxLength = 1024});
-    field.tooltip = "The web address or folder that holds the build’s Install.txt. The "
-                    "installed system remembers it, to update from.";
+    field.tooltip = "The web address or folder that holds the build’s Install.txt. Updates come "
+                    "from there too.";
     rows.push_back(ui::labelled("source", ui::label("caption", ""), {std::move(field)}));
   }
   rows.push_back(ui::labelled(
       "disk", ui::label("caption", "On"),
       {ui::comboBox("choice", titles_, chosen_.bind(), act([this] { suggestSource(); }))}));
-  auto removable = ui::checkbox("choice", "For any PC the disk is plugged into", removable_.bind());
-  removable.tooltip = "Also puts the boot files where firmware looks on a disk it has not started "
-                      "before, in place of any other system’s there.";
+  auto removable = ui::checkbox("choice", "Make the disk start on any PC", removable_.bind());
+  removable.tooltip = "Also writes the boot files where firmware looks on an unfamiliar disk, "
+                      "replacing any other system’s there.";
   rows.push_back(ui::labelled("removable", ui::label("caption", ""), {std::move(removable)}));
 
   std::vector<ui::Element> parts;
@@ -326,8 +323,7 @@ ui::Element InstallPage::view() {
     parts.push_back(ui::paragraph("planned", planned(now->target)));
     if (!anyUserVolume(found_->survey)) {
       parts.push_back(ui::paragraph(
-          "user", "No disk has a user volume, so the installed system would keep no files. "
-                  "Preparing the disk makes one."));
+          "user", "No disk has a user volume to keep files on. Prepare Disk creates one."));
     }
   }
   auto room = ui::spacer("room");
@@ -336,13 +332,12 @@ ui::Element InstallPage::view() {
 
   auto prepares =
       ui::button("prepare", "Prepare Disk…", act([this] { askPrepare(); }), canPrepare());
-  prepares.tooltip = "Makes the partitions an install needs that the disk does not have.";
+  prepares.tooltip = "Creates the partitions an install needs.";
   std::vector<ui::Element> buttons;
   buttons.push_back(std::move(prepares));
   if (canConfirm()) {
     auto keeps = ui::button("confirm", "Keep This Build", act([this] { confirm(); }));
-    keeps.tooltip = "Says the running build works, so the next start does not fall back to the one "
-                    "before it.";
+    keeps.tooltip = "Stops the next start from falling back to the previous build.";
     buttons.push_back(std::move(keeps));
   }
   buttons.push_back(ui::spacer("gap"));
@@ -393,7 +388,7 @@ void InstallPage::dialogs(ui::Element &root) {
   auto cancel = act([this] { dismiss(); });
   if (asking_ == Asking::kRestart) {
     Sheet sheet(frame_.fonts(), kDialogWidth);
-    sheet.say(installed_ + " Restart to start it.");
+    sheet.say(installed_ + " Restart to use it.");
     sheet.answer({ui::defaultButton("act", "Restart", act([this] { restart(); })),
                   ui::button("cancel", "Later", cancel)});
     root.popups.push_back(sheet.dialog("installing", "Installed", cancel));
@@ -431,15 +426,16 @@ void InstallPage::dialogs(ui::Element &root) {
   Sheet sheet(frame_.fonts(), kDialogWidth);
   if (loses) {
     auto count = partitions.size();
-    sheet.say("Everything on " + titleOf(*disk) + ", " + sizeText(disk->bytes()) + ", is deleted." +
-              (count ? " It has " + std::to_string(count) +
-                           ((count == 1) ? " partition." : " partitions.")
-                     : "") +
-              ((held != found_->held.end()) ? " It " + held->second + "." : ""));
+    sheet.say(
+        "Everything on " + titleOf(*disk) + " (" + sizeText(disk->bytes()) + ") will be deleted." +
+        (count
+             ? " It has " + std::to_string(count) + ((count == 1) ? " partition." : " partitions.")
+             : "") +
+        ((held != found_->held.end()) ? " It " + held->second + "." : ""));
   }
   sheet.say(!okay            ? sentence(problem.text)
-            : wanted.empty() ? "It has everything an install needs."
-                             : "This makes " + describe(*disk, wanted) + ".");
+            : wanted.empty() ? "The disk already has everything an install needs."
+                             : "This creates " + describe(*disk, wanted) + ".");
 
   if (!mustErase && mayErase && !partitions.empty()) {
     // A user volume it has goes as well, so another is made unless the person says otherwise.
@@ -447,8 +443,8 @@ void InstallPage::dialogs(ui::Element &root) {
     sheet.option(ui::checkbox("erase", "Erase the disk first", erase_.bind(),
                               act([this, kept] { user_.set(erase_.get() || !kept); })));
   }
-  auto user = ui::checkbox("user-volume", "Make a user volume", user_.bind());
-  user.tooltip = "Where your files are kept, in the rest of the free space.";
+  auto user = ui::checkbox("user-volume", "Create a user volume", user_.bind());
+  user.tooltip = "For your files. It takes the rest of the free space.";
   sheet.option(std::move(user));
   if (user_.get()) {
     sheet.fields(volume_.rows(Kind::kDesktop, false));

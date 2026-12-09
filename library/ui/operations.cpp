@@ -146,9 +146,7 @@ Operations::Result pasteFiles(const FileList &files, const std::string &folder,
 }
 
 // What a failure to name something `name` says when something there already has the name.
-std::string taken(std::string_view name) {
-  return "Something named " + std::string(name) + " is already there.";
-}
+std::string taken(std::string_view name) { return std::string(name) + " already exists."; }
 
 Operations::Result makeFolder(const std::string &folder, const std::string &name) {
   Operations::Result result;

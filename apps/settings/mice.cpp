@@ -41,16 +41,10 @@ constexpr float kStep = 0.05f;
 constexpr std::chrono::milliseconds kSettle{500};
 
 // What each setting is, as the page's tooltips say it.
-constexpr const char *kSpeedTip =
-    "How far the pointer moves for a given movement, at every speed: 2.0x moves it twice as far.";
-constexpr const char *kAccelerationTip =
-    "A quick movement takes the pointer further than a slow one over the same distance, so a "
-    "careful movement is precise and a quick one crosses the screen.";
-constexpr const char *kNaturalTip =
-    "Reverses the wheel, so content moves the way the wheel's top edge does.";
-constexpr const char *kWheelAccelerationTip =
-    "A quick spin of the wheel scrolls further than a slow one. A detent at a time, or a slow "
-    "turn, scrolls a detent each.";
+constexpr const char *kSpeedTip = "2.0x moves the pointer twice as far.";
+constexpr const char *kAccelerationTip = "Fast movements move the pointer farther than slow ones.";
+constexpr const char *kNaturalTip = "Reverses the wheel's scroll direction.";
+constexpr const char *kWheelAccelerationTip = "Fast spins scroll farther than slow ones.";
 
 std::string describe(SystemCallError status) {
   return "error " + std::to_string(static_cast<long>(status)) + ".";

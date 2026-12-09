@@ -58,9 +58,9 @@ constexpr const char *kStandardSpaces[] = {"sRGB", "Display P3", "Adobe RGB"};
 std::string shownColor(::DisplayColor::Reader color) {
   switch (color.getSource()) {
   case ::DisplayColor::Source::NOTHING:
-    return "sRGB, since nothing describes it";
+    return "sRGB, assumed";
   case ::DisplayColor::Source::EMULATED:
-    return "sRGB, as a window on the host";
+    return "sRGB (virtual display)";
   case ::DisplayColor::Source::CHOSEN:
     switch (color.getSpace()) {
     case ::ColorPrimaries::DISPLAY_P3:
@@ -72,13 +72,13 @@ std::string shownColor(::DisplayColor::Reader color) {
     }
   case ::DisplayColor::Source::EDID_SRGB:
   case ::DisplayColor::Source::EDID_NEAR_SRGB:
-    return "sRGB, as its EDID says";
+    return "sRGB, per its EDID";
   case ::DisplayColor::Source::EDID_UNUSABLE:
-    return "sRGB, since its EDID's colors describe no display";
+    return "sRGB; its EDID's colors are unusable";
   case ::DisplayColor::Source::EDID:
-    return "the colors its EDID gives";
+    return "its EDID's colors";
   case ::DisplayColor::Source::PROFILE:
-    return "its profile's colors";
+    return "its ICC profile";
   }
   return "sRGB";
 }
@@ -243,7 +243,7 @@ std::vector<ui::Element> DisplaysPage::view() {
       }
     };
     auto arranged = arrangement("displays-arrangement", inUse, placed);
-    arranged.tooltip = "Drag a display to where it sits beside the others.";
+    arranged.tooltip = "Drag the displays to match how they are arranged.";
     top.push_back(std::move(arranged));
   }
   sections.push_back(column("displays-arranged", std::move(top)));
@@ -343,8 +343,8 @@ std::vector<ui::Element> DisplaysPage::view() {
       caption.width = content().atLeast(kCaptionWidth);
       auto scaling =
           comboBox(key + "-scale", std::move(choices), chosen.bind(), {lifetime_.token(), changed});
-      scaling.tooltip = "Only scales that divide this resolution evenly are offered. Fewer ppi "
-                        "draws everything larger.";
+      scaling.tooltip = "Only scales that divide the resolution evenly are listed. A lower ppi "
+                        "makes everything larger.";
       parts.push_back(row(key + "-scaling", {std::move(caption), std::move(scaling)}));
     }
     if (display.inUse) {
@@ -376,7 +376,7 @@ std::vector<ui::Element> DisplaysPage::view() {
         return std::to_string((thousandths + 5) / 10) + "%";
       };
       parts.push_back(label(key + "-color-about",
-                            "Shown as " + display.colorShown + ": " +
+                            "Using " + display.colorShown + ": covers " +
                                 coverage(display.srgbCoverage) + " of sRGB and " +
                                 coverage(display.displayP3Coverage) + " of Display P3.",
                             LabelStyle::Secondary));
@@ -556,7 +556,7 @@ base::Async<bool> DisplaysPage::run(Request request) {
                              why)) {
       status_ = "Could not save the scale: " + why;
     } else {
-      status_ = found->title() + " is drawn at " + percent(request.scale) + ".";
+      status_ = "Set " + found->title() + " to " + percent(request.scale) + ".";
       followed = [identity = *request.scaled, scale = request.scale](const ShownDisplay &each) {
         return each.identity == identity && each.scale == scale;
       };
@@ -575,7 +575,7 @@ base::Async<bool> DisplaysPage::run(Request request) {
     } else if (!writeDisplay(*found, "mode", Value(std::move(chosen)), why)) {
       status_ = "Could not save the resolution: " + why;
     } else {
-      status_ = found->title() + " shows " + modeName(mode) + ".";
+      status_ = "Set " + found->title() + " to " + modeName(mode) + ".";
       waits = kModeWaits;
       followed = [identity = *request.moded, mode](const ShownDisplay &each) {
         return each.identity == identity && each.pixelWidth == mode.width &&
@@ -592,9 +592,8 @@ base::Async<bool> DisplaysPage::run(Request request) {
     } else if (!writeDisplay(*found, "color", Value(request.color), why)) {
       status_ = "Could not save the color: " + why;
     } else {
-      status_ = request.color == "automatic"
-                    ? found->title() + "'s colors are what its EDID says."
-                    : found->title() + " is taken to show " + request.color + ".";
+      status_ = "Set " + found->title() + "'s color to " +
+                (request.color == "automatic" ? kAutomatic : request.color) + ".";
       followed = [identity = *request.colored,
                   before = found->colorShown](const ShownDisplay &each) {
         return each.identity == identity && each.colorShown != before;

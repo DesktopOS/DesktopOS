@@ -74,7 +74,7 @@ void DefaultsPage::load() {
   std::string error;
   hasRegistry_ = registry_.read(applications::kTypesPath, error);
   if (!hasRegistry_) {
-    status_ = "The types of file could not be read: " + error + ".";
+    status_ = "Could not read the file types: " + error + ".";
   }
   opening::Choices choices;
   if (!opening::read(choices, error)) {
@@ -363,7 +363,7 @@ ui::Element DefaultsPage::typesView() {
     }
   };
   auto shown = ui::table("defaults-types", std::move(table));
-  shown.label = "Types of file";
+  shown.label = "File types";
   shown.height = textHeight(kRow * 11 + kFrame, 11);
   return column("defaults-files", {label("defaults-files-heading", "Files", LabelStyle::Heading),
                                    std::move(shown), chooser(files_, "defaults-types")});
@@ -416,7 +416,7 @@ ui::Element DefaultsPage::chooser(Table &table, const std::string &key) {
   auto reset = button(key + "-default", "Use Default",
                       {lifetime_.token(), [this, &table] { choose(table, std::nullopt); }},
                       chosen(table, table.chosen));
-  reset.tooltip = "Forgets your choice, so the system chooses.";
+  reset.tooltip = "Lets the system choose.";
   return row(key + "-choosing", {std::move(caption), std::move(choice), std::move(reset)});
 }
 } // namespace desktop::settings

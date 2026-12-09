@@ -96,7 +96,7 @@ context menu, asks the Open service to open it with the application chosen for i
 (`Open.files`), and gives the file to write where this window may write it. The status line says
 when no application opens it. **Open With…** in the context menu lists the applications that do
 (`Open.handlers`), in a dialog of the window naming the file's type, with the one it would open with
-selected, and **Always use it for this type of file** keeps the one chosen as the person's choice
+selected, and **Always use it for this file type** keeps the one chosen as the person's choice
 for that type in `system.opening` (see
 [choosing an application](../../services/open.md#choosing-an-application)). **Open** on a folder
 shows it. Super+O in the address bar [plumbs](../../services/open.md#plumbing) its text, or what is

@@ -87,11 +87,10 @@ std::string PairingSheet::introduction() const {
 
 std::string PairingSheet::footnote() const {
   if (prompt_.compare) {
-    return "Pair only if the numbers are the same. If they differ, something else may be "
-           "posing as the device.";
+    return "Pair only if the numbers match. If they differ, something else may be posing as the "
+           "device.";
   }
-  return "This closes once the device is paired. The number is shown only here, and only for "
-         "this pairing.";
+  return "This closes once the device is paired.";
 }
 
 ui::Element PairingSheet::view() {

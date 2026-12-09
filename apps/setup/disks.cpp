@@ -21,7 +21,7 @@ namespace {
 
 // What a new partition is for, in the order they are offered.
 constexpr const char *kFiles = "Files";
-constexpr const char *kShared = "Files, for other systems too";
+constexpr const char *kShared = "Files, shared with other systems";
 constexpr const char *kSystem = "DesktopOS system";
 constexpr const char *kBoot = "EFI system partition";
 
@@ -227,19 +227,17 @@ ui::Element DisksPage::view() {
       {std::move(element),
        ui::row("actions",
                {add("create", "New Partition\u2026", Asking::kCreate,
-                    "Makes a partition in the free space selected, or the largest on the disk."),
+                    "Creates a partition in the selected free space, or the largest on the disk."),
                 add("format", "Format\u2026", Asking::kFormat,
-                    "Replaces what the partition holds with an empty volume."),
-                add("label", "Label\u2026", Asking::kLabel,
-                    "Changes the name of the volume in the partition."),
+                    "Replaces the partition's contents with an empty volume."),
+                add("label", "Label\u2026", Asking::kLabel, "Renames the volume in the partition."),
                 add("grow", "Grow\u2026", Asking::kGrow,
-                    "Makes the partition longer, into the free space after it."),
+                    "Extends the partition into the free space after it."),
                 add("delete", "Delete\u2026", Asking::kDelete,
-                    "Deletes the partition and what it holds."),
+                    "Deletes the partition and its contents."),
                 ui::spacer("gap"),
                 add("erase", "Erase Disk\u2026", Asking::kTable,
-                    "Deletes every partition on the disk, and gives it an empty partition "
-                    "table.")})},
+                    "Deletes every partition and writes an empty partition table.")})},
       {.gap = 8});
   page.height = ui::fill();
   return page;
@@ -428,8 +426,8 @@ void DisksPage::dialogs(ui::Element &root) {
     title = "Format " + titleOf(*partition);
     verb = "Format";
     destroys = true;
-    sheet.say("Everything in " + quoted(titleOf(*partition)) + ", " + sizeText(partition->bytes()) +
-              " on " + titleOf(*disk) + ", is deleted." + deleted());
+    sheet.say("Everything in " + quoted(titleOf(*partition)) + " (" + sizeText(partition->bytes()) +
+              " on " + titleOf(*disk) + ") will be deleted." + deleted());
     rows.push_back(ui::labelled("format", ui::label("caption", "Format"),
                                 {ui::comboBox("choice", {kDesktopFormat, kFatFormat}, kind_.bind(),
                                               act([this] { frame_.changed(); }))}));
@@ -461,9 +459,8 @@ void DisksPage::dialogs(ui::Element &root) {
   case Asking::kGrow:
     title = "Grow " + titleOf(*partition);
     verb = "Grow";
-    sheet.say("It can be up to " + sizeText(reach(survey, *partition) * partition->blockSize) +
-              ".");
-    sizeRow("As long as it can be");
+    sheet.say("It can grow to " + sizeText(reach(survey, *partition) * partition->blockSize) + ".");
+    sizeRow("As large as possible");
     break;
   case Asking::kDelete:
     title = "Delete Partition";
@@ -607,7 +604,7 @@ void DisksPage::create() {
     volume.kind = Kind::kFat;
     volume.label = "EFI";
     if (!randomUuid(volume.uuid)) {
-      wrong_ = "No identity could be made for it.";
+      wrong_ = "Could not generate an identifier for it.";
       frame_.changed();
       return;
     }

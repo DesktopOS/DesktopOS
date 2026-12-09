@@ -619,7 +619,7 @@ private:
     // One that ended meanwhile is what was asked for.
     if (status != SystemCallError::kSuccess && status != SystemCallError::kNotFound) {
       refusal_ = status == SystemCallError::kAccessDenied
-                     ? process.name + " cannot be ended, since the machine cannot run without it."
+                     ? process.name + " cannot be ended: the system needs it."
                      : process.name + " could not be ended (" +
                            std::to_string(static_cast<long>(status)) + ").";
       base::logWarning("Ending %s (%llu) failed: %ld.", process.name.c_str(),
@@ -640,11 +640,10 @@ private:
       auto named = process.name + " (" + number(process.id) + ")";
       auto question = ui::paragraph(
           "question",
-          force ? "Force " + named +
-                      " to end? It ends at once, and anything it has not saved is lost."
+          force ? "Force " + named + " to end? It stops immediately and loses any unsaved work."
                 : "End " + named +
-                      "? It is asked to stop, which lets a program that listens save its work "
-                      "first; one that does not ends at once.");
+                      "? It is asked to quit and can save its work first. A program that ignores "
+                      "the request stops immediately.");
       auto title = force ? "Force End" : "End";
       auto buttons = ui::row(
           "answer", {ui::spacer("gap"),
@@ -777,7 +776,7 @@ private:
 
   // What a graph reaches at its top, under it.
   static ui::Element scale(const std::string &top) {
-    return ui::label("scale", "The graph's top is " + top + ".", ui::LabelStyle::Secondary);
+    return ui::label("scale", "Full scale: " + top + ".", ui::LabelStyle::Secondary);
   }
   static ui::Element scale(float topWatts) {
     return scale(number(static_cast<uint64_t>(topWatts)) + " W");
@@ -912,8 +911,7 @@ private:
     const auto &gpus = model_.gpus();
     std::vector<ui::Element> parts;
     if (gpus.empty()) {
-      parts.push_back(ui::paragraph(
-          "none", "No GPU here runs programs' work, so there is no GPU use to show."));
+      parts.push_back(ui::paragraph("none", "This computer has no GPU that programs use."));
       return scrolling(std::move(parts));
     }
     for (size_t index = 0; index < gpus.size(); ++index) {
@@ -923,8 +921,8 @@ private:
       std::vector<ui::Element> section;
       if (!gpu.reports) {
         section.push_back(ui::label("heading", title, ui::LabelStyle::Heading));
-        section.push_back(ui::paragraph("silent", "Its driver, " + gpu.driver +
-                                                      ", does not report how busy it is."));
+        section.push_back(
+            ui::paragraph("silent", "Its driver, " + gpu.driver + ", does not report use."));
         parts.push_back(ui::column("gpu" + number(index), std::move(section)));
         continue;
       }
@@ -1063,7 +1061,7 @@ private:
       auto design = wattHours(battery, battery.designCapacity);
       if (full && design && *design > 0) {
         char text[96];
-        std::snprintf(text, sizeof(text), "%.1f Wh, %.0f%% of the %.1f Wh it was made to hold",
+        std::snprintf(text, sizeof(text), "%.1f Wh, %.0f%% of its %.1f Wh design capacity",
                       static_cast<double>(*full), static_cast<double>(*full / *design * 100),
                       static_cast<double>(*design));
         rows.push_back(figure("capacity", "Holds", text));
@@ -1124,21 +1122,19 @@ private:
         section.push_back(ui::grid("figures", std::move(rows)));
       }
       if (package) {
-        section.push_back(
-            ui::paragraph("covers",
-                          "The package is the processor alone: not the display, memory, storage "
-                          "or radios.",
-                          ui::LabelStyle::Secondary));
+        section.push_back(ui::paragraph(
+            "covers",
+            "The package is the processor only, not the display, memory, storage or radios.",
+            ui::LabelStyle::Secondary));
       }
       sections.push_back(ui::column("package", std::move(section), {.gap = 8}));
     }
 
     if (sections.empty()) {
       sections.push_back(ui::paragraph(
-          "none", model_.ready()
-                      ? "This machine reports no power figures: the firmware describes no "
-                        "battery, and the processor does not count the energy it uses."
-                      : ""));
+          "none", model_.ready() ? "This computer reports no power figures: it has no battery, and "
+                                   "its processor does not report energy use."
+                                 : ""));
     }
     return scrolling(std::move(sections));
   }
@@ -1255,8 +1251,8 @@ private:
 
   ui::Element sensorsPage() {
     if (model_.sensors() && model_.sensors()->empty()) {
-      return scrolling({ui::paragraph("none", "Nothing in this machine reports a temperature, a "
-                                              "fan's speed or another sensor.")});
+      return scrolling({ui::paragraph(
+          "none", "This computer reports no temperatures, fan speeds or other sensors.")});
     }
     std::vector<ui::Element> parts;
     if (model_.sensors()) {

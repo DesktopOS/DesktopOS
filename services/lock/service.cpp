@@ -876,10 +876,9 @@ ui::Element PasswordSheet::view() {
   std::vector<ui::Element> rows;
   if (!recovery_.empty()) {
     rows.push_back(ui::label("title", "Your recovery key", ui::LabelStyle::Heading));
-    rows.push_back(ui::paragraph(
-        "introduction",
-        "Write this down and keep it apart from this machine. It unlocks your files if the "
-        "password is lost, and is not shown again:"));
+    rows.push_back(ui::paragraph("introduction",
+                                 "Write this down and keep it away from this computer. It unlocks "
+                                 "your files if you lose the password, and is not shown again:"));
     rows.push_back(ui::label("recovery", recovery_));
     rows.push_back(ui::row(
         "answer", {ui::spacer("gap"), ui::defaultButton("done", "Done", {lifetime.token(), [this] {
@@ -896,16 +895,16 @@ ui::Element PasswordSheet::view() {
     action = current_ ? "Change" : "Set";
     break;
   case Purpose::kEncrypt:
-    introduction = current_ ? "They stay usable while they are encrypted."
+    introduction = current_ ? "Your files stay usable while they are encrypted."
                             : "It unlocks the session and your files.";
     action = "Encrypt";
     break;
   case Purpose::kDecrypt:
-    introduction = "Anyone with the disk can then read them.";
+    introduction = "Anyone with the disk will be able to read them.";
     action = "Decrypt";
     break;
   case Purpose::kRekey:
-    introduction = "If your password or recovery key leaked.";
+    introduction = "Use this if your password or recovery key may have leaked.";
     action = "New Key";
     break;
   case Purpose::kReset:
@@ -934,7 +933,7 @@ ui::Element PasswordSheet::view() {
                                                 tell("Type the new password.");
                                               } else if (choosing() &&
                                                          (chosen_.get() != again_.get())) {
-                                                tell("The two new passwords differ.");
+                                                tell("The new passwords do not match.");
                                               } else {
                                                 answer(Answer::kSubmitted);
                                               }
@@ -1147,7 +1146,7 @@ base::Task Lock::tryUnlock(std::string target, std::string typed, bool recovery)
       ++wrong_;
       retryAt_ = clockNow(Clock::kMonotonic) + backoff;
       if (why.empty()) {
-        why = recovery ? "That is not the recovery key." : "That is not the password.";
+        why = recovery ? "Wrong recovery key." : "Wrong password.";
       }
     } else if (opened != Opened::kOpened) {
       base::logError("The person's record could not be opened (%d); the session stays locked.",
@@ -1247,7 +1246,7 @@ base::Async<Opened> Lock::openWithPassword(const std::vector<uint8_t> &record, s
     auto tpm = co_await Tpm::open(executor_, kTpmWait);
     if (!tpm) {
       base::logWarning("The password is sealed to a TPM, and this machine has none.");
-      why = "This machine has no TPM. Use the recovery key.";
+      why = "This computer has no TPM. Use the recovery key.";
       co_return Opened::kFailed;
     }
     Secret auth;
@@ -1261,15 +1260,15 @@ base::Async<Opened> Lock::openWithPassword(const std::vector<uint8_t> &record, s
     case Unsealed::kRefused:
       if (co_await tpm->lockout(lockout) && (lockout.most > lockout.failures) &&
           (lockout.most - lockout.failures <= kFewTries)) {
-        why = "Wrong password: " + std::to_string(lockout.most - lockout.failures) +
-              " more and the TPM waits.";
+        why = "Wrong password. " + std::to_string(lockout.most - lockout.failures) +
+              " more and the TPM locks out.";
       }
       co_return Opened::kRefused;
     case Unsealed::kLockedOut:
       why = (co_await tpm->lockout(lockout) && lockout.interval)
-                ? "The TPM waits " + std::to_string((lockout.interval + 59) / 60) +
+                ? "The TPM is locked out for " + std::to_string((lockout.interval + 59) / 60) +
                       " min. Use the recovery key."
-                : std::string("The TPM is waiting. Use the recovery key.");
+                : std::string("The TPM is locked out. Use the recovery key.");
       base::logWarning("The TPM is in its lockout after %u wrong passwords.", lockout.failures);
       co_return Opened::kFailed;
     case Unsealed::kOtherTpm:
@@ -1289,7 +1288,7 @@ base::Async<Opened> Lock::openWithPassword(const std::vector<uint8_t> &record, s
 
   how = openStretched(record, stretched, unsealed, wrapping);
   if ((how != Opened::kOpened) && (how != Opened::kRefused)) {
-    why = "Your record could not be read.";
+    why = "Your password record could not be read.";
   }
   co_return how;
 }
@@ -1586,8 +1585,8 @@ base::Async<SystemCallError> Lock::setPassword() {
         auto opened = co_await checkCurrent(record, std::move(current), wrapping, why);
         if (opened != Opened::kOpened) {
           std::fill(chosen.begin(), chosen.end(), '\0');
-          sheet.tell((opened == Opened::kRefused) ? "That is not the current password."
-                     : why.empty()                ? "Your record could not be read."
+          sheet.tell((opened == Opened::kRefused) ? "Wrong current password."
+                     : why.empty()                ? "Your password record could not be read."
                                                   : why);
           continue;
         }
@@ -1689,9 +1688,9 @@ base::Async<SystemCallError> Lock::convert(::VolumeConversion conversion) {
         auto how = co_await checkCurrent(record, std::move(current), wrapping, why);
         opened = how == Opened::kOpened;
         if (how == Opened::kRefused) {
-          sheet.tell("That is not your password.");
+          sheet.tell("Wrong password.");
         } else if (!opened) {
-          sheet.tell(why.empty() ? "Your record could not be read." : why);
+          sheet.tell(why.empty() ? "Your password record could not be read." : why);
         }
       } else {
         NewSlot slot;

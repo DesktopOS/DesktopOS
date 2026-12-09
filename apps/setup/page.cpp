@@ -70,7 +70,7 @@ std::string sentence(std::string text) {
 ui::Element userNameField(ui::State<std::string> &name) {
   auto field = ui::field("text", "Such as alex", name.bind(),
                          {.compact = true, .maxLength = base::kUserNameSize});
-  field.tooltip = "Labels the volume, and names you to ssh and other programs while it is /User.";
+  field.tooltip = "Also the volume's label. Programs such as ssh use it as your name.";
   return field;
 }
 
@@ -98,7 +98,7 @@ std::vector<ui::Element> VolumeForm::rows(Kind kind, bool asks) {
   }
   if (asks) {
     auto user = ui::checkbox("user", "User volume", user_.bind());
-    user.tooltip = "One that /User, where your files are, can be.";
+    user.tooltip = "A volume that can hold your files as /User.";
     rows.push_back(ui::labelled("user-row", ui::label("caption", ""), {std::move(user)}));
   }
   rows.push_back(ui::labelled("encrypt-row", ui::label("caption", ""),
@@ -120,7 +120,8 @@ bool VolumeForm::read(Kind kind, bool asks, NewVolume &into, std::string &wrong)
   into.label = label.get();
   if ((user(kind, asks) && !canName(into.label, problem)) || !canLabel(kind, into.label, problem) ||
       !randomUuid(into.uuid)) {
-    wrong = problem.text.empty() ? "No identity could be made for it." : sentence(problem.text);
+    wrong =
+        problem.text.empty() ? "Could not generate an identifier for it." : sentence(problem.text);
     return false;
   }
   if (kind == Kind::kFat) {
@@ -133,7 +134,7 @@ bool VolumeForm::read(Kind kind, bool asks, NewVolume &into, std::string &wrong)
       return false;
     }
     if (password_.get() != again_.get()) {
-      wrong = "The two passwords differ.";
+      wrong = "The passwords do not match.";
       return false;
     }
     into.password = password_.get();

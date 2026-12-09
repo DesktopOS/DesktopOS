@@ -186,7 +186,7 @@ private:
     options.plumbFolder = [this] { return browser_.folder(); };
     options.plumbed = [this](SystemCallError status) {
       if (status == SystemCallError::kNotFound) {
-        browser_.report("Nothing opens that.");
+        browser_.report("No application opens that.");
       } else if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kCanceled)) {
         browser_.report("Could not open that.");
       }
@@ -456,7 +456,7 @@ private:
                                      handler.application, choosing_->application.bind()));
     }
     rows.push_back(
-        ui::checkbox("always", "Always use it for this type of file", choosing_->always.bind()));
+        ui::checkbox("always", "Always use it for this file type", choosing_->always.bind()));
     rows.push_back(ui::row(
         "answer", {ui::spacer("gap"),
                    ui::defaultButton("open", "Open", {lifetime_.token(), [this] { openChosen(); }}),
@@ -480,7 +480,7 @@ private:
                                      error)) {
         base::logError("The choice of %s for %s was not kept: %s", application.c_str(),
                        choosing->type.c_str(), error.c_str());
-        browser_.report("The choice was not kept.");
+        browser_.report("Could not save the choice.");
       }
     }
     openFile(choosing->path, application);

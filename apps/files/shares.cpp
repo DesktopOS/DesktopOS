@@ -172,9 +172,9 @@ ui::Element Shares::buttons(std::string name, std::function<void()> action) {
 
 ui::Element Shares::addressView() {
   std::vector<ui::Element> rows;
-  rows.push_back(ui::paragraph("about",
-                               "The server's name or address, and a share on it if you know which: "
-                               "nas.local, or smb://nas.local/Media."));
+  rows.push_back(ui::paragraph(
+      "about",
+      "A server's name or address, optionally with a share: nas.local or smb://nas.local/Media."));
   rows.push_back(ui::field("address", "Server", dialog_->address.bind()));
   rows.push_back(ui::field("user", "User name (optional)", dialog_->user.bind()));
   rows.push_back(ui::checkbox("save", "Connect at startup", dialog_->save.bind()));
@@ -186,8 +186,7 @@ ui::Element Shares::addressView() {
 
 ui::Element Shares::loginView() {
   std::vector<ui::Element> rows;
-  rows.push_back(ui::paragraph("about", "Log on to " + dialog_->location.loginHost() +
-                                            ". The key agent keeps the password."));
+  rows.push_back(ui::paragraph("about", "Log on to " + dialog_->location.loginHost() + "."));
   rows.push_back(ui::field("user", "User name", dialog_->user.bind()));
   rows.push_back(ui::field("password", "Password", dialog_->password.bind(), {.secret = true}));
   rows.push_back(ui::checkbox("remember", "Remember the password", dialog_->remember.bind()));
@@ -246,7 +245,7 @@ void Shares::takeAddress() {
 void Shares::takeLogin() {
   auto user = dialog_->user.get();
   if (user.empty() || dialog_->password.get().empty()) {
-    failed("Give a user name and its password.");
+    failed("Enter a user name and password.");
     return;
   }
   auto backslash = user.find('\\');
@@ -348,7 +347,7 @@ base::Async<bool> Shares::proceed() {
   if (location.share.empty()) {
     std::sort(listed.begin(), listed.end());
     if (listed.empty()) {
-      failed("The server lists no shares that hold files.");
+      failed("The server has no file shares.");
       co_return true;
     }
     dialog_->shares = std::move(listed);
@@ -394,7 +393,7 @@ base::Async<bool> Shares::logOn() {
     co_return false;
   }
   if (!answered.ok()) {
-    failed("Give a user name and its password.");
+    failed("Enter a user name and password.");
     co_return false;
   }
   if (auto status = answered.results().getStatus()) {

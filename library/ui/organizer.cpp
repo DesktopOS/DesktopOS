@@ -136,10 +136,10 @@ Popup Organizer::question() {
   auto asked = paragraph(
       "question", one ? "Delete " + leaf(deleting_.front()) +
                             (deletingFolders_ ? " and everything in it" : "") +
-                            "? It is removed at once and cannot be restored."
+                            "? This cannot be undone."
                       : "Delete these " + std::to_string(deleting_.size()) + " items" +
                             (deletingFolders_ ? ", and everything in the folders among them" : "") +
-                            "? They are removed at once and cannot be restored.");
+                            "? This cannot be undone.");
   auto buttons =
       row("answer",
           {spacer("gap"), defaultButton("delete", "Delete", {owner_.token(), [this] { remove(); }}),
@@ -169,7 +169,7 @@ void Organizer::cut(bool moving) {
 base::Async<bool> Organizer::writeClipboard(FileList files) {
   if (!co_await host_.window().writeClipboard(clipboardItems(files))) {
     if (running_) {
-      browser_.report("The clipboard did not take " + named(files.paths) + ".");
+      browser_.report("Could not copy " + named(files.paths) + ".");
     }
     co_return false;
   }
@@ -304,7 +304,7 @@ void Organizer::name() {
   }
   if (naming_ == Naming::Folder) {
     if (taken(namingAt_, typed)) {
-      nameRefused_ = "Something named " + typed + " is already there.";
+      nameRefused_ = typed + " already exists.";
       return;
     }
     naming_ = Naming::None;
@@ -318,7 +318,7 @@ void Organizer::name() {
     return;
   }
   if (taken(parent(path), typed, leaf(path))) {
-    nameRefused_ = "Something named " + typed + " is already there.";
+    nameRefused_ = typed + " already exists.";
     return;
   }
   naming_ = Naming::None;

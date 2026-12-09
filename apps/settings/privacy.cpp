@@ -76,8 +76,8 @@ void PrivacyPage::addFolder(const std::string &program, bool write) {
                  .write = write,
                  .application = program,
                  .chosen = [this, program](ui::files::SystemFileDialog::Chosen chosen) {
-                   status_ =
-                       nameOf(program) + " sees " + chosen.path + " from the next time it starts.";
+                   status_ = "Added " + chosen.path + " for " + nameOf(program) +
+                             ". Applies the next time it starts.";
                    perform({});
                  }});
 }
@@ -197,7 +197,7 @@ ui::Element PrivacyPage::details(const Row &shown) {
       auto id = "privacy-approved" + std::to_string(item);
       acting(id, approved.text,
              pressed(
-                 id + "-revoke", "Revoke", "Takes it away from the next time it starts.",
+                 id + "-revoke", "Revoke", "Applies the next time it starts.",
                  [this, program, approved] { perform({Change::kRevoke, program, approved, {}}); }));
     }
     for (size_t item = 0; item < application.declined.size(); ++item) {
@@ -208,9 +208,8 @@ ui::Element PrivacyPage::details(const Row &shown) {
     for (size_t folder = 0; folder < application.folders.size(); ++folder) {
       const auto &chosen = application.folders[folder];
       auto id = "privacy-folder" + std::to_string(folder);
-      acting(id, (chosen.write ? "Sees and changes " : "Sees ") + chosen.path,
-             pressed(id + "-remove", "Remove",
-                     "It no longer sees the folder from the next time it starts.",
+      acting(id, (chosen.write ? "Reads and changes " : "Reads ") + chosen.path,
+             pressed(id + "-remove", "Remove", "Applies the next time it starts.",
                      [this, program, path = chosen.path] {
                        perform({Change::kForgetFolder, program, {}, path});
                      }));
@@ -219,25 +218,25 @@ ui::Element PrivacyPage::details(const Row &shown) {
       const auto &kept = application.entries[entry];
       auto id = "privacy-entry" + std::to_string(entry);
       acting(id, "Listed in Apps: " + kept.name,
-             pressed(id + "-remove", "Remove", "It is no longer listed in Apps.",
+             pressed(id + "-remove", "Remove", "Removes the entry from Apps.",
                      [this, program, identifier = kept.id] {
                        perform({Change::kForgetEntry, program, {}, identifier});
                      }));
     }
-    parts.push_back(row("privacy-add",
-                        {spacer("privacy-add-gap"),
-                         pressed("privacy-add-read", "Add Folder...",
-                                 "It sees the folder you choose every time it starts.",
-                                 [this, program] { addFolder(program, false); }),
-                         pressed("privacy-add-write", "Add Folder to Change...",
-                                 "It sees and changes the folder you choose every time it starts.",
-                                 [this, program] { addFolder(program, true); })}));
+    parts.push_back(row(
+        "privacy-add",
+        {spacer("privacy-add-gap"),
+         pressed("privacy-add-read", "Add Folder...", "Lets it read a folder every time it starts.",
+                 [this, program] { addFolder(program, false); }),
+         pressed("privacy-add-write", "Add Writable Folder...",
+                 "Lets it read and change a folder every time it starts.",
+                 [this, program] { addFolder(program, true); })}));
     // Recent documents, the files it was given, as one line until shown one by one.
     if (!application.recent.empty()) {
       auto listed = expanded_.contains(program);
       auto count = application.recent.size();
       auto counted = label("privacy-recent-count", "Recent documents: " + std::to_string(count));
-      counted.tooltip = "Documents you opened with it, which it may open again.";
+      counted.tooltip = "Documents you opened with it. It can open them again.";
       parts.push_back(
           row("privacy-recent",
               {std::move(counted),
@@ -252,13 +251,13 @@ ui::Element PrivacyPage::details(const Row &shown) {
                            host_->invalidate();
                          }
                        }),
-               pressed("privacy-recent-forget", "Forget All", "It is not given them again.",
+               pressed("privacy-recent-forget", "Forget All", "It can no longer open them.",
                        [this, program] { perform({Change::kForgetRecent, program, {}, {}}); })}));
       for (size_t file = 0; listed && (file < count); ++file) {
         const auto &given = application.recent[file];
         auto id = "privacy-recent" + std::to_string(file);
-        acting(id, given.path + (given.write ? " (to change)" : ""),
-               pressed(id + "-forget", "Forget", "It is not given the document again.",
+        acting(id, given.path + (given.write ? " (writable)" : ""),
+               pressed(id + "-forget", "Forget", "It can no longer open it.",
                        [this, program, path = given.path] {
                          perform({Change::kForgetRecent, program, {}, path});
                        }));
@@ -269,7 +268,7 @@ ui::Element PrivacyPage::details(const Row &shown) {
   for (auto index : shown.keys) {
     const auto &answer = keys_[index];
     auto id = "privacy-key" + std::to_string(index);
-    acting(id, (answer.allowed ? "May use " : "Not allowed: ") + answer.text,
+    acting(id, (answer.allowed ? "Allowed: " : "Not allowed: ") + answer.text,
            pressed(id + "-ask", "Ask Again", "Asks again the next time it uses the key.",
                    [this, sandbox = answer.sandbox, identifier = answer.key] {
                      perform({Change::kForgetKey, sandbox, {}, identifier});
@@ -281,7 +280,7 @@ ui::Element PrivacyPage::details(const Row &shown) {
     parts.push_back(row("privacy-answers",
                         {spacer("privacy-answers-gap"),
                          pressed("privacy-ask", "Ask Again",
-                                 "Forgets your answers, so it asks again the next time it opens.",
+                                 "Forgets your answers. It asks again the next time it opens.",
                                  [this, program = applications_[*shown.application].program] {
                                    perform({Change::kForgetAnswers, program, {}, {}});
                                  })}));
@@ -412,7 +411,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
   transport.stop();
   busy_ = false;
   if (!listed.ok()) {
-    status_ = "Could not read what applications are allowed: " + describe(listed.status());
+    status_ = "Could not read the permissions: " + describe(listed.status());
     co_return true;
   }
   applications_.clear();
@@ -456,9 +455,8 @@ base::Async<bool> PrivacyPage::run(Request request) {
   arrange();
   loaded_ = true;
   if (request.change != Change::kNone) {
-    status_ = (status == SystemCallError::kSuccess)
-                  ? done
-                  : "That could not be changed: " + describe(status);
+    status_ =
+        (status == SystemCallError::kSuccess) ? done : "Could not change that: " + describe(status);
   }
   co_return true;
 }

@@ -75,8 +75,7 @@ std::vector<ui::Element> AboutPage::view() {
   parts.push_back(label("about-version", "Version " + version_));
   if (!seal_.empty()) {
     auto seal = label("about-seal", "Seal " + seal_.substr(0, kSealShown));
-    seal.tooltip = "The start of the system volume's seal, a digest of its contents, which names "
-                   "this build exactly.";
+    seal.tooltip = "A digest of the system volume that identifies this build.";
     parts.push_back(std::move(seal));
   }
   parts.push_back(label("about-architecture", "Architecture " + architecture_));

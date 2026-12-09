@@ -86,7 +86,7 @@ requests and displays, and makes no shutdown decisions itself.
 Lock, Sleep, Shut Down and Restart are the launcher's Power menu. Lock asks the [Lock
 service](../../services/lock.md) to lock the session, as Super+L does. Sleep suspends the machine
 and returns
-once it wakes; a machine that cannot suspend leaves "This machine cannot sleep" in the status line,
+once it wakes; a machine that cannot suspend leaves "This computer cannot sleep" in the status line,
 and the log says which device kept it awake; one that wakes with a device its driver could not
 bring back leaves "A device did not wake", and the log names it.
 

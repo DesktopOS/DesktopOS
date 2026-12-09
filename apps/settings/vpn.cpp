@@ -34,9 +34,9 @@ std::string stateOf(::Network::Provider::Reader provider) {
            : provider.getSignIn().size() ? "Sign in to connect"
                                          : "Not connected";
   case ::Network::ProviderState::ENDED:
-    return "Stopped by itself. Turn it off and on to start it again.";
+    return "Stopped. Turn it off and on to restart it.";
   case ::Network::ProviderState::DECLINED:
-    return "Not allowed. What it may do is on the Privacy page.";
+    return "Not allowed. See the Privacy page.";
   case ::Network::ProviderState::MISSING:
     return "Not installed";
   case ::Network::ProviderState::FAILED:
@@ -85,7 +85,7 @@ void VpnPage::load() {
       shown.signIn = found->signIn;
     }
   }
-  status_ = store ? "" : "The network settings could not be read: " + error.format();
+  status_ = store ? "" : "Could not read the network settings: " + error.format();
   if (!following_ && !stopped_) {
     following_ = true;
     executor_.spawn(follow());
@@ -111,7 +111,7 @@ void VpnPage::save(const std::string &path, bool on) {
     }
     saved = store->set(kKey, Value(std::move(written)), error) && store->save(error);
   }
-  status_ = saved ? "Saved." : "The network settings could not be saved: " + error.format();
+  status_ = saved ? "Saved." : "Could not save the network settings: " + error.format();
   if (host_) {
     host_->invalidate();
   }
@@ -132,7 +132,7 @@ base::Async<bool> VpnPage::signIn(std::string url) {
   status_ = (status == SystemCallError::kSuccess) ? ""
             : (status == SystemCallError::kNotFound)
                 ? "No installed application opens web pages."
-                : "The sign-in page could not be opened: error " +
+                : "Could not open the sign-in page: error " +
                       std::to_string(static_cast<long>(status)) + ".";
   co_return true;
 }

@@ -500,7 +500,7 @@ private:
     }
 
     if (source.flags & kBootFellBack) {
-      status_ = "The newest installed build did not start, so this is the one before it";
+      status_ = "The newest build did not start; this is the previous one";
       base::logWarning("The build installed last never reached the desktop, so the loader started "
                        "the one before it.");
       invalidate();
@@ -919,7 +919,8 @@ private:
     }
 
     base::logError("Sleeping failed (%ld).", static_cast<long>(error));
-    status_ = (error == SystemCallError::kNoCall) ? "This machine cannot sleep" : "Could not sleep";
+    status_ =
+        (error == SystemCallError::kNoCall) ? "This computer cannot sleep" : "Could not sleep";
     invalidate();
   }
 

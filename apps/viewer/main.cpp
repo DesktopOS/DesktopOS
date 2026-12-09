@@ -379,9 +379,8 @@ private:
   ui::Element message() {
     auto unopened = !gathering_ && opened_ == 0;
     std::string text = gathering_ ? std::string()
-                       : unopened ? "Open a picture, a film or a recording to view it, or a folder "
-                                    "to go through what is in it."
-                                  : "There is nothing here the viewer can show.";
+                       : unopened ? "Open a picture, video, sound or folder."
+                                  : "Nothing here can be shown.";
     auto line = ui::label("nothing", text, ui::LabelStyle::Secondary);
     line.width = ui::content();
     std::vector<ui::Element> parts{
@@ -531,8 +530,7 @@ private:
       }
     } else if (pane_.preview().kind == ui::files::Preview::Kind::Video &&
                pane_.playback().unavailable) {
-      parts.push_back(
-          ui::label("why", "It could not be shown playing.", ui::LabelStyle::Secondary));
+      parts.push_back(ui::label("why", "The video could not be shown.", ui::LabelStyle::Secondary));
     } else {
       parts.push_back(ui::spacer("between"));
     }

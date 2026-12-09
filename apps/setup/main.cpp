@@ -179,8 +179,8 @@ private:
     }
     if (!outcome->told.recovery.empty()) {
       notices_.push_back({"Recovery Key",
-                          "This key unlocks the volume if its password is lost. It is not kept "
-                          "anywhere, so write it down:",
+                          "Write this key down. It unlocks the volume if you lose its password, "
+                          "and is not stored anywhere:",
                           outcome->told.recovery});
     }
     if (!outcome->told.note.empty()) {
@@ -258,7 +258,7 @@ private:
 
   std::string statusText() const {
     if (!busy()) {
-      return found_ ? std::string() : "Looking at the disks\u2026";
+      return found_ ? std::string() : "Reading the disks\u2026";
     }
     if (!progress_.total) {
       return doing_ + "\u2026";
@@ -277,9 +277,9 @@ private:
     }
     auto refusal = notices_.empty();
     auto notice =
-        refusal
-            ? Notice{"Setup", doing_ + " has not finished. Setup can be closed once it has.", ""}
-            : notices_.front();
+        refusal ? Notice{"Setup",
+                         doing_ + " is still running. Setup can be closed when it finishes.", ""}
+                : notices_.front();
     auto dismiss = ui::Action{lifetime_.token(), [this, refusal] {
                                 if (refusal) {
                                   refused_ = false;

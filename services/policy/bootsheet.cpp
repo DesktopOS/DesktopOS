@@ -79,8 +79,8 @@ std::string BootSheet::title() const { return "Allow " + asker() + " to change "
 
 std::string BootSheet::introduction() const {
   return leaf() + " is on " + file_.volume +
-         ", a partition this computer starts from. What is there runs before any of the system's "
-         "protections, so a change can stop the computer starting or take it over. If you allow "
+         ", a partition this computer starts from. Files there run before any of the system's "
+         "protections: a change can stop the computer from starting, or take it over. If you allow "
          "it, " +
          asker() + " can change this file until it quits.";
 }

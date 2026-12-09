@@ -137,13 +137,13 @@ ui::files::FileDialog::Check checkSaving(const std::string &path) {
   ui::files::FileDialog::Check check;
   std::string_view reader;
   if (protectedFile(path)) {
-    check.refused = ui::files::leaf(path) + " is protected: no program may be given it to save.";
+    check.refused = ui::files::leaf(path) + " is protected and cannot be saved over.";
   } else if (homeDotFile(path, reader)) {
     check.caution = reader.empty()
-                        ? ui::files::leaf(path) + " is configuration programs read, so the program "
-                                                  "saving it can change what they do."
+                        ? ui::files::leaf(path) + " is a configuration file. The program saving it "
+                                                  "can change what other programs do."
                         : std::string(reader) + " reads " + ui::files::leaf(path) +
-                              " as it starts, so the program saving it can change what " +
+                              " when it starts. The program saving it can change what " +
                               std::string(reader) + " does.";
   }
   return check;
@@ -155,20 +155,21 @@ ui::files::FileDialog::Check checkSaving(const std::string &path) {
 // status line.
 ui::files::FileDialog::Check checkChoosingFolder(const std::vector<std::string> &snapshots,
                                                  const std::string &path) {
-  constexpr auto kData = "That folder holds applications' data, so no program may see it.";
+  constexpr auto kData = "That folder holds applications' data and cannot be shared.";
   ui::files::FileDialog::Check check;
   auto resolved = followingRootLinks(path);
   if (filesystem::view::withheld(resolved)) {
     check.refused = filesystem::view::same(resolved, "/Volumes")
-                        ? "That folder holds every disk attached. Choose one of them."
+                        ? "That folder holds every disk. Choose one of them."
                         : kData;
     return check;
   }
   for (const auto &snapshot : snapshots) {
     if (filesystem::view::withheldIn(snapshot, resolved)) {
-      check.refused = filesystem::view::same(resolved, snapshot + "/Home")
-                          ? "That folder holds hidden configuration. Choose a folder in it."
-                          : kData;
+      check.refused =
+          filesystem::view::same(resolved, snapshot + "/Home")
+              ? "That folder holds hidden configuration files. Choose a folder inside it."
+              : kData;
       return check;
     }
   }
@@ -257,11 +258,11 @@ std::vector<std::string> relatedTo(const std::string &path,
 
 // What a Choose Folder dialog tells the person choosing for `application`.
 std::string folderNote(const std::string &application, bool kept, bool write) {
-  auto note = nameOf(application) + (write ? " will see and change" : " will see") +
-              " everything in the folder you choose, including what is added to it later";
+  auto note = nameOf(application) + (write ? " can read and change" : " can read") +
+              " everything in the folder you choose, including files added later";
   return note + ((kept && applications::keptFor(application))
-                     ? ", every time it starts, until you revoke it in Settings > Privacy."
-                     : ", while it runs.");
+                     ? ", every time it starts. You can revoke this in Settings > Privacy."
+                     : ", until it quits.");
 }
 
 // What a launch through the Loader asks for, beyond the program and its arguments.
@@ -1813,8 +1814,7 @@ public:
         ui::files::FileDialog::Check check;
         if (whole) {
           check.refused = ui::files::leaf(path) + " is on " + boot->label +
-                          ", a partition the computer starts from, which this program cannot be "
-                          "given to change.";
+                          ", a boot partition this program may not change.";
         }
         return check;
       };
@@ -1823,9 +1823,8 @@ public:
       request.check = [boots, snapshots, write](const std::string &path) {
         if (const auto *boot = write ? bootMountOf(boots, path) : nullptr) {
           ui::files::FileDialog::Check check;
-          check.refused = path + " is on " + boot->label +
-                          ", a partition the computer starts from, which no program is given to "
-                          "change.";
+          check.refused =
+              path + " is on " + boot->label + ", a boot partition no program may change.";
           return check;
         }
         return checkChoosingFolder(snapshots, path);

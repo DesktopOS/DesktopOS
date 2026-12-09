@@ -115,23 +115,21 @@ std::string KeySheet::introduction() const {
   auto asks = many ? "Programs in " + asker + " ask " : asker + " asks ";
   if (use_.every) {
     return asks + "to use " + key +
-           ", which you chose to confirm each time it is used. Allowing "
-           "it lets this one use go ahead.";
+           ". You confirm each use of this key; allowing covers this use only.";
   }
   // A password is given to the program, which has to send it; a key only signs for it.
   if (use_.key.starts_with(kPassword)) {
     return asks + "for " + key +
-           (many ? ". If you give it, they are given it whenever they ask, and can send it "
-                   "anywhere they can reach, until you take it back in Settings, on the Privacy "
-                   "page."
-                 : ". If you give it, it is given it whenever it asks, and can send it anywhere it "
-                   "can reach, until you take it back in Settings, on the Privacy page.");
+           (many ? ". If you give it, they get it whenever they ask, and can send it anywhere they "
+                   "can reach. You can revoke this in Settings > Privacy."
+                 : ". If you give it, it gets it whenever it asks, and can send it anywhere it can "
+                   "reach. You can revoke this in Settings > Privacy.");
   }
   return asks + "to use " + key +
-         (many ? ". They never see the key itself, but if you allow it, they can use it whenever "
-                 "they run, until you take it back in Settings, on the Privacy page."
-               : ". It never sees the key itself, but if you allow it, it can use the key whenever "
-                 "it runs, until you take it back in Settings, on the Privacy page.");
+         (many ? ". They never see the key itself. If you allow it, they can use it whenever they "
+                 "run. You can revoke this in Settings > Privacy."
+               : ". It never sees the key itself. If you allow it, it can use the key whenever it "
+                 "runs. You can revoke this in Settings > Privacy.");
 }
 
 ui::Element KeySheet::view() {

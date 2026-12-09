@@ -86,19 +86,19 @@ std::vector<ui::Element> EncryptionPage::view() {
     };
     if (!user->key) {
       add("encryption-encrypt", "Encrypt...",
-          "Encrypts your files where they are, in the background, under your password. Without "
-          "one, sets it, and shows a recovery key once.",
+          "Encrypts your files in the background with your password. If none is set, you choose "
+          "one and are shown a recovery key.",
           Action::kEncrypt);
     } else {
       add("encryption-rekey", "New Key...",
-          "Writes your files again under a new key, in the background, for when your password or "
-          "recovery key may have been seen.",
+          "Re-encrypts your files with a new key. Use it if your password or recovery key may have "
+          "leaked.",
           Action::kRekey);
-      add("encryption-decrypt", "Decrypt...",
-          "Decrypts your files where they are, in the background.", Action::kDecrypt);
+      add("encryption-decrypt", "Decrypt...", "Decrypts your files in the background.",
+          Action::kDecrypt);
     }
     add("encryption-password", "Password...",
-        "Sets or changes the password that unlocks the session and your files.", Action::kPassword);
+        "Changes the password that unlocks the session and your files.", Action::kPassword);
     files.push_back(row("encryption-buttons", std::move(buttons)));
   }
   sections.push_back(column("encryption-user", std::move(files)));
@@ -112,8 +112,7 @@ std::vector<ui::Element> EncryptionPage::view() {
     }
     if (others.empty()) {
       auto heading = label("encryption-others", "Other volumes", LabelStyle::Heading);
-      heading.tooltip = "lock encrypt, decrypt and rekey convert another volume, under its own "
-                        "password.";
+      heading.tooltip = "Use the lock command to encrypt, decrypt or rekey other volumes.";
       others.push_back(std::move(heading));
     }
     others.push_back(label("encryption-volume-" + std::to_string(index),
@@ -158,14 +157,14 @@ base::Async<bool> EncryptionPage::run(Action action) {
       status_ = (status == SystemCallError::kSuccess)    ? ""
                 : (status == SystemCallError::kCanceled) ? "Nothing was changed."
                 : (status == SystemCallError::kBusy)
-                    ? "The screen is asking something else; try again once it is answered."
+                    ? "Another prompt is open. Answer it, then try again."
                     : "The Lock service refused: " + describe(status);
     }
   }
 
   auto opened = co_await base::openService(executor_, "vfs");
   if (!opened.ok()) {
-    status_ = "Could not reach the namespace: " + describe(opened.status());
+    status_ = "Could not read the volumes: " + describe(opened.status());
     busy_ = false;
     co_return true;
   }

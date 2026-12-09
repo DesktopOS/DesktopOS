@@ -248,7 +248,7 @@ so its store stays in the clear.
 The TPM was tried on 2026-11-27 with `tools/drive.py --tpm` on an aarch64 production machine, from a
 data volume encrypted by `tools/mkdesktopfs.py`: the password opened it and sealed the slot to the
 TPM, which `mkdesktopfs.py --check` then refused for the password; the next boot took a wrong
-password ("Wrong password: 2 more and the TPM waits.") and then the right one through the TPM; Super+L
+password ("Wrong password. 2 more and the TPM locks out.") and then the right one through the TPM; Super+L
 and a wrong password at the lock screen said only that it was wrong. Booted without a TPM, the
 password was refused for want of one, the recovery key opened the volume, and the password set
 again then was sealed to the TPM at the next boot that had one. The laptop has not run it.

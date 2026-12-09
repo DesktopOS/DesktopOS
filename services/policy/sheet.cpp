@@ -34,23 +34,20 @@ constexpr uint32_t kGap = 4;
 Meaning meaningOfUse(const std::string &entry) {
   static const std::pair<const char *, Meaning> kKnown[] = {
       {"network:internet",
-       {"Connect to the internet",
-        "It could send anything it can read, such as the files you give it, anywhere."}},
+       {"Connect to the internet", "It can send anything it can read, anywhere."}},
       {"network:local",
        {"Connect to devices on your local network",
-        "Such as printers and other computers, and accept connections from them."}},
+        "Such as printers and other computers. It can also accept connections from them."}},
       {"wireless",
        {"See and change your Wi-Fi networks",
-        "It can join, leave and forget networks and turn Wi-Fi off and on. The networks nearby "
-        "can tell where you are."}},
+        "It can join and forget networks and turn Wi-Fi on and off. Nearby networks can reveal "
+        "where you are."}},
       {"network:tunnel",
-       {"Route this computer's traffic, as a VPN does",
-        "It chooses which networks go through it, which can be all of them, and what your programs "
-        "send there passes through it."}},
+       {"Act as a VPN", "It can route any of this computer's network traffic through itself."}},
       {"devices:hid",
        {"Use game controllers and other input devices",
-        "Such as security keys, and keyboards' and mice's own settings. It cannot see what you "
-        "type or where you point."}},
+        "Such as security keys, and keyboard and mouse settings. It cannot see what you type or "
+        "where you point."}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {
@@ -140,28 +137,26 @@ std::string Sheet::introduction() const {
   case Asking::kFirst:
     return "This is the first time " + name_ + " is opened. It asks to:";
   case Asking::kMore:
-    return name_ + " has changed since you last opened it. What you allowed it before is kept, "
-                   "and it now also asks to:";
+    return name_ + " has changed since you last opened it. It keeps what you allowed before, and "
+                   "now also asks to:";
   case Asking::kChanged:
     break;
   }
   // Nothing signs a bundle, so the system cannot say whether this is an update or another program's
   // doing; the person may know.
-  auto said = name_ +
-              " has changed since you last opened it, and nothing says who changed it. "
-              "Open it only if you installed the change, or trust the program that did: "
-              "it is given everything " +
-              name_ + " keeps, its documents and secrets among them.";
+  auto said =
+      name_ +
+      " has changed since you last opened it, and the system cannot tell who changed it. Open it "
+      "only if you installed the change, or trust the program that did: it gets everything " +
+      name_ + " has stored, including documents and secrets.";
   return questions_.empty() ? said : said + " It now also asks to:";
 }
 
 std::string Sheet::footnote() const {
   if (questions_.empty()) {
-    return "What you allowed it before is kept. You can take it back in Settings, on the Privacy "
-           "page.";
+    return "It keeps what you allowed before. You can change that in Settings > Privacy.";
   }
-  return "Uncheck anything it should not do, and it does without. You can take back what you "
-         "allow in Settings, on the Privacy page.";
+  return "Uncheck anything it should not do. You can change this later in Settings > Privacy.";
 }
 
 std::string Sheet::reason(const Question &question) const {

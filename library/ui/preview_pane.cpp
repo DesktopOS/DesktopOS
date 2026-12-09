@@ -529,13 +529,13 @@ Element PreviewPane::card() {
     switch (preview_.status) {
     case Preview::Status::TooLarge:
       line("why", document ? "This document is too large to preview."
-                  : film   ? "This film is too large to preview."
+                  : film   ? "This video is too large to preview."
                            : "This picture is too large to preview.");
       break;
     case Preview::Status::Failed:
       if (!preview_.format.empty()) {
         line("why", document ? "This document could not be read."
-                    : film   ? "This film could not be played."
+                    : film   ? "This video could not be played."
                              : "This picture could not be read.");
       }
       break;
@@ -717,7 +717,7 @@ Element PreviewPane::video(const Lifetime &owner) {
   if (options_.controls && !idle) {
     auto panel = hud("hud",
                      {playback_.unavailable
-                          ? label("why", "It could not be shown playing.", LabelStyle::Secondary)
+                          ? label("why", "The video could not be shown.", LabelStyle::Secondary)
                           : row("controls", controls(owner))},
                      {.gap = 0, .inset = kControlsInset});
     layered.push_back(

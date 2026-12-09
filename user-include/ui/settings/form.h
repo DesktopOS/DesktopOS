@@ -267,7 +267,7 @@ public:
       follow(*map);
     }
     if (kept) {
-      status = "Changed elsewhere while being edited here; finishing the edit saves it over that.";
+      status = "Changed elsewhere during this edit. Finishing the edit overwrites that change.";
     } else if (changed) {
       status = "Updated with a change made elsewhere.";
     }

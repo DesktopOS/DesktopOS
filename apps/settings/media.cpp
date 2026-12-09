@@ -61,7 +61,7 @@ void MediaPage::load() {
                            .unknown = extension.unknown,
                            .used = std::make_shared<bool>(!off(extension.path))});
   }
-  status_ = store ? "" : "The media extensions' settings could not be read: " + error.format();
+  status_ = store ? "" : "Could not read the media extension settings: " + error.format();
   if (host_) {
     host_->invalidate();
   }
@@ -79,7 +79,7 @@ void MediaPage::save() {
   if (store && store->set("disabled", Value(std::move(disabled)), error) && store->save(error)) {
     status_ = "Saved.";
   } else {
-    status_ = "The media extensions' settings could not be saved: " + error.format();
+    status_ = "Could not save the media extension settings: " + error.format();
   }
   if (host_) {
     host_->invalidate();
@@ -93,7 +93,7 @@ std::vector<ui::Element> MediaPage::view() {
       paragraph("media-introduction", "Extensions play formats the system cannot play itself."));
   if (extensions_.empty()) {
     sections.push_back(
-        label("media-none", "No media extension is installed.", LabelStyle::Secondary));
+        label("media-none", "No media extensions are installed.", LabelStyle::Secondary));
   }
   for (size_t index = 0; index < extensions_.size(); ++index) {
     const auto &extension = extensions_[index];

@@ -266,7 +266,7 @@ is the one selected, with its program's path for an installed bundle:
 - what it was approved on its review sheet, each with Revoke, which declines it, and "Not allowed:"
   and what it was not;
 - the folders chosen for it, each seen or seen and changed, with Remove;
-- Add Folder and Add Folder to Change, which show the system's Choose Folder dialog for it
+- Add Folder and Add Writable Folder, which show the system's Choose Folder dialog for it
   ([chosen folders](../../services/open.md#chosen-folders)), so that it sees the folder chosen
   every time it starts;
 - how many recent documents it may open again, with Show, which lists each with Forget, and Forget
