@@ -2,7 +2,7 @@
 # changes. Only the target library has the decoders, so these are its codec sources rather than the
 # general ones. See ports/skia/README.md, Patches.
 skia_patched_codec_sources = []
-foreach name : ['SkAvifCodec.cpp']
+foreach name : ['SkCrabbyAvifCodec.cpp']
   skia_patched_codec_sources += custom_target(
     'skia-patched-' + name,
     input: [skia_root / 'src' / 'codec' / name, files(name + '.patch')],

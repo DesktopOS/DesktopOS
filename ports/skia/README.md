@@ -1,7 +1,7 @@
 # Skia port
 
-The source submodule is pinned to `0b978b43fcffe6c749ebf18ad3e1ebbe447987dd`
-(upstream `chrome/m157`). Its BSD license is in
+The source submodule is pinned to `8dd5129a33854d117f550aa9e2fb495a6d4b209c`
+(upstream `chrome/m159`). Its BSD license is in
 [external/skia/LICENSE](../../external/skia/LICENSE). A few upstream files are built from patched
 copies, which leaves the submodule as upstream has it ([Patches](#patches)).
 Initialize it with `git submodule update --init --depth 1 external/skia`.
@@ -23,7 +23,7 @@ enabled.
 [libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps, WebP, still and animated,
 through [libwebp](../libwebp/README.md), AVIF through [libavif](../libavif/README.md), and GIF
 through [Wuffs](../../external/wuffs): upstream's `png_decode_libpng`, `jpeg_decode`, `webp_decode`,
-`avif` and `wuffs` targets, whose files [meson.build](meson.build) names, since `BUILD.gn` lists them
+`crabbyavif` and `wuffs` targets, whose files [meson.build](meson.build) names, since `BUILD.gn` lists them
 inline rather than in a `.gni`. Wuffs is the release mirror's single C file at the revision Skia's
 `DEPS` names (`e3f919ccfe3ef542cfc983a82146070258fb57f8`, Wuffs 0.3), compiled with only its GIF and
 LZW modules into `libskia.so`; its Apache-2.0 license is installed as `/Desktop/Licenses/wuffs`. They
@@ -84,11 +84,16 @@ pipeline used in both kinds of render pass is made twice, and a texture's cached
 only the kind it was made for. The AMD display scans compressed targets out as they are
 ([Compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)).
 
-The AVIF decoder ([SkAvifCodec.cpp.patch](patched/src/codec/SkAvifCodec.cpp.patch)): upstream's,
-over libavif, gives every picture sRGB. The patch takes the file's ICC profile where it has one, as
-the crabbyavif decoder does, and otherwise its CICP primaries and an SDR transfer function Skia can
-describe exactly, so a phone's Display P3 photograph keeps its colors
-([color management](../../services/color-proposal.md#images)).
+The AVIF decoder ([SkCrabbyAvifCodec.cpp.patch](patched/src/codec/SkCrabbyAvifCodec.cpp.patch)):
+upstream's only AVIF decoder is written for CrabbyAvif, a Rust library with a libavif-compatible C
+API in a `crabbyavif` namespace. [libavif_compat.h](crabbyavif/avif/libavif_compat.h) gives those
+names over libavif instead, so `libskia.so` has no Rust in it. Like CrabbyAvif's, its check of
+whether a file is AVIF reads the brands in the 32 bytes Skia sniffs, which libavif's refuses when
+the file type box runs past them. Upstream's decoder takes the file's ICC profile, or else only
+the PQ and HLG transfers, and decodes 8 bits a channel, as Android's hardware decoder gives it. The patch also takes the CICP primaries and an SDR transfer function
+Skia can describe exactly, so a phone's Display P3 photograph keeps its colors
+([color management](../../services/color-proposal.md#images)), and decodes a picture of more than
+8 bits at 16. libavif has no packed 10-bit format, so a decode to `kRGBA_1010102` fails.
 
 ## SVG
 

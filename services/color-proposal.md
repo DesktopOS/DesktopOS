@@ -428,11 +428,11 @@ converted by the compositor wherever the composition space is wide.
 - **Decoding.** Skia's decoders read the profiles PNG (`iCCP`, `sRGB`, or `gAMA` with `cHRM`),
   JPEG (APP2) and WebP carry; GIF has none and is sRGB. Pictures are decoded in the process that
   shows them, the Previewer's restricted helper above all, with skcms converting.
-- **AVIF.** Upstream's AVIF decoder, over libavif, reads no profile at all, neither the ICC profile
-  nor the primaries and transfer function (CICP) an AVIF file can carry instead. A Skia patch
-  ([ports/skia](../ports/skia/README.md#patches)) takes the ICC profile, or else
-  the CICP primaries (BT.709, BT.2020, Display P3) and an SDR transfer function Skia describes
-  exactly, so a phone's Display P3 photograph keeps its colors.
+- **AVIF.** An AVIF file carries an ICC profile, or else its primaries and transfer function
+  (CICP). Upstream's AVIF decoder reads the profile, and of CICP only the PQ and HLG transfer
+  functions. A Skia patch ([ports/skia](../ports/skia/README.md#patches)) also takes the CICP
+  primaries (BT.709, BT.2020, Display P3) with an SDR transfer function Skia describes exactly, so a
+  phone's Display P3 photograph keeps its colors.
 - **Gaps in the decoders.** The PNG decoder, over libpng, does not read `cICP`. A JPEG that marks
   Adobe RGB only in its EXIF interoperability index is read as sRGB.
 - **Writing.** The Shell saves screenshots as PNG with Skia's encoder, which embeds the picture's

@@ -1,8 +1,8 @@
 # ICU port
 
 The source submodule is Chromium's ICU fork, ICU 78.2 (Unicode 17.0), pinned to
-`2a51536dfb3b448bdf3dae70c782ea2879c90904`, the revision Chromium's `DEPS` names at the milestone
-the pinned [Skia](../skia/README.md) comes from (`chrome/m157`, read from Chromium 157.0.8103.66).
+`d3c612f4414600bd06a68db89944df130b5bc248`, the revision Chromium's `DEPS` names at the milestone
+the pinned [Skia](../skia/README.md) comes from (`chrome/m159`, read from Chromium 159.0.8154.58).
 Skia's own `DEPS` is not the pin: Skia moves ICU rarely and lags Chromium (at m149 it still named
 ICU 74, Unicode 15.1), while Chromium builds the same Skia against current ICU, and the Unicode
 version here sets the tree's grapheme, word and line rules and every generated table. Update it

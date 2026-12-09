@@ -57,7 +57,7 @@ skia_public_flags = [
   '-I' + skia_root / 'include' / 'third_party' / 'vulkan',
 ]
 # The PNG (with ICO), JPEG, WebP, AVIF and GIF decoders, over the ports of libpng, libjpeg-turbo,
-# libwebp and libavif, and Wuffs. Upstream's png_decode_libpng, jpeg_decode, webp_decode, avif and
+# libwebp and libavif, and Wuffs. Upstream's png_decode_libpng, jpeg_decode, webp_decode, crabbyavif and
 # wuffs targets in BUILD.gn name these files, without JPEG gain maps. Only the target library has them: the host build has
 # none of those libraries.
 skia_codec_sources = files(
@@ -86,6 +86,8 @@ foreach source : skia_sources
   endif
 endforeach
 skia_codec_flags = [
+  # CrabbyAvif's API over libavif, which the AVIF decoder is written against. See README.md, Patches.
+  '-I' + meson.current_source_dir() / 'crabbyavif',
   '-DSK_CODEC_ENCODES_PNG',
   '-DSK_CODEC_ENCODES_PNG_WITH_LIBPNG',
   '-DSK_CODEC_DECODES_ICO',
