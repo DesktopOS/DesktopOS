@@ -7,6 +7,7 @@
  *   Desktop Key Agent
  **********************************************************/
 #include "agent.h"
+#include "applicationkey.h"
 #include "keeper.h"
 
 #include <algorithm>
@@ -172,6 +173,21 @@ std::optional<KeyType> typeOf(::KeyType type) {
     return KeyType::kEcdsaP521;
   case ::KeyType::RSA:
     return KeyType::kRsa;
+  }
+  return std::nullopt;
+}
+
+::ApplicationKeyType applicationTypeOf(ApplicationKeyType type) {
+  return (type == ApplicationKeyType::kEd25519) ? ::ApplicationKeyType::ED25519
+                                                : ::ApplicationKeyType::X25519;
+}
+
+std::optional<ApplicationKeyType> applicationTypeOf(::ApplicationKeyType type) {
+  switch (type) {
+  case ::ApplicationKeyType::ED25519:
+    return ApplicationKeyType::kEd25519;
+  case ::ApplicationKeyType::X25519:
+    return ApplicationKeyType::kX25519;
   }
   return std::nullopt;
 }
@@ -599,7 +615,142 @@ public:
     co_return;
   }
 
+  base::rpc::Handled makeApplicationKey(MakeApplicationKeyContext context) override {
+    (void)co_await keeper_.opened();
+    if (!mayHaveKeys(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    auto type = applicationTypeOf(params.getType());
+    if (!type) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    const KeptApplicationKey *made = nullptr;
+    auto status =
+        keeper_.makeApplicationKey(caller_.application, *type, params.getLabel().cStr(), made);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    base::logInfo("Made the key %s for %s.", made->label.c_str(), made->application.c_str());
+    context.results().setKey(capnp::Data::Reader(made->key.data(), made->key.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled sign(SignContext context) override {
+    (void)co_await keeper_.opened();
+    if (!mayHaveKeys(context)) {
+      co_return;
+    }
+    auto data = context.params().getData();
+    const auto *key = ownKey(context, ApplicationKeyType::kEd25519);
+    if (!key) {
+      co_return;
+    }
+    Bytes signature;
+    if (!signWith(key->secret, {data.begin(), data.size()}, signature)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.results().setSignature(capnp::Data::Reader(signature.data(), signature.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled agree(AgreeContext context) override {
+    (void)co_await keeper_.opened();
+    if (!mayHaveKeys(context)) {
+      co_return;
+    }
+    auto peer = context.params().getPeer();
+    const auto *key = ownKey(context, ApplicationKeyType::kX25519);
+    if (!key) {
+      co_return;
+    }
+    Bytes shared;
+    if (!agreeWith(key->secret, {peer.begin(), peer.size()}, shared)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.results().setShared(capnp::Data::Reader(shared.data(), shared.size()));
+    std::fill(shared.begin(), shared.end(), 0);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled applicationKeys(ApplicationKeysContext context) override {
+    (void)co_await keeper_.opened();
+    auto every = caller_.mayManage();
+    if (!every && !mayHaveKeys(context)) {
+      co_return;
+    }
+    std::vector<const KeptApplicationKey *> shown;
+    for (const auto &key : keeper_.applicationKeys()) {
+      if (every || sameApplication(key.application, caller_.application)) {
+        shown.push_back(&key);
+      }
+    }
+    auto list = context.results().initKeys(static_cast<unsigned>(shown.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &key = *shown[index];
+      list[index].setApplication(key.application.c_str());
+      list[index].setType(applicationTypeOf(key.type));
+      list[index].setLabel(key.label.c_str());
+      list[index].setKey(capnp::Data::Reader(key.key.data(), key.key.size()));
+      list[index].setAdded(key.added);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled removeApplicationKey(RemoveApplicationKeyContext context) override {
+    (void)co_await keeper_.opened();
+    auto params = context.params();
+    std::string application = params.getApplication().cStr();
+    if (application.empty() ? !mayHaveKeys(context) : !mayManage(context)) {
+      co_return;
+    }
+    if (application.empty()) {
+      application = caller_.application;
+    }
+    if (!keeper_.forgetApplicationKey(application,
+                                      {params.getKey().begin(), params.getKey().size()})) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    base::logInfo("%s removed a key of %s.", caller_.application.c_str(), application.c_str());
+    context.reply();
+    co_return;
+  }
+
 private:
+  // Whether the caller may have keys of its own, failing the call if not: it was given keys:own,
+  // and has an identity of its own, as for a secret.
+  template <typename Context> bool mayHaveKeys(Context &context) {
+    if (!caller_.mayHaveKeys() || !caller_.kept || !applications::keptFor(caller_.application)) {
+      base::logInfo("%s asked for a key of its own, which it may not have.",
+                    caller_.application.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      return false;
+    }
+    return true;
+  }
+
+  // The caller's application's key the call names, failing the call if it has none or it is of
+  // another type than `type`.
+  template <typename Context>
+  const KeptApplicationKey *ownKey(Context &context, ApplicationKeyType type) {
+    auto name = context.params().getKey();
+    const auto *key = keeper_.applicationKey(caller_.application, {name.begin(), name.size()});
+    if (!key || (key->type != type)) {
+      context.fail(key ? SystemCallError::kInvalid : SystemCallError::kNotFound);
+      return nullptr;
+    }
+    return key;
+  }
+
   // Whether the caller was given keys:wireless, failing the call if not.
   template <typename Context> bool mayUseWireless(Context &context) {
     if (!caller_.mayUseWireless()) {

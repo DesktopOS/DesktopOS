@@ -195,6 +195,9 @@
 //                                asks the key agent for its own secret <name>, and prints it in
 //                                hexadecimal, or writes it to <file>, as a program opened with no
 //                                streams must: kRefused if it is not given
+//   AccessProbe sign <key>       asks the key agent to sign with its own key <key>, the public half
+//                                in hexadecimal: kMissing if it has no such key, kRefused if it may
+//                                have none
 //   AccessProbe kill <id>        asks with kill(<id>, 0) whether it may signal process <id>:
 //                                kRefused for EPERM, kMissing for ESRCH
 //   AccessProbe kill collected   starts `AccessProbe service logger`, collects it, and then asks
@@ -1732,6 +1735,30 @@ int probeSecret(const char *name, const char *into) {
   return kAllowed;
 }
 
+// See `AccessProbe sign` above and services/keys.md#application-keys.
+int probeSign(std::string_view key) {
+  std::vector<uint8_t> bytes;
+  for (size_t at = 0; at + 1 < key.size(); at += 2) {
+    bytes.push_back(
+        static_cast<uint8_t>(strtoul(std::string(key.substr(at, 2)).c_str(), nullptr, 16)));
+  }
+  auto opened = desktop::base::openService("keys");
+  if (!opened.ok()) {
+    return (opened.status() == SystemCallError::kAccessDenied) ? kRefused : kFailed;
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+  auto request = keys.signRequest();
+  request.setKey(capnp::Data::Reader(bytes.data(), bytes.size()));
+  request.setData(capnp::Data::Reader(bytes.data(), bytes.size()));
+  auto status = request.send().wait().status();
+  return (status == SystemCallError::kSuccess)        ? kAllowed
+         : (status == SystemCallError::kNotFound)     ? kMissing
+         : (status == SystemCallError::kAccessDenied) ? kRefused
+                                                      : kFailed;
+}
+
 // See `AccessProbe kill` above. A collected child is no longer the C library's, so its kill() asks
 // the Loader, as for any other program (library/loader.md#ending-a-chosen-program).
 int probeKill(const char *target) {
@@ -1899,6 +1926,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (((argc == 3) || (argc == 4)) && !strcmp(argv[1], "secret")) {
     return probeSecret(argv[2], (argc == 4) ? argv[3] : nullptr);
+  }
+  if ((argc == 3) && !strcmp(argv[1], "sign")) {
+    return probeSign(argv[2]);
   }
   if ((argc == 3) && !strcmp(argv[1], "kill")) {
     return probeKill(argv[2]);

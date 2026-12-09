@@ -184,6 +184,57 @@ void testSecrets() {
             store.findSecret("/User/Apps/Chromium/Chromium", "safe-storage"),
         "a secret is forgotten once, and only its application's");
 }
+
+// Applications' keys, by their application and public half.
+void testApplicationKeys() {
+  using desktop::keys::ApplicationKeyType;
+  using desktop::keys::kMostApplicationKeys;
+  Store store;
+  const std::string application = "/User/Apps/tailscale/tailscale";
+  const std::vector<uint8_t> one(32, 1), two(32, 2), secret(32, 3);
+  check(
+      store.keepApplicationKey(
+          {application, ApplicationKeyType::kX25519, "machine", one, secret, 1}) &&
+          store.keepApplicationKey(
+              {application, ApplicationKeyType::kEd25519, "machine", two, secret, 2}) &&
+          store.keepApplicationKey({"Files", ApplicationKeyType::kEd25519, "machine", one, two, 3}),
+      "keys are kept under one label, and for two applications");
+  check(!store.keepApplicationKey({"", ApplicationKeyType::kEd25519, "key", one, secret}) &&
+            !store.keepApplicationKey(
+                {"Files", ApplicationKeyType::kEd25519, "not a name", one, secret}) &&
+            !store.keepApplicationKey({"Files", ApplicationKeyType::kEd25519, "key", {}, secret}) &&
+            !store.keepApplicationKey({"Files", ApplicationKeyType::kEd25519, "key", one, {}}),
+        "a key without an application or a half, or with a bad label, is refused");
+
+  const auto *found = store.findApplicationKey("/user/apps/Tailscale/Tailscale", one);
+  check(found && (found->type == ApplicationKeyType::kX25519) && (found->secret == secret),
+        "an application matches ignoring case");
+  check(!store.findApplicationKey("Files", two) && !store.findApplicationKey("tailscale", one) &&
+            !store.findApplicationKey(application, std::span(one).first(16)),
+        "another application's key, or part of one, finds nothing");
+
+  Store reread;
+  check(reread.load(store.save()) && (reread.applicationKeys() == store.applicationKeys()),
+        "applications' keys read back");
+  check(store.forgetApplicationKey("files", one) && !store.forgetApplicationKey("Files", one) &&
+            store.findApplicationKey(application, one),
+        "a key is forgotten once, and only its application's");
+
+  for (size_t index = 2; index < kMostApplicationKeys; ++index) {
+    std::vector<uint8_t> key(32, 9);
+    key[0] = static_cast<uint8_t>(index);
+    check(store.keepApplicationKey(
+              {application, ApplicationKeyType::kEd25519, "many", std::move(key), secret}),
+          "an application has as many keys as it may");
+  }
+  const std::vector<uint8_t> more(32, 8);
+  check(!store.keepApplicationKey(
+            {application, ApplicationKeyType::kEd25519, "more", more, secret}) &&
+            store.keepApplicationKey(
+                {application, ApplicationKeyType::kX25519, "again", one, secret}) &&
+            store.keepApplicationKey({"Files", ApplicationKeyType::kEd25519, "more", more, secret}),
+        "one key more is refused, but not one replaced or another application's");
+}
 } // namespace
 
 int main() {
@@ -192,6 +243,7 @@ int main() {
   testStore();
   testPasswords();
   testSecrets();
+  testApplicationKeys();
   if (failures) {
     fprintf(stderr, "%d key store check(s) failed.\n", failures);
     return 1;

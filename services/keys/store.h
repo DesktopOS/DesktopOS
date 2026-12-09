@@ -9,6 +9,7 @@
 #pragma once
 #include <cstdint>
 #include <settings/value.h>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -106,6 +107,36 @@ struct KeptSecret {
 // The size of a secret: a key for AES-256.
 inline constexpr size_t kSecretBytes = 32;
 
+// What an application's key does: Ed25519 signs, and X25519 agrees.
+enum class ApplicationKeyType : uint8_t { kEd25519, kX25519 };
+
+// A key pair the agent made for an application, by the application as the Loader names it and the
+// public half. The label, which checkName allows, only describes it. See Keys.makeApplicationKey in
+// keys.capnp.
+struct KeptApplicationKey {
+  std::string application;
+  ApplicationKeyType type = ApplicationKeyType::kEd25519;
+  std::string label;
+  std::vector<uint8_t> key;
+  std::vector<uint8_t> secret;
+  int64_t added = 0;
+
+  // Whether this is `application`'s key with the public half `key`, the application compared as a
+  // KeptSecret's is.
+  bool same(std::string_view application, std::span<const uint8_t> key) const;
+
+  bool operator==(const KeptApplicationKey &) const = default;
+};
+
+// The size of each half of either type, and the most keys one application has, which is far more
+// than any needs: one that loses track of its keys stops being given more.
+inline constexpr size_t kApplicationKeyBytes = 32;
+inline constexpr size_t kMostApplicationKeys = 64;
+
+// Whether two names of applications, as the Loader gives them, are the same one: a system program's
+// catalog name, or any other's path, whose parts are compared as file names are.
+bool sameApplication(std::string_view first, std::string_view second);
+
 // A login's host without its port, as a scope names it (keys:password/<host>).
 std::string_view hostName(std::string_view host);
 
@@ -186,11 +217,26 @@ public:
   // Forgets the secret for `application` and `name`. False if none is kept.
   bool forgetSecret(std::string_view application, std::string_view name);
 
+  const std::vector<KeptApplicationKey> &applicationKeys() const { return applicationKeys_; }
+
+  // `application`'s key with the public half `key`, or null.
+  const KeptApplicationKey *findApplicationKey(std::string_view application,
+                                               std::span<const uint8_t> key) const;
+
+  // Keeps a key, replacing the application's with the same public half. False for an empty
+  // application, a label checkName refuses, a half not of kApplicationKeyBytes, or an application
+  // that has kMostApplicationKeys others.
+  bool keepApplicationKey(KeptApplicationKey key);
+
+  // Forgets `application`'s key with the public half `key`. False if none is kept.
+  bool forgetApplicationKey(std::string_view application, std::span<const uint8_t> key);
+
 private:
   std::vector<KeptKey> keys_;
   std::vector<KeptPassword> passwords_;
   std::vector<KeptWirelessKey> wireless_;
   std::vector<KeptBluetoothBond> bluetooth_;
   std::vector<KeptSecret> secrets_;
+  std::vector<KeptApplicationKey> applicationKeys_;
 };
 } // namespace desktop::keys

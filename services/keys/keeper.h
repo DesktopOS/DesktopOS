@@ -58,6 +58,9 @@ struct Caller {
 
   // keys:secret, or keys:secret/<name> for this name.
   bool mayHaveSecret(std::string_view name) const;
+
+  // keys:own: having key pairs of its own made, and using them.
+  bool mayHaveKeys() const;
 };
 
 // Whether the person lets `caller` use the key or password the agent identifies as `key` and calls
@@ -67,11 +70,11 @@ struct Caller {
 base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
                           std::string name, bool every);
 
-// The SSH keys, passwords, Wi-Fi keys, Bluetooth bonds and secrets, read from the store when the
-// service starts and written back whenever they change. This service alone writes the store; one
-// changed by anything else while it runs is not read again until it restarts. A store that is not
-// there is read again at each use until one is written, since the service can start, for the
-// wireless service at boot, before the user volume that holds it is mounted.
+// The SSH keys, passwords, Wi-Fi keys, Bluetooth bonds, secrets and applications' keys, read from
+// the store when the service starts and written back whenever they change. This service alone
+// writes the store; one changed by anything else while it runs is not read again until it restarts.
+// A store that is not there is read again at each use until one is written, since the service can
+// start, for the wireless service at boot, before the user volume that holds it is mounted.
 //
 // Once the Lock service gives the key the store is encrypted under (unlock()), it is written
 // encrypted. One read encrypted before then is locked: nothing is held or written until it is
@@ -171,6 +174,22 @@ public:
   }
   bool forgetSecret(std::string_view application, std::string_view name);
 
+  // A new key for `application`, or why not: kInvalid for a label checkName refuses, kOutOfBounds
+  // if it has kMostApplicationKeys, kUnexpected if it could not be made or written to the store,
+  // which leaves it unmade.
+  SystemCallError makeApplicationKey(std::string_view application, ApplicationKeyType type,
+                                     std::string_view label, const KeptApplicationKey *&made);
+  const KeptApplicationKey *applicationKey(std::string_view application,
+                                           std::span<const uint8_t> key) {
+    ensureLoaded();
+    return others_.findApplicationKey(application, key);
+  }
+  const std::vector<KeptApplicationKey> &applicationKeys() {
+    ensureLoaded();
+    return others_.applicationKeys();
+  }
+  bool forgetApplicationKey(std::string_view application, std::span<const uint8_t> key);
+
 private:
   void ensureLoaded() {
     if (!loaded_) {
@@ -183,7 +202,7 @@ private:
 
   std::vector<Held> held_;
 
-  // The passwords, Wi-Fi keys and secrets, in a store of their own; its SSH keys are unused.
+  // Everything but the SSH keys, in a store of its own, whose SSH keys are unused.
   Store others_;
 
   // The passwords kept for the session alone, in a store never written; only its passwords are

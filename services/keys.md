@@ -7,12 +7,14 @@ through the ssh-agent protocol on `/dev/ssh-agent`, unchanged; the `keys` comman
 programs through the `Keys` interface, [keys.capnp](keys/keys.capnp). It keeps passwords too, for
 Git's and curl's logins, which it gives only to the programs their scopes name
 ([Passwords](#passwords)), and secrets that applications encrypt what they keep with, each given only
-to its own application ([Secrets](#secrets)). For SMB it computes the logon itself, so the
-password stays with it ([NTLM](#ntlm)).
+to its own application ([Secrets](#secrets)). It makes key pairs for applications too, which it uses
+for them and never gives ([Application keys](#application-keys)). For SMB it computes the logon
+itself, so the password stays with it ([NTLM](#ntlm)).
 
 [keys.cpp](keys/keys.cpp) is the service, [agent.cpp](keys/agent.cpp) the protocol,
-[keeper.cpp](keys/keeper.cpp) the keys it holds and [sshkey.cpp](keys/sshkey.cpp) their wire format
-and signing, through OpenSSL.
+[keeper.cpp](keys/keeper.cpp) the keys it holds, [sshkey.cpp](keys/sshkey.cpp) the SSH keys' wire
+format and signing, and [applicationkey.cpp](keys/applicationkey.cpp) the applications' keys, both
+through OpenSSL.
 
 ## Scopes
 
@@ -30,25 +32,26 @@ message.
 | `keys:password/<host>` | The same, for logins to `<host>`, its name without the port |
 | `keys:ntlm` | Logging on to an SMB server with any login's password, which the agent uses and never gives ([NTLM](#ntlm)) |
 | `keys:ntlm/<host>` | The same, for logins to `<host>` |
-| `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, forgetting applications' secrets, and listing them all |
+| `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, forgetting applications' secrets and keys, and listing them all |
 | `keys:wireless` | Having, keeping and forgetting the Wi-Fi networks' keys, which only the wireless service declares |
 | `keys:bluetooth` | Having, keeping and forgetting the Bluetooth bonds, which only the bluetooth service declares |
 | `keys:secret` | Being given the program's own secrets, which the agent makes for it |
 | `keys:secret/<name>` | The same, for the one named `<name>` |
+| `keys:own` | Having key pairs of the program's own made, and using, listing and removing them |
 
 A scope holds the scopes below it, so `keys:ssh` holds `keys:ssh/github`. That is what lets a
 program's manifest set a ceiling without knowing the person's keys: ssh, scp and sftp declare
 `keys:ssh`, so ssh started under a [sandbox profile](../library/loader.md#sandbox-profiles) naming
 `keys:ssh/github` has that one key, and ssh started from a full-access terminal has them all.
 
-- **Full access** carries `keys:ssh`, `keys:password`, `keys:ntlm`, `keys:manage` and
-  `keys:secret` (`kFullAccess` in [manifest.h](loader/manifest.h)), as any program run by
+- **Full access** carries `keys:ssh`, `keys:password`, `keys:ntlm`, `keys:manage`,
+  `keys:secret` and `keys:own` (`kFullAccess` in [manifest.h](loader/manifest.h)), as any program run by
   the person can use and change what `ssh-agent` or a keychain holds on another system, but not
   `keys:wireless` or `keys:bluetooth`.
 - **Installed bundles** may declare `keys:ssh`, `keys:password` and `keys:secret` and the scopes
-  below them, which their [review sheet](policy.md#the-review-sheet) does not ask about, since the
-  key sheet asks at each key's first use and a secret is the application's own, but not
-  `keys:manage` or any other scope.
+  below them, and `keys:own`, which their [review sheet](policy.md#the-review-sheet) does not ask
+  about, since the key sheet asks at each SSH key's and password's first use and the rest is the
+  application's own, but not `keys:manage` or any other scope.
   Git declares `keys:ssh` and `keys:password`, so the ssh and the helper it starts have them.
 - **Confined programs**, those in a sandbox with a private `/tmp` and opened applications, sign with
   a key or are given a password only once the person has allowed their sandbox to: the first use
@@ -78,8 +81,8 @@ rules.
 
 The keys are kept in `/User/State/KeyAgent/Keys.json`: each key's name, when it was added, its
 constraints and its private parts in the form the protocol adds them, in base64, each password
-with its login, each Wi-Fi network's key, each Bluetooth bond, and each secret with its
-application and name. The path is missing
+with its login, each Wi-Fi network's key, each Bluetooth bond, each secret with its
+application and name, and both halves of each application's key with its application. The path is missing
 from every [file view](files.md#file-views), however a view grants `/User`, and from the whole
 namespace too for every program but the agent, the only one declaring `vfs:keys`, in `/User` and in
 every mounted snapshot of it, so neither a
@@ -170,11 +173,11 @@ with other letters in another case fails where Windows would match it.
 
 An application can have the agent keep a secret for it, to encrypt what it keeps with: 32 random
 bytes, a key for AES-256, that the agent makes the first time the application asks for one by a name
-(`Keys.secret`), from `getentropy`, and gives it from then on. Chromium keeps its saved passwords and
-cookies encrypted with one. The secret is kept for the application as the Loader names it to the
-agent, so a program asks only for its own, by name alone, and another application asking for the
-same name is given a different one. That is why nothing asks the person, as the key sheet does for
-a key: no program can name another's secret.
+(`Keys.secret`), from `getentropy`, and gives it from then on. Chromium keeps its saved passwords
+and cookies encrypted with one, and Tailscale its state. The secret is kept for the application as
+the Loader names it to the agent, so a program asks only for its own, by name alone, and another
+application asking for the same name is given a different one. That is why nothing asks the person,
+as the key sheet does for a key: no program can name another's secret.
 
 - **Who keeps one.** Only an application, as the Loader tells the agent with the connection
   (Provider.connect's `kept`): one of the system's programs but a tool, which the Loader names by
@@ -199,6 +202,38 @@ A secret is given to the program, unlike a key, since an application encrypts wi
 processes; it protects what the application keeps from a program that can read the files but cannot
 ask the agent as the application. It is in the store as the keys are, so it protects nothing from a
 program that can read the store ([Limitations](#limitations)).
+
+## Application keys
+
+An application can have the agent make it a key pair and use it for the application, so the private
+half is never in the application's memory or files: `Keys.makeApplicationKey` answers the public
+half, which names the key from then on. Tailscale has its machine key and its Tailnet Lock key here.
+
+| Type | What the agent does with it |
+|---|---|
+| Ed25519 | `Keys.sign` signs the bytes it is given (RFC 8032) |
+| X25519 | `Keys.agree` answers what the key and another party's public key agree on (RFC 7748), which the application derives its keys from |
+
+Who has one is as for a [secret](#secrets): only an application with an identity of its own, as the
+Loader starts it or opened as itself. Any other program is refused (`kAccessDenied`), and a key is
+found only for the application it was made for, so nothing asks the person. Keys, signatures and
+shared secrets are the raw bytes the RFCs give them.
+
+What this protects is the key, not its use. A program that takes over the application can sign and
+agree as it for as long as it runs there, but cannot take the key away to use elsewhere or later.
+
+- **Kept before it is given**, as a secret is: a key that could not be written to the store is not
+  made.
+- **Found by its public half.** An application notes that in what it keeps. One that stops between
+  making a key and noting it has a key it does not know of, so `Keys.applicationKeys` lists an
+  application's own, and `Keys.removeApplicationKey` forgets one. The label given with a key only
+  says in the list what it is for. An application has at most 64 (`kMostApplicationKeys`).
+- **Forgetting.** `keys application-keys` lists every application's, and `keys
+  forget-application-key APPLICATION KEY` forgets one by its public half, both with `keys:manage`.
+  Nothing can use a forgotten key again. Removing a bundle does not forget its keys.
+
+The keys are in the store, which the agent reads into its own memory: they are not in the TPM or
+other hardware, and nothing may tell another party that they are.
 
 ## Wi-Fi keys
 
@@ -259,6 +294,8 @@ keys logins
 keys forget-password https://andrew@github.com
 keys secrets                       # application, name and when it was made, never the secret
 keys forget-secret /User/Apps/Chromium/Chromium safe-storage
+keys application-keys              # application, label, type, when it was made and the public half
+keys forget-application-key /User/Apps/tailscale/tailscale <public half>
 ```
 
 A key made with `generate` never exists outside the agent. `ssh-add` adds one from a file, which then
@@ -292,9 +329,13 @@ naming another, and to a sandbox allowed it, and logs in to the HTTP fixture's `
 on the sheet, was checked by hand with `git credential fill` on aarch64 on 2026-10-30. AccessProbe,
 given every other `keys` scope, is refused the Wi-Fi keys. The suite has the agent make secrets for
 itself, and checks that asking again gives the same one, that AccessProbe's of the same name is
-another, that a scope naming one secret reaches only it and that a forgotten one is made anew. And `useWirelessService` checks that a
+another, that a scope naming one secret reaches only it and that a forgotten one is made anew. It has
+the agent make keys for itself, verifies a signature and agrees on a secret with libcrypto on the
+other side, and checks that a key does only what its type does, that AccessProbe finds no key of the
+suite's, that a bundle without `keys:own` and a program another started are refused, and that a
+removed key is gone. And `useWirelessService` checks that a
 key written into `system.wireless` is moved to the agent and joins its network. `useSsh` logs in to the
 host's sshd with the client key held by the agent, and `useSmb` logs the `smb` command on to the
 build machine's Samba with `Keys.ntlm` and a kept login, and with a wrong one and none.
 `useSmbVectors` checks the NTLMv2 hashing the agent uses against [MS-NLMP]'s example. The `key store` host test checks names and the
-store's records, secrets among them.
+store's records, secrets and applications' keys among them.

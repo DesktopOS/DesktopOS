@@ -17,6 +17,10 @@ namespace {
 
 constexpr size_t kLongestName = 64;
 
+// The types of applications' keys, as the store writes them.
+constexpr std::string_view kEd25519 = "ed25519";
+constexpr std::string_view kX25519 = "x25519";
+
 std::string hex(const std::vector<uint8_t> &bytes) {
   constexpr const char *kDigits = "0123456789abcdef";
   std::string text;
@@ -60,9 +64,7 @@ bool taken(const std::vector<std::string> &names, std::string_view name) {
 }
 } // namespace
 
-bool KeptSecret::same(std::string_view otherApplication, std::string_view otherName) const {
-  // A system program is named by its catalog name and any other by its path, which are compared as
-  // names are, part by part.
+bool sameApplication(std::string_view first, std::string_view second) {
   auto parts = [](std::string_view text) {
     std::vector<std::string_view> found;
     for (size_t at = 0; at <= text.size();) {
@@ -72,11 +74,19 @@ bool KeptSecret::same(std::string_view otherApplication, std::string_view otherN
     }
     return found;
   };
-  return filesystem::sameName(name, otherName) &&
-         std::ranges::equal(parts(application), parts(otherApplication),
-                            [](std::string_view first, std::string_view second) {
-                              return filesystem::sameName(first, second);
+  return std::ranges::equal(parts(first), parts(second),
+                            [](std::string_view one, std::string_view other) {
+                              return filesystem::sameName(one, other);
                             });
+}
+
+bool KeptSecret::same(std::string_view otherApplication, std::string_view otherName) const {
+  return filesystem::sameName(name, otherName) && sameApplication(application, otherApplication);
+}
+
+bool KeptApplicationKey::same(std::string_view otherApplication,
+                              std::span<const uint8_t> otherKey) const {
+  return std::ranges::equal(key, otherKey) && sameApplication(application, otherApplication);
 }
 
 bool KeptPassword::same(const KeptPassword &other) const {
@@ -143,6 +153,7 @@ bool Store::load(const settings::Value &value) {
   wireless_.clear();
   bluetooth_.clear();
   secrets_.clear();
+  applicationKeys_.clear();
   const auto *list = value.isObject() ? value.find("ssh") : nullptr;
   if (!list || !list->isArray()) {
     return false;
@@ -161,6 +172,31 @@ bool Store::load(const settings::Value &value) {
         record.name = name->asString();
         record.added = (added && added->isInteger()) ? added->asInteger() : 0;
         keepSecret(std::move(record));
+      }
+    }
+  }
+  if (const auto *kept = value.find("applicationKeys"); kept && kept->isArray()) {
+    for (const auto &entry : kept->asArray()) {
+      if (!entry.isObject()) {
+        continue;
+      }
+      auto text = [&](const char *key) {
+        const auto *field = entry.find(key);
+        return (field && field->isString()) ? field->asString() : std::string();
+      };
+      const auto *added = entry.find("added");
+      auto type = text("type");
+      KeptApplicationKey record{text("application"),
+                                (type == kEd25519) ? ApplicationKeyType::kEd25519
+                                                   : ApplicationKeyType::kX25519,
+                                text("label"),
+                                {},
+                                {},
+                                (added && added->isInteger()) ? added->asInteger() : 0};
+      if (((type == kEd25519) || (type == kX25519)) && fromHex(text("key"), record.key) &&
+          fromHex(text("secret"), record.secret) &&
+          !findApplicationKey(record.application, record.key)) {
+        keepApplicationKey(std::move(record));
       }
     }
   }
@@ -287,11 +323,26 @@ settings::Value Store::save() const {
         {"added", settings::Value(secret.added)},
     });
   }
-  return settings::Value(settings::Value::Object{{"ssh", settings::Value(std::move(list))},
-                                                 {"passwords", settings::Value(std::move(logins))},
-                                                 {"wireless", settings::Value(std::move(networks))},
-                                                 {"bluetooth", settings::Value(std::move(bonds))},
-                                                 {"secrets", settings::Value(std::move(secrets))}});
+  settings::Value::Array applicationKeys;
+  for (const auto &key : applicationKeys_) {
+    applicationKeys.emplace_back(settings::Value::Object{
+        {"application", settings::Value(key.application)},
+        {"type", settings::Value(
+                     std::string((key.type == ApplicationKeyType::kEd25519) ? kEd25519 : kX25519))},
+        {"label", settings::Value(key.label)},
+        {"key", settings::Value(hex(key.key))},
+        {"secret", settings::Value(hex(key.secret))},
+        {"added", settings::Value(key.added)},
+    });
+  }
+  return settings::Value(settings::Value::Object{
+      {"ssh", settings::Value(std::move(list))},
+      {"passwords", settings::Value(std::move(logins))},
+      {"wireless", settings::Value(std::move(networks))},
+      {"bluetooth", settings::Value(std::move(bonds))},
+      {"secrets", settings::Value(std::move(secrets))},
+      {"applicationKeys", settings::Value(std::move(applicationKeys))},
+  });
 }
 
 const KeptSecret *Store::findSecret(std::string_view application, std::string_view name) const {
@@ -313,6 +364,36 @@ bool Store::keepSecret(KeptSecret secret) {
 bool Store::forgetSecret(std::string_view application, std::string_view name) {
   return std::erase_if(secrets_,
                        [&](const KeptSecret &held) { return held.same(application, name); }) != 0;
+}
+
+const KeptApplicationKey *Store::findApplicationKey(std::string_view application,
+                                                    std::span<const uint8_t> key) const {
+  auto found = std::ranges::find_if(applicationKeys_, [&](const KeptApplicationKey &held) {
+    return held.same(application, key);
+  });
+  return (found == applicationKeys_.end()) ? nullptr : &*found;
+}
+
+bool Store::keepApplicationKey(KeptApplicationKey key) {
+  if (key.application.empty() || !checkName(key.label) ||
+      (key.key.size() != kApplicationKeyBytes) || (key.secret.size() != kApplicationKeyBytes)) {
+    return false;
+  }
+  auto others = std::ranges::count_if(applicationKeys_, [&](const KeptApplicationKey &held) {
+    return sameApplication(held.application, key.application) && (held.key != key.key);
+  });
+  if (static_cast<size_t>(others) >= kMostApplicationKeys) {
+    return false;
+  }
+  forgetApplicationKey(key.application, key.key);
+  applicationKeys_.push_back(std::move(key));
+  return true;
+}
+
+bool Store::forgetApplicationKey(std::string_view application, std::span<const uint8_t> key) {
+  return std::erase_if(applicationKeys_, [&](const KeptApplicationKey &held) {
+           return held.same(application, key);
+         }) != 0;
 }
 
 bool Store::keepWirelessKey(KeptWirelessKey key) {

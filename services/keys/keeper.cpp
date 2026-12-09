@@ -7,6 +7,7 @@
  *   Desktop Key Agent
  **********************************************************/
 #include "keeper.h"
+#include "applicationkey.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -105,6 +106,10 @@ bool Caller::maySign(std::string_view name) const {
     return (held == "ssh") ||
            (held.starts_with("ssh/") && filesystem::sameName(held.substr(4), name));
   });
+}
+
+bool Caller::mayHaveKeys() const {
+  return std::ranges::any_of(scopes, [](const std::string &scope) { return scope == "own"; });
 }
 
 base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
@@ -470,6 +475,46 @@ bool Keeper::forgetSecret(std::string_view application, std::string_view name) {
   return true;
 }
 
+SystemCallError Keeper::makeApplicationKey(std::string_view application, ApplicationKeyType type,
+                                           std::string_view label,
+                                           const KeptApplicationKey *&made) {
+  ensureLoaded();
+  made = nullptr;
+  if (!checkName(label)) {
+    return SystemCallError::kInvalid;
+  }
+  auto has = std::ranges::count_if(others_.applicationKeys(), [&](const KeptApplicationKey &held) {
+    return sameApplication(held.application, application);
+  });
+  if (static_cast<size_t>(has) >= kMostApplicationKeys) {
+    return SystemCallError::kOutOfBounds;
+  }
+  KeptApplicationKey key{std::string(application), type, std::string(label), {}, {}, now()};
+  if (!keys::makeApplicationKey(type, key.key, key.secret)) {
+    base::logWarning("No key could be made for %s.", key.application.c_str());
+    return SystemCallError::kUnexpected;
+  }
+  auto name = key.key;
+  if (!others_.keepApplicationKey(std::move(key))) {
+    return SystemCallError::kInvalid;
+  }
+  if (!save()) {
+    others_.forgetApplicationKey(application, name);
+    return SystemCallError::kUnexpected;
+  }
+  made = others_.findApplicationKey(application, name);
+  return made ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+}
+
+bool Keeper::forgetApplicationKey(std::string_view application, std::span<const uint8_t> key) {
+  ensureLoaded();
+  if (!others_.forgetApplicationKey(application, key)) {
+    return false;
+  }
+  save();
+  return true;
+}
+
 bool Keeper::save() {
   // A store not yet opened would be written over with nothing.
   if (locked_) {
@@ -492,6 +537,9 @@ bool Keeper::save() {
   }
   for (const auto &secret : others_.secrets()) {
     store.keepSecret(secret);
+  }
+  for (const auto &key : others_.applicationKeys()) {
+    store.keepApplicationKey(key);
   }
   settings::Diagnostic error;
   auto value = store.save();

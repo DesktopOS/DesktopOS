@@ -336,9 +336,9 @@ inline constexpr size_t kMaximumShared = 64;
 
 // What full access has, as `uses` entries: the person's own authority, what any program they run
 // may do on a system without sandboxes, rather than the system's. It opens the services a person's
-// programs use, reaches the network, uses the person's keys, keeps secrets of its own, reads and
-// sets the log, draws on the GPU, talks to applications through their sockets and ends other
-// programs as it would elsewhere, and passes on what it was started with (`loader:delegate`,
+// programs use, reaches the network, uses the person's keys, keeps secrets and keys of its own,
+// reads and sets the log, draws on the GPU, talks to applications through their sockets and ends
+// other programs as it would elsewhere, and passes on what it was started with (`loader:delegate`,
 // `loader:profile`). A launch from full access gives a
 // program what its declaration and this list both name, so a terminal cannot start a system program
 // with the system's privileges: the partition layer, file systems and drivers, the trusted path,
@@ -369,6 +369,7 @@ inline constexpr std::string_view kFullAccess[] = {"logger",
                                                    "devices:hid",
                                                    "keys:manage",
                                                    "keys:ntlm",
+                                                   "keys:own",
                                                    "keys:password",
                                                    "keys:secret",
                                                    "keys:ssh",

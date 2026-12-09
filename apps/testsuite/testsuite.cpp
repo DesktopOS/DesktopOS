@@ -118,6 +118,7 @@
 #include <malloc.h>
 #include <mutex>
 #include <open.rpc.h>
+#include <openssl/evp.h>
 #include <openssl/opensslv.h>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
@@ -10423,6 +10424,152 @@ static int useSmbMount() {
 // service keeps, as it does for review sheets, since the key sheet itself needs a person.
 static long openCommandAlone(const std::vector<const char *> &arguments);
 
+static std::string hexOf(std::span<const uint8_t> bytes) {
+  std::string text;
+  for (auto byte : bytes) {
+    char digits[3] = {};
+    snprintf(digits, sizeof(digits), "%02x", byte);
+    text += digits;
+  }
+  return text;
+}
+
+static capnp::Data::Reader dataOf(std::span<const uint8_t> bytes) {
+  return {bytes.data(), bytes.size()};
+}
+
+// A new key of the suite's own in the agent, as its public half; empty if none was made.
+static std::vector<uint8_t> applicationKey(desktop::rpc::Keys::Client &keys,
+                                           ::ApplicationKeyType type) {
+  auto request = keys.makeApplicationKeyRequest();
+  request.setType(type);
+  request.setLabel("suite");
+  auto answered = request.send().wait();
+  if (!answered.ok()) {
+    desktop::base::logError("The key agent made no key for the suite: %ld.",
+                            static_cast<long>(answered.status()));
+    return {};
+  }
+  auto key = answered.results().getKey();
+  return {key.begin(), key.end()};
+}
+
+// The suite's own keys in the agent, with libcrypto on the other side: a signature that verifies, a
+// secret both agree on, and refusals. See services/keys.md#application-keys.
+static int useApplicationKeys(desktop::rpc::Keys::Client &keys) {
+  using desktop::SystemCallError;
+  int failures = 0;
+  auto expect = [&](bool right, const char *what) {
+    if (!right) {
+      desktop::base::logError("Application keys: %s.", what);
+      ++failures;
+    }
+  };
+  auto remove = [&](std::span<const uint8_t> key) {
+    auto request = keys.removeApplicationKeyRequest();
+    request.setKey(dataOf(key));
+    return request.send().wait().status();
+  };
+  auto own = [&] {
+    std::vector<std::vector<uint8_t>> found;
+    auto answered = keys.applicationKeysRequest().send().wait();
+    if (answered.ok()) {
+      for (auto key : answered.results().getKeys()) {
+        if (!strcmp(key.getApplication().cStr(), "TestSuite")) {
+          found.emplace_back(key.getKey().begin(), key.getKey().end());
+        }
+      }
+    }
+    return found;
+  };
+  // What an earlier run left, since the data volume is kept between runs.
+  for (const auto &key : own()) {
+    (void)remove(key);
+  }
+
+  auto signing = applicationKey(keys, ::ApplicationKeyType::ED25519);
+  auto agreeing = applicationKey(keys, ::ApplicationKeyType::X25519);
+  if ((signing.size() != 32) || (agreeing.size() != 32)) {
+    return failures + 1;
+  }
+  expect(own().size() == 2, "the agent does not list both keys");
+
+  const std::vector<uint8_t> data = {'s', 'i', 'g', 'n', 'e', 'd'};
+  auto sign = [&](std::span<const uint8_t> key, std::vector<uint8_t> &signature) {
+    auto request = keys.signRequest();
+    request.setKey(dataOf(key));
+    request.setData(dataOf(data));
+    auto answered = request.send().wait();
+    if (answered.ok()) {
+      auto made = answered.results().getSignature();
+      signature.assign(made.begin(), made.end());
+    }
+    return answered.status();
+  };
+  std::vector<uint8_t> signature;
+  auto *verifier =
+      EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, signing.data(), signing.size());
+  auto *context = EVP_MD_CTX_new();
+  expect((sign(signing, signature) == SystemCallError::kSuccess) && verifier && context &&
+             (EVP_DigestVerifyInit(context, nullptr, nullptr, nullptr, verifier) == 1) &&
+             (EVP_DigestVerify(context, signature.data(), signature.size(), data.data(),
+                               data.size()) == 1),
+         "a signature does not verify");
+  EVP_MD_CTX_free(context);
+  EVP_PKEY_free(verifier);
+
+  auto agree = [&](std::span<const uint8_t> key, std::span<const uint8_t> peer,
+                   std::vector<uint8_t> &shared) {
+    auto request = keys.agreeRequest();
+    request.setKey(dataOf(key));
+    request.setPeer(dataOf(peer));
+    auto answered = request.send().wait();
+    if (answered.ok()) {
+      auto made = answered.results().getShared();
+      shared.assign(made.begin(), made.end());
+    }
+    return answered.status();
+  };
+  auto *mine = EVP_PKEY_Q_keygen(nullptr, nullptr, "X25519");
+  auto *theirs =
+      EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, agreeing.data(), agreeing.size());
+  auto *derivation = mine ? EVP_PKEY_CTX_new(mine, nullptr) : nullptr;
+  std::vector<uint8_t> peer(32), here(32), there;
+  auto peerSize = peer.size(), hereSize = here.size();
+  expect(derivation && theirs && (EVP_PKEY_get_raw_public_key(mine, peer.data(), &peerSize) == 1) &&
+             (EVP_PKEY_derive_init(derivation) == 1) &&
+             (EVP_PKEY_derive_set_peer(derivation, theirs) == 1) &&
+             (EVP_PKEY_derive(derivation, here.data(), &hereSize) == 1) &&
+             (agree(agreeing, peer, there) == SystemCallError::kSuccess) && (here == there),
+         "the agent and libcrypto do not agree on a secret");
+  EVP_PKEY_CTX_free(derivation);
+  EVP_PKEY_free(theirs);
+  EVP_PKEY_free(mine);
+
+  const std::vector<uint8_t> zero(32, 0);
+  expect((sign(agreeing, signature) == SystemCallError::kInvalid) &&
+             (agree(signing, peer, there) == SystemCallError::kInvalid),
+         "a key is used for what its type does not do");
+  expect((agree(agreeing, zero, there) == SystemCallError::kInvalid) &&
+             (agree(agreeing, std::span(peer).first(31), there) == SystemCallError::kInvalid),
+         "a peer that is no key is agreed with");
+  expect((sign(zero, signature) == SystemCallError::kNotFound) &&
+             (agree(zero, peer, there) == SystemCallError::kNotFound),
+         "a key never made is used");
+
+  auto badLabel = keys.makeApplicationKeyRequest();
+  badLabel.setLabel("bad label");
+  expect(badLabel.send().wait().status() == SystemCallError::kInvalid, "a bad label is taken");
+
+  expect((remove(signing) == SystemCallError::kSuccess) &&
+             (remove(signing) == SystemCallError::kNotFound) &&
+             (sign(signing, signature) == SystemCallError::kNotFound) &&
+             (agree(agreeing, peer, there) == SystemCallError::kSuccess),
+         "a removed key is still there, or took the other with it");
+  (void)remove(agreeing);
+  return failures;
+}
+
 static int useKeyAgent() {
   int failures = 0;
   auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
@@ -10861,6 +11008,8 @@ static int useKeyAgent() {
         desktop::base::logError("An opened bundle was given a secret no scope names.");
         ++failures;
       }
+      expectProbe(static_cast<int>(openCommandAlone({"SecretProbe", "sign", "00"})), kRefused,
+                  "a key of its own, for a bundle without keys:own");
       (void)forgetSecret("/User/Apps/SecretProbe/SecretProbe", "suite");
     }
     (void)unlink(manifest.c_str());
@@ -10887,6 +11036,21 @@ static int useKeyAgent() {
     (void)forgetSecret(application, "suite");
   }
   (void)forgetSecret("TestSuite", "suite-other");
+
+  failures += useApplicationKeys(keys);
+  if (auto signing = applicationKey(keys, ::ApplicationKeyType::ED25519); !signing.empty()) {
+    // Another application's key is not there, and a program another started has none of its own.
+    auto name = hexOf(signing);
+    expectProbe(static_cast<int>(openCommandAlone({"AccessProbe", "sign", name.c_str()})), kMissing,
+                "another application's key");
+    expectProbe(probe({"keys:own"}, nullptr, name.c_str(), "sign"), kRefused,
+                "a key of its own, for a program another started");
+    run({"keys", "application-keys"}, 0, name.c_str());
+    run({"keys", "forget-application-key", "TestSuite", name}, 0, nullptr);
+    run({"keys", "forget-application-key", "TestSuite", name}, 1, nullptr);
+  } else {
+    ++failures;
+  }
 
   if (auto http = desktop::base::commandLineOption("nethttp"); http && !http->empty()) {
     const auto host = "10.0.2.2:" + *http;

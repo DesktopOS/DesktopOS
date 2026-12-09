@@ -303,13 +303,15 @@ the Bluetooth bonds, which only the bluetooth service may have.
 - **Application secrets.** An application can have the agent make and keep a secret for it, which
   only that application is given, to encrypt what it keeps: `keys:secret`. Nothing asks, since no
   other program can name it, and only the system's programs and installed bundles, which have an
-  [identity](#identity) of their own, keep one.
+  [identity](#identity) of their own, keep one. Under `keys:own` the agent also makes
+  [key pairs](services/keys.md#application-keys) for such a program, and signs or agrees with them
+  for it alone, never giving it the private half.
 - **The store** is missing from every [file view](#file-views) and from the whole namespace for
   every program but the agent, full access included, which uses keys only through the agent.
   **Built.**
 
 **Built**: the [key agent](services/keys.md) with its scopes and store, for SSH keys, Git's and
-curl's passwords, Wi-Fi keys and applications' secrets, and asking, by the
+curl's passwords, Wi-Fi keys and applications' secrets and keys, and asking, by the
 [Policy service](services/policy.md#keys), whose answers the Privacy page lists. A password, unlike
 a key, is given to the program, which has to send it, and so is a secret, which the application
 encrypts with itself.

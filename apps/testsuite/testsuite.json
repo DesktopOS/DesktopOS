@@ -29,6 +29,7 @@
     "keys:manage",
     "keys:wireless",
     "keys:secret",
+    "keys:own",
     "wireless",
     "wirelesssim",
     "bluetooth",

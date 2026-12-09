@@ -428,6 +428,7 @@ program_sources += {
   'KeyAgent': files(
     'keys/keys.cpp',
     'keys/agent.cpp',
+    'keys/applicationkey.cpp',
     'keys/keeper.cpp',
     'keys/sshkey.cpp',
     'keys/store.cpp',

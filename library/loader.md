@@ -184,8 +184,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   uses `kFullAccess` in [manifest.h](../services/loader/manifest.h) lists, which are what a
   person's programs do on a system without sandboxes, and executable memory: the services they
   use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
-  `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` for its own secrets, `logger:read`
-  and `logger:levels`, `devices:gpu`, `devices:hid`, `sockets:dev` for connecting to
+  `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` and `keys:own` for its own secrets and
+  keys, `logger:read` and `logger:levels`, `devices:gpu`, `devices:hid`, `sockets:dev` for connecting to
   [applications' sockets](../services/local-sockets.md#application-sockets), `loader:signal` for ending
   other programs, `lock` for locking
   the session and setting the password, which that asks for on the trusted path, and
@@ -769,6 +769,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `open:entries` | Given: launch entries it keeps for itself, which open only it ([kept entries](../services/open.md#kept-entries)) |
 | `keys`, `keys:ssh`, `keys:password` and the scopes below them | Given: the [key sheet](../services/policy.md#keys) asks the first time it uses each key or password |
 | `keys:secret` and the scopes below it | Given: its own [secrets](../services/keys.md#secrets), which no other application is given |
+| `keys:own` | Given: its own [keys](../services/keys.md#application-keys), which the key agent uses for no other application |
 | `power.hold` | Given: keeping the machine awake, or the screen while it shows a window, which the [lists of holders](../services/power.md#holding-the-machine-awake) name it for |
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `bluetooth.passkeys` | Given: the advertisements of phones offering passkeys, which only the program that showed the phone a QR code can read, and nothing else Bluetooth carries ([passkeys from a phone](../drivers/bluetooth.md#passkeys-from-a-phone)) |

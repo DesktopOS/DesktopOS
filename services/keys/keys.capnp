@@ -117,6 +117,54 @@ interface Keys $Rpc.secret {
   # `password`. kNotFound if no login matches; kInvalid for a challenge not of 8 bytes.
   ntlm @17 (host :Text, username :Text, serverChallenge :Data, targetInfo :Data)
       -> (username :Text, domain :Text, ntResponse :Data, lmResponse :Data, sessionKey :Data);
+
+  # Makes a key pair for the caller's application, as the Loader names it, and answers its public
+  # half, which names it from then on. The agent uses the private half for that application alone
+  # and gives it to no one. `label` says in a list what the key is for, and need not be another than
+  # the application's other keys have. See services/keys.md#application-keys.
+  #
+  # kAccessDenied unless the caller was given `keys:own` and is a program secrets are kept for (see
+  # `secret`). kInvalid for a label that cannot be a name (services/keys.md#names). kOutOfBounds if
+  # the application has kMostApplicationKeys. kUnexpected if the key could not be kept.
+  makeApplicationKey @18 (type :ApplicationKeyType, label :Text) -> (key :Data);
+
+  # The signature of `data` with the caller's application's Ed25519 key `key`. kAccessDenied as for
+  # makeApplicationKey; kNotFound if the application has no such key; kInvalid for one that does not
+  # sign.
+  sign @19 (key :Data, data :Data) -> (signature :Data);
+
+  # What the caller's application's X25519 key `key` and the public key `peer` agree on, as RFC 7748
+  # gives it: something to derive keys from, not a key. kAccessDenied as for makeApplicationKey;
+  # kNotFound if the application has no such key; kInvalid for one that does not agree, or for a
+  # peer not of 32 bytes or of small order.
+  agree @20 (key :Data, peer :Data) -> (shared :Data);
+
+  # The caller's application's keys, or with `keys:manage` every application's. Without either, or
+  # for a program no key is kept for, kAccessDenied.
+  applicationKeys @21 () -> (keys :List(ApplicationKey));
+
+  # Forgets a key, after which nothing can use it. An empty `application` is the caller's own,
+  # kAccessDenied as for makeApplicationKey; naming one takes `keys:manage`. kNotFound if it has no
+  # such key.
+  removeApplicationKey @22 (application :Text, key :Data) -> ();
+}
+
+# What an application's key does: Ed25519 signs, and X25519 agrees.
+enum ApplicationKeyType {
+  ed25519 @0;
+  x25519 @1;
+}
+
+# A key kept for an application: never its private half.
+struct ApplicationKey {
+  # The application, as for a Secret.
+  application @0 :Text;
+  type @1 :ApplicationKeyType;
+  label @2 :Text;
+  key @3 :Data;
+
+  # When it was made, in seconds since the epoch.
+  added @4 :Int64;
 }
 
 # A Bluetooth bond, by its controller's address, six bytes, and its peer's identity address, its
