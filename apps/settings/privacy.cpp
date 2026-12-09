@@ -1,4 +1,5 @@
 #include "privacy.h"
+#include <settings/pages.h>
 
 #include <algorithm>
 #include <applications/catalog.h>
@@ -82,8 +83,8 @@ void PrivacyPage::addFolder(const std::string &program, bool write) {
 }
 
 Form::Page PrivacyPage::page() {
-  return {.name = "privacy",
-          .heading = "Privacy",
+  return {.name = std::string(pages::kPrivacy.name),
+          .heading = std::string(pages::kPrivacy.heading),
           .view = [this] { return view(); },
           .shown = [this] { perform({}); },
           .status = [this] { return status_; }};

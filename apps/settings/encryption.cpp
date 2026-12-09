@@ -12,6 +12,7 @@
 #include <chrono>
 #include <lock.capnp.h>
 #include <lock.rpc.h>
+#include <settings/pages.h>
 #include <ui/host.h>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
@@ -30,8 +31,8 @@ std::string percent(uint64_t done, uint64_t total) {
 } // namespace
 
 Form::Page EncryptionPage::page() {
-  return {.name = "encryption",
-          .heading = "Encryption",
+  return {.name = std::string(pages::kEncryption.name),
+          .heading = std::string(pages::kEncryption.heading),
           .view = [this] { return view(); },
           .shown = [this] { perform(Action::kNone); },
           .status = [this] { return status_; }};

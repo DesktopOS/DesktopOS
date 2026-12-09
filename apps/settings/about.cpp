@@ -9,6 +9,7 @@
 #include "about.h"
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <settings/pages.h>
 #include <string_view>
 #include <sys/utsname.h>
 #include <ui/host.h>
@@ -32,8 +33,8 @@ AboutPage::AboutPage(base::Executor &executor) : executor_(executor) {
 }
 
 Form::Page AboutPage::page() {
-  return {.name = "about",
-          .heading = "About",
+  return {.name = std::string(pages::kAbout.name),
+          .heading = std::string(pages::kAbout.heading),
           .view = [this] { return view(); },
           .shown = [this] { load(); },
           .status = [] { return std::string(); }};

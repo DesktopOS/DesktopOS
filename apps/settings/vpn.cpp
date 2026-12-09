@@ -13,6 +13,7 @@
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <open.rpc.h>
+#include <settings/pages.h>
 #include <settings/registry.h>
 #include <settings/store.h>
 #include <ui/host.h>
@@ -59,8 +60,8 @@ std::vector<std::string> named(const Store &store) {
 } // namespace
 
 Form::Page VpnPage::page() {
-  return {.name = "vpn",
-          .heading = "VPN",
+  return {.name = std::string(pages::kVpn.name),
+          .heading = std::string(pages::kVpn.heading),
           .view = [this] { return view(); },
           .shown = [this] { load(); },
           .status = [this] { return status_; }};

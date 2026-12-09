@@ -7,6 +7,7 @@
  *   Desktop Settings
  **********************************************************/
 #include "displays.h"
+#include <settings/pages.h>
 
 #include <algorithm>
 #include <base/layers.h>
@@ -211,9 +212,9 @@ std::string DisplaysPage::modeName(const ShownMode &mode) {
 }
 
 Form::Page DisplaysPage::page() {
-  return {.name = "displays",
-          .heading = "Display",
-          .replaces = "system.display",
+  return {.name = std::string(pages::kDisplays.name),
+          .heading = std::string(pages::kDisplays.heading),
+          .replaces = std::string(pages::kDisplays.replaces),
           .view = [this] { return view(); },
           .shown = [this] { perform({}); },
           .status = [this] { return status_; }};

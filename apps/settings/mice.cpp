@@ -7,6 +7,7 @@
  *   Desktop Settings
  **********************************************************/
 #include "mice.h"
+#include <settings/pages.h>
 
 #include <algorithm>
 #include <base/registry.h>
@@ -85,9 +86,9 @@ std::string MousePage::speedName(double speed) {
 }
 
 Form::Page MousePage::page() {
-  return {.name = "mouse",
-          .heading = "Mouse",
-          .replaces = "system.mouse",
+  return {.name = std::string(pages::kMouse.name),
+          .heading = std::string(pages::kMouse.heading),
+          .replaces = std::string(pages::kMouse.replaces),
           .view = [this] { return view(); },
           .shown = [this] { refresh(); },
           .status = [this] { return status_; }};

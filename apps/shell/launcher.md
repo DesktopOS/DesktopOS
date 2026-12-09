@@ -24,10 +24,13 @@ The launcher shows a list of menus, the current window's, **Apps**, **Clipboard*
   opens the bar's rename dialog, Delete Workspace, disabled while it is the only one, and Reset
   Arrangement. The menu is absent until the compositor answers.
 - **Settings** lists the system's [settings domains](../settings/README.md) by their schemas'
-  titles and the [Privacy](../settings/README.md#privacy) page, in alphabetical order, and choosing
-  one opens a Settings window showing it, with the
+  titles and the Settings window's own pages, such as [Privacy](../settings/README.md#privacy) and
+  [VPN](../settings/README.md#vpn), in alphabetical order, and choosing one opens a Settings window
+  showing it, with the
   [intent](../../services/open.md#intents) `settings:system.display`, or shows it in the Settings
-  window already open, which comes forward. The domains are read once, when the
+  window already open, which comes forward. Both programs take the pages from
+  [pages.h](../../user-include/settings/pages.h), and a page that stands in for a domain, as Display
+  does for `system.display`, is listed once, as that domain. The domains are read once, when the
   Shell starts, since their schemas are on the sealed system volume. The Settings application stays in **Apps** as
   well, opening on the first domain.
 - **Power** lists Lock, which calls the [Lock service](../../services/lock.md), and Sleep, Shut

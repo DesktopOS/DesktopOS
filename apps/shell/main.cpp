@@ -33,6 +33,7 @@
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
 #include <set>
+#include <settings/pages.h>
 #include <settings/registry.h>
 #include <settings/state.h>
 #include <settings/store.h>
@@ -2427,8 +2428,8 @@ private:
     return menu;
   }
 
-  // The system's settings domains and the Privacy page, in alphabetical order, each opening the
-  // Settings window on itself.
+  // The system's settings domains and the Settings window's own pages, in alphabetical order, each
+  // opening the window on itself. A page that stands in for a domain is listed as that domain.
   launcher::Item settingsMenu() {
     launcher::Item menu;
     menu.kind = launcher::Item::Kind::kMenu;
@@ -2445,7 +2446,19 @@ private:
     for (const auto &domain : settingsDomains_) {
       menu.children.push_back(page(domain.title, domain.name, {}));
     }
-    menu.children.push_back(page("Privacy", "privacy", {"permissions", "revoke"}));
+    for (const auto &own : settings::pages::kAll) {
+      if (!own.replaces.empty()) {
+        continue;
+      }
+      std::vector<std::string> keywords;
+      for (auto keyword : own.keywords) {
+        if (!keyword.empty()) {
+          keywords.emplace_back(keyword);
+        }
+      }
+      menu.children.push_back(
+          page(std::string(own.heading), std::string(own.name), std::move(keywords)));
+    }
     std::ranges::stable_sort(menu.children,
                              [](const launcher::Item &left, const launcher::Item &right) {
                                return folded(left.name) < folded(right.name);

@@ -7,6 +7,7 @@
  *   Desktop Settings
  **********************************************************/
 #include "defaults.h"
+#include <settings/pages.h>
 
 #include <algorithm>
 #include <cctype>
@@ -58,9 +59,9 @@ std::string parentOf(const applications::Type &type) {
 } // namespace
 
 Form::Page DefaultsPage::page() {
-  return {.name = "defaults",
-          .heading = "Default Apps",
-          .replaces = std::string(opening::kDomain),
+  return {.name = std::string(pages::kDefaults.name),
+          .heading = std::string(pages::kDefaults.heading),
+          .replaces = std::string(pages::kDefaults.replaces),
           .view = [this] { return view(); },
           .shown = [this] { load(); },
           .status = [this] { return status_; }};

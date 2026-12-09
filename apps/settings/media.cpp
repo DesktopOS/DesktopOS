@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <applications/catalog.h>
 #include <media/streams.h>
+#include <settings/pages.h>
 #include <settings/registry.h>
 #include <settings/store.h>
 #include <ui/host.h>
@@ -31,9 +32,9 @@ template <typename Shown> std::string listed(const std::vector<std::string> &nam
 } // namespace
 
 Form::Page MediaPage::page() {
-  return {.name = "media",
-          .heading = "Media Extensions",
-          .replaces = "system.media",
+  return {.name = std::string(pages::kMedia.name),
+          .heading = std::string(pages::kMedia.heading),
+          .replaces = std::string(pages::kMedia.replaces),
           .view = [this] { return view(); },
           .shown = [this] { load(); },
           .status = [this] { return status_; }};
