@@ -59,9 +59,9 @@ A Venus program presents on this machine as one on RADV does on the laptop: Mesa
 [Venus ICD](../../ports/mesa/README.md#venus), adopts it through the display's accelerator
 and presents it; VirtioGpu then sends `SET_SCANOUT_BLOB` and `RESOURCE_FLUSH` (see
 [the GPU service](../../drivers/gpu.md)). It needs two things of the host, which UTM
-5.0.8 has.
+5.0.9 has.
 
-Its virglrenderer (utmapp/virglrenderer `451505ad`) emulates
+Its virglrenderer (utmapp/virglrenderer `dd0652b1`) emulates
 `VK_EXT_external_memory_dma_buf`, `VK_KHR_external_memory_fd` and
 `VK_EXT_image_drm_format_modifier`, linear only, for a host Vulkan driver that has
 `VK_EXT_external_memory_host`, which MoltenVK does for its device-local memory types.

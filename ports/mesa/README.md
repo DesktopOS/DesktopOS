@@ -50,7 +50,7 @@ or sync read checks first. Waits block on the progress page in slices of at most
 since a sync written by the CPU changes nothing the driver reports. Memory allocated for
 export, as `VK_EXT_external_memory_dma_buf` and `VK_KHR_external_memory_fd` describe it, is a
 shareable blob, and exporting it gives libgpu's descriptor for it, as RADV's does; Venus
-advertises those extensions only where the host does, as UTM 5.0.8 does (see
+advertises those extensions only where the host does, as UTM 5.0.9 does (see
 [the UTM runtime](../../tools/utm/README.md#scanout-of-venus-memory)). Importing memory and
 external synchronization are not advertised.
 
@@ -284,7 +284,7 @@ dummy to the syncobj's wait, which stops on an assertion. `vkWaitForPresentKHR` 
 present to reach the screen, which the present thread records, not only for its rendering.
 Under Venus the same backend presents through VirtioGpu, whose only layout is linear. The
 swapchain's images must be exportable, which needs a host that can export Venus memory, as
-[UTM 5.0.8](../../tools/utm/README.md#scanout-of-venus-memory) can. RADV would otherwise open its device's
+[UTM 5.0.9](../../tools/utm/README.md#scanout-of-venus-memory) can. RADV would otherwise open its device's
 primary node as the KMS master when `VK_KHR_display` is enabled; the port's device has no
 nodes, so the patch in [mesa-port.py](../../tools/mesa-port.py) skips that.
 [vkpresent](../../apps/vulkan/vkpresent.cpp) checks it: on the laptop on 2026-09-29, in the
