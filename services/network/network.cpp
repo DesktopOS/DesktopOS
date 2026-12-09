@@ -192,6 +192,13 @@ public:
 
   const std::vector<std::unique_ptr<Interface>> &all() const { return interfaces_; }
 
+  // The system's host name, or empty if the settings could not be read. See
+  // network.md#the-host-name.
+  std::string hostName() const {
+    const auto *name = settings_ ? settings_->get("hostname") : nullptr;
+    return name && name->isString() ? name->asString() : std::string();
+  }
+
   // The DNS servers of every interface whose link is up, once each, the default interface's first,
   // since that is where traffic for the rest of the world leaves. An interface keeps its lease
   // while its link is down, as when a cable is pulled or a radio leaves its network, but servers
@@ -234,9 +241,7 @@ private:
     }
 
     // The schema's `hostname` format keeps it to a name DHCP can carry.
-    if (const auto *name = settings_->get("hostname"); name && name->isString()) {
-      configuration.hostName = name->asString();
-    }
+    configuration.hostName = hostName();
 
     char key[32];
     snprintf(key, sizeof(key), "interfaces.%02x:%02x:%02x:%02x:%02x:%02x", hardware[0], hardware[1],
@@ -990,7 +995,8 @@ int main(int, char *[], char *[]) {
     network::Tunnels tunnels(stack);
     network::Sockets sockets(stack);
     network::Resolver resolver(
-        stack, [&] { return network::NameServers{interfaces.dnsServers(), tunnels.names()}; });
+        stack, [&] { return network::NameServers{interfaces.dnsServers(), tunnels.names()}; },
+        [&] { return interfaces.hostName(); });
     network::Clock clock(stack, resolver);
     network::TimeSettings timeSettings(executor, clock);
     network::Providers providers(stack);

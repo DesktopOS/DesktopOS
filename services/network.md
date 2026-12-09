@@ -502,7 +502,8 @@ over lwIP's UDP:
 - **Names** are lowercased and lose one trailing dot. One without a dot is looked up in the
   [tunnels' search domains](#names-in-tunnels) first. `localhost` and the names under it are the
   loopback addresses and are never sent to a server (RFC 6761), and loopback addresses
-  are named `localhost`.
+  are named `localhost`. The [host name](#the-host-name) is not sent to one either: it is this
+  machine's addresses, which are named for it.
 - **Servers** are those of the device interfaces, or a [tunnel's](#names-in-tunnels) for the
   names it answers for. They are asked in the order `configuration` lists them, two rounds over the
   list with two seconds for each reply, and a lookup gives up after ten seconds whatever
@@ -591,15 +592,24 @@ is typed as Host name at the top of the Network page or given to
   after it unless `tailscale up --hostname` chose another name or the tailnet's administrator renamed
   the device. A daemon already running keeps the name it started with; turning Tailscale off and on
   again on Settings' [VPN page](../apps/settings/README.md#vpn) starts it anew.
+- **Lookups.** The [resolver](#name-resolution) answers for the name itself, as it does for
+  `localhost`, so it is never sent to a DNS server, whatever the asker may reach: `getaddrinfo()`
+  finds this machine's addresses, with the name as it is set as the canonical name, and
+  `getnameinfo()` names any of them for it. They are the addresses of every interface that is up
+  with its link up, tunnels' included, the default interface's first, IPv4 before IPv6 unless IPv6
+  is [preferred](#name-resolution). Loopback addresses stay `localhost`'s, and IPv6 link-local
+  ones, which mean nothing without their interface, and IPv6 ones no longer or not yet preferred are
+  left out. A machine with none of the families asked for answers with loopback's, so a program
+  can always find its own machine by name, much as systemd's `nss-myhostname` does on Linux. The
+  name under a domain, as a router's DNS may know it, is asked of servers as any other name is.
 
-A program that looks the name up asks the DNS servers, since the resolver answers for `localhost`
-itself but not for the host name, and they know it only if the DHCP server registered it in a domain
-the lookup names. Nothing announces it over mDNS as `<name>.local`.
+Nothing announces the name over mDNS as `<name>.local`.
 
 The suite's `useHostName` ([apps/testsuite/hostname.cpp](../apps/testsuite/hostname.cpp)) checks
-the default, that a change reaches `gethostname()`, `uname()` and `/etc/hostname`, and that the
-settings refuse names that are not one label. QEMU's DHCP server shows nothing of option 12; a
-router's list of clients is the check for that.
+the default, that a change reaches `gethostname()`, `uname()` and `/etc/hostname`, that the
+settings refuse names that are not one label, and that lookups of the name in either case find
+only this machine's addresses and the reverse lookup of its IPv4 address the name. QEMU's DHCP
+server shows nothing of option 12; a router's list of clients is the check for that.
 
 ## Reach
 

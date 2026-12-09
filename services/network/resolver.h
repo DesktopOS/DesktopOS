@@ -81,13 +81,15 @@ struct Asker {
 };
 
 // Looks names up for every program, through the servers `servers` gives, and remembers the answers
-// for as long as their records allow. Runs on the stack's executor. See
-// services/network.md#name-resolution.
+// for as long as their records allow. The host name `hostName` gives is this machine, and is
+// answered without a server. Runs on the stack's executor. See services/network.md#name-resolution.
 class Resolver {
 public:
   using Servers = std::function<NameServers()>;
+  // The system's host name, or empty for none (services/network.md#the-host-name).
+  using HostName = std::function<std::string()>;
 
-  Resolver(Stack &stack, Servers servers);
+  Resolver(Stack &stack, Servers servers, HostName hostName);
   ~Resolver();
   Resolver(const Resolver &) = delete;
   Resolver &operator=(const Resolver &) = delete;
@@ -103,13 +105,13 @@ public:
   // tunnels' search domains before it is looked up as it is. kNotFound when the name does not exist
   // or has no address of those families, kInvalid when it cannot be a name, kNotReady when there is
   // no server to ask, kTimedOut when no server answered and kUnexpected when every server that
-  // answered failed. A numeric address and localhost need no server and are answered for any asker.
-  // kAccessDenied when it may ask about nothing the name stands for.
+  // answered failed. A numeric address, localhost and the host name need no server and are answered
+  // for any asker. kAccessDenied when it may ask about nothing the name stands for.
   base::Async<SystemCallError> resolve(std::string name, bool ipv4, bool ipv6, Found &found,
                                        Asker asker = {});
 
-  // The name an address's reverse record gives, with the same failures. Loopback addresses need no
-  // server.
+  // The name an address's reverse record gives, with the same failures. Loopback addresses, named
+  // localhost, and this machine's own, named for the host name, need no server.
   base::Async<SystemCallError> resolveAddress(ip_addr_t address, std::string &name,
                                               Asker asker = {});
 
@@ -143,6 +145,7 @@ private:
 
   Stack &stack_;
   Servers servers_;
+  HostName hostName_;
   NameServers cachedFor_;
   std::map<Key, std::shared_ptr<Question>> cache_;
   size_t asking_ = 0;

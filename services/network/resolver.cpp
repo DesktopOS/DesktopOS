@@ -373,6 +373,52 @@ bool preferIpv6() {
   }
   return false;
 }
+
+// The addresses the host name stands for: those of every interface that is up with its link up,
+// tunnels' included, the default interface's first. Loopback addresses are localhost's, an IPv6
+// link-local address means nothing without its interface, which an answer cannot carry, and an
+// IPv6 address that is not preferred is not for new connections, so those are left out. IPv4 comes
+// first unless preferIpv6() says otherwise, as it does for answers from servers.
+std::vector<ip_addr_t> ownAddresses() {
+  std::vector<ip_addr_t> ipv4;
+  std::vector<ip_addr_t> ipv6;
+  auto keep = [](std::vector<ip_addr_t> &into, const ip_addr_t &address) {
+    if (std::none_of(into.begin(), into.end(),
+                     [&](const auto &known) { return ip_addr_eq(&known, &address); })) {
+      into.push_back(address);
+    }
+  };
+  auto add = [&](const netif *each) {
+    if (!each || !netif_is_up(each) || !netif_is_link_up(each)) {
+      return;
+    }
+    if (const auto *address = netif_ip_addr4(each);
+        !ip_addr_isany(address) && !ip_addr_isloopback(address)) {
+      keep(ipv4, *address);
+    }
+    for (int slot = 0; slot < LWIP_IPV6_NUM_ADDRESSES; ++slot) {
+      const auto *address = netif_ip6_addr(each, slot);
+      if (ip6_addr_ispreferred(netif_ip6_addr_state(each, slot)) &&
+          !ip6_addr_islinklocal(address) && !ip6_addr_isloopback(address)) {
+        keep(ipv6, *netif_ip_addr6(each, slot));
+      }
+    }
+  };
+
+  add(netif_default);
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (each != netif_default) {
+      add(each);
+    }
+  }
+
+  auto ipv6First = preferIpv6();
+  auto &first = ipv6First ? ipv6 : ipv4;
+  auto &second = ipv6First ? ipv4 : ipv6;
+  first.insert(first.end(), second.begin(), second.end());
+  return first;
+}
 } // namespace
 
 bool parseDnsServer(const std::string &text, DnsServer &server) {
@@ -514,7 +560,8 @@ void received(void *state, udp_pcb *, pbuf *packet, const ip_addr_t *source, u16
 }
 } // namespace
 
-Resolver::Resolver(Stack &stack, Servers servers) : stack_(stack), servers_(std::move(servers)) {}
+Resolver::Resolver(Stack &stack, Servers servers, HostName hostName)
+    : stack_(stack), servers_(std::move(servers)), hostName_(std::move(hostName)) {}
 
 Resolver::~Resolver() = default;
 
@@ -787,6 +834,29 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
     co_return SystemCallError::kSuccess;
   }
 
+  // The host name is this machine too, and is never asked about either: its addresses of the
+  // families asked for, or while it has none of them, loopback's, so that a program can always find
+  // its own machine by name (services/network.md#the-host-name).
+  auto own = hostName_();
+  auto key = own;
+  if (!own.empty() && normalizeName(key) && key == name) {
+    found.canonicalName = own;
+    for (const auto &address : ownAddresses()) {
+      if (IP_IS_V6_VAL(address) ? ipv6 : ipv4) {
+        found.addresses.push_back(address);
+      }
+    }
+    if (found.addresses.empty()) {
+      if (ipv4) {
+        found.addresses.push_back(IPADDR4_INIT(PP_HTONL(0x7f000001ul)));
+      }
+      if (ipv6) {
+        found.addresses.push_back(IPADDR6_INIT_HOST(0, 0, 0, 1));
+      }
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
   // The first of the names it may stand for that exists, even without an address of those families:
   // a program that asks about each family apart must not be given two hosts' addresses. One that
   // may not be asked about is passed over, and after one that could not be answered the next is
@@ -862,6 +932,16 @@ base::Async<SystemCallError> Resolver::resolveAddress(ip_addr_t address, std::st
       (IP_IS_V6_VAL(address) && ip6_addr_isloopback(ip_2_ip6(&address)))) {
     name = "localhost";
     co_return SystemCallError::kSuccess;
+  }
+
+  // This machine's own addresses are named for the host name, as loopback's are for localhost.
+  if (auto own = hostName_(); !own.empty()) {
+    auto addresses = ownAddresses();
+    if (std::any_of(addresses.begin(), addresses.end(),
+                    [&](const auto &known) { return ip_addr_eq(&known, &address); })) {
+      name = own;
+      co_return SystemCallError::kSuccess;
+    }
   }
 
   auto reverse = reverseName(address);
