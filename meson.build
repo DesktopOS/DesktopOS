@@ -1025,13 +1025,20 @@ rpc_schemas_description = custom_target(
 # headers are also included across shared-library boundaries.
 schema_flags = user_flags + user_include + user_cxx_flags + capnp_include + capnp_defines
 
+# A generated header includes the headers of the schemas it imports, so each archive's compile waits
+# for every schema's header rather than only its own.
+capnp_generated_headers = []
+foreach name, schema : capnp_schemas
+  capnp_generated_headers += capnp_generated[name][0]
+endforeach
+
 schema_libraries = {}
 foreach name, schema : capnp_schemas
   schema_libraries += {
     name: static_library(
       'schema-' + name,
       capnp_generated[name][1],
-      sources: capnp_generated[name][0],
+      sources: capnp_generated_headers,
       cpp_args: schema_flags + first_party_warning_flags,
       pic: true,
     ),
