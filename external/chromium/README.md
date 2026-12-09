@@ -23,7 +23,7 @@ test suite's previews play, and the decoders' and parsers' tests read.
 
 The files keep their places in Chromium's tree, at the commit in [COMMIT](COMMIT) of
 <https://chromium.googlesource.com/chromium/src>, the revision the Ports repository's Chromium is
-built from (156.0.8078.88). They are copied rather than a submodule, since Chromium's tree is far
+built from (156.0.8078.149). They are copied rather than a submodule, since Chromium's tree is far
 larger than the files taken from it.
 
 [tools/chromium-import.py](../../tools/chromium-import.py) holds the list of files.

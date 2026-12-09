@@ -1,7 +1,7 @@
 # libvpx
 
 DesktopOS builds the unmodified [libvpx source](../../external/libvpx), the WebM project's VP8 and
-VP9 codecs, at the revision Chromium 156's `DEPS` pins (`v1.17.0-63-gde61454cf`), into
+VP9 codecs, at the revision Chromium 156's `DEPS` pins (`v1.17.0-66-g2eb729d98`), into
 `/Desktop/Libraries/libvpx.so` in test and production system images. The
 [media engine](../../library/media/README.md) decodes VP8 and VP9 with it, on the processor,
 VP9's profiles 0 to 3 in 8, 10 and 12 bits.
