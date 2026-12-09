@@ -288,6 +288,19 @@ int run() {
   expect(hasProblem(catalog, "Careless provides a tunnel"),
          "A tunnel provider that may not provide one is a problem.");
 
+  // A program is shown by its manifest's name, else its first launch entry's, else its own.
+  makeBundle(roots, "mesh", R"({"program":"mesh","uses":["network:internet","network:tunnel"],
+                                "application":{"name":"Mesh Network"},
+                                "tunnel":{"arguments":[]}})");
+  expect(catalog.read(), "A named tunnel provider changes the catalog.");
+  auto mesh = std::ranges::find(catalog.tunnels(), "mesh", &TunnelProvider::program);
+  expect(mesh != catalog.tunnels().end() && mesh->name == "Mesh Network" &&
+             catalog.nameOf(roots.user + "/mesh/mesh") == "Mesh Network",
+         "A tunnel provider is shown by its manifest's name.");
+  expect(catalog.nameOf(roots.user + "/Vpn/Vpn") == "Vpn" &&
+             catalog.nameOf(roots.user + "/Unknown/Unknown").empty(),
+         "A program without a name is shown by its own, and one not installed by none.");
+
   // Entries programs keep for themselves: listed for an installed bundle or a system program, as
   // that program, with their own id and icon, but not as its own icon, and never under a system
   // program's or entry's name.

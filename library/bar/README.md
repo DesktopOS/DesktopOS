@@ -120,7 +120,8 @@ bar. The Shell shows it so that it cannot pass for the system's
 - Its picture is the one `icon.name` names in its bundle's own icon set
   ([bundle icons](../sdk.md#bundle-icons)), or the generic application picture; never one of the
   bar's own pictures, a value or a meter.
-- Each of its menus starts with the application's name, as the application catalog gives it, and
+- Each of its menus starts with the application's name, as the application catalog gives it
+  ([application entries](../../apps/shell/launcher.md#application-entries)), and
   the first ends with **Hide from the Bar**, which adds the application to `system.panel.hidden`
   ([Bar items](../../apps/shell/README.md#bar-items)). Its own entries whose identifiers start with
   `#shell:` are dropped, since the Shell's are named so.

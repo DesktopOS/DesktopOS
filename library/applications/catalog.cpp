@@ -121,7 +121,7 @@ void addHandler(const loader::Application &application, const std::string &progr
     return;
   }
   into.push_back({
-      .name = application.launch.empty() ? program : application.launch.front().name,
+      .name = loader::shownName(application, program),
       .program = program,
       .path = path,
       .bundle = bundle,
@@ -140,7 +140,7 @@ void addExtension(const loader::Application &application, const loader::Media &m
     return;
   }
   Extension extension{
-      .name = application.launch.empty() ? program : application.launch.front().name,
+      .name = loader::shownName(application, program),
       .program = program,
       .path = path,
       .bundle = bundle,
@@ -179,7 +179,7 @@ void addTunnel(const loader::Application &application, const loader::Tunnel &tun
     return;
   }
   tunnels.push_back({
-      .name = application.launch.empty() ? declaration.program : application.launch.front().name,
+      .name = loader::shownName(application, declaration.program),
       .program = declaration.program,
       .path = path,
       .bundle = bundle,
@@ -248,6 +248,20 @@ IconSource Catalog::iconOf(const Entry &entry) const {
     return {roots_.kept + '/' + kKeptIcons + '/' + entry.icon + ".icons", kKeptIcon};
   }
   return {entry.bundle.empty() ? roots_.icons : entry.bundle + '/' + kBundleIcons, entry.icon};
+}
+
+std::string Catalog::nameOf(std::string_view application) const {
+  application = application.substr(0, application.find(kEntrySeparator));
+  if (application.starts_with('/')) {
+    auto found = names_.find(application);
+    return found == names_.end() ? std::string() : found->second;
+  }
+  for (const auto &[program, name] : systemNames_) {
+    if (filesystem::sameName(program, application)) {
+      return name;
+    }
+  }
+  return {};
 }
 
 const Entry *Catalog::forProgram(std::string_view application) const {
@@ -360,6 +374,8 @@ void Catalog::readSystem() {
         barItems_.push_back(service);
       }
     }
+    systemNames_.emplace_back(declaration.program,
+                              loader::shownName(application, declaration.program));
 
     if (application.launch.empty() && application.opens.types.empty() &&
         application.opens.schemes.empty() && !application.single) {
@@ -468,6 +484,7 @@ bool Catalog::read() {
   std::vector<std::string> directories;
   // Each installed bundle's program, by its path, with the name its manifest gives it.
   std::map<std::string, std::string> installed;
+  std::map<std::string, std::string, std::less<>> names;
 
   for (const auto &name : listDirectory(roots_.user)) {
     auto directory = roots_.user + '/' + name;
@@ -494,6 +511,7 @@ bool Catalog::read() {
       continue;
     }
     installed.emplace(program, declaration.program);
+    names.emplace(program, loader::shownName(application, declaration.program));
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);
     addExtension(application, media, declaration.program, program, directory, extensions, problems);
@@ -518,11 +536,12 @@ bool Catalog::read() {
   std::ranges::sort(tunnels, {}, &TunnelProvider::path);
 
   auto changed = (entries != entries_) || (handlers != handlers_) || (single != single_) ||
-                 (extensions != extensions_) || (tunnels != tunnels_);
+                 (extensions != extensions_) || (tunnels != tunnels_) || (names != names_);
   entries_ = std::move(entries);
   handlers_ = std::move(handlers);
   extensions_ = std::move(extensions);
   tunnels_ = std::move(tunnels);
+  names_ = std::move(names);
   single_ = std::move(single);
   problems_ = std::move(problems);
   bundles_ = std::move(bundles);

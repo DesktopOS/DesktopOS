@@ -104,8 +104,7 @@ struct Entry {
 // it keeps for itself that opens some: one the Open service may choose for them. See
 // services/open.md#handlers.
 struct Handler {
-  // The program as people see it: its first launch entry's name, or the program's own; for an
-  // entry it keeps, the entry's name.
+  // The program as people see it (nameOf); for an entry it keeps, the entry's name.
   std::string name;
 
   // The program as its manifest names it, the absolute path that starts it, and the bundle's
@@ -140,7 +139,7 @@ struct Handler {
 // containers it reads and the codecs it decodes for Previewer, of those the system has names for
 // (<media/streams.h>). See library/media/extensions.md.
 struct Extension {
-  // The program as people see it: its first launch entry's name, or the program's own.
+  // The program as people see it (nameOf).
   std::string name;
 
   // The program as its manifest names it, the absolute path that starts it, and the bundle's
@@ -162,7 +161,7 @@ struct Extension {
 // which the network service has started while system.network's `tunnels` names it. See
 // services/network.md#providers.
 struct TunnelProvider {
-  // The program as people see it: its first launch entry's name, or the program's own.
+  // The program as people see it (nameOf).
   std::string name;
 
   // The program as its manifest names it, the absolute path that starts it, and the bundle's
@@ -239,6 +238,12 @@ public:
   // or the program's own when it keeps none.
   const Entry *forProgram(std::string_view application) const;
 
+  // The name people know an application by, named as forProgram names it: its manifest's
+  // `application` name, else its first launch entry's, else its program's own (loader::shownName).
+  // Empty for one with no manifest the last read found, which is then known by its program's name.
+  // An entry's identity names its program.
+  std::string nameOf(std::string_view application) const;
+
   // Whether the application, named as forProgram names it, declares `"instances": "single"`, so
   // that the Open service gives its running instance each later opening
   // (services/open.md#single-instances).
@@ -271,6 +276,8 @@ private:
   std::vector<Handler> systemHandlers_;
   std::vector<std::string> systemProblems_;
   std::vector<std::string> barItems_;
+  // Each system program's name, with the name people know it by.
+  std::vector<std::pair<std::string, std::string>> systemNames_;
 
   // The applications declaring a single instance: system programs by name, bundles by path.
   std::vector<std::string> systemSingle_;
@@ -280,6 +287,8 @@ private:
   std::vector<Handler> handlers_;
   std::vector<Extension> extensions_;
   std::vector<TunnelProvider> tunnels_;
+  // Each installed bundle's program, by its path, with the name people know it by.
+  std::map<std::string, std::string, std::less<>> names_;
   std::vector<std::string> problems_;
   std::vector<std::string> bundles_;
   std::vector<std::string> directories_;

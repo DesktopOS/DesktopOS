@@ -1194,11 +1194,9 @@ bool parseLaunchEntry(const boost::json::value &value, LaunchEntry &entry, std::
 
   return true;
 }
-} // namespace
 
-bool parseApplication(std::string_view text, Application &application, std::string &error) {
-  application = Application();
-
+// parseApplication, leaving in `application` what it read before any failure.
+bool readApplication(std::string_view text, Application &application, std::string &error) {
   boost::json::value document;
   try {
     document = boost::json::parse(boost::json::string_view(text.data(), text.size()));
@@ -1225,20 +1223,26 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   }
 
   for (const auto &member : *members) {
-    if ((member.key() != "launch") && (member.key() != "reasons") && (member.key() != "opens") &&
-        (member.key() != "instances")) {
+    if ((member.key() != "name") && (member.key() != "launch") && (member.key() != "reasons") &&
+        (member.key() != "opens") && (member.key() != "instances")) {
       error = "unknown application key \"" + std::string(member.key()) + "\"";
       return false;
     }
   }
 
   // A section that declares nothing is probably incomplete, as an empty "services" is.
+  auto name = members->if_contains("name");
   auto launch = members->if_contains("launch");
   auto reasons = members->if_contains("reasons");
   auto opens = members->if_contains("opens");
   auto instances = members->if_contains("instances");
-  if (!launch && !reasons && !opens && !instances) {
+  if (!name && !launch && !reasons && !opens && !instances) {
     error = "\"application\" declares nothing";
+    return false;
+  }
+
+  if (name &&
+      !checkText(*name, LaunchEntry::kMaximumName, false, "\"name\"", application.name, error)) {
     return false;
   }
 
@@ -1252,7 +1256,6 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   }
 
   if (opens && !parseOpens(*opens, application.opens, error)) {
-    application = Application();
     return false;
   }
 
@@ -1269,11 +1272,9 @@ bool parseApplication(std::string_view text, Application &application, std::stri
       if (key.empty() || (key.size() > Application::kMaximumReasonKey)) {
         error = "a reason's key is empty or longer than " +
                 std::to_string(Application::kMaximumReasonKey) + " bytes";
-        application = Application();
         return false;
       }
       if (!checkText(reason.value(), Application::kMaximumReason, false, "a reason", text, error)) {
-        application = Application();
         return false;
       }
       application.reasons.emplace_back(std::move(key), std::move(text));
@@ -1297,7 +1298,6 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   for (const auto &value : launch->get_array()) {
     auto &entry = application.launch.emplace_back();
     if (!parseLaunchEntry(value, entry, error)) {
-      application = Application();
       return false;
     }
 
@@ -1305,7 +1305,6 @@ bool parseApplication(std::string_view text, Application &application, std::stri
     for (size_t index = 0; index + 1 < application.launch.size(); ++index) {
       if (application.launch[index].name == entry.name) {
         error = "launch entry \"" + entry.name + "\" is repeated";
-        application = Application();
         return false;
       }
     }
@@ -1313,6 +1312,18 @@ bool parseApplication(std::string_view text, Application &application, std::stri
 
   return true;
 }
+
+} // namespace
+
+bool parseApplication(std::string_view text, Application &application, std::string &error) {
+  application = Application();
+  if (readApplication(text, application, error)) {
+    return true;
+  }
+  application = Application();
+  return false;
+}
+
 bool parseMedia(std::string_view text, Media &media, std::string &error) {
   media = Media();
 
@@ -1415,6 +1426,13 @@ bool parseTunnel(std::string_view text, Tunnel &tunnel, std::string &error) {
   }
   tunnel.provided = true;
   return true;
+}
+
+std::string shownName(const Application &application, std::string_view program) {
+  if (!application.name.empty()) {
+    return application.name;
+  }
+  return application.launch.empty() ? std::string(program) : application.launch.front().name;
 }
 
 bool checkInstances(const Declaration &declaration, const Application &application,

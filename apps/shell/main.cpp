@@ -1202,18 +1202,8 @@ private:
     auto &item = *free;
     item.reported = false;
     item.state = {};
-    item.label.clear();
+    item.label = catalog_.nameOf(application);
     item.bundle.clear();
-    if (const auto *entry = catalog_.forProgram(application); entry && entry->kept.empty()) {
-      item.label = entry->name;
-      item.bundle = entry->bundle;
-    }
-    for (const auto &tunnel : catalog_.tunnels()) {
-      if (item.label.empty() && tunnel.path == application) {
-        item.label = tunnel.name;
-        item.bundle = tunnel.bundle;
-      }
-    }
     auto leaf = application.substr(application.rfind('/') + 1);
     for (const auto &bundle : catalog_.bundles()) {
       if (item.bundle.empty() && application == bundle + '/' + leaf) {

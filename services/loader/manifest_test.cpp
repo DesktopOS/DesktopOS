@@ -1355,7 +1355,8 @@ int run() {
       loader::Application refused;
       std::string error;
       if (loader::parseApplication(text, refused, error) ||
-          (error.find(expected) == std::string::npos) || !refused.launch.empty()) {
+          (error.find(expected) == std::string::npos) || !refused.launch.empty() ||
+          !refused.name.empty()) {
         std::fprintf(stderr, "An application section was judged wrongly (%s), expecting \"%s\".\n",
                      error.c_str(), expected);
         ++failures;
@@ -1403,6 +1404,30 @@ int run() {
       std::fprintf(stderr, "Reasons were read wrongly: %s.\n", applicationError.c_str());
       ++failures;
     }
+    // A name for people, which may be all the section declares, and which the program is shown by
+    // before its first launch entry's name or its own.
+    if (!loader::parseApplication(R"({"application":{"name":"Tailscale"}})", application,
+                                  applicationError) ||
+        (application.name != "Tailscale") || !application.launch.empty() ||
+        (loader::shownName(application, "tailscale") != "Tailscale")) {
+      std::fprintf(stderr, "A name was read wrongly: %s.\n", applicationError.c_str());
+      ++failures;
+    }
+    {
+      loader::Application unnamed;
+      unnamed.launch.push_back({.name = "Notes"});
+      if ((loader::shownName(unnamed, "notes") != "Notes") ||
+          (loader::shownName({}, "notes") != "notes")) {
+        std::fprintf(stderr, "A program without a name was shown by the wrong one.\n");
+        ++failures;
+      }
+    }
+    expectApplicationRefused(R"({"application":{"name":""}})", "empty");
+    expectApplicationRefused(R"({"application":{"name":"A\nB"}})", "control");
+    expectApplicationRefused(R"({"application":{"name":7}})", "string");
+    expectApplicationRefused(R"({"application":{"name":")" + longName + R"("}})", "longer");
+    expectApplicationRefused(R"({"application":{"name":"A","launch":[]}})", "non-empty");
+
     expectApplicationRefused(R"({"application":{"reasons":{}}})", "at most");
     expectApplicationRefused(R"({"application":{"reasons":{"jit":""}}})", "empty");
     expectApplicationRefused(R"({"application":{"reasons":{"":"Why"}}})", "key is empty");

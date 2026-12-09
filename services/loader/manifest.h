@@ -171,6 +171,12 @@ struct Application {
   static constexpr size_t kMaximumReasonKey = 256;
   static constexpr size_t kMaximumReason = 200;
 
+  // What people call the program, as Settings' VPN page, the Open service's choices and the bar
+  // name it, when its first launch entry's name is not that or it has none; empty for one that
+  // gives none. See shownName. Never on its review sheet or the Privacy page, which name a bundle
+  // by its directory (services/policy.md#the-review-sheet).
+  std::string name;
+
   std::vector<LaunchEntry> launch;
 
   Opens opens;
@@ -249,6 +255,10 @@ bool parseTunnel(std::string_view text, Tunnel &tunnel, std::string &error);
 // The `uses` entry that lets a program provide a tunnel, which a bundle with a `tunnel` section
 // needs. See services/network.md#tunnels.
 inline constexpr std::string_view kTunnelUse = "network:tunnel";
+
+// The name people know an application by: its `application` section's `name`, else its first
+// launch entry's, else `program`, its program's own.
+std::string shownName(const Application &application, std::string_view program);
 
 // Whether an application declaring a single instance also declares `open`, which claiming the
 // instance takes (services/open.md#single-instances); false, with `error` saying so, otherwise.
