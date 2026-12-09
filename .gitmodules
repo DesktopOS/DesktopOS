@@ -202,3 +202,6 @@
 [submodule "external/libgav1"]
 	path = external/libgav1
 	url = https://chromium.googlesource.com/codecs/libgav1
+[submodule "external/venus-protocol"]
+	path = external/venus-protocol
+	url = https://gitlab.freedesktop.org/virgl/venus-protocol.git

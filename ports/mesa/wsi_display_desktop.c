@@ -336,8 +336,8 @@ VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDisplayPlaneCapabilities2KHR(
   VkResult result = wsi_GetDisplayPlaneCapabilitiesKHR(physicalDevice, pDisplayPlaneInfo->mode,
                                                        pDisplayPlaneInfo->planeIndex,
                                                        &pCapabilities->capabilities);
-  vk_foreach_struct(ext, pCapabilities->pNext) {
-    if (ext->sType == VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR)
+  vk_foreach_struct(sType, ext, pCapabilities->pNext) {
+    if (sType == VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR)
       ((VkSurfaceProtectedCapabilitiesKHR *)ext)->supportsProtected = VK_FALSE;
   }
   return result;
@@ -410,8 +410,8 @@ static VkResult wsi_display_surface_get_capabilities2(VkIcdSurfaceBase *surface,
   else
     capabilities->supportedUsageFlags = usage;
 
-  vk_foreach_struct(ext, caps->pNext) {
-    switch (ext->sType) {
+  vk_foreach_struct(sType, ext, caps->pNext) {
+    switch (sType) {
     case VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR:
       ((VkSurfaceProtectedCapabilitiesKHR *)ext)->supportsProtected = VK_FALSE;
       break;

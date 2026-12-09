@@ -193,16 +193,17 @@ def copy_source(
     )
     replace_once(
         ring,
-        "      memcpy(ring->shared.buffer + offset, data, size);",
-        "      memcpy(ring->shared.buffer + offset, data, size);\n"
-        "      desktop_gpu_mapping_writeback(ring->shared.buffer + offset, size);",
+        "      memcpy((char *)ring->shared.buffer + offset, data, size);",
+        "      memcpy((char *)ring->shared.buffer + offset, data, size);\n"
+        "      desktop_gpu_mapping_writeback((char *)ring->shared.buffer + offset, size);",
     )
     replace_once(
         ring,
-        "      memcpy(ring->shared.buffer + offset, data, s);\n      memcpy(ring->shared.buffer, data + s, size - s);",
-        "      memcpy(ring->shared.buffer + offset, data, s);\n"
-        "      desktop_gpu_mapping_writeback(ring->shared.buffer + offset, s);\n"
-        "      memcpy(ring->shared.buffer, data + s, size - s);\n"
+        "      memcpy((char *)ring->shared.buffer + offset, data, s);\n"
+        "      memcpy(ring->shared.buffer, (const char *)data + s, size - s);",
+        "      memcpy((char *)ring->shared.buffer + offset, data, s);\n"
+        "      desktop_gpu_mapping_writeback((char *)ring->shared.buffer + offset, s);\n"
+        "      memcpy(ring->shared.buffer, (const char *)data + s, size - s);\n"
         "      desktop_gpu_mapping_writeback(ring->shared.buffer, size - s);",
     )
     replace_once(
@@ -285,6 +286,7 @@ def copy_source(
     )
     patch_window_wsi(destination, ports)
     patch_libdrm(root, destination)
+    link_venus_protocol(root, destination)
     if radv:
         patch_radv(root, destination, ports)
         patch_radeonsi(root, destination, ports, libva_version_header)
@@ -444,6 +446,24 @@ def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
 
 
+def link_venus_protocol(root: pathlib.Path, destination: pathlib.Path) -> None:
+    # The Venus driver is compiled against headers generated from the Venus protocol, which Mesa
+    # takes from a subproject its wrap names, and this from the pinned submodule. The headers'
+    # banner names the commit of the submodule rather than of the repository the copy is in.
+    replace_once(
+        destination / "subprojects/venus-protocol.wrap",
+        "directory = venus-protocol-1.1.3",
+        "directory = venus-protocol",
+    )
+    protocol = destination / "subprojects/venus-protocol"
+    link_tree(root / "external/venus-protocol", protocol)
+    replace_once(
+        protocol / "meson.build",
+        "command: ['git', 'rev-parse', '--short=8', 'HEAD'],",
+        f"command: ['git', '-C', '{root / 'external/venus-protocol'}', 'rev-parse', '--short=8', 'HEAD'],",
+    )
+
+
 def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:
     # libdrm comes from the pinned submodule, built as Mesa's own libdrm subproject. The wrap
     # still says which dependencies the subproject provides; a directory already there is used
@@ -568,9 +588,11 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
     replace_once(
         bo,
         "   off_t size = lseek(handle, 0, SEEK_END);\n   if (size == (off_t) -1) {\n"
+        "      simple_mtx_unlock(&dev->handle_to_vbo_mutex);\n"
         '      mesa_loge("lseek failed (%s)\\n", strerror(errno));\n      return -1;\n   }\n'
         "   lseek(handle, 0, SEEK_CUR);",
-        "   int64_t size = vdrm_bo_size(dev->vdev, kms_handle);\n   if (size < 0)\n      return -1;",
+        "   int64_t size = vdrm_bo_size(dev->vdev, kms_handle);\n   if (size < 0) {\n"
+        "      simple_mtx_unlock(&dev->handle_to_vbo_mutex);\n      return -1;\n   }",
     )
 
     # vdrm's protocol headers include libdrm's amdgpu.h, which the subproject exposes only
@@ -635,8 +657,8 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
     )
     replace_once(
         physical,
-        "   drmFreeVersion(version);\n\n   if (instance->debug_flags & RADV_DEBUG_STARTUP)",
-        "   drmFreeVersion(version);\n#endif\n\n   if (instance->debug_flags & RADV_DEBUG_STARTUP)",
+        "   drmFreeVersion(version);\n\n   if (RADV_DEBUG(instance, STARTUP))",
+        "   drmFreeVersion(version);\n#endif\n\n   if (RADV_DEBUG(instance, STARTUP))",
     )
     # With VK_KHR_display enabled, RADV opens the device's primary node as the KMS master for the
     # display WSI. radv_desktop.c's device has no nodes at all, and wsi_display_desktop.c reaches the
@@ -644,10 +666,10 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
     replace_once(
         physical,
         "   if (instance->vk.enabled_extensions.KHR_display) {\n"
-        "      wsi_master_fd = open(drm_device->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);",
+        "      pdev->wsi_master_fd = open(drm_device->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);",
         "   if (instance->vk.enabled_extensions.KHR_display &&\n"
         "       (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY))) {\n"
-        "      wsi_master_fd = open(drm_device->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);",
+        "      pdev->wsi_master_fd = open(drm_device->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);",
     )
 
 
@@ -658,7 +680,7 @@ def patch_radeonsi(
     # Mesa compiles its VA frontend against libva's headers, which the system's libva.so is built
     # from: the submodule's, with the version header ports/libva generates, as a subproject that
     # provides them alone.
-    replace_once(destination / "subprojects/libva.wrap", "directory = libva-2.22.0", "directory = libva")
+    replace_once(destination / "subprojects/libva.wrap", "directory = libva-2.24.1", "directory = libva")
     libva = destination / "subprojects/libva"
     link_tree(root / "external/libva/va", libva / "va")
     shutil.copyfile(libva_version_header, libva / "va/va_version.h")
@@ -717,15 +739,21 @@ def patch_radeonsi(
         '   else if (fd < 0)\n      ddev->base.driver_name = strdup("radeonsi");\n#endif\n   else\n'
         "      ddev->base.driver_name = loader_get_driver_for_fd(fd);",
     )
+    si_pipe = destination / "src/gallium/drivers/radeonsi/si_pipe.c"
     replace_once(
-        destination / "src/gallium/drivers/radeonsi/si_pipe.c",
+        si_pipe,
         "   version = drmGetVersion(fd);\n   if (!version)\n     return NULL;",
-        "#ifdef __managarm__\n   if (fd < 0) {\n"
-        "      driParseConfigFiles(config->options, config->options_info,\n"
-        '                          &(driConfigFileParseParams) { .driverName = "radeonsi" });\n'
-        "      rw = amdgpu_winsys_create(-1, config, radeonsi_screen_create_impl, true);\n"
-        "      return rw ? rw->screen : NULL;\n   }\n#endif\n\n"
-        "   version = drmGetVersion(fd);\n   if (!version)\n     return NULL;",
+        "#ifdef __managarm__\n   version = fd < 0 ? NULL : drmGetVersion(fd);\n   if (!version && fd >= 0)\n"
+        "     return NULL;\n#else\n"
+        "   version = drmGetVersion(fd);\n   if (!version)\n     return NULL;\n#endif",
+    )
+    replace_once(
+        si_pipe,
+        '#ifdef HAVE_AMDGPU_VIRTIO\n   if (strcmp(version->name, "virtio_gpu") == 0) {',
+        "#ifdef HAVE_AMDGPU_VIRTIO\n#ifdef __managarm__\n   if (fd < 0) {\n      options.is_virtio = true;\n"
+        "      rw = amdgpu_winsys_create(-1, config, radeonsi_screen_create_impl, debug_flags, &options);\n"
+        "   } else\n#endif\n"
+        '   if (strcmp(version->name, "virtio_gpu") == 0) {',
     )
 
     # The VA frontend makes its screen for the display vaGetDisplayDesktop gives.
@@ -1140,14 +1168,17 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
     replace_once(
         image,
-        "      if (image->n_planes != 1) {\n",
+        "      if (image->n_planes != 1 ||\n"
+        "          (image->vk.create_flags & VK_IMAGE_CREATE_2_DISJOINT_BIT_KHR)) {\n",
         "      const VkImageDrmFormatModifierExplicitCreateInfoEXT *explicit_mod_info =\n"
         "         vk_find_struct_const(pCreateInfo->pNext,\n"
         "                              IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);\n"
         "      const bool xe2_compressed_mod =\n"
         "         device->info->ver >= 20 && explicit_mod_info &&\n"
         "         isl_drm_modifier_has_aux(explicit_mod_info->drmFormatModifier);\n"
-        "      if (image->n_planes != 1 && !xe2_compressed_mod) {\n",
+        "      if ((image->n_planes != 1 ||\n"
+        "           (image->vk.create_flags & VK_IMAGE_CREATE_2_DISJOINT_BIT_KHR)) &&\n"
+        "          !xe2_compressed_mod) {\n",
     )
     replace_once(
         image,
@@ -1335,14 +1366,26 @@ def write_cross_file(
     )
 
 
-def write_manifest(path: pathlib.Path, library: str) -> None:
+def header_api_version(source: pathlib.Path) -> str:
+    """The Vulkan version of Mesa's headers, which its drivers report, as an ICD manifest gives it."""
+    header = (source / "include/vulkan/vulkan_core.h").read_text()
+    complete = re.search(
+        r"#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION\(0, (\d+), (\d+), VK_HEADER_VERSION\)", header
+    )
+    patch = re.search(r"#define VK_HEADER_VERSION (\d+)", header)
+    if complete is None or patch is None:
+        raise SystemExit("mesa-port.py: vulkan_core.h does not say its version")
+    return f"{complete[1]}.{complete[2]}.{patch[1]}"
+
+
+def write_manifest(path: pathlib.Path, library: str, api_version: str) -> None:
     path.write_text(
         json.dumps(
             {
                 "file_format_version": "1.0.0",
                 "ICD": {
                     "library_path": f"/Desktop/Libraries/{library}",
-                    "api_version": "1.4.354",
+                    "api_version": api_version,
                 },
             },
             indent=2,
@@ -1448,11 +1491,11 @@ def main() -> int:
     # every other dependency from falling back. It is linked into the ICDs rather than installed:
     # nothing else on the system uses it.
     # libva's headers, which radeonsi's VA driver is compiled against, come from a subproject the
-    # same way.
+    # same way. The Venus protocol always does: Mesa falls back to it without asking.
     fallbacks = ["libdrm", "libva"] if radv else ["libdrm"]
     options += [
         "-Dallow-fallback-for=" + ",".join(fallbacks),
-        "--force-fallback-for=" + ",".join(fallbacks),
+        "--force-fallback-for=" + ",".join([*fallbacks, "venus-protocol"]),
         "-Dlibdrm:default_library=static",
     ]
     targets = ["src/virtio/vulkan/libvulkan_virtio.so"]
@@ -1500,15 +1543,16 @@ def main() -> int:
     )
     subprocess.run(["ninja", "-C", str(build), *targets], check=True, env=environment)
     install(build / "src/virtio/vulkan/libvulkan_virtio.so", args.output, args.objcopy)
-    write_manifest(args.manifest, "libvulkan_virtio.so")
+    api_version = header_api_version(source)
+    write_manifest(args.manifest, "libvulkan_virtio.so", api_version)
     if radv:
         install(build / "src/amd/vulkan/libvulkan_radeon.so", args.radv_output, args.objcopy)
-        write_manifest(args.radv_manifest, "libvulkan_radeon.so")
+        write_manifest(args.radv_manifest, "libvulkan_radeon.so", api_version)
         # libva names a driver <name>_drv_video.so; the library serves radeonsi alone.
         install(build / "src/gallium/targets/va/libgallium_drv_video.so", args.va_output, args.objcopy)
     if anv:
         install(build / "src/intel/vulkan/libvulkan_intel.so", args.anv_output, args.objcopy)
-        write_manifest(args.anv_manifest, "libvulkan_intel.so")
+        write_manifest(args.anv_manifest, "libvulkan_intel.so", api_version)
         install(build / "src/intel/dev/libintel_virtio.so", args.intel_virtio_output, args.objcopy)
     write_notices(build, source, targets, args.notices, args.libdrm_notices)
     return 0

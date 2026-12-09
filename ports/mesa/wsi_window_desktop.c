@@ -156,8 +156,8 @@ static VkResult wsi_window_surface_get_capabilities2(VkIcdSurfaceBase *icd_surfa
   else
     capabilities->supportedUsageFlags = usage;
 
-  vk_foreach_struct(ext, caps->pNext) {
-    switch (ext->sType) {
+  vk_foreach_struct(sType, ext, caps->pNext) {
+    switch (sType) {
     case VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR:
       ((VkSurfaceProtectedCapabilitiesKHR *)ext)->supportsProtected = VK_FALSE;
       break;

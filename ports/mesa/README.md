@@ -1,9 +1,10 @@
 # Mesa port
 
-Mesa is pinned to `8e87a503ebd91408c88596d1b9eeb5f4c0b2088d`
-(upstream `mesa-26.2.6`), and libdrm to `libdrm-2.4.134`. Their licenses are in
+Mesa is pinned to `836d3e166a4ca671463fb12fd4d1370e68032863`
+(upstream `mesa-26.3.2`), libdrm to `libdrm-2.4.134`, and the Venus protocol, which Venus's
+headers are generated from, to `v1.1.3`, the release Mesa's wrap names. Their licenses are in
 [external/mesa/docs/license.rst](../../external/mesa/docs/license.rst) and at the top of
-each libdrm source file.
+each libdrm and Venus protocol source file.
 
 The port builds four drivers against the DesktopOS C runtime, all over the
 [native GPU service](../../drivers/gpu.md) through `libgpu.so`:
@@ -32,7 +33,8 @@ and libdrm treat it as a system with DRM. libdrm is built as Mesa's own subproje
 the submodule and linked into the drivers, which are its only users. Linked statically,
 `libdrm_amdgpu`'s handle table would collide with gallium's `util/u_handle_table.c` in the VA
 driver, so the port renames libdrm's, which Linux keeps apart by making `libdrm_amdgpu` a shared
-library.
+library. The Venus protocol, whose headers the build generates, is a subproject from its
+submodule the same way.
 
 Building RADV needs the host's `glslangValidator` for its BVH and radix-sort shaders
 (`brew install glslang`); Meson says so if it is missing. Building ANV needs Homebrew's SPIRV-LLVM-Translator and
@@ -62,7 +64,7 @@ well, [mesa-port.py](../../tools/mesa-port.py) therefore gives the cached types 
 Programs flush and invalidate such memory, and on x86-64 the backend does that with `CLFLUSH`,
 since the cache system calls do nothing there. The uncached type also needs KVM to honor the guest's
 caching, which the release's `run.sh` asks for ([release.py](../../tools/release.py)). This is read
-from the sources of Mesa 26.2.6 and virglrenderer; the suite's hosts have no Intel GPU, so it never
+from the sources of Mesa 26.3.2 and virglrenderer; the suite's hosts have no Intel GPU, so it never
 takes this path.
 
 On 2026-09-26, `tools/run.py test <arch> --headless --graphics vulkan` on UTM 5.0.6
