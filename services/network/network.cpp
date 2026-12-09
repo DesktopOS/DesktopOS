@@ -123,7 +123,8 @@ bool parseAddress(const std::string &text, ip4_addr_t &address, ip4_addr_t &netm
 
 // Every ethernet device, as an interface. Devices are followed through the Device Registry's watch,
 // so one that arrives after the service started gets an interface, and one withdrawn loses it. The
-// system.network settings decide which the service uses and how each is addressed.
+// system.network settings decide which the service uses, how each is addressed, and the host name
+// DHCP tells servers.
 class Interfaces {
 public:
   explicit Interfaces(Stack &stack) : stack_(stack) {
@@ -134,8 +135,10 @@ public:
     }
 
     if (settings_) {
-      settings_->subscribe("interfaces", [this](std::string_view, const settings::Value *,
-                                                const settings::Value *) { reconfigure(); });
+      for (const char *key : {"interfaces", "hostname"}) {
+        settings_->subscribe(key, [this](std::string_view, const settings::Value *,
+                                         const settings::Value *) { reconfigure(); });
+      }
       watcher_ = std::make_unique<settings::Watcher>(
           stack_.executor(), *settings_, settings::Roots{}, "system.network",
           [](const settings::Diagnostic &error) {
@@ -222,11 +225,17 @@ public:
   }
 
 private:
-  // Settings for the interface with this hardware address, from its entry under `interfaces`.
+  // Settings for the interface with this hardware address, from its entry under `interfaces`, and
+  // the system's host name. See network.md#the-host-name.
   Configuration lookup(const uint8_t *hardware) const {
     Configuration configuration;
     if (!settings_) {
       return configuration;
+    }
+
+    // The schema's `hostname` format keeps it to a name DHCP can carry.
+    if (const auto *name = settings_->get("hostname"); name && name->isString()) {
+      configuration.hostName = name->asString();
     }
 
     char key[32];

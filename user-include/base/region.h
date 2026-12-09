@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The published time zone and locale
+ *   The published time zone, locale and host name
  *   Desktop Base Library
  **********************************************************/
 #pragma once
@@ -12,11 +12,12 @@
 
 namespace desktop::base {
 
-// The read-only page the Time service publishes the system's time zone and locale in, which every
-// program's C library maps once and reads before each local time conversion and when setlocale()
-// takes the system's locale. See services/time.md.
+// The read-only page the Time service publishes the system's time zone, locale and host name in,
+// which every program's C library maps once and reads before each local time conversion, when
+// setlocale() takes the system's locale, and for gethostname() and uname(). See services/time.md
+// and services/network.md#the-host-name.
 //
-// The service rewrites it in place when either changes, under a sequence count: odd while it
+// The service rewrites it in place when any of them changes, under a sequence count: odd while it
 // writes, and one more when it has finished. A reader takes the count, copies what it needs, and
 // keeps the copy only if the count was even and has not changed since.
 struct PublishedRegion {
@@ -32,7 +33,10 @@ struct PublishedRegion {
   // de_DE.UTF-8@h23, terminated. See library/locale.md#the-c-library.
   char locale[64];
 
-  uint8_t data[16384 - 192];
+  // The host name the system.network settings give, terminated.
+  char host[64];
+
+  uint8_t data[16384 - 256];
 };
 
 static_assert(sizeof(PublishedRegion) == 16384);

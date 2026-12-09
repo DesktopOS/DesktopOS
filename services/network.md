@@ -78,7 +78,8 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   its device for other programs, give it a static address, prefix length and
   gateway, or name DNS servers in place of DHCP's, IPv4 or IPv6 and each with an
   optional port, such as `192.0.2.53:5353` or `[2001:db8::53]:5353`. Changes apply
-  while the service runs. Address conflict detection is off, since it delays every lease
+  while the service runs. DHCP tells the server the [host name](#the-host-name).
+  Address conflict detection is off, since it delays every lease
   by seconds. The service asks DHCP for DNS servers explicitly; QEMU's server sends
   them unasked, so only a real network shows a missing request.
 - **IPv6.** Each interface takes a link-local address from its hardware address
@@ -566,6 +567,39 @@ records, a name with only IPv4, one that does not exist, a failing server, an an
 larger than 512 bytes, that a TTL is honored and a zero one is not, and reverse lookups of
 both families. Lookups through QEMU's own forwarder at `10.0.2.3` depend on the host's
 connection to the internet, so they are a manual check.
+
+## The host name
+
+`hostname` in the `system.network` settings ([settings.json](network/settings.json)) names the
+machine, `desktop` by default. It is one DNS label, at most 63 letters, digits and hyphens with
+neither first nor last a hyphen, which the settings' `hostname`
+[format](../library/settings.md#value-model) checks, so Settings refuses anything else, whether it
+is typed as Host name at the top of the Network page or given to
+`Settings set system.network.hostname laptop`. Case is kept as written.
+
+- **Programs.** `gethostname()` and `uname()`'s `nodename` give it. The
+  [Time service](time.md#the-systems-zone) publishes it on the page it publishes the system's zone
+  and locale on, which every program's C library maps, so a change reaches running programs without
+  a message. While the page cannot be had, as in a program without libbase-cpp, the C library gives
+  `desktop`. Ported programs that read `/etc/hostname` find it there
+  ([settings files](files.md#settings-files)). Go's `os.Hostname()` calls `uname()`, so Go programs
+  see it too. `sethostname()` fails with `ENOSYS`: the name is changed through the setting.
+- **DHCP.** Each interface's DHCP client sends it as option 12, which a home router lists the
+  machine by and may register in its own DNS. A change renews each lease the interfaces hold, so
+  the server hears it at once rather than at the next renewal.
+- **Tailscale** tells the tailnet the name as its daemon starts, and the tailnet names the device
+  after it unless `tailscale up --hostname` chose another name or the tailnet's administrator renamed
+  the device. A daemon already running keeps the name it started with; turning Tailscale off and on
+  again on Settings' [VPN page](../apps/settings/README.md#vpn) starts it anew.
+
+A program that looks the name up asks the DNS servers, since the resolver answers for `localhost`
+itself but not for the host name, and they know it only if the DHCP server registered it in a domain
+the lookup names. Nothing announces it over mDNS as `<name>.local`.
+
+The suite's `useHostName` ([apps/testsuite/hostname.cpp](../apps/testsuite/hostname.cpp)) checks
+the default, that a change reaches `gethostname()`, `uname()` and `/etc/hostname`, and that the
+settings refuse names that are not one label. QEMU's DHCP server shows nothing of option 12; a
+router's list of clients is the check for that.
 
 ## Reach
 

@@ -297,6 +297,7 @@ program_sources += {
     'testsuite/clock.cpp',
     'testsuite/unicode.cpp',
     'testsuite/zones.cpp',
+    'testsuite/hostname.cpp',
     'testsuite/locales.cpp',
     'testsuite/executor.cpp',
     'testsuite/suspend.cpp',

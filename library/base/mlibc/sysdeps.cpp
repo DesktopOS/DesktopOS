@@ -6,6 +6,8 @@
  *   C library system dependencies
  *   Desktop Base Library
  **********************************************************/
+#include "hostname.h"
+
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
 #include <atomic>
@@ -241,12 +243,14 @@ int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *count) {
   return 0;
 }
 
+// The network settings' host name; see hostname.h.
 int Sysdeps<GetHostname>::operator()(char *buffer, size_t size) {
-  constexpr const char *kName = "desktop";
-  if (size <= strlen(kName)) {
+  char name[sizeof(desktop::base::PublishedRegion::host)];
+  mlibc::systemHostName(name);
+  if (size <= strlen(name)) {
     return ENAMETOOLONG;
   }
-  strcpy(buffer, kName);
+  strcpy(buffer, name);
   return 0;
 }
 
@@ -1214,7 +1218,10 @@ int Sysdeps<Times>::operator()(struct tms *times, clock_t *elapsed) {
 int Sysdeps<Uname>::operator()(struct utsname *name) {
   *name = {};
   strcpy(name->sysname, "DesktopOS");
-  strcpy(name->nodename, "desktop");
+  char host[sizeof(desktop::base::PublishedRegion::host)];
+  mlibc::systemHostName(host);
+  static_assert(sizeof(host) <= sizeof(name->nodename));
+  strcpy(name->nodename, host);
   // The release the build is, or follows (building.md#releases); /etc/os-release names the same.
   strcpy(name->release, DESKTOP_VERSION);
   strcpy(name->version, "DesktopOS " DESKTOP_VERSION);

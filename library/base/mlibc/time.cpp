@@ -9,6 +9,7 @@
 // clock, timespec_get and asctime_r come from mlibc's options/ansi/generic/time.cpp (MIT), which
 // takes the first two from musl (MIT, its notice in mlibc's LICENSE) and asctime_r from Sortix
 // (ISC).
+#include "hostname.h"
 #include "timeformat.h"
 #include "zone.h"
 
@@ -456,6 +457,24 @@ const char *systemLocale() {
     strcpy(name, "C.UTF-8");
   }
   return name;
+}
+
+// See hostname.h.
+void systemHostName(char (&name)[sizeof(desktop::base::PublishedRegion::host)]) {
+  frg::unique_lock<FutexLock> guard(zoneLock);
+  bool copied = false;
+  if (const auto *page = findSystemPage()) {
+    for (unsigned attempt = 0; !copied && attempt < 1000; ++attempt) {
+      auto sequence = __atomic_load_n(&page->sequence, __ATOMIC_ACQUIRE);
+      memcpy(name, page->host, sizeof(name));
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      copied = !(sequence & 1) && __atomic_load_n(&page->sequence, __ATOMIC_RELAXED) == sequence;
+    }
+  }
+  name[sizeof(name) - 1] = '\0';
+  if (!copied || !name[0]) {
+    strcpy(name, "desktop");
+  }
 }
 } // namespace mlibc
 

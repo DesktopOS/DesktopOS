@@ -122,6 +122,9 @@ enum class Content {
   kZoneLink,
   kZoneName,
 
+  // /etc/hostname, the host name the Time service publishes, on a line.
+  kHostName,
+
   // /etc/resolv.conf, the DNS servers the network service asks.
   kResolvers,
 
@@ -278,8 +281,16 @@ private:
   // Takes an application's socket from /dev once it stops listening.
   base::Task endListening(Source &source, std::shared_ptr<base::Channel> listener);
 
+  // The Time service's page, mapped the first time it is wanted, or null while the service cannot
+  // be had.
+  base::Async<const base::PublishedRegion *> published();
+
   // The system's zone as the Time service publishes it, or UTC while the service cannot be had.
   base::Async<std::string> zone();
+
+  // The system's host name as the Time service publishes it, or desktop, the network settings'
+  // default, while the service cannot be had.
+  base::Async<std::string> hostName();
 
   // resolv.conf's text: a line for each DNS server the network service asks about names in no
   // tunnel's domain, in its order, and one for the search domains.
@@ -303,10 +314,10 @@ private:
   base::AsyncMutex opening_;
   base::AsyncMutex connecting_;
 
-  // The page the Time service publishes the zone in, mapped once and kept.
-  base::Pageset zonePages_;
-  base::Vmar zoneMapping_;
-  const base::PublishedRegion *zone_ = nullptr;
+  // The page the Time service publishes the zone and host name in, mapped once and kept.
+  base::Pageset publishedPages_;
+  base::Vmar publishedMapping_;
+  const base::PublishedRegion *published_ = nullptr;
 
   Connection<rpc::Vfs::Client> vfs_;
   Connection<rpc::Network::Client> network_;
@@ -829,6 +840,7 @@ Volume::Volume(base::Executor &executor)
   auto settings = std::make_unique<Source>("etc", kFixedEtc);
   settings->names.emplace_back("localtime", ::Kind::SYMLINK, Content::kZoneLink);
   settings->names.emplace_back("timezone", ::Kind::FILE, Content::kZoneName);
+  settings->names.emplace_back("hostname", ::Kind::FILE, Content::kHostName);
   settings->names.emplace_back("resolv.conf", ::Kind::FILE, Content::kResolvers);
   settings->names.emplace_back("mtab", ::Kind::FILE, Content::kMounts);
   sources_.push_back(std::move(settings));
@@ -938,6 +950,9 @@ base::Async<std::string> Volume::text(Name &name) {
   case Content::kZoneName:
     made = co_await zone() + "\n";
     break;
+  case Content::kHostName:
+    made = co_await hostName() + "\n";
+    break;
   case Content::kResolvers:
     made = co_await resolvers();
     break;
@@ -1022,53 +1037,67 @@ base::Async<Connection<rpc::Directory::Client>> Volume::fixed(Source &source) {
 
 // Mapped on first use rather than at startup, so a program reaching only /dev never starts the Time
 // service. Asked again each time while it cannot be had, which is rare and costs one call.
-base::Async<std::string> Volume::zone() {
-  if (!zone_) {
-    auto opened = co_await base::openService(executor_, "time");
-    if (opened.ok()) {
-      base::rpc::Client transport(executor_, opened.handles.service.take(),
-                                  rpc::Time::kInterfaceId);
-      rpc::Time::Client time(transport);
-      transport.start();
-      auto answered = co_await time.regionRequest().send();
-      transport.close();
+base::Async<const base::PublishedRegion *> Volume::published() {
+  if (published_) {
+    co_return published_;
+  }
 
-      if (answered.ok() && answered.handles.pages.valid()) {
-        try {
-          base::Pageset pages(answered.handles.pages.release());
-          if (pages.size() >= sizeof(base::PublishedRegion)) {
-            auto mapping = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedRegion));
-            zone_ = reinterpret_cast<const base::PublishedRegion *>(
-                mapping.map(pages, sizeof(base::PublishedRegion), MemoryPermissions::kRead,
-                            MemoryCache::kWriteBack, 0, mapping.start()));
-            zonePages_ = std::move(pages);
-            zoneMapping_ = std::move(mapping);
-          }
-        } catch (const std::exception &thrown) {
-          base::logWarning("The Time service's page could not be mapped: %s.", thrown.what());
-          zone_ = nullptr;
-        }
+  auto opened = co_await base::openService(executor_, "time");
+  if (!opened.ok()) {
+    co_return nullptr;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Time::kInterfaceId);
+  rpc::Time::Client time(transport);
+  transport.start();
+  auto answered = co_await time.regionRequest().send();
+  transport.close();
+
+  if (answered.ok() && answered.handles.pages.valid()) {
+    try {
+      base::Pageset pages(answered.handles.pages.release());
+      if (pages.size() >= sizeof(base::PublishedRegion)) {
+        auto mapping = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedRegion));
+        published_ = reinterpret_cast<const base::PublishedRegion *>(
+            mapping.map(pages, sizeof(base::PublishedRegion), MemoryPermissions::kRead,
+                        MemoryCache::kWriteBack, 0, mapping.start()));
+        publishedPages_ = std::move(pages);
+        publishedMapping_ = std::move(mapping);
       }
+    } catch (const std::exception &thrown) {
+      base::logWarning("The Time service's page could not be mapped: %s.", thrown.what());
+      published_ = nullptr;
     }
   }
+  co_return published_;
+}
 
-  if (!zone_) {
-    co_return "UTC";
-  }
-
-  // Copied under the page's sequence count, which is odd while the service rewrites it.
+// A terminated field of the Time service's page, copied under the page's sequence count, which is
+// odd while the service rewrites it. Empty if the service was rewriting it at every try.
+template <size_t Size>
+std::string copyPublished(const base::PublishedRegion &page, const char (&field)[Size]) {
   for (int attempt = 0; attempt < 1000; ++attempt) {
-    auto sequence = __atomic_load_n(&zone_->sequence, __ATOMIC_ACQUIRE);
-    char name[sizeof(zone_->name)];
-    memcpy(name, zone_->name, sizeof(name));
+    auto sequence = __atomic_load_n(&page.sequence, __ATOMIC_ACQUIRE);
+    char text[Size];
+    memcpy(text, field, Size);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    if (!(sequence & 1) && (__atomic_load_n(&zone_->sequence, __ATOMIC_RELAXED) == sequence)) {
-      name[sizeof(name) - 1] = '\0';
-      co_return name[0] ? std::string(name) : std::string("UTC");
+    if (!(sequence & 1) && (__atomic_load_n(&page.sequence, __ATOMIC_RELAXED) == sequence)) {
+      text[Size - 1] = '\0';
+      return text;
     }
   }
+  return {};
+}
 
-  co_return "UTC";
+base::Async<std::string> Volume::zone() {
+  const auto *page = co_await published();
+  auto name = page ? copyPublished(*page, page->name) : std::string();
+  co_return name.empty() ? std::string("UTC") : name;
+}
+
+base::Async<std::string> Volume::hostName() {
+  const auto *page = co_await published();
+  auto name = page ? copyPublished(*page, page->host) : std::string();
+  co_return name.empty() ? std::string("desktop") : name;
 }
 
 // Servers on another port than 53 are left out, since resolv.conf has no way to say one that the

@@ -1,10 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Network",
-  "description": "Network interfaces, how each gets its addresses, and the tunnel providers that run.",
+  "description": "The computer's host name, network interfaces, how each gets its addresses, and the tunnel providers that run.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "hostname": {
+      "type": "string",
+      "format": "hostname",
+      "title": "Host name",
+      "description": "What this computer is called on networks: the name programs get from gethostname and uname, that DHCP servers are told, and that Tailscale gives the device when it starts. At most 63 letters, digits and hyphens, neither first nor last a hyphen.",
+      "default": "desktop"
+    },
     "interfaces": {
       "type": "object",
       "title": "Interfaces",

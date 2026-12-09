@@ -40,6 +40,9 @@ struct Configuration {
   // Used in place of what DHCP and router advertisements supply, when not empty.
   std::vector<DnsServer> dns;
 
+  // The system's host name, which DHCP tells the server. Empty to tell it none.
+  std::string hostName;
+
   bool operator==(const Configuration &other) const;
 };
 
@@ -59,7 +62,7 @@ public:
   // Describes the device and, unless its settings disable it, claims it and adds the netif.
   base::Task run();
 
-  // Applies changed settings to an interface in use: addressing and DNS servers.
+  // Applies changed settings to an interface in use: addressing, DNS servers and the host name.
   void apply(const Configuration &configuration);
 
   // Lets the device go because the settings disable it. The interface stays, so the service does
@@ -151,6 +154,9 @@ private:
   std::string name_;
   Lookup lookup_;
   Configuration configuration_;
+  // The host name lwIP's netif points at, which DHCP sends. Changed only together with that
+  // pointer, since a string may move its characters when it is assigned.
+  std::string hostName_;
   bool dhcpRunning_ = false;
   bool described_ = false;
   bool disabled_ = false;

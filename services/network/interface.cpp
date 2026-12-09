@@ -64,7 +64,7 @@ std::string text(const ip4_addr_t &address) {
 bool Configuration::operator==(const Configuration &other) const {
   return enabled == other.enabled && dhcp == other.dhcp && ip4_addr_cmp(&address, &other.address) &&
          ip4_addr_cmp(&netmask, &other.netmask) && ip4_addr_cmp(&gateway, &other.gateway) &&
-         dns == other.dns;
+         dns == other.dns && hostName == other.hostName;
 }
 
 Interface::Interface(Stack &stack, std::string name, base::Channel channel, Lookup lookup)
@@ -193,7 +193,19 @@ void Interface::apply(const Configuration &configuration) {
     return;
   }
 
+  // Before DHCP starts below, so its first message carries the name.
+  auto renamed = configuration.hostName != hostName_;
+  if (renamed) {
+    hostName_ = configuration.hostName;
+    netif_set_hostname(&netif_, hostName_.empty() ? nullptr : hostName_.c_str());
+  }
+
   if (configuration.dhcp) {
+    if (renamed && dhcpRunning_ && dhcp_supplied_address(&netif_)) {
+      // Renewing the lease now tells the server the new name, rather than when the lease is next
+      // renewed, which can be days later.
+      dhcp_renew(&netif_);
+    }
     if (!dhcpRunning_) {
       netif_set_addr(&netif_, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
       if (dhcp_start(&netif_) == ERR_OK) {

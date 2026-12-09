@@ -47,6 +47,13 @@
 // network on which conflicts are worth the delay.
 #define LWIP_DHCP_DOES_ACD_CHECK 0
 
+// DHCP tells the server the system's host name (option 12), which a home router lists the machine
+// by and may register in its own DNS. A request's options take 28 bytes besides the name, which is
+// up to 63, more than the 68 lwIP allows by default for the options of a message it sends. Received
+// messages are read from their pbufs and are not limited by this.
+#define LWIP_NETIF_HOSTNAME 1
+#define DHCP_OPTIONS_LEN 128
+
 // The service's own resolver list, per interface, is filled from the DHCP option hook below, so
 // lwIP's resolver and its single global list are not built.
 #define LWIP_DNS 0

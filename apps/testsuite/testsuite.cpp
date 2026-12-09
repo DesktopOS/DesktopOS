@@ -35273,6 +35273,7 @@ int useLockedSession();
 int useUserVolumes();
 int measureCrypto();
 int useTimeZones();
+int useHostName();
 int useUnicodeLocale();
 int useLocales();
 int useTextLibraries();
@@ -36201,6 +36202,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useTimeZones", useTimeZones)) {
+    return result;
+  }
+
+  if (auto result = runTest("useHostName", useHostName)) {
     return result;
   }
 

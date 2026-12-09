@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The system's time zone and locale
+ *   The system's time zone, locale and host name
  *   Desktop Time Service
  **********************************************************/
 #include <algorithm>
@@ -25,13 +25,17 @@
 #include <unistd.h>
 #include <vector>
 
-// Publishes the zone the system.time settings name and the locale the system.region settings name
-// in a page every program's C library reads, and rewrites it whenever the settings change. See
-// services/time.md.
+// Publishes the zone the system.time settings name, the locale the system.region settings name and
+// the host name the system.network settings give in a page every program's C library reads, and
+// rewrites it whenever the settings change. See services/time.md and
+// services/network.md#the-host-name.
 namespace desktop::time {
 namespace {
 // The installed zones; see ports/tz.
 constexpr char kZoneDirectory[] = "/Desktop/Data/Zoneinfo/";
+
+// The host name while the network settings give none, as their schema's default does.
+constexpr char kDefaultHost[] = "desktop";
 
 // Whether `name` can only name a file under the zone directory: letters, digits and _ + - . /,
 // not absolute and with no .. component.
@@ -120,6 +124,14 @@ public:
     });
   }
 
+  // Replaces the host name, under the sequence count. `name` is shorter than the field.
+  void publishHost(const std::string &name) {
+    rewrite([&] {
+      memset(zone_->host, 0, sizeof(zone_->host));
+      memcpy(zone_->host, name.data(), name.size());
+    });
+  }
+
   base::Pageset share() const {
     return pages_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead |
                             PagesetRights::kObserve);
@@ -174,11 +186,29 @@ public:
             base::logWarning("The region settings were not applied: %s.", error.format().c_str());
           });
     }
+
+    settings::Diagnostic networkError;
+    network_ = settings::domain::open({}, "system.network", networkError);
+    if (!network_ || !networkError.message.empty()) {
+      base::logWarning("The network settings could not be read: %s.",
+                       networkError.format().c_str());
+    }
+    applyHost();
+    if (network_) {
+      network_->subscribe("hostname", [this](std::string_view, const settings::Value *,
+                                             const settings::Value *) { applyHost(); });
+      networkWatcher_ = std::make_unique<settings::Watcher>(
+          executor, *network_, settings::Roots{}, "system.network",
+          [](const settings::Diagnostic &error) {
+            base::logWarning("The network settings were not applied: %s.", error.format().c_str());
+          });
+    }
   }
 
   base::rpc::Handled region(RegionContext context) override {
     context.results().setZone(name_);
     context.results().setLocale(locale_);
+    context.results().setHost(host_);
     context.handles.pages = page_.share();
     context.reply();
     co_return;
@@ -230,13 +260,33 @@ private:
     base::logInfo("The locale is %s.", locale_.c_str());
   }
 
+  // Publishes the network settings' host name. Their schema's `hostname` format keeps it to what
+  // the field holds.
+  void applyHost() {
+    std::string wanted = kDefaultHost;
+    if (const auto *value = network_ ? network_->get("hostname") : nullptr;
+        value && value->isString() && !value->asString().empty() &&
+        value->asString().size() < sizeof(base::PublishedRegion::host)) {
+      wanted = value->asString();
+    }
+    if (wanted == host_) {
+      return;
+    }
+    host_ = wanted;
+    page_.publishHost(host_);
+    base::logInfo("The host name is %s.", host_.c_str());
+  }
+
   Published page_;
   std::string name_;
   std::string locale_;
+  std::string host_;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> watcher_;
   std::unique_ptr<settings::Store> region_;
   std::unique_ptr<settings::Watcher> regionWatcher_;
+  std::unique_ptr<settings::Store> network_;
+  std::unique_ptr<settings::Watcher> networkWatcher_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
