@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <exception>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -731,6 +732,101 @@ void single(Checks &checks, const std::string &root) {
   checks.expect(again.process.valid() ? exitOf(again.process) : kFailed, kAllowed,
                 "the second instance ending");
   checks.expect(read(record) == "single:end||\n", true, "what the second instance was given");
+
+  remove();
+  if (kept.empty()) {
+    (void)unlink(kApprovals.c_str());
+  } else {
+    (void)write(kApprovals, kept);
+  }
+  if (madeApps) {
+    (void)rmdir("/User/Apps");
+  }
+}
+
+// An application's socket in /dev: there while the application itself listens on it, reached by the
+// person's programs and those given it by name, and by no others, and told which program connected.
+// SocketProbe is a bundle of AccessProbe. See services/local-sockets.md#application-sockets.
+void sockets(Checks &checks) {
+  const std::string bundle = "/User/Apps/SocketProbe";
+  const auto program = bundle + "/SocketProbe";
+  const auto manifest = bundle + "/Manifest.json";
+  const std::string path = "/dev/SocketProbe";
+  auto madeApps = !mkdir("/User/Apps", 0755);
+  auto kept = read(kApprovals);
+  auto remove = [&] {
+    (void)unlink(manifest.c_str());
+    (void)unlink(program.c_str());
+    (void)rmdir(bundle.c_str());
+  };
+  remove();
+
+  auto image = read(kProbe);
+  (void)mkdir("/User/State/Policy", 0700);
+  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
+      chmod(program.c_str(), 0755) ||
+      !write(manifest,
+             R"({"program": "SocketProbe", "uses": ["sockets:dev/SocketProbe"],
+                 "application": {"launch": [
+                   {"name": "Answer", "arguments": ["answer", "/dev/SocketProbe"]},
+                   {"name": "Other", "arguments": ["answer", "/dev/OtherProbe"]},
+                   {"name": "Device", "arguments": ["answer", "/dev/null"]}]}})") ||
+      !write(kApprovals,
+             R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})")) {
+    desktop::base::logError("Opening: SocketProbe could not be written (errno %d).", errno);
+    ++checks.failures;
+    remove();
+    return;
+  }
+
+  // Only the application, opened as itself, listens, and only on its own name.
+  checks.expect(run(program, {"ask", path, program}), kMissing, "a socket nothing listens on");
+  checks.expect(run(program, {"answer", path}), kRefused,
+                "an application started by another program listening");
+  checks.expect(run(kProbe, {"answer", path}), kRefused, "another program listening");
+  checks.expect(application(program, "Other", kNoTerminal), kRefused,
+                "an application listening on another's name");
+  checks.expect(application(program, "Device", kNoTerminal), kTaken,
+                "an application listening on a device's name");
+
+  for (int round = 0; round < 2; ++round) {
+    auto answering = openSingle(program, "Answer", kNoTerminal);
+    struct stat status{};
+    for (int tries = 0; (tries < 200) && stat(path.c_str(), &status); ++tries) {
+      usleep(50'000);
+    }
+    auto listed = std::filesystem::directory_iterator("/dev");
+    checks.expect(S_ISSOCK(status.st_mode) &&
+                      std::any_of(begin(listed), end(listed),
+                                  [&](const auto &entry) { return entry.path() == path; }),
+                  true, "an application's socket in /dev");
+    checks.expect(run(program, {"ask", path, program}), kAllowed, "the application's own command");
+    checks.expect(run(kProbe, {"ask", path, "AccessProbe"}), kAllowed, "another program asking");
+    checks.expect(run(kProbe, {"launch", "--uses", "sockets:dev/SocketProbe,vfs,loader,logger",
+                               "ask", path, "AccessProbe"}),
+                  kAllowed, "a restricted program given the socket");
+    checks.expect(run(kProbe, {"launch", "--uses", "sockets:dev/SocketProbe,vfs,loader,logger",
+                               "--files", "r:/Desktop,w:" + path, "ask", path, "AccessProbe"}),
+                  kAllowed, "a program that sees only the socket in /dev");
+    checks.expect(run(kProbe, {"launch", "--uses", "sockets:dev/OtherProbe,vfs,loader,logger",
+                               "ask", path, "AccessProbe"}),
+                  kRefused, "a program given another socket");
+    checks.expect(
+        run(kProbe, {"launch", "--uses", "vfs,loader,logger", "ask", path, "AccessProbe"}),
+        kRefused, "a program given no socket");
+    checks.expect(application(program, "Answer", kNoTerminal), kTaken,
+                  "a second instance listening on the same name");
+
+    // Its name is free at once for the next.
+    checks.expect(run(program, {"ask", path, "end"}), kAllowed, "asking the application to end");
+    checks.expect(answering.process.valid() ? exitOf(answering.process) : kFailed, kAllowed,
+                  "the application ending");
+  }
+  struct stat status{};
+  for (int tries = 0; (tries < 100) && !stat(path.c_str(), &status); ++tries) {
+    usleep(50'000);
+  }
+  checks.expect(run(program, {"ask", path, program}), kMissing, "a socket whose application ended");
 
   remove();
   if (kept.empty()) {
@@ -1811,6 +1907,7 @@ int useOpening(const std::string &root) {
   keptEntries(checks, root);
   handled(checks, root);
   single(checks, root);
+  sockets(checks);
   settingsOnce(checks);
   windowedSingle(checks);
   ownSettings(checks);

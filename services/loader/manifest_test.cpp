@@ -580,7 +580,8 @@ int run() {
         loader::covers(full, "keys:wireless") || loader::covers(full, "network:tunnel") ||
         !loader::covers(full, "windows") || !loader::covers(full, "devices:gpu") ||
         !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
-        !loader::covers(full, "bluetooth.passkeys") || !loader::allows(full, "devices", scopes) ||
+        !loader::covers(full, "sockets:dev/Doom") || !loader::covers(full, "bluetooth.passkeys") ||
+        !loader::allows(full, "devices", scopes) ||
         (scopes != std::vector<std::string>{"gpu", "hid"}) || !full.jit) {
       std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;
@@ -938,6 +939,14 @@ int run() {
     expectBundle(R"({"program":"Doom","files":{"/User":"read"}})", false, "applications' data");
     expectBundle(R"({"program":"Doom","files":{"/":"read"}})", false, "applications' data");
 
+    expectBundle(R"({"program":"Doom","uses":["sockets:dev/Doom"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["sockets:dev/doom"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["sockets:dev/Quake"]})", false, "not the bundle's");
+    expectBundle(R"({"program":"Doom","uses":["sockets:dev/Doom/more"]})", false,
+                 "not the bundle's");
+    expectBundle(R"({"program":"Doom","uses":["sockets:dev"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["sockets"]})", false, "system");
+
     expectBundle(R"({"program":"Doom","uses":["keys:secret","keys:secret/saves"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["keys:manage"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["keys:wireless"]})", false, "system");
@@ -978,6 +987,8 @@ int run() {
              std::pair{"bluetooth.passkeys", BundleUse::kGiven},
              std::pair{"bluetooth", BundleUse::kRefused},
              std::pair{"wireless", BundleUse::kAsked},
+             std::pair{"sockets:dev/Doom", BundleUse::kGiven},
+             std::pair{"sockets:dev", BundleUse::kRefused},
              std::pair{"keys:manage", BundleUse::kRefused},
              std::pair{"loader:signal", BundleUse::kRefused},
              std::pair{"keys:wireless", BundleUse::kRefused},

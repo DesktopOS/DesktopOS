@@ -24,6 +24,7 @@
     "keys:password",
     "keys:ntlm",
     "smb",
+    "sockets:dev",
     "keys:manage",
     "keys:wireless",
     "keys:secret",

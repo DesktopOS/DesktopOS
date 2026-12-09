@@ -202,8 +202,9 @@ The Loader uses archive images for bootstrap and namespace files after the syste
 volume is available. Both feed the same image-placement machinery.
 
 `/tmp`, `/dev` and `/etc` are the mounts with no volume behind them; see
-[Temporary files](#temporary-files) and [POSIX names](#posix-names). `/tmp` is also the
-one place `AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
+[Temporary files](#temporary-files) and [POSIX names](#posix-names). `/tmp` is also where
+programs name `AF_UNIX` sockets, and `/dev` where an installed application names its own; see
+[local sockets](local-sockets.md#names).
 
 ### Attached sources
 
@@ -798,14 +799,15 @@ with its declaration, rather than as a program outside the system's directories;
 As with `/tmp`, VFS publishes `/dev` and `/etc` at assembly and opens
 `filesystem.posix` from the system volume the first time something reaches either,
 so PosixFs is not in the boot archive. `/etc` is mounted read-only; `/dev` is not, so
-its devices can be written. Neither takes new names, and neither is
+its devices can be written. Neither takes new files, and neither is
 watchable: `Directory.watch` answers `kNoCall`, since a generated name changes without
 anything being written. Names are matched ignoring case, as on the volumes.
 
 ### Devices
 
-`/dev` is one directory, fixed when PosixFs is built, holding `null`, `zero` and `urandom`, and
-the [service socket](local-sockets.md#service-sockets) `ssh-agent`. A device there is of kind
+`/dev` is one directory, holding the devices `null`, `zero` and `urandom`, the
+[service socket](local-sockets.md#service-sockets) `ssh-agent`, and the
+[sockets](local-sockets.md#application-sockets) that installed applications listen on now. A device there is of kind
 `stream`, and opening it returns a
 [Stream](terminal/terminal.capnp) channel rather than a File, which `Directory.open`
 says with its `stream` result. There are no device numbers: what a device does is

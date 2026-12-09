@@ -29,6 +29,7 @@
 #include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <filesystem/served.h>
+#include <list>
 #include <memory>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -53,9 +54,11 @@
 // /etc. See services/files.md#posix-names.
 //
 // A name here is one of four things. A device opens as a Stream rather than a File, and has no
-// device number: nothing outside this program needs to know which device a name is. A service
-// socket is a name a program connects to as an AF_UNIX socket, and reaches a service it opens
-// itself, so the service knows who it is (services/local-sockets.md#service-sockets). A generated
+// device number: nothing outside this program needs to know which device a name is. A socket is a
+// name a program connects to as an AF_UNIX socket, and reaches a service it opens itself, so the
+// service knows who it is (services/local-sockets.md#service-sockets). The service is another
+// program's for a name fixed here, and this one's for an application's own, which is there while
+// the application listens (services/local-sockets.md#application-sockets). A generated
 // file or link is made from a service's state each time it is asked for, so it is never stale and
 // nothing has to watch for changes. Every other name in /etc is the system volume's, forwarded to
 // /Desktop/Data/Posix/etc, so fixed files such as passwd are ordinary files sealed with the system.
@@ -63,6 +66,13 @@ namespace desktop::filesystem {
 namespace {
 
 constexpr const char *kFormat = "posix";
+
+// The service this program meets applications' sockets with, the scope that names every socket in
+// /dev, and what a facet starts with: what the caller is to do with the name after it.
+constexpr std::string_view kSockets = "sockets";
+constexpr std::string_view kSocketScope = "dev";
+constexpr std::string_view kListen = "listen/";
+constexpr std::string_view kConnect = "connect/";
 
 constexpr uint64_t kPageSize = 0x1000;
 
@@ -125,18 +135,22 @@ enum class Content {
 // One name this program makes.
 struct Name {
   Name(const char *what, ::Kind type, Content holds) : name(what), kind(type), content(holds) {}
-  Name(const char *what, const char *opens, const char *speaking)
-      : name(what), kind(::Kind::SOCKET), content(Content::kService), service(opens),
-        facet(speaking) {}
+  Name(std::string what, std::string opens, std::string speaking)
+      : name(std::move(what)), kind(::Kind::SOCKET), content(Content::kService),
+        service(std::move(opens)), facet(std::move(speaking)) {}
 
-  const char *name;
+  std::string name;
   ::Kind kind;
   Content content;
   uint64_t inode = 0;
 
-  // For a service socket, the service a connection opens and the facet it asks for.
-  const char *service = "";
-  const char *facet = "";
+  // For a socket, the service a connection opens and the facet it asks for.
+  std::string service;
+  std::string facet;
+
+  // For an application's socket, the channel its connections are sent down, whose far end the
+  // application listens on. Null for every other name.
+  std::shared_ptr<base::Channel> listener;
 
   // A generated name's text as last made, and when it last came out different. A program that
   // rereads a file when its modification time moves, as resolvers do with resolv.conf, sees each
@@ -179,7 +193,9 @@ struct Source {
 
   const char *name;
   const char *fixed;
-  std::vector<Name> names;
+
+  // A list, since an application's socket comes and goes while an opened device refers to its name.
+  std::list<Name> names;
   uint64_t inode = 0;
   uint64_t modified = 0;
 
@@ -196,6 +212,14 @@ struct Source {
                               [wanted](const Name &name) { return sameName(name.name, wanted); });
     return (found == names.end()) ? nullptr : &*found;
   }
+};
+
+// A program that opened kSockets, as the Loader names it: `kept` says whether it is the application
+// itself (Provider in services/loader/service_registry.capnp).
+struct SocketCaller {
+  std::string application;
+  std::vector<std::string> scopes;
+  bool kept = false;
 };
 
 class DirectoryService;
@@ -219,6 +243,16 @@ public:
     return nullptr;
   }
 
+  // Keeps `listener` as where connections to the application socket `name` go, until its far end
+  // closes: kAccessDenied unless the caller is the application that declares the name, and kExists
+  // for a name that is taken.
+  SystemCallError listen(std::string_view name, const SocketCaller &caller, base::Channel listener);
+
+  // Sends `connection` to the application listening on `name`: kAccessDenied for a caller not given
+  // the name, kPeerClosed if nothing listens there, and kNotReady while it has too many waiting.
+  SystemCallError connect(std::string_view name, const SocketCaller &caller,
+                          base::Channel connection);
+
   // Makes a generated name's text again, noting when it changed, and returns it.
   base::Async<std::string> text(Name &name);
 
@@ -241,6 +275,9 @@ public:
   }
 
 private:
+  // Takes an application's socket from /dev once it stops listening.
+  base::Task endListening(Source &source, std::shared_ptr<base::Channel> listener);
+
   // The system's zone as the Time service publishes it, or UTC while the service cannot be had.
   base::Async<std::string> zone();
 
@@ -259,6 +296,7 @@ private:
 
   base::Executor &executor_;
   std::vector<std::unique_ptr<Source>> sources_;
+  uint64_t inode_ = kFirstInode;
 
   // Serialize opening a fixed directory and connecting to a service, which two callers can ask for
   // at once.
@@ -572,8 +610,9 @@ public:
 
     std::vector<Listed> entries;
     for (auto &name : source_.names) {
+      // Nothing waits while /dev's names are walked, since an application's socket may go.
       uint64_t size = 0;
-      if (!name.device()) {
+      if (!name.device() && !name.socket()) {
         size = (co_await volume_.text(name)).size();
       }
       entries.push_back({name.name, size, name.kind, name.mode(), name.modified,
@@ -651,18 +690,35 @@ public:
     co_return;
   }
 
+  // An application's socket is its name from when it listens, and only the service it listens
+  // through knows who it is, so there is nothing to make yet.
   base::rpc::Handled bind(BindContext context) override {
-    context.fail(SystemCallError::kAccessDenied);
+    if (!takesSockets()) {
+      context.fail(SystemCallError::kAccessDenied);
+    } else if (source_.find(context.params().getName().cStr())) {
+      context.fail(SystemCallError::kExists);
+    } else {
+      context.reply();
+    }
     co_return;
   }
 
+  // Names the service the caller opens itself, as connect does, which judges whether it may.
   base::rpc::Handled listen(ListenContext context) override {
-    context.fail(SystemCallError::kAccessDenied);
+    if (!takesSockets()) {
+      context.fail(SystemCallError::kAccessDenied);
+    } else if (context.params().getType() != ::SocketType::STREAM) {
+      context.fail(SystemCallError::kNoCall);
+    } else {
+      context.results().setService(std::string(kSockets));
+      context.results().setFacet(std::string(kListen) + context.params().getName().cStr());
+      context.reply();
+    }
     co_return;
   }
 
-  // A service socket names the service the caller opens itself, which then knows who connected;
-  // the connection it sent is dropped. Only streams connect, as the services speak bytes.
+  // A socket names the service the caller opens itself, which then knows who connected; the
+  // connection it sent is dropped. Only streams connect, as the services speak bytes.
   base::rpc::Handled connect(ConnectContext context) override {
     auto *name = source_.find(context.params().getName().cStr());
     if (!name) {
@@ -739,6 +795,9 @@ public:
   }
 
 private:
+  // /dev takes applications' sockets, except through a channel that changes nothing.
+  bool takesSockets() const { return !source_.fixed && !source_.readOnly && !restricted_; }
+
   // Whether the fixed directory has a name, as readLink would find it or not.
   base::Async<bool> present(const char *wanted) {
     auto fixed = co_await volume_.fixed(source_);
@@ -775,18 +834,82 @@ Volume::Volume(base::Executor &executor)
   sources_.push_back(std::move(settings));
 
   auto started = now();
-  auto inode = kFirstInode;
   for (auto &source : sources_) {
-    source->inode = inode++;
+    source->inode = inode_++;
     source->modified = started;
     for (auto &name : source->names) {
-      name.inode = inode++;
+      name.inode = inode_++;
       name.modified = started;
     }
   }
 }
 
 Volume::~Volume() = default;
+
+// The scope names exactly this socket, which a bundle's manifest can do only for its own: one that
+// holds it, as full access has, is for connecting.
+SystemCallError Volume::listen(std::string_view name, const SocketCaller &caller,
+                               base::Channel listener) {
+  auto own = std::ranges::any_of(caller.scopes, [name](std::string_view scope) {
+    return scope.starts_with(kSocketScope) && scope.substr(kSocketScope.size()).starts_with('/') &&
+           sameName(scope.substr(kSocketScope.size() + 1), name);
+  });
+  if (!caller.kept || !own) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // One whose listener has gone is free, though endListening has not run yet, so an application
+  // started again as it ends finds its name.
+  auto *devices = source("dev");
+  auto gone = [](const Name &each) {
+    uint32_t signals = 0;
+    return each.listener &&
+           (base::objectSignals(each.listener->handle(), &signals) == SystemCallError::kSuccess) &&
+           (signals & kSignalPeerClosed);
+  };
+  devices->names.remove_if(gone);
+  if (devices->find(std::string(name).c_str())) {
+    return SystemCallError::kExists;
+  }
+
+  auto &made = devices->names.emplace_back(std::string(name), std::string(kSockets),
+                                           std::string(kConnect) + std::string(name));
+  made.inode = inode_++;
+  made.modified = devices->modified = now();
+  made.listener = std::make_shared<base::Channel>(std::move(listener));
+  executor_.spawn(endListening(*devices, made.listener));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError Volume::connect(std::string_view name, const SocketCaller &caller,
+                                base::Channel connection) {
+  auto wanted = std::string(kSocketScope) + "/" + std::string(name);
+  auto given = std::ranges::any_of(caller.scopes, [&](std::string_view scope) {
+    return sameName(scope, wanted) || (scope == kSocketScope);
+  });
+  if (!given) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  auto *found = source("dev")->find(std::string(name).c_str());
+  if (!found || !found->listener) {
+    return SystemCallError::kPeerClosed;
+  }
+
+  Handle sent = connection.handle();
+  auto status = base::channelWrite(found->listener->handle(), caller.application.data(),
+                                   caller.application.size(), &sent, 1);
+  if (status == SystemCallError::kSuccess) {
+    (void)connection.release();
+  }
+  return status;
+}
+
+base::Task Volume::endListening(Source &source, std::shared_ptr<base::Channel> listener) {
+  co_await base::Awaitable(executor_, listener->handle(), kSignalPeerClosed);
+  source.names.remove_if([&listener](const Name &each) { return each.listener == listener; });
+  source.modified = now();
+}
 
 ChannelHandle Volume::serveDirectory(Source &source, bool restricted) {
   return directoryChannels_.serve(std::make_unique<DirectoryService>(*this, source, restricted));
@@ -1102,6 +1225,57 @@ public:
 private:
   Volume &volume_;
 };
+
+// Answers the Loader for this program's two services: the file system, and the one that
+// applications' sockets meet through, whose facet says what its caller is to do with which name.
+// The channel of a caller that listens is where connections are sent, and that of one that connects
+// is the connection, so nothing is served on either.
+class Meeting : public rpc::Provider::Service {
+public:
+  Meeting(base::Executor &executor, Volume &volume, rpc::FileSystem::Service &mounter)
+      : volume_(volume), files_(executor, mounter) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto params = context.params();
+    if (std::string_view(params.getService().cStr()) != kSockets) {
+      return files_.connect(std::move(context));
+    }
+    return meet(std::move(context));
+  }
+
+private:
+  base::rpc::Handled meet(ConnectContext context) {
+    auto params = context.params();
+    SocketCaller caller{params.getApplication().cStr(), {}, params.getKept()};
+    for (auto scope : params.getScopes()) {
+      caller.scopes.emplace_back(scope.cStr());
+    }
+
+    std::string_view facet = params.getFacet().cStr();
+    auto status = SystemCallError::kInvalid;
+    if (facet.starts_with(kListen) && named(facet.substr(kListen.size()))) {
+      status =
+          volume_.listen(facet.substr(kListen.size()), caller, context.paramHandles.client.take());
+    } else if (facet.starts_with(kConnect) && named(facet.substr(kConnect.size()))) {
+      status = volume_.connect(facet.substr(kConnect.size()), caller,
+                               context.paramHandles.client.take());
+    }
+    if (status == SystemCallError::kSuccess) {
+      context.reply();
+    } else {
+      context.fail(status);
+    }
+    co_return;
+  }
+
+  static bool named(std::string_view name) {
+    return !name.empty() && (name != ".") && (name != "..") &&
+           (name.find('/') == std::string_view::npos);
+  }
+
+  Volume &volume_;
+  FileSystemProvider files_;
+};
 } // namespace
 } // namespace desktop::filesystem
 
@@ -1121,7 +1295,7 @@ int main(int, char *[], char *[]) {
   try {
     desktop::filesystem::Volume volume(executor);
     desktop::filesystem::Mounter mounter(volume);
-    desktop::filesystem::FileSystemProvider answering(executor, mounter);
+    desktop::filesystem::Meeting answering(executor, volume, mounter);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
     server.start();
     executor.run();

@@ -110,6 +110,12 @@
 //   AccessProbe provide <address,...> <prefix,...>
 //                                the same as an installed provider runs, with no one to talk to,
 //                                until it is ended or is sent a datagram for port 9, which fails it
+//   AccessProbe answer <path>    listens on a local socket at <path> and tells each program that
+//                                connects its name, as SO_PEERSEC gives it, until one asks it to
+//                                end; kTaken if something listens there already
+//   AccessProbe ask <path> <name>
+//                                connects to it: kAllowed if it is told <name>, kMissing if nothing
+//                                is there. <name> `end` ends what listens instead
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe placement        opens the test plugin and checks that its reference to a name
 //                                only TestSuite defines is null here, though TestSuite may have
@@ -1472,6 +1478,71 @@ int probeTunnel(const std::string &addresses, const std::string &routes, bool al
   return kAllowed;
 }
 
+// A local socket, with the address of `path`.
+int localSocket(const char *path, sockaddr_un &address) {
+  address.sun_family = AF_UNIX;
+  strncpy(address.sun_path, path, sizeof(address.sun_path) - 1);
+  return socket(AF_UNIX, SOCK_STREAM, 0);
+}
+
+// See `AccessProbe answer` above and services/local-sockets.md#application-sockets.
+int probeAnswer(const char *path) {
+  sockaddr_un address{};
+  int listener = localSocket(path, address);
+  if ((listener < 0) || bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) ||
+      listen(listener, 4)) {
+    auto error = errno;
+    close(listener);
+    return (error == EADDRINUSE) ? kTaken : exitForErrno(error);
+  }
+
+  for (;;) {
+    int connection = accept(listener, nullptr, nullptr);
+    if (connection < 0) {
+      return kFailed;
+    }
+    char asked = 0;
+    char name[512] = "";
+    socklen_t length = sizeof(name);
+    if (getsockopt(connection, SOL_SOCKET, SO_PEERSEC, name, &length)) {
+      strcpy(name, "unknown");
+    }
+    if (read(connection, &asked, 1) == 1) {
+      (void)write(connection, name, strlen(name));
+    }
+    close(connection);
+    if (asked == 'e') {
+      return kAllowed;
+    }
+  }
+}
+
+// See `AccessProbe ask` above.
+int probeAsk(const char *path, const char *expected) {
+  sockaddr_un address{};
+  int connection = localSocket(path, address);
+  if ((connection < 0) ||
+      connect(connection, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+    auto error = errno;
+    close(connection);
+    return exitForErrno(error);
+  }
+  auto end = !strcmp(expected, "end");
+  std::string told;
+  char piece[128];
+  if (write(connection, end ? "e" : "n", 1) == 1) {
+    for (ssize_t count = 0; (count = read(connection, piece, sizeof(piece))) > 0;) {
+      told.append(piece, static_cast<size_t>(count));
+    }
+  }
+  close(connection);
+  if (!end && (told != expected)) {
+    fprintf(stderr, "AccessProbe was told %s.\n", told.c_str());
+    return kFailed;
+  }
+  return kAllowed;
+}
+
 // See `AccessProbe agent` above and services/keys.md#the-ssh-agent-protocol.
 int probeAgent(const char *name) {
   int connection = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1819,6 +1890,12 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 4) && (!strcmp(argv[1], "tunnel") || !strcmp(argv[1], "provide"))) {
     return probeTunnel(argv[2], argv[3], !strcmp(argv[1], "provide"));
   }
+  if ((argc == 3) && !strcmp(argv[1], "answer")) {
+    return probeAnswer(argv[2]);
+  }
+  if ((argc == 4) && !strcmp(argv[1], "ask")) {
+    return probeAsk(argv[2], argv[3]);
+  }
   if ((argc == 2) && (!strcmp(argv[1], "partition") || !strcmp(argv[1], "entries"))) {
     desktop::base::Executor executor;
     if (!executor.valid()) {
@@ -1856,7 +1933,7 @@ int main(int argc, char *argv[], char *[]) {
             "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
             "reach|connect|send <address> <port> | "
             "listen <address> | pair | lookup <name> | tunnel <address,...> <prefix,...> | "
-            "provide <address,...> <prefix,...> | "
+            "provide <address,...> <prefix,...> | answer <path> | ask <path> <name> | "
             "agent <key> | "
             "password <host> | keys wireless | secret <name> [<file>] | kill <id>|collected\n");
     return kFailed;

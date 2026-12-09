@@ -900,6 +900,9 @@ filesystem::FileView openedView(const Declaration *declaration, std::string_view
   return filesystem::view::withTemporary(std::move(view), temporary);
 }
 
+// What the scope of `sockets` that names one socket in /dev starts with: `sockets:dev/<name>`.
+constexpr std::string_view kSocketScope = "dev/";
+
 BundleUse bundleUse(std::string_view entry) {
   // Everything a bundle may use, and nothing else, so that a service or scope added to the system
   // is the system's until it is added here.
@@ -958,6 +961,13 @@ BundleUse bundleUse(std::string_view entry) {
        holdsScope("secret", use.scope))) {
     return BundleUse::kGiven;
   }
+
+  // An application's own socket in /dev, which checkBundleDeclaration checks is its own: what
+  // connects there has the person's authority or was given the socket by name
+  // (services/local-sockets.md#application-sockets).
+  if ((use.name == "sockets") && use.scope.starts_with(kSocketScope)) {
+    return BundleUse::kGiven;
+  }
   return BundleUse::kRefused;
 }
 
@@ -977,6 +987,13 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
   for (const auto &entry : declaration.uses) {
     if (bundleUse(entry) == BundleUse::kRefused) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
+      return false;
+    }
+
+    auto use = splitUse(entry);
+    if ((use.name == "sockets") &&
+        !desktop::filesystem::sameName(use.scope.substr(kSocketScope.size()), bundle)) {
+      error = "use \"" + entry + "\" names a socket that is not the bundle's own";
       return false;
     }
   }

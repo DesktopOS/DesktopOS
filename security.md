@@ -188,7 +188,9 @@ A process sees a filtered root: subtrees of the one namespace, each read-only or
 their real paths. Anything outside its view is missing. Views hide; they never rename, so a path
 means the same thing in every process and in every log. The exceptions are an application's private
 data directory and a private `/tmp` per sandbox, since a shared `/tmp` is a channel between
-sandboxes and is where `AF_UNIX` sockets are named.
+sandboxes and is where programs name `AF_UNIX` sockets. An installed application may also have one
+[socket in `/dev`](services/local-sockets.md#application-sockets), which only what was given it
+reaches, and which tells the application who connected.
 
 Vfs already hands each client a directory capability and leaves walking to it
 ([files.md](services/files.md#namespace-and-mounting)), so a filtered root is a different root

@@ -2926,6 +2926,8 @@ public:
       context.fail(answer.status());
       co_return;
     }
+    context.results().setService(answer.results().getService());
+    context.results().setFacet(answer.results().getFacet());
     context.reply();
     co_return;
   }

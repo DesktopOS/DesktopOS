@@ -391,23 +391,30 @@ interface Directory {
   # holding it hands each connection to the listener. See services/local-sockets.md#names.
   #
   # bind makes the name, which nothing listens on yet. Errors as for create, and kNoCall for a file
-  # system that cannot hold sockets.
+  # system that cannot hold sockets. In /dev it makes nothing: a name appears there once its
+  # application listens on it (services/local-sockets.md#application-sockets).
   bind @11 (name :Text) -> ();
 
   # Starts listening on a name bind made: each connection is sent down `listener` as a message with
   # no bytes and one handle, the connection's channel. Listening lasts until the far end of
   # `listener` closes, whatever becomes of the name. kNotFound if the name is absent, kInvalid if it
   # is not a socket, and kExists if something already listens on it.
-  listen @12 (name :Text, listener :UInt32 $Rpc.handle(channel), type :SocketType) -> ();
+  #
+  # /dev answers with the `service` and `facet` the caller is to open itself, as connect does, so the
+  # service knows who listens: the channel it is given is the one connections are sent down, each
+  # message holding the connecting program's name, and `listener` is dropped. kNoCall there for a
+  # type other than a stream.
+  listen @12 (name :Text, listener :UInt32 $Rpc.handle(channel), type :SocketType)
+      -> (service :Text, facet :Text);
 
   # Connects to the socket listening on a name by sending it `connection`, one end of a channel the
   # caller keeps the other end of. kNotFound if the name is absent, kInvalid if it is not a socket,
   # kPeerClosed if nothing listens on it, kBadFormat if what listens is of another type, and
   # kNotReady if its queue of connections not yet accepted is full.
   #
-  # A service socket, such as /dev/ssh-agent, is answered with the `service` and `facet` the caller
-  # is to open itself (ServiceRegistry.open), so the service knows who connected; `connection` is
-  # then dropped. Both are empty for a socket something listens on. See
+  # A name in /dev, such as ssh-agent, is answered with the `service` and `facet` the caller is to
+  # open itself (ServiceRegistry.open), so the service knows who connected; `connection` is then
+  # dropped. Both are empty for a name anywhere else. See
   # services/local-sockets.md#service-sockets.
   connect @13 (name :Text, connection :UInt32 $Rpc.handle(channel), type :SocketType)
       -> (service :Text, facet :Text);

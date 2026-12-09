@@ -416,7 +416,8 @@ int LocalSocket::pair(int type, std::shared_ptr<LocalSocket> &first,
   return 0;
 }
 
-int LocalSocket::attach(base::Channel connection, ChannelRights rights, std::string peer) {
+int LocalSocket::attach(base::Channel connection, ChannelRights rights, std::string peer,
+                        std::string program) {
   std::lock_guard held(lock_);
   auto state = state_.load(std::memory_order_relaxed);
   if (state == State::kConnected) {
@@ -429,6 +430,7 @@ int LocalSocket::attach(base::Channel connection, ChannelRights rights, std::str
   channel_ = std::move(connection);
   rights_ = rights;
   peer_ = std::move(peer);
+  program_ = std::move(program);
 
   // A socket passed here may have been shut down by another holder already.
   uint32_t signals = 0;
@@ -502,42 +504,38 @@ int LocalSocket::wait(uint32_t signals, int64_t started, int64_t timeout) {
   return (waited == ETIMEDOUT) ? EAGAIN : waited;
 }
 
-int LocalSocket::accept(base::Channel &connection, ChannelRights &rights) {
+int LocalSocket::accept(base::Channel &connection, ChannelRights &rights, std::string &program) {
   if (!listening()) {
     return EINVAL;
   }
 
   auto listener = channel();
   auto started = now();
+  // A connection is one handle, with the connecting program's name if the file system knows it.
+  std::string name;
+  std::vector<HandleInfo> handles(1);
   for (;;) {
-    HandleInfo handle{};
-    size_t size = 0;
-    size_t count = 1;
-    auto error = base::channelRead(listener.handle(), nullptr, &size, &handle, &count);
+    auto size = name.size();
+    auto count = handles.size();
+    auto error = base::channelRead(listener.handle(), name.data(), &size, handles.data(), &count);
     if (error == SystemCallError::kSuccess) {
-      if ((count == 1) && (handle.type == ObjectType::kChannel)) {
-        connection = base::Channel(ChannelHandle(static_cast<uint64_t>(handle.handle)));
-        rights = ChannelRights(static_cast<uint64_t>(handle.rights));
+      if ((count == 1) && (handles[0].type == ObjectType::kChannel)) {
+        connection = base::Channel(ChannelHandle(static_cast<uint64_t>(handles[0].handle)));
+        rights = ChannelRights(static_cast<uint64_t>(handles[0].rights));
+        name.resize(size);
+        program = std::move(name);
         return 0;
       }
       // Nothing the file system sends; dropped rather than given to the program.
       for (size_t index = 0; index < count; ++index) {
-        (void)base::handleClose(handle.handle);
+        (void)base::handleClose(handles[index].handle);
       }
       continue;
     }
 
-    // Something with more than one handle or any bytes is no connection either. Taken whole and
-    // dropped, so the queue moves on.
     if (error == SystemCallError::kBufferTooSmall) {
-      std::vector<uint8_t> bytes(size);
-      std::vector<HandleInfo> handles(count);
-      if (base::channelRead(listener.handle(), bytes.data(), &size, handles.data(), &count) ==
-          SystemCallError::kSuccess) {
-        for (size_t index = 0; index < count; ++index) {
-          (void)base::handleClose(handles[index].handle);
-        }
-      }
+      name.resize(std::max(name.size(), size));
+      handles.resize(std::max(handles.size(), count));
       continue;
     }
 
@@ -1061,6 +1059,31 @@ int LocalSocket::getOption(int level, int name, void *value, socklen_t *length) 
       gid_t gid;
     } credentials{paired_ ? getpid() : 0, getuid(), getgid()};
     return answer(&credentials, sizeof(credentials));
+  }
+
+  // The program that connected, as the Loader names it, with its terminator, as Linux gives a
+  // security label. Only a socket accepted from a name in /dev has one
+  // (services/local-sockets.md#application-sockets).
+  case SO_PEERSEC: {
+    std::string program;
+    {
+      std::lock_guard held(lock_);
+      program = program_;
+    }
+    if (program.empty()) {
+      return ENOPROTOOPT;
+    }
+    if (!value || !length) {
+      return EFAULT;
+    }
+    auto size = static_cast<socklen_t>(program.size() + 1);
+    auto fits = *length >= size;
+    *length = size;
+    if (!fits) {
+      return ERANGE;
+    }
+    memcpy(value, program.c_str(), size);
+    return 0;
   }
   default:
     return ENOPROTOOPT;

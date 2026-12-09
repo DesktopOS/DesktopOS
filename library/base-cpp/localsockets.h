@@ -147,9 +147,11 @@ public:
   int type() const { return type_; }
 
   // Connects an unconnected or bound socket over `connection`, whose handle has `rights`, as
-  // connect() and accept() end. `peer` is the name connected to, empty for an unnamed peer.
+  // connect() and accept() end. `peer` is the name connected to, empty for an unnamed peer, and
+  // `program` the connecting program, which accept() gives, empty for one it does not know.
   // EISCONN if it already was connected, EINVAL if it is listening.
-  int attach(base::Channel connection, ChannelRights rights, std::string peer);
+  int attach(base::Channel connection, ChannelRights rights, std::string peer,
+             std::string program = {});
 
   // Makes a bound socket a listening one, once its name's file system holds the other end of
   // `listener`, whose handle has `rights`.
@@ -170,9 +172,10 @@ public:
   bool connected() const;
 
   // Takes a connection a listening socket has been sent, or waits for one, with the rights its
-  // handle has: EAGAIN when the socket is nonblocking or SO_RCVTIMEO passed, EINVAL when it is not
-  // listening, ECONNABORTED when the file system holding its name has gone.
-  int accept(base::Channel &connection, ChannelRights &rights);
+  // handle has and the connecting program's name, empty for a name's file system that does not
+  // know it, as all but /dev's do not: EAGAIN when the socket is nonblocking or SO_RCVTIMEO passed,
+  // EINVAL when it is not listening, ECONNABORTED when the file system holding its name has gone.
+  int accept(base::Channel &connection, ChannelRights &rights, std::string &program);
 
   // sendmsg() and recvmsg(). Descriptors in SCM_RIGHTS control messages go with the bytes.
   int send(const msghdr &message, int flags, ssize_t *sent);
@@ -242,6 +245,7 @@ private:
   std::string name_;
   std::string path_;
   std::string peer_;
+  std::string program_;
 
   // The rights the channel's handle has, which a duplicate passed on keeps.
   ChannelRights rights_ = ChannelRights::kAll;

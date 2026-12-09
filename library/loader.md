@@ -185,7 +185,9 @@ program has what its declaration and its launcher's **authority** both allow, as
   person's programs do on a system without sandboxes, and executable memory: the services they
   use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
   `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` for its own secrets, `logger:read`
-  and `logger:levels`, `devices:gpu`, `devices:hid`, `loader:signal` for ending other programs, `lock` for locking
+  and `logger:levels`, `devices:gpu`, `devices:hid`, `sockets:dev` for connecting to
+  [applications' sockets](../services/local-sockets.md#application-sockets), `loader:signal` for ending
+  other programs, `lock` for locking
   the session and setting the password, which that asks for on the trusted path, and
   `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
   a program it starts has what of its declaration that list names, so a command line cannot start
@@ -770,6 +772,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `power.hold` | Given: keeping the machine awake, or the screen while it shows a window, which the [lists of holders](../services/power.md#holding-the-machine-awake) name it for |
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `bluetooth.passkeys` | Given: the advertisements of phones offering passkeys, which only the program that showed the phone a QR code can read, and nothing else Bluetooth carries ([passkeys from a phone](../drivers/bluetooth.md#passkeys-from-a-phone)) |
+| `sockets:dev/<its own name>` | Given: a [socket in `/dev`](../services/local-sockets.md#application-sockets) that the person's other programs reach it through; naming another application's is refused |
 | `network:internet`, `network:local` | Asked |
 | `network:tunnel` | Asked: providing a [tunnel](../services/network.md#tunnels), as a VPN client does, which sees everything routed to it |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |

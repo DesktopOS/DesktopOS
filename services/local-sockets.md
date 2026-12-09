@@ -71,8 +71,9 @@ no channel yet (unconnected) has no source and is always ready.
 
 **What a socket reports.** `fstat` reports `S_IFSOCK`; seeking is `ESPIPE`.
 `getsockopt` answers `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL`, `SO_ERROR` (always zero),
-`SO_ACCEPTCONN`, `SO_RCVBUF` and `SO_SNDBUF` (the 1 MiB queue), the two timeouts and
-`SO_PEERCRED`. There is one user, so a peer's credentials are this process's user and
+`SO_ACCEPTCONN`, `SO_RCVBUF` and `SO_SNDBUF` (the 1 MiB queue), the two timeouts,
+`SO_PEERCRED` and, for a connection to an [application socket](#application-sockets),
+`SO_PEERSEC`. There is one user, so a peer's credentials are this process's user and
 group; the process is this one for a `socketpair()` and zero, unknown, otherwise.
 Setting `SO_RCVBUF`, `SO_SNDBUF`, `SO_PASSCRED` or `SO_REUSEADDR` is accepted and
 changes nothing. `FIONREAD` reports the bytes queued for a stream, from `objectInfo`,
@@ -188,8 +189,9 @@ connecting socket's own name is not sent.
 
 Only [tmpfs](tmpfs/tmpfs.cpp) holds sockets' names, so they can be made under `/tmp`.
 The volumes' formats (desktopfs and FAT) have no kind of entry for them, so `bind()`
-there fails with `EOPNOTSUPP`, and `/dev`, the boot archive and the namespace's own
-directories are read-only (`EROFS`); `/dev` holds the [service sockets](#service-sockets). A program that puts its socket beside its other
+there fails with `EOPNOTSUPP`, and the boot archive and the namespace's own
+directories are read-only (`EROFS`). `/dev` holds the [service sockets](#service-sockets) and
+the [application sockets](#application-sockets). A program that puts its socket beside its other
 files, as `gpg-agent` does under `~/.gnupg`, fails there and needs pointing at `/tmp`.
 Supporting a volume needs a `socket` object in its format; the listeners would still
 live in the memory of the file system service, so a name kept across a boot would refuse
@@ -208,9 +210,50 @@ fails with `EACCES`. A socket listening in `/tmp` could not do this, since a lis
 of who connects, and each sandbox sees a `/tmp` of its own.
 
 The service reads and writes the channel's bytes as the peer of a stream socket would, so the
-program cannot tell the difference. Only streams connect (`EPROTOTYPE` otherwise), nothing can bind
-or listen there, and the names are fixed when PosixFs is built (`Content::kService` in
-[posixfs.cpp](posixfs/posixfs.cpp)).
+program cannot tell the difference. Only streams connect (`EPROTOTYPE` otherwise), and these names
+are fixed when PosixFs is built (`Content::kService` in [posixfs.cpp](posixfs/posixfs.cpp)).
+
+### Application sockets
+
+An [installed application](../library/loader.md#installed-bundles) can listen in `/dev` on the name
+of its bundle, so that its own command, started from a terminal, and the person's other programs
+reach it although it runs in a sandbox with a `/tmp` of its own. Its manifest declares the name:
+
+```json
+{"program": "tailscale", "uses": ["sockets:dev/tailscale"]}
+```
+
+A manifest that names any other application's socket is refused, so two applications never want one
+name. The calls are the usual ones: `bind()`, which makes nothing yet, `listen()`, `accept()`, and
+`connect()` from the other side.
+
+The two sides meet as they do at a service socket. PosixFs answers `Directory.listen` and
+`Directory.connect` there with a service of its own, `sockets`, and a facet naming the socket
+(`listen/tailscale`, `connect/tailscale`), and the C library opens that service as the program it
+is in. So PosixFs learns both programs from the Loader and decides by what each was given:
+
+- **Listening** takes the application itself, opened as itself by the system
+  (`kept` in [service_registry.capnp](loader/service_registry.capnp)), with the exact scope
+  `dev/<name>`. A copy of it started from a terminal, or any other program, gets `EACCES`, so what
+  answers on the name is the application.
+- **Connecting** takes `sockets:dev/<name>` or `sockets:dev`, which holds every name there.
+  [Full access](../library/loader.md#bounded-launches) has the second, so the person's terminals and what
+  they start connect, and a confined application without either gets `EACCES`.
+
+The channel the listener's open gives it is the one its connections are sent down, each a message
+with one handle and the connecting program's name, and the channel a connecting program's open gives
+it is the connection. PosixFs has no further part in either. The listener reads the name with
+`getsockopt(SO_PEERSEC)`, which Linux uses for a security label: it is what the Loader calls the
+program (`application` in [service_registry.capnp](loader/service_registry.capnp)), a system
+program's name or the path of any other, followed by a zero byte. `ERANGE` says the buffer was too small,
+with the size needed in its length, and `ENOPROTOOPT` that the socket has none. The name says which
+program connected and not who started it.
+
+`/dev/<name>` exists while something listens on it, and goes when the listener's last descriptor
+closes. There is nothing to remove first and no stale name to find. A name already listened on, or
+that of a device or a service socket, fails `bind()` or `listen()` with `EADDRINUSE`. Only streams
+listen (`EOPNOTSUPP`) and connect (`EPROTOTYPE`). `connect()` fails with `ENOENT` when nothing
+listens and with `EAGAIN` when 256 connections wait to be accepted.
 
 ## Limitations
 
@@ -223,9 +266,11 @@ or listen there, and the names are fixed when PosixFs is built (`Content::kServi
   So is autobinding: `listen()` without `bind()` fails with `EINVAL`.
 - No `SCM_CREDENTIALS`, and `SO_PEERCRED` reports this process's user and group (see
   [Connections](#connections)).
-- Anything that can reach a directory can listen on a name bound there that is not yet
-  listened on, or connect to one that is: a socket name's mode, 0755 when it is bound, is not
-  checked ([permissions](files.md#permissions)).
+- Outside `/dev`, anything that can reach a directory can listen on a name bound there that is
+  not yet listened on, or connect to one that is: a socket name's mode, 0755 when it is bound, is
+  not checked ([permissions](files.md#permissions)).
+- An application has one socket in `/dev`, named after its bundle. If PosixFs exits, listeners there
+  fail with `ECONNABORTED` and have to listen again.
 
 ## Tests
 
@@ -242,3 +287,7 @@ socket in `/tmp`: its errors, `stat()`, connecting, accepting, and removing its 
 A child TestSuite connects to a name the suite listens on and writes through a socket
 passed to it. `useChannelReceive` in [testsuite.cpp](../apps/testsuite/testsuite.cpp)
 covers the kernel's partial reads underneath.
+
+`useOpening` ([opening.cpp](../apps/testsuite/opening.cpp)) installs an application with a socket in
+`/dev` and checks that only the application itself listens, and only on its own name, who may
+connect, the name the listener is told, and that the socket's name goes with its listener.

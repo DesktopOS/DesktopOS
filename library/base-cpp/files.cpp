@@ -4603,7 +4603,9 @@ int Files::bindLocal(LocalSocket &socket, const sockaddr *address, socklen_t len
   }
 }
 
-// Gives the file system holding the name one end of a new channel, which connections come down.
+// Gives the file system holding the name one end of a new channel, which connections come down. A
+// name in /dev instead names a service, which this opens as itself, so the service knows who
+// listens, and connections come down its channel (services/local-sockets.md#application-sockets).
 int Files::listenLocal(LocalSocket &socket, int backlog) {
   (void)backlog;
   if (socket.listening()) {
@@ -4633,11 +4635,30 @@ int Files::listenLocal(LocalSocket &socket, int backlog) {
   request.setType(schemaType(socket.type()));
   request.handles.listener = std::move(pair.second);
 
-  switch (request.send().wait().status()) {
+  auto answer = request.send().wait();
+  auto status = answer.status();
+  auto listener = std::move(pair.first);
+  if ((status == SystemCallError::kSuccess) && answer.results().hasService() &&
+      (answer.results().getService().size() > 0)) {
+    auto opened =
+        base::openService(answer.results().getService().cStr(), answer.results().getFacet().cStr());
+    status = opened.status();
+    if (opened.ok()) {
+      listener = opened.handles.service.take();
+    }
+  }
+
+  switch (status) {
   case SystemCallError::kSuccess:
-    return socket.listenOn(std::move(pair.first), ChannelRights::kAll);
+    return socket.listenOn(std::move(listener), ChannelRights::kAll);
   case SystemCallError::kExists:
     return EADDRINUSE;
+  case SystemCallError::kAccessDenied:
+    return EACCES;
+
+  // A type of socket the name's file system does not take.
+  case SystemCallError::kNoCall:
+    return EOPNOTSUPP;
 
   // The name was removed or replaced since bind() made it.
   case SystemCallError::kNotFound:
@@ -4694,7 +4715,9 @@ int Files::connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t 
       auto opened = base::openService(answer.results().getService().cStr(),
                                       answer.results().getFacet().cStr());
       if (!opened.ok()) {
-        return (opened.status() == SystemCallError::kAccessDenied) ? EACCES : ECONNREFUSED;
+        return (opened.status() == SystemCallError::kAccessDenied) ? EACCES
+               : (opened.status() == SystemCallError::kNotReady)   ? EAGAIN
+                                                                   : ECONNREFUSED;
       }
       return socket.attach(opened.handles.service.take(), ChannelRights::kAll, std::move(given));
     }
@@ -5574,12 +5597,13 @@ int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length
   if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
     base::Channel connection;
     ChannelRights rights;
-    if (auto error = local->accept(connection, rights)) {
+    std::string program;
+    if (auto error = local->accept(connection, rights, program)) {
       return error;
     }
 
     auto connected = std::make_shared<LocalSocket>(local->type());
-    (void)connected->attach(std::move(connection), rights, {});
+    (void)connected->attach(std::move(connection), rights, {}, std::move(program));
     if (address && length) {
       (void)connected->name(true, address, *length, length);
     }
