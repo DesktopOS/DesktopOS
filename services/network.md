@@ -243,8 +243,8 @@ echoes, fragmented datagrams and 4 MiB each way over TCP, on IPv4 and IPv6, then
 also a DNS server in its tunnel, for [names](#names-in-tunnels) in its domains and then for every name,
 and the suite checks which names it is asked about and by whom. It also provides tunnels itself to check refused configurations, packets a provider may not send, a full ring
 and malformed ones. The drop of a packet that arrives for a tunnel's address on another interface is not
-tested. Last it installs the copy as a [provider](#providers), approved ahead, turns it on, has it fail,
-and turns it off.
+tested. Last it installs the copy as a [provider](#providers), approved ahead, turns it on, checks what
+`providers` says of it, has it fail, and turns it off.
 
 An idle tunnel costs other traffic nothing that could be measured. On 2026-12-08, on aarch64 QEMU with
 HVF, a temporary test in the suite alternated eight runs of three seconds with no tunnel and eight with
@@ -295,7 +295,8 @@ catalog](../user-include/applications/catalog.h) lists the providers (`Catalog::
 section it cannot use.
 
 The setting `system.network`'s `tunnels` names the providers to run, each by its program's path, such as
-`/User/Apps/Example/Example`. The service ([providers.cpp](network/providers.cpp)) follows it:
+`/User/Apps/Example/Example`. Settings' [VPN page](../apps/settings/README.md#vpn) turns each on and off
+there. The service ([providers.cpp](network/providers.cpp)) follows it:
 
 - **Starting.** It asks the Open service for each, through `Open.tunnel`, which only a caller given
   `open:tunnel` may call and only this service declares. The provider is
@@ -314,11 +315,19 @@ The setting `system.network`'s `tunnels` names the providers to run, each by its
   none from then on ([the sequence](power.md#the-sequence)).
 - **If this service fails**, its providers' tunnels go with it. As it starts again it asks for each
   provider anew, and the Open service ends one still running first.
+- **How each is doing** is `Network.providers` ([network.capnp](network/network.capnp)): starting,
+  running, or why it is not, and whether a tunnel of its has an interface. It waits for a change as
+  `configuration` does, on the same generation.
+- **Signing in.** A provider whose network asks a person to sign in says at which page, with
+  `TunnelProvider::signIn` on its tunnel, and says so again with no page once that is done. The page is
+  part of what `providers` answers, until the tunnel closes. Nothing opens it by itself. The VPN page
+  shows a button that does, and the Open service then has the person's browser show it. Whoever signs
+  in there decides which network this machine joins, so `providers` needs the scope
+  `network:providers`, which only the system's manifests can grant, and of the system's programs only
+  Settings, besides the test suite, has it.
 
 **Limitations.**
 
-- Nothing in the Settings window turns a provider on. `settings set system.network.tunnels
-  '["/User/Apps/Example/Example"]'` in a Terminal does.
 - A provider that has started is not checked on: one that runs without opening a tunnel is left running.
 
 ## Sockets
@@ -570,7 +579,9 @@ its manifest declares ([declared use](../library/loader.md#declared-use)):
 | Anywhere else: the internet | `network:internet` |
 
 `network` with no scope reaches only this machine, and reads the configuration, counters and time,
-which is all PosixFs and Stats need. Full access carries both scopes
+which is all PosixFs and Stats need. Two more scopes are not about destinations: `network:tunnel` lets a
+program [provide a tunnel](#tunnels), and `network:providers` see how the [providers](#providers) are
+doing. Full access carries both scopes
 ([bounded launches](../library/loader.md#bounded-launches)), so a program without a manifest
 started from a terminal with full access reaches everything, as it would on another system.
 

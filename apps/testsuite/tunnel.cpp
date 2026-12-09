@@ -866,6 +866,27 @@ bool reflects() {
   return arrived;
 }
 
+// How the provider whose program is `path` is doing, and where it asks a person to sign in, in
+// words; empty for one the settings do not name.
+std::string provided(const std::string &path) {
+  Service service;
+  auto request = service.client.providersRequest();
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return "refused";
+  }
+  for (auto provider : answer.results().getProviders()) {
+    if (path == provider.getPath().cStr()) {
+      auto state = provider.getState();
+      return std::string((state == ::Network::ProviderState::RUNNING)   ? "running"
+                         : (state == ::Network::ProviderState::MISSING) ? "missing"
+                                                                        : "other") +
+             (provider.getConnected() ? " connected " : " ") + provider.getSignIn().cStr();
+    }
+  }
+  return "";
+}
+
 // An installed provider: started once the settings name it, with what its manifest says and what
 // was approved of it, started again when it fails, and ended once they do not.
 void installed() {
@@ -873,6 +894,7 @@ void installed() {
   const std::string bundle = "/User/Apps/TunnelProbe";
   const std::string program = bundle + "/TunnelProbe";
   const std::string manifest = bundle + "/Manifest.json";
+  const std::string absent = "/User/Apps/AbsentProbe/AbsentProbe";
   auto contents = [](const std::string &path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -903,6 +925,7 @@ void installed() {
   auto turn = [&](bool on) {
     settings::Value::Array named;
     named.emplace_back(program);
+    named.emplace_back(absent);
     return store &&
            (on ? store->set("tunnels", settings::Value(std::move(named)), error)
                : store->reset("tunnels", error)) &&
@@ -911,6 +934,10 @@ void installed() {
   if (check(ready, "the provider could not be installed") &&
       check(turn(true), "the provider could not be turned on")) {
     if (check(waitUntil(20, reflects), "a provider turned on did not start")) {
+      check(provided(program) == "running connected https://tunnel.test/sign-in",
+            "a running provider was reported as \"" + provided(program) + "\"");
+      check(waitUntil(5, [&] { return provided(absent) == "missing "; }),
+            "a provider that is not installed was reported as \"" + provided(absent) + "\"");
       // It fails, and only another can reflect what follows.
       auto remote = endpoint(kPeer, 9);
       int sender = socket(AF_INET, SOCK_DGRAM, 0);
@@ -924,6 +951,8 @@ void installed() {
   check(turn(false), "the provider could not be turned off");
   check(waitUntil(10, [] { return sourceFor(kPeer) != kOwn; }),
         "a provider turned off did not end");
+  check(provided(program).empty(),
+        "a provider turned off was reported as \"" + provided(program) + "\"");
 
   // Starting one is the network service's to ask for.
   auto opened = base::openService("open");

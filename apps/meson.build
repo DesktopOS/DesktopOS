@@ -398,6 +398,7 @@ program_schemas += {
     'volume',
     'block',
     'window',
+    'network',
   ],
   'TestSuite': [
     'testservice',
@@ -1221,6 +1222,7 @@ program_sources += {
     'settings/mice.cpp',
     'settings/media.cpp',
     'settings/defaults.cpp',
+    'settings/vpn.cpp',
   ),
 }
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
@@ -1235,6 +1237,7 @@ program_schemas += {
     'window',
     'lock',
     'vfs',
+    'network',
   ],
 }
 program_extra_flags += {'Settings': skia_public_flags}

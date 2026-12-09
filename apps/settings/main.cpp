@@ -5,6 +5,7 @@
 #include "media.h"
 #include "mice.h"
 #include "privacy.h"
+#include "vpn.h"
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
 
@@ -210,36 +211,40 @@ int run(int argc, char **argv) {
   if (!openRegistry(registry)) {
     return 1;
   }
-  // The About, Privacy, Encryption, Display, Mouse, Media Extensions and Default Apps pages, listed
-  // with the domains; settings:about, settings:privacy, settings:encryption, settings:displays,
-  // settings:mouse, settings:media and settings:defaults open on them.
+  // The About, Privacy, Encryption, Display, Mouse, VPN, Media Extensions and Default Apps pages,
+  // listed with the domains; settings:about, settings:privacy, settings:encryption,
+  // settings:displays, settings:mouse, settings:vpn, settings:media and settings:defaults open on
+  // them.
   AboutPage about(executor);
   PrivacyPage privacy(executor);
   EncryptionPage encryption(executor);
   DisplaysPage displays(executor);
   MousePage mouse(executor);
+  VpnPage vpn(executor);
   MediaPage media;
   DefaultsPage defaults;
-  FormWindow application(executor, std::move(registry),
-                         {.name = "Settings",
-                          .smoke = smoke,
-                          .domain = std::move(domain),
-                          .pages = {about.page(), privacy.page(), encryption.page(),
-                                    displays.page(), mouse.page(), media.page(), defaults.page()},
-                          .applications = [] {
-                            applications::Catalog catalog;
-                            catalog.read();
-                            std::vector<Form::Choice> choices;
-                            for (const auto &handler : catalog.handlers()) {
-                              choices.push_back({handler.name, handler.application()});
-                            }
-                            return choices;
-                          }});
+  FormWindow application(
+      executor, std::move(registry),
+      {.name = "Settings",
+       .smoke = smoke,
+       .domain = std::move(domain),
+       .pages = {about.page(), privacy.page(), encryption.page(), displays.page(), mouse.page(),
+                 vpn.page(), media.page(), defaults.page()},
+       .applications = [] {
+         applications::Catalog catalog;
+         catalog.read();
+         std::vector<Form::Choice> choices;
+         for (const auto &handler : catalog.handlers()) {
+           choices.push_back({handler.name, handler.application()});
+         }
+         return choices;
+       }});
   about.attach(application.host);
   privacy.attach(application.host);
   encryption.attach(application.host);
   displays.attach(application.host);
   mouse.attach(application.host);
+  vpn.attach(application.host);
   media.attach(application.host);
   defaults.attach(application.host);
   executor.spawn(application.start());
@@ -257,6 +262,7 @@ int run(int argc, char **argv) {
   open::leave();
   privacy.stop();
   encryption.stop();
+  vpn.stop();
   application.stop();
   executor.drain();
   application.close();

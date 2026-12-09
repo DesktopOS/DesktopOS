@@ -4,7 +4,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # The network service, reached by opening "network". Holding a channel is the authority to use the
 # network as far as the caller's scopes reach: `internet` and `local`, and loopback within its
-# sandbox. A third scope, `tunnel`, lets the caller provide one. See services/network.md#reach.
+# sandbox. The scope `tunnel` lets the caller provide one, and `providers` see how those that do are
+# doing. See services/network.md#reach.
 interface Network {
   # Addresses are always this union, never an integer, so IPv6 needs no new methods.
   struct Address {
@@ -132,8 +133,8 @@ interface Network {
   # order, about a name in no tunnel's domain. `searchDomains` are the search domains in which those
   # servers are asked too. The two are what a resolver with one list of servers can use. The routes
   # are not in the order they are tried (services/network.md#routing).
-  # Generations start at 1; 0 reads now. A matching generation waits for a change. One outstanding
-  # wait per connection.
+  # Generations start at 1; 0 reads now. A matching generation waits for a change, to this or to what
+  # `providers` answers. One outstanding wait per connection.
   configuration @0 (since :UInt64)
     -> (generation :UInt64, interfaces :List(Interface), routes :List(Route),
         dnsServers :List(DnsServer), searchDomains :List(Text));
@@ -220,6 +221,37 @@ interface Network {
   tunnel @8 ()
     -> (tunnel :UInt32 $Rpc.handle(channel) $Rpc.speaks("Tunnel"),
         pages :UInt32 $Rpc.handle(pageset), event :UInt32 $Rpc.handle(event));
+
+  # How a tunnel provider that the settings name is doing.
+  enum ProviderState {
+    # Not running yet: the person may have its review sheet to answer, or it failed and is about to be
+    # started again.
+    starting @0;
+    running @1;
+    # It ended without failing. This and the states after it last until the settings change.
+    ended @2;
+    # The person declined it, or its use of `network:tunnel`.
+    declined @3;
+    # No tunnel provider is installed there.
+    missing @4;
+    # It failed too often to be started again.
+    failed @5;
+  }
+
+  struct Provider {
+    # Its program's path, as the settings name it.
+    path @0 :Text;
+    state @1 :ProviderState;
+    # Whether a tunnel of its has an interface.
+    connected @2 :Bool;
+    # The page where a person signs in to its network, while it asks for that (Tunnel.signIn).
+    signIn @3 :Text;
+  }
+
+  # The tunnel providers that system.network's `tunnels` names, in no particular order
+  # (services/network.md#providers). Generations are `configuration`'s, and so is the wait, of which a
+  # connection has one for both. kAccessDenied without the `providers` scope.
+  providers @9 (since :UInt64) -> (generation :UInt64, providers :List(Provider));
 }
 
 # One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves
@@ -299,4 +331,10 @@ interface Tunnel {
   configure @0 (mtu :UInt32, addresses :List(Network.Address), routes :List(Prefix),
                 dnsServers :List(Network.Address), dnsDomains :List(Text), searchDomains :List(Text))
     -> (name :Text, index :UInt32);
+
+  # Says that a person has to sign in to the tunnel's network, and at which page, or with no URL that
+  # none has to. The system shows it with the provider and opens it when the person asks; nothing is
+  # opened by itself. Fails with EINVAL for anything but an http or https URL in printable ASCII, of at
+  # most 4096 characters (open::Intent::kMaximumUrl).
+  signIn @1 (url :Text) -> ();
 }

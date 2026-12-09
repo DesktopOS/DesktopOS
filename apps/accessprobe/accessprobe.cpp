@@ -37,6 +37,8 @@
 #include <mutex>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <network.capnp.h>
+#include <network.rpc.h>
 #include <network/tunnel.h>
 #include <open.rpc.h>
 #include <open/instance.h>
@@ -1357,6 +1359,20 @@ std::vector<uint8_t> answerQuery(std::span<const uint8_t> query, std::vector<std
   return reply;
 }
 
+// Whether the network service refuses to say how the providers are doing, which only Settings and
+// the suite may ask.
+bool providersRefused() {
+  using namespace desktop;
+  auto opened = base::openService("network");
+  if (!opened.ok()) {
+    return false;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Network::kInterfaceId);
+  rpc::Network::Client client(transport);
+  auto request = client.providersRequest();
+  return request.send().wait().status() == SystemCallError::kAccessDenied;
+}
+
 // Provides a tunnel whose far end is this machine: each packet goes back with its source and
 // destination addresses exchanged, which leaves every checksum right. A connection to an address in
 // the tunnel then arrives at the same port of the tunnel's own address, from the address it was
@@ -1370,8 +1386,8 @@ std::vector<uint8_t> answerQuery(std::span<const uint8_t> query, std::vector<std
 // names that server has been asked about since, separated by commas; and `lookup <name>`, with what
 // getaddrinfo returns when this program, a provider, looks a name up. The server is answerQuery.
 //
-// With `alone` it takes no lines and runs until it is ended, or fails when an IPv4 datagram for
-// port 9 is sent into the tunnel.
+// With `alone` it takes no lines, asks the person to sign in, and runs until it is ended, or fails
+// when an IPv4 datagram for port 9 is sent into the tunnel.
 int probeTunnel(const std::string &addresses, const std::string &routes, bool alone) {
   using namespace desktop;
   std::vector<network::Prefix> own;
@@ -1388,6 +1404,12 @@ int probeTunnel(const std::string &addresses, const std::string &routes, bool al
     return (error == EACCES) ? kRefused : kFailed;
   }
   if (tunnel.configure(configuration)) {
+    return kFailed;
+  }
+  // Where a person signs in, which only the system may read back.
+  if (alone && ((tunnel.signIn("file:///User") != EINVAL) ||
+                (tunnel.signIn("https://tunnel.test/a b") != EINVAL) ||
+                tunnel.signIn("https://tunnel.test/sign-in") || !providersRefused())) {
     return kFailed;
   }
 

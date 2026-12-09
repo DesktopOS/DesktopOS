@@ -356,33 +356,53 @@ private:
 // services/network.md#reach.
 class NetworkService : public rpc::Network::Service {
 public:
-  NetworkService(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Sockets &sockets,
-                 Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
-                 Socket::Payer payer)
-      : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), sockets_(sockets),
-        resolver_(resolver), clock_(clock), reach_(std::move(reach)), payer_(std::move(payer)) {}
+  NetworkService(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Providers &providers,
+                 Sockets &sockets, Resolver &resolver, Clock &clock,
+                 std::shared_ptr<const Reach> reach, Socket::Payer payer)
+      : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), providers_(providers),
+        sockets_(sockets), resolver_(resolver), clock_(clock), reach_(std::move(reach)),
+        payer_(std::move(payer)) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
-    auto since = context.params().getSince();
-    if (since == stack_.generation() && !ended) {
-      if (waiting_) {
-        context.fail(SystemCallError::kNotReady);
-        co_return;
-      }
-
-      waiting_ = true;
-      while (!ended && since == stack_.generation()) {
-        co_await stack_.changes();
-      }
-      waiting_ = false;
-    }
-
-    if (ended) {
-      context.fail(SystemCallError::kCanceled);
+    auto status = co_await another(context.params().getSince());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
     describe(context.results());
+    context.reply();
+  }
+
+  base::rpc::Handled providers(ProvidersContext context) override {
+    if (!reach_->providers) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto status = co_await another(context.params().getSince());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    auto named = providers_.all();
+    context.results().setGeneration(stack_.generation());
+    auto list = context.results().initProviders(static_cast<unsigned>(named.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setPath(named[index].path);
+      list[index].setState(named[index].state);
+      for (const auto &tunnel : tunnels_.all()) {
+        if (tunnel->provider().application != named[index].path) {
+          continue;
+        }
+        if (tunnel->added()) {
+          list[index].setConnected(true);
+        }
+        if (!tunnel->signInPage().empty()) {
+          list[index].setSignIn(tunnel->signInPage());
+        }
+      }
+    }
     context.reply();
   }
 
@@ -591,6 +611,22 @@ public:
   bool ended = false;
 
 private:
+  // Waits while the configuration is the one `since` numbers.
+  base::Async<SystemCallError> another(uint64_t since) {
+    if (since == stack_.generation() && !ended) {
+      if (waiting_) {
+        co_return SystemCallError::kNotReady;
+      }
+
+      waiting_ = true;
+      while (!ended && since == stack_.generation()) {
+        co_await stack_.changes();
+      }
+      waiting_ = false;
+    }
+    co_return ended ? SystemCallError::kCanceled : SystemCallError::kSuccess;
+  }
+
   Asker asker() const { return {reach_->internet, reach_->local, providesTunnel(*reach_)}; }
 
   void refuseLookup(const char *what) {
@@ -790,6 +826,7 @@ private:
   Stack &stack_;
   Interfaces &interfaces_;
   Tunnels &tunnels_;
+  Providers &providers_;
   Sockets &sockets_;
   Resolver &resolver_;
   Clock &clock_;
@@ -862,10 +899,10 @@ base::Task followNetwork(Stack &stack, Clock &clock) {
 
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Sockets &sockets,
-                         Resolver &resolver, Clock &clock)
-      : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), sockets_(sockets),
-        resolver_(resolver), clock_(clock) {}
+  ProviderImplementation(Stack &stack, Interfaces &interfaces, Tunnels &tunnels,
+                         Providers &providers, Sockets &sockets, Resolver &resolver, Clock &clock)
+      : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), providers_(providers),
+        sockets_(sockets), resolver_(resolver), clock_(clock) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     // Callers that have gone, with no call still being answered.
@@ -883,11 +920,12 @@ public:
       reach->internet = reach->internet || (scope == "internet");
       reach->local = reach->local || (scope == "local");
       reach->tunnel = reach->tunnel || (scope == "tunnel");
+      reach->providers = reach->providers || (scope == "providers");
     }
 
     base::Process payer = context.paramHandles.payer.take();
     auto caller = std::make_unique<Caller>(
-        stack_, interfaces_, tunnels_, sockets_, resolver_, clock_, std::move(reach),
+        stack_, interfaces_, tunnels_, providers_, sockets_, resolver_, clock_, std::move(reach),
         payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr);
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), context.paramHandles.client.take(), caller->service);
@@ -901,10 +939,10 @@ public:
 
 private:
   struct Caller {
-    Caller(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Sockets &sockets,
-           Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
+    Caller(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Providers &providers,
+           Sockets &sockets, Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
            Socket::Payer payer)
-        : service(stack, interfaces, tunnels, sockets, resolver, clock, std::move(reach),
+        : service(stack, interfaces, tunnels, providers, sockets, resolver, clock, std::move(reach),
                   std::move(payer)) {}
     NetworkService service;
     std::unique_ptr<rpc::Network::Server> server;
@@ -913,6 +951,7 @@ private:
   Stack &stack_;
   Interfaces &interfaces_;
   Tunnels &tunnels_;
+  Providers &providers_;
   Sockets &sockets_;
   Resolver &resolver_;
   Clock &clock_;
@@ -945,13 +984,14 @@ int main(int, char *[], char *[]) {
         stack, [&] { return network::NameServers{interfaces.dnsServers(), tunnels.names()}; });
     network::Clock clock(stack, resolver);
     network::TimeSettings timeSettings(executor, clock);
-    network::ProviderImplementation provided(stack, interfaces, tunnels, sockets, resolver, clock);
+    network::Providers providers(stack);
+    network::ProviderImplementation provided(stack, interfaces, tunnels, providers, sockets,
+                                             resolver, clock);
     rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(interfaces.follow());
     executor.spawn(clock.run());
     executor.spawn(network::followNetwork(stack, clock));
-    network::Providers providers(executor);
 
     executor.run();
   } catch (const std::exception &thrown) {

@@ -28,6 +28,8 @@ struct Reach {
   bool local = false;
   // `network:tunnel`, which lets it provide one.
   bool tunnel = false;
+  // `network:providers`, which lets it see how the programs that provide tunnels are doing.
+  bool providers = false;
   // Which running program it is, or zero for the Loader's own connections: every connection a
   // program makes has the same one, and no other program's has.
   uint64_t session = 0;

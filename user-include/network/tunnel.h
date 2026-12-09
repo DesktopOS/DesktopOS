@@ -134,6 +134,11 @@ public:
   // Nothing changes on failure.
   int configure(const TunnelConfiguration &configuration);
 
+  // Says that a person has to sign in to the tunnel's network, and at which page, or with an empty
+  // URL that none has to. The system shows it with the provider and opens it when the person asks.
+  // EINVAL for anything but an http or https URL in printable ASCII, of at most 4096 characters.
+  int signIn(const std::string &url);
+
   // Takes the tunnel away, as destroying this does, while other threads may be using it. One that
   // waits to receive or send then fails with ENETDOWN, as does a later wait.
   void close();

@@ -22,7 +22,10 @@
 #include <lwip/prot/ip4.h>
 #include <lwip/prot/ip6.h>
 #include <new>
+#include <open/intent.h>
 #include <optional>
+#include <string_view>
+#include <utility>
 
 namespace desktop::network {
 namespace {
@@ -502,6 +505,26 @@ bool Tunnel::allowed(pbuf *packet) const {
   return route && (route->tunnel == this) && !isNearby(lwipAddress(source));
 }
 
+base::rpc::Handled Tunnel::signIn(SignInContext context) {
+  std::string page = context.params().getUrl().cStr();
+  std::string_view host = page;
+  auto web = page.starts_with("https://") || page.starts_with("http://");
+  if (web) {
+    host.remove_prefix(host.find("//") + 2);
+  }
+  auto plain = std::ranges::all_of(page, [](char each) { return (each > ' ') && (each < 0x7f); });
+  if (!page.empty() &&
+      (!web || host.empty() || !plain || (page.size() > open::Intent::kMaximumUrl))) {
+    context.fail(errorOf(EINVAL));
+    co_return;
+  }
+
+  if (std::exchange(signInPage_, page) != page) {
+    stack_.changed();
+  }
+  context.reply();
+}
+
 void Tunnel::remove() {
   if (!added_) {
     return;
@@ -526,6 +549,9 @@ void Tunnel::ended(void *state) { static_cast<Tunnel *>(state)->close(); }
 void Tunnel::close() {
   providerGone_ = true;
   remove();
+  if (!std::exchange(signInPage_, {}).empty()) {
+    stack_.changed();
+  }
   finish();
 }
 

@@ -64,7 +64,11 @@ public:
   // What its provider says of names, or null when that is nothing or there is no interface.
   const std::shared_ptr<const TunnelNames> &names() const { return names_; }
 
+  // The page where a person signs in to its network, empty when its provider asks for no one to.
+  const std::string &signInPage() const { return signInPage_; }
+
   base::rpc::Handled configure(ConfigureContext context) override;
+  base::rpc::Handled signIn(SignInContext context) override;
 
 private:
   static void ended(void *state);
@@ -116,6 +120,7 @@ private:
   std::string name_;
   Interface::Counters counters_;
   std::shared_ptr<const TunnelNames> names_;
+  std::string signInPage_;
 
   // A packet has been put in the outgoing ring this turn, and one refused since TCP was last told
   // to try again.

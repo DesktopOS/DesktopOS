@@ -18,8 +18,9 @@ and builds one control per leaf key using the
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
 [About](#about), [Privacy](#privacy), [Encryption](#encryption), [Display](#display),
-[Mouse](#mouse), [Media Extensions](#media-extensions) and [Default Apps](#default-apps) pages,
-the last four in place of the domains they stand in for.
+[Mouse](#mouse), [VPN](#vpn), [Media Extensions](#media-extensions) and
+[Default Apps](#default-apps) pages, of which Display, Mouse, Media Extensions and Default Apps
+stand in for domains that are then not listed.
 Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
@@ -308,6 +309,21 @@ path, and are disabled while a conversion goes on. The other volumes are listed 
 `decrypt` and `rekey` convert them, under their own passwords. Settings holds `lock` for it, which
 any program may open. What each button does is its tooltip, and the status bar says what was not
 done.
+
+## VPN
+
+The VPN page is listed with the domains, but is not one ([vpn.cpp](vpn.cpp)).
+`Settings --domain vpn`, or a `settings:vpn` intent, opens on it. It lists each
+[tunnel provider](../../services/network.md#providers) installed in `/User/Apps`, as the application
+catalog does, by its name and its program's path, with an On checkbox, which writes
+`system.network`'s `tunnels` at once, as the Privacy page acts. The network service starts or ends the
+provider when the setting changes.
+
+Under the checkbox is how the provider is doing, which follows `Network.providers` while Settings runs:
+whether it is connected, or why it is not running. One that asks the person to sign in has a Sign In
+button, which opens its page in the browser, and the button's tooltip is the page's address. Settings
+has the scope `network:providers` for these only when it is opened as itself, as the launcher does.
+Started from a shell, with no window open already, it turns providers on and off and shows neither.
 
 ## Media Extensions
 

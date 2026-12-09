@@ -20,6 +20,7 @@
     "network:internet",
     "network:local",
     "network:tunnel",
+    "network:providers",
     "keys:ssh",
     "keys:password",
     "keys:ntlm",

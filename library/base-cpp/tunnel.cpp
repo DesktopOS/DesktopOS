@@ -167,6 +167,18 @@ int TunnelProvider::configure(const TunnelConfiguration &configuration) {
   return 0;
 }
 
+int TunnelProvider::signIn(const std::string &url) {
+  auto &state = *state_;
+  std::lock_guard held(state.configuring);
+  if (!state.client) {
+    return ENOTCONN;
+  }
+  auto request = state.client->signInRequest();
+  request.setUrl(url.c_str());
+  auto told = request.send().wait();
+  return told.ok() ? 0 : errnoOf(told.status(), *state.transport);
+}
+
 void TunnelProvider::close() {
   auto &state = *state_;
   std::lock_guard held(state.configuring);

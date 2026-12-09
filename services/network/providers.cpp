@@ -20,13 +20,15 @@
 
 namespace desktop::network {
 namespace {
+using State = ::Network::ProviderState;
+
 // How long a provider that is turned off has to end, so that it can take leave of its network.
 constexpr auto kGrace = std::chrono::seconds(5);
 
 std::chrono::nanoseconds now() { return std::chrono::steady_clock::now().time_since_epoch(); }
 } // namespace
 
-Providers::Providers(base::Executor &executor) : executor_(executor) {
+Providers::Providers(Stack &stack) : stack_(stack), executor_(stack.executor()) {
   settings::Diagnostic error;
   settings_ = settings::domain::open({}, "system.network", error);
   if (!settings_) {
@@ -39,6 +41,22 @@ Providers::Providers(base::Executor &executor) : executor_(executor) {
       std::make_unique<settings::Watcher>(executor_, *settings_, settings::Roots{},
                                           "system.network", [](const settings::Diagnostic &) {});
   apply();
+}
+
+std::vector<Providers::Status> Providers::all() const {
+  std::vector<Status> named;
+  for (const auto &provider : providers_) {
+    if (provider->wanted) {
+      named.push_back({provider->path, provider->state});
+    }
+  }
+  return named;
+}
+
+void Providers::note(Provider &provider, State state) {
+  if (std::exchange(provider.state, state) != state) {
+    stack_.changed();
+  }
 }
 
 void Providers::apply() {
@@ -75,17 +93,21 @@ void Providers::apply() {
     }
     if (!(*found)->running) {
       (*found)->running = true;
+      (*found)->state = State::STARTING;
       executor_.spawn(run(*found));
     }
   }
+  stack_.changed();
 }
 
 base::Task Providers::run(std::shared_ptr<Provider> provider) {
   const auto *path = provider->path.c_str();
   loader::Failures failures;
   while (provider->wanted) {
+    note(*provider, State::STARTING);
     auto status = co_await start(*provider);
     if (status == SystemCallError::kSuccess) {
+      note(*provider, State::RUNNING);
       base::logInfo("%s was started, to provide tunnels.", path);
       if (!provider->wanted) {
         executor_.spawn(end(provider));
@@ -104,8 +126,10 @@ base::Task Providers::run(std::shared_ptr<Provider> provider) {
         base::logInfo("%s has ended. It is started again when the network settings change or the "
                       "machine starts.",
                       path);
+        note(*provider, State::ENDED);
         break;
       }
+      note(*provider, State::STARTING);
       base::logWarning("%s ended with %#lx.", path, code);
     } else if (status == SystemCallError::kNotReady) {
       // The machine is stopping.
@@ -118,6 +142,7 @@ base::Task Providers::run(std::shared_ptr<Provider> provider) {
           (status == SystemCallError::kNotFound)   ? "no tunnel provider is installed there"
           : (status == SystemCallError::kCanceled) ? "it was declined on its review sheet"
                                                    : "its use of network:tunnel was not approved");
+      note(*provider, (status == SystemCallError::kNotFound) ? State::MISSING : State::DECLINED);
       break;
     } else {
       base::logWarning("%s could not be started (%ld).", path, static_cast<long>(status));
@@ -127,6 +152,7 @@ base::Task Providers::run(std::shared_ptr<Provider> provider) {
       base::logError("%s has failed too often and is not started again until the network settings "
                      "change or the machine starts.",
                      path);
+      note(*provider, State::FAILED);
       break;
     }
     provider->delay.setAfter(failures.delay());
