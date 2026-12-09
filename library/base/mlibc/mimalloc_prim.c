@@ -1,6 +1,6 @@
 #include <abi-bits/errno.h>
 #include <mimalloc.h>
-#include <mimalloc/prim.h>
+#include <mimalloc/prim/prim.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -22,11 +22,12 @@ void _mi_prim_mem_init(mi_os_mem_config_t *config) {
   config->page_size = kPageSize;
   config->large_page_size = 0;
   config->alloc_granularity = kPageSize;
-  config->physical_memory_in_kib = 0;
   config->virtual_address_bits = 48;
   config->has_overcommit = true;
   config->has_partial_free = true;
   config->has_virtual_reserve = false;
+  config->has_reset = true;
+  config->has_aligned_alloc = false;
   config->has_transparent_huge_pages = false;
   mi_option_disable(mi_option_allow_large_os_pages);
 
@@ -98,9 +99,9 @@ int _mi_prim_commit(void *address, size_t size, bool *is_zero) {
 }
 
 // A decommitted range stays allocated and reads as zero when next touched, as MADV_DONTNEED leaves
-// it in upstream's Unix primitives, so it needs no recommitting. Purges reset instead (above), so
+// it in upstream's Unix primitives, so it needs no recommitting. Purges reset instead (below), so
 // this frees only what mimalloc decommits itself, such as the start of an over-allocation it
-// aligned.
+// aligned, and what it resets eagerly, such as the tail of a large block shrunk in place.
 int _mi_prim_decommit(void *address, size_t size, bool *needs_recommit) {
   *needs_recommit = false;
   return (int)__desktop_mimalloc_decommit((uintptr_t)address, size);
@@ -109,24 +110,30 @@ int _mi_prim_decommit(void *address, size_t size, bool *needs_recommit) {
 // A purge: the range is lazily freed, as MADV_FREE does in upstream's Unix primitives. Its pages
 // stay mapped with their contents until the system needs them, when it takes them before anything
 // else, and a page written before then is the process's again. See "Lazily freed memory" in
-// kernel/memory/memory.md.
-int _mi_prim_reset(void *address, size_t size) {
+// kernel/memory/memory.md. The first write to a lazily freed page takes it back, and a page the
+// system took meanwhile reads as zero, which mimalloc does not rely on after a reset. An eager
+// reset gives the pages back at once, as a decommit does.
+int _mi_prim_reset(void *address, size_t size, bool eager) {
+  if (eager) {
+    return (int)__desktop_mimalloc_decommit((uintptr_t)address, size);
+  }
   return (int)__desktop_mimalloc_lazy_free((uintptr_t)address, size);
 }
 
-// Nothing to do: the first write to a lazily freed page takes it back, and a page the system took
-// meanwhile reads as zero, which mimalloc does not rely on after a reset.
-int _mi_prim_reuse(void *address, size_t size) {
+int _mi_prim_guard(void *address, size_t size, bool set_guard, bool is_committed) {
   (void)address;
   (void)size;
-  return 0;
+  (void)set_guard;
+  (void)is_committed;
+  return ENOSYS;
 }
 
-int _mi_prim_guard(void *address, size_t size, bool set, bool is_committed) {
+// Only secure mode asks for protection, to seal mimalloc's process data read-only, and this build
+// leaves it off (MI_SECURE in library/base/meson.build).
+int _mi_prim_protect(void *address, size_t size, mi_protect_t protect) {
   (void)address;
   (void)size;
-  (void)set;
-  (void)is_committed;
+  (void)protect;
   return ENOSYS;
 }
 
@@ -161,6 +168,12 @@ int _mi_prim_getenv(const char *name,
   return 0;
 }
 
+bool _mi_prim_env_visit(mi_env_visit_fun *visit, void *arg) {
+  (void)visit;
+  (void)arg;
+  return false;
+}
+
 bool _mi_prim_random_buf(void *buffer, size_t length) {
   (void)buffer;
   (void)length;
@@ -169,7 +182,9 @@ bool _mi_prim_random_buf(void *buffer, size_t length) {
 
 void _mi_prim_thread_init_auto_done(void) {}
 void _mi_prim_thread_done_auto_done(void) {}
-void _mi_prim_thread_associate_default_theap(mi_theap_t *theap) { (void)theap; }
+void _mi_prim_thread_associate_default_theap(mi_ptr_signed(mi_theap_t) theap) { (void)theap; }
+
+void _mi_prim_thread_init(void) {}
 
 bool _mi_prim_thread_is_in_threadpool(void) { return false; }
 
