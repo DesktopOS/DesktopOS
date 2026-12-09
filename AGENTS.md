@@ -7,6 +7,16 @@
 - Don't explain why something changed from the way it used to be.
 - Fix existing comments when you encounter any that are out of date or need improvement.
 
+## UI text
+- This covers what a person reads from first-party software: labels, tooltips, settings titles and descriptions, dialogs, status and error messages, and command-line help and output. Logs are for developers and are not covered.
+- Use the fewest words that are still clear. A label names its control. Add a tooltip or description only when it says something the label does not, and keep it to one sentence or a fragment.
+- Say what something does, not how it is implemented or why it was designed that way.
+- Keep what the reader acts on and cannot infer: units, ranges, defaults, formats, an example value, a shortcut, when a change takes effect, and what is lost or exposed.
+- The reader is a power user. Technical terms and detail are fine where they are the point, in conventional words (computer, password, boot partition) and not coined ones. Do not name source paths, identifiers or internal mechanisms.
+- End a sentence when the statement is made. Do not append a clause that justifies or elaborates: "x, for y", "x, so y", "x, which y", "as y does", "rather than y". A fact worth keeping gets its own sentence.
+- An error says what failed, then what to do if there is something to do: "Could not save the file: the volume is full." Use the usual wording for usual cases: "Wrong password.", "The passwords do not match.", "This cannot be undone."
+- Command-line help is a synopsis, then one line per command or option as an imperative fragment ("list the mounted shares"), with defaults in parentheses.
+
 ## Commits
 - Commit changes to master once you're done.
 - Write a description to accompany the commit.
