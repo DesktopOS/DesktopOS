@@ -1489,7 +1489,7 @@ sdk_inputs += [base_dynamic_library, compiler_rt_library]
 # pkg-config. Every library has a package of its own name requiring the libraries its headers use.
 # base-cpp names nothing to link, since every program links it already.
 sdk_command += '--package=base-cpp='
-sdk_command += ['--package-version=libpng=1.6.59', '--package-version=zlib=1.3.2']
+sdk_command += ['--package-version=libpng=1.6.59', '--package-version=zlib=1.4']
 
 sdk_command += ['--package-version=libjpeg=' + libjpeg_version, '--package-version=libturbojpeg=' + libjpeg_version]
 

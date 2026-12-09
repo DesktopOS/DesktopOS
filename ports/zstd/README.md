@@ -1,7 +1,7 @@
 # zstd
 
-DesktopOS builds the unmodified [zstd source](../../external/zstd), pinned to release 1.5.7
-(`f8745da6ff1ad1e7bab384bd1f9d742439278e99`), into `/Desktop/Libraries/libzstd.so` in test and
+DesktopOS builds the unmodified [zstd source](../../external/zstd), pinned to release 1.6.0
+(`f51e6be603b4a801bff221f18929e93bd8d0eff5`), into `/Desktop/Libraries/libzstd.so` in test and
 production system images. It uses mlibc in `libbase.so` and loads from the system volume.
 
 [The port build](meson.build) compiles the sources upstream's own Meson build names: the

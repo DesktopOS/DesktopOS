@@ -3,7 +3,7 @@
 # logging. Upstream's build probes the compiler and the C library; the answers are written down
 # here instead. See README.md.
 dav1d_root = src_root / 'external' / 'dav1d'
-dav1d_version = '1.5.4'
+dav1d_version = '1.5.5'
 
 dav1d_configuration = configuration_data()
 dav1d_configuration.set10('CONFIG_8BPC', true)
@@ -147,6 +147,7 @@ if arch == 'aarch64'
     '../../external/dav1d/src/arm/64/ipred16.S',
     '../../external/dav1d/src/arm/64/itx.S',
     '../../external/dav1d/src/arm/64/itx16.S',
+    '../../external/dav1d/src/arm/64/lf_mask.S',
     '../../external/dav1d/src/arm/64/loopfilter.S',
     '../../external/dav1d/src/arm/64/loopfilter16.S',
     '../../external/dav1d/src/arm/64/looprestoration.S',
@@ -201,6 +202,7 @@ else
     '../../external/dav1d/src/x86/itx_avx2.asm',
     '../../external/dav1d/src/x86/itx_avx512.asm',
     '../../external/dav1d/src/x86/itx_sse.asm',
+    '../../external/dav1d/src/x86/lf_mask.asm',
     '../../external/dav1d/src/x86/loopfilter16_avx2.asm',
     '../../external/dav1d/src/x86/loopfilter16_avx512.asm',
     '../../external/dav1d/src/x86/loopfilter16_sse.asm',

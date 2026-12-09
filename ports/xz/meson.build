@@ -5,7 +5,7 @@
 # by probing. Threads are POSIX threads. With HAVE_VISIBILITY its API keeps default visibility and the
 # rest is hidden. See README.md.
 xz_root = src_root / 'external' / 'xz'
-xz_version = '5.8.4'
+xz_version = '5.8.5'
 xz_include = ['-I' + xz_root / 'src' / 'liblzma' / 'api']
 xz_filters = ['LZMA1', 'LZMA2', 'X86', 'POWERPC', 'IA64', 'ARM', 'ARMTHUMB', 'ARM64', 'SPARC', 'RISCV', 'DELTA']
 xz_flags = []

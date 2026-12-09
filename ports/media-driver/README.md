@@ -1,7 +1,7 @@
 # Intel's media driver
 
 DesktopOS builds [Intel's media driver](../../external/media-driver) (iHD), the VA-API driver
-for Intel GPUs, at release 26.4.3 (`intel-media-26.4.3`), and [gmmlib](../../external/gmmlib), the
+for Intel GPUs, at release 26.4.4 (`intel-media-26.4.4`), and [gmmlib](../../external/gmmlib), the
 library it lays out surfaces with, at release 22.10.2 (`intel-gmmlib-22.10.2`). They
 are built for x86-64 into `/Desktop/Libraries/iHD_drv_video.so` and
 `/Desktop/Libraries/libigdgmm.so.12` in test and production system images.

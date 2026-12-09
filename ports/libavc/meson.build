@@ -5,7 +5,7 @@
 # 32-bit ARM function selector, which a static library can carry unlinked but a shared one cannot.
 # library/media-proposal.md plans what decodes with it. See README.md.
 libavc_root = src_root / 'external' / 'libavc'
-libavc_version = '1.9.0'
+libavc_version = '1.10.0'
 libavc_include = ['-I' + libavc_root / 'decoder', '-I' + libavc_root / 'common']
 libavc_flags = user_flags + user_include + libavc_include + [
   '-I' + libavc_root / 'common' / 'mvc',

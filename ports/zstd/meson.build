@@ -2,7 +2,7 @@
 # compressor, the decompressor and the dictionary builder, with multithreaded compression and
 # without the legacy format decoders. See README.md.
 zstd_root = src_root / 'external' / 'zstd'
-zstd_version = '1.5.7'
+zstd_version = '1.6.0'
 zstd_include = ['-I' + zstd_root / 'lib']
 zstd_sources = files(
   '../../external/zstd/lib/common/entropy_common.c',

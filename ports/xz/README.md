@@ -1,7 +1,7 @@
 # xz (liblzma)
 
 DesktopOS builds liblzma from the unmodified [XZ Utils source](../../external/xz), pinned to release
-5.8.4 (`d3e650e63c110e830fd5391e7f8b45df0b91d3da`), into `/Desktop/Libraries/liblzma.so` in test and
+5.8.5 (`80e7533bc96c65e7918d5ba09bb46c2d2d9e7c77`), into `/Desktop/Libraries/liblzma.so` in test and
 production system images: the LZMA and LZMA2 compressors and the `.xz`, `.lzma` and `.lz` formats.
 [libarchive](../libarchive/README.md) reads `.tar.xz` and 7-Zip's LZMA with it. It uses mlibc in
 `libbase.so` and loads from the system volume. The `xz` command and the other tools are not built.

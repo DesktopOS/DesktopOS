@@ -1,7 +1,7 @@
 # dav1d
 
-DesktopOS builds the unmodified [dav1d source](../../external/dav1d), pinned to release 1.5.4
-(`54706fc6bc0cdecab7e9593974a4039cc038fca7`), into `/Desktop/Libraries/libdav1d.so` in test and
+DesktopOS builds the unmodified [dav1d source](../../external/dav1d), pinned to release 1.5.5
+(`0218c8dd014e7aafe0e96c62a8fcb32eb67b5ac7`), into `/Desktop/Libraries/libdav1d.so` in test and
 production system images. It is an AV1 decoder; [libavif](../libavif/README.md) decodes AVIF
 images with it. It uses mlibc in `libbase.so` and loads from the system volume.
 
