@@ -35,6 +35,7 @@
 #include <filesystem/view.h>
 #include <iterator>
 #include <loader.rpc.h>
+#include <map>
 #include <memory>
 #include <open.rpc.h>
 #include <open/instance.h>
@@ -72,6 +73,10 @@ constexpr const char *kEntriesScope = "entries";
 // The scope of `open` that lets a caller have a person choose a folder for another application, as
 // the Privacy page's Add Folder does. See services/open.md#chosen-folders.
 constexpr const char *kFoldersScope = "folders";
+
+// The scope of `open` that lets a caller start tunnel providers, which only the network service
+// holds. See services/network.md#providers.
+constexpr const char *kTunnelScope = "tunnel";
 
 // Where the system's applications are, each named by its catalog name.
 constexpr std::string_view kSystemApplications = "/Desktop/Apps/";
@@ -284,8 +289,12 @@ struct Asked {
   bool retried = false;
 
   // Whether an application declaring a single instance that is running is given this rather than
-  // started again, as every opening but a command line's is (services/open.md#single-instances).
+  // started again, as every opening but a command line's or a tunnel provider's is
+  // (services/open.md#single-instances).
   bool instance = true;
+
+  // Whether it runs with no window and no Terminal (Loader.launch's `background`).
+  bool background = false;
 };
 
 // Opens programs through the Loader, for every caller.
@@ -935,6 +944,7 @@ public:
     // A program that opens no windows runs in a Terminal, as a person starting it expects, unless
     // it has openings to take, which a Terminal could not pass on.
     request.setTerminal(opening.terminal && opening.intent.empty() && !single);
+    request.setBackground(opening.background);
     if (!opening.intent.empty()) {
       auto grants = request.initGrants(static_cast<unsigned>(opening.intent.files.size()));
       for (unsigned index = 0; index < grants.size(); ++index) {
@@ -1012,6 +1022,40 @@ public:
     (void)co_await allowActivation(application.empty() ? opening.name : application, session,
                                    opening.requester);
     status = SystemCallError::kSuccess;
+    co_return process;
+  }
+
+  // The tunnel provider installed at `path`, or null, from the catalog as it is now.
+  const applications::TunnelProvider *tunnelProvider(const std::string &path) {
+    refresh();
+    auto found = std::ranges::find_if(catalog_.tunnels(), [&](const auto &provider) {
+      return filesystem::sameName(provider.path, path);
+    });
+    return (found == catalog_.tunnels().end()) ? nullptr : &*found;
+  }
+
+  // Starts a tunnel provider, once any this started before has ended, and returns its process, or
+  // an invalid process with `status` saying why not.
+  base::Async<base::Process> openTunnel(Asked opening, SystemCallError &status) {
+    auto path = opening.name;
+    if (auto earlier = tunnels_.extract(path)) {
+      long code = 0;
+      if (!earlier.mapped().tryExitCode(&code)) {
+        base::logInfo("%s is ended, to be started again.", path.c_str());
+        (void)base::processTerminate(earlier.mapped().handle(),
+                                     signalledExitCode(kSignalNumberKill));
+        (void)co_await base::Awaitable(executor_, earlier.mapped().handle());
+      }
+    }
+    auto process = co_await open(std::move(opening), status);
+    if (process.valid()) {
+      try {
+        tunnels_.insert_or_assign(
+            path, process.duplicate(ProcessRights::kObserve | ProcessRights::kTerminate));
+      } catch (const std::exception &thrown) {
+        base::logWarning("%s could not be kept hold of: %s.", path.c_str(), thrown.what());
+      }
+    }
     co_return process;
   }
 
@@ -1253,6 +1297,10 @@ private:
 
   base::Executor &executor_;
   applications::Catalog catalog_;
+
+  // The tunnel providers started, each by its program's path, running or not.
+  std::map<std::string, base::Process> tunnels_;
+
   bool typesRead_ = false;
   std::string registry_;
   applications::Types types_;
@@ -1311,10 +1359,10 @@ bool checkIntent(const Intent &intent) {
 class Connection final : public rpc::Open::Service {
 public:
   Connection(Broker &broker, uint64_t session, std::string application, bool kept, bool mayCommand,
-             bool mayGive, bool mayFolders, bool mayEntries)
+             bool mayGive, bool mayFolders, bool mayEntries, bool mayTunnel)
       : broker_(broker), session_(session), application_(std::move(application)), kept_(kept),
         mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders),
-        mayEntries_(mayEntries) {}
+        mayEntries_(mayEntries), mayTunnel_(mayTunnel) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -2257,6 +2305,47 @@ public:
     co_return;
   }
 
+  base::rpc::Handled tunnel(TunnelContext context) override {
+    std::string path = context.params().getPath().cStr();
+    if (!mayTunnel_) {
+      base::logWarning("%s asked to start a tunnel provider without open:tunnel.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    const auto *provider = broker_.tunnelProvider(path);
+    if (!provider) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    Asked opening;
+    opening.name = provider->path;
+    opening.arguments.push_back(provider->program);
+    opening.arguments.insert(opening.arguments.end(), provider->arguments.begin(),
+                             provider->arguments.end());
+    opening.terminal = false;
+    opening.instance = false;
+    opening.background = true;
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    if (!opening.approval || !std::ranges::contains(opening.approval->uses, loader::kTunnelUse)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto process = co_await broker_.openTunnel(std::move(opening), status);
+    if (!process.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    reply(context, process, ProcessRights::kAttention | ProcessRights::kTerminate);
+    co_return;
+  }
+
   // The caller's connection has ended: any dialog it is waiting on is closed.
   void ended() {
     ended_ = true;
@@ -2335,8 +2424,8 @@ private:
     co_return SystemCallError::kSuccess;
   }
 
-  // Replies with what waiting for the process and reading its exit code need, and no more; or,
-  // for an opening given to a running instance, with nothing but that.
+  // Replies with what waiting for the process and reading its exit code need, and no more but the
+  // rights a method adds; or, for an opening given to a running instance, with nothing but that.
   template <typename Context>
   static void reply(Context &context, const base::Process &process, bool delivered) {
     if (delivered) {
@@ -2347,10 +2436,12 @@ private:
     reply(context, process);
   }
 
-  template <typename Context> static void reply(Context &context, const base::Process &process) {
+  template <typename Context>
+  static void reply(Context &context, const base::Process &process,
+                    ProcessRights added = ProcessRights::kNone) {
     try {
       context.handles.process =
-          process.duplicate(ProcessRights::kObserve | ProcessRights::kTransfer);
+          process.duplicate(ProcessRights::kObserve | ProcessRights::kTransfer | added);
     } catch (const std::exception &thrown) {
       context.fail(base::errorOf(thrown));
       return;
@@ -2368,6 +2459,7 @@ private:
   const bool mayGive_;
   const bool mayFolders_;
   const bool mayEntries_;
+  const bool mayTunnel_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -2382,18 +2474,20 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayCommand = false, mayGive = false, mayFolders = false, mayEntries = false;
+    auto mayCommand = false, mayGive = false, mayFolders = false, mayEntries = false,
+         mayTunnel = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
       mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
       mayFolders = mayFolders || (std::string_view(scope.cStr()) == kFoldersScope);
       mayEntries = mayEntries || (std::string_view(scope.cStr()) == kEntriesScope);
+      mayTunnel = mayTunnel || (std::string_view(scope.cStr()) == kTunnelScope);
     }
 
     Caller caller;
     caller.connection = std::make_unique<Connection>(
         broker_, context.params().getSession(), context.params().getApplication().cStr(),
-        context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries);
+        context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries, mayTunnel);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

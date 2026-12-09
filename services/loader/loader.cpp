@@ -714,6 +714,10 @@ struct Session {
   // reaches it only if not. See Loader.widen.
   bool ownView = false;
 
+  // Whether it runs with no window and no Terminal, as Loader.launch's `background` asks, so that
+  // endPrograms asks it to end, which nothing else does.
+  bool background = false;
+
   Launched launched;
 
   // The server reading the loader's end of the service registry channel, which it owns: requests
@@ -831,6 +835,9 @@ struct StartOptions {
 
   // Whether it sees something other than what its launcher sees: Session::ownView.
   bool ownView = false;
+
+  // Whether it runs with no window and no Terminal: Session::background.
+  bool background = false;
 
   // For an opened installed application, what a person approved of its declaration, which narrows
   // it. See security.md#the-review-sheet.
@@ -1700,6 +1707,7 @@ public:
       }
       session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
       session->ownView = options.ownView;
+      session->background = options.background;
       session->essential = grants.essential;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
@@ -2563,6 +2571,7 @@ public:
 
       options.opened = true;
       options.ownView = true;
+      options.background = context.params().getBackground();
       options.ceiling.reset();
       environment = initialEnvironment_;
 
@@ -2577,7 +2586,8 @@ public:
         options.approval = std::move(approved);
       }
     } else if (!options.grants.empty() || context.params().getApproval().getGiven() ||
-               context.params().hasKept() || context.params().hasRelated()) {
+               context.params().hasKept() || context.params().hasRelated() ||
+               context.params().getBackground()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     } else if (auto granting = context.params().getGrantor()) {
@@ -2610,6 +2620,15 @@ public:
     // cannot ask for one.
     if (options.terminal && (options.restriction || starter->authority.restricted)) {
       context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (options.background && options.terminal) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    if (options.background && endingApps_) {
+      context.fail(desktop::SystemCallError::kNotReady);
       co_return;
     }
 
@@ -2929,6 +2948,8 @@ public:
       keep.emplace_back(name.cStr());
     }
 
+    endingApps_ = endingApps_ || !services;
+
     // Identifiers rather than pointers, since everything below suspends and a session can be
     // collected meanwhile. Each is looked up again on every use.
     std::vector<uint64_t> targets;
@@ -2949,6 +2970,11 @@ public:
       targets.push_back(session->id);
       if (session->id != initiator) {
         graceTargets.push_back(session->id);
+      }
+
+      // It may have ended already, with its reaper yet to notice.
+      if (session->background && session->launched.process.valid()) {
+        (void)desktop::base::attentionPost(session->launched.process.handle(), kSignalTerminate);
       }
     }
 
@@ -4426,6 +4452,10 @@ private:
 
   // Set once an essential service has ended, after which nothing is started again.
   bool restarting_ = false;
+
+  // Whether the machine has begun to stop, as Power has asked for every app to end. It stays set if
+  // the machine then fails to, since the apps have ended either way.
+  bool endingApps_ = false;
 
   // Never reused, so a connection's ID refers either to the session it was opened from or to
   // nothing.

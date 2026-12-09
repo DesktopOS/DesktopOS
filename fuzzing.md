@@ -187,11 +187,11 @@ has a byte changed.
 The suite's `fuzzServices` ([fuzzing.cpp](apps/testsuite/fuzzing.cpp)) installs the fuzzer as the
 bundle `/User/Apps/Fuzzer`, answers its review sheet in advance, and opens it through Open. It
 declares windows, audio, network, stats, open, keys and devices:gpu, besides the baseline logger,
-vfs, loader and time. Uses a person must approve (network:internet, network:local, wireless and
-devices:hid) are left out, so nothing it sends leaves the machine. It calls each of those services and every
-channel a result returns that says what it speaks: the Directory and File of Vfs, FileLocks, the
-compositor's Window, the network's Socket, and a GPU's context and resources. It keeps up to 48
-channels, a returned one giving way to a newer one.
+vfs, loader and time. Uses a person must approve (network:internet, network:local, network:tunnel,
+wireless and devices:hid) are left out, so nothing it sends leaves the machine. It calls each of
+those services and every channel a result returns that says what it speaks: the Directory and File
+of Vfs, FileLocks, the compositor's Window, the network's Socket, and a GPU's context and resources.
+It keeps up to 48 channels, a returned one giving way to a newer one.
 
 ### Seeds and what fails a run
 

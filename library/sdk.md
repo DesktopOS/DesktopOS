@@ -151,6 +151,10 @@ builds for another system. These are environment variables, so the caller's othe
 apply. See [Go](../toolchain/README.md#go) for
 the port and what it does not do.
 
+A Go package reaches the system's C++ interfaces through cgo, with C++ files of its own behind a C
+header, `#cgo CXXFLAGS: -std=c++23` and `#cgo pkg-config:` with the [packages](#pkg-config) they use.
+The Tailscale port's `net/desktopnet` does so for [tunnels](../services/network.md#tunnels).
+
 `desktop-go` refuses to run when Go has been rebuilt since the SDK was exported. `DESKTOP_GO_ROOT`
 names another Go tree to run instead, for work on the port itself.
 

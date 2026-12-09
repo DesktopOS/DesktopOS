@@ -1353,6 +1353,7 @@ program_sources += {
     'network/reach.cpp',
     'network/routes.cpp',
     'network/tunnel.cpp',
+    'network/providers.cpp',
     'network/acknowledgments.cpp',
   ),
 }
@@ -1361,7 +1362,7 @@ program_libraries += {'Network': ['settings']}
 program_extra_c_flags += {'Network': lwip_include}
 program_extra_flags += {'Network': lwip_include}
 program_schemas += {
-  'Network': ['network', 'ethernet', 'device', 'service_registry', 'logger'],
+  'Network': ['network', 'ethernet', 'device', 'service_registry', 'logger', 'open'],
 }
 service_programs += ['Network']
 package_manifests += files('network/network.json')

@@ -121,6 +121,10 @@ public:
   // Nothing changes on failure.
   int configure(const TunnelConfiguration &configuration);
 
+  // Takes the tunnel away, as destroying this does, while other threads may be using it. One that
+  // waits to receive or send then fails with ENETDOWN, as does a later wait.
+  void close();
+
   // The interface's name, such as "tunnel/0", and its index (if_nametoindex), as of the last
   // configuration; empty and zero while there is none.
   const std::string &name() const;
@@ -128,7 +132,9 @@ public:
 
   // Takes the oldest packet this machine has sent into the tunnel, an IP packet without any link
   // header, waiting for one until `deadline`. ETIMEDOUT when none came, EMSGSIZE when it did not
-  // fit, which drops it. `packet` need never be larger than the MTU.
+  // fit, which drops it. `packet` need never be larger than the MTU. A zero deadline takes a packet
+  // that is there already and asks the kernel nothing when there is none, for a provider that takes
+  // several at once.
   int receive(std::span<uint8_t> packet, size_t &length, base::Deadline deadline = base::kForever);
 
   // Gives this machine a packet that came through the tunnel, waiting for room until `deadline`.

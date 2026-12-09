@@ -136,6 +136,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `network` | none | reaching this machine within the program's sandbox, and reading the configuration; see [Reach](../services/network.md#reach) |
 | `network` | `local` | reaching the local network, and being reached from it |
 | `network` | `internet` | reaching the internet, and looking names up |
+| `network` | `tunnel` | providing a [tunnel](../services/network.md#tunnels), which carries other programs' traffic |
 | `logger` | `levels` | `Logger.setLevel` and `clearLevel`; see [services/output.md](../services/output.md#changing-levels-while-running) |
 | `logger` | `read` | `Logger.read`, the kernel's log |
 | `loader` | `end` | `Loader.endPrograms` |
@@ -147,6 +148,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
 | `windows` | `automate` | listing the windows and reaching their controls; see [automation](automation/README.md) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
+| `open` | `tunnel` | starting installed [tunnel providers](../services/network.md#providers), which only the network service declares |
 | `policy` | `open` | asking what an installed application may have, which may show its review sheet, and keeping the files chosen for one in a file dialog; see [services/policy.md](../services/policy.md) |
 | `policy` | `keys` | asking whether a confined program may use one of the person's keys, which may show the key sheet; see [services/policy.md](../services/policy.md#keys) |
 | `policy` | `manage` | listing what applications were approved and given, and taking it back, as the Settings window's Privacy page does |
@@ -311,6 +313,10 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   file dialog just now, may be written even where they are the home directory's dot entries
   ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
   names the files it sees has none of them chosen.
+- **Background.** The launch's `background` is for a program the system runs with no window and no
+  Terminal, such as a [tunnel provider](../services/network.md#providers). Nothing closes a window of
+  its as the machine stops, so `Loader.endPrograms` asks it to terminate itself, and once that has been
+  called a background launch fails with `kNotReady`, so nothing starts such a program again then.
 - **Seeing.** `Loader.sees` answers whether a running program sees the whole of each of some files,
   and may change those it marks to write (`view::within`), as the Open service asks for the
   compositor before a window offers files cut, copied or dragged
@@ -715,9 +721,9 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 - **Manifest.** `Manifest.json` declares what the bundle's program uses (see
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
   `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files`,
-  `application` and `media`, which makes the bundle a [media extension](media/extensions.md), may
-  appear. `uses` may name only what [a bundle may use](#what-a-bundle-may-use),
-  and `files` may not be `"all"`, nor name a folder that a
+  `application`, `media`, which makes the bundle a [media extension](media/extensions.md), and `tunnel`,
+  which makes it a [tunnel provider](../services/network.md#providers), may appear. `uses` may name
+  only what [a bundle may use](#what-a-bundle-may-use), and `files` may not be `"all"`, nor name a folder that a
   [Choose Folder dialog](../services/open.md#chosen-folders) refuses: one holding applications'
   data, `/User/State`, or within it, or `/Volumes`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
@@ -765,6 +771,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `bluetooth.passkeys` | Given: the advertisements of phones offering passkeys, which only the program that showed the phone a QR code can read, and nothing else Bluetooth carries ([passkeys from a phone](../drivers/bluetooth.md#passkeys-from-a-phone)) |
 | `network:internet`, `network:local` | Asked |
+| `network:tunnel` | Asked: providing a [tunnel](../services/network.md#tunnels), as a VPN client does, which sees everything routed to it |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |
 

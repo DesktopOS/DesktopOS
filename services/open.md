@@ -41,6 +41,14 @@ launcher's Run row, and the test suite. A bundle cannot declare `open:command`. 
 the program's process, which can wait for it and read its exit code, except where an opening was
 given to a running instance: then `delivered` is set and there is no process.
 
+`Open.tunnel` starts an installed [tunnel provider](network.md#providers), as the network service asks for
+each one a person has turned on: as the application it is, after the same review, with the arguments its
+manifest's `tunnel` section gives, and in the [background](../library/loader.md#opened-programs). It fails
+with `kAccessDenied` when the person did not approve `network:tunnel`. Only a caller given `open:tunnel`
+may ask, which only the network service declares and no bundle may, and it is answered with a process it
+can also ask to stop and end. The service keeps each provider's process, and ends one still running
+before it starts it again.
+
 ## Intents
 
 An intent is what an opened program is given to act on: a URL, files, each with where in it to

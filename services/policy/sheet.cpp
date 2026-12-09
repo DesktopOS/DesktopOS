@@ -43,6 +43,10 @@ Meaning meaningOfUse(const std::string &entry) {
        {"See and change your Wi-Fi networks",
         "It can join, leave and forget networks and turn Wi-Fi off and on. The networks nearby "
         "can tell where you are."}},
+      {"network:tunnel",
+       {"Route this computer's traffic, as a VPN does",
+        "It chooses which networks go through it, which can be all of them, and what your programs "
+        "send there passes through it."}},
       {"devices:hid",
        {"Use game controllers and other input devices",
         "Such as security keys, and keyboards' and mice's own settings. It cannot see what you "

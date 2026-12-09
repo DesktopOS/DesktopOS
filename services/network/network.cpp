@@ -9,6 +9,7 @@
 #include "addresses.h"
 #include "clock.h"
 #include "interface.h"
+#include "providers.h"
 #include "resolver.h"
 #include "socket.h"
 #include "stack.h"
@@ -922,6 +923,7 @@ int main(int, char *[], char *[]) {
     executor.spawn(interfaces.follow());
     executor.spawn(clock.run());
     executor.spawn(network::followNetwork(stack, clock));
+    network::Providers providers(executor);
 
     executor.run();
   } catch (const std::exception &thrown) {

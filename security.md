@@ -229,7 +229,9 @@ scope is the system's, used by a program a person opens, and the
 Internet access is a grant the user approves. Reaching the local network is a separate one, a
 `network:local` scope checked by the network service, through which every socket call already goes.
 **Built**: [Reach](services/network.md#reach) describes it, and an installed bundle's
-`network:internet` and `network:local` are on its [review sheet](#the-review-sheet).
+`network:internet` and `network:local` are on its [review sheet](#the-review-sheet). So is
+`network:tunnel`, which lets a VPN client carry other programs' traffic
+([tunnels](services/network.md#tunnels)).
 
 - **Addresses, not names.** The check applies at `connect`, `sendto` and each datagram, to the
   address, so DNS rebinding a public name to `192.168.1.1` gains nothing.

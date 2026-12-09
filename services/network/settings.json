@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Network",
-  "description": "Network interfaces and how each gets its addresses.",
+  "description": "Network interfaces, how each gets its addresses, and the tunnel providers that run.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -48,6 +48,14 @@
         }
       },
       "x-ui-entry-noun": "interface"
+    },
+    "tunnels": {
+      "type": "array",
+      "title": "Tunnels",
+      "description": "The tunnel providers, such as VPN clients, to run, each by its program's path in /User/Apps.",
+      "items": {"type": "string"},
+      "default": [],
+      "x-ui-hidden": true
     }
   }
 }

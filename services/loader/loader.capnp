@@ -88,6 +88,11 @@ interface Loader {
   # left out otherwise, rather than refusing the launch. kInvalid without `open` or for a malformed
   # grant. See services/open.md#related-files.
   #
+  # `background`, with `open`, is for a program the system runs with no window and no Terminal,
+  # which nothing else would ask to end: endPrograms asks it to terminate (kSignalTerminate) before
+  # it waits. kNotReady once the machine has begun to stop, so that whatever keeps such a program
+  # running does not start it again then. kInvalid without `open`, or with `terminal`.
+  #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
   # it. The C library asks for its own process's level when that is below normal. Starting a
@@ -121,7 +126,8 @@ interface Loader {
              approval    :Approval,
              asker       :UInt64,
              kept        :List(FileGrant),
-             related     :List(FileGrant))
+             related     :List(FileGrant),
+             background  :Bool)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);
@@ -149,7 +155,7 @@ interface Loader {
   #
   # Each session in scope except `initiator` is given up to `graceMilliseconds` to exit, on the
   # assumption that it has already been asked to (for example, by the compositor's advisory close
-  # for windowed programs). The initiator is a Power caller that declared `readyToStop`; its
+  # for windowed programs). One launched with `background` is asked here. The initiator is a Power caller that declared `readyToStop`; its
   # stop request waits for failure and it cannot finish that call on success. Anything left is
   # terminated, followed by a short settle so the memory is released before the reply. `keep`
   # lists programs, by manifest program name, that are left alone. The caller is never ended by its

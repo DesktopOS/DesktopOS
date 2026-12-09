@@ -105,6 +105,9 @@
 //   AccessProbe tunnel <address,...> <prefix,...>
 //                                provides a tunnel with those addresses and routes, and reflects
 //                                what is sent into it: see probeTunnel
+//   AccessProbe provide <address,...> <prefix,...>
+//                                the same as an installed provider runs, with no one to talk to,
+//                                until it is ended or is sent a datagram for port 9, which fails it
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe placement        opens the test plugin and checks that its reference to a name
 //                                only TestSuite defines is null here, though TestSuite may have
@@ -1277,7 +1280,10 @@ std::string sourceFor(const std::string &address) {
 // Prints the interface's name on a line once it is there, then answers each line it is given with
 // one of its own, until there are no more: `source <address>`, with the address its own datagrams
 // to <address> leave from, and `routes <prefix,...>`, which changes the routes, with an errno.
-int probeTunnel(const std::string &addresses, const std::string &routes) {
+//
+// With `alone` it takes no lines and runs until it is ended, or fails when an IPv4 datagram for
+// port 9 is sent into the tunnel.
+int probeTunnel(const std::string &addresses, const std::string &routes, bool alone) {
   using namespace desktop;
   std::vector<network::Prefix> own;
   network::TunnelConfiguration configuration;
@@ -1305,6 +1311,10 @@ int probeTunnel(const std::string &addresses, const std::string &routes) {
         continue;
       }
       auto ipv6 = (packet[0] >> 4) == 6;
+      if (alone && (length >= 28) && (packet[0] == 0x45) && (packet[9] == IPPROTO_UDP) &&
+          (packet[22] == 0) && (packet[23] == 9)) {
+        _exit(kFailed);
+      }
       auto source = packet.begin() + (ipv6 ? 8 : 12);
       auto size = ipv6 ? 16 : 4;
       std::swap_ranges(source, source + size, source + size);
@@ -1314,6 +1324,9 @@ int probeTunnel(const std::string &addresses, const std::string &routes) {
 
   printf("%s\n", tunnel.name().c_str());
   fflush(stdout);
+  while (alone) {
+    pause();
+  }
   char line[4096];
   while (fgets(line, sizeof(line), stdin)) {
     std::string_view command = line;
@@ -1678,8 +1691,8 @@ int main(int argc, char *argv[], char *[]) {
       ((argc == 2) && !strcmp(argv[1], "pair"))) {
     return probeNetwork(argv[1], argc, argv);
   }
-  if ((argc == 4) && !strcmp(argv[1], "tunnel")) {
-    return probeTunnel(argv[2], argv[3]);
+  if ((argc == 4) && (!strcmp(argv[1], "tunnel") || !strcmp(argv[1], "provide"))) {
+    return probeTunnel(argv[2], argv[3], !strcmp(argv[1], "provide"));
   }
   if ((argc == 2) && (!strcmp(argv[1], "partition") || !strcmp(argv[1], "entries"))) {
     desktop::base::Executor executor;
@@ -1718,6 +1731,7 @@ int main(int argc, char *argv[], char *[]) {
             "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
             "reach|connect|send <address> <port> | "
             "listen <address> | pair | lookup <name> | tunnel <address,...> <prefix,...> | "
+            "provide <address,...> <prefix,...> | "
             "agent <key> | "
             "password <host> | keys wireless | secret <name> [<file>] | kill <id>|collected\n");
     return kFailed;

@@ -204,6 +204,21 @@ interface Open {
   # The entries this application keeps, in the order each was first kept, without their icons, and
   # with what each opens as it was kept. kAccessDenied as for keepEntry.
   entries @15 () -> (entries :List(KeptEntry));
+
+  # Starts the installed bundle whose program is at `path` as the tunnel provider its manifest's
+  # `tunnel` section declares, with that section's arguments, as the network service does for each
+  # one that is turned on (services/network.md#providers). It is opened as itself, as `application`
+  # opens one, reviewed first in the same way, with no window expected and no Terminal, so its
+  # output goes to the log. One an earlier call started that is still running is ended first, since
+  # whoever asks again has lost hold of it.
+  #
+  # The process handle can also ask the program to stop, through its attention object, and end it.
+  #
+  # kAccessDenied unless the caller was given `open:tunnel`, which only the network service
+  # declares, or when the person did not approve the program's use of `network:tunnel`; kNotFound
+  # for a path no installed tunnel provider has; kCanceled as for `application`; kNotReady once the
+  # machine has begun to stop.
+  tunnel @16 (path :Text) -> (process :UInt32 $Rpc.handle(process));
 }
 
 # A launch entry an application keeps for itself (Open.keepEntry). The bounds are

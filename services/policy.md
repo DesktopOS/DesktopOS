@@ -21,13 +21,12 @@ surface for one.
 
 An installed application, a bundle directly in `/User/Apps` (see
 [installed bundles](../library/loader.md#installed-bundles)), has some of what its manifest declares
-only as far as a person approved it: the internet, the local network, Wi-Fi, input devices and its
-folders. The
-rest, such as its windows, its sound, the GPU, file dialogs and `jit`, it has as declared, and
+only as far as a person approved it: the internet, the local network, carrying traffic as a VPN
+does, Wi-Fi, input devices and its folders. The rest, such as its windows, its sound, the GPU, file dialogs and `jit`, it has as declared, and
 the key sheet asks about each key at its first use; [what a bundle may use](../library/loader.md#what-a-bundle-may-use)
 says which is which and why. The first time the Open service opens one that declares anything a
-person is asked about, by `Open.application` or by a command line that names it, it asks
-`Policy.review` with the bundle's program path, and the service shows the application's review
+person is asked about, by `Open.application`, by `Open.tunnel` or by a command line that names it,
+it asks `Policy.review` with the bundle's program path, and the service shows the application's review
 sheet in the compositor's trusted window ([sheet.cpp](policy/sheet.cpp)):
 
 - **Who it says is asking.** "Open Doom?", by the bundle's name, with its program's path under it,

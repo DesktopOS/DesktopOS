@@ -205,6 +205,19 @@ struct Media {
   bool operator==(const Media &) const = default;
 };
 
+// A manifest's `tunnel` section: that the bundle provides a network tunnel, as a VPN client does,
+// and how the network service has it started (services/network.md#providers). As with `media`, the
+// Loader knows the key but never reads inside it; parseTunnel is for the application catalog.
+struct Tunnel {
+  // Whether there is such a section.
+  bool provided = false;
+
+  // Passed after the program's name, without expansion, within a launch entry's bounds.
+  std::vector<std::string> arguments;
+
+  bool operator==(const Tunnel &) const = default;
+};
+
 // Parses one manifest. False, with `error` set to the reason, if it is invalid.
 //
 // The text is a bounded payload, so boot archive entries and files mapped from the system volume
@@ -227,6 +240,15 @@ bool parseApplication(std::string_view text, Application &application, std::stri
 // an unknown key, a list that is not of strings, an empty, repeated or overlong name, or more than
 // Media::kMaximumClaims of either.
 bool parseMedia(std::string_view text, Media &media, std::string &error);
+
+// Parses one manifest's `tunnel` section into `tunnel`, which is left empty when the manifest has
+// none. False, with `error` set to the reason, if the text is not JSON or the section is invalid:
+// an unknown key, or arguments that a launch entry could not have.
+bool parseTunnel(std::string_view text, Tunnel &tunnel, std::string &error);
+
+// The `uses` entry that lets a program provide a tunnel, which a bundle with a `tunnel` section
+// needs. See services/network.md#tunnels.
+inline constexpr std::string_view kTunnelUse = "network:tunnel";
 
 // Whether an application declaring a single instance also declares `open`, which claiming the
 // instance takes (services/open.md#single-instances); false, with `error` saying so, otherwise.
@@ -500,7 +522,7 @@ enum class BundleUse : uint8_t {
 
   // An installed application has it only if a person approved it on its review sheet: what
   // reaches past the application and the computer's own programs, to the internet, the local
-  // network, the GPU or Wi-Fi.
+  // network, Wi-Fi, input devices or other programs' traffic.
   kAsked,
 };
 BundleUse bundleUse(std::string_view entry);

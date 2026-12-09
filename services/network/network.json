@@ -1,7 +1,7 @@
 {
   "program": "Network",
   "services": ["network"],
-  "uses": ["devices:ethernet"],
+  "uses": ["devices:ethernet", "open:tunnel"],
   "start": "boot",
   "system": ["clock"]
 }

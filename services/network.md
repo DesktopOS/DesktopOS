@@ -190,8 +190,10 @@ A tunnel is an interface whose other end is a program, its provider: what the ma
 tunnel's routes is the provider's to deliver, encrypted to a peer for a VPN, and what the provider
 gives back arrives as if from a network. A program provides one through `TunnelProvider` in
 [network/tunnel.h](../user-include/network/tunnel.h), which ships in the SDK, and needs the scope
-`network:tunnel`. Only programs of the system image can have that scope: no bundle may declare it, and
-full access does not carry it.
+`network:tunnel`. A bundle may declare it, and an installed one has it only once a person approves it on
+its [review sheet](policy.md#the-review-sheet), since a provider sees everything routed to it. Full
+access does not carry it, so nothing started from a terminal provides a tunnel.
+[Providers](#providers) describes how the service keeps an installed one running.
 
 - **Configuration.** The provider gives the tunnel an MTU, at most one address of each family, and
   routes, all replaced together by each `Tunnel.configure`. An address that stays the same keeps its
@@ -242,13 +244,60 @@ echoes, fragmented datagrams and 4 MiB each way over TCP, on IPv4 and IPv6, then
 [reach](#reach), the provider's own sockets, and that the tunnel ends with its provider. It also
 provides tunnels itself to check refused configurations, packets a provider may not send, a full ring
 and malformed ones. The drop of a packet that arrives for a tunnel's address on another interface is not
-tested.
+tested. Last it installs the copy as a [provider](#providers), approved ahead, turns it on, has it fail,
+and turns it off.
 
 An idle tunnel costs other traffic nothing that could be measured. On 2026-12-08, on aarch64 QEMU with
 HVF, a temporary test in the suite alternated eight runs of three seconds with no tunnel and eight with
 an idle one of 200 routes. TCP from the host averaged 3,657 and 3,661 Mb/s, to the host 2,116 and 2,107
 Mb/s, and over loopback 12.21 and 12.14 Gb/s. Runs without a tunnel differed among themselves by up to
 1%, 3% and 4%.
+
+### Providers
+
+An installed bundle is a tunnel provider when its `Manifest.json` has a `tunnel` section and declares
+`network:tunnel`:
+
+```json
+{
+  "program": "Example",
+  "uses": ["network:internet", "network:tunnel"],
+  "tunnel": {"arguments": ["run"]}
+}
+```
+
+`arguments`, which may be left out, are passed after the program's name, within a launch entry's bounds.
+As with `application`, a mistake in the section never fails a launch; `parseTunnel` in
+[manifest.h](loader/manifest.h) is strict, and the [application
+catalog](../user-include/applications/catalog.h) lists the providers (`Catalog::tunnels`) and reports a
+section it cannot use.
+
+The setting `system.network`'s `tunnels` names the providers to run, each by its program's path, such as
+`/User/Apps/Example/Example`. The service ([providers.cpp](network/providers.cpp)) follows it:
+
+- **Starting.** It asks the Open service for each, through `Open.tunnel`, which only a caller given
+  `open:tunnel` may call and only this service declares. The provider is
+  [opened](../library/loader.md#opened-programs) as itself, with its data directory and its secrets,
+  after its review sheet if a person has not answered it, with no Terminal, so what it prints goes to the
+  log. It then opens its tunnel as any program with the scope does. One named in the settings starts
+  with the machine, once the user volume is mounted.
+- **Ending on its own.** One that ends with a code other than zero is started again after a second, and
+  twice as long after each further failure. After five within a minute it is given up on
+  ([failures.h](loader/failures.h), the rule for services). One that ends with zero meant to and is left
+  ended, as is one that was declined, was not approved for `network:tunnel`, or is not installed. Any
+  change to the setting tries all of these again.
+- **Turning one off.** A provider no longer named is asked to terminate, which a Unix program sees as
+  `SIGTERM`, and ended if it has not within five seconds.
+- **Stopping the machine.** The Loader asks a provider to terminate as it ends the other apps, and starts
+  none from then on ([the sequence](power.md#the-sequence)).
+- **If this service fails**, its providers' tunnels go with it. As it starts again it asks for each
+  provider anew, and the Open service ends one still running first.
+
+**Limitations.**
+
+- Nothing in the Settings window turns a provider on. `settings set system.network.tunnels
+  '["/User/Apps/Example/Example"]'` in a Terminal does.
+- A provider that has started is not checked on: one that runs without opening a tunnel is left running.
 
 ## Sockets
 

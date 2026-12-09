@@ -164,6 +164,29 @@ void addExtension(const loader::Application &application, const loader::Media &m
   extensions.push_back(std::move(extension));
 }
 
+// A bundle's tunnel provider, if its manifest has a `tunnel` section and it declares the use that
+// providing one takes.
+void addTunnel(const loader::Application &application, const loader::Tunnel &tunnel,
+               const loader::Declaration &declaration, const std::string &path,
+               const std::string &bundle, std::vector<TunnelProvider> &tunnels,
+               std::vector<std::string> &problems) {
+  if (!tunnel.provided) {
+    return;
+  }
+  if (std::ranges::find(declaration.uses, loader::kTunnelUse) == declaration.uses.end()) {
+    problems.push_back(bundle + " provides a tunnel but does not declare " +
+                       std::string(loader::kTunnelUse) + ", which that takes.");
+    return;
+  }
+  tunnels.push_back({
+      .name = application.launch.empty() ? declaration.program : application.launch.front().name,
+      .program = declaration.program,
+      .path = path,
+      .bundle = bundle,
+      .arguments = tunnel.arguments,
+  });
+}
+
 // What the manifest of the bundle `name` in `directory` declares. False for one without a
 // manifest, which runs with the baseline and has no entries, and, adding to `problems`, for one
 // whose manifest could not be read or that the Loader would refuse, since it could not be started
@@ -171,7 +194,7 @@ void addExtension(const loader::Application &application, const loader::Media &m
 // many times as it is opened.
 bool readBundle(const std::string &directory, const std::string &name,
                 loader::Declaration &declaration, loader::Application &application,
-                loader::Media &media, std::vector<std::string> &problems) {
+                loader::Media &media, loader::Tunnel &tunnel, std::vector<std::string> &problems) {
   auto path = directory + '/' + std::string(kBundleManifest);
   std::string text;
   bool missing = false;
@@ -186,7 +209,7 @@ bool readBundle(const std::string &directory, const std::string &name,
   if (!loader::parseManifest(text, declaration, error) ||
       !loader::checkBundleDeclaration(declaration, name, error) ||
       !loader::parseApplication(text, application, error) ||
-      !loader::parseMedia(text, media, error)) {
+      !loader::parseMedia(text, media, error) || !loader::parseTunnel(text, tunnel, error)) {
     problems.push_back(path + " is not a bundle manifest: " + error + ".");
     return false;
   }
@@ -288,8 +311,10 @@ bool Catalog::readSingle(std::string_view application) {
     loader::Declaration declaration;
     loader::Application declared;
     loader::Media media;
+    loader::Tunnel tunnel;
     std::vector<std::string> problems;
-    return readBundle(directory, name, declaration, declared, media, problems) && declared.single;
+    return readBundle(directory, name, declaration, declared, media, tunnel, problems) &&
+           declared.single;
   }
 
   return named && std::ranges::any_of(systemSingle_, [&](const std::string &program) {
@@ -436,6 +461,7 @@ bool Catalog::read() {
   std::vector<Entry> entries;
   std::vector<Handler> handlers;
   std::vector<Extension> extensions;
+  std::vector<TunnelProvider> tunnels;
   std::vector<std::string> single;
   std::vector<std::string> problems = systemProblems_;
   std::vector<std::string> bundles;
@@ -463,13 +489,15 @@ bool Catalog::read() {
     loader::Declaration declaration;
     loader::Application application;
     loader::Media media;
-    if (!readBundle(directory, name, declaration, application, media, problems)) {
+    loader::Tunnel tunnel;
+    if (!readBundle(directory, name, declaration, application, media, tunnel, problems)) {
       continue;
     }
     installed.emplace(program, declaration.program);
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);
     addExtension(application, media, declaration.program, program, directory, extensions, problems);
+    addTunnel(application, tunnel, declaration, program, directory, tunnels, problems);
     if (application.single) {
       single.push_back(program);
     }
@@ -487,12 +515,14 @@ bool Catalog::read() {
   std::ranges::sort(directories);
 
   std::ranges::sort(extensions, {}, &Extension::path);
+  std::ranges::sort(tunnels, {}, &TunnelProvider::path);
 
   auto changed = (entries != entries_) || (handlers != handlers_) || (single != single_) ||
-                 (extensions != extensions_);
+                 (extensions != extensions_) || (tunnels != tunnels_);
   entries_ = std::move(entries);
   handlers_ = std::move(handlers);
   extensions_ = std::move(extensions);
+  tunnels_ = std::move(tunnels);
   single_ = std::move(single);
   problems_ = std::move(problems);
   bundles_ = std::move(bundles);

@@ -10,16 +10,22 @@
 #include <base/rpc/client.h>
 #include <base/vmar.h>
 #include <errno.h>
+#include <fstream>
+#include <functional>
 #include <ifaddrs.h>
+#include <iterator>
 #include <netinet/in.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <network/tunnel.h>
+#include <open.rpc.h>
 #include <poll.h>
+#include <settings/registry.h>
 #include <signal.h>
 #include <spawn.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -29,7 +35,8 @@
 // arrives, the machine's own subnets and a provider's own sockets stay out, and a tunnel ends with
 // its provider. Checked through a copy of AccessProbe that provides one and reflects what it is
 // given (probeTunnel), and through a tunnel the suite provides itself, for what a provider may not
-// do. See services/network.md#tunnels.
+// do. An installed provider is a copy of AccessProbe in /User/Apps, which the service has started
+// and keeps running. See services/network.md#tunnels.
 namespace desktop::tunnel_test {
 namespace {
 using namespace desktop::network;
@@ -529,6 +536,27 @@ void refusals() {
         "a tunnel without addresses kept its interface");
   check(!configured(1280, {kOwn6}, {}) && (addressesOf(tunnel.name()).size() == 1),
         "a tunnel's interface did not come back");
+
+  // Closed while a thread waits for a packet, which it then stops doing.
+  name = tunnel.name();
+  std::vector<uint8_t> taken(2000);
+  size_t length = 0;
+  while (!tunnel.receive(taken, length, base::Deadline{})) {
+  }
+  check(tunnel.receive(taken, length, base::Deadline{}) == ETIMEDOUT,
+        "a receive without waiting took a packet from an empty ring");
+  auto ended = 0;
+  std::thread waiting([&] {
+    do {
+      ended = tunnel.receive(taken, length, base::deadlineAfter(std::chrono::seconds(10)));
+    } while (!ended);
+  });
+  usleep(20'000);
+  tunnel.close();
+  waiting.join();
+  check((ended == ENETDOWN) && tunnel.name().empty(),
+        "closing a tunnel did not end a wait for its packets");
+  check(addressesOf(name).empty(), "a closed tunnel kept its interface");
 }
 
 uint16_t sum(const std::vector<uint8_t> &bytes, size_t start, size_t length) {
@@ -678,6 +706,112 @@ void malformed() {
             !(bits & kSignalPeerClosed),
         "a malformed ring ended the service");
 }
+
+bool waitUntil(int seconds, const std::function<bool()> &happened) {
+  for (int tries = 0; tries < seconds * 20; ++tries) {
+    if (happened()) {
+      return true;
+    }
+    usleep(50'000);
+  }
+  return happened();
+}
+
+// Whether a datagram into the tunnel at kOwn comes back soon.
+bool reflects() {
+  uint16_t port = 0;
+  int receiver = bound(kOwn, SOCK_DGRAM, port);
+  if (receiver < 0) {
+    return false;
+  }
+  auto remote = endpoint(kPeer, port);
+  int sender = socket(AF_INET, SOCK_DGRAM, 0);
+  auto arrived = (sendto(sender, "packet", 6, 0, remote.address(), remote.length) == 6) &&
+                 readable(receiver, 500);
+  close(sender);
+  close(receiver);
+  return arrived;
+}
+
+// An installed provider: started once the settings name it, with what its manifest says and what
+// was approved of it, started again when it fails, and ended once they do not.
+void installed() {
+  const std::string approvals = "/User/State/Policy/Approvals.json";
+  const std::string bundle = "/User/Apps/TunnelProbe";
+  const std::string program = bundle + "/TunnelProbe";
+  const std::string manifest = bundle + "/Manifest.json";
+  auto contents = [](const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  auto write = [](const std::string &path, const std::string &bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return bool(out.flush());
+  };
+
+  auto image = contents(kProbe);
+  auto kept = contents(approvals);
+  (void)mkdir("/User/Apps", 0755);
+  (void)mkdir(bundle.c_str(), 0755);
+  (void)mkdir("/User/State/Policy", 0700);
+  // Approved, so its first start shows no review sheet.
+  auto ready =
+      !image.empty() && write(program, image) && !chmod(program.c_str(), 0755) &&
+      write(manifest, R"({"program": "TunnelProbe", "uses": ["network:tunnel"],
+                                   "tunnel": {"arguments": ["provide", ")" +
+                          std::string(kOwn) + "," + kOwn6 + R"(", ")" + kRoutes + R"("]}})") &&
+      write(approvals, R"({"applications": {")" + program +
+                           R"(": {"approved": [{"uses": "network:tunnel"}],
+                                           "declined": []}}})");
+
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.network", error);
+  auto turn = [&](bool on) {
+    settings::Value::Array named;
+    named.emplace_back(program);
+    return store &&
+           (on ? store->set("tunnels", settings::Value(std::move(named)), error)
+               : store->reset("tunnels", error)) &&
+           store->save(error);
+  };
+  if (check(ready, "the provider could not be installed") &&
+      check(turn(true), "the provider could not be turned on")) {
+    if (check(waitUntil(20, reflects), "a provider turned on did not start")) {
+      // It fails, and only another can reflect what follows.
+      auto remote = endpoint(kPeer, 9);
+      int sender = socket(AF_INET, SOCK_DGRAM, 0);
+      check(sendto(sender, "fail", 4, 0, remote.address(), remote.length) == 4,
+            "the provider could not be told to fail");
+      close(sender);
+      check(waitUntil(5, [] { return sourceFor(kPeer) != kOwn; }), "the provider did not fail");
+      check(waitUntil(20, reflects), "a provider that failed was not started again");
+    }
+  }
+  check(turn(false), "the provider could not be turned off");
+  check(waitUntil(10, [] { return sourceFor(kPeer) != kOwn; }),
+        "a provider turned off did not end");
+
+  // Starting one is the network service's to ask for.
+  auto opened = base::openService("open");
+  if (check(opened.ok(), "the Open service could not be reached")) {
+    base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client open(transport);
+    auto request = open.tunnelRequest();
+    request.setPath(program.c_str());
+    check(request.send().wait().status() == SystemCallError::kAccessDenied,
+          "a program without open:tunnel started a provider");
+  }
+
+  if (kept.empty()) {
+    (void)unlink(approvals.c_str());
+  } else {
+    (void)write(approvals, kept);
+  }
+  (void)unlink(manifest.c_str());
+  (void)unlink(program.c_str());
+  (void)rmdir(bundle.c_str());
+}
 } // namespace
 } // namespace desktop::tunnel_test
 
@@ -688,5 +822,6 @@ int useTunnel() {
   refusals();
   injected();
   malformed();
+  installed();
   return failures;
 }

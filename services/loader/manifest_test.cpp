@@ -950,7 +950,8 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["power"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["crashreporter"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["audio:record"]})", false, "system");
-    expectBundle(R"({"program":"Doom","uses":["network:tunnel"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["network:tunnel"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["network:tunnels"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["network:internet","network:local","wireless"]})",
                  true, "");
     expectBundle(R"({"program":"Doom","uses":["network","stats"]})", true, "");
@@ -970,6 +971,7 @@ int run() {
              std::pair{"keys:secrets", BundleUse::kRefused},
              std::pair{"network:internet", BundleUse::kAsked},
              std::pair{"network:local", BundleUse::kAsked},
+             std::pair{"network:tunnel", BundleUse::kAsked},
              std::pair{"devices:gpu", BundleUse::kGiven},
              std::pair{"devices:hid", BundleUse::kAsked},
              std::pair{"devices:keyboard", BundleUse::kRefused},
@@ -1252,6 +1254,43 @@ int run() {
       loader::Media refused;
       if (loader::parseMedia(text, refused, error) || error.find(expected) == std::string::npos) {
         std::fprintf(stderr, "A media section was judged wrongly (%s), expecting \"%s\".\n",
+                     error.c_str(), expected);
+        ++failures;
+      }
+    }
+  }
+
+  // The tunnel section, the same way.
+  {
+    loader::Declaration ignored;
+    std::string error;
+    if (!loader::parseManifest(R"({"program":"Vpn","tunnel":7})", ignored, error)) {
+      std::fprintf(stderr, "parseManifest read inside the tunnel section: %s.\n", error.c_str());
+      ++failures;
+    }
+    loader::Tunnel tunnel;
+    if (!loader::parseTunnel(R"({"program":"Vpn","tunnel":{"arguments":["run",""]}})", tunnel,
+                             error) ||
+        !tunnel.provided || (tunnel.arguments != std::vector<std::string>{"run", ""})) {
+      std::fprintf(stderr, "A tunnel section was read wrongly: %s.\n", error.c_str());
+      ++failures;
+    }
+    if (!loader::parseTunnel(R"({"program":"Vpn","tunnel":{}})", tunnel, error) ||
+        !tunnel.provided || !tunnel.arguments.empty() ||
+        !loader::parseTunnel(R"({"program":"Vpn"})", tunnel, error) || tunnel.provided) {
+      std::fprintf(stderr, "An empty or absent tunnel section was read wrongly: %s.\n",
+                   error.c_str());
+      ++failures;
+    }
+    for (auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
+             {R"({"tunnel":true})", "is an object"},
+             {R"({"tunnel":{"name":"Vpn"}})", "unknown tunnel key"},
+             {R"({"tunnel":{"arguments":"run"}})", "array of strings"},
+             {R"({"tunnel":{"arguments":["a\nb"]}})", "control character"},
+         }) {
+      if (loader::parseTunnel(text, tunnel, error) || error.find(expected) == std::string::npos ||
+          tunnel.provided) {
+        std::fprintf(stderr, "A tunnel section was judged wrongly (%s), expecting \"%s\".\n",
                      error.c_str(), expected);
         ++failures;
       }

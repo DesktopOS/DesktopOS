@@ -84,7 +84,7 @@ TunnelProvider::~TunnelProvider() = default;
 
 int TunnelProvider::open() {
   std::lock_guard held(state_->configuring);
-  if (state_->client) {
+  if (state_->header) {
     return EALREADY;
   }
 
@@ -153,6 +153,17 @@ int TunnelProvider::configure(const TunnelConfiguration &configuration) {
   return 0;
 }
 
+void TunnelProvider::close() {
+  auto &state = *state_;
+  std::lock_guard held(state.configuring);
+  // The service ends a tunnel whose channel has closed, and closes its end of the event, which is
+  // what wakes a thread that waits.
+  state.client.reset();
+  state.transport.reset();
+  state.name.clear();
+  state.index = 0;
+}
+
 const std::string &TunnelProvider::name() const { return state_->name; }
 uint32_t TunnelProvider::index() const { return state_->index; }
 
@@ -166,6 +177,9 @@ int TunnelProvider::receive(std::span<uint8_t> packet, size_t &length, base::Dea
 
   auto head = state.header->outgoingHead.load(std::memory_order_acquire);
   while (head == state.outgoingTail) {
+    if (deadline == base::Deadline{}) {
+      return ETIMEDOUT;
+    }
     // Cleared before looking again, so a packet put there meanwhile sets it once more.
     state.event.signal(kTunnelPackets, 0);
     head = state.header->outgoingHead.load(std::memory_order_acquire);

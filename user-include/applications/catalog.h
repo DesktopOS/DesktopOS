@@ -158,6 +158,25 @@ struct Extension {
   bool operator==(const Extension &) const = default;
 };
 
+// An installed bundle that provides a network tunnel, as its manifest's `tunnel` section declares,
+// which the network service has started while system.network's `tunnels` names it. See
+// services/network.md#providers.
+struct TunnelProvider {
+  // The program as people see it: its first launch entry's name, or the program's own.
+  std::string name;
+
+  // The program as its manifest names it, the absolute path that starts it, and the bundle's
+  // directory, as for an Entry.
+  std::string program;
+  std::string path;
+  std::string bundle;
+
+  // What it is started with, after the program's name.
+  std::vector<std::string> arguments;
+
+  bool operator==(const TunnelProvider &) const = default;
+};
+
 // Every launch entry and handler of the programs installed on the system volume and in bundles
 // under Roots::user, read from their manifests' `application` sections, and the entries those
 // programs keep for themselves (services/open.md#kept-entries).
@@ -177,7 +196,7 @@ public:
   explicit Catalog(Roots roots = {});
 
   // Reads the system's manifests on the first call, since the system volume is sealed, and the
-  // bundles' on every call. True if the entries, handlers or extensions changed.
+  // bundles' on every call. True if the entries, handlers, extensions or tunnel providers changed.
   bool read();
 
   // In order of name, ignoring case, then path.
@@ -187,6 +206,11 @@ public:
   // The media extensions installed in bundles under Roots::user, in order of path. A name a
   // manifest's `media` section gives that the system does not know is in `unknown`, and a problem.
   const std::vector<Extension> &extensions() const { return extensions_; }
+
+  // The tunnel providers installed in bundles under Roots::user, in order of path. One whose
+  // manifest does not declare `network:tunnel` is left out, with a problem, since it could provide
+  // none.
+  const std::vector<TunnelProvider> &tunnels() const { return tunnels_; }
 
   // What the last read left out, one sentence each.
   const std::vector<std::string> &problems() const { return problems_; }
@@ -255,6 +279,7 @@ private:
   std::vector<Entry> entries_;
   std::vector<Handler> handlers_;
   std::vector<Extension> extensions_;
+  std::vector<TunnelProvider> tunnels_;
   std::vector<std::string> problems_;
   std::vector<std::string> bundles_;
   std::vector<std::string> directories_;

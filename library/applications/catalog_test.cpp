@@ -275,6 +275,19 @@ int run() {
   expect(hasProblem(catalog, "video/x-unheard") && hasProblem(catalog, "sound-of-silence"),
          "A container or codec the system does not know is a problem.");
 
+  // A tunnel provider is listed when it declares the use providing one takes.
+  makeBundle(roots, "Vpn", R"({"program":"Vpn","uses":["network:internet","network:tunnel"],
+                               "tunnel":{"arguments":["run"]}})");
+  makeBundle(roots, "Careless", R"({"program":"Careless","tunnel":{}})");
+  expect(catalog.read(), "A tunnel provider changes the catalog.");
+  const auto &tunnels = catalog.tunnels();
+  expect(tunnels.size() == 1 && tunnels[0].name == "Vpn" &&
+             tunnels[0].path == roots.user + "/Vpn/Vpn" &&
+             tunnels[0].arguments == std::vector<std::string>{"run"},
+         "A tunnel provider is listed with what starts it.");
+  expect(hasProblem(catalog, "Careless provides a tunnel"),
+         "A tunnel provider that may not provide one is a problem.");
+
   // Entries programs keep for themselves: listed for an installed bundle or a system program, as
   // that program, with their own id and icon, but not as its own icon, and never under a system
   // program's or entry's name.
