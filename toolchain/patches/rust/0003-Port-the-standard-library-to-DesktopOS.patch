@@ -484,7 +484,7 @@ index 8068f92bc..815bbef60 100644
  pub mod dragonfly;
  #[cfg(target_os = "emscripten")]
 diff --git a/library/std/src/os/unix/mod.rs b/library/std/src/os/unix/mod.rs
-index c994174b7..844d86cb8 100644
+index 436062cf0..c873bc47b 100644
 --- a/library/std/src/os/unix/mod.rs
 +++ b/library/std/src/os/unix/mod.rs
 @@ -46,6 +46,8 @@ mod platform {
@@ -509,10 +509,10 @@ index 197931d8c..138d05ae8 100644
  mod imp {
      use crate::ffi::c_char;
 diff --git a/library/std/src/sys/fd/unix.rs b/library/std/src/sys/fd/unix.rs
-index d35a001bb..0587df13d 100644
+index aa84f6bc2..aa0ed1f1f 100644
 --- a/library/std/src/sys/fd/unix.rs
 +++ b/library/std/src/sys/fd/unix.rs
-@@ -582,6 +582,7 @@ impl FileDesc {
+@@ -577,6 +577,7 @@ impl FileDesc {
          target_os = "nto",
          target_os = "qnx",
          target_os = "wasi",
@@ -520,7 +520,7 @@ index d35a001bb..0587df13d 100644
      )))]
      pub fn set_cloexec(&self) -> io::Result<()> {
          unsafe {
-@@ -607,6 +608,7 @@ impl FileDesc {
+@@ -602,6 +603,7 @@ impl FileDesc {
          target_os = "nto",
          target_os = "qnx",
          target_os = "wasi",
@@ -529,7 +529,7 @@ index d35a001bb..0587df13d 100644
      pub fn set_cloexec(&self) -> io::Result<()> {
          unsafe {
 diff --git a/library/std/src/sys/io/error/unix.rs b/library/std/src/sys/io/error/unix.rs
-index 5c51c5705..7c82cb0e5 100644
+index 5f60abf9d..8e0dba30d 100644
 --- a/library/std/src/sys/io/error/unix.rs
 +++ b/library/std/src/sys/io/error/unix.rs
 @@ -18,6 +18,7 @@ unsafe extern "C" {
@@ -565,7 +565,7 @@ index e023451b1..ad9b1eb77 100644
  pub fn current_exe() -> io::Result<PathBuf> {
      let mut e = crate::fs::read("/proc/self/exefile")?;
 diff --git a/library/std/src/sys/process/unix/unix.rs b/library/std/src/sys/process/unix/unix.rs
-index 34bf78e8b..88fb4a027 100644
+index aa47fcb33..c1a691e2f 100644
 --- a/library/std/src/sys/process/unix/unix.rs
 +++ b/library/std/src/sys/process/unix/unix.rs
 @@ -7,6 +7,7 @@ use libc::{c_int, pid_t};
@@ -637,7 +637,7 @@ index 34bf78e8b..88fb4a027 100644
      ))]
      fn posix_spawn(
          &mut self,
-@@ -603,7 +608,11 @@ impl Command {
+@@ -612,7 +617,11 @@ impl Command {
          /// Some platforms can set a new working directory for a spawned process in the
          /// `posix_spawn` path. This function looks up the function pointer for adding
          /// such an action to a `posix_spawn_file_actions_t` struct.
@@ -650,7 +650,7 @@ index 34bf78e8b..88fb4a027 100644
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              use crate::sys::weak::weak;
  
-@@ -645,6 +654,12 @@ impl Command {
+@@ -654,6 +663,12 @@ impl Command {
              Some(libc::posix_spawn_file_actions_addchdir_np)
          }
  
@@ -664,7 +664,7 @@ index 34bf78e8b..88fb4a027 100644
              Some(cwd) => {
                  if cfg!(target_vendor = "apple") {
 diff --git a/library/std/src/sys/random/mod.rs b/library/std/src/sys/random/mod.rs
-index 5b0d19cc6..7071dc8fd 100644
+index bc3dd5017..4ca874302 100644
 --- a/library/std/src/sys/random/mod.rs
 +++ b/library/std/src/sys/random/mod.rs
 @@ -28,7 +28,7 @@ cfg_select! {
@@ -677,10 +677,10 @@ index 5b0d19cc6..7071dc8fd 100644
          pub use getentropy::fill_bytes;
      }
 diff --git a/library/std/src/sys/thread/unix.rs b/library/std/src/sys/thread/unix.rs
-index 2dbb0314c..498923175 100644
+index b7908dea2..d5b867d21 100644
 --- a/library/std/src/sys/thread/unix.rs
 +++ b/library/std/src/sys/thread/unix.rs
-@@ -162,6 +162,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+@@ -166,6 +166,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
              target_os = "cygwin",
              target_os = "redox",
              target_os = "wasi",
@@ -688,7 +688,7 @@ index 2dbb0314c..498923175 100644
          ) => {
              #[allow(unused_assignments)]
              #[allow(unused_mut)]
-@@ -399,6 +400,7 @@ pub fn current_os_id() -> Option<u64> {
+@@ -415,6 +416,7 @@ pub fn current_os_id() -> Option<u64> {
      target_os = "cygwin",
      target_vendor = "apple",
      target_os = "netbsd",
@@ -696,7 +696,7 @@ index 2dbb0314c..498923175 100644
  ))]
  fn truncate_cstr<const MAX_WITH_NUL: usize>(cstr: &CStr) -> [libc::c_char; MAX_WITH_NUL] {
      let mut result = [0; MAX_WITH_NUL];
-@@ -429,7 +431,8 @@ pub fn set_name(name: &CStr) {
+@@ -445,7 +447,8 @@ pub fn set_name(name: &CStr) {
      target_os = "freebsd",
      target_os = "dragonfly",
      target_os = "nuttx",
@@ -706,7 +706,7 @@ index 2dbb0314c..498923175 100644
  ))]
  pub fn set_name(name: &CStr) {
      unsafe {
-@@ -439,6 +442,11 @@ pub fn set_name(name: &CStr) {
+@@ -455,6 +458,11 @@ pub fn set_name(name: &CStr) {
                  const TASK_COMM_LEN: usize = 16;
                  let name = truncate_cstr::<{ TASK_COMM_LEN }>(name);
              }

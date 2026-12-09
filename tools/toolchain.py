@@ -195,8 +195,8 @@ BINDGEN_BUILD = os.path.join(WORK, "bindgen")
 
 # Rust. The source archive carries the crates the build needs (vendor/), so nothing is fetched while building but the
 # previous release's compiler that Rust's bootstrap builds with. See toolchain/README.md#rust.
-RUST_VERSION = "1.99.1"
-RUST_SOURCE_SHA256 = "6451598a99e77f07571960f6b21d577399d3a30f33e80cbd2e3a4aae6535d265"
+RUST_VERSION = "1.100.1"
+RUST_SOURCE_SHA256 = "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
 RUST_SOURCE_URL = f"https://static.rust-lang.org/dist/rustc-{RUST_VERSION}-src.tar.xz"
 RUST_PATCHES = os.path.join(ROOT, "toolchain", "patches", "rust")
 DOWNLOADS = os.path.join(WORK, "downloads")
@@ -223,12 +223,12 @@ CRATES_STAMP = os.path.join(WORK, "crates.json")
 # with the same release's build for this machine, which is at least as new as any release Go asks to be built with. Go
 # does not use LLVM, so it is built and recorded apart from it, in build/toolchain/install/go.json. See
 # toolchain/README.md#go.
-GO_VERSION = "1.27.4"
+GO_VERSION = "1.27.5"
 GO_SOURCE_URL = f"https://go.dev/dl/go{GO_VERSION}.src.tar.gz"
-GO_SOURCE_SHA256 = "73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099"
+GO_SOURCE_SHA256 = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
 GO_BOOTSTRAP_SHA256 = {
-    "arm64": "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4",
-    "amd64": "2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43",
+    "arm64": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
+    "amd64": "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597",
 }
 GO_PATCHES = os.path.join(ROOT, "toolchain", "patches", "go")
 GO_SOURCE = os.path.join(WORK, "go-src")
@@ -276,8 +276,10 @@ PATCH_HEADER = b"From: toolchain.py <toolchain@desktopos>\nDate: Sat, 1 Jan 2000
 # The system's targets, which the patches add. The build machine's is built too, for build scripts and proc macros.
 RUST_TARGETS = ["x86_64-unknown-desktopos", "aarch64-unknown-desktopos"]
 
-# Left out of the extracted source: Rust's copy of LLVM, since rustc links the LLVM built above, and the test suite.
+# Left out of the extracted source: Rust's copy of LLVM, since rustc links the LLVM built above, and the test suite,
+# but for the examples the compiler's documentation of its attributes includes.
 RUST_SOURCE_EXCLUDES = ["src/llvm-project", "tests"]
+RUST_SOURCE_KEPT = ["tests/ui/attributes/doc_examples"]
 
 # The standard library's source, installed as lib/rustlib/src/rust/library, where builds that compile the standard
 # library themselves look for it, as Chromium's does: the workspace, its vendored crates, and the libc crate with
@@ -610,7 +612,7 @@ def digest_files(paths: list[str]) -> str:
 
 def rust_source_identity() -> dict[str, str]:
     """The release and the patches applied to it."""
-    excluded = json.dumps([RUST_SOURCE_EXCLUDES, RUST_UNTRACKED]).encode()
+    excluded = json.dumps([RUST_SOURCE_EXCLUDES, RUST_SOURCE_KEPT, RUST_UNTRACKED]).encode()
     return {
         "rust": RUST_VERSION,
         "patches": digest_files(rust_patch_files()),
@@ -659,17 +661,26 @@ def fetch(url: str, sha256: str) -> str:
 
 
 def extract_patched(
-    archive: str, top: str, destination: str, excludes: list[str], untracked: list[str], name: str, patches: list[str]
+    archive: str,
+    top: str,
+    destination: str,
+    excludes: list[str],
+    untracked: list[str],
+    name: str,
+    patches: list[str],
+    kept: list[str] | None = None,
 ) -> None:
     """Make `destination` the archive's `top` directory as a git repository whose first commit, tagged `upstream`, is
     the release and whose later commits are the patches, applied with git am, so that a patch is changed by committing
-    there and exporting the commits again."""
+    there and exporting the commits again. `kept` names directories within the excluded ones to extract after all."""
     refuse_to_discard(destination)
     if os.path.exists(destination):
         shutil.rmtree(destination)
     staging = tempfile.mkdtemp(prefix=os.path.basename(destination) + ".", dir=WORK)
     print("Extracting " + os.path.basename(archive), flush=True)
     run(["tar", "-xf", archive, "-C", staging, *("--exclude=" + top + "/" + path for path in excludes)])
+    if kept:
+        run(["tar", "-xf", archive, "-C", staging, *(top + "/" + path for path in kept)])
     os.replace(os.path.join(staging, top), destination)
     os.rmdir(staging)
 
@@ -701,7 +712,14 @@ def prepare_rust_source() -> None:
     archive = fetch(RUST_SOURCE_URL, RUST_SOURCE_SHA256)
     top = f"rustc-{RUST_VERSION}-src"
     extract_patched(
-        archive, top, RUST_SOURCE, RUST_SOURCE_EXCLUDES, RUST_UNTRACKED, "Rust " + RUST_VERSION, rust_patch_files()
+        archive,
+        top,
+        RUST_SOURCE,
+        RUST_SOURCE_EXCLUDES,
+        RUST_UNTRACKED,
+        "Rust " + RUST_VERSION,
+        rust_patch_files(),
+        RUST_SOURCE_KEPT,
     )
     write_json(RUST_SOURCE_STAMP, wanted)
 

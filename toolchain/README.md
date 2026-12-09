@@ -158,8 +158,9 @@ library themselves, as [Chromium's](#for-chromium) does.
   fetches nothing else but the previous release's compiler, which Rust's bootstrap builds
   with.
 - **Patches.** The archive is extracted to `build/toolchain/rust-src`, without Rust's copy of
-  LLVM and its test suite, as a git repository whose first commit, tagged `upstream`, is the
-  release, and whose later commits are [patches/rust](patches/rust), applied with `git am`.
+  LLVM and its test suite but for the examples the compiler's documentation of its attributes
+  includes, as a git repository whose first commit, tagged `upstream`, is the release, and whose
+  later commits are [patches/rust](patches/rust), applied with `git am`.
   `vendor/` is not tracked. It is extracted again whenever the release or a patch changes.
 - **libc.** The standard library binds the C library through [the libc crate](#the-libc-crate),
   which its workspace takes from `library/libc`, a link `tools/toolchain.py` makes to

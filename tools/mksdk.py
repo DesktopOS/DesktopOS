@@ -369,7 +369,7 @@ X_SYS_PACKAGES = ("unix", "cpu", "execabs")
 # The release external/go-sys is pinned at. A clone made as README.md says fetches each submodule by its commit, without
 # its tags, so the release is recorded here rather than read from git; where the checkout has the tags, it is checked
 # against them. Move it with the submodule.
-X_SYS_RELEASE = "v0.50.0"
+X_SYS_RELEASE = "v0.51.0"
 
 
 def export_x_sys(export: Export, source: str, destination: str) -> str:

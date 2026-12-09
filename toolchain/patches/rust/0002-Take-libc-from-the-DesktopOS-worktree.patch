@@ -10,10 +10,10 @@ one vendored, which carries no DesktopOS module.
  2 files changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/library/Cargo.lock b/library/Cargo.lock
-index d029173e8..ec380f83c 100644
+index 98fa2c511..4d5718c3e 100644
 --- a/library/Cargo.lock
 +++ b/library/Cargo.lock
-@@ -146,9 +146,7 @@ dependencies = [
+@@ -153,9 +153,7 @@ dependencies = [
  
  [[package]]
  name = "libc"
