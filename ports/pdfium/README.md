@@ -1,8 +1,9 @@
 # PDFium
 
 DesktopOS builds the unmodified [PDFium source](../../external/pdfium), pinned to the head of its
-`chromium/8166` release branch (`d87a8615e382cf84245e4634b4c43a44c3ae5cae`), into
-`/Desktop/Libraries/libpdfium.so` in test and production system images.
+`chromium/8154` release branch (`0e1e2a6f7b72d979f6771d922c61c3c52323632a`), into
+`/Desktop/Libraries/libpdfium.so` in test and production system images. That is the branch of the
+Chromium milestone the pinned [Skia](../skia/README.md) comes from, Chromium 159.
 [Previewer](../../library/ui/files.md#documents) draws PDF pages with it. It uses mlibc in
 `libbase.so` and loads from the system volume.
 
