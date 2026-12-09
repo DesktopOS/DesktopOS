@@ -244,7 +244,8 @@ private:
   // The system's zone as the Time service publishes it, or UTC while the service cannot be had.
   base::Async<std::string> zone();
 
-  // resolv.conf's text: a line for each DNS server the network service asks, in its order.
+  // resolv.conf's text: a line for each DNS server the network service asks about names in no
+  // tunnel's domain, in its order, and one for the search domains.
   base::Async<std::string> resolvers();
 
   // mtab's text: a line for each mount the namespace has made, in its order.
@@ -980,6 +981,14 @@ base::Async<std::string> Volume::resolvers() {
     if (written && (server.getPort() == 53)) {
       made += std::string("nameserver ") + text + "\n";
     }
+  }
+
+  std::string search;
+  for (auto domain : answer.results().getSearchDomains()) {
+    search += std::string(" ") + domain.cStr();
+  }
+  if (!search.empty()) {
+    made += "search" + search + "\n";
   }
 
   co_return made;

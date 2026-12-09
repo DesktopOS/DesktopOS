@@ -1,12 +1,13 @@
 Subject: Port net, crypto and archive/tar to DesktopOS
 
-Sockets are Linux's through the C library, with SOMAXCONN as the backlog
-and no interfaces listed. Randomness is getentropy, and the root
-certificates are the system's OpenSSL trust store.
+Sockets are Linux's through the C library, with SOMAXCONN as the backlog,
+and interfaces are the ones it lists. Randomness is getentropy, and the
+root certificates are the system's OpenSSL trust store.
 
-With cgo, the resolver calls getaddrinfo and getnameinfo with Linux's
-flags and layouts. The C library has no res_search, so a CNAME lookup
-the cgo resolver is asked for falls back to Go's.
+With cgo, names are looked up with getaddrinfo and getnameinfo, with
+Linux's flags and layouts, as on macOS: the system asks different DNS
+servers about different names, which resolv.conf cannot say. The C
+library has no res_search, so a CNAME lookup falls back to Go's resolver.
 ---
  src/archive/tar/stat_actime1.go               |   2 +-
  src/crypto/internal/sysrand/rand_desktopos.go |  21 ++++
@@ -17,6 +18,7 @@ the cgo resolver is asked for falls back to Go's.
  src/net/cgo_socknew.go                        |   2 +-
  src/net/cgo_unix_cgo_desktopos.go             |  25 ++++
  src/net/cgo_unix_cgo_resn.go                  |   2 +-
+ src/net/conf.go                               |   5 +
  src/net/interface_desktopos.go                | 111 ++++++++++++++++++
  src/net/sock_cloexec.go                       |   2 +-
  src/net/sock_desktopos.go                     |  13 ++
@@ -24,7 +26,7 @@ the cgo resolver is asked for falls back to Go's.
  src/net/sockoptip4_bsdvar.go                  |   2 +-
  src/net/tcpsockopt_unix.go                    |   2 +-
  src/net/unixsock_readmsg_cmsg_cloexec.go      |   2 +-
- 16 files changed, 245 insertions(+), 9 deletions(-)
+ 17 files changed, 250 insertions(+), 9 deletions(-)
  create mode 100644 src/crypto/internal/sysrand/rand_desktopos.go
  create mode 100644 src/crypto/x509/root_desktopos.go
  create mode 100644 src/net/cgo_desktopos.go
@@ -197,6 +199,22 @@ index 4fc747b5a..c525f48ee 100644
  
  package net
  
+diff --git a/src/net/conf.go b/src/net/conf.go
+index 92c5618d1..63925c271 100644
+--- a/src/net/conf.go
++++ b/src/net/conf.go
+@@ -185,6 +185,11 @@ func goosPrefersCgo() bool {
+ 	case "android":
+ 		return true
+ 
++	// DesktopOS asks different DNS servers about different names, which
++	// resolv.conf cannot say, so prefer its C library, which knows.
++	case "desktopos":
++		return true
++
+ 	default:
+ 		return false
+ 	}
 diff --git a/src/net/interface_desktopos.go b/src/net/interface_desktopos.go
 new file mode 100644
 index 000000000..53c689dea

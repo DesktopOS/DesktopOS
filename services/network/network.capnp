@@ -54,11 +54,16 @@ interface Network {
     mtu @2 :UInt32;
     link @3 :Link;
     addresses @4 :List(InterfaceAddress);
-    # What this interface's own configuration supplied, in preference order.
+    # What this interface's own configuration supplied, or the tunnel's provider, in preference order.
     dnsServers @5 :List(DnsServer);
     # lwIP's number for the interface, from 1, kept for as long as the interface exists. The C
     # library's if_nametoindex() reports it.
     index @6 :UInt32;
+    # For a tunnel, the domains whose names its servers are asked about, every name when there are
+    # none, and the domains a name without a dot is looked up in. See
+    # services/network.md#names-in-tunnels.
+    dnsDomains @7 :List(Text);
+    searchDomains @8 :List(Text);
   }
 
   struct Route {
@@ -123,13 +128,15 @@ interface Network {
     errors @5 :UInt64;
   }
 
-  # Every interface, the routes they imply or were given and the DNS servers to ask, in preference
-  # order. The routes are not in the order they are tried (services/network.md#routing).
+  # Every interface, the routes they imply or were given, and the DNS servers to ask, in preference
+  # order, about a name in no tunnel's domain. `searchDomains` are the search domains in which those
+  # servers are asked too. The two are what a resolver with one list of servers can use. The routes
+  # are not in the order they are tried (services/network.md#routing).
   # Generations start at 1; 0 reads now. A matching generation waits for a change. One outstanding
   # wait per connection.
   configuration @0 (since :UInt64)
     -> (generation :UInt64, interfaces :List(Interface), routes :List(Route),
-        dnsServers :List(DnsServer));
+        dnsServers :List(DnsServer), searchDomains :List(Text));
 
   # Sends an ICMP or ICMPv6 echo request from the service and waits for the reply. kTimedOut if
   # none came, kNotFound if no route reaches the destination, kInvalid for a link-local IPv6
@@ -162,13 +169,15 @@ interface Network {
         pages :UInt32 $Rpc.handle(pageset), event :UInt32 $Rpc.handle(event));
 
   # A host name's addresses of the families asked for, in the order to try them, and the name they
-  # belong to after any aliases. The service asks the DNS servers `configuration` lists and keeps
-  # answers for as long as their records allow; localhost and the names under it are this
-  # machine's loopback addresses. kNotFound when the name does not exist or has no address of
-  # those families, kInvalid when it cannot be a name or no family was asked for, kNotReady when
-  # there are no DNS servers, kTimedOut when none answered, kUnexpected when every one that
-  # answered failed, kNoMemory when too many lookups are outstanding, and kAccessDenied when a
-  # caller without the `internet` scope asks about anything but a numeric address or localhost.
+  # belong to after any aliases. The service asks the DNS servers `configuration` lists, a tunnel's
+  # about the names in its domains, and keeps answers for as long as their records allow. A name
+  # without a dot is looked up in the search domains first. localhost and the names under it are this
+  # machine's loopback addresses. kNotFound when the name does not exist or has no address of those
+  # families, kInvalid when it cannot be a name or no family was asked for, kNotReady when there are
+  # no DNS servers, kTimedOut when none answered, kUnexpected when every one that answered failed,
+  # kNoMemory when too many lookups are outstanding, and kAccessDenied when a caller without the
+  # `internet` scope asks about anything but a numeric address, localhost or, with the `local` scope,
+  # a name in a tunnel's domain.
   resolve @4 (name :Text, ipv4 :Bool, ipv6 :Bool)
     -> (canonicalName :Text, addresses :List(Address));
 
@@ -277,12 +286,17 @@ interface Tunnel {
   }
 
   # Replaces the tunnel's configuration: its MTU, this machine's addresses in it, at most one of each
-  # family, and the prefixes routed into it. Answers with the interface's name and index, or an empty
-  # name and zero when it was given no address, which leaves the tunnel without an interface. Nothing
+  # family, the prefixes routed into it, and what it says of names: the DNS servers to ask on port 53,
+  # the domains whose names they are asked about, every name when there are none, and the domains a
+  # name without a dot is looked up in. Answers with the interface's name and index, or an empty name
+  # and zero when it was given no address, which leaves the tunnel without an interface. Nothing
   # changes on failure, which is an errno value: EINVAL for an MTU out of range, an address an
-  # interface may not have, two of one family, or a route that is not a prefix or whose family has no
-  # address; EADDRINUSE for an address another interface has; ENOSPC for more routes than the service
-  # keeps for every tunnel together.
-  configure @0 (mtu :UInt32, addresses :List(Network.Address), routes :List(Prefix))
+  # interface may not have, two of one family, a route that is not a prefix or whose family has no
+  # address, a server that is not a unicast address beyond this machine and its links, a domain that
+  # is not a name, domains without servers, or servers or search domains without an address;
+  # EADDRINUSE for an address another interface has; ENOSPC for more routes or domains than the
+  # service keeps for every tunnel together, or more servers than it asks for one.
+  configure @0 (mtu :UInt32, addresses :List(Network.Address), routes :List(Prefix),
+                dnsServers :List(Network.Address), dnsDomains :List(Text), searchDomains :List(Text))
     -> (name :Text, index :UInt32);
 }

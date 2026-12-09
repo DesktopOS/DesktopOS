@@ -1348,6 +1348,7 @@ program_sources += {
     'network/timeouts.cpp',
     'network/interface.cpp',
     'network/resolver.cpp',
+    'network/domains.cpp',
     'network/clock.cpp',
     'network/socket.cpp',
     'network/reach.cpp',
@@ -1382,6 +1383,14 @@ network_routes_test = executable(
   cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
 )
 test('network routes', network_routes_test)
+
+network_domains_test = executable(
+  'network-domains-test',
+  files('network/domains_test.cpp', 'network/domains.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('network domains', network_domains_test)
 
 network_acknowledgments_test = executable(
   'network-acknowledgments-test',

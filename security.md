@@ -237,14 +237,15 @@ Internet access is a grant the user approves. Reaching the local network is a se
   address, so DNS rebinding a public name to `192.168.1.1` gains nothing.
 - **What is local:** RFC 1918 ranges, link-local (`169.254.0.0/16`, `fe80::/10`), unique local
   (`fc00::/7`), shared address space (`100.64.0.0/10`), multicast and so mDNS, every on-link prefix
-  of every interface, since a printer often has a global IPv6 address, and, once there are VPN
-  interfaces, routes through one.
+  of every interface, since a printer often has a global IPv6 address, and what a tunnel carries by a
+  [specific route](services/network.md#reach).
 - **Loopback is narrower still.** It reaches other programs' servers and the system's, so it is
   open only within one sandbox: the programs that share a private `/tmp`, or the shared one.
 - **Listening is local exposure.** Binding a port at any address but loopback, and listening
   anywhere but loopback, need `network:local`.
 - **Names are questions to the internet.** A lookup carries its name to whoever answers for it,
-  so only `network:internet` asks DNS servers.
+  so only `network:internet` asks DNS servers about any name. `network:local` asks about the names
+  in a [tunnel's domains](services/network.md#names-in-tunnels).
 
 Approving internet access lets an application send out anything it can read, which is why
 [file views](#file-views) start empty.

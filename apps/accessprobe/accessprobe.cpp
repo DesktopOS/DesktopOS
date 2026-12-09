@@ -34,12 +34,14 @@
 #include <keys.rpc.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
+#include <mutex>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <network/tunnel.h>
 #include <open.rpc.h>
 #include <open/instance.h>
 #include <open/intent.h>
+#include <optional>
 #include <poll.h>
 #include <service_registry.capnp.h>
 #include <signal.h>
@@ -1272,6 +1274,83 @@ std::string sourceFor(const std::string &address) {
   return source;
 }
 
+// "a,b,c" as its items.
+std::vector<std::string> itemsOf(const std::string &list) {
+  std::vector<std::string> items;
+  for (size_t start = 0; start < list.size();) {
+    auto end = std::min(list.find(',', start), list.size());
+    items.push_back(list.substr(start, end - start));
+    start = end + 1;
+  }
+  return items;
+}
+
+// A DNS server in an IPv4 tunnel, for one host: host.tunnel.test at 198.51.100.7, both ways, and no
+// other name. Answers one query packet, whose name is added to `asked`.
+std::vector<uint8_t> answerQuery(std::span<const uint8_t> query, std::vector<std::string> &asked) {
+  constexpr size_t kHeaders = 28;
+  constexpr uint8_t kHost[] = {198, 51, 100, 7};
+  constexpr uint8_t kName[] = "\4host\6tunnel\4test";
+  auto at = kHeaders + 12;
+  std::string name;
+  while (at < query.size() && query[at]) {
+    auto length = std::min<size_t>(query[at], query.size() - at - 1);
+    name += (name.empty() ? "" : ".") +
+            std::string(reinterpret_cast<const char *>(&query[at + 1]), length);
+    at += 1 + length;
+  }
+  auto end = at + 5;
+  if (end > query.size()) {
+    return {};
+  }
+  asked.push_back(name);
+
+  auto type = query[at + 2];
+  auto forward = name == "host.tunnel.test";
+  auto reverse = name == "7.100.51.198.in-addr.arpa";
+  std::span<const uint8_t> data;
+  if (forward && type == 1) {
+    data = kHost;
+  } else if (reverse && type == 12) {
+    data = kName;
+  }
+
+  // The question again without the EDNS record after it, and an answer kept for a minute.
+  std::vector<uint8_t> reply(query.begin(), query.begin() + static_cast<ptrdiff_t>(end));
+  auto *header = &reply[kHeaders];
+  header[2] = 0x81;
+  header[3] = static_cast<uint8_t>(0x80 | ((forward || reverse) ? 0 : 3));
+  header[7] = data.empty() ? 0 : 1;
+  header[11] = 0;
+  if (!data.empty()) {
+    const uint8_t record[] = {0xc0, 12, 0, type, 0, 1,
+                              0,    0,  0, 60,   0, static_cast<uint8_t>(data.size())};
+    reply.insert(reply.end(), std::begin(record), std::end(record));
+    reply.insert(reply.end(), data.begin(), data.end());
+  }
+
+  // Back the way it came, with no UDP checksum, which IPv4 allows.
+  std::swap_ranges(&reply[12], &reply[16], &reply[16]);
+  std::swap_ranges(&reply[20], &reply[22], &reply[22]);
+  auto put = [&](size_t offset, size_t value) {
+    reply[offset] = static_cast<uint8_t>(value >> 8);
+    reply[offset + 1] = static_cast<uint8_t>(value);
+  };
+  put(2, reply.size());
+  put(24, reply.size() - 20);
+  put(26, 0);
+  put(10, 0);
+  uint32_t sum = 0;
+  for (size_t offset = 0; offset < 20; offset += 2) {
+    sum += static_cast<uint32_t>(reply[offset] << 8) | reply[offset + 1];
+  }
+  while (sum >> 16) {
+    sum = (sum & 0xffff) + (sum >> 16);
+  }
+  put(10, ~sum & 0xffff);
+  return reply;
+}
+
 // Provides a tunnel whose far end is this machine: each packet goes back with its source and
 // destination addresses exchanged, which leaves every checksum right. A connection to an address in
 // the tunnel then arrives at the same port of the tunnel's own address, from the address it was
@@ -1279,7 +1358,11 @@ std::string sourceFor(const std::string &address) {
 //
 // Prints the interface's name on a line once it is there, then answers each line it is given with
 // one of its own, until there are no more: `source <address>`, with the address its own datagrams
-// to <address> leave from, and `routes <prefix,...>`, which changes the routes, with an errno.
+// to <address> leave from; `routes <prefix,...>`, which changes the routes, with an errno; `names
+// <server> <domain,...> <domain,...>`, which names an IPv4 address in the tunnel as its DNS server,
+// the domains it answers for and the search domains, "-" for none, with an errno; `asked`, with the
+// names that server has been asked about since, separated by commas; and `lookup <name>`, with what
+// getaddrinfo returns when this program, a provider, looks a name up. The server is answerQuery.
 //
 // With `alone` it takes no lines and runs until it is ended, or fails when an IPv4 datagram for
 // port 9 is sent into the tunnel.
@@ -1303,6 +1386,9 @@ int probeTunnel(const std::string &addresses, const std::string &routes, bool al
   }
 
   std::atomic<bool> ending{false};
+  std::mutex answering;
+  std::vector<std::string> asked;
+  std::optional<network::Address> server;
   std::thread reflecting([&] {
     std::vector<uint8_t> packet(network::kTunnelMaxMtu);
     while (!ending) {
@@ -1314,6 +1400,14 @@ int probeTunnel(const std::string &addresses, const std::string &routes, bool al
       if (alone && (length >= 28) && (packet[0] == 0x45) && (packet[9] == IPPROTO_UDP) &&
           (packet[22] == 0) && (packet[23] == 9)) {
         _exit(kFailed);
+      }
+      if ((length >= 40) && (packet[0] == 0x45) && (packet[9] == IPPROTO_UDP) && !packet[22] &&
+          (packet[23] == 53)) {
+        std::lock_guard held(answering);
+        if (server && std::equal(&packet[16], &packet[20], server->bytes.begin())) {
+          (void)tunnel.send(answerQuery(std::span(packet).first(length), asked));
+          continue;
+        }
       }
       auto source = packet.begin() + (ipv6 ? 8 : 12);
       auto size = ipv6 ? 16 : 4;
@@ -1337,6 +1431,37 @@ int probeTunnel(const std::string &addresses, const std::string &routes, bool al
       configuration.routes.clear();
       auto parsed = parsePrefixes(std::string(command.substr(7)), configuration.routes);
       printf("%d\n", parsed ? tunnel.configure(configuration) : EINVAL);
+    } else if (command.starts_with("names ")) {
+      char address[64] = "";
+      char domains[512] = "";
+      char search[512] = "";
+      std::vector<network::Prefix> parsed;
+      auto error = EINVAL;
+      if ((sscanf(line, "names %63s %511s %511s", address, domains, search) == 3) &&
+          parsePrefixes(address, parsed)) {
+        configuration.dnsServers = {parsed[0].address};
+        configuration.dnsDomains = strcmp(domains, "-") ? itemsOf(domains) : itemsOf("");
+        configuration.searchDomains = strcmp(search, "-") ? itemsOf(search) : itemsOf("");
+        std::lock_guard held(answering);
+        server = parsed[0].address;
+        asked.clear();
+        error = tunnel.configure(configuration);
+      }
+      printf("%d\n", error);
+    } else if (command == "asked") {
+      std::lock_guard held(answering);
+      std::string all;
+      for (const auto &name : asked) {
+        all += (all.empty() ? "" : ",") + name;
+      }
+      printf("%s\n", all.c_str());
+    } else if (command.starts_with("lookup ")) {
+      addrinfo *found = nullptr;
+      auto error = getaddrinfo(std::string(command.substr(7)).c_str(), nullptr, nullptr, &found);
+      if (found) {
+        freeaddrinfo(found);
+      }
+      printf("%d\n", error);
     } else {
       printf("unknown\n");
     }

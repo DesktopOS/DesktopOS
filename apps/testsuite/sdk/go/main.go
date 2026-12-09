@@ -500,6 +500,15 @@ func main() {
 		runChild(os.Args[2])
 		return
 	}
+	// For useTunnel, which has names only the C library's resolver can find.
+	if len(os.Args) == 3 && os.Args[1] == "lookup" {
+		addresses, err := net.LookupHost(os.Args[2])
+		fmt.Println(addresses, err)
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 
 	checks := []check{
 		{"arguments", arguments},

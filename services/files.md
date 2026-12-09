@@ -841,7 +841,7 @@ DesktopFs's own File channel. A made name hides a fixed one of the same name.
 |---|---|---|
 | `localtime` | made link | `/usr/share/zoneinfo/<zone>`, the zone the [Time service](time.md#the-systems-zone) publishes |
 | `timezone` | made file | That zone's name on a line, as Debian writes it |
-| `resolv.conf` | made file | A `nameserver` line for each DNS server the [network service](network.md#name-resolution) asks on port 53 |
+| `resolv.conf` | made file | A `nameserver` line for each DNS server the [network service](network.md#name-resolution) asks on port 53 about names in no [tunnel's domain](network.md#names-in-tunnels), and a `search` line for the search domains they are asked about |
 | `mtab` | made file | The namespace's mounts, as `Vfs.mounts` lists them, in the format of Linux's `/proc/mounts`; toybox finds a file's mount through it |
 | `passwd`, `group` | fixed | The one user and group; the C library embeds the same text (`library/base/mlibc/users.cpp`) |
 | `shells` | fixed | zsh, for `getusershell` |

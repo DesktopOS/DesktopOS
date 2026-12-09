@@ -144,6 +144,20 @@ int TunnelProvider::configure(const TunnelConfiguration &configuration) {
     routes[index].setLength(static_cast<uint8_t>(route.length));
   }
 
+  auto servers = request.initDnsServers(static_cast<unsigned>(configuration.dnsServers.size()));
+  for (unsigned index = 0; index < servers.size(); ++index) {
+    setAddress(servers[index], configuration.dnsServers[index]);
+  }
+  auto domains = request.initDnsDomains(static_cast<unsigned>(configuration.dnsDomains.size()));
+  for (unsigned index = 0; index < domains.size(); ++index) {
+    domains.set(index, configuration.dnsDomains[index]);
+  }
+  auto search =
+      request.initSearchDomains(static_cast<unsigned>(configuration.searchDomains.size()));
+  for (unsigned index = 0; index < search.size(); ++index) {
+    search.set(index, configuration.searchDomains[index]);
+  }
+
   auto configured = request.send().wait();
   if (!configured.ok()) {
     return errnoOf(configured.status(), *state.transport);

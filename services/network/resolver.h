@@ -16,7 +16,7 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <utility>
+#include <tuple>
 #include <vector>
 
 namespace desktop::network {
@@ -36,12 +36,56 @@ struct DnsServer {
 // none of those.
 bool parseDnsServer(const std::string &text, DnsServer &server);
 
-// Looks names up for every program, through the servers `servers` lists, and remembers the answers
+// What a tunnel's provider says of names (TunnelConfiguration in <network/tunnel.h>). Every domain
+// is as normalizeName leaves it.
+struct TunnelNames {
+  std::vector<DnsServer> servers;
+  // The domains whose names the servers are asked about, or none for every name.
+  std::vector<std::string> domains;
+  // The domains a name without a dot is looked up in.
+  std::vector<std::string> search;
+
+  bool operator==(const TunnelNames &) const = default;
+};
+
+// Whom to ask about which names, as the interfaces are now.
+struct NameServers {
+  // The device interfaces' servers, in the order to ask them.
+  std::vector<DnsServer> devices;
+  // What the tunnels say, oldest first. Each is replaced whole, so two lists of the same ones are
+  // equal.
+  std::vector<std::shared_ptr<const TunnelNames>> tunnels;
+
+  bool operator==(const NameServers &) const = default;
+
+  // The servers to ask about `name`: those of the tunnel with the longest domain it is in, then
+  // those of a tunnel that answers for every name, then the devices'. `outside` is for a program no
+  // tunnel applies to. `joined` is set to whether a tunnel's domain decided it.
+  const std::vector<DnsServer> &serversFor(const std::string &name, bool outside,
+                                           bool *joined = nullptr) const;
+
+  // The tunnels' search domains, in order.
+  std::vector<std::string> search() const;
+};
+
+// Who asks about a name.
+struct Asker {
+  // What it may reach (services/network.md#reach). A question carries the name it is about to
+  // whoever answers for it, so only a program with `internet` may ask about any name. One with
+  // `local` may ask about names in a tunnel's domains, whose networks it reaches.
+  bool internet = true;
+  bool local = true;
+  // It provides a tunnel, so neither what the tunnels say of names nor their routes apply to what
+  // it asks: the answer may be what it needs for its tunnel to work.
+  bool outside = false;
+};
+
+// Looks names up for every program, through the servers `servers` gives, and remembers the answers
 // for as long as their records allow. Runs on the stack's executor. See
 // services/network.md#name-resolution.
 class Resolver {
 public:
-  using Servers = std::function<std::vector<DnsServer>()>;
+  using Servers = std::function<NameServers()>;
 
   Resolver(Stack &stack, Servers servers);
   ~Resolver();
@@ -55,19 +99,19 @@ public:
     std::vector<ip_addr_t> addresses;
   };
 
-  // A host name's IPv4 addresses, IPv6 addresses or both. kNotFound when the name does not exist
-  // or has no address of those families, kInvalid when it cannot be a name, kNotReady when there
-  // is no server to ask, kTimedOut when no server answered and kUnexpected when every server that
-  // answered failed. Without `mayAsk`, only what needs no server is answered, a numeric address or
-  // localhost, and anything else fails with kAccessDenied, since a question carries what it names
-  // to whoever answers for the name.
+  // A host name's IPv4 addresses, IPv6 addresses or both. One without a dot is looked up in the
+  // tunnels' search domains before it is looked up as it is. kNotFound when the name does not exist
+  // or has no address of those families, kInvalid when it cannot be a name, kNotReady when there is
+  // no server to ask, kTimedOut when no server answered and kUnexpected when every server that
+  // answered failed. A numeric address and localhost need no server and are answered for any asker.
+  // kAccessDenied when it may ask about nothing the name stands for.
   base::Async<SystemCallError> resolve(std::string name, bool ipv4, bool ipv6, Found &found,
-                                       bool mayAsk = true);
+                                       Asker asker = {});
 
-  // The name an address's reverse record gives, with the same failures; without `mayAsk`, only a
-  // loopback address's.
+  // The name an address's reverse record gives, with the same failures. Loopback addresses need no
+  // server.
   base::Async<SystemCallError> resolveAddress(ip_addr_t address, std::string &name,
-                                              bool mayAsk = true);
+                                              Asker asker = {});
 
   // How many questions the cache holds answers for; for tests and counters.
   size_t cached() const { return cache_.size(); }
@@ -77,10 +121,16 @@ public:
   struct Attempt;
 
 private:
-  using Key = std::pair<std::string, uint16_t>;
+  // A name, a record type, and whether a program outside the tunnels asks.
+  using Key = std::tuple<std::string, uint16_t, bool>;
 
+  bool mayAsk(const std::string &name, const Asker &asker) const;
   // The answer to one question, from the cache, joined to one already being asked, or asked now.
-  base::Async<std::shared_ptr<Question>> ask(const std::string &name, uint16_t type);
+  base::Async<std::shared_ptr<Question>> ask(const std::string &name, uint16_t type, bool outside);
+  // The addresses of exactly `name`, which is normalized, with resolve's failures. `exists` is set
+  // when a server has the name, whether or not with addresses of those families.
+  base::Async<SystemCallError> lookUp(std::string name, bool ipv4, bool ipv6, bool outside,
+                                      Found &found, bool &exists);
   base::Task askServers(std::shared_ptr<Question> question);
   // Asks one server once. An answer, including one saying the name does not exist, is recorded in
   // the question; a failure leaves the question as it was.
@@ -89,11 +139,11 @@ private:
                                bool extended);
 
   // Drops expired answers, and everything when the servers changed since the cache was filled.
-  void prune(const std::vector<DnsServer> &servers);
+  void prune(const NameServers &servers);
 
   Stack &stack_;
   Servers servers_;
-  std::vector<DnsServer> cachedFor_;
+  NameServers cachedFor_;
   std::map<Key, std::shared_ptr<Question>> cache_;
   size_t asking_ = 0;
 };

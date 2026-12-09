@@ -96,7 +96,7 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   are left out until the link is back. `configuration` lists them, each with
   its port, with the default interface's first, and the service's own
   [resolver](#name-resolution) asks them in that order; lwIP's resolver is not
-  built.
+  built. A [tunnel's](#names-in-tunnels) are its provider's to give.
 - **Timers.** lwIP's timeouts are kept by the service
   ([timeouts.cpp](network/timeouts.cpp), with `LWIP_TIMERS_CUSTOM`), so a cyclic timer
   runs only while it has something to count down. TCP's 250 ms timer runs while there
@@ -195,13 +195,14 @@ its [review sheet](policy.md#the-review-sheet), since a provider sees everything
 access does not carry it, so nothing started from a terminal provides a tunnel.
 [Providers](#providers) describes how the service keeps an installed one running.
 
-- **Configuration.** The provider gives the tunnel an MTU, at most one address of each family, and
-  routes, all replaced together by each `Tunnel.configure`. An address that stays the same keeps its
+- **Configuration.** The provider gives the tunnel an MTU, at most one address of each family, routes,
+  and [DNS servers and domains](#names-in-tunnels), all replaced together by each `Tunnel.configure`. An address that stays the same keeps its
   connections. The interface appears with the first address, as `tunnel/0` or the next free number,
   goes when the provider gives it none, and goes for good when the provider closes the tunnel or ends;
   connections on its address fail then. A tunnel has no hardware address, no gateway and no DHCP, its
   addresses are on no subnet, and `configuration` gives them the origin `tunnel`. The service allows
-  eight tunnels, and 512 routes among them, so that `configuration` fits in one reply.
+  eight tunnels, and among them 512 routes and 256 domains of 8 KiB together, so that `configuration`
+  fits in one reply.
 - **Packets.** The service and the provider share two rings of IP packets, 1 MiB each way, with no link
   header, and an event pair that says when there are packets or room. The pages are charged to the
   provider, as a socket's are to its client. The service keeps its own indices and copies each packet
@@ -215,6 +216,7 @@ access does not carry it, so nothing started from a terminal provides a tunnel.
 - **Providers stay outside.** No tunnel's routes apply to what a provider's own sockets send, or to the
   echoes it asks for, so the packets it sends to its peers leave by the machine's other interfaces even
   when the tunnel carries everything, and two providers cannot pass a packet between them without end.
+  What it looks up is asked of the device interfaces' DNS servers, also outside the tunnels.
   The service knows a provider by the session the Loader gives with every connection a running program
   makes, so a program the provider starts is not covered. A socket bound to a tunnel's address sends
   into that tunnel whoever owns it.
@@ -229,10 +231,6 @@ access does not carry it, so nothing started from a terminal provides a tunnel.
 
 **Limitations.**
 
-- A tunnel supplies no DNS servers. The service's [resolver](#name-resolution) asks the servers of the
-  device interfaces, for a provider's lookups too, and its questions follow the routes: with a tunnel
-  that carries everything, a question to a server off the local network goes into it, even one the
-  provider needs answered before the tunnel works.
 - A tunnel carries no multicast and no broadcast, and no packet is forwarded between interfaces.
 - A VPN whose provider would reach its peers through another tunnel does not work, since no provider's
   traffic enters one.
@@ -241,8 +239,9 @@ The suite's `useTunnel` ([apps/testsuite/tunnel.cpp](../apps/testsuite/tunnel.cp
 AccessProbe provide a tunnel and send back what it is given with the source and destination exchanged,
 so a connection to an address in the tunnel arrives at the machine's own address in it. It checks
 echoes, fragmented datagrams and 4 MiB each way over TCP, on IPv4 and IPv6, then the order of routes,
-[reach](#reach), the provider's own sockets, and that the tunnel ends with its provider. It also
-provides tunnels itself to check refused configurations, packets a provider may not send, a full ring
+[reach](#reach), the provider's own sockets, and that the tunnel ends with its provider. The copy is
+also a DNS server in its tunnel, for [names](#names-in-tunnels) in its domains and then for every name,
+and the suite checks which names it is asked about and by whom. It also provides tunnels itself to check refused configurations, packets a provider may not send, a full ring
 and malformed ones. The drop of a packet that arrives for a tunnel's address on another interface is not
 tested. Last it installs the copy as a [provider](#providers), approved ahead, turns it on, has it fail,
 and turns it off.
@@ -252,6 +251,29 @@ HVF, a temporary test in the suite alternated eight runs of three seconds with n
 an idle one of 200 routes. TCP from the host averaged 3,657 and 3,661 Mb/s, to the host 2,116 and 2,107
 Mb/s, and over loopback 12.21 and 12.14 Gb/s. Runs without a tunnel differed among themselves by up to
 1%, 3% and 4%.
+
+### Names in tunnels
+
+A provider may give the tunnel the DNS servers of the networks it leads to, with the domains whose names
+they are asked about and the domains to search, as `TunnelConfiguration` in
+[network/tunnel.h](../user-include/network/tunnel.h) describes. The [resolver](#name-resolution) asks
+them on port 53, over the routes, so a server inside the tunnel needs one.
+
+- **Which servers are asked** depends on the name. A tunnel with a domain the name is in is asked, the
+  one with the longest such domain when there are several. A domain holds its own name and every name
+  under it. An address is looked up by its name under `in-addr.arpa` or `ip6.arpa`, so a tunnel answers
+  for its addresses by listing those domains. Any other name is asked of a tunnel that gives servers and
+  no domains, the oldest such tunnel's, and without one of the device interfaces' servers. Only the
+  chosen servers are asked: a name in a tunnel's domain goes to no other server when they fail.
+- **Search domains** complete a name with no dot and no trailing dot: it is looked up in each in turn
+  and then as it is, and the first that exists is the answer, even one without an address of the family
+  asked about.
+- **`configuration`** lists each tunnel's servers and domains with its interface. Its own `dnsServers`
+  are those asked about a name in no tunnel's domain, and its `searchDomains` only those these servers
+  are asked about. That is as much as one list of servers can say, and what `/etc/resolv.conf` holds.
+
+A program with a resolver of its own therefore finds the names in a tunnel's domains only when the
+tunnel answers for every name.
 
 ### Providers
 
@@ -467,11 +489,12 @@ found and other names reach the resolver.
 **The resolver.** [resolver.cpp](network/resolver.cpp) runs on the service's executor
 over lwIP's UDP:
 
-- **Names** are lowercased and lose one trailing dot. There are no search domains, so a
-  single-label name is asked about as it is. `localhost` and the names under it are the
+- **Names** are lowercased and lose one trailing dot. One without a dot is looked up in the
+  [tunnels' search domains](#names-in-tunnels) first. `localhost` and the names under it are the
   loopback addresses and are never sent to a server (RFC 6761), and loopback addresses
   are named `localhost`.
-- **Servers** are asked in the order `configuration` lists them, two rounds over the
+- **Servers** are those of the device interfaces, or a [tunnel's](#names-in-tunnels) for the
+  names it answers for. They are asked in the order `configuration` lists them, two rounds over the
   list with two seconds for each reply, and a lookup gives up after ten seconds whatever
   remains. A lookup for both families asks both questions at once.
 - **Queries** offer EDNS(0) with a 1232-byte payload and carry a random identifier from
@@ -486,8 +509,9 @@ over lwIP's UDP:
   hour. A name that does not exist, or has no records of the type asked, is kept for the
   negative TTL its zone's SOA gives (RFC 2308), at most five minutes, or not at all when
   the reply carried no SOA. Failures are not kept. Programs asking a question already
-  being asked share its query. The cache is emptied when the list of servers changes and
-  holds about a thousand answers.
+  being asked share its query. Tunnel providers, who are asked for [outside the
+  tunnels](#tunnels), share answers only among themselves. The cache is emptied when the
+  servers or the tunnels' domains change and holds about a thousand answers.
 - **Order.** IPv4 addresses come first, unless an interface has a global IPv6 address
   and an IPv6 router, when IPv6 comes first. That is RFC 6724's preference for native
   IPv6, without its per-address rules for scope and prefix.
@@ -496,7 +520,8 @@ over lwIP's UDP:
 reads the servers from `/etc/resolv.conf`, which [PosixFs](files.md#settings-files)
 writes from `configuration` each time it is opened: a `nameserver` line for each server
 in the same order, leaving out any on a port other than 53, since resolv.conf cannot
-name one. Such a program bypasses the service's cache and its answers for `localhost`;
+name one, and a `search` line when there are search domains those servers are asked
+about. Such a program bypasses the service's cache and its answers for `localhost`;
 `/etc/hosts` gives it those.
 
 Failures reach the C library as `getaddrinfo()` reports them:
@@ -505,11 +530,11 @@ Failures reach the C library as `getaddrinfo()` reports them:
 |---|---|---|
 | `kNotFound` | `EAI_NONAME` | The name does not exist, or has no address of the families asked |
 | `kInvalid` | `EAI_NONAME` | It cannot be a DNS name: an empty or over-long label, or a space |
-| `kNotReady` | `EAI_AGAIN` | No interface has a DNS server |
+| `kNotReady` | `EAI_AGAIN` | There is no DNS server to ask about the name |
 | `kTimedOut` | `EAI_AGAIN` | No server answered |
 | `kUnexpected` | `EAI_AGAIN` | Every server that answered failed |
 | `kNoMemory` | `EAI_MEMORY` | 256 questions are already being asked |
-| `kAccessDenied` | `EAI_FAIL` | The program may not ask DNS servers; see [Reach](#reach) |
+| `kAccessDenied` | `EAI_FAIL` | The program may not ask about the name; see [Reach](#reach) |
 
 **Limitations.**
 
@@ -517,7 +542,7 @@ Failures reach the C library as `getaddrinfo()` reports them:
   as the server failing.
 - No DNSSEC validation. Answers are trusted as the configured server gives them; the
   random identifier and port are the only defense against forged replies.
-- No search domains: DHCP's domain options are not read.
+- Only tunnels have search domains: DHCP's domain options are not read.
 - The C library reads no hosts file. `getaddrinfo()` takes a service name such as
   `"http"` from `/etc/services`, which lists only common ones
   ([settings files](files.md#settings-files)). `gethostbyaddr()` and `gethostbyname2()`
@@ -566,8 +591,10 @@ started from a terminal with full access reaches everything, as it would on anot
   accepted, when a datagram socket connects, for each datagram sent or received, and for `echo`, so
   a public name that resolves to `192.168.1.1` gains nothing.
 - **Lookups.** A question carries its name to whoever answers for the name's zone, so `resolve` and
-  `resolveAddress` ask DNS servers only for a program with `network:internet`, and otherwise fail
-  with `kAccessDenied`. Numeric addresses, `localhost` and loopback addresses need no server and
+  `resolveAddress` ask DNS servers about any name only for a program with `network:internet`. One with
+  `network:local` may ask about the names in a [tunnel's domains](#names-in-tunnels), whose networks it
+  reaches, but not about the rest when a tunnel answers for every name. Otherwise they fail with
+  `kAccessDenied`. Numeric addresses, `localhost` and loopback addresses need no server and
   are answered for any program.
 - **Exposure.** Binding to a port other than zero at an address other than loopback
   (`127.0.0.0/8` and `::1`), and listening anywhere but loopback, need `network:local`. Binding to
@@ -591,8 +618,10 @@ started from a terminal with full access reaches everything, as it would on anot
 
 - An established connection is not checked again when the interfaces change, as when an address
   that was on the internet becomes on-link; datagrams are.
-- A program with `network:local` and not `network:internet` cannot look names up, and there is no
-  mDNS for it to use instead.
+- A program with `network:local` and not `network:internet` cannot look up names outside the tunnels'
+  domains, and there is no mDNS for it to use instead.
+- A tunnel's domains are its provider's word. One that lists a public domain answers for it, and lets
+  programs with only `network:local` ask its servers about names there.
 - A tunnel whose provider gives it the internet in pieces, each a specific route, makes the internet
   local to every program while it lasts.
 

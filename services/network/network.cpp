@@ -72,6 +72,21 @@ void setServer(::Network::DnsServer::Builder builder, const DnsServer &server) {
   builder.setPort(server.port);
 }
 
+// The `dnsServers` of an interface or of the whole configuration.
+template <typename Builder>
+void setServers(Builder builder, const std::vector<DnsServer> &servers) {
+  auto list = builder.initDnsServers(static_cast<unsigned>(servers.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    setServer(list[index], servers[index]);
+  }
+}
+
+void setTexts(capnp::List<capnp::Text>::Builder list, const std::vector<std::string> &texts) {
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, texts[index]);
+  }
+}
+
 // An Address as lwIP's, false if it is neither four nor sixteen bytes.
 bool getAddress(::Network::Address::Reader reader, ip_addr_t &address) {
   address = {};
@@ -471,7 +486,7 @@ public:
     std::string name = context.params().getName();
     Resolver::Found found;
     auto status = co_await resolver_.resolve(name, context.params().getIpv4(),
-                                             context.params().getIpv6(), found, reach_->internet);
+                                             context.params().getIpv6(), found, asker());
     if (status == SystemCallError::kAccessDenied) {
       refuseLookup(name.c_str());
     }
@@ -496,7 +511,7 @@ public:
     }
 
     std::string name;
-    auto status = co_await resolver_.resolveAddress(address, name, reach_->internet);
+    auto status = co_await resolver_.resolveAddress(address, name, asker());
     if (status == SystemCallError::kAccessDenied) {
       char text[IPADDR_STRLEN_MAX];
       refuseLookup(ipaddr_ntoa_r(&address, text, sizeof(text)));
@@ -576,8 +591,8 @@ public:
   bool ended = false;
 
 private:
-  // A lookup asks DNS servers, which pass the name on to whoever answers for it, so only a program
-  // that may reach the internet may ask.
+  Asker asker() const { return {reach_->internet, reach_->local, providesTunnel(*reach_)}; }
+
   void refuseLookup(const char *what) {
     if (!warnedLookup_) {
       warnedLookup_ = true;
@@ -603,7 +618,17 @@ private:
     netif *each = nullptr;
     NETIF_FOREACH(each) { netifs.push_back(each); }
 
-    auto dns = interfaces_.dnsServers();
+    // What a name in no tunnel's domain is asked of, and the search domains asked about there.
+    NameServers names{interfaces_.dnsServers(), tunnels_.names()};
+    const auto &dns = names.serversFor({}, false);
+    std::vector<std::string> search;
+    for (auto &domain : names.search()) {
+      auto joined = false;
+      (void)names.serversFor(domain, false, &joined);
+      if (!joined) {
+        search.push_back(std::move(domain));
+      }
+    }
 
     struct Assigned {
       ip_addr_t address;
@@ -734,10 +759,14 @@ private:
         addresses[slot].setOrigin(assigned[slot].origin);
       }
 
-      auto servers = entry.initDnsServers(
-          interface ? static_cast<unsigned>(interface->dnsServers().size()) : 0);
-      for (unsigned server = 0; interface && server < servers.size(); ++server) {
-        setServer(servers[server], interface->dnsServers()[server]);
+      if (interface) {
+        setServers(entry, interface->dnsServers());
+      } else if (tunnel && tunnel->names()) {
+        setServers(entry, tunnel->names()->servers);
+        setTexts(entry.initDnsDomains(static_cast<unsigned>(tunnel->names()->domains.size())),
+                 tunnel->names()->domains);
+        setTexts(entry.initSearchDomains(static_cast<unsigned>(tunnel->names()->search.size())),
+                 tunnel->names()->search);
       }
     }
 
@@ -754,10 +783,8 @@ private:
       routeList[index].setInterface(route.interface);
     }
 
-    auto servers = results.initDnsServers(static_cast<unsigned>(dns.size()));
-    for (unsigned server = 0; server < servers.size(); ++server) {
-      setServer(servers[server], dns[server]);
-    }
+    setServers(results, dns);
+    setTexts(results.initSearchDomains(static_cast<unsigned>(search.size())), search);
   }
 
   Stack &stack_;
@@ -914,7 +941,8 @@ int main(int, char *[], char *[]) {
     network::Interfaces interfaces(stack);
     network::Tunnels tunnels(stack);
     network::Sockets sockets(stack);
-    network::Resolver resolver(stack, [&interfaces] { return interfaces.dnsServers(); });
+    network::Resolver resolver(
+        stack, [&] { return network::NameServers{interfaces.dnsServers(), tunnels.names()}; });
     network::Clock clock(stack, resolver);
     network::TimeSettings timeSettings(executor, clock);
     network::ProviderImplementation provided(stack, interfaces, tunnels, sockets, resolver, clock);

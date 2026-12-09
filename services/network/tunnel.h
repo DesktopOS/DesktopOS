@@ -9,6 +9,7 @@
 #pragma once
 #include "interface.h"
 #include "reach.h"
+#include "resolver.h"
 #include "routes.h"
 #include "socket.h"
 #include "stack.h"
@@ -59,6 +60,9 @@ public:
   const netif &lwip() const { return netif_; }
 
   const Interface::Counters &counters() const { return counters_; }
+
+  // What its provider says of names, or null when that is nothing or there is no interface.
+  const std::shared_ptr<const TunnelNames> &names() const { return names_; }
 
   base::rpc::Handled configure(ConfigureContext context) override;
 
@@ -111,6 +115,7 @@ private:
   bool added_ = false;
   std::string name_;
   Interface::Counters counters_;
+  std::shared_ptr<const TunnelNames> names_;
 
   // A packet has been put in the outgoing ring this turn, and one refused since TCP was last told
   // to try again.
@@ -140,6 +145,9 @@ public:
   int open(std::shared_ptr<const Reach> reach, Socket::Payer payer, Handed &handed);
 
   const std::vector<std::shared_ptr<Tunnel>> &all() const { return tunnels_; }
+
+  // What the tunnels say of names, oldest tunnel first.
+  std::vector<std::shared_ptr<const TunnelNames>> names() const;
 
   // The smallest number no tunnel's interface has in its name.
   unsigned freeNumber() const;

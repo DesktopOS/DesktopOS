@@ -14,6 +14,7 @@
 #include <functional>
 #include <ifaddrs.h>
 #include <iterator>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -32,11 +33,12 @@
 #include <vector>
 
 // Tunnels: what is sent to a tunnel's routes goes to its provider and what the provider returns
-// arrives, the machine's own subnets and a provider's own sockets stay out, and a tunnel ends with
-// its provider. Checked through a copy of AccessProbe that provides one and reflects what it is
-// given (probeTunnel), and through a tunnel the suite provides itself, for what a provider may not
-// do. An installed provider is a copy of AccessProbe in /User/Apps, which the service has started
-// and keeps running. See services/network.md#tunnels.
+// arrives, the machine's own subnets and a provider's own sockets stay out, the names in its
+// domains are asked of its DNS server, and a tunnel ends with its provider. Checked through a copy
+// of AccessProbe that provides one and reflects what it is given (probeTunnel), and through a
+// tunnel the suite provides itself, for what a provider may not do. An installed provider is a copy
+// of AccessProbe in /User/Apps, which the service has started and keeps running. See
+// services/network.md#tunnels.
 namespace desktop::tunnel_test {
 namespace {
 using namespace desktop::network;
@@ -254,9 +256,8 @@ private:
   std::string name_;
 };
 
-// Runs AccessProbe with `uses` alone, returning its exit code.
-int probe(const char *uses, std::vector<std::string> arguments) {
-  arguments.insert(arguments.begin(), {kProbe, "launch", "--uses", uses});
+// Runs the program `arguments` starts with, returning its exit code.
+int run(std::vector<std::string> arguments) {
   std::vector<char *> argv;
   for (auto &argument : arguments) {
     argv.push_back(argument.data());
@@ -265,11 +266,17 @@ int probe(const char *uses, std::vector<std::string> arguments) {
   char *environment[] = {nullptr};
   pid_t child = -1;
   int status = 0;
-  if (posix_spawn(&child, kProbe, nullptr, nullptr, argv.data(), environment) ||
+  if (posix_spawn(&child, argv[0], nullptr, nullptr, argv.data(), environment) ||
       (waitpid(child, &status, 0) != child) || !WIFEXITED(status)) {
     return -1;
   }
   return WEXITSTATUS(status);
+}
+
+// Runs AccessProbe with `uses` alone, returning its exit code.
+int probe(const char *uses, std::vector<std::string> arguments) {
+  arguments.insert(arguments.begin(), {kProbe, "launch", "--uses", uses});
+  return run(std::move(arguments));
 }
 
 // Sends more than the rings and windows hold each way over one connection through the tunnel, at
@@ -481,6 +488,123 @@ void carried() {
   close(client);
 }
 
+bool waitUntil(int seconds, const std::function<bool()> &happened) {
+  for (int tries = 0; tries < seconds * 20; ++tries) {
+    if (happened()) {
+      return true;
+    }
+    usleep(50'000);
+  }
+  return happened();
+}
+
+// The first address getaddrinfo finds for `name`, or its error as a number.
+std::string lookUp(const char *name, std::string *canonical = nullptr, int family = AF_INET) {
+  addrinfo hints{};
+  hints.ai_family = family;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_flags = AI_CANONNAME;
+  addrinfo *found = nullptr;
+  if (auto error = getaddrinfo(name, nullptr, &hints, &found)) {
+    return std::to_string(error);
+  }
+  Endpoint first;
+  memcpy(&first.storage, found->ai_addr, found->ai_addrlen);
+  if (canonical && found->ai_canonname) {
+    *canonical = found->ai_canonname;
+  }
+  freeaddrinfo(found);
+  return hostOf(first);
+}
+
+// getnameinfo's name for an IPv4 address, or empty.
+std::string nameOf(const char *address) {
+  auto from = endpoint(address, 0);
+  char host[NI_MAXHOST] = "";
+  return getnameinfo(from.address(), from.length, host, sizeof(host), nullptr, 0, NI_NAMEREQD)
+             ? std::string()
+             : host;
+}
+
+// Whom names are asked of beside a tunnel with a DNS server, which AccessProbe is (answerQuery).
+void named() {
+  constexpr const char *kServer = "198.51.100.53";
+  const auto kMissing = std::to_string(EAI_NONAME);
+  Reflector tunnel(std::string(kOwn) + "," + kOwn6, kRoutes);
+  if (!check(tunnel.name().starts_with("tunnel/"),
+             "the provider did not start: " + tunnel.name())) {
+    return;
+  }
+  auto asked = [&](const std::string &name) {
+    return ("," + tunnel.ask("asked") + ",").find("," + name + ",") != std::string::npos;
+  };
+  auto resolvers = [] {
+    std::ifstream in("/etc/resolv.conf");
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+
+  // Answering for its own domains.
+  auto scoped =
+      std::string("names ") + kServer + " tunnel.test,100.51.198.in-addr.arpa tunnel.test";
+  if (!check(tunnel.ask(scoped) == "0", "a tunnel's DNS server was refused")) {
+    return;
+  }
+  std::string canonical;
+  check(lookUp("Host.Tunnel.test.") == kPeer, "a name in the tunnel's domain was not found");
+  check((lookUp("host", &canonical) == kPeer) && (canonical == "host.tunnel.test"),
+        "a short name was not found in the tunnel's search domain");
+  check(nameOf(kPeer) == "host.tunnel.test", "an address in the tunnel has no name");
+  check(!run({"/User/Apps/GoFixture/GoFixture", "lookup", "host.tunnel.test"}),
+        "a Go program did not find a name in the tunnel's domain");
+  check(lookUp("absent.tunnel.test") == kMissing,
+        "a name the tunnel's server does not have was found");
+  check(asked("absent.tunnel.test"), "the tunnel's server was not asked about a name of its own");
+  (void)lookUp("elsewhere.invalid");
+  (void)lookUp("host.nottunnel.test");
+  check(!asked("elsewhere.invalid") && !asked("host.nottunnel.test"),
+        "the tunnel's server was asked about a name that is not its own");
+  auto written = resolvers();
+  check((written.find(kServer) == std::string::npos) &&
+            (written.find("search") == std::string::npos),
+        "resolv.conf gives the tunnel's server for every name");
+
+  // A program that reaches the tunnel's network may ask about its names, and no others.
+  check(probe("network:local", {"lookup", "host.tunnel.test"}) == kAllowed,
+        "network:local may not look up a name in a tunnel");
+  check(probe("network:local", {"lookup", "host"}) == kAllowed,
+        "network:local may not look up a short name in a tunnel");
+  check(probe("network:local", {"lookup", "elsewhere.invalid"}) == kRefused,
+        "network:local may look up a name outside a tunnel");
+  check(probe("network", {"lookup", "host.tunnel.test"}) == kRefused,
+        "a program that reaches no network may look up a name in a tunnel");
+
+  // The provider's own lookups go where they would without it.
+  check(tunnel.ask(scoped) == "0", "a tunnel's DNS server was refused a second time");
+  check((tunnel.ask("lookup host.tunnel.test") != "0") && !asked("host.tunnel.test"),
+        "the provider asked its own DNS server");
+
+  // Answering for everything.
+  check(tunnel.ask(std::string("names ") + kServer + " - tunnel.test") == "0",
+        "a DNS server for every name was refused");
+  check((lookUp("elsewhere.invalid") == kMissing) && asked("elsewhere.invalid"),
+        "a tunnel's server for every name was not asked");
+  check(lookUp("host") == kPeer, "a short name was not found by a server for every name");
+  check((lookUp("host", nullptr, AF_INET6) == kMissing) && !asked("host"),
+        "a short name with no IPv6 address in the search domain was looked up outside it");
+  written = resolvers();
+  check((written.find(std::string("nameserver ") + kServer + "\n") != std::string::npos) &&
+            (written.find("search tunnel.test\n") != std::string::npos),
+        "resolv.conf does not give the tunnel's server for every name");
+  check(probe("network:local", {"lookup", "host.tunnel.test"}) == kRefused,
+        "network:local may look up any name through a tunnel");
+
+  // Gone with the tunnel, what was answered too.
+  (void)tunnel.end();
+  check(waitUntil(5, [] { return sourceFor(kPeer) != kOwn; }) &&
+            (lookUp("host.tunnel.test") != kPeer),
+        "a name outlived its tunnel");
+}
+
 Address parse(const char *text) {
   Address address;
   address.ipv6 = strchr(text, ':') != nullptr;
@@ -526,6 +650,25 @@ void refusals() {
     many.push_back({address, 32});
   }
   check(configured(1280, {kOwn}, many) == ENOSPC, "more routes than the service lists were taken");
+
+  TunnelConfiguration names{1280, {parse(kOwn)}, {}};
+  names.dnsDomains = {"tunnel.test"};
+  check(tunnel.configure(names) == EINVAL, "domains without a DNS server were taken");
+  names.dnsServers = {parse("127.0.0.1")};
+  check(tunnel.configure(names) == EINVAL, "a DNS server on loopback was taken");
+  names.dnsServers = {parse(kPeer)};
+  for (auto domain : {"", ".", "two..dots", "a space"}) {
+    names.dnsDomains = {domain};
+    check(tunnel.configure(names) == EINVAL, std::string("a domain was taken: ") + domain);
+  }
+  names.dnsDomains.clear();
+  for (int index = 0; index < 300; ++index) {
+    names.dnsDomains.push_back(std::to_string(index) + ".test");
+  }
+  check(tunnel.configure(names) == ENOSPC, "more domains than the service lists were taken");
+  names.dnsDomains.clear();
+  names.addresses.clear();
+  check(tunnel.configure(names) == EINVAL, "a tunnel without an address has a DNS server");
   check(tunnel.name().empty(), "a refused configuration made an interface");
 
   // Given no address, the interface goes, and comes back with one.
@@ -707,16 +850,6 @@ void malformed() {
         "a malformed ring ended the service");
 }
 
-bool waitUntil(int seconds, const std::function<bool()> &happened) {
-  for (int tries = 0; tries < seconds * 20; ++tries) {
-    if (happened()) {
-      return true;
-    }
-    usleep(50'000);
-  }
-  return happened();
-}
-
 // Whether a datagram into the tunnel at kOwn comes back soon.
 bool reflects() {
   uint16_t port = 0;
@@ -819,6 +952,7 @@ int useTunnel() {
   using namespace desktop::tunnel_test;
   failures = 0;
   carried();
+  named();
   refusals();
   injected();
   malformed();

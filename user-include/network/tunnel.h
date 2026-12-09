@@ -94,13 +94,24 @@ struct TunnelConfiguration {
   // the machine's other interfaces are on come first, whatever these say. A zero length carries
   // everything else of that family, as an exit node does.
   std::vector<Prefix> routes;
+  // The DNS servers of the networks the tunnel leads to, asked on port 53 in this order. They are
+  // reached as any address is, so one in the tunnel needs a route above.
+  std::vector<Address> dnsServers;
+  // The domains whose names those servers are asked about, such as "example.com", which holds every
+  // name under it. An address's name is asked about under in-addr.arpa or ip6.arpa. Of two tunnels
+  // with a domain a name is in, the longer domain's is asked. With none, the servers are asked
+  // about every name in no other tunnel's domain, in place of the machine's own.
+  std::vector<std::string> dnsDomains;
+  // The domains a name without a dot is looked up in, in order, before it is looked up as it is.
+  std::vector<std::string> searchDomains;
 };
 
 // A provider's end of one tunnel, from opening it until this is destroyed, which takes the
 // interface, its addresses and its routes away. Needs `network:tunnel` in the program's manifest.
 //
 // The network service never sends a provider's own sockets into a tunnel, its own or another's, so
-// what it sends to its peers leaves by the machine's other interfaces whatever the routes say.
+// what it sends to its peers leaves by the machine's other interfaces whatever the routes say. What
+// a provider looks up is asked of the machine's own DNS servers, whatever the tunnels say of names.
 //
 // One thread may receive while another sends and a third configures. Errors are errno values, and
 // ENETDOWN once the network service has ended: the tunnel is gone then, and another may be opened.
@@ -116,8 +127,10 @@ public:
   int open();
 
   // Replaces the tunnel's configuration. Connections on an address it keeps go on. EINVAL for an
-  // address no interface may have, a route of a family with no address or an MTU out of range,
-  // EADDRINUSE for an address another interface has, ENOSPC for more routes than the service keeps.
+  // address no interface may have, a route of a family with no address, an MTU out of range, a DNS
+  // server that is not a unicast address beyond this machine and its links, a domain that is not a
+  // name, domains without servers, or any of those without an address. EADDRINUSE for an address
+  // another interface has, ENOSPC for more routes, domains or servers than the service keeps.
   // Nothing changes on failure.
   int configure(const TunnelConfiguration &configuration);
 

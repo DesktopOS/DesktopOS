@@ -9,6 +9,7 @@
 #include "tunnel.h"
 
 #include "addresses.h"
+#include "domains.h"
 
 #include <algorithm>
 #include <base/error.h>
@@ -29,6 +30,12 @@ namespace {
 // every route, and its reply has to fit one message.
 constexpr size_t kMaxTunnels = 8;
 constexpr size_t kMaxRoutes = 512;
+
+// How many domains there may be among every tunnel's, those to ask about and those to search, and
+// how many bytes of names, for the same reason; and how many DNS servers one tunnel may name.
+constexpr size_t kMaxDomains = 256;
+constexpr size_t kMaxDomainBytes = 8192;
+constexpr size_t kMaxServers = 16;
 
 // How many packets one tunnel gives lwIP before the rest of the service has a turn.
 constexpr unsigned kBatch = 64;
@@ -74,6 +81,47 @@ std::string text(const Address &address) {
 }
 
 uint16_t get16(const uint8_t *at) { return static_cast<uint16_t>((at[0] << 8) | at[1]); }
+
+// How many domains a tunnel names, and the bytes they take, added to what is there.
+void count(const TunnelNames &names, size_t &domains, size_t &bytes) {
+  for (const auto *list : {&names.domains, &names.search}) {
+    domains += list->size();
+    for (const auto &domain : *list) {
+      bytes += domain.size();
+    }
+  }
+}
+
+// What a provider says of names, or an errno value: EINVAL or, for too many servers, ENOSPC.
+int readNames(::Tunnel::ConfigureParams::Reader params, TunnelNames &names) {
+  for (auto given : params.getDnsServers()) {
+    auto address = read(given);
+    if (!address || !tunnelable(*address)) {
+      return EINVAL;
+    }
+    names.servers.push_back({lwipAddress(*address), 53});
+  }
+  if (names.servers.size() > kMaxServers) {
+    return ENOSPC;
+  }
+
+  auto domains = [](auto list, std::vector<std::string> &into) {
+    for (auto given : list) {
+      std::string domain(given.begin(), given.size());
+      if (!normalizeName(domain)) {
+        return false;
+      }
+      into.push_back(std::move(domain));
+    }
+    return true;
+  };
+  if (!domains(params.getDnsDomains(), names.domains) ||
+      !domains(params.getSearchDomains(), names.search) ||
+      (names.servers.empty() && !names.domains.empty())) {
+    return EINVAL;
+  }
+  return 0;
+}
 } // namespace
 
 Tunnel::Tunnel(Tunnels &table, std::shared_ptr<const Reach> reach, Socket::Payer payer)
@@ -153,6 +201,28 @@ base::rpc::Handled Tunnel::configure(ConfigureContext context) {
     co_return;
   }
 
+  TunnelNames names;
+  auto error = readNames(context.params(), names);
+  auto silent = names == TunnelNames{};
+  if (!error && !silent && !addresses[0] && !addresses[1]) {
+    error = EINVAL;
+  }
+  size_t domains = 0;
+  size_t bytes = 0;
+  count(names, domains, bytes);
+  for (const auto &tunnel : table_.all()) {
+    if (tunnel.get() != this && tunnel->names()) {
+      count(*tunnel->names(), domains, bytes);
+    }
+  }
+  if (!error && (domains > kMaxDomains || bytes > kMaxDomainBytes)) {
+    error = ENOSPC;
+  }
+  if (error) {
+    context.fail(errorOf(error));
+    co_return;
+  }
+
   if (!addresses[0] && !addresses[1]) {
     remove();
     context.reply();
@@ -211,6 +281,13 @@ base::rpc::Handled Tunnel::configure(ConfigureContext context) {
   }
 
   table_.routes().replace(this, routes);
+
+  // Left as they are when nothing changed, since the resolver forgets its answers when they do.
+  if (silent) {
+    names_.reset();
+  } else if (!names_ || !(*names_ == names)) {
+    names_ = std::make_shared<const TunnelNames>(std::move(names));
+  }
   stack_.changed();
   stack_.poke();
 
@@ -433,6 +510,7 @@ void Tunnel::remove() {
   // The routes first, so nothing more is sent here but the resets lwIP sends as netif_remove ends
   // the interface's connections, which `added_` drops.
   table_.routes().replace(this, {});
+  names_.reset();
   added_ = false;
 
   // What this machine has sent itself at the tunnel's address is queued on the netif.
@@ -494,6 +572,16 @@ int Tunnels::open(std::shared_ptr<const Reach> reach, Socket::Payer payer, Hande
     base::logWarning("A tunnel could not be created: %s.", thrown.what());
     return static_cast<int>(base::errorOf(thrown));
   }
+}
+
+std::vector<std::shared_ptr<const TunnelNames>> Tunnels::names() const {
+  std::vector<std::shared_ptr<const TunnelNames>> all;
+  for (const auto &tunnel : tunnels_) {
+    if (tunnel->names()) {
+      all.push_back(tunnel->names());
+    }
+  }
+  return all;
 }
 
 unsigned Tunnels::freeNumber() const {

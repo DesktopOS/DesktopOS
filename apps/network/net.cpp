@@ -209,6 +209,18 @@ const char *origin(::Network::Origin origin) {
   return "?";
 }
 
+// A tunnel's domains, leaving out those of addresses' names, of which a VPN's network has many.
+std::string domains(capnp::List<capnp::Text>::Reader list) {
+  std::string named;
+  for (auto domain : list) {
+    std::string_view name = domain.cStr();
+    if (!name.ends_with(".in-addr.arpa") && !name.ends_with(".ip6.arpa")) {
+      named += (named.empty() ? "" : " ") + std::string(name);
+    }
+  }
+  return named.empty() ? "addresses" : named;
+}
+
 void show(::Network::ConfigurationResults::Reader configuration) {
   for (auto interface : configuration.getInterfaces()) {
     printf("%s", interface.getName().cStr());
@@ -223,6 +235,16 @@ void show(::Network::ConfigurationResults::Reader configuration) {
     for (auto address : interface.getAddresses()) {
       printf("    %s/%u  %s\n", text(address.getAddress()).c_str(), address.getPrefixLength(),
              origin(address.getOrigin()));
+    }
+    if (interface.getDnsDomains().size()) {
+      printf("    DNS for %s", domains(interface.getDnsDomains()).c_str());
+      for (auto server : interface.getDnsServers()) {
+        printf("  %s", text(server).c_str());
+      }
+      printf("\n");
+    }
+    if (interface.getSearchDomains().size()) {
+      printf("    searches %s\n", domains(interface.getSearchDomains()).c_str());
     }
   }
 

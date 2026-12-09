@@ -447,10 +447,11 @@ lost; a Go program carries its own symbols for its tracebacks.
   `syscall.Exec` fails with `ENOSYS`.
 - **Files and directories** go through the `*at` calls; a directory is read with `posix_getdents`,
   which writes Linux's records.
-- **Names** are resolved by Go's own resolver from the `/etc/resolv.conf` and `/etc/hosts` PosixFs
-  serves ([settings files](../services/files.md#settings-files)). A program built with cgo can use the
-  C library's `getaddrinfo` instead, when `GODEBUG=netdns=cgo` asks for it or the resolver choice
-  `net` makes on Linux would pick it.
+- **Names** are resolved by the C library's `getaddrinfo` in a program built with cgo, as on macOS, so
+  it finds the [names in tunnels](../services/network.md#names-in-tunnels). Without cgo, and for the
+  lookups `getaddrinfo` does not do, such as MX records, Go's own resolver uses the `/etc/resolv.conf`
+  and `/etc/hosts` PosixFs serves ([settings files](../services/files.md#settings-files)), which
+  cannot say which servers know which names.
 - **Time zones** come from `/etc/localtime` and `/usr/share/zoneinfo`, which name the installed
   database ([time zones](../services/time.md#the-database)).
 - **Root certificates** are `/Desktop/Data/ssl/cert.pem`, the trust store the system's OpenSSL reads.

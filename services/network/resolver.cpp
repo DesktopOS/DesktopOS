@@ -8,7 +8,9 @@
  **********************************************************/
 #include "resolver.h"
 
+#include "domains.h"
 #include "stack.h"
+#include "tunnel.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -71,34 +73,6 @@ uint64_t microseconds() {
 char lower(char character) {
   return (character >= 'A' && character <= 'Z') ? static_cast<char>(character - 'A' + 'a')
                                                 : character;
-}
-
-// Lowercases a name and drops one trailing dot. False if it cannot be a DNS name: empty labels,
-// labels over 63 bytes, more than 253 bytes, or spaces and control characters.
-bool normalize(std::string &name) {
-  if (!name.empty() && name.back() == '.') {
-    name.pop_back();
-  }
-  if (name.empty() || name.size() > 253) {
-    return false;
-  }
-
-  size_t label = 0;
-  for (auto &character : name) {
-    auto byte = static_cast<unsigned char>(character);
-    if (character == '.') {
-      if (!label) {
-        return false;
-      }
-      label = 0;
-      continue;
-    }
-    if (byte <= ' ' || byte == 0x7f || ++label > 63) {
-      return false;
-    }
-    character = lower(character);
-  }
-  return label != 0;
 }
 
 bool isLocalhost(const std::string &name) {
@@ -446,12 +420,47 @@ bool parseDnsServer(const std::string &text, DnsServer &server) {
   return true;
 }
 
+const std::vector<DnsServer> &NameServers::serversFor(const std::string &name, bool outside,
+                                                      bool *joined) const {
+  const TunnelNames *chosen = nullptr;
+  size_t longest = 0;
+  if (!outside) {
+    for (const auto &tunnel : tunnels) {
+      if (tunnel->servers.empty()) {
+        continue;
+      }
+      auto length = longestDomain(name, tunnel->domains);
+      if (length > longest || (!chosen && tunnel->domains.empty())) {
+        chosen = tunnel.get();
+        longest = length;
+      }
+    }
+  }
+  if (joined) {
+    *joined = longest != 0;
+  }
+  return chosen ? chosen->servers : devices;
+}
+
+std::vector<std::string> NameServers::search() const {
+  std::vector<std::string> domains;
+  for (const auto &tunnel : tunnels) {
+    for (const auto &domain : tunnel->search) {
+      if (std::find(domains.begin(), domains.end(), domain) == domains.end()) {
+        domains.push_back(domain);
+      }
+    }
+  }
+  return domains;
+}
+
 struct Resolver::Question {
   explicit Question(base::Executor &executor) : done(executor) {}
 
   // Normalized.
   std::string name;
   uint16_t type = 0;
+  bool outside = false;
 
   bool finished = false;
   base::Waiters done;
@@ -509,7 +518,7 @@ Resolver::Resolver(Stack &stack, Servers servers) : stack_(stack), servers_(std:
 
 Resolver::~Resolver() = default;
 
-void Resolver::prune(const std::vector<DnsServer> &servers) {
+void Resolver::prune(const NameServers &servers) {
   if (servers != cachedFor_) {
     cachedFor_ = servers;
     cache_.clear();
@@ -527,11 +536,11 @@ void Resolver::prune(const std::vector<DnsServer> &servers) {
 }
 
 base::Async<std::shared_ptr<Resolver::Question>> Resolver::ask(const std::string &name,
-                                                               uint16_t type) {
+                                                               uint16_t type, bool outside) {
   auto servers = servers_();
   prune(servers);
 
-  Key key{name, type};
+  Key key{name, type, outside};
   std::shared_ptr<Question> question;
   if (auto found = cache_.find(key); found != cache_.end()) {
     question = found->second;
@@ -539,7 +548,8 @@ base::Async<std::shared_ptr<Resolver::Question>> Resolver::ask(const std::string
     question = std::make_shared<Question>(stack_.executor());
     question->name = name;
     question->type = type;
-    if (servers.empty()) {
+    question->outside = outside;
+    if (servers.serversFor(name, outside).empty()) {
       question->status = SystemCallError::kNotReady;
       question->finished = true;
     } else if (asking_ >= kMaxAsking) {
@@ -592,7 +602,11 @@ base::Async<Resolver::Outcome> Resolver::attempt(Question &question, const DnsSe
     co_return Outcome::kFailed;
   }
   pbuf_take(packet, message.data(), static_cast<u16_t>(message.size()));
-  auto error = udp_sendto(sent->pcb, packet, &server.address, server.port);
+  err_t error = ERR_OK;
+  {
+    OutsideTunnels routing(question.outside);
+    error = udp_sendto(sent->pcb, packet, &server.address, server.port);
+  }
   pbuf_free(packet);
   stack_.poke();
   if (error != ERR_OK) {
@@ -671,7 +685,6 @@ base::Async<Resolver::Outcome> Resolver::attempt(Question &question, const DnsSe
 }
 
 base::Task Resolver::askServers(std::shared_ptr<Question> question) {
-  auto servers = servers_();
   auto deadline = microseconds() + kQuestionMicroseconds;
   question->canonicalName = question->name;
   question->seconds = kMaxSeconds;
@@ -680,22 +693,37 @@ base::Task Resolver::askServers(std::shared_ptr<Question> question) {
   // answer did not include.
   for (unsigned hops = 0; hops <= kMaxAliases; ++hops) {
     auto asked = question->canonicalName;
-    auto reason = SystemCallError::kTimedOut;
+    auto reason = SystemCallError::kNotReady;
     auto answered = false;
     for (unsigned round = 0; round < kRounds && !answered; ++round) {
-      for (const auto &server : servers) {
+      // The servers are found again for each attempt. An alias may lead into a tunnel's domain or
+      // out of one, and a tunnel that went while its server was waited for has taken its routes
+      // along, so asking that server again would tell another network the name.
+      for (size_t index = 0; !answered; ++index) {
+        auto current = servers_();
+        const auto &servers = current.serversFor(asked, question->outside);
+        if (index >= servers.size()) {
+          break;
+        }
         auto now = microseconds();
         if (now >= deadline) {
+          reason = reason == SystemCallError::kNotReady ? SystemCallError::kTimedOut : reason;
           break;
         }
-        auto outcome = co_await attempt(*question, server,
-                                        std::min(kAttemptMicroseconds, deadline - now), true);
-        if (outcome == Outcome::kAnswered) {
+        auto server = servers[index];
+        switch (co_await attempt(*question, server, std::min(kAttemptMicroseconds, deadline - now),
+                                 true)) {
+        case Outcome::kAnswered:
           answered = true;
           break;
-        }
-        if (outcome == Outcome::kFailed) {
+        case Outcome::kFailed:
           reason = SystemCallError::kUnexpected;
+          break;
+        case Outcome::kNoReply:
+          if (reason != SystemCallError::kUnexpected) {
+            reason = SystemCallError::kTimedOut;
+          }
+          break;
         }
       }
     }
@@ -718,7 +746,7 @@ base::Task Resolver::askServers(std::shared_ptr<Question> question) {
   question->finished = true;
   --asking_;
   if (!keep) {
-    auto entry = cache_.find({question->name, question->type});
+    auto entry = cache_.find({question->name, question->type, question->outside});
     if (entry != cache_.end() && entry->second == question) {
       cache_.erase(entry);
     }
@@ -727,7 +755,7 @@ base::Task Resolver::askServers(std::shared_ptr<Question> question) {
 }
 
 base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool ipv6, Found &found,
-                                               bool mayAsk) {
+                                               Asker asker) {
   if (!ipv4 && !ipv6) {
     co_return SystemCallError::kInvalid;
   }
@@ -742,7 +770,8 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
     co_return SystemCallError::kSuccess;
   }
 
-  if (!normalize(name)) {
+  auto whole = name.ends_with('.');
+  if (!normalizeName(name)) {
     co_return SystemCallError::kInvalid;
   }
 
@@ -758,15 +787,41 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
     co_return SystemCallError::kSuccess;
   }
 
-  if (!mayAsk) {
-    co_return SystemCallError::kAccessDenied;
+  // The first of the names it may stand for that exists, even without an address of those families:
+  // a program that asks about each family apart must not be given two hosts' addresses. One that
+  // may not be asked about is passed over, and after one that could not be answered the next is
+  // still tried, though if none exists that failure is the answer, since the name may yet be found.
+  auto status = SystemCallError::kAccessDenied;
+  auto search = asker.outside ? std::vector<std::string>{} : servers_().search();
+  for (const auto &each : namesFor(name, whole, search)) {
+    if (!mayAsk(each, asker)) {
+      continue;
+    }
+    auto exists = false;
+    auto answer = co_await lookUp(each, ipv4, ipv6, asker.outside, found, exists);
+    if (exists) {
+      co_return answer;
+    }
+    if (status == SystemCallError::kAccessDenied || status == SystemCallError::kNotFound) {
+      status = answer;
+    }
   }
+  co_return status;
+}
 
+bool Resolver::mayAsk(const std::string &name, const Asker &asker) const {
+  auto joined = false;
+  (void)servers_().serversFor(name, asker.outside, &joined);
+  return asker.internet || (asker.local && joined);
+}
+
+base::Async<SystemCallError> Resolver::lookUp(std::string name, bool ipv4, bool ipv6, bool outside,
+                                              Found &found, bool &exists) {
   // Both families are asked about at once.
-  auto first = ipv4 ? ask(name, kTypeA) : ask(name, kTypeAaaa);
+  auto first = ask(name, ipv4 ? kTypeA : kTypeAaaa, outside);
   std::shared_ptr<Question> second;
   if (ipv4 && ipv6) {
-    second = co_await ask(name, kTypeAaaa);
+    second = co_await ask(name, kTypeAaaa, outside);
   }
   auto answered = co_await first;
 
@@ -782,6 +837,7 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
   // Otherwise a failure in either family means the lookup may yet succeed.
   auto status = SystemCallError::kNotFound;
   for (const auto &question : questions) {
+    exists = exists || question->status == SystemCallError::kSuccess;
     for (const auto &address : question->addresses) {
       if (std::none_of(found.addresses.begin(), found.addresses.end(),
                        [&](const auto &known) { return ip_addr_eq(&known, &address); })) {
@@ -801,17 +857,18 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
 }
 
 base::Async<SystemCallError> Resolver::resolveAddress(ip_addr_t address, std::string &name,
-                                                      bool mayAsk) {
+                                                      Asker asker) {
   if ((IP_IS_V4_VAL(address) && ip4_addr_isloopback(ip_2_ip4(&address))) ||
       (IP_IS_V6_VAL(address) && ip6_addr_isloopback(ip_2_ip6(&address)))) {
     name = "localhost";
     co_return SystemCallError::kSuccess;
   }
-  if (!mayAsk) {
+
+  auto reverse = reverseName(address);
+  if (!mayAsk(reverse, asker)) {
     co_return SystemCallError::kAccessDenied;
   }
-
-  auto question = co_await ask(reverseName(address), kTypePtr);
+  auto question = co_await ask(reverse, kTypePtr, asker.outside);
   if (question->status != SystemCallError::kSuccess) {
     co_return question->status;
   }
