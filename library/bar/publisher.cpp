@@ -146,13 +146,18 @@ struct Publisher::Connection : public rpc::BarItem::Service {
     context.reply();
   }
 
+  // Posted, so that what `ended` does, such as connecting again, runs after the server's callback.
   static void disconnected(void *state) {
     auto &connection = *static_cast<Connection *>(state);
     connection.ended = true;
     connection.publisher.changes_.notify();
+    if (connection.closed) {
+      connection.publisher.executor_.post(std::move(connection.closed));
+    }
   }
 
   Publisher &publisher;
+  std::function<void()> closed;
   bool ended = false;
   bool waiting = false;
 
@@ -165,9 +170,10 @@ Publisher::Publisher(base::Executor &executor, Actions &actions)
 
 Publisher::~Publisher() = default;
 
-void Publisher::connect(base::Channel client) {
+void Publisher::connect(base::Channel client, std::function<void()> ended) {
   reap();
   auto connection = std::make_unique<Connection>(*this);
+  connection->closed = std::move(ended);
   connection->server =
       std::make_unique<rpc::BarItem::Server>(executor_, std::move(client), *connection);
   connection->server->onEnded(Connection::disconnected, connection.get());

@@ -319,6 +319,7 @@ program_sources += {
     'testsuite/crashreporter.cpp',
     'testsuite/debugger.cpp',
     'testsuite/meters.cpp',
+    'testsuite/baritems.cpp',
     'testsuite/exceptions.cpp',
     'testsuite/attention.cpp',
     'testsuite/rpc.cpp',
@@ -357,6 +358,7 @@ program_libraries += {
   'TestSuite': [
     'open',
     'applications',
+    'bar',
     'mediaextension',
     'window',
     'automation',

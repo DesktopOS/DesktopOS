@@ -186,7 +186,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
   `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` and `keys:own` for its own secrets and
   keys, `logger:read` and `logger:levels`, `devices:gpu`, `devices:hid`, `sockets:dev` for connecting to
-  [applications' sockets](../services/local-sockets.md#application-sockets), `loader:signal` for ending
+  [applications' sockets](../services/local-sockets.md#application-sockets), `windows:bar` for an
+  [item on the bar](bar/README.md#items-of-applications), `loader:signal` for ending
   other programs, `lock` for locking
   the session and setting the password, which that asks for on the trusted path, and
   `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
@@ -763,6 +764,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | Entry | Installed and opened |
 |---|---|
 | `windows`, `audio` | Given: its own windows and its sound |
+| `windows:bar` | Given: an [item on the bar](bar/README.md#items-of-applications), which shows the application's name and picture and can be hidden |
 | `network` | Given: this machine, with the other end in its own sandbox, and the network's configuration ([reach](../services/network.md#reach)) |
 | `stats` | Given: what the computer is doing, its programs, memory, devices and free space |
 | `open` | Given: the file dialogs, where choosing a file is the consent, and opening other applications, which have only what they were approved |

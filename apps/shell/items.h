@@ -37,8 +37,16 @@ struct Item {
   Item(const Item &) = delete;
   Item &operator=(const Item &) = delete;
 
-  // Its service's name, which is also its icon's key on the bar.
+  // Its service's name, which is also its icon's key on the bar; for an application's item, a key
+  // made from the application.
   std::string service;
+  // For an item an application put on the bar, the application as the Loader names it, the name
+  // its menus are headed with, and the directory of its bundle, whose icon set its picture is from,
+  // or none for a program that is not a bundle's; empty for a service's item. See
+  // library/bar/README.md#items-of-applications.
+  std::string application;
+  std::string label;
+  std::string bundle;
   bar::State state;
   // Whether the service has answered; until it has, the item is not on the bar.
   bool reported = false;
@@ -87,9 +95,40 @@ struct Item {
 
   // Whether the item is on the bar.
   bool shown() const { return reported && state.shown; }
+
+  // What the order and the hidden items name it by: its service, or its application.
+  const std::string &named() const { return application.empty() ? service : application; }
 };
 
-// The order the bar shows items in: as `order` lists their services, then the rest by name.
+// The Shell's own entries in an application's menus, whose identifiers start with kShellEntry. An
+// application's own entries named so are dropped, so that choosing one never reaches it.
+inline constexpr std::string_view kShellEntry = "#shell:";
+inline constexpr std::string_view kHideEntry = "#shell:hide";
+
+// What the bar shows of what an application's item reported, so that it cannot pass for the
+// system's (library/bar/README.md#items-of-applications): a picture of its bundle's icon set, which
+// `icon.name` names, never one of the bar's own pictures or a meter; each of its menus headed by
+// `name`, with the first ending with Hide from the Bar; and no notice.
+inline bar::State forApplication(bar::State state, const std::string &name) {
+  bar::Icon icon;
+  icon.name = std::move(state.icon.name);
+  state.icon = std::move(icon);
+  state.notice = {};
+  state.announced = 0;
+  for (size_t index = 0; index < state.menus.size(); ++index) {
+    auto &entries = state.menus[index].entries;
+    std::erase_if(
+        entries, [](const bar::Entry &entry) { return entry.identifier.starts_with(kShellEntry); });
+    entries.insert(entries.begin(), bar::Entry::note(std::string(kShellEntry) + "name", name));
+    if (index == 0) {
+      entries.push_back(bar::Entry::separator(std::string(kShellEntry) + "rule"));
+      entries.push_back(bar::Entry::action(std::string(kHideEntry), "Hide from the Bar"));
+    }
+  }
+  return state;
+}
+
+// The order the bar shows items in: as `order` names them, then the rest by name.
 inline std::vector<Item *> ordered(const std::vector<std::unique_ptr<Item>> &items,
                                    const std::vector<std::string> &order) {
   std::vector<Item *> sorted;
@@ -97,13 +136,13 @@ inline std::vector<Item *> ordered(const std::vector<std::unique_ptr<Item>> &ite
     sorted.push_back(item.get());
   }
   auto rank = [&](const Item *item) {
-    auto found = std::ranges::find(order, item->service);
+    auto found = std::ranges::find(order, item->named());
     return static_cast<size_t>(found - order.begin());
   };
   std::ranges::sort(sorted, [&](const Item *left, const Item *right) {
     auto first = rank(left);
     auto second = rank(right);
-    return first != second ? first < second : left->service < right->service;
+    return first != second ? first < second : left->named() < right->named();
   });
   return sorted;
 }
@@ -164,8 +203,8 @@ inline ui::Supply supplyOf(bar::Supply supply) {
 }
 
 // The item's icon on the bar, keyed by its service, which `pressed` answers unless the item is a
-// reading. A picture of an icon set is drawn from `picture`, which the caller found, or as the
-// generic application picture without one.
+// reading. A picture of an icon set, as every application's item has, is drawn from `picture`,
+// which the caller found, or as the generic application picture without one.
 inline ui::Element itemIcon(const Item &item, ui::Action pressed,
                             std::shared_ptr<const drawing::Icon> picture = nullptr) {
   const auto &state = item.state;
@@ -173,7 +212,7 @@ inline ui::Element itemIcon(const Item &item, ui::Action pressed,
     pressed = {};
   }
   ui::Element element;
-  if (!state.icon.set.empty()) {
+  if (!state.icon.set.empty() || !item.application.empty()) {
     element = controls::application(item.service, state.name, std::move(picture), false,
                                     std::move(pressed));
   } else if (state.icon.graphed) {

@@ -2544,6 +2544,16 @@ selection at a time, and that a trusted window ends a selection and allows no pi
 picture and how a selection is drawn are tested on the build machine by `compositing`, and the
 pointer being withheld by `input routing`.
 
+## Items on the bar
+
+The compositor carries installed applications' [bar items](../library/bar/README.md#items-of-applications)
+to the desktop, since a bundle provides no service the Shell could open. `Compositor.addBarItem`
+takes the end of a channel the caller serves BarItem on and needs `windows:bar`, which a bundle may
+declare. The compositor holds each until the desktop takes it with `Compositor.nextBarItem`, which
+needs `windows:desktop` and answers with the item and the application as the Loader names it, so
+the Shell knows whose it is from the compositor rather than from the item. At most 16 wait to be
+taken; another is refused with kOutOfBounds. One `nextBarItem` call waits at a time.
+
 ## The guide to the keys
 
 Holding a Super key alone asks for a guide to the keys that apply: those of the focused window's

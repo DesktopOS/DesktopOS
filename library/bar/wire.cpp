@@ -57,6 +57,12 @@ void write(const Entry &entry, ::BarItem::Entry::Builder into) {
   case Entry::Kind::Menu:
     into.setMenu(entry.menu.c_str());
     break;
+  case Entry::Kind::Copy:
+    into.setCopy(entry.value.c_str());
+    break;
+  case Entry::Kind::Link:
+    into.setLink(entry.value.c_str());
+    break;
   }
 }
 
@@ -77,6 +83,14 @@ Entry read(::BarItem::Entry::Reader from) {
   case ::BarItem::Entry::MENU:
     entry.kind = Entry::Kind::Menu;
     entry.menu = from.getMenu().cStr();
+    break;
+  case ::BarItem::Entry::COPY:
+    entry.kind = Entry::Kind::Copy;
+    entry.value = from.getCopy().cStr();
+    break;
+  case ::BarItem::Entry::LINK:
+    entry.kind = Entry::Kind::Link;
+    entry.value = from.getLink().cStr();
     break;
   }
   return entry;

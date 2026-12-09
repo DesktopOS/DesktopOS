@@ -503,7 +503,11 @@ message, and checks against it. Known cases:
   `windows:screenshots`, which only the Shell declares and no bundle may, full access does not
   cover, and the trusted window is never in ([screenshots](services/windows.md#screenshots)); the
   Shell takes one only for a person's keys. A saved one is a file like any other in the home
-  folder. There is no synthesized input, which would be a scope of its own.
+  folder. An installed application may put an item on the bar with `windows:bar`, given as declared,
+  which the Shell draws with the application's own picture and name and lets show no dialog, so it
+  cannot pass for the system's or ask for a password there
+  ([items of applications](library/bar/README.md#items-of-applications)). There is no synthesized
+  input, which would be a scope of its own.
   [Automation](library/automation/README.md), which reads and drives another window's controls in
   its own process rather than through the compositor's input, is one, `windows:automate`, which no
   bundle may declare, and it never reaches the trusted window or the powerbox's dialogs.

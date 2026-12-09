@@ -190,6 +190,7 @@ extern char **environ;
 namespace desktop {
 int testWindowPresentation();
 int useMeters();
+int useApplicationItems();
 int testRuntimeObjects();
 int testEvents();
 int testChannelCall();
@@ -35519,6 +35520,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useMeters", desktop::useMeters)) {
+    return result;
+  }
+
+  if (auto result = runTest("useApplicationItems", desktop::useApplicationItems)) {
     return result;
   }
 

@@ -11,6 +11,7 @@
     "windows:activate",
     "windows:clipboard",
     "windows:screenshots",
+    "windows:bar",
     "audio",
     "media",
     "power",

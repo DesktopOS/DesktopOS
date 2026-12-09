@@ -1,7 +1,8 @@
 # Bar items
 
 An item on the desktop bar is an icon with a tooltip, and what pressing it shows: a menu, a
-slider, or nothing. The service that owns what an item shows publishes it, and the
+slider, or nothing. The service that owns what an item shows publishes it, or an installed
+application does ([items of applications](#items-of-applications)), and the
 [Shell](../../apps/shell/README.md#bar-items) draws it at the right of the bar, before the clock. The
 Shell knows nothing of batteries or networks; it draws what each item reports and passes on what the
 person does with it.
@@ -48,8 +49,11 @@ An item's state is what the bar shows of it:
   offers Details and Restart.
 - **Whether it is shown**: an item can be absent, as the battery is on a machine without one.
 
-A menu's entries are actions, separators, or entries that open another of the item's menus in its
-place. An entry can be disabled, carry a check or radio mark, and have detail text at its right.
+A menu's entries are actions, separators, entries that open another of the item's menus in its
+place, and entries whose text the Shell copies to the clipboard or whose URL it opens as `Open.url`
+does. The last two call nothing on the item, so an item needs no window or browser of its own to
+offer an address to copy or a page to open. An entry can be disabled, carry a check or radio mark,
+and have detail text at its right.
 Choosing an action calls `activate`, which can answer with a **form**: a dialog the Shell shows for
 the item, with notes, text fields and check boxes, or with nothing to submit, a message with only
 Close. A text field can be secret, and can require a
@@ -96,10 +100,44 @@ notice, and `watched` says whether a Shell is connected to see it.
 libbar.so carries the schema's code, so a program naming `bar` in `program_libraries` links no
 second copy.
 
+## Items of applications
+
+An installed application provides no services, so it puts an item on the bar by handing the
+compositor the end of a channel it serves BarItem on, with `Compositor.addBarItem`, which needs
+`windows:bar` ([items on the bar](../../services/windows.md#items-on-the-bar)). A bundle has the
+scope as declared, with nothing on its [review sheet](../../services/policy.md#the-review-sheet),
+as Windows, macOS and Linux ask nothing before a program shows an icon in the tray or menu bar; full
+access has it too. The program passes its own end to a `Publisher`'s `connect`, as a service does
+each connection, and keeps it open for as long as the item should be on the bar. The item leaves the
+bar if the desktop's end closes, as when the Shell restarts, which `connect`'s `ended` reports, so
+the program puts it there again with a new channel.
+
+The Shell takes each item with `Compositor.nextBarItem`, which names the application that put it
+there, and follows it as it does a service's, until the channel closes and the item leaves the
+bar. The Shell shows it so that it cannot pass for the system's
+([items.h](../../apps/shell/items.h)):
+
+- Its picture is the one `icon.name` names in its bundle's own icon set
+  ([bundle icons](../sdk.md#bundle-icons)), or the generic application picture; never one of the
+  bar's own pictures, a value or a meter.
+- Each of its menus starts with the application's name, as the application catalog gives it, and
+  the first ends with **Hide from the Bar**, which adds the application to `system.panel.hidden`
+  ([Bar items](../../apps/shell/README.md#bar-items)). Its own entries whose identifiers start with
+  `#shell:` are dropped, since the Shell's are named so.
+- A dialog it answers with is not shown, so it cannot ask for a password on the bar, and it shows
+  no notice.
+
+The suite's `useApplicationItems` checks that the compositor hands the suite's item over as the
+suite's and that it reads as published, its copy and link entries included, and `useDeclaredUse`
+that a program without the scope is refused.
+
 ## Limitations
 
-- Only system services can publish items: a bundle can provide no service, and the manifest parser
-  refuses a bundle's use of a `bar.` name, since an item can act with its service's authority.
+- A `bar.` name is the system's: the manifest parser refuses a bundle's use of one, since an item
+  can act with its service's authority.
+- An application's item cannot show a dialog or a notice.
+- An item hidden from the bar comes back only once it is taken out of `system.panel.hidden`, on
+  the Panel page of Settings or with the `Settings` command.
 - Pressing is the only interaction. There is no secondary press, drag or scrolling on an item.
 - An item has one icon. A service with two things to show serves two names.
 - Each item's state is shared by all its connections, so it assumes one desktop, as the Shell is.

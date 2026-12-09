@@ -13,6 +13,7 @@
 #include <base/executor.h>
 #include <base/waiters.h>
 #include <desktop/export.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -58,8 +59,10 @@ public:
   Publisher(const Publisher &) = delete;
   Publisher &operator=(const Publisher &) = delete;
 
-  // Serves a caller's channel.
-  void connect(base::Channel client);
+  // Serves a caller's channel. `ended`, if given, runs on the executor once the caller has closed
+  // its end, as an application does to put its item on the bar again
+  // (README.md#items-of-applications).
+  void connect(base::Channel client, std::function<void()> ended = {});
 
   // What the item shows from now on. Callers following it are answered if it changed. Its
   // `announced` is the publisher's own; see announce.

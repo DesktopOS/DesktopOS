@@ -318,6 +318,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                 kRefused, "taking a screenshot with windows:desktop alone");
   checks.expect(run(loose, {"launch", "--uses", "windows:screenshots", "windows", "screenshot"}),
                 kAllowed, "taking a screenshot with windows:screenshots");
+  checks.expect(run(loose, {"launch", "--uses", "windows:desktop", "windows", "bar"}), kRefused,
+                "putting an item on the bar with windows:desktop alone");
+  checks.expect(run(loose, {"launch", "--uses", "windows:bar", "windows", "bar"}), kAllowed,
+                "putting an item on the bar with windows:bar");
   // The suite holds the focus, so a window of a program it launches takes it as it opens.
   {
     base::Executor executor;

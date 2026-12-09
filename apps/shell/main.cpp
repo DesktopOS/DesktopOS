@@ -567,6 +567,7 @@ private:
       executor_.spawn(followWorkspaces());
       executor_.spawn(followCurrent());
       executor_.spawn(followOutputs());
+      executor_.spawn(followApplicationItems());
     }
   }
 
@@ -1047,8 +1048,8 @@ private:
   // surfaces), and goes once one of its buttons is pressed or focus leaves it.
   ui::Popup noticePopup(Item &item) {
     auto actions = !noticeActions(item).empty();
-    auto content = noticeView(item, model_.measure, itemPicture(item.state.icon),
-                              model_.lifetime.token(), [this, &item](const bar::Entry &entry) {
+    auto content = noticeView(item, model_.measure, itemPicture(item), model_.lifetime.token(),
+                              [this, &item](const bar::Entry &entry) {
                                 notice_.reset();
                                 invalidate();
                                 executor_.spawn(activateItem(item, entry.identifier));
@@ -1156,6 +1157,105 @@ private:
     invalidate();
   }
 
+  // The items applications put on the bar, as the compositor hands them over
+  // (Compositor.nextBarItem), each followed until its channel closes. See
+  // library/bar/README.md#items-of-applications.
+  base::Task followApplicationItems() {
+    Work held(*this);
+    while (running_) {
+      auto answered = co_await compositorClient_->nextBarItemRequest().send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Taking the items applications put on the bar failed with %ld.",
+                       static_cast<long>(answered.status()));
+        co_return;
+      }
+      auto &item = applicationItem(answered.results().getApplication().cStr());
+      auto connection = std::make_shared<Connection>(executor_, answered.handles.item.take());
+      connections_[item.service] = connection;
+      executor_.spawn(followApplicationItem(item, std::move(connection)));
+    }
+  }
+
+  // An item for an application, as the Loader names it: one of its items that has left the bar,
+  // which is kept hidden for the next, or a new one, numbered among its others. Its name and
+  // bundle are found again each time.
+  Item &applicationItem(const std::string &application) {
+    size_t count = 0;
+    Item *free = nullptr;
+    for (auto &each : items_) {
+      if (each->application == application) {
+        ++count;
+        if (!free && !connections_.contains(each->service)) {
+          free = each.get();
+        }
+      }
+    }
+    if (!free) {
+      items_.push_back(
+          std::make_unique<Item>("app:" + keyOf(application) + ":" + std::to_string(count)));
+      free = items_.back().get();
+      free->application = application;
+    }
+    auto &item = *free;
+    item.reported = false;
+    item.state = {};
+    item.label.clear();
+    item.bundle.clear();
+    if (const auto *entry = catalog_.forProgram(application); entry && entry->kept.empty()) {
+      item.label = entry->name;
+      item.bundle = entry->bundle;
+    }
+    for (const auto &tunnel : catalog_.tunnels()) {
+      if (item.label.empty() && tunnel.path == application) {
+        item.label = tunnel.name;
+        item.bundle = tunnel.bundle;
+      }
+    }
+    auto leaf = application.substr(application.rfind('/') + 1);
+    for (const auto &bundle : catalog_.bundles()) {
+      if (item.bundle.empty() && application == bundle + '/' + leaf) {
+        item.bundle = bundle;
+      }
+    }
+    if (item.label.empty()) {
+      item.label = leaf;
+    }
+    // A new item may come from a newer bundle, whose pictures may have changed.
+    if (!item.bundle.empty()) {
+      std::erase_if(itemPictures_, [&](const auto &picture) {
+        return picture.first.starts_with(item.bundle + '/');
+      });
+    }
+    return item;
+  }
+
+  base::Task followApplicationItem(Item &item, std::shared_ptr<Connection> connection) {
+    Work held(*this);
+    uint64_t generation = 0;
+    while (running_) {
+      auto request = connection->client.stateRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        if (!base::connectionLost(connection->transport)) {
+          base::logError("Following the bar item of %s failed with %ld.", item.application.c_str(),
+                         static_cast<long>(answered.status()));
+        }
+        connections_.erase(item.service);
+        hideItem(item);
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      receive(item, forApplication(bar::read(answered.results().getState()), item.label));
+    }
+  }
+
   // Shows what an item reported: its icon, the popup open for it, and its notice if it announced.
   // A popup the item no longer offers closes.
   void receive(Item &item, bar::State state) {
@@ -1233,6 +1333,24 @@ private:
       executor_.spawn(itemOpened(item, entry.menu));
       return;
     }
+    if (!item.application.empty() && entry.identifier.starts_with(kShellEntry)) {
+      if (entry.identifier == kHideEntry) {
+        closeSurface();
+        hideFromBar(item);
+      }
+      return;
+    }
+    if (entry.kind == bar::Entry::Kind::Copy) {
+      executor_.spawn(copyEntry(entry.value, entry.stays));
+      return;
+    }
+    if (entry.kind == bar::Entry::Kind::Link) {
+      if (!entry.stays) {
+        closeSurface();
+      }
+      executor_.spawn(openLink(entry.value));
+      return;
+    }
     if (!entry.stays) {
       closeSurface();
     }
@@ -1260,9 +1378,60 @@ private:
       co_return;
     }
     auto form = bar::read(answered.results().getForm());
+    if (!form.empty() && !item.application.empty()) {
+      base::logWarning("The bar item of %s gave a dialog, which an application's item cannot show.",
+                       item.application.c_str());
+      co_return;
+    }
     if (!form.empty()) {
       showForm(item, std::move(form));
     }
+  }
+
+  // Puts a copy entry's text on the clipboard, written by the bar's window while the menu it is
+  // in has focus, as the compositor requires, and then closes the menu unless the entry stays.
+  base::Task copyEntry(std::string text, bool stays) {
+    Work held(*this);
+    auto revision = surfaceRevision_;
+    auto copied = co_await hostOf(surfaceOutput_).window().writeClipboard(text);
+    if (!running_) {
+      co_return;
+    }
+    if (!copied) {
+      base::logError("Could not copy what a bar item offered.");
+      status_ = "Could not copy that";
+      invalidate();
+    }
+    if (!stays && surfaceRevision_ == revision) {
+      closeSurface();
+    }
+  }
+
+  // Opens a link entry's URL as Open.url does, in the application chosen for its scheme.
+  base::Task openLink(std::string url) {
+    Work held(*this);
+    auto opened = co_await base::openService(executor_, "open");
+    if (!running_) {
+      co_return;
+    }
+    auto status = opened.status();
+    if (opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Open::kInterfaceId);
+      rpc::Open::Client broker(transport);
+      transport.start();
+      auto request = broker.urlRequest();
+      request.setUrl(url.c_str());
+      auto answer = co_await request.send();
+      status = answer.status();
+      transport.stop();
+    }
+    if (!running_ || status == SystemCallError::kSuccess || status == SystemCallError::kCanceled) {
+      co_return;
+    }
+    base::logError("Could not open %s (%ld).", url.c_str(), static_cast<long>(status));
+    status_ = "Could not open that link";
+    invalidate();
   }
 
   // Shows an item's dialog in place of any surface.
@@ -1421,17 +1590,72 @@ private:
     }
   }
 
-  // The picture of an icon set an item names, or null for the generic one. Only a set's file in
-  // /Desktop/Icons, named without a directory.
-  std::shared_ptr<const drawing::Icon> itemPicture(const bar::Icon &icon) {
-    if (icon.set.empty() || icon.set.find('/') != std::string::npos || icon.set.starts_with(".")) {
-      return nullptr;
+  // The items system.panel.hidden leaves off the bar, named as system.panel.items names them, which
+  // Hide from the Bar adds an application's item to.
+  static constexpr const char *kHiddenItems = "hidden";
+
+  void readHidden() {
+    hidden_.clear();
+    const auto *value = panel_ ? panel_->get(kHiddenItems) : nullptr;
+    if (value && value->isArray()) {
+      for (const auto &each : value->asArray()) {
+        if (each.isString()) {
+          hidden_.push_back(each.asString());
+        }
+      }
     }
-    auto key = icon.set + '/' + icon.name;
+    for (auto &item : items_) {
+      if (hidden(*item)) {
+        closeItemSurface(*item);
+      }
+    }
+  }
+
+  bool hidden(const Item &item) const {
+    return std::ranges::find(hidden_, item.named()) != hidden_.end();
+  }
+
+  void hideFromBar(Item &item) {
+    if (hidden(item)) {
+      return;
+    }
+    settings::Diagnostic error;
+    settings::Value::Array list;
+    for (const auto &each : hidden_) {
+      list.emplace_back(each);
+    }
+    list.emplace_back(item.named());
+    if (!panel_ || !panel_->set(kHiddenItems, settings::Value(std::move(list)), error) ||
+        !panel_->save(error)) {
+      base::logError("Could not save %s.%s: %s", kPanelDomain, kHiddenItems,
+                     error.format().c_str());
+      status_ = "Could not hide that";
+    }
+    readHidden();
+    invalidate();
+  }
+
+  // The picture of an icon set an item names, or null for the generic one: for a service's item,
+  // only a set's file in /Desktop/Icons, named without a directory, and for an application's, only
+  // its bundle's own set.
+  std::shared_ptr<const drawing::Icon> itemPicture(const Item &item) {
+    const auto &icon = item.state.icon;
+    std::string path;
+    if (!item.application.empty()) {
+      if (item.bundle.empty()) {
+        return nullptr;
+      }
+      path = item.bundle + '/' + applications::kBundleIcons;
+    } else if (icon.set.empty() || icon.set.find('/') != std::string::npos ||
+               icon.set.starts_with(".")) {
+      return nullptr;
+    } else {
+      path = "/Desktop/Icons/" + icon.set;
+    }
+    auto key = path + '/' + icon.name;
     auto found = itemPictures_.find(key);
     if (found == itemPictures_.end()) {
       std::shared_ptr<const drawing::Icon> picture;
-      auto path = "/Desktop/Icons/" + icon.set;
       struct stat about{};
       if (::stat(path.c_str(), &about) == 0) {
         if (auto set = drawing::Icons::openPath(path)) {
@@ -1449,11 +1673,11 @@ private:
   std::vector<ui::Element> itemIcons() {
     std::vector<ui::Element> icons;
     for (auto *item : ordered(items_, order_)) {
-      if (!item->shown()) {
+      if (!item->shown() || hidden(*item)) {
         continue;
       }
       icons.push_back(itemIcon(*item, {model_.lifetime.token(), [this, item] { pressItem(*item); }},
-                               itemPicture(item->state.icon)));
+                               itemPicture(*item)));
     }
     return icons;
   }
@@ -2191,6 +2415,12 @@ private:
     }
     readPinned();
     readOrder();
+    readHidden();
+    panel_->subscribe(kHiddenItems,
+                      [this](std::string_view, const settings::Value *, const settings::Value *) {
+                        readHidden();
+                        invalidate();
+                      });
     panel_->subscribe(kQuickLaunch,
                       [this](std::string_view, const settings::Value *, const settings::Value *) {
                         readPinned();
@@ -2824,6 +3054,7 @@ private:
   std::vector<std::unique_ptr<Item>> items_;
   std::map<std::string, std::shared_ptr<Connection>> connections_;
   std::vector<std::string> order_;
+  std::vector<std::string> hidden_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> itemPictures_;
 
   // What the bar and its surfaces draw, declared before them so it outlives them.

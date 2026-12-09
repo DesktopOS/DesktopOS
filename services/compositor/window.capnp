@@ -1078,6 +1078,18 @@ interface Compositor {
   screenshot @38 (subject :ScreenshotSubject)
       -> (pages :UInt32 $Rpc.handle(pageset), width :UInt32, height :UInt32, stride :UInt32,
           color :ColorDescription);
+
+  # Puts an item of the caller's on the desktop's bar, which it serves as BarItem on the other end
+  # of `item` (library/bar/README.md), until that channel closes. The desktop takes it with
+  # nextBarItem. kOutOfBounds while 16 items wait for the desktop to take them, and kAccessDenied
+  # without `windows:bar`. See library/bar/README.md#items-of-applications.
+  addBarItem @39 (item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem")) -> ();
+
+  # The next item an application put on the bar, waiting until there is one: the application as the
+  # Loader names it (services/windows.md), and the channel to follow it on. One call waits at a time;
+  # another fails with kNotReady. kAccessDenied without `windows:desktop`.
+  nextBarItem @40 ()
+      -> (application :Text, item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem"));
 }
 
 # What Compositor.screenshot takes a picture of.

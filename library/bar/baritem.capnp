@@ -82,6 +82,11 @@ interface BarItem {
       separator @7 :Void;
       # Shows the item's menu with this identifier in place of this one.
       menu @8 :Text;
+      # The Shell puts this text on the clipboard and closes the popup, without calling activate,
+      # so an item needs no window of its own to offer an address to copy.
+      copy @9 :Text;
+      # The Shell opens this URL as Open.url does and closes the popup, without calling activate.
+      link @10 :Text;
     }
   }
 

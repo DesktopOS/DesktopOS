@@ -197,9 +197,18 @@ publishes it under a service name starting `bar.`, and the shell draws what it r
 declares `bar.*`, opens each such name the system's manifests declare once it has started, and
 follows it; an item is on the bar while its service says it is shown. A service that ends is
 opened again, which starts it again, and its item leaves the bar only if it cannot be. The items
-are in the order the `system.panel.items` setting lists
-their names ([panel.json](panel.json)), then by name; the shell follows the setting. The items the
-system's services publish are listed in [library/bar/README.md](../../library/bar/README.md).
+the system's services publish are listed in [library/bar/README.md](../../library/bar/README.md).
+
+An installed application's item reaches the shell through the compositor, which the shell asks for
+each one as it comes, and leaves the bar when the application closes it or ends; the shell draws it
+by the rules in [items of applications](../../library/bar/README.md#items-of-applications). Its
+menu's Hide from the Bar adds the application to the `system.panel.hidden` setting.
+
+The items are in the order the `system.panel.items` setting lists them, then by name, and those
+`system.panel.hidden` lists are left off; each names a service's item by the service and an
+application's by the application as the Loader names it ([panel.json](panel.json)). The shell
+follows both settings. Choosing a menu entry that copies writes its text to the clipboard from the
+bar's window while the menu has focus, and one with a link opens it through the Open service.
 
 An item's menu and slider are anchored popups centered below its icon, which close when they lose
 focus. A slider has focus as it opens, so the arrow keys move it a step and Page Up and Down a page;

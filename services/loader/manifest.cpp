@@ -909,6 +909,9 @@ BundleUse bundleUse(std::string_view entry) {
   static constexpr std::pair<std::string_view, BundleUse> kUses[] = {
       // Within the application: its windows, its sound and loopback within its own sandbox.
       {"windows", BundleUse::kGiven},
+      // An item of its own on the bar, which shows the application's name and its own icon, and
+      // which the person can hide (library/bar/README.md#items-of-applications).
+      {"windows:bar", BundleUse::kGiven},
       {"audio", BundleUse::kGiven},
       {"network", BundleUse::kGiven},
       // Reading what the computer is doing: its programs, memory, devices and free space.

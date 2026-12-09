@@ -1689,6 +1689,12 @@ public:
   // Drops the redraws and brightness waits a caller asked for, before its server is destroyed.
   void forget(const desktop::base::rpc::Server &caller);
 
+  // An item an application put on the bar (Compositor.addBarItem), held until the desktop takes it
+  // with Compositor.nextBarItem. False while kMostOfferedItems wait.
+  bool offerBarItem(std::string application, desktop::base::Channel item);
+  void nextBarItem(desktop::rpc::Compositor::NextBarItemContext context);
+  void answerBarItem();
+
   // Reads the workspaces kept under /User once it is there, and keeps them there from then on.
   // Called once, when windows can be served.
   void keepWorkspaces();
@@ -2481,6 +2487,16 @@ private:
     uint32_t since = 0;
   };
   std::vector<LockedWait> lockedWaits_;
+
+  // The items applications put on the bar that the desktop has not taken, oldest first, and the
+  // desktop's call waiting for one.
+  static constexpr size_t kMostOfferedItems = 16;
+  struct OfferedItem {
+    std::string application;
+    desktop::base::Channel item;
+  };
+  std::deque<OfferedItem> offeredItems_;
+  std::optional<desktop::rpc::Compositor::NextBarItemContext> barItemWait_;
 
   // The programs holding the display, sorted, and the connection that named them, which takes them
   // with it when it closes; those of them showing a window, counted from 1 by each change; and the
@@ -9282,6 +9298,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(lockedWaits_, [&caller](const LockedWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  if (barItemWait_ && barItemWait_->replyTarget().server == &caller) {
+    barItemWait_.reset();
+  }
   std::erase_if(displayHoldersWaits_, [&caller](const DisplayHoldersWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
@@ -10375,6 +10394,37 @@ void Screen::answerDisplayHolders() {
   });
 }
 
+bool Screen::offerBarItem(std::string application, desktop::base::Channel item) {
+  if (offeredItems_.size() >= kMostOfferedItems) {
+    return false;
+  }
+  offeredItems_.push_back({std::move(application), std::move(item)});
+  answerBarItem();
+  return true;
+}
+
+void Screen::nextBarItem(desktop::rpc::Compositor::NextBarItemContext context) {
+  if (barItemWait_) {
+    context.fail(desktop::SystemCallError::kNotReady);
+    return;
+  }
+  barItemWait_.emplace(std::move(context));
+  answerBarItem();
+}
+
+void Screen::answerBarItem() {
+  if (!barItemWait_ || offeredItems_.empty()) {
+    return;
+  }
+  auto offered = std::move(offeredItems_.front());
+  offeredItems_.pop_front();
+  auto &context = *barItemWait_;
+  context.results().setApplication(offered.application.c_str());
+  context.handles.item = std::move(offered.item);
+  context.reply();
+  barItemWait_.reset();
+}
+
 void Screen::answerLocked() {
   std::erase_if(lockedWaits_, [this](LockedWait &wait) {
     if (wait.since == lockedGeneration_) {
@@ -10486,13 +10536,14 @@ public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
-                    std::vector<uint64_t> launchers, bool clipboard, bool screenshots)
+                    std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
-        activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots) {
+        activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots),
+        bar_(bar) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -11035,6 +11086,29 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled addBarItem(AddBarItemContext context) override {
+    if (!bar_) {
+      desktop::base::logWarning("%s may not put an item on the bar: it was not given windows:bar.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!screen_.offerBarItem(application_, context.paramHandles.item.take())) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled nextBarItem(NextBarItemContext context) override {
+    if (!allowed(context, "take the items applications put on the bar")) {
+      co_return;
+    }
+    screen_.nextBarItem(std::move(context));
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
@@ -11110,6 +11184,9 @@ private:
 
   // `windows:screenshots`: pictures of what the screen shows.
   bool screenshots_ = false;
+
+  // `windows:bar`: items of the program's own on the desktop's bar.
+  bool bar_ = false;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -11191,6 +11268,7 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "clipboard"; });
     auto screenshots = std::any_of(scopes.begin(), scopes.end(),
                                    [](auto scope) { return scope == "screenshots"; });
+    auto bar = std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "bar"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -11200,7 +11278,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard, screenshots);
+        std::move(launchers), clipboard, screenshots, bar);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

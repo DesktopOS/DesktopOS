@@ -58,7 +58,7 @@ struct Icon {
 };
 
 struct Entry {
-  enum class Kind : uint8_t { Action, Separator, Menu };
+  enum class Kind : uint8_t { Action, Separator, Menu, Copy, Link };
 
   Kind kind = Kind::Action;
   std::string identifier;
@@ -69,6 +69,9 @@ struct Entry {
   bool stays = false;
   // The menu a Kind::Menu entry shows.
   std::string menu;
+  // What a Kind::Copy entry puts on the clipboard, or the URL a Kind::Link entry opens, which the
+  // Shell does without calling activate.
+  std::string value;
 
   bool operator==(const Entry &) const = default;
 
@@ -92,6 +95,20 @@ struct Entry {
     Entry entry = action(std::move(identifier), std::move(label), enabled);
     entry.kind = Kind::Menu;
     entry.menu = std::move(menu);
+    return entry;
+  }
+  static Entry copying(std::string identifier, std::string label, std::string text,
+                       std::string detail = {}) {
+    Entry entry =
+        action(std::move(identifier), std::move(label), true, Mark::None, std::move(detail));
+    entry.kind = Kind::Copy;
+    entry.value = std::move(text);
+    return entry;
+  }
+  static Entry linking(std::string identifier, std::string label, std::string url) {
+    Entry entry = action(std::move(identifier), std::move(label));
+    entry.kind = Kind::Link;
+    entry.value = std::move(url);
     return entry;
   }
 };

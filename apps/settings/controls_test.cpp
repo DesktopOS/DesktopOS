@@ -5496,6 +5496,54 @@ int tests(const char *output) {
           "a menu that grows opens with the room it asks for, up to the most a menu takes");
   }
   {
+    // An application's item cannot pass for the system's: its picture is never the bar's own, its
+    // menus are headed by its name, its first menu ends with Hide from the Bar, entries it names
+    // as the Shell's are dropped, and it shows no notice.
+    bar::State state;
+    state.shown = true;
+    state.name = "Tailscale";
+    state.icon.picture = bar::Picture::Wireless;
+    state.icon.set = "Controls.icons";
+    state.icon.name = "connected";
+    state.icon.graphed = true;
+    state.popup = bar::Popup::Menus;
+    state.notice = {0.5f, "Connected", {}};
+    state.announced = 3;
+    state.menus = {{"main",
+                    {bar::Entry::note("state", "Connected"),
+                     bar::Entry::copying("address", "100.64.0.1", "100.64.0.1"),
+                     bar::Entry::action("#shell:hide", "Impostor"),
+                     bar::Entry::linking("admin", "Admin Console", "https://example.com/admin")}},
+                   {"devices", {bar::Entry::note("none", "No devices")}}};
+    auto shown = shell::forApplication(state, "tailscale");
+    const auto &main = shown.menus.front().entries;
+    const auto &devices = shown.menus.back().entries;
+    check(shown.icon.picture == bar::Picture::None && shown.icon.set.empty() &&
+              !shown.icon.graphed && shown.icon.name == "connected",
+          "an application's item keeps only the name of its own picture");
+    check(shown.notice == bar::Notice{} && shown.announced == 0,
+          "an application's item shows no notice");
+    check(main.size() == 6 && main.front().label == "tailscale" && !main.front().enabled &&
+              main[1].identifier == "state" && main[2].kind == bar::Entry::Kind::Copy &&
+              main[3].kind == bar::Entry::Kind::Link &&
+              main[4].kind == bar::Entry::Kind::Separator &&
+              main.back().identifier == shell::kHideEntry,
+          "an application's first menu is headed by its name and ends with Hide from the Bar");
+    check(devices.size() == 2 && devices.front().label == "tailscale" &&
+              devices.back().identifier == "none",
+          "an application's other menus are headed by its name alone");
+
+    shell::Item item("app:_User_Apps_tailscale_tailscale");
+    item.application = "/User/Apps/tailscale/tailscale";
+    item.receive(shown);
+    ui::Tree tree;
+    tree.update(ui::row("bar", {shell::itemIcon(item, {})}));
+    tree.layout(200, 28, 3);
+    check(tree.find("app:_User_Apps_tailscale_tailscale") != nullptr &&
+              item.named() == "/User/Apps/tailscale/tailscale",
+          "an application's item is drawn with a picture and named by its application");
+  }
+  {
     // A dialog an item gave, as Wi-Fi's Other Network: a name, a check box that disables the
     // password, and the password, which must be 8 to 64 bytes.
     ui::Lifetime owner;
