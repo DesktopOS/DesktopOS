@@ -93,10 +93,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (verbose) {
-    printf("\nFree space counts blocks nothing reachable references, which is not the number of\n");
-    printf("bytes you can write: a copy-on-write volume allocates blocks for the data, for the\n");
-    printf("pointers above it and for the object table, and snapshots keep blocks that a\n");
-    printf("deletion would otherwise free. See services/storage.md.\n");
+    printf("\n");
+    printf("Free space is more than the bytes you can write: a copy-on-write volume also\n");
+    printf("allocates metadata for each write, and deleting a file frees nothing a snapshot\n");
+    printf("still holds.\n");
   }
 
   return 0;

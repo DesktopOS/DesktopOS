@@ -302,15 +302,15 @@ bool setCommandLine(const Survey &survey, const std::string &line, Loader &befor
   SystemCallError error;
   if (!findLoader(survey, before, error)) {
     if (error == SystemCallError::kNotFound) {
-      return report.fail("this machine's loader does not say where it started from, so there is no "
-                         "command line file to change");
+      return report.fail("this computer's loader does not say where it started from, so there is "
+                         "no command line file to change");
     }
     return report.fail("asking where this boot came from failed with %ld",
                        static_cast<long>(error));
   }
   if (before.partition.empty()) {
-    return report.fail("this boot came over the network, whose server gives the command line: "
-                       "tools/netboot.py serve --command-line sets it");
+    return report.fail("this boot came over the network, and its server sets the command line "
+                       "(tools/netboot.py serve --command-line)");
   }
   if (!before.writable) {
     return notWritable(before, report);

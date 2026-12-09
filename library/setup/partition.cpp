@@ -107,8 +107,7 @@ base::Async<bool> layOut(Services &services, const Disk &disk, bool fresh,
   }
   switch (answer.status()) {
   case SystemCallError::kAccessDenied:
-    co_return report.fail(Problem::kDenied, "this program was not given volumes:partition, which "
-                                            "changing partitions needs");
+    co_return report.fail(Problem::kDenied, "this program was not given volumes:partition");
   case SystemCallError::kBusy:
     co_return report.fail("another program is writing to a partition on %s, or changing its table",
                           name);
@@ -135,14 +134,13 @@ uint64_t blocksFor(const Disk &disk, uint64_t bytes) {
 
 bool canPartition(const Disk &disk, Report &report) {
   if (disk.medium == ::Medium::MEMORY) {
-    return report.fail("%s is a RAM disk, which is gone when the machine stops", disk.name.c_str());
+    return report.fail("%s is a RAM disk and is lost when the computer stops", disk.name.c_str());
   }
   if (disk.readOnly) {
     return report.fail("%s cannot be written", disk.name.c_str());
   }
   if (!disk.endUsable) {
-    return report.fail("%s is too small for a partition table, or its blocks are of a size whose "
-                       "tables are not read",
+    return report.fail("%s is too small for a partition table, or has an unsupported block size",
                        disk.name.c_str());
   }
   return true;

@@ -89,8 +89,7 @@ desktop::base::Task ask(desktop::base::Executor &executor, bool password, int &r
     fprintf(stderr, "%s: the password was not changed.\n", kProgram);
     break;
   case SystemCallError::kBusy:
-    fprintf(stderr, "%s: the screen is asking something else; try again once it is answered.\n",
-            kProgram);
+    fprintf(stderr, "%s: another prompt is open. Answer it, then try again.\n", kProgram);
     break;
   case SystemCallError::kNotFound:
     fprintf(stderr, "%s: there is no user volume to keep a password on.\n", kProgram);
@@ -207,7 +206,7 @@ public:
         ((co_await setArea(target, pruned)) != SystemCallError::kSuccess)) {
       co_return false;
     }
-    printf("The keys %s no longer uses are gone from its key area.\n", target.c_str());
+    printf("Removed the keys %s no longer uses.\n", target.c_str());
     co_return true;
   }
 
@@ -245,8 +244,8 @@ bool openWrapping(const std::vector<uint8_t> &area, const std::string &target, b
     break;
   case lock::Opened::kSealed:
     fprintf(stderr,
-            "%s: the password of %s is sealed to this machine's TPM, which only the Lock service "
-            "reaches; give its recovery key with --recovery, or use the Settings window.\n",
+            "%s: the password of %s is sealed to this computer's TPM. Use --recovery with its "
+            "recovery key, or Settings.\n",
             kProgram, target.c_str());
     break;
   }
@@ -289,7 +288,7 @@ desktop::base::Async<int> unlock(Volumes &volumes, const Options &options) {
   // Oldest generation first, so the one that opens the volume comes last.
   for (const auto &key : keys) {
     if (auto status = co_await volumes.unlock(target, key); status != SystemCallError::kSuccess) {
-      fprintf(stderr, "%s: %s did not take its key: %s.\n", kProgram, target.c_str(), why(status));
+      fprintf(stderr, "%s: %s could not be unlocked: %s.\n", kProgram, target.c_str(), why(status));
       co_return 1;
     }
   }
@@ -338,17 +337,17 @@ desktop::base::Async<int> status(Volumes &volumes, desktop::rpc::Vfs::Client &vf
     if (locked) {
       printf("%s is locked.\n", target.c_str());
     } else if (state.converting) {
-      printf("%s is %s: %llu of %llu objects gone over.%s%s\n", target.c_str(),
+      printf("%s is %s: %llu of %llu objects done.%s%s\n", target.c_str(),
              converting(state.from, state.key), static_cast<unsigned long long>(state.done),
              static_cast<unsigned long long>(state.total),
              state.stopped.empty() ? "" : " It has stopped: ", state.stopped.c_str());
     } else if (state.key) {
       printf("%s is encrypted.\n", target.c_str());
     } else {
-      printf("%s is in the clear.\n", target.c_str());
+      printf("%s is not encrypted.\n", target.c_str());
     }
     if (sealed) {
-      printf("  Its password is sealed to this machine's TPM.\n");
+      printf("  Its password is sealed to this computer's TPM.\n");
     }
 
     // What a conversion that finished left in the key area goes, as unlocking it would.
@@ -381,13 +380,13 @@ desktop::base::Async<int> convert(Volumes &volumes, const Options &options) {
     co_return 1;
   }
   if (state.converting) {
-    fprintf(stderr, "%s: %s is %s already; `lock status %s` says how far it has got.\n", kProgram,
+    fprintf(stderr, "%s: %s is already %s. `lock status %s` shows its progress.\n", kProgram,
             target.c_str(), converting(state.from, state.key), target.c_str());
     co_return 1;
   }
   auto encrypting = options.command == Command::kEncrypt;
   if (encrypting != !state.key) {
-    fprintf(stderr, encrypting ? "%s: %s is encrypted already.\n" : "%s: %s is in the clear.\n",
+    fprintf(stderr, encrypting ? "%s: %s is encrypted already.\n" : "%s: %s is not encrypted.\n",
             kProgram, target.c_str());
     co_return encrypting ? 0 : 1;
   }
@@ -420,17 +419,16 @@ desktop::base::Async<int> convert(Volumes &volumes, const Options &options) {
     std::string password;
     std::string again;
     auto given = lock::readSecret("New password: ", password) && !password.empty();
-    auto same =
-        given && (!isatty(STDIN_FILENO) ||
-                  (lock::readSecret("The same password again: ", again) && (again == password)));
+    auto same = given && (!isatty(STDIN_FILENO) ||
+                          (lock::readSecret("Confirm password: ", again) && (again == password)));
     auto made = same && lock::makeRecord(password, {}, area, wrapping, recovery);
     std::fill(password.begin(), password.end(), '\0');
     std::fill(again.begin(), again.end(), '\0');
     if (!made) {
       fprintf(stderr,
-              given ? "%s: the two passwords differ, or its keys could not be made; nothing "
+              given ? "%s: the passwords do not match, or its keys could not be generated; nothing "
                       "changed.\n"
-                    : "%s: a volume is encrypted under a password, and none was given.\n",
+                    : "%s: no password was given.\n",
               kProgram);
       co_return 1;
     }
@@ -466,11 +464,11 @@ desktop::base::Async<int> convert(Volumes &volumes, const Options &options) {
     co_return 1;
   }
 
-  printf("%s is %s, which goes on in the background; `lock status %s` says how far it has "
-         "got.\n",
-         target.c_str(), converting(state.key, generation), target.c_str());
+  printf("%s is %s in the background. `lock status %s` shows its progress.\n", target.c_str(),
+         converting(state.key, generation), target.c_str());
   if (!recovery.empty()) {
-    printf("Its recovery key, which unlocks it if the password is lost, is\n  %s\n",
+    printf("Recovery key, in case the password is lost:\n"
+           "  %s\n",
            recovery.c_str());
   }
   co_return 0;
@@ -514,17 +512,17 @@ int usage(int status) {
                "       lock status [VOLUME]\n"
                "       lock unlock|encrypt|decrypt|rekey [--recovery] VOLUME\n"
                "With no command, locks the session, as Super+L does.\n"
-               "  password  sets or changes your password, which the screen asks for\n"
-               "  status    says how each volume, or VOLUME, is encrypted, and how far a\n"
+               "  password  set or change your password\n"
+               "  status    show whether each volume, or VOLUME, is encrypted, and how far a\n"
                "            conversion has got\n"
-               "  unlock    unlocks an encrypted volume\n"
-               "  encrypt   encrypts a volume in place, in the background, under its password,\n"
-               "            or for a volume with none, a new one and a recovery key\n"
-               "  decrypt   decrypts a volume in place, in the background\n"
-               "  rekey     rewrites a volume in place under a new key, in the background, after\n"
-               "            its password or recovery key may have leaked\n"
-               "VOLUME is where the volume is mounted, such as /Volumes/Backup. Its password, or\n"
-               "with --recovery its recovery key, is read from standard input.\n");
+               "  unlock    unlock an encrypted volume\n"
+               "  encrypt   encrypt a volume in place, in the background. A volume without a\n"
+               "            password gets a new one and a recovery key.\n"
+               "  decrypt   decrypt a volume in place, in the background\n"
+               "  rekey     re-encrypt a volume under a new key, in the background. Use it if\n"
+               "            its password or recovery key may have leaked.\n"
+               "VOLUME is a mount point, such as /Volumes/Backup. Its password, or with\n"
+               "--recovery its recovery key, is read from standard input.\n");
   return status;
 }
 } // namespace

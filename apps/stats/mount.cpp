@@ -25,9 +25,7 @@ int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out, "usage: mount [-v]\n");
   fprintf(out, "  -v  also show each volume's label and stable identity\n");
-  fprintf(out,
-          "Reports what the namespace assembled. Volumes are probed and mounted automatically\n");
-  fprintf(out, "as they appear; this command does not mount anything.\n");
+  fprintf(out, "Lists the mounted volumes. Volumes are mounted automatically as they appear.\n");
   return status;
 }
 } // namespace

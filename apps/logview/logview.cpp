@@ -28,15 +28,18 @@ constexpr useconds_t kPollMicroseconds = 100 * 1000;
 int usage(int status) {
   auto *output = status ? stderr : stdout;
   fprintf(output, "usage: logview [-w | -p | --hang soft|hard|stack]\n");
-  fprintf(output, "  Print the retained system log and exit.\n");
-  fprintf(output, "  -w  follow new output\n");
-  fprintf(output, "  -p  print what the last boot kept instead, which a PC still has after\n");
-  fprintf(output, "      a warm reset, such as a crash or a hang the watchdog ended, and\n");
-  fprintf(output, "      after a panic, the end of it from firmware variables\n");
+  fprintf(output, "  Prints the system log.\n");
+  fprintf(output, "  -w  keep printing new output\n");
+  fprintf(output,
+          "  -p  print the previous boot's log instead: all of it after a warm reset on a\n");
+  fprintf(output,
+          "      PC, such as a crash or a watchdog reset, or the end of a panic saved in\n");
+  fprintf(output, "      firmware variables\n");
   fprintf(output, "  --hang soft|hard|stack\n");
-  fprintf(output, "      stop the machine, to check a panic's report reaches the next boot:\n");
-  fprintf(output, "      hang a processor at dispatch level or with interrupts masked, or\n");
-  fprintf(output, "      overflow a kernel stack. Only with debughang=1 on the command line\n");
+  fprintf(output, "      hang the kernel to test that a panic's report reaches the next boot: a\n");
+  fprintf(output,
+          "      processor at dispatch level (soft) or with interrupts masked (hard), or a\n");
+  fprintf(output, "      kernel stack overflow. Needs debughang=1 on the kernel command line.\n");
   return status;
 }
 
@@ -180,7 +183,7 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (watch && previous) {
-    fprintf(stderr, "logview: the last boot's log does not change, so -w and -p do not combine.\n");
+    fprintf(stderr, "logview: -w and -p cannot be combined.\n");
     return usage(1);
   }
 

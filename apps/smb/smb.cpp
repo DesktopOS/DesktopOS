@@ -40,17 +40,23 @@ int usage(int status) {
           "       smb logon [--remember] smb://USER@HOST[:PORT]\n"
           "       smb mounts\n"
           "       smb shares smb://[USER@]HOST[:PORT]\n"
+          "       smb info smb://[USER@]HOST[:PORT][/SHARE]\n"
           "       smb ls [--encrypt] smb://[USER@]HOST[:PORT]/SHARE[/PATH]\n"
           "       smb get [--encrypt] smb://[USER@]HOST[:PORT]/SHARE/PATH [FILE]\n"
-          "  Speaks SMB 3.1.1 to a server, signing everything and encrypting where the\n"
-          "  server or share asks, or with --encrypt, always. connect mounts a share under\n"
-          "  /Volumes and prints where, and with --save connects it again at startup;\n"
-          "  disconnect unmounts it. The login is the one the key agent keeps for the host\n"
-          "  and user: keys keep-password smb://USER@HOST, or logon, which reads a password\n"
-          "  from standard input, logs on with it and has the agent keep it once the server\n"
-          "  accepts it, for this session or, with --remember, in its store. A user of a\n"
-          "  domain is DOMAIN;USER in the URL. get writes to standard output without a FILE.\n"
-          "  info prints what was negotiated.\n");
+          "  An SMB 3.1.1 client. Everything is signed, and encrypted where the server or\n"
+          "  share requires it, or always with --encrypt.\n"
+          "  connect     mount a share under /Volumes and print where; --save connects it\n"
+          "              again at startup\n"
+          "  disconnect  unmount a share\n"
+          "  logon       log on with a password read from standard input, and keep it for\n"
+          "              this session, or with --remember, for good\n"
+          "  mounts      list the mounted shares\n"
+          "  shares      list a server's shares\n"
+          "  info        show what was negotiated with the server\n"
+          "  ls          list a directory\n"
+          "  get         write a file to FILE, or to standard output\n"
+          "  The password is the one the key agent keeps for the user and host, from logon\n"
+          "  or \"keys keep-password smb://USER@HOST\". A domain's user is DOMAIN;USER.\n");
   return status;
 }
 

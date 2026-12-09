@@ -36,14 +36,14 @@ using desktop::power::Battery;
 int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out, "usage: battery [--package] [--sample SECONDS] [--every SECONDS]\n");
-  fprintf(out, "  Shows each battery's charge and the rate it is charging or discharging at, and\n"
-               "  what keeps the machine or the screen awake.\n");
-  fprintf(out, "  --package         the processor's power from its energy counters, and the\n"
-               "                    cores', GPU's, memory's and machine's where it counts them\n");
+  fprintf(out, "  Shows each battery's charge and its charge or discharge rate, and what is\n");
+  fprintf(out, "  keeping the computer or the screen awake.\n");
   fprintf(out,
-          "  --sample SECONDS  read for this long, one line per reading, then the average draw\n");
-  fprintf(out, "  --every SECONDS   time between readings while sampling (default 10; 1 with\n"
-               "                    --package, which reads once unless sampling)\n");
+          "  --package         show the processor's power from its energy counters instead,\n");
+  fprintf(out,
+          "                    with the cores, GPU, memory and whole computer where counted\n");
+  fprintf(out, "  --sample SECONDS  take readings for this long, then print the average draw\n");
+  fprintf(out, "  --every SECONDS   seconds between readings (default 10, or 1 with --package)\n");
   return status;
 }
 
@@ -188,8 +188,7 @@ int sample(double duration, double every) {
     return 1;
   }
   if (status.acOnline) {
-    fprintf(stderr, "battery: the AC adapter is online, so the batteries are not supplying the "
-                    "machine; unplug it to measure draw.\n");
+    fprintf(stderr, "battery: on AC power; unplug the adapter to measure draw.\n");
   }
 
   auto first = total(status);

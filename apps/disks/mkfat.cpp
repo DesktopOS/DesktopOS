@@ -40,17 +40,17 @@ desktop::base::Task run(desktop::base::Executor &executor, desktop::disks::Forma
 int usage(int status) {
   fprintf(status ? stderr : stdout,
           "usage: mkfat [--label LABEL] [--force] [--dry-run] PARTITION\n"
-          "Formats a partition as an empty FAT32 volume, which other systems read and firmware\n"
-          "starts from, and which is then mounted under /Volumes. PARTITION is a name \"partition\n"
-          "list\" shows, such as volume/2, a GPT partition's unique GUID, or the mount point of\n"
+          "Formats a partition as an empty FAT32 volume, readable by other systems and by\n"
+          "firmware, and mounts it under /Volumes. PARTITION is a name \"partition list\"\n"
+          "shows, such as volume/2, a GPT partition's unique GUID, or the mount point of\n"
           "the volume it holds.\n"
-          "  --label LABEL  the volume's label, which names its mount point: at most %zu letters,\n"
-          "                 digits, spaces and the like, kept in upper case (default: none, which\n"
-          "                 is mounted as Untitled)\n"
+          "  --label LABEL  the volume's label and the name of its mount point, at most %zu\n"
+          "                 characters, stored in upper case (default: none, mounted as\n"
+          "                 Untitled)\n"
           "  --force        format a partition that holds a volume or another system's file\n"
           "                 system, or is an EFI system partition\n"
-          "  --dry-run      say what would be formatted, and write nothing\n"
-          "It is run from the launcher's Run row.\n",
+          "  --dry-run      show what would be formatted and write nothing\n"
+          "Run it from the launcher's Run row.\n",
           setup::kFatLabelSize);
   return status;
 }

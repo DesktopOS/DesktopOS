@@ -41,18 +41,17 @@ int usage(int status) {
   fprintf(out, "       bt pair ADDRESS [random | public] [--controller NAME]\n");
   fprintf(out, "       bt forget ADDRESS\n");
   fprintf(out, "       bt on | off\n");
-  fprintf(out, "  Without arguments, shows each controller and the devices paired with, with\n");
-  fprintf(out, "  the battery of each connected one that gives it.\n");
-  fprintf(out, "  scan lists the LE devices a controller hears in SECONDS (default 5, at most\n");
-  fprintf(out, "  60), the strongest first.\n");
-  fprintf(out, "  pair pairs with a device a scan heard, by its address as scan shows it, keeps\n");
-  fprintf(out, "  its bond and publishes it, as a mouse or keyboard. A keyboard's passkey is\n");
-  fprintf(out, "  shown on the screen, to type on it. Its address is random or public as scan\n");
-  fprintf(out, "  shows it; without saying, one with the two highest bits set is random.\n");
-  fprintf(out, "  forget forgets a paired device, which then pairs afresh.\n");
-  fprintf(out, "  off turns Bluetooth off until on, across restarts.\n");
+  fprintf(out, "  status   show the controllers and paired devices (the default)\n");
+  fprintf(
+      out,
+      "  scan     list the LE devices heard in SECONDS (default 5, at most 60), strongest first\n");
+  fprintf(out, "  pair     pair with a mouse or keyboard at an address scan shows. A keyboard's\n");
+  fprintf(out, "           passkey appears on screen to type on the keyboard. Without random or\n");
+  fprintf(out, "           public, an address with its two highest bits set is random.\n");
+  fprintf(out, "  forget   remove a paired device\n");
+  fprintf(out, "  on, off  turn Bluetooth on or off; this persists across restarts\n");
   fprintf(out,
-          "  --controller names a controller, such as bluetooth/0; the first is the default.\n");
+          "  --controller NAME  the controller to use, such as bluetooth/0 (default: the first)\n");
   return status;
 }
 
@@ -131,12 +130,11 @@ const char *failureText(SystemCallError status) {
   case SystemCallError::kTimedOut:
     return "the device did not connect";
   case SystemCallError::kAccessDenied:
-    return "pairing failed; if the device was paired before, forget it first, and check the "
-           "passkey typed";
+    return "pairing failed; check the passkey, and forget the device first if it was paired before";
   case SystemCallError::kCanceled:
     return "pairing was canceled";
   case SystemCallError::kBadFormat:
-    return "the device has nothing this serves";
+    return "the device is not a mouse or keyboard";
   case SystemCallError::kInvalid:
     return "not a valid address";
   default:
@@ -173,7 +171,7 @@ void showStatus(::BluetoothDevices::StatusResults::Reader status) {
   for (auto device : status.getDevices()) {
     std::string state;
     if (!device.getController().size()) {
-      state = "its controller is not here";
+      state = "controller not present";
     } else if (device.getConnected()) {
       state = "connected";
       if (device.getDevice().size()) {

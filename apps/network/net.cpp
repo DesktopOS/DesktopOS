@@ -53,26 +53,24 @@ int usage(int status) {
   fprintf(out, "       net connect HOST PORT\n");
   fprintf(out, "       net wifi [scan [NAME] | join NAME [PASSPHRASE] [--hidden] | leave |\n");
   fprintf(out, "                 forget NAME | on | off]\n");
-  fprintf(out, "  Without arguments, shows interfaces, addresses, routes and DNS servers.\n");
-  fprintf(out, "  ping sends COUNT (default 4) echo requests to a host name or an IPv4 or IPv6\n");
-  fprintf(out, "  address, one a second, and reports each reply's round trip.\n");
-  fprintf(out, "  lookup shows a host name's addresses, or the name an address's reverse record\n");
-  fprintf(out, "  gives.\n");
-  fprintf(out, "  time shows the time servers and the exchange that last set the clock; sync\n");
-  fprintf(out, "  asks the servers now.\n");
-  fprintf(out, "  counters shows the frames each interface moved and lost, and the TCP segments\n");
+  fprintf(out, "  With no command, shows interfaces, addresses, routes and DNS servers.\n");
   fprintf(out,
-          "  that arrived out of order or twice or had to be sent again, since each started.\n");
-  fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
-  fprintf(out, "  prints what comes back, until the other end closes.\n");
-  fprintf(out, "  wifi shows each radio, what it is joined to, what became of the frames it\n");
+          "  ping      send COUNT echo requests (default 4), one a second, to a name or address\n");
+  fprintf(out, "  lookup    show a host name's addresses, or an address's name\n");
   fprintf(out,
-          "  received and sent, and the known networks. scan lists the networks the first radio\n");
-  fprintf(out, "  hears, probing for NAME if given. join joins a network, open without a\n");
-  fprintf(out, "  passphrase, and remembers it once joined; --hidden finds one that hides its\n");
-  fprintf(out, "  name. leave leaves and joins nothing on its own until the next join. forget\n");
-  fprintf(out, "  forgets a known network. off turns Wi-Fi off until on, across restarts, as a\n");
-  fprintf(out, "  laptop's wireless key does.\n");
+          "  time      show the time servers and what last set the clock; sync asks them now\n");
+  fprintf(out, "  counters  show frames moved and lost on each interface, and TCP segments\n");
+  fprintf(out, "            reordered, duplicated and resent\n");
+  fprintf(out,
+          "  connect   open a TCP connection, send standard input and print what comes back\n");
+  fprintf(out,
+          "  wifi      show each radio, its network and frame counts, and the known networks\n");
+  fprintf(out, "    scan    list the networks the first radio hears, probing for NAME if given\n");
+  fprintf(out, "    join    join a network and remember it. Without PASSPHRASE the network is\n");
+  fprintf(out, "            open; --hidden finds one that hides its name.\n");
+  fprintf(out, "    leave   disconnect, and join nothing until the next join\n");
+  fprintf(out, "    forget  forget a known network\n");
+  fprintf(out, "    on, off turn Wi-Fi on or off; this persists across restarts\n");
   return status;
 }
 

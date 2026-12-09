@@ -61,7 +61,8 @@ base::Async<bool> format(setup::Services &services, const setup::Survey &survey,
   auto made = co_await setup::format(services, *partition, volume, formatted);
   std::fill(volume.password.begin(), volume.password.end(), '\0');
   if (!formatted.recovery.empty()) {
-    printf("Its recovery key, which unlocks it if the password is lost, is\n  %s\n",
+    printf("Recovery key, in case the password is lost:\n"
+           "  %s\n",
            formatted.recovery.c_str());
   }
   if (made) {

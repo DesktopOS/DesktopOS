@@ -247,9 +247,8 @@ bool canLabel(Kind kind, const std::string &label, Report &report) {
   if (kind == Kind::kFat) {
     uint8_t encoded[fat::kLabelSize];
     return fat::encodeLabel(label, encoded) ||
-           report.fail("a FAT volume's label is at most %zu characters, which are letters and "
-                       "digits without accents, spaces between them, and the punctuation an old "
-                       "file name may have",
+           report.fail("a FAT volume's label is at most %zu characters: unaccented letters, "
+                       "digits, spaces and the punctuation a short file name allows",
                        kFatLabelSize);
   }
   return ((label.size() <= kDesktopLabelSize) && text::valid(label)) ||
@@ -261,8 +260,8 @@ bool canName(const std::string &name, Report &report) {
     return report.fail("a user volume needs a user name");
   }
   return base::isUserName(name) ||
-         report.fail("\"%s\" is not a user name, which is at most %zu letters, digits, dots, "
-                     "hyphens and underscores, neither all digits nor starting with a hyphen",
+         report.fail("\"%s\" is not a user name: at most %zu letters, digits, dots, hyphens and "
+                     "underscores, not all digits and not starting with a hyphen",
                      name.c_str(), base::kUserNameSize);
 }
 
@@ -341,7 +340,7 @@ base::Async<std::string> holding(Services &services, const Survey &survey, const
     co_return std::string();
   }
   if (disk.scheme == ::Scheme::UNKNOWN) {
-    co_return std::string("has a partition table that is not read");
+    co_return std::string("has an unsupported partition table");
   }
 
   // A FAT volume in the whole of a disk ends its first block as a master boot record does, and what
@@ -375,7 +374,7 @@ std::vector<std::string> holdings(const Survey &survey, const Partition &partiti
     auto mounted = "holds a " + partition.mount->format + " volume \"" + partition.mount->label +
                    "\"" + partition.mount->where();
     if (survey.user && (partition.mount == survey.user)) {
-      mounted += ", which is /User";
+      mounted += ", the user volume";
     }
     held.push_back(mounted);
   } else if (!recognized.empty()) {
@@ -417,7 +416,7 @@ bool canFormat(const Survey &survey, const Partition &partition, const NewVolume
     }
     fat::EmptyVolume layout;
     return layOut(partition, volume, layout) ||
-           report.fail("%s is %s in blocks of %u bytes, which is too %s for a FAT32 volume", name,
+           report.fail("%s is %s in blocks of %u bytes, too %s for a FAT32 volume", name,
                        sizeText(partition.bytes()).c_str(), partition.blockSize,
                        (partition.blockCount > UINT32_MAX) ? "large" : "small");
   }
@@ -430,7 +429,7 @@ bool canFormat(const Survey &survey, const Partition &partition, const NewVolume
 
   desktopfs::EmptyVolume layout;
   if (!layOut(partition, volume, layout)) {
-    return report.fail("%s is %s, which is too small for a volume", name,
+    return report.fail("%s is %s, too small for a volume", name,
                        sizeText(partition.bytes()).c_str());
   }
   return true;
@@ -522,7 +521,7 @@ base::Async<bool> relabel(Services &services, const Partition &partition, const 
   auto &report = services.report();
   const auto *name = partition.name.c_str();
   if (!partition.mount || partition.mount->target.empty()) {
-    co_return report.fail(partition.mount ? "%s is a system volume, whose label is sealed"
+    co_return report.fail(partition.mount ? "%s is a system volume; its label cannot be changed"
                                           : "%s holds no volume this system mounts",
                           name);
   }

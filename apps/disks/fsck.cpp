@@ -35,15 +35,15 @@ int usage(int status) {
   fprintf(status ? stderr : stdout,
           "usage: fsck VOLUME\n"
           "       fsck --repair [--holes] PARTITION\n"
-          "Reads every block of the volume VOLUME is on, such as /User or /Volumes/Backup, and\n"
-          "checks it, writing a damaged copy of a block kept twice again from its other copy.\n"
-          "VOLUME can be a partition too, as mkdesktopfs --list shows it, which is how to name a\n"
-          "system volume that is not the running one; it is checked against its seal.\n"
-          "  --repair  repairs the volume PARTITION holds, named as mkdesktopfs --list shows it\n"
-          "            or by where it is mounted, which is not mounted meanwhile: frees what\n"
-          "            nothing reaches, and puts back what no directory names\n"
-          "  --holes   with --repair, makes damaged file data holes, so the rest reads\n"
-          "Exits 1 if anything is damaged that could not be repaired.\n");
+          "Reads and checks every block of a volume, rewriting a damaged block from its\n"
+          "other copy where it has one. VOLUME is a mount point, such as /User, or a\n"
+          "partition as mkdesktopfs --list shows it. A system volume other than the running\n"
+          "one is named by its partition and checked against its seal.\n"
+          "  --repair  unmount the volume and repair its structure: free unreachable blocks\n"
+          "            and restore objects no directory names. PARTITION is a partition or\n"
+          "            a mount point.\n"
+          "  --holes   with --repair, turn damaged file data into holes so the rest reads\n"
+          "Exits 1 if damage remains.\n");
   return status;
 }
 
@@ -192,10 +192,8 @@ desktop::base::Task repair(desktop::base::Executor &executor, std::string named,
   // cannot go without.
   for (const auto *mount : {survey.system, survey.user}) {
     if (mount && (name == mount->source)) {
-      fprintf(stderr,
-              "%s: %s is the %s volume, which cannot be let go of while it runs; repair it from "
-              "another system.\n",
-              kProgram, name.c_str(), (mount == survey.system) ? "running system's" : "user");
+      fprintf(stderr, "%s: %s is the %s volume and is in use; repair it from another system.\n",
+              kProgram, name.c_str(), (mount == survey.system) ? "system" : "user");
       executor.stop();
       co_return;
     }
@@ -241,7 +239,7 @@ desktop::base::Task repair(desktop::base::Executor &executor, std::string named,
   auto report = answer.results();
   printf("  from the checkpoint of generation %llu%s.\n",
          static_cast<unsigned long long>(report.getGeneration()),
-         report.getFellBack() ? ", an older one than the newest, which did not read whole" : "");
+         report.getFellBack() ? ", older than the newest, which is damaged" : "");
   auto whole = printReport(report);
   printf("  %llu block(s) freed that nothing reached, %llu marked used that were marked free.\n",
          static_cast<unsigned long long>(report.getFreed()),

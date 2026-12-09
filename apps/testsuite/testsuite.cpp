@@ -12234,7 +12234,7 @@ static int useStatsUtilities() {
   // Free space, a figure accurate about what it measures but not about what can be written; see
   // services/storage.md and the note in df.
   expect({"df"}, 0, {"MOUNTED ON", "SIZE", "USED", "FREE", "USE%", "/Desktop"});
-  expect({"df", "-v"}, 0, {"not the number of"});
+  expect({"df", "-v"}, 0, {"more than the bytes you can write"});
   expect({"df", "/Desktop"}, 0, {"/Desktop"});
   expect({"df", "/nowhere"}, 1, {});
 
@@ -33191,8 +33191,7 @@ static int formatsEncrypted(const char *program, const char *label, const char *
 
   // The recovery key is the line after the one naming it.
   std::string recovery;
-  constexpr std::string_view kNamed =
-      "recovery key, which unlocks it if the password is lost, is\n";
+  constexpr std::string_view kNamed = "in case the password is lost:\n";
   if (auto at = formatted.find(kNamed); at != std::string::npos) {
     auto start = formatted.find_first_not_of(' ', at + kNamed.size());
     auto end = formatted.find('\n', start);
@@ -33285,7 +33284,7 @@ static int formatsEncrypted(const char *program, const char *label, const char *
 // How far a conversion has got, from what `lock status` printed: the objects gone over and how many
 // there are. False if it printed no conversion under way.
 static bool conversionProgress(const std::string &status, uint64_t &done, uint64_t &total) {
-  auto end = status.find(" objects gone over");
+  auto end = status.find(" objects done");
   auto start = (end == std::string::npos) ? std::string::npos : status.rfind(": ", end);
   unsigned long long gone = 0;
   unsigned long long all = 0;
@@ -33448,9 +33447,9 @@ static int convertsEncryption(const char *mount) {
 
   auto encrypted = cycle("encrypt", "being encrypted", "is encrypted.");
   auto rekeyed = cycle("rekey", "being given a new key", "is encrypted.");
-  expect(rekeyed.find("no longer uses are gone") != std::string::npos,
+  expect(rekeyed.find("Removed the keys") != std::string::npos,
          "the key a volume was given a new key in place of was left in its key area.");
-  auto decrypted = cycle("decrypt", "being decrypted", "is in the clear.");
+  auto decrypted = cycle("decrypt", "being decrypted", "is not encrypted.");
 
   // In the clear, it comes back unlocked.
   if (!encrypted.empty() && !decrypted.empty() && withdrawMount(mount)) {

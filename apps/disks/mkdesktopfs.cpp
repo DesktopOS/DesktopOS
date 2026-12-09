@@ -58,10 +58,7 @@ desktop::base::Async<bool> listPartitions(setup::Services &services, const setup
 // Reads the password an encrypted volume is made under, twice at a terminal.
 bool readPassword(std::string &into) {
   if (!desktop::lock::readSecret("Password: ", into) || into.empty()) {
-    fprintf(stderr,
-            "%s: a volume is encrypted under a password, and none was given; nothing was "
-            "written.\n",
-            kProgram);
+    fprintf(stderr, "%s: no password was given; nothing was written.\n", kProgram);
     return false;
   }
   if (!isatty(STDIN_FILENO)) {
@@ -69,10 +66,10 @@ bool readPassword(std::string &into) {
   }
 
   std::string again;
-  auto same = desktop::lock::readSecret("The same password again: ", again) && (again == into);
+  auto same = desktop::lock::readSecret("Confirm password: ", again) && (again == into);
   std::fill(again.begin(), again.end(), '\0');
   if (!same) {
-    fprintf(stderr, "%s: the two passwords differ; nothing was written.\n", kProgram);
+    fprintf(stderr, "%s: the passwords do not match; nothing was written.\n", kProgram);
   }
   return same;
 }
@@ -107,20 +104,19 @@ int usage(int status) {
           "usage: mkdesktopfs --list\n"
           "       mkdesktopfs [--label LABEL] [--uuid UUID] [--user] [--encrypt] [--force]\n"
           "                   [--dry-run] PARTITION\n"
-          "Formats a partition as an empty desktopfs volume, which is then mounted under\n"
-          "/Volumes. PARTITION is a name --list shows, such as volume/2, a GPT partition's\n"
-          "unique GUID, or the mount point of the volume it holds.\n"
-          "  --list         show every partition and what it holds, and write nothing\n"
-          "  --label LABEL  the volume's label, which names its mount point: at most %zu\n"
-          "                 bytes of UTF-8 (default: none, which is mounted as Untitled)\n"
-          "  --uuid UUID    the volume's identity, which user= names (default: a new one)\n"
-          "  --user         mark it as a user volume, which may be mounted at /User without\n"
-          "                 user= naming it\n"
-          "  --encrypt      encrypt it under a password read from standard input, and print\n"
-          "                 a recovery key that also unlocks it\n"
+          "Formats a partition as an empty desktopfs volume and mounts it under /Volumes.\n"
+          "PARTITION is a name --list shows, such as volume/2, a GPT partition's unique GUID,\n"
+          "or the mount point of the volume it holds.\n"
+          "  --list         show every partition and what it holds\n"
+          "  --label LABEL  the volume's label and the name of its mount point, at most %zu\n"
+          "                 bytes of UTF-8 (default: none, mounted as Untitled)\n"
+          "  --uuid UUID    the volume's identity (default: a new one)\n"
+          "  --user         make it a user volume, one the system may mount at /User\n"
+          "  --encrypt      encrypt it with a password read from standard input, and print\n"
+          "                 a recovery key\n"
           "  --force        format a partition that holds a volume or another system's\n"
           "                 file system, or is an EFI system partition\n"
-          "  --dry-run      say what would be formatted, and write nothing\n",
+          "  --dry-run      show what would be formatted and write nothing\n",
           setup::kDesktopLabelSize);
   return status;
 }

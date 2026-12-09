@@ -30,10 +30,11 @@ namespace {
 int usage(int status) {
   auto *output = status ? stderr : stdout;
   fprintf(output, "usage: loglevel [specification]\n");
-  fprintf(output, "  With no specification, print the default level and each tag's own level.\n");
-  fprintf(output, "  A specification is log='s: a default level and tag=level items,\n");
-  fprintf(output, "  comma-separated, as in `loglevel info,Vfs=debug`. tag=default removes a\n");
-  fprintf(output, "  tag's own level. Changes last until the next boot.\n");
+  fprintf(output, "  With no specification, prints the default level and each tag's own level.\n");
+  fprintf(output,
+          "  A specification is a default level and tag=level items separated by commas,\n");
+  fprintf(output, "  as log= takes on the command line: loglevel info,Vfs=debug\n");
+  fprintf(output, "  tag=default removes a tag's own level. Changes last until the next boot.\n");
   return status;
 }
 

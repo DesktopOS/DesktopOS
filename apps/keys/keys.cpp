@@ -49,14 +49,12 @@ int usage(int status) {
           "       keys forget-secret APPLICATION NAME\n"
           "       keys application-keys\n"
           "       keys forget-application-key APPLICATION KEY\n"
-          "  The key agent keeps the keys and signs with them, so no program holds one.\n"
-          "  generate makes a key there, Ed25519 unless another type is named, and prints\n"
-          "  its public half for a server's authorized_keys. Add a key from a file with\n"
-          "  ssh-add. keep-password reads the password from standard input, without\n"
-          "  echoing it on a terminal, for Git's and curl's logins. secrets lists the\n"
-          "  secrets applications keep there; once one is forgotten, what its application\n"
-          "  encrypted with it cannot be read. application-keys lists the keys made for\n"
-          "  applications alone, each with its public half.\n");
+          "  Manages what the key agent holds. generate makes a key, Ed25519 by default,\n"
+          "  and prints its public half for a server's authorized_keys; ssh-add adds a key\n"
+          "  from a file. keep-password reads the password from standard input, and Git and\n"
+          "  curl log in with it. Forgetting a secret makes what its application encrypted\n"
+          "  with it unreadable. application-keys lists the keys made for one application\n"
+          "  each, with their public halves.\n");
   return status;
 }
 

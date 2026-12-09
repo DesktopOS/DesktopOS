@@ -24,13 +24,11 @@ enum class Action { kShutDown, kRestart, kSleep };
 int usage(int status) {
   auto *out = status ? stderr : stdout;
   fprintf(out, "usage: shutdown [-r|--reboot] [-h|--halt] [-s|--sleep [-f|--force]] [reason...]\n");
-  fprintf(out, "  Ends every program, flushes every volume, and shuts down the machine.\n");
-  fprintf(out, "  -r, --reboot  restart instead of shutting down\n");
+  fprintf(out, "  Ends every program, flushes every volume and shuts down the computer.\n");
+  fprintf(out, "  -r, --reboot  restart instead\n");
   fprintf(out, "  -h, --halt    shut down (the default)\n");
-  fprintf(out, "  -s, --sleep   suspend to memory instead, until the power button is pressed or\n");
-  fprintf(out, "                the lid opened, and return once awake; programs keep running\n");
-  fprintf(out, "  -f, --force   with --sleep, suspend even if a device's driver cannot bring it\n");
-  fprintf(out, "                back; that device may not work afterwards\n");
+  fprintf(out, "  -s, --sleep   sleep instead, and return once the computer wakes\n");
+  fprintf(out, "  -f, --force   with --sleep, sleep even if a device may not work afterwards\n");
   return status;
 }
 
@@ -51,11 +49,11 @@ int sleepMachine(const std::string &reason, bool force) {
   }
 
   if (error == static_cast<long>(desktop::SystemCallError::kNoCall)) {
-    fprintf(stderr, "shutdown: this machine cannot suspend; the log says why.\n");
+    fprintf(stderr, "shutdown: this computer cannot sleep; the log says why.\n");
   } else if (error == static_cast<long>(desktop::SystemCallError::kNotReady)) {
-    fprintf(stderr, "shutdown: the machine is already stopping or suspending.\n");
+    fprintf(stderr, "shutdown: the computer is already shutting down or going to sleep.\n");
   } else {
-    fprintf(stderr, "shutdown: suspending failed (%ld).\n", error);
+    fprintf(stderr, "shutdown: sleeping failed (%ld).\n", error);
   }
   return 1;
 }

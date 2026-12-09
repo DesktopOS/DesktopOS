@@ -118,10 +118,8 @@ bool chooseSlot(const Survey &survey, const std::vector<const Partition *> &slot
   // holding the previous build is the one it runs from.
   if (!free.empty() && running(free.front()) && installed.counting &&
       (installed.seal == survey.system->seal)) {
-    return report.fail(Problem::kUnconfirmed,
-                       "the running build is the installed one, and its boots are still being "
-                       "counted, so the slot it runs from is the only one not holding the previous "
-                       "build");
+    return report.fail(Problem::kUnconfirmed, "the running build has not been kept yet, and the "
+                                              "other system partition holds its fallback");
   }
 
   // Every slot holds the kept build. With two copies, the one not running is written, and the
@@ -311,7 +309,7 @@ bool checkTarget(const Survey &survey, const Target &target, const Build &build,
   auto systemBytes = build.systemBytes();
   const auto *name = slot.name.c_str();
   if (slot.medium == ::Medium::MEMORY) {
-    return report.fail("%s is a RAM disk, which does not survive a restart", name);
+    return report.fail("%s is a RAM disk and does not survive a restart", name);
   }
   if (survey.system && (slot.name == survey.system->source)) {
     return report.fail(Problem::kRunningSystem, "%s is the running system volume", name);
@@ -360,7 +358,7 @@ std::vector<Obstacle> obstacles(const Survey &survey, const Disk &disk, const Bu
     }
   }
   if (slots.empty()) {
-    said.fail(Problem::kNoSlot, "%s has no partition for the system, which is one named \"%s\"",
+    said.fail(Problem::kNoSlot, "%s has no partition named \"%s\" for the system",
               disk.name.c_str(), kSlotName);
   }
   if (chooseEsp(survey, "", disk.name, into, said) && !slots.empty() &&

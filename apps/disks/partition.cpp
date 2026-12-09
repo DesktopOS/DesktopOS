@@ -43,39 +43,38 @@ struct Options {
 };
 
 int usage(int status) {
-  fprintf(
-      status ? stderr : stdout,
-      "usage: partition list\n"
-      "       partition table DISK [--force]\n"
-      "       partition prepare DISK [--user NAME]\n"
-      "       partition create DISK [--size SIZE] [--type TYPE] [--name NAME]\n"
-      "       partition delete PARTITION [--force]\n"
-      "       partition rename PARTITION NAME\n"
-      "       partition label PARTITION LABEL\n"
-      "       partition grow PARTITION [--size SIZE]\n"
-      "Changes what partitions a disk has. DISK is a name list shows, such as block/0, and\n"
-      "PARTITION one such as volume/2, a partition's unique GUID, or the mount point of the\n"
-      "volume it holds.\n"
-      "  list    each disk, its partitions in order and the free space between them\n"
-      "  table   gives the disk a new GUID partition table, with no partitions\n"
-      "  prepare makes what an install needs that the disk does not have, in its free space:\n"
-      "          an EFI system partition, two partitions for the system, and in the rest a user\n"
-      "          volume labeled with the user name it makes\n"
-      "  create  makes an empty partition, in the first free space with room for it\n"
-      "  delete  deletes a partition and what it holds\n"
-      "  rename  changes a partition's name in the table\n"
-      "  label   changes the label of the volume in a partition, which names its mount point\n"
-      "          from when it is next mounted; \"\" takes the label away\n"
-      "  grow    makes a partition longer, into the free space after it; a desktopfs volume\n"
-      "          fills it when it is next mounted\n"
-      "  --size SIZE  how long to make it, such as 512M or 100G (default: as long as it can be)\n"
-      "  --type TYPE  what it is for: desktop, for a desktopfs volume (the default), system, for\n"
-      "               an installed system, which is named \"%s\", fat, efi, or a type GUID\n"
-      "  --name NAME  its name in the table, of at most 36 characters\n"
-      "  --user NAME  the user name a user volume prepare makes is labeled with (default: %s)\n"
-      "  --force      delete what holds a volume or another system's files\n"
-      "It is run from the launcher's Run row.\n",
-      setup::kSlotName, kUserLabel);
+  fprintf(status ? stderr : stdout,
+          "usage: partition list\n"
+          "       partition table DISK [--force]\n"
+          "       partition prepare DISK [--user NAME]\n"
+          "       partition create DISK [--size SIZE] [--type TYPE] [--name NAME]\n"
+          "       partition delete PARTITION [--force]\n"
+          "       partition rename PARTITION NAME\n"
+          "       partition label PARTITION LABEL\n"
+          "       partition grow PARTITION [--size SIZE]\n"
+          "DISK is a name \"partition list\" shows, such as block/0. PARTITION is a name such\n"
+          "as volume/2, a partition's unique GUID, or the mount point of the volume it holds.\n"
+          "  list     show each disk's partitions and free space\n"
+          "  table    write a new, empty GUID partition table\n"
+          "  prepare  create what an install needs and the disk lacks, in its free space: an\n"
+          "           EFI system partition, two system partitions, and a user volume in the\n"
+          "           rest\n"
+          "  create   create an empty partition in the first free space that fits\n"
+          "  delete   delete a partition and what it holds\n"
+          "  rename   change a partition's name in the table\n"
+          "  label    change the label of a partition's volume; \"\" removes it. The mount\n"
+          "           point follows the label the next time the volume is mounted.\n"
+          "  grow     extend a partition into the free space after it. A desktopfs volume\n"
+          "           grows to fill it the next time it is mounted.\n"
+          "  --size SIZE  the size, such as 512M or 100G (default: as large as possible)\n"
+          "  --type TYPE  desktop (a desktopfs volume, the default), system (an installed\n"
+          "               system, named \"%s\"), fat, efi, or a type GUID\n"
+          "  --name NAME  the partition's name in the table, at most 36 characters\n"
+          "  --user NAME  the user name, and the label of the user volume prepare creates\n"
+          "               (default: %s)\n"
+          "  --force      delete what holds a volume or another system's files\n"
+          "Run it from the launcher's Run row.\n",
+          setup::kSlotName, kUserLabel);
   return status;
 }
 
@@ -88,7 +87,7 @@ const char *schemeName(::Scheme scheme) {
   case ::Scheme::NONE:
     return "no partition table";
   default:
-    return "a partition table that is not read";
+    return "an unsupported partition table";
   }
 }
 
@@ -156,7 +155,7 @@ desktop::base::Async<bool> mayGo(setup::Services &services, const setup::Survey 
       continue;
     }
     if (force) {
-      printf("%s goes, which %s.\n", partition->name.c_str(), held.c_str());
+      printf("Deleting %s, which %s.\n", partition->name.c_str(), held.c_str());
     } else {
       fprintf(stderr, "%s: %s %s. --force deletes it anyway.\n", kProgram, partition->name.c_str(),
               held.c_str());
@@ -186,7 +185,7 @@ desktop::base::Async<bool> prepare(setup::Services &services, const setup::Surve
   volume.user = true;
   setup::Formatted made;
   if (!setup::randomUuid(volume.uuid)) {
-    fprintf(stderr, "%s: no identity could be made for the user volume.\n", kProgram);
+    fprintf(stderr, "%s: could not generate an identity for the user volume.\n", kProgram);
     co_return false;
   }
   if (!co_await setup::prepare(services, survey, disk, wanted, volume, made)) {
@@ -201,7 +200,7 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
   desktop::disks::Console console(kProgram, [&](setup::Problem kind) -> std::string {
     switch (kind) {
     case setup::Problem::kNoTable:
-      return "; \"partition table\" gives it one, and deletes what it holds";
+      return "; \"partition table\" writes one, deleting everything on the disk";
     case setup::Problem::kDenied:
       return "; run it from the launcher's Run row";
     default:
@@ -292,7 +291,7 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
     if (!co_await setup::growPartition(services, survey, *partition, options.bytes)) {
       co_return false;
     }
-    printf("%s is longer. A desktopfs volume fills it when it is next mounted.\n",
+    printf("%s was extended. A desktopfs volume grows to fill it the next time it is mounted.\n",
            partition->name.c_str());
   }
   co_return true;

@@ -60,7 +60,7 @@ base::Async<bool> addBootEntry(Services &services, const Partition &esp, bool &a
   switch (answer.status()) {
   case SystemCallError::kNoCall:
     co_return report.fail(Problem::kNoFirmware,
-                          "this machine's firmware cannot be given a boot entry from here");
+                          "this computer's firmware does not take boot entries from the system");
   case SystemCallError::kAccessDenied:
     co_return report.fail(Problem::kDenied, "the firmware was not given a boot entry: it refused, "
                                             "or this program may not");

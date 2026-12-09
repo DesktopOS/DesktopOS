@@ -36,40 +36,36 @@ namespace {
 constexpr const char *kProgram = "snapshot";
 
 int usage(int status) {
-  fprintf(
-      status ? stderr : stdout,
-      "usage: snapshot list [VOLUME]\n"
-      "       snapshot take VOLUME NAME\n"
-      "       snapshot forget VOLUME NAME\n"
-      "       snapshot mount VOLUME NAME\n"
-      "       snapshot unmount MOUNTED\n"
-      "       snapshot revert VOLUME NAME\n"
-      "       snapshot revert --cancel VOLUME\n"
-      "       snapshot send VOLUME NAME [--from OLDER] TO\n"
-      "       snapshot receive FILE REPLICA\n"
-      "Keeps the volume VOLUME is on, such as /User or /Volumes/Backup, as it is now under NAME,\n"
-      "and lists, forgets, mounts and returns to what was kept, and copies it to other volumes.\n"
-      "  list     each snapshot, when it was taken and what forgetting it would free; every\n"
-      "           volume's without VOLUME\n"
-      "  take     keeps the volume as it is now\n"
-      "  forget   drops a snapshot, freeing what only it held; one that is mounted is\n"
-      "           unmounted first\n"
-      "  mount    mounts a snapshot read-only under /Volumes, as \"LABEL (NAME)\"\n"
-      "  unmount  withdraws a snapshot mounted at MOUNTED\n"
-      "  revert   returns the volume to its newest snapshot, NAME, losing everything since; a\n"
-      "           volume the system can let go of is mounted again at once, and the user\n"
-      "           volume when the system next starts. --cancel takes that back until then\n"
-      "  send     copies NAME to TO: when TO is where a volume is mounted, into that volume,\n"
-      "           which becomes a replica of VOLUME, holding NAME as a snapshot of its own;\n"
-      "           otherwise to a new file at TO, as a stream that receive takes. Everything is\n"
-      "           copied, or with --from, what changed since OLDER, which the replica must have\n"
-      "           as its newest snapshot; sent to a replica, OLDER is found if not given\n"
-      "  receive  copies the stream in FILE into REPLICA, which holds nothing yet or holds the\n"
-      "           snapshot the stream starts from as its newest\n"
-      "A replica is read-only, but for receiving, forgetting and reverting. A stream cut short\n"
-      "leaves it taking only that stream, which sent again finishes, or a revert to its\n"
-      "newest snapshot undoes. A stream is not encrypted, whether or not its volume is.\n"
-      "Every command but list is run from the launcher's Run row.\n");
+  fprintf(status ? stderr : stdout,
+          "usage: snapshot list [VOLUME]\n"
+          "       snapshot take VOLUME NAME\n"
+          "       snapshot forget VOLUME NAME\n"
+          "       snapshot mount VOLUME NAME\n"
+          "       snapshot unmount MOUNTED\n"
+          "       snapshot revert VOLUME NAME\n"
+          "       snapshot revert --cancel VOLUME\n"
+          "       snapshot send VOLUME NAME [--from OLDER] TO\n"
+          "       snapshot receive FILE REPLICA\n"
+          "VOLUME is a mount point, such as /User or /Volumes/Backup.\n"
+          "  list     show each snapshot, when it was taken and the space forgetting it\n"
+          "           would free; without VOLUME, every volume's\n"
+          "  take     save the volume as it is now as snapshot NAME\n"
+          "  forget   delete a snapshot, freeing the space only it holds\n"
+          "  mount    mount a snapshot read-only under /Volumes as \"LABEL (NAME)\"\n"
+          "  unmount  unmount the snapshot mounted at MOUNTED\n"
+          "  revert   return the volume to NAME, its newest snapshot. Everything written\n"
+          "           since is lost. The user volume reverts when the system next starts;\n"
+          "           until then --cancel calls it off.\n"
+          "  send     copy snapshot NAME to TO. If TO is a mounted volume, it becomes a\n"
+          "           replica of VOLUME holding the snapshot; otherwise TO is a new file\n"
+          "           that receive reads. --from sends only the changes since OLDER, which\n"
+          "           must be the replica's newest snapshot; a replica finds OLDER itself.\n"
+          "  receive  copy the stream in FILE into REPLICA, which must be empty or hold the\n"
+          "           snapshot the stream starts from as its newest\n"
+          "A replica is read-only except for receive, forget and revert. If a stream is cut\n"
+          "short, send it again to finish, or revert the replica to its newest snapshot.\n"
+          "A stream is not encrypted, even from an encrypted volume.\n"
+          "Run every command but list from the launcher's Run row.\n");
   return status;
 }
 
@@ -87,8 +83,7 @@ const char *why(desktop::SystemCallError status) {
   case desktop::SystemCallError::kNoMemory:
     return "the volume is too full";
   case desktop::SystemCallError::kBusy:
-    return "it is mounted or being sent, the volume is converting to another key, a revert is "
-           "waiting, or it is part way through receiving another stream";
+    return "it is busy: mounted, being sent or received, re-encrypting, or waiting to revert";
   case desktop::SystemCallError::kNoCall:
     return "its file system keeps no snapshots";
   default:
@@ -100,23 +95,21 @@ const char *why(desktop::SystemCallError status) {
 const char *whyNotReceived(desktop::SystemCallError status) {
   switch (status) {
   case desktop::SystemCallError::kAccessDenied:
-    return "this program was not given vfs:snapshot, or the volume is the system's or the user "
-           "volume, locked, or on a device that cannot be written";
+    return "this program was not given vfs:snapshot, or the volume is the system or user volume, "
+           "locked or read-only";
   case desktop::SystemCallError::kInvalid:
     return "that is not a stream";
   case desktop::SystemCallError::kExists:
-    return "the volume holds files already, or the snapshot sent; a stream of everything goes "
-           "to a volume holding nothing";
+    return "the volume already holds files or this snapshot; a full stream needs an empty volume";
   case desktop::SystemCallError::kNotFound:
     return "the volume's newest snapshot is not the one the stream starts from";
   case desktop::SystemCallError::kBusy:
-    return "the volume is converting to another key, waiting to revert, or part way through "
-           "receiving another stream, which sent again finishes, or a revert to its newest "
-           "snapshot undoes";
+    return "the volume is re-encrypting, waiting to revert, or part way through another stream; "
+           "send that stream again, or revert to its newest snapshot";
   case desktop::SystemCallError::kBadFormat:
-    return "the stream did not arrive whole; sending it again finishes it";
+    return "the stream was cut short; send it again to finish";
   case desktop::SystemCallError::kNoMemory:
-    return "the volume is too full; sending it again once there is room finishes it";
+    return "the volume is full; make room and send it again";
   default:
     return "it failed; the log says why";
   }
@@ -296,8 +289,7 @@ public:
     const char *problem = !isVolume(*mount)          ? "is no volume of its own"
                           : !mount->snapshot.empty() ? "is a snapshot"
                           : mount->locked            ? "is locked"
-                          : (replica && !replicas)
-                              ? "is a replica, whose snapshots are those it receives"
+                          : (replica && !replicas)   ? "is a replica and only receives snapshots"
                           : (mount->readOnly && !replica) ? "is read-only"
                                                           : nullptr;
     if (problem) {
@@ -362,7 +354,7 @@ public:
     auto kept = answer.results().getSnapshots();
     std::string of = answer.results().getReplicaOf().cStr();
     auto receiving = answer.results().getReceiving()
-                         ? ", part way through receiving a stream, which sent again finishes"
+                         ? ", part way through receiving a stream (send it again to finish)"
                          : "";
     if (!kept.size()) {
       if (!quiet && of.empty()) {
@@ -397,7 +389,7 @@ public:
       printf("  %s, taken %s%s, holding %s alone%s%s\n", snapshot.getName().cStr(), when,
              snapshot.getReceived() ? " and received" : "",
              sized(snapshot.getHeldBlocks() * blockSize).c_str(), mounted.c_str(),
-             snapshot.getReverting() ? ", which the volume returns to when next mounted" : "");
+             snapshot.getReverting() ? ", reverting to it when next mounted" : "");
     }
     co_return true;
   }
@@ -501,8 +493,8 @@ desktop::base::Async<bool> send(Command &command, const std::vector<std::string>
       }
       if (from.empty()) {
         fprintf(stderr,
-                "%s: %s's newest snapshot, \"%s\", is none of %s's, so only all of \"%s\" "
-                "could be sent, which goes to a volume holding nothing.\n",
+                "%s: %s's newest snapshot, \"%s\", is not one of %s's. Only all of \"%s\" can be "
+                "sent, and only to an empty volume.\n",
                 kProgram, replica->target.c_str(), theirs.back().name.c_str(), source.c_str(),
                 name.c_str());
         co_return false;
@@ -653,11 +645,11 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
         status = (co_await request.send()).status();
       }
       if (status == desktop::SystemCallError::kSuccess) {
-        printf(taking ? "%s is kept as \"%s\".\n" : "%s no longer keeps \"%s\".\n",
+        printf(taking ? "%s now has snapshot \"%s\".\n" : "%s no longer has snapshot \"%s\".\n",
                mount->target.c_str(), name.c_str());
         result = 0;
       } else {
-        failed(taking ? "the volume was not kept" : "the snapshot was not forgotten", status);
+        failed(taking ? "the snapshot was not taken" : "the snapshot was not forgotten", status);
       }
     }
   } else if (verb == "mount") {
@@ -700,18 +692,18 @@ desktop::base::Task run(desktop::base::Executor &executor, std::vector<std::stri
       request.setName(name.c_str());
       auto answer = co_await request.send();
       if (!answer.ok()) {
-        failed(cancelling ? "no revert was taken back" : "the volume was not reverted",
+        failed(cancelling ? "no revert was canceled" : "the volume was not reverted",
                answer.status());
       } else if (cancelling) {
         printf("%s will not be reverted.\n", mount->target.c_str());
         result = 0;
       } else if (answer.results().getRestart()) {
-        printf("%s returns to \"%s\" when the system next starts; everything written to it until "
-               "then is lost. snapshot revert --cancel takes that back.\n",
+        printf("%s reverts to \"%s\" when the system next starts; anything written to it until "
+               "then is lost. \"snapshot revert --cancel\" calls it off.\n",
                mount->target.c_str(), name.c_str());
         result = 0;
       } else {
-        printf("%s was returned to \"%s\" and mounted again.\n", mount->target.c_str(),
+        printf("%s was reverted to \"%s\" and mounted again.\n", mount->target.c_str(),
                name.c_str());
         result = 0;
       }
