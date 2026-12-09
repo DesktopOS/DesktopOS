@@ -1,6 +1,6 @@
 # SQLite port
 
-DesktopOS builds [SQLite 3.54.1](https://sqlite.org/releaselog/3_54_1.html) from the
+DesktopOS builds [SQLite 3.55.0](https://sqlite.org/releaselog/3_55_0.html) from the
 unmodified submodule in `external/sqlite`, into `/Desktop/Libraries/libsqlite3.so` and
 the `/Desktop/Tools/sqlite3` shell, in test and production images on both
 architectures. Python's `sqlite3` module links the same library. Initialize the

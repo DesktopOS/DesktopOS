@@ -21,10 +21,10 @@
 #define HAVE_UNISTD_H 1
 #define PACKAGE "expat"
 #define PACKAGE_NAME "expat"
-#define PACKAGE_STRING "expat 2.10.0"
+#define PACKAGE_STRING "expat 2.11.0"
 #define PACKAGE_TARNAME "expat"
 #define PACKAGE_URL ""
-#define PACKAGE_VERSION "2.10.0"
+#define PACKAGE_VERSION "2.11.0"
 #define STDC_HEADERS 1
 #define XML_CONTEXT_BYTES 1024
 #define XML_DTD 1

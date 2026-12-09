@@ -1,6 +1,6 @@
 # OpenSSL port
 
-DesktopOS builds [OpenSSL 4.1.0](https://github.com/openssl/openssl/releases/tag/openssl-4.1.0)
+DesktopOS builds [OpenSSL 4.1.1](https://github.com/openssl/openssl/releases/tag/openssl-4.1.1)
 from the unmodified submodule in `external/openssl`, into `/Desktop/Libraries/libcrypto.so`,
 `/Desktop/Libraries/libssl.so` and the `/Desktop/Tools/openssl` command, in test and production
 images on both architectures.

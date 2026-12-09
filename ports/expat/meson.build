@@ -4,7 +4,7 @@
 # XML_ENABLE_VISIBILITY, as upstream's build sets it, its API keeps default visibility and everything
 # else is hidden. See README.md.
 expat_root = src_root / 'external' / 'expat' / 'expat'
-expat_version = '2.10.0'
+expat_version = '2.11.0'
 expat_include = ['-I' + expat_root / 'lib']
 expat_library = static_library(
   'expat',

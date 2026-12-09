@@ -1,6 +1,6 @@
 # curl port
 
-DesktopOS builds [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0) from the
+DesktopOS builds [curl 8.24.0](https://github.com/curl/curl/releases/tag/curl-8_24_0) from the
 unmodified submodule in `external/curl`, into `/Desktop/Libraries/libcurl.so` and the
 `/Desktop/Tools/curl` command, in test and production images on both architectures. One change is
 made to libcurl, for [logins](#logins).
@@ -11,7 +11,7 @@ curl -LO https://example.com/file.tar.gz
 curl --version
 ```
 
-`curl --version` reports `8.23.0-DEV`: a git checkout carries the suffix, which upstream's
+`curl --version` reports `8.24.0-DEV`: a git checkout carries the suffix, which upstream's
 release script removes from tarballs.
 
 ## Configuration
