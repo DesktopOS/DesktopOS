@@ -441,8 +441,9 @@ run them from the launcher's Run row:
   install needs ([services/storage.md](services/storage.md#partitioning-a-disk)).
 - `mkdesktopfs` formats a partition as an empty desktopfs volume, optionally encrypted, to be the
   user volume that holds your files. `mkdesktopfs --list` shows the partitions, and
-  `mkdesktopfs --user --label Data volume/5` formats one as a user volume, which the system finds by
-  itself, and prints its identity, which the system's command line can name with `user=`
+  `mkdesktopfs --user --label alex volume/5` formats one as a user volume, which the system finds by
+  itself, labeled with the [user name](services/storage.md#the-user-name) it gives, and prints its
+  identity, which the system's command line can name with `user=`
   ([services/storage.md](services/storage.md#a-persistent-user-volume)). With several, the lock
   screen asks which to start with at each boot. `mkfat` formats one as FAT32, as a disk with no EFI
   system partition yet needs: `partition create block/0 --type efi --size 512M` makes it.

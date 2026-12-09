@@ -217,11 +217,13 @@ rewritten where this system has no POSIX equivalent underneath
   belong to the process, and a child starts with the defaults rather than its
   parent's. See [sysdeps.cpp](base/mlibc/sysdeps.cpp).
 - **Users and groups.** `getpwuid`, `getpwnam`, `getgrgid` and the rest read a
-  database built into the library ([users.cpp](base/mlibc/users.cpp)) rather than
-  walking to `/etc` for each lookup. It holds one user, `user`, with user and group ID
-  1000 (every process's), home directory `/Home` and shell zsh, and one group of the
-  same name, embedded from the `/etc/passwd` and `/etc/group` files
-  ([settings files](../services/files.md#settings-files)) so the two agree.
+  database made in the library ([users.cpp](base/mlibc/users.cpp)) rather than
+  walking to `/etc` for each lookup. It holds one user, named for the
+  [user volume](../services/storage.md#the-user-name), with user and group ID 1000
+  (every process's), home directory `/Home` and shell zsh, and one group of the same
+  name, in the lines PosixFs makes `/etc/passwd` and `/etc/group` from
+  ([settings files](../services/files.md#settings-files)), so the two agree. `getlogin`
+  gives the same name.
 - **Backtraces.** `<execinfo.h>`'s `backtrace` walks the caller's stack with the unwinder
   the base library carries, by unwind tables rather than frame pointers, and
   `backtrace_symbols` and `backtrace_symbols_fd` name each frame by its object and, through

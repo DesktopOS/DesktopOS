@@ -40,6 +40,10 @@ bool canLabel(Kind kind, const std::string &label, Report &report);
 // A label it can have, as it keeps it.
 std::string keptLabel(Kind kind, std::string label);
 
+// Whether `name` is a user name, which a user volume is labeled with where the person using the
+// system is asked for one; see services/storage.md#the-user-name.
+bool canName(const std::string &name, Report &report);
+
 // A volume's identity, which user= names.
 struct Uuid {
   uint8_t bytes[16] = {};

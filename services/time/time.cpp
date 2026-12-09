@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The system's time zone, locale and host name
+ *   The system's time zone, locale, host name and user name
  *   Desktop Time Service
  **********************************************************/
 #include <algorithm>
@@ -13,6 +13,8 @@
 #include <base/process.h>
 #include <base/region.h>
 #include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/username.h>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -24,11 +26,13 @@
 #include <time.rpc.h>
 #include <unistd.h>
 #include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
 
-// Publishes the zone the system.time settings name, the locale the system.region settings name and
-// the host name the system.network settings give in a page every program's C library reads, and
-// rewrites it whenever the settings change. See services/time.md and
-// services/network.md#the-host-name.
+// Publishes the zone the system.time settings name, the locale the system.region settings name, the
+// host name the system.network settings give and the user name the user volume's label makes in a
+// page every program's C library reads, and rewrites it whenever the settings or the label change.
+// See services/time.md, services/network.md#the-host-name and services/storage.md#the-user-name.
 namespace desktop::time {
 namespace {
 // The installed zones; see ports/tz.
@@ -132,6 +136,14 @@ public:
     });
   }
 
+  // Replaces the user name, under the sequence count. `name` is shorter than the field.
+  void publishUser(const std::string &name) {
+    rewrite([&] {
+      memset(zone_->user, 0, sizeof(zone_->user));
+      memcpy(zone_->user, name.data(), name.size());
+    });
+  }
+
   base::Pageset share() const {
     return pages_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead |
                             PagesetRights::kObserve);
@@ -153,7 +165,7 @@ private:
 
 class TimeImplementation : public rpc::Time::Service {
 public:
-  explicit TimeImplementation(base::Executor &executor) {
+  explicit TimeImplementation(base::Executor &executor) : executor_(executor) {
     settings::Diagnostic error;
     settings_ = settings::domain::open({}, "system.time", error);
     if (!settings_ || !error.message.empty()) {
@@ -203,6 +215,9 @@ public:
             base::logWarning("The network settings were not applied: %s.", error.format().c_str());
           });
     }
+
+    applyUser(std::string());
+    executor.spawn(followUser());
   }
 
   base::rpc::Handled region(RegionContext context) override {
@@ -277,10 +292,56 @@ private:
     base::logInfo("The host name is %s.", host_.c_str());
   }
 
+  // Follows the label of this boot's user volume, which the namespace answers as it changes.
+  base::Task followUser() {
+    auto opened = co_await base::openService(executor_, "vfs");
+    if (!opened.ok()) {
+      base::logWarning("The namespace could not be reached for the user name: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return;
+    }
+    vfsTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                        rpc::Vfs::kInterfaceId);
+    vfs_ = std::make_unique<rpc::Vfs::Client>(*vfsTransport_);
+    vfsTransport_->start();
+
+    uint32_t seen = 0;
+    for (;;) {
+      auto request = vfs_->userLabelRequest();
+      request.setSeen(seen);
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        base::logWarning("Asking the namespace for the user volume's label failed with %ld.",
+                         static_cast<long>(answer.status()));
+        co_return;
+      }
+      seen = answer.results().getGeneration();
+      applyUser(answer.results().getLabel().cStr());
+    }
+  }
+
+  // Publishes the user name `label` makes, or the default where it makes none. See
+  // services/storage.md#the-user-name.
+  void applyUser(const std::string &label) {
+    char made[base::kUserNameSize + 1];
+    std::string wanted = base::userNameOf(label, made) ? made : base::kDefaultUserName;
+    static_assert(sizeof(made) <= sizeof(base::PublishedRegion::user));
+    if (wanted == user_) {
+      return;
+    }
+    user_ = wanted;
+    page_.publishUser(user_);
+    base::logInfo("The user name is %s.", user_.c_str());
+  }
+
+  base::Executor &executor_;
   Published page_;
   std::string name_;
   std::string locale_;
   std::string host_;
+  std::string user_;
+  std::unique_ptr<base::rpc::Client> vfsTransport_;
+  std::unique_ptr<rpc::Vfs::Client> vfs_;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> watcher_;
   std::unique_ptr<settings::Store> region_;

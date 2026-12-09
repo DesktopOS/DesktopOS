@@ -7,6 +7,7 @@
  *   Desktop Base Library
  **********************************************************/
 #include "hostname.h"
+#include "users.h"
 
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
@@ -254,12 +255,14 @@ int Sysdeps<GetHostname>::operator()(char *buffer, size_t size) {
   return 0;
 }
 
+// The user name; see users.h.
 int Sysdeps<GetLoginR>::operator()(char *buffer, size_t size) {
-  constexpr const char *kName = "user";
-  if (size <= strlen(kName)) {
+  char name[sizeof(desktop::base::PublishedRegion::user)];
+  mlibc::systemUserName(name);
+  if (size <= strlen(name)) {
     return ERANGE;
   }
-  strcpy(buffer, kName);
+  strcpy(buffer, name);
   return 0;
 }
 

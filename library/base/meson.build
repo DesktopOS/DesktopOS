@@ -182,10 +182,9 @@ foreach build, options : library_builds
     # These use the system call interface, so its generated headers must exist first.
     sources: system_call_generated_headers,
     c_args: base_port_c_flags + first_party_warning_flags + options['flags'],
-    # users.cpp embeds the user and group files /etc serves, collate.cpp names ICU's functions as
-    # its version suffixes them, and sysdeps.cpp's uname gives the system's version.
+    # collate.cpp names ICU's functions as its version suffixes them, and sysdeps.cpp's uname gives
+    # the system's version.
     cpp_args: base_port_flags + gwp_asan_flags + first_party_warning_flags + options['flags'] + [
-      '--embed-dir=' + meson.project_source_root() / 'services' / 'posixfs' / 'etc',
       '-DDESKTOP_ICU_VERSION="' + icu_version + '"',
       desktop_version_flag,
     ],
@@ -334,3 +333,15 @@ timeformat_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('time formats', timeformat_test)
+
+# The user name a user volume's label makes, and the user database's lines, on the build machine.
+users_test = executable(
+  'users-test',
+  files('mlibc/users_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('user names', users_test)

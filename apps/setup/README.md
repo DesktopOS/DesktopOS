@@ -26,7 +26,8 @@ volume, and installing a build again that is installed already.
 
 **Prepare Disk…** [makes](../../services/storage.md#preparing-a-disk) the partitions an install needs
 that the disk does not have, and can erase the disk first, which one without a GUID partition table
-needs. It can make a user volume in the rest, encrypted or not.
+needs. It can make a user volume in the rest, encrypted or not, and asks for the
+[user name](../../services/storage.md#the-user-name) to label it with.
 
 **Keep This Build** is there when the running build's boots are
 [still being counted](../../kernel/boot.md#falling-back) and an install would have to write over it.
@@ -52,7 +53,10 @@ those and a few more.
 | **Delete Partition…** | Deletes it and what it holds |
 | **Erase Disk…** | Deletes every partition on a disk, and gives it an empty GUID partition table |
 
-An encrypted volume's recovery key is shown once it has been made, and is kept nowhere.
+Where a volume is or is to be a user volume, **New Partition…**, **Format…** and **Label…** ask for
+its label as a [user name](../../services/storage.md#the-user-name), which the label makes, and
+refuse one that is not. An encrypted volume's recovery key is shown once it has been made, and is
+kept nowhere.
 
 ## Working on disks
 

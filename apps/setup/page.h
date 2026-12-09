@@ -63,26 +63,35 @@ std::string titleOf(const Partition &partition);
 // Overwrites a password once it has been used.
 void wipe(std::string &secret);
 
+// A field for a user volume's label, asked for as the user name it makes.
+ui::Element userNameField(ui::State<std::string> &name);
+
 // The library's texts start in lower case or with a disk's or partition's name, and have no final
 // period: one with its first letter in upper case, and one as a sentence, which says what it is
 // that a name at its start names.
 std::string capitalized(std::string text);
 std::string sentence(std::string text);
 
-// The fields describing a volume to make.
+// The fields describing a volume to make. A user volume's label is asked for as the user name,
+// which it makes (services/storage.md#the-user-name).
 class VolumeForm {
 public:
   ui::State<std::string> label{std::string()};
 
   void clear();
 
-  // Its rows of a grid. `marks` asks whether a desktopfs one is a user volume.
-  std::vector<ui::Element> rows(Kind kind, bool marks);
+  // Its rows of a grid. `asks` asks whether a desktopfs one is a user volume; otherwise one is.
+  std::vector<ui::Element> rows(Kind kind, bool asks);
 
   // The volume they describe, if it can be one, or why not, as a sentence.
-  bool read(Kind kind, NewVolume &into, std::string &wrong) const;
+  bool read(Kind kind, bool asks, NewVolume &into, std::string &wrong) const;
 
 private:
+  // Whether what they describe is a user volume.
+  bool user(Kind kind, bool asks) const {
+    return (kind == Kind::kDesktop) && (!asks || user_.get());
+  }
+
   ui::State<bool> user_{false};
   ui::State<bool> encrypt_{false};
   ui::State<std::string> password_{std::string()};

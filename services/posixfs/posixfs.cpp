@@ -19,6 +19,7 @@
 #include <base/rpc/server.h>
 #include <base/system/random.h>
 #include <base/system/time.h>
+#include <base/username.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
 #include <coroutine>
@@ -61,7 +62,7 @@
 // the application listens (services/local-sockets.md#application-sockets). A generated
 // file or link is made from a service's state each time it is asked for, so it is never stale and
 // nothing has to watch for changes. Every other name in /etc is the system volume's, forwarded to
-// /Desktop/Data/Posix/etc, so fixed files such as passwd are ordinary files sealed with the system.
+// /Desktop/Data/Posix/etc, so fixed files such as hosts are ordinary files sealed with the system.
 namespace desktop::filesystem {
 namespace {
 
@@ -124,6 +125,11 @@ enum class Content {
 
   // /etc/hostname, the host name the Time service publishes, on a line.
   kHostName,
+
+  // /etc/passwd and /etc/group, the one user's and its group's lines, named for the user name the
+  // Time service publishes, as the C library makes them for getpwuid() and getgrgid().
+  kPasswd,
+  kGroup,
 
   // /etc/resolv.conf, the DNS servers the network service asks.
   kResolvers,
@@ -291,6 +297,9 @@ private:
   // The system's host name as the Time service publishes it, or desktop, the network settings'
   // default, while the service cannot be had.
   base::Async<std::string> hostName();
+
+  // The user name as the Time service publishes it, or the default while the service cannot be had.
+  base::Async<std::string> userName();
 
   // resolv.conf's text: a line for each DNS server the network service asks about names in no
   // tunnel's domain, in its order, and one for the search domains.
@@ -841,6 +850,8 @@ Volume::Volume(base::Executor &executor)
   settings->names.emplace_back("localtime", ::Kind::SYMLINK, Content::kZoneLink);
   settings->names.emplace_back("timezone", ::Kind::FILE, Content::kZoneName);
   settings->names.emplace_back("hostname", ::Kind::FILE, Content::kHostName);
+  settings->names.emplace_back("passwd", ::Kind::FILE, Content::kPasswd);
+  settings->names.emplace_back("group", ::Kind::FILE, Content::kGroup);
   settings->names.emplace_back("resolv.conf", ::Kind::FILE, Content::kResolvers);
   settings->names.emplace_back("mtab", ::Kind::FILE, Content::kMounts);
   sources_.push_back(std::move(settings));
@@ -941,6 +952,14 @@ ChannelHandle Volume::serveFile(Name &file, const std::string &text) {
   return fileChannels_.serve(std::make_unique<FileService>(*this, file, text));
 }
 
+// The line `format`, one of <base/username.h>'s, makes of the user name `name`, as the C library
+// makes it for its user database (library/base/mlibc/users.cpp).
+std::string userLine(const char *format, const std::string &name) {
+  char text[sizeof(base::kPasswdLine) + 2 * sizeof(base::PublishedRegion::user)];
+  auto length = snprintf(text, sizeof(text), format, name.c_str(), name.c_str());
+  return ((length > 0) && (static_cast<size_t>(length) < sizeof(text))) ? text : std::string();
+}
+
 base::Async<std::string> Volume::text(Name &name) {
   std::string made;
   switch (name.content) {
@@ -952,6 +971,11 @@ base::Async<std::string> Volume::text(Name &name) {
     break;
   case Content::kHostName:
     made = co_await hostName() + "\n";
+    break;
+  case Content::kPasswd:
+  case Content::kGroup:
+    made = userLine((name.content == Content::kPasswd) ? base::kPasswdLine : base::kGroupLine,
+                    co_await userName());
     break;
   case Content::kResolvers:
     made = co_await resolvers();
@@ -1098,6 +1122,12 @@ base::Async<std::string> Volume::hostName() {
   const auto *page = co_await published();
   auto name = page ? copyPublished(*page, page->host) : std::string();
   co_return name.empty() ? std::string("desktop") : name;
+}
+
+base::Async<std::string> Volume::userName() {
+  const auto *page = co_await published();
+  auto name = page ? copyPublished(*page, page->user) : std::string();
+  co_return name.empty() ? std::string(base::kDefaultUserName) : name;
 }
 
 // Servers on another port than 53 are left out, since resolv.conf has no way to say one that the

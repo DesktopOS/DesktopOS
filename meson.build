@@ -2560,7 +2560,7 @@ desktop_inputs += tz_zoneinfo
 # /etc through PosixFs, which adds the names it makes, and /usr through a link. The links name the
 # installed trust store, zones and Python library by the paths ports look for them under, and
 # /usr/bin the system's programs, as the namespace's /bin does. See services/files.md#posix-names.
-foreach name : ['group', 'hosts', 'passwd', 'protocols', 'services', 'shells']
+foreach name : ['hosts', 'protocols', 'services', 'shells']
   desktop_command += ['--entry', '/Data/Posix/etc/' + name, files('services/posixfs/etc' / name)[0]]
   desktop_inputs += files('services/posixfs/etc' / name)
 endforeach

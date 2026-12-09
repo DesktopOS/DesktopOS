@@ -70,6 +70,13 @@ bool needed(const Survey &survey, const Partition &partition) {
   return (survey.system && (partition.name == survey.system->source)) ||
          (survey.user && (partition.name == survey.user->source));
 }
+
+// Whether a partition's label is asked for as a user name: its volume is marked as a user volume or
+// is /User's, and so names the person using the system (services/storage.md#the-user-name).
+bool namesUser(const Survey &survey, const Partition &partition) {
+  return partition.mount && !isFat(*partition.mount) &&
+         (partition.mount->userVolume || (survey.user && (partition.name == survey.user->source)));
+}
 } // namespace
 
 // ---- The table ----
@@ -433,6 +440,11 @@ void DisksPage::dialogs(ui::Element &root) {
   case Asking::kLabel: {
     title = "Label " + titleOf(*partition);
     verb = "Change";
+    if (namesUser(survey, *partition)) {
+      rows.push_back(
+          ui::labelled("label", ui::label("caption", "User name"), {userNameField(name_)}));
+      break;
+    }
     auto limit = isFat(*partition->mount) ? kFatLabelSize : kDesktopLabelSize;
     rows.push_back(ui::labelled(
         "label", ui::label("caption", "Label"),
@@ -527,6 +539,12 @@ void DisksPage::submit() {
     format();
     return;
   case Asking::kLabel:
+    if (FirstProblem problem;
+        namesUser(found->survey, *partition) && !canName(name_.get(), problem)) {
+      wrong_ = sentence(problem.text);
+      frame_.changed();
+      return;
+    }
     perform("Changing the label of " + titleOf(*partition),
             [found, name, label = name_.get()](Services &services, Told &) {
               return [](Services &services, Found found, std::string name,
@@ -567,7 +585,8 @@ void DisksPage::create() {
   auto purpose = purpose_.get();
   auto files = (purpose == kFiles) || (purpose == kShared);
   NewVolume volume;
-  if (files && !volume_.read((purpose == kShared) ? Kind::kFat : Kind::kDesktop, volume, wrong_)) {
+  if (files &&
+      !volume_.read((purpose == kShared) ? Kind::kFat : Kind::kDesktop, true, volume, wrong_)) {
     frame_.changed();
     return;
   }
@@ -634,7 +653,7 @@ void DisksPage::format() {
   NewVolume volume;
   FirstProblem problem;
   const auto *partition = find(found_->survey, subject_.partition);
-  if (!volume_.read(kindOf(kind_.get()), volume, wrong_)) {
+  if (!volume_.read(kindOf(kind_.get()), true, volume, wrong_)) {
     frame_.changed();
     return;
   }

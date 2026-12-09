@@ -298,6 +298,7 @@ program_sources += {
     'testsuite/unicode.cpp',
     'testsuite/zones.cpp',
     'testsuite/hostname.cpp',
+    'testsuite/username.cpp',
     'testsuite/locales.cpp',
     'testsuite/executor.cpp',
     'testsuite/suspend.cpp',

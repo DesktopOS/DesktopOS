@@ -357,13 +357,16 @@ void fixedModes(Checks &checks) {
   checks.check(modeOf("/tmp") == 01777, "/tmp is not 01777");
   checks.check(modeOf("/dev/null") == 0666, "/dev/null is not 0666");
   checks.check(modeOf("/dev") == 0555, "/dev is not 0555");
-  checks.check(modeOf("/etc/passwd") == 0644, "/etc/passwd is not 0644");
+  checks.check(modeOf("/etc/hosts") == 0644, "/etc/hosts is not 0644");
+  checks.check(modeOf("/etc/passwd") == 0444, "the made /etc/passwd is not 0444");
   checks.check(modeOf("/Desktop/Tools/toybox") == 0755, "a program is not 0755");
   checks.check(modeOf("/Desktop/Data/Types.json") == 0644, "a system file is not 0644");
 
   checks.check(fails(chmod("/Desktop/Tools/toybox", 0700), EROFS),
                "chmod on the sealed system volume was not EROFS");
-  checks.check(fails(chmod("/etc/passwd", 0600), EROFS), "chmod in /etc was not EROFS");
+  checks.check(fails(chmod("/etc/hosts", 0600), EROFS),
+               "chmod of a fixed file in /etc was not EROFS");
+  checks.check(fails(chmod("/etc/passwd", 0600), EPERM), "chmod of a made file was not EPERM");
   checks.check(fails(chmod("/dev/null", 0600), EPERM), "chmod of a device was not EPERM");
   checks.check(fails(chmod("/Volumes", 0700), EROFS), "chmod in the namespace was not EROFS");
 }

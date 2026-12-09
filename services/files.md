@@ -437,7 +437,8 @@ on the data volume and on `/tmp`.
 
 ## Permissions
 
-Every file belongs to the one user (user and group 1000; see
+Every file belongs to the one user (user and group 1000, named for the
+[user volume](storage.md#the-user-name); see
 [the C library](../library/README.md#the-c-library)), so a mode's owner bits are the only ones
 that decide anything. Group and other bits are kept and reported, and never grant or refuse
 anything, since no one else exists: they say how a file is to be shared once it leaves, which
@@ -846,7 +847,7 @@ DesktopFs's own File channel. A made name hides a fixed one of the same name.
 | `hostname` | made file | The [host name](network.md#the-host-name) the Time service publishes, on a line |
 | `resolv.conf` | made file | A `nameserver` line for each DNS server the [network service](network.md#name-resolution) asks on port 53 about names in no [tunnel's domain](network.md#names-in-tunnels), and a `search` line for the search domains they are asked about |
 | `mtab` | made file | The namespace's mounts, as `Vfs.mounts` lists them, in the format of Linux's `/proc/mounts`; toybox finds a file's mount through it |
-| `passwd`, `group` | fixed | The one user and group; the C library embeds the same text (`library/base/mlibc/users.cpp`) |
+| `passwd`, `group` | made file | The one user and its group, named for the [user name](storage.md#the-user-name) the Time service publishes, in the lines the C library makes its user database from (`library/base/mlibc/users.cpp`) |
 | `shells` | fixed | zsh, for `getusershell` |
 | `hosts` | fixed | `localhost`, for resolvers other than the network service's, which answers for it itself |
 | `services`, `protocols` | fixed | Common ports and protocol numbers, for `getservbyname`, `getprotobyname` and `getaddrinfo` given a service name |

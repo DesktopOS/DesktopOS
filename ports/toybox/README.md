@@ -220,7 +220,8 @@ those aliases returns `ENXIO`.
 `mktemp` and `pwgen` use `getentropy`, which reads the kernel's generator
 ([random.md](../../kernel/random.md)). The pinned `shuf` implementation seeds from
 time. User and group IDs are reported as zero, and the C library's
-[user database](../../library/README.md#the-c-library) names that one user `user`.
+[user database](../../library/README.md#the-c-library) names that one user for the
+[user volume](../../services/storage.md#the-user-name).
 
 See [files.md](../../services/files.md), [terminal.md](../../services/terminal.md)
 and [stats.md](../../services/stats.md) for the underlying contracts.

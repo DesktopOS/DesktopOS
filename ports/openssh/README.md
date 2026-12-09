@@ -14,8 +14,8 @@ sftp user@example.com
 Keys, `known_hosts` and `config` are under `/Home/.ssh`, the home directory of the C library's
 [one user](../../library/README.md#the-c-library). The system-wide configuration directory is
 `/Desktop/Data/ssh`, which holds nothing, so only the user's `config` and the command line
-configure ssh. ssh's default remote user is the local user's name, `user`, so name the remote
-account (`user@host` or `-l`).
+configure ssh. ssh's default remote user is the local [user name](../../services/storage.md#the-user-name),
+the user volume's label, so name the remote account (`user@host` or `-l`) only where it differs.
 
 ## What works
 

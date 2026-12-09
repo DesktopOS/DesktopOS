@@ -607,6 +607,7 @@ public:
         desktop::base::logInfo("%s is %s, %s.", kUserPath, user.source.c_str(),
                                user.identifier.c_str());
         userSource_ = user.source;
+        userLabeled(user.label);
         user.name = kUserMount;
         roots.push_back(std::move(user));
         roots.push_back(homeLink());
@@ -1170,6 +1171,7 @@ public:
     point.inode = nextInode_++;
     userSource_ = point.source;
     choosingUser_ = false;
+    userLabeled(point.label);
     desktop::base::logInfo("%s is %s, %s.", kUserPath, point.source.c_str(),
                            point.identifier.c_str());
 
@@ -1227,6 +1229,41 @@ public:
   void forgetUserWaits(const void *connection) {
     std::erase_if(userWaits_, [connection](const UserWait &wait) {
       return wait.context.replyTarget().server == connection;
+    });
+    std::erase_if(labelWaits_, [connection](const LabelWait &wait) {
+      return wait.context.replyTarget().server == connection;
+    });
+  }
+
+  // Vfs.userLabel, kept until the label changes from what the caller has seen, or the caller goes.
+  void followLabel(UserLabelContext context) {
+    auto seen = context.params().getSeen();
+    labelWaits_.push_back({std::move(context), seen});
+    answerLabels();
+  }
+
+  // Records the label of this boot's user volume, as it goes to /User or is given another, which
+  // the user name is made of. See services/storage.md#the-user-name.
+  void userLabeled(const std::string &label) {
+    if (userLabel_ && (*userLabel_ == label)) {
+      return;
+    }
+    userLabel_ = label;
+    ++labelGeneration_;
+    answerLabels();
+  }
+
+  void answerLabels() {
+    std::erase_if(labelWaits_, [this](LabelWait &wait) {
+      if (wait.seen == labelGeneration_) {
+        return false;
+      }
+      auto results = wait.context.results();
+      results.setGeneration(labelGeneration_);
+      results.setChosen(userLabel_.has_value());
+      results.setLabel(userLabel_ ? userLabel_->c_str() : "");
+      wait.context.reply();
+      return true;
     });
   }
 
@@ -1303,6 +1340,12 @@ public:
   // and LoaderNamespace.
   base::rpc::Handled userVolumes(UserVolumesContext context) override {
     context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // Any caller asks this.
+  base::rpc::Handled userLabel(UserLabelContext context) override {
+    followLabel(std::move(context));
     co_return;
   }
   base::rpc::Handled chooseUser(ChooseUserContext context) override {
@@ -1436,6 +1479,9 @@ public:
     volumes_->relabeled(source, label);
     root_->relabeled(source, label);
     userChanged();
+    if (source == userSource_) {
+      userLabeled(label);
+    }
     desktop::base::logInfo("%s is now labeled \"%s\".", target.c_str(), label.c_str());
     context.results().setLabel(label.c_str());
     context.reply();
@@ -2712,6 +2758,17 @@ private:
   uint32_t userGeneration_ = 1;
   std::vector<UserWait> userWaits_;
 
+  // Vfs.userLabel: the label of the volume this boot chose as the user volume, kept when it is
+  // removed, how many times it has changed, counted from 1, and the calls waiting for it to change
+  // again.
+  struct LabelWait {
+    UserLabelContext context;
+    uint32_t seen = 0;
+  };
+  std::optional<std::string> userLabel_;
+  uint32_t labelGeneration_ = 1;
+  std::vector<LabelWait> labelWaits_;
+
   // Held while chooseUser, or unlocking the one chosen, moves a volume to /User.
   base::AsyncMutex linkingUser_;
   uint64_t volumeGeneration_ = 0;
@@ -3616,6 +3673,11 @@ public:
   base::rpc::Handled userVolumes(UserVolumesContext context) override {
     return unlocking_ ? unlocking_->userVolumes(std::move(context)) : deny(std::move(context));
   }
+
+  // Whatever the view, since every program reads the user name.
+  base::rpc::Handled userLabel(UserLabelContext context) override {
+    return tree_.userLabel(std::move(context));
+  }
   base::rpc::Handled chooseUser(ChooseUserContext context) override {
     return unlocking_ ? unlocking_->chooseUser(std::move(context)) : deny(std::move(context));
   }
@@ -3768,6 +3830,9 @@ public:
     tree_.followUsers(std::move(context));
     co_return;
   }
+  base::rpc::Handled userLabel(UserLabelContext context) override {
+    return tree_.userLabel(std::move(context));
+  }
 
   // Each grant is a scope as a connection's are, read, write or chosen. Malformed grants are
   // dropped, as a connection's are, which only gives less.
@@ -3816,6 +3881,9 @@ public:
   }
   base::rpc::Handled extend(ExtendContext context) override {
     return tree_.extend(std::move(context));
+  }
+  base::rpc::Handled userLabel(UserLabelContext context) override {
+    return tree_.userLabel(std::move(context));
   }
 
   base::rpc::Handled attach(AttachContext context) override {
@@ -3890,6 +3958,9 @@ public:
   }
   base::rpc::Handled verifySystem(VerifySystemContext context) override {
     return tree_.verifySystem(std::move(context));
+  }
+  base::rpc::Handled userLabel(UserLabelContext context) override {
+    return tree_.userLabel(std::move(context));
   }
 
   base::rpc::Handled unlock(UnlockContext context) override {
@@ -4184,8 +4255,8 @@ private:
   };
 
   // Destroys the connections whose callers have gone, as Namespace::scheduleReap does. Only
-  // userVolumes is kept to answer later, and forgotten first, so a finished server is idle once its
-  // last call returns.
+  // userVolumes and userLabel are kept to answer later, and forgotten first, so a finished server
+  // is idle once its last call returns.
   void scheduleReap() {
     if (!reaping_) {
       reaping_ = true;

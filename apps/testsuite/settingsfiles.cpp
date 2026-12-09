@@ -78,24 +78,24 @@ void mount(Checks &checks) {
   checks.check((stat("/Desktop", &system) == 0) && (settings.st_dev != system.st_dev),
                "/etc is not a mount of its own");
 
-  checks.check(listed("/etc", "passwd", DT_REG), "a fixed file is not listed");
+  checks.check(listed("/etc", "hosts", DT_REG), "a fixed file is not listed");
   checks.check(listed("/etc", "localtime", DT_LNK), "a generated link is not listed");
   checks.check(listed("/etc", "timezone", DT_REG), "a generated file is not listed");
 
-  struct stat passwd = {};
+  struct stat hosts = {};
   struct stat zone = {};
-  checks.check((stat("/etc/passwd", &passwd) == 0) && S_ISREG(passwd.st_mode) && passwd.st_size,
-               "/etc/passwd is not a file");
+  checks.check((stat("/etc/hosts", &hosts) == 0) && S_ISREG(hosts.st_mode) && hosts.st_size,
+               "/etc/hosts is not a file");
   checks.check((stat("/etc/timezone", &zone) == 0) && S_ISREG(zone.st_mode) && zone.st_size,
                "/etc/timezone is not a file");
-  checks.check(passwd.st_ino && zone.st_ino && (passwd.st_ino != zone.st_ino),
+  checks.check(hosts.st_ino && zone.st_ino && (hosts.st_ino != zone.st_ino),
                "a fixed and a generated file share an identity");
 
   errno = 0;
   checks.check((open("/etc/nothing", O_RDONLY) < 0) && (errno == ENOENT),
                "opening a missing name did not fail with ENOENT");
   checks.check(open("/etc/made", O_WRONLY | O_CREAT, 0644) < 0, "a name was created in /etc");
-  checks.check(open("/etc/passwd", O_WRONLY) < 0, "/etc/passwd opened for writing");
+  checks.check(open("/etc/hosts", O_WRONLY) < 0, "/etc/hosts opened for writing");
   checks.check(open("/etc/timezone", O_WRONLY) < 0, "/etc/timezone opened for writing");
   checks.check(unlink("/etc/timezone") < 0, "/etc/timezone was removed");
 }

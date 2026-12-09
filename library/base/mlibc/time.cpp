@@ -11,10 +11,12 @@
 // (ISC).
 #include "hostname.h"
 #include "timeformat.h"
+#include "users.h"
 #include "zone.h"
 
 #include <base/files.h>
 #include <base/region.h>
+#include <base/username.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -474,6 +476,24 @@ void systemHostName(char (&name)[sizeof(desktop::base::PublishedRegion::host)]) 
   name[sizeof(name) - 1] = '\0';
   if (!copied || !name[0]) {
     strcpy(name, "desktop");
+  }
+}
+
+// See users.h.
+void systemUserName(char (&name)[sizeof(desktop::base::PublishedRegion::user)]) {
+  frg::unique_lock<FutexLock> guard(zoneLock);
+  bool copied = false;
+  if (const auto *page = findSystemPage()) {
+    for (unsigned attempt = 0; !copied && attempt < 1000; ++attempt) {
+      auto sequence = __atomic_load_n(&page->sequence, __ATOMIC_ACQUIRE);
+      memcpy(name, page->user, sizeof(name));
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      copied = !(sequence & 1) && __atomic_load_n(&page->sequence, __ATOMIC_RELAXED) == sequence;
+    }
+  }
+  name[sizeof(name) - 1] = '\0';
+  if (!copied || !name[0]) {
+    strcpy(name, desktop::base::kDefaultUserName);
   }
 }
 } // namespace mlibc

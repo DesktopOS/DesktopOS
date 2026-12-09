@@ -33893,7 +33893,11 @@ static int usePartitioning() {
     }
     return found;
   };
-  run({"prepare", disk});
+  auto before = partitionsOf(run({"list"})).size();
+  run({"prepare", disk, "--user", "two words"});
+  expect((code != 0) && (partitionsOf(run({"list"})).size() == before),
+         "a disk was prepared with a user volume named for what is not a user name.");
+  run({"prepare", disk, "--user", "Prepared.Name"});
   expect(code == 0, "the disk was not prepared for an install.");
   auto made = partitionsOf(run({"list"}));
   expect((made.size() == 4) && (made[0].find("EFI system") != std::string::npos) &&
@@ -33901,7 +33905,7 @@ static int usePartitioning() {
              (made[0].find("FAT32 \"EFI\" at ") != std::string::npos) &&
              (made[1].find("Desktop System") != std::string::npos) &&
              (made[2].find("Desktop System") != std::string::npos) &&
-             (made[3].find("desktopfs \"Data\" at ") != std::string::npos),
+             (made[3].find("desktopfs \"Prepared.Name\" at ") != std::string::npos),
          "the disk does not have what an install needs.");
   auto kept = run({"prepare", disk});
   expect((code == 0) && (kept.find("everything an install needs") != std::string::npos) &&
@@ -35274,6 +35278,7 @@ int useUserVolumes();
 int measureCrypto();
 int useTimeZones();
 int useHostName();
+int useUserName();
 int useUnicodeLocale();
 int useLocales();
 int useTextLibraries();
@@ -36206,6 +36211,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useHostName", useHostName)) {
+    return result;
+  }
+
+  if (auto result = runTest("useUserName", useUserName)) {
     return result;
   }
 

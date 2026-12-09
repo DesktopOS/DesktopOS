@@ -380,7 +380,6 @@ void InstallPage::askPrepare() {
   erase_.set(false);
   user_.set(!hasUserVolume(found_->survey, *disk()));
   volume_.clear();
-  volume_.label.set("Data");
   frame_.changed();
 }
 
@@ -492,11 +491,10 @@ void InstallPage::prepare() {
   }
   wrong_.clear();
   auto volume = std::make_shared<NewVolume>();
-  if (user_.get() && !volume_.read(Kind::kDesktop, *volume, wrong_)) {
+  if (user_.get() && !volume_.read(Kind::kDesktop, false, *volume, wrong_)) {
     frame_.changed();
     return;
   }
-  volume->user = true;
   auto erase = (on->scheme != ::Scheme::GPT) || erase_.get();
   auto user = user_.get();
   auto title = titleOf(*on);

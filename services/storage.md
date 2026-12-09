@@ -1525,7 +1525,7 @@ partition list
 partition table block/1
 partition create block/1 --size 512M --type efi --name EFI
 partition create block/1 --name Data
-partition prepare block/1
+partition prepare block/1 --user alex
 partition rename volume/5 Archive
 partition label volume/5 Archive
 partition grow volume/5
@@ -1589,7 +1589,9 @@ make those a disk does not have, in its free space, and change nothing that is t
 ([prepare.cpp](../library/setup/prepare.cpp)): an EFI system partition of 512 MB, formatted as FAT32;
 enough slots of 1 GB to make two, left empty, or one where there is no room for another; and, unless
 the disk has a volume that is marked as a user volume or is `/User`, one in all of the largest space
-left, if that is 1 GB at least. All are made in one change to the table, then formatted.
+left, if that is 1 GB at least, labeled with a [user name](#the-user-name): the one Setup asks for,
+or `partition prepare --user` names, `User` without it. All are made in one change to the table,
+then formatted.
 
 A disk without a GUID partition table is given one first, with `partition table`, or by Setup when it
 erases the disk.
@@ -1870,6 +1872,37 @@ they add overrides what ships. The rules every category follows:
 How services, drivers and firmware on the user volume would combine with the
 system's is proposed in [user-volume-proposal.md](user-volume-proposal.md).
 
+### The user name
+
+The user volume's label names the person using the system. The user name is the label in lower
+case where that is a user name: at most 32 ASCII letters, digits, `.`, `_` and `-`, not starting
+with `-`, not all digits, and neither `.` nor `..` ([username.h](../user-include/base/username.h)).
+Any other label, and no user volume, makes `user`. So a volume labeled `Andrew` makes `andrew`, and
+one labeled `Andrew's files` makes `user`. [Setup](../apps/setup/README.md) asks for a user name
+where it makes a user volume, and labels the volume with it, and `partition prepare` takes one with
+`--user`. The label is in the superblock, which [encryption](#encryption) leaves in the clear, so
+the [lock screen](lock.md#unlocking-at-boot) lists the volumes it offers by the names of the people
+they belong to.
+
+- **What gives it.** `getpwuid()`, `getpwnam()` and the rest of the user database, `getlogin()`,
+  and `/etc/passwd` and `/etc/group` ([settings files](files.md#settings-files)) give it as the name
+  of the one user, ID 1000, and of its group ([users.cpp](../library/base/mlibc/users.cpp)). So
+  `whoami` prints it and `ssh host` logs in to `host` as it.
+- **Which label.** It is the label of the volume this boot chose as the user volume, from when that
+  volume goes to `/User`, which `Vfs.userLabel` ([vfs.capnp](vfs/vfs.capnp)) answers. Until then,
+  while the lock screen waits for a choice or a password, it is `user`. A
+  [new label](#changing-a-label) for `/User` changes it at once, and a user volume that is removed
+  keeps it, since `/User` waits for that volume to return.
+- **How it reaches programs.** The [Time service](time.md#the-systems-zone) follows the label and
+  publishes the name on the page it publishes the system's zone and host name on, which every
+  program's C library maps, so a change reaches running programs without a message. A program that
+  kept the name, as a shell keeps `$USERNAME`, has the old one until it starts again. While the page
+  cannot be had, as in a program without libbase-cpp, the C library gives `user`.
+
+The suite's `useUserName` ([apps/testsuite/username.cpp](../apps/testsuite/username.cpp)) checks
+that each of those gives the name `/User`'s label makes, follows a new label, and gives `user` for a
+label that makes none; `meson test "user names"` checks the rule on the build machine.
+
 ### Adding files from the host
 
 `tools/mkdesktopfs.py --update` writes an image's live tree again with files
@@ -1965,7 +1998,7 @@ of its own:
   from Linux with a checkout of this tree, which needs only Python 3:
 
   ```sh
-  sudo python3 tools/mkdesktopfs.py --output /dev/nvme0n1p5 --label Data --uuid random
+  sudo python3 tools/mkdesktopfs.py --output /dev/nvme0n1p5 --user-volume --label alex --uuid random
   ```
 
   Either writes only what an empty volume uses and prints the identity, such as
@@ -1977,7 +2010,7 @@ of its own:
   Formatted as a user volume, with `--user` here or `--user-volume` from Linux, or
   [marked](#marking-a-user-volume) as one since, a volume is found [without
   `user=`](#the-system-and-user-volumes), and where there are several, `user=` names
-  the one to start with.
+  the one to start with. Its label is [the user name](#the-user-name).
 
 A network boot brings a data volume of its own, so on a machine with a user volume
 the lock screen asks which; `tools/netboot.py serve production

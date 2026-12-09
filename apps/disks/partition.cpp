@@ -28,13 +28,15 @@ namespace setup = desktop::setup;
 
 constexpr const char *kProgram = "partition";
 
-// What the user volume `prepare` makes is called.
-constexpr const char *kUserLabel = "Data";
+// What the user volume `prepare` makes is labeled without --user, which makes the user name user
+// (services/storage.md#the-user-name).
+constexpr const char *kUserLabel = "User";
 
 struct Options {
   std::string command;
   std::string subject;
   std::string name;
+  std::string user = kUserLabel;
   std::string type = "desktop";
   uint64_t bytes = 0;
   bool force = false;
@@ -45,7 +47,7 @@ int usage(int status) {
       status ? stderr : stdout,
       "usage: partition list\n"
       "       partition table DISK [--force]\n"
-      "       partition prepare DISK\n"
+      "       partition prepare DISK [--user NAME]\n"
       "       partition create DISK [--size SIZE] [--type TYPE] [--name NAME]\n"
       "       partition delete PARTITION [--force]\n"
       "       partition rename PARTITION NAME\n"
@@ -58,7 +60,7 @@ int usage(int status) {
       "  table   gives the disk a new GUID partition table, with no partitions\n"
       "  prepare makes what an install needs that the disk does not have, in its free space:\n"
       "          an EFI system partition, two partitions for the system, and in the rest a user\n"
-      "          volume labeled \"%s\"\n"
+      "          volume labeled with the user name it makes\n"
       "  create  makes an empty partition, in the first free space with room for it\n"
       "  delete  deletes a partition and what it holds\n"
       "  rename  changes a partition's name in the table\n"
@@ -70,9 +72,10 @@ int usage(int status) {
       "  --type TYPE  what it is for: desktop, for a desktopfs volume (the default), system, for\n"
       "               an installed system, which is named \"%s\", fat, efi, or a type GUID\n"
       "  --name NAME  its name in the table, of at most 36 characters\n"
+      "  --user NAME  the user name a user volume prepare makes is labeled with (default: %s)\n"
       "  --force      delete what holds a volume or another system's files\n"
       "It is run from the launcher's Run row.\n",
-      kUserLabel, setup::kSlotName);
+      setup::kSlotName, kUserLabel);
   return status;
 }
 
@@ -165,8 +168,11 @@ desktop::base::Async<bool> mayGo(setup::Services &services, const setup::Survey 
 }
 
 desktop::base::Async<bool> prepare(setup::Services &services, const setup::Survey &survey,
-                                   const setup::Disk &disk) {
+                                   const setup::Disk &disk, const std::string &name) {
   auto user = !setup::hasUserVolume(survey, disk);
+  if (user && !setup::canName(name, services.report())) {
+    co_return false;
+  }
   setup::Preparation wanted;
   if (!setup::plan(survey, disk, false, user, wanted, services.report())) {
     co_return false;
@@ -176,7 +182,7 @@ desktop::base::Async<bool> prepare(setup::Services &services, const setup::Surve
     co_return true;
   }
   setup::NewVolume volume;
-  volume.label = kUserLabel;
+  volume.label = name;
   volume.user = true;
   setup::Formatted made;
   if (!setup::randomUuid(volume.uuid)) {
@@ -235,7 +241,7 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
     }
 
     if (options.command == "prepare") {
-      co_return co_await prepare(services, survey, *disk);
+      co_return co_await prepare(services, survey, *disk, options.user);
     }
 
     setup::NewPartition wanted{options.type, options.name, options.bytes};
@@ -304,6 +310,7 @@ int main(int argc, char *argv[], char *[]) {
   auto sized = false;
   auto typed = false;
   auto named = false;
+  auto users = false;
   for (int index = 1; index < argc; ++index) {
     std::string_view argument = argv[index];
     if ((argument == "-h") || (argument == "--help")) {
@@ -323,6 +330,9 @@ int main(int argc, char *argv[], char *[]) {
     } else if ((argument == "--name") && (index + 1 < argc)) {
       options.name = argv[++index];
       named = true;
+    } else if ((argument == "--user") && (index + 1 < argc)) {
+      options.user = argv[++index];
+      users = true;
     } else if (argument.starts_with("--")) {
       fprintf(stderr, "%s: %s is not an option.\n", kProgram, argv[index]);
       return usage(1);
@@ -352,7 +362,8 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
   if (!command || (words.size() != command->words + 1) || (sized && !command->size) ||
-      ((typed || named) && !command->details) || (options.force && !command->force)) {
+      ((typed || named) && !command->details) || (options.force && !command->force) ||
+      (users && (words[0] != "prepare"))) {
     return usage(1);
   }
   options.command = words[0];

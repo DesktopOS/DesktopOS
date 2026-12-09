@@ -356,11 +356,12 @@ grows from build to build, and a slot needs room for later ones; make two:
 
 ```sh
 partition list
-partition prepare block/0
+partition prepare block/0 --user alex
 ```
 
 [`partition prepare`](../services/storage.md#preparing-a-disk) makes them, with an EFI system
-partition and a user volume if the disk has none, in its free space. `partition` moves and shortens
+partition and a user volume if the disk has none, in its free space, labeled with the
+[user name](../services/storage.md#the-user-name) `--user` gives. `partition` moves and shortens
 nothing, so room is made on a disk another system fills with that system's own tools.
 [Setup](../apps/setup/README.md) prepares a disk and installs on it in a window.
 

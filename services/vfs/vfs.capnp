@@ -188,6 +188,14 @@ interface Vfs {
   # a boot from it would, letting go of it again. kBadFormat if it does not match, and kNotFound for
   # a source spareSystems does not list. Asked as spareSystems is.
   verifySystem @26 (source :Text) -> ();
+
+  # The label of the volume this boot uses as the user volume, which the user name is made of,
+  # answered at once when `seen` is not the current generation, and otherwise once it changes: when
+  # a volume first goes to /User, and when that volume is given another label. `chosen` is false
+  # until one has gone there. One removed since keeps its label here, since /User waits for it to
+  # return. Any caller may ask, since every program reads the user name. See
+  # services/storage.md#the-user-name.
+  userLabel @27 (seen :UInt32) -> (generation :UInt32, chosen :Bool, label :Text);
 }
 
 # A system volume that is not the running one, as Vfs.spareSystems lists it, with what the mount

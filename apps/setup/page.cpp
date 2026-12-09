@@ -9,6 +9,7 @@
 #include "page.h"
 
 #include <algorithm>
+#include <base/username.h>
 #include <string_view>
 #include <utility>
 
@@ -66,6 +67,13 @@ std::string sentence(std::string text) {
   return capitalized(std::move(text)) + ".";
 }
 
+ui::Element userNameField(ui::State<std::string> &name) {
+  auto field = ui::field("text", "Such as alex", name.bind(),
+                         {.compact = true, .maxLength = base::kUserNameSize});
+  field.tooltip = "Labels the volume, and names you to ssh and other programs while it is /User.";
+  return field;
+}
+
 void VolumeForm::clear() {
   label.set("");
   user_.set(false);
@@ -74,16 +82,21 @@ void VolumeForm::clear() {
   again_.set("");
 }
 
-std::vector<ui::Element> VolumeForm::rows(Kind kind, bool marks) {
+std::vector<ui::Element> VolumeForm::rows(Kind kind, bool asks) {
   std::vector<ui::Element> rows;
-  auto limit = (kind == Kind::kFat) ? kFatLabelSize : kDesktopLabelSize;
-  rows.push_back(ui::labelled(
-      "label", ui::label("caption", "Label"),
-      {ui::field("text", "None", label.bind(), {.compact = true, .maxLength = limit})}));
+  if (user(kind, asks)) {
+    rows.push_back(
+        ui::labelled("label", ui::label("caption", "User name"), {userNameField(label)}));
+  } else {
+    auto limit = (kind == Kind::kFat) ? kFatLabelSize : kDesktopLabelSize;
+    rows.push_back(ui::labelled(
+        "label", ui::label("caption", "Label"),
+        {ui::field("text", "None", label.bind(), {.compact = true, .maxLength = limit})}));
+  }
   if (kind == Kind::kFat) {
     return rows;
   }
-  if (marks) {
+  if (asks) {
     auto user = ui::checkbox("user", "User volume", user_.bind());
     user.tooltip = "One that /User, where your files are, can be.";
     rows.push_back(ui::labelled("user-row", ui::label("caption", ""), {std::move(user)}));
@@ -101,18 +114,19 @@ std::vector<ui::Element> VolumeForm::rows(Kind kind, bool marks) {
   return rows;
 }
 
-bool VolumeForm::read(Kind kind, NewVolume &into, std::string &wrong) const {
+bool VolumeForm::read(Kind kind, bool asks, NewVolume &into, std::string &wrong) const {
   FirstProblem problem;
   into.kind = kind;
   into.label = label.get();
-  if (!canLabel(kind, into.label, problem) || !randomUuid(into.uuid)) {
+  if ((user(kind, asks) && !canName(into.label, problem)) || !canLabel(kind, into.label, problem) ||
+      !randomUuid(into.uuid)) {
     wrong = problem.text.empty() ? "No identity could be made for it." : sentence(problem.text);
     return false;
   }
   if (kind == Kind::kFat) {
     return true;
   }
-  into.user = user_.get();
+  into.user = user(kind, asks);
   if (encrypt_.get()) {
     if (password_.get().empty()) {
       wrong = "An encrypted volume needs a password.";

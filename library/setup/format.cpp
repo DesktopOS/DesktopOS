@@ -14,6 +14,7 @@
 #include "../../services/lock/slots.h"
 
 #include <algorithm>
+#include <base/username.h>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -253,6 +254,16 @@ bool canLabel(Kind kind, const std::string &label, Report &report) {
   }
   return ((label.size() <= kDesktopLabelSize) && text::valid(label)) ||
          report.fail("a label is at most %zu bytes of UTF-8", kDesktopLabelSize);
+}
+
+bool canName(const std::string &name, Report &report) {
+  if (name.empty()) {
+    return report.fail("a user volume needs a user name");
+  }
+  return base::isUserName(name) ||
+         report.fail("\"%s\" is not a user name, which is at most %zu letters, digits, dots, "
+                     "hyphens and underscores, neither all digits nor starting with a hyphen",
+                     name.c_str(), base::kUserNameSize);
 }
 
 std::string keptLabel(Kind kind, std::string label) {
