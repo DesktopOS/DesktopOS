@@ -859,6 +859,21 @@ class UpdateTest(unittest.TestCase):
         self.run_tool("--update", str(self.image), "--grow", "--entry", "/Home/small", str(self.root / "zshrc"))
         self.assertEqual(self.volume().blocks * desktopfs.BLOCK_SIZE, size)
 
+    def test_grow_makes_room_for_runs_between_mirrored_metadata(self) -> None:
+        # As many blocks as the volume has would hold both files, but not in the runs they are laid out in, between the
+        # copies of the volume's metadata.
+        first = self.source("first", bytes(range(256)) * (1300 * 4))
+        second = self.source("second", bytes(range(255, -1, -1)) * (1300 * 4))
+        self.run_tool(
+            "--update", str(self.image), "--grow",
+            "--entry", "/Home/first", str(first), "--entry", "/Home/second", str(second),
+        )  # fmt: skip
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.file("/Home/first"), first.read_bytes())
+        self.assertEqual(volume.file("/Home/second"), second.read_bytes())
+        self.assertEqual(volume.blocks * desktopfs.BLOCK_SIZE, writer.GROWTH)
+
     def test_a_directory_is_not_replaced_by_a_file(self) -> None:
         self.run_tool("--update", str(self.image), "--entry", "/Home", str(self.root / "zshrc"), expect=1)
         self.assertEqual(self.volume().file("/Home/.zshrc"), b"setopt")

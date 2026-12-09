@@ -310,6 +310,10 @@ class SparseImage:
             handle.write(self.written.get(block, zero))
 
 
+class TooSmall(SystemExit):
+    """A layout that does not fit in the volume's blocks."""
+
+
 class Builder:
     """Lays a tree out in blocks.
 
@@ -362,8 +366,8 @@ class Builder:
         # The map from the previous pass, or nothing on the first pass.
         self.occupancy = occupancy
 
-    def too_small(self) -> SystemExit:
-        return SystemExit(
+    def too_small(self) -> TooSmall:
+        return TooSmall(
             f"mkdesktopfs: the image is too small: {self.blocks} blocks of {BLOCK_SIZE} cannot hold what was asked for"
         )
 
@@ -736,7 +740,8 @@ def build(
 
 
 def fitted_blocks(root: Entry, compress: bool) -> int:
-    """The fewest blocks a volume holding the tree can have.
+    """The fewest blocks a sealed volume holding the tree can have. A volume that is not sealed may need more: the
+    copies of its metadata lie a mirror distance from it, between the runs its files' data is laid out in.
 
     The free map lies inside the volume and is sized by it, so the answer is the least `blocks` that a layout for that
     many blocks fits in. What a layout uses only grows with `blocks`, so climbing from the smallest volume, each step
@@ -2024,10 +2029,21 @@ def main() -> int:
             keys, volume_key, printed = keyslots.make(password or "", key)
         cipher = crypto.Xts(volume_key)
 
-    # Twice, for the reason Builder gives: the free map describes the volume containing it.
+    # Twice, for the reason Builder gives: the free map describes the volume containing it. A volume being grown grows
+    # again while the layout does not fit, as one with as many blocks as fitted_blocks counts may have no free run long
+    # enough for a large file between its metadata's copies.
     shared = (options.seal, options.compress, True, cipher, key, keys, VOLUME_USER if options.user_volume else 0)
-    _, occupancy = build(blocks, root, options.label, identity, when, None, *shared)
-    image, settled = build(blocks, root, options.label, identity, when, occupancy, *shared)
+    while True:
+        try:
+            _, occupancy = build(blocks, root, options.label, identity, when, None, *shared)
+            image, settled = build(blocks, root, options.label, identity, when, occupancy, *shared)
+            break
+        except TooSmall:
+            if not options.grow:
+                raise
+            options.size = (options.size // GROWTH + 1) * GROWTH
+            blocks = options.size // BLOCK_SIZE
+            grown = True
     if settled != occupancy:
         sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
         return 1
