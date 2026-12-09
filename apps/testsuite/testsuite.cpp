@@ -23828,8 +23828,8 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   co_return;
 }
 
-// The build's writable volume is labeled Data. Its mount point can be qualified when labels clash.
-constexpr const char *kDataVolume = "Data";
+// The build's writable volume is labeled User. Its mount point can be qualified when labels clash.
+constexpr const char *kDataVolume = "User";
 
 // The expected byte at an offset of the file the test writes.
 //

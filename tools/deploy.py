@@ -80,6 +80,9 @@ MACOS_LEAVINGS = (".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".Trashes"
 IMAGE = "Desktop.usb"
 LAYOUT = "Desktop.usb.map.json"
 
+# The label of the build's data volume, the stick's /User (meson.build's data_command).
+DATA_LABEL = "User"
+
 # A volume mounted at one of these is the running system, whatever its disk reports.
 SYSTEM_MOUNTS = ("/", "/System/Volumes/Data", "/System/Volumes/Preboot", "/System/Volumes/VM")
 
@@ -623,7 +626,7 @@ def main() -> int:
         return 0
 
     if options.action == "user":
-        entry = partition(directory, "desktopfs", "Data")
+        entry = partition(directory, "desktopfs", DATA_LABEL)
         confirm(info, f"give the {entry['label']} partition a new identity and make it /User", options.yes)
         quiesce(identifier)
         user = renew_user(identifier, entry)
@@ -648,7 +651,7 @@ def main() -> int:
         kept = None
         if options.log_path is not None:
             path = options.log_path + (".previous" if options.previous else "")
-            kept = system_log(identifier, partition(directory, "desktopfs", "Data"), path)
+            kept = system_log(identifier, partition(directory, "desktopfs", DATA_LABEL), path)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if text is None and kept is None:
             raise SystemExit("deploy: the stick holds no requested log.")

@@ -2929,15 +2929,16 @@ boot_disk_command = [
   boot_volume_serial,
 ]
 
-# Writable Data volume, marked as a user volume, which the namespace links /User to. Seed the user's
-# .zshrc in its Home directory when creating the image and, in the test media, a file for write
-# tests and the bundles below.
+# The writable data volume, marked as a user volume, which the namespace mounts at /User. Its label,
+# User, makes the user name user (services/storage.md#the-user-name). Seed the user's .zshrc in its
+# Home directory when creating the image and, in the test media, a file for write tests and the
+# bundles below.
 data_command = [
   mkdesktopfs_tool,
   '--output',
   '@OUTPUT@',
   '--label',
-  'Data',
+  'User',
   '--uuid',
   data_volume_uuid,
   '--user-volume',
