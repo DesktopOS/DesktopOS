@@ -31,6 +31,41 @@ enum class ScrollPhase : uint8_t {
   kMomentumEnded,
 };
 
+// Scrolling that goes on after fingers leave the surface still moving, slowing to a stop, as both
+// touchpads and touchscreens have it. Movement is in millimeters of finger travel and times in
+// microseconds.
+class Momentum {
+public:
+  // How far the scrolling fingers moved, at `time` on the device's clock.
+  void moved(uint64_t time, double dx, double dy);
+
+  // The scrolling fingers lifted or changed: coasts on if they were still moving fast enough, and
+  // forgets their movement either way.
+  void release();
+  void clear() { samples_.clear(); }
+
+  bool coasting() const { return coasting_; }
+  void stop() { coasting_ = false; }
+
+  // How far coasting goes from the last step to `now`, on the caller's clock. The first step only
+  // starts the clock. Coasting stops at the step that slows it below a crawl.
+  std::pair<double, double> step(uint64_t now);
+
+private:
+  struct Sample {
+    uint64_t time;
+    double dx;
+    double dy;
+  };
+
+  // Recent movement, for the speed a flick leaves behind.
+  std::vector<Sample> samples_;
+  bool coasting_ = false;
+  uint64_t last_ = 0;
+  double speedX_ = 0;
+  double speedY_ = 0;
+};
+
 // A touchpad's surface, as Touchpad.describe gives it.
 struct TouchSurface {
   uint32_t width = 0;
@@ -121,7 +156,7 @@ public:
   // Scrolling that continues after a two-finger flick, slowing to a stop. While `coasting()`, the
   // caller calls `coast` with its own clock every frame or so; a new touch ends it. The step that
   // stops it reports the gesture's end, as does the frame of a touch that interrupts it.
-  bool coasting() const { return coasting_; }
+  bool coasting() const { return momentum_.coasting(); }
   GestureOutput coast(uint64_t now);
 
 private:
@@ -156,12 +191,6 @@ private:
     double dx;
     double dy;
     bool continued;
-  };
-
-  struct Sample {
-    uint64_t time;
-    double dx;
-    double dy;
   };
 
   double millimetersX(int32_t x) const;
@@ -216,11 +245,6 @@ private:
   bool buttonDown_ = false;
   Held held_ = Held::kUndecided;
 
-  // Recent scroll movement, for the speed a flick leaves behind.
-  std::vector<Sample> scrollHistory_;
-  bool coasting_ = false;
-  uint64_t lastCoast_ = 0;
-  double coastX_ = 0;
-  double coastY_ = 0;
+  Momentum momentum_;
 };
 } // namespace desktop::compositor

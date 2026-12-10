@@ -141,8 +141,8 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
 
   if (fingers) {
     // A finger landing stops coasting, which ends the gesture it belonged to.
-    if (coasting_) {
-      coasting_ = false;
+    if (momentum_.coasting()) {
+      momentum_.stop();
       output.scrollEnds.push_back(ScrollPhase::kMomentumEnded);
     }
     if (!touching_) {
@@ -156,7 +156,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       pendingScrollY_ = 0;
       swiping_ = false;
       swiped_ = false;
-      scrollHistory_.clear();
+      momentum_.clear();
       scrollRemainderX_ = 0;
       scrollRemainderY_ = 0;
     }
@@ -166,7 +166,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   if (fingers == 3 && !buttonDown_ && !frame.button && !clicked_) {
     if (!swiping_) {
       swiping_ = true;
-      scrollHistory_.clear();
+      momentum_.clear();
     }
     if (lastFingers_ != 3 || moved.size() != 3 ||
         !std::all_of(moved.begin(), moved.end(), [](const Moved &one) { return one.continued; })) {
@@ -231,10 +231,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
         }
       }
       if (scrolled_) {
-        scrollHistory_.push_back({frame.time, dx, dy});
-        std::erase_if(scrollHistory_, [&](const Sample &sample) {
-          return frame.time - sample.time > kFlickWindow;
-        });
+        momentum_.moved(frame.time, dx, dy);
         scroll(dx, dy, output);
       }
     }
@@ -246,24 +243,8 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   }
 
   // Two fingers becoming fewer ends a scroll; one moving fast enough keeps going.
-  if (!swiping_ && (lastFingers_ == 2) && (fingers < 2) && scrolling_ && !buttonDown_ &&
-      (scrollHistory_.size() >= 2)) {
-    auto span = (scrollHistory_.back().time - scrollHistory_.front().time) / 1e6;
-    if (span > 0) {
-      double dx = 0;
-      double dy = 0;
-      for (size_t i = 1; i < scrollHistory_.size(); ++i) {
-        dx += scrollHistory_[i].dx;
-        dy += scrollHistory_[i].dy;
-      }
-      if (std::hypot(dx, dy) / span >= kFlickSpeed) {
-        coasting_ = true;
-        lastCoast_ = 0;
-        coastX_ = dx / span;
-        coastY_ = dy / span;
-      }
-    }
-    scrollHistory_.clear();
+  if (!swiping_ && (lastFingers_ == 2) && (fingers < 2) && scrolling_ && !buttonDown_) {
+    momentum_.release();
   }
 
   bool buttonChanged = false;
@@ -289,7 +270,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   // released.
   bool scrollHeld = buttonDown_ ? held_ == Held::kScroll : fingers == 2 && !swiping_;
   if (scrolling_ && (buttonChanged || !scrollHeld)) {
-    endScroll(coasting_, output);
+    endScroll(momentum_.coasting(), output);
   }
 
   if (!fingers && touching_) {
@@ -434,31 +415,69 @@ void Gestures::endScroll(bool coasts, GestureOutput &output) {
 
 GestureOutput Gestures::coast(uint64_t now) {
   GestureOutput output;
-  if (!coasting_) {
+  if (!momentum_.coasting()) {
     return output;
   }
 
-  if (!lastCoast_ || (now <= lastCoast_)) {
-    lastCoast_ = now;
-    return output;
-  }
-
-  // Speed decays exponentially; the distance covered over the interval is its integral.
-  auto interval = (now - lastCoast_) / 1e6;
-  lastCoast_ = now;
-  auto decay = std::exp(-interval / kCoastTimeConstant);
-  auto travel = kCoastTimeConstant * (1 - decay);
-  scroll(coastX_ * travel, coastY_ * travel, output);
+  auto [dx, dy] = momentum_.step(now);
+  scroll(dx, dy, output);
   if (output.scrollVertical || output.scrollHorizontal) {
     output.scrollPhase = ScrollPhase::kMomentum;
   }
-  coastX_ *= decay;
-  coastY_ *= decay;
-
-  if (std::hypot(coastX_, coastY_) < kCoastStopSpeed) {
-    coasting_ = false;
+  if (!momentum_.coasting()) {
     output.scrollEnds.push_back(ScrollPhase::kMomentumEnded);
   }
   return output;
+}
+
+void Momentum::moved(uint64_t time, double dx, double dy) {
+  samples_.push_back({time, dx, dy});
+  std::erase_if(samples_, [&](const Sample &sample) { return time - sample.time > kFlickWindow; });
+}
+
+void Momentum::release() {
+  if (samples_.size() >= 2) {
+    auto span = (samples_.back().time - samples_.front().time) / 1e6;
+    if (span > 0) {
+      double dx = 0;
+      double dy = 0;
+      for (size_t i = 1; i < samples_.size(); ++i) {
+        dx += samples_[i].dx;
+        dy += samples_[i].dy;
+      }
+      if (std::hypot(dx, dy) / span >= kFlickSpeed) {
+        coasting_ = true;
+        last_ = 0;
+        speedX_ = dx / span;
+        speedY_ = dy / span;
+      }
+    }
+  }
+  samples_.clear();
+}
+
+std::pair<double, double> Momentum::step(uint64_t now) {
+  if (!coasting_) {
+    return {0, 0};
+  }
+
+  if (!last_ || (now <= last_)) {
+    last_ = now;
+    return {0, 0};
+  }
+
+  // Speed decays exponentially; the distance covered over the interval is its integral.
+  auto interval = (now - last_) / 1e6;
+  last_ = now;
+  auto decay = std::exp(-interval / kCoastTimeConstant);
+  auto travel = kCoastTimeConstant * (1 - decay);
+  std::pair<double, double> covered = {speedX_ * travel, speedY_ * travel};
+  speedX_ *= decay;
+  speedY_ *= decay;
+
+  if (std::hypot(speedX_, speedY_) < kCoastStopSpeed) {
+    coasting_ = false;
+  }
+  return covered;
 }
 } // namespace desktop::compositor

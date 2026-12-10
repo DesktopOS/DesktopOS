@@ -62,6 +62,7 @@ program_sources += {
     'compositor/seat.cpp',
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
+    'compositor/touchscreen.cpp',
     'compositor/pointer-acceleration.cpp',
     'compositor/wallpaper.cpp',
     'compositor/profile.cpp',
@@ -196,6 +197,7 @@ program_schemas += {
     'keyboard',
     'pointer',
     'touchpad',
+    'touchscreen',
     'device',
     'service_registry',
     'logger',
@@ -1060,6 +1062,23 @@ gestures_test = executable(
   ] + first_party_warning_flags,
 )
 test('touchpad gestures', gestures_test)
+
+# Touchscreen gestures: taps, presses, drags and scrolling, from frames with their times passed in.
+touchscreen_test = executable(
+  'touchscreen-test',
+  files(
+    'compositor/touchscreen_test.cpp',
+    'compositor/touchscreen.cpp',
+    'compositor/gestures.cpp',
+    'compositor/pointer-acceleration.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('touchscreen gestures', touchscreen_test)
 
 # Pointer and wheel acceleration: speed measured from report times, the curves, and what the
 # settings do, with reports passed in.

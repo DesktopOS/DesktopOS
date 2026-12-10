@@ -88,10 +88,11 @@ void Seat::confine(int64_t x, int64_t y) {
   }
 }
 
-void Seat::axes(bool absolute, uint32_t width, uint32_t height) {
+void Seat::axes(bool absolute, uint32_t width, uint32_t height, Rectangle onto) {
   absolute_ = absolute;
   axisWidth_ = width;
   axisHeight_ = height;
+  onto_ = onto;
 }
 
 uint32_t Seat::dragged() const {
@@ -492,10 +493,11 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   auto wasY = y_;
 
   if (motion == kMotionAbsolute && axisWidth_ && axisHeight_) {
-    x_ = clamp(static_cast<int32_t>((static_cast<int64_t>(x) * width_) / axisWidth_),
-               static_cast<int32_t>(width_));
-    y_ = clamp(static_cast<int32_t>((static_cast<int64_t>(y) * height_) / axisHeight_),
-               static_cast<int32_t>(height_));
+    auto onto = onto_.empty() ? Rectangle{0, 0, width_, height_} : onto_;
+    x_ = onto.x + clamp(static_cast<int32_t>((static_cast<int64_t>(x) * onto.width) / axisWidth_),
+                        static_cast<int32_t>(onto.width));
+    y_ = onto.y + clamp(static_cast<int32_t>((static_cast<int64_t>(y) * onto.height) / axisHeight_),
+                        static_cast<int32_t>(onto.height));
     placed_ = true;
   } else if (motion == kMotionRelative) {
     confine(int64_t{x_} + x, int64_t{y_} + y);

@@ -327,8 +327,10 @@ On the laptop the log should show PciBus routing 00:19.1's INTB to line 21, Inte
 five communities on line 14, LpssI2c taking 00:19.1 and publishing `\_SB_.PC00.I2C5.TPD0`,
 I2cHid claiming pin 18, and HidTouchpad taking the pad.
 
-The touchscreen would need a touch screen class beside the touchpad's; it is beyond the
-HP's parity.
+The touchscreen is built and untried on the laptop: [HidTouchscreen](i2c.md#touchscreens) and
+the compositor's [touchscreen gestures](../services/windows.md#touchscreens). The log should show
+LpssI2c taking 00:19.0 and publishing `\_SB_.PC00.I2C4.TPL1`, I2cHid claiming pin 44,
+HidTouchscreen taking the screen, and the compositor reading it as a touchscreen.
 
 ## Display and GPU
 
@@ -465,7 +467,7 @@ USB-C adapter on both laptops in the meantime.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5).
 8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
-9. **The touchscreen.**
+9. **The touchscreen**, built and untried on the laptop.
 
 For comparison, the AMD driver took about nine weeks for display, GPU and video. The
 Intel display work should be similar; the GT is larger, because the GuC's protocol lives

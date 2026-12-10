@@ -473,6 +473,28 @@ int main() {
     checkValue("with the second output gone, the cursor stops at the first's edge", seat.x(), 99);
   }
 
+  // An absolute device maps onto the first output, or onto the area it is given, as a touchscreen
+  // onto the display it covers.
+  {
+    Seat seat;
+    seat.attach(100, 100, 120);
+    seat.extend({{0, 0, 100, 100}, {100, 0, 50, 40}});
+    std::vector<Delivery> out;
+
+    seat.axes(true, 1000, 1000);
+    seat.pointer(kAbsolute, 500, 500, 0, 0, 0, 0, out);
+    checkValue("an absolute device maps onto the first output", seat.x(), 50);
+    checkValue("in both axes", seat.y(), 50);
+
+    seat.axes(true, 1000, 1000, {100, 0, 50, 40});
+    seat.pointer(kAbsolute, 500, 500, 0, 0, 0, 0, out);
+    checkValue("or onto the area it is given", seat.x(), 125);
+    checkValue("in both axes", seat.y(), 20);
+    seat.pointer(kAbsolute, 1000, 1000, 0, 0, 0, 0, out);
+    checkValue("its far edge is the area's", seat.x(), 149);
+    checkValue("in both axes", seat.y(), 39);
+  }
+
   // A window partly past its output's edges is found only on that output, where it is drawn: not on
   // the output beside it, even above that output's windows.
   {

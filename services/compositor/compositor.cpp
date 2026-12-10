@@ -32,6 +32,7 @@
 #include "seat.h"
 #include "selection.h"
 #include "shortcuts.h"
+#include "touchscreen.h"
 #include "trusted.h"
 #include "wallpaper.h"
 #include "window-service.h"
@@ -97,6 +98,8 @@
 #include <text/utf8.h>
 #include <touchpad.capnp.h>
 #include <touchpad.rpc.h>
+#include <touchscreen.capnp.h>
+#include <touchscreen.rpc.h>
 #include <tuple>
 #include <ui/appearance.h>
 #include <ui/fonts.h>
@@ -1553,8 +1556,16 @@ public:
   void toFloating(uint32_t window, const Rectangle &area);
   void toTiled(uint32_t window, const desktop::compositor::Drop &drop);
 
-  // The pointer device's coordinate system, queried once at startup.
-  void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
+  // The coordinate system of the device whose reports follow, set before each batch of them; see
+  // Seat::axes.
+  void axes(bool absolute, uint32_t width, uint32_t height, Rectangle onto = {}) {
+    seat_.axes(absolute, width, height, onto);
+  }
+
+  // Where a touchscreen's touches land, in the pixels the outputs share: the built-in display, the
+  // panel a laptop's touchscreen covers, or on a machine without one, the primary output. Empty
+  // while that display is not in use, as with the lid closed.
+  Rectangle touchArea() const;
 
   // One report from each device. Only this program moves the cursor: a driver reports what its
   // device said, and the compositor computes where that puts the pointer.
@@ -3091,6 +3102,18 @@ Rectangle Screen::overlayArea(const Output &output, const Rectangle &logical) co
 Rectangle Screen::sharedArea(const Output &output) const {
   const auto &size = output.scene.output();
   return toShared(output, Rectangle{0, 0, size.width, size.height});
+}
+
+Rectangle Screen::touchArea() const {
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    if (outputAt(key).builtIn) {
+      return inUse(key) ? sharedArea(outputAt(key)) : Rectangle{};
+    }
+  }
+  if ((primaryKey() < outputs_.size()) && inUse(primaryKey())) {
+    return sharedArea(outputAt(primaryKey()));
+  }
+  return {};
 }
 
 int32_t Screen::workspaceX(uint32_t key, int32_t x) const {
@@ -11574,6 +11597,128 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
   }
 }
 
+// Routes a touchscreen's pointer reports through the Seat, each motion onto the area touches land
+// on. Motion with nowhere to land is dropped.
+void applyTouch(const std::vector<desktop::compositor::TouchPointer> &output,
+                const desktop::compositor::TouchscreenSurface &surface, Screen &screen) {
+  for (const auto &report : output) {
+    auto motion = ::Motion::NONE;
+    if (report.moves) {
+      auto area = screen.touchArea();
+      if (!area.empty()) {
+        screen.axes(true, surface.width, surface.height, area);
+        motion = ::Motion::ABSOLUTE;
+      }
+    }
+    screen.pointer(static_cast<uint8_t>(motion), report.x, report.y, report.button, report.action,
+                   report.scrollVertical, report.scrollHorizontal, report.scrollPhase);
+  }
+}
+
+// Presses for a finger held still and scrolls on after a flick, until neither is happening: what
+// a touchscreen does between its frames.
+desktop::base::Task
+followTouches(std::shared_ptr<desktop::compositor::TouchscreenGestures> gestures,
+              desktop::compositor::TouchscreenSurface surface, std::shared_ptr<bool> running,
+              desktop::base::Executor &executor, Screen &screen) {
+  auto timer = desktop::base::Timer::create();
+  for (;;) {
+    auto deadline = gestures->deadline();
+    if (!deadline && !gestures->coasting()) {
+      break;
+    }
+    auto now = monotonicNow();
+    auto wait = gestures->coasting() ? kCoastInterval : (deadline > now ? deadline - now : 0);
+    timer.setAfter(std::chrono::microseconds(wait));
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    now = monotonicNow();
+    auto output = gestures->coasting() ? gestures->coast(now) : gestures->wait(now);
+    if (!output.empty()) {
+      applyTouch(output, surface, screen);
+    }
+  }
+  *running = false;
+}
+
+// Follows one touchscreen: TouchscreenGestures turns its frames into the pointer input a mouse
+// would have made, on the display it covers.
+desktop::base::Task readTouchscreen(std::string name,
+                                    desktop::rpc::Touchscreen::Client &touchscreen,
+                                    desktop::base::Executor &executor, Screen &screen) {
+  auto described = co_await touchscreen.describeRequest().send();
+  if (!described.ok()) {
+    desktop::base::logError("Describing %s failed with %ld.", name.c_str(),
+                            static_cast<long>(described.status()));
+    co_return;
+  }
+
+  desktop::compositor::TouchscreenSurface surface;
+  surface.width = described.results().getWidth();
+  surface.height = described.results().getHeight();
+  surface.widthMicrometers = described.results().getWidthMicrometers();
+  surface.heightMicrometers = described.results().getHeightMicrometers();
+  desktop::base::logInfo("%s is a touchscreen of %ux%u over %ux%u um, %u contacts.", name.c_str(),
+                         surface.width, surface.height, surface.widthMicrometers,
+                         surface.heightMicrometers,
+                         static_cast<unsigned>(described.results().getContacts()));
+  if (!surface.width || !surface.height) {
+    desktop::base::logError("%s has no range.", name.c_str());
+    co_return;
+  }
+
+  auto gestures = std::make_shared<desktop::compositor::TouchscreenGestures>(surface);
+  auto following = std::make_shared<bool>(false);
+
+  for (;;) {
+    auto request = touchscreen.readRequest();
+    request.setCount(64);
+
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
+                                static_cast<long>(received.status()));
+      co_return;
+    }
+
+    // With the display it covers off, as with the lid closed, a touch does nothing, not even light
+    // the other displays.
+    auto area = screen.touchArea();
+    if (area.empty()) {
+      applyTouch(gestures->cancel(), surface, screen);
+      continue;
+    }
+
+    screen.touched();
+    auto logical = 120.0 / screen.scale();
+    gestures->configure({.logicalPerUnitX = area.width * logical / surface.width,
+                         .logicalPerUnitY = area.height * logical / surface.height});
+    for (auto frame : received.results().getFrames()) {
+      desktop::compositor::TouchscreenFrame touch;
+      touch.time = frame.getTime();
+      touch.arrived = frame.getArrived();
+      for (auto contact : frame.getContacts()) {
+        touch.contacts.push_back({.identifier = contact.getIdentifier(),
+                                  .x = contact.getX(),
+                                  .y = contact.getY(),
+                                  .touching = contact.getTouching(),
+                                  .finger = contact.getFinger()});
+      }
+
+      auto output = gestures->frame(touch);
+      if (!output.empty()) {
+        screen.arrived(frame.getArrived());
+        applyTouch(output, surface, screen);
+      }
+    }
+    screen.arrived(0);
+
+    if ((gestures->deadline() || gestures->coasting()) && !*following) {
+      *following = true;
+      executor.spawn(followTouches(gestures, surface, following, executor, screen));
+    }
+  }
+}
+
 // Follows one keyboard, whose input goes to the focused window. Every keyboard types into the same
 // place: the compositor decides who receives input, not which device it came from.
 desktop::base::Task readKeyboard(std::string name, desktop::rpc::Keyboard::Client &keyboard,
@@ -11598,8 +11743,9 @@ desktop::base::Task readKeyboard(std::string name, desktop::rpc::Keyboard::Clien
   }
 }
 
-// Every pointer, touchpad and keyboard, including ones that arrive later: a USB mouse plugged in,
-// or a touchpad whose driver is on the system volume and binds after the compositor starts.
+// Every pointer, touchpad, touchscreen and keyboard, including ones that arrive later: a USB mouse
+// plugged in, or a touchpad whose driver is on the system volume and binds after the compositor
+// starts.
 class InputDevices {
 public:
   InputDevices(desktop::base::Executor &executor, desktop::base::Channel devices, Screen &screen,
@@ -11620,6 +11766,7 @@ public:
     });
     executor_.spawn(followClass("pointer"));
     executor_.spawn(followClass("touchpad"));
+    executor_.spawn(followClass("touchscreen"));
     executor_.spawn(followClass("keyboard"));
   }
 
@@ -11631,6 +11778,7 @@ private:
     std::unique_ptr<desktop::base::rpc::Client> transport;
     std::unique_ptr<desktop::rpc::Pointer::Client> pointer;
     std::unique_ptr<desktop::rpc::Touchpad::Client> touchpad;
+    std::unique_ptr<desktop::rpc::Touchscreen::Client> touchscreen;
     std::unique_ptr<desktop::rpc::Keyboard::Client> keyboard;
   };
 
@@ -11695,6 +11843,13 @@ private:
       attached->touchpad = std::make_unique<desktop::rpc::Touchpad::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readTouchpad(name, *attached->touchpad, executor_, screen_, settings_));
+    } else if (deviceClass == "touchscreen") {
+      attached->transport = std::make_unique<desktop::base::rpc::Client>(
+          executor_, opened.handles.device.take(), desktop::rpc::Touchscreen::kInterfaceId);
+      attached->touchscreen =
+          std::make_unique<desktop::rpc::Touchscreen::Client>(*attached->transport);
+      attached->transport->start();
+      executor_.spawn(readTouchscreen(name, *attached->touchscreen, executor_, screen_));
     } else {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
           executor_, opened.handles.device.take(), desktop::rpc::Keyboard::kInterfaceId);

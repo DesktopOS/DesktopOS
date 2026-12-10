@@ -9,6 +9,7 @@
     "devices:keyboard",
     "devices:pointer",
     "devices:touchpad",
+    "devices:touchscreen",
     "open:give"
   ],
   "priority": "above-normal",

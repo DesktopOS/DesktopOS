@@ -1937,10 +1937,10 @@ a focused dialog may capture and an unfocused window may not.
 
 ### Input devices
 
-The Compositor reads every device of the classes `pointer`, `touchpad` and `keyboard`, following
-each with `DeviceRegistry.watch`, so a device bound after it starts is read once it appears: a USB
-mouse plugged in, or a touchpad whose drivers are on the system volume. All of them move the one
-cursor and type into the focused window. A pointer says first what it is (`Pointer.describe`): a
+The Compositor reads every device of the classes `pointer`, `touchpad`, `touchscreen` and
+`keyboard`, following each with `DeviceRegistry.watch`, so a device bound after it starts is read
+once it appears: a USB mouse plugged in, or a touchpad whose drivers are on the system volume. All
+of them move the one cursor and type into the focused window. A pointer says first what it is (`Pointer.describe`): a
 mouse, a pointing stick or a tablet, which decides its [acceleration](#pointer-acceleration), and
 the identity its [settings](#mouse-and-touchpad-settings) are kept by. A tablet's axes are handed to
 the Seat before each batch it reports, since the Seat scales a position by the range of the device
@@ -1980,6 +1980,37 @@ machine. What it does:
   that lands in the bottom 8 mm is a resting thumb until it travels 2 mm, so it neither turns
   pointing into scrolling nor a left click into a right one.
 
+### Touchscreens
+
+A touchscreen reports contacts as a touchpad does ([touchscreen.capnp](../drivers/touchscreen.capnp)),
+and [touchscreen.h](compositor/touchscreen.h) turns them into the input a mouse would have made,
+tested on the build machine. Touch is an addition to the mouse rather than a mode: nothing is drawn
+larger, the cursor stays, and windows receive a touch as pointer input, telling it from a mouse's
+only by the phases of two-finger [scrolling](#scrolling). There are no settings.
+
+Touches land on the built-in display, the panel a laptop's touchscreen covers, the surface's range
+scaled to that display's area wherever it sits among the others; on a machine without one, on the
+primary output. While that display is not in use, as with the lid closed, touches do nothing and do
+not light the screen. What they do:
+
+- A finger landing puts the pointer under it. Lifted without having pressed, it is a tap: a left
+  click where it landed. A tap within 500 ms and 5 mm of the last clicks where that one did, so two
+  make a double click.
+- A finger that moves more than 2 mm presses the left button where it landed and drags. One held
+  still for 150 ms presses where it is, and drags once it moves more than 2 mm.
+- A second finger landing before the first presses makes it a two-finger touch. Moving together more
+  than 2 mm, the fingers scroll, the content following them by the logical units they cross at 40 a
+  detent, the distance the native toolkit moves a scroll region by; a flick coasts as a touchpad's
+  does. Lifted within 250 ms of the first landing without scrolling, they right click where the first
+  landed.
+- Fingers landing during a press change nothing. A third finger ends a two-finger touch, and three
+  landing together do nothing. A finger landing while a flick coasts stops it and does nothing else.
+- A contact the device marks as not a finger is ignored until it lifts, and a finger marked so
+  during a touch ends the touch without a click.
+
+Chromium moves a page a pixel for each 120th of a detent, three times as far as the native toolkit,
+so there two-finger scrolling outpaces the fingers.
+
 ### Scrolling
 
 Windows receive scrolling in 120ths of a detent ([window.capnp](compositor/window.capnp)'s
@@ -1988,9 +2019,10 @@ content scrolls smoothly. The native controls move a scroll region by that dista
 lists and sliders once a whole row or detent has added up; see
 [library/ui/README.md](../library/ui/README.md).
 
-Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. A touchpad's two fingers
-send `began` with the first distance they scroll, `changed` as they go on, and `ended`, with no
-distance, once they stop: one lifts, another lands or the pad's button is pressed or released. Coasting after a flick is
+Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. Two fingers on a touchpad
+or a touchscreen send `began` with the first distance they scroll, `changed` as they go on, and
+`ended`, with no distance, once they stop: one lifts, another lands or a touchpad's button is
+pressed or released. Coasting after a flick is
 `momentum`, and `momentumEnded`, with no distance, closes the gesture, as coasting stops, as a
 finger landing stops it, or at once after `ended` when nothing coasts. Every event of a gesture
 goes to the window it began over, until `momentumEnded`, though the pointer moves to another

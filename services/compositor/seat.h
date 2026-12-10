@@ -294,12 +294,13 @@ public:
   // Every output's area in pixels of one space, the first the screen attach() sized, at the origin,
   // and the others beside it. The cursor is kept within them: moved past where two meet, it
   // crosses, and elsewhere it stops at the edge, going to the nearest point of any. An absolute
-  // device still maps onto the first. With none, the first alone.
+  // device maps onto the first unless axes() names another area. With none, the first alone.
   void extend(std::vector<Rectangle> areas);
 
-  // The pointer device's coordinate system. An absolute device's range is scaled to the screen; a
-  // relative device moves the cursor by its reported deltas and has no range.
-  void axes(bool absolute, uint32_t width, uint32_t height);
+  // The pointer device's coordinate system. An absolute device's range is scaled to `onto`, an
+  // area in the pixels extend() uses, or when that is empty, to the first output; a relative device
+  // moves the cursor by its reported deltas and has no range.
+  void axes(bool absolute, uint32_t width, uint32_t height, Rectangle onto = {});
   bool absolute() const { return absolute_; }
 
   // The windows, bottom to top. Called after every layout; it can change which window is focused or
@@ -466,6 +467,7 @@ private:
   bool absolute_ = false;
   uint32_t axisWidth_ = 0;
   uint32_t axisHeight_ = 0;
+  Rectangle onto_;
 
   int32_t x_ = 0;
   int32_t y_ = 0;
