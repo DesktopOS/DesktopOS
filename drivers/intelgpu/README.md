@@ -233,7 +233,9 @@ The mode is offered without variable refresh when the driver keeps firmware's li
 The PWM's period is firmware's, or the VBT's frequency in cycles of the 38.4 MHz clock (192000,
 200 Hz, on the XPS 13), and its duty cycle is the brightness: `setBrightness`'s level runs from the
 VBT's minimum, 6/255 of the period on the XPS 13, rounded as Linux's `cnp_setup_backlight` rounds
-it, to the whole period. The driver starts at the level firmware left. The brightness keys reach
+it, to the whole period. Linux's lowest brightness is the same duty cycle, and the XPS 13's own
+table in the OpRegion's backlight mailbox maps 0 to 100% to duty cycles linearly, from none to
+the whole period. The driver starts at the level firmware left. The brightness keys reach
 the compositor as ACPI video notifications, and it sets the level
 ([Brightness](../../services/windows.md#brightness)). While blanked the level is kept for the next
 lighting.
