@@ -32,7 +32,7 @@ interface Audio {
   # submitted output is unchanged. Saves system.audio one second after the last change. Finite
   # values are clamped to 0..100; NaN and infinity return kInvalid.
   setMasterVolume @8 (percent :Float64) -> ();
-  # Moves the current master percentage to the next multiple of 10 above or below it, within
+  # Moves the current master percentage to the next multiple of 5 above or below it, within
   # 0..100, and unmutes. Applied atomically in service request order, with the same persistence and
   # playback semantics as setMasterVolume. Requires neither a configured stream nor an output device.
   stepMasterVolume @9 (up :Bool) -> ();

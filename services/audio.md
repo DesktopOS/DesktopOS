@@ -117,7 +117,8 @@ are clamped to 0–100; NaN and infinity return `kInvalid`. Per-stream
 
 The percentage is a position on a decibel scale, because loudness is heard as a
 ratio: 100 is unity and each percent below it is half a decibel quieter, so every
-step of 10 is the same 5 dB change, down to −50 dB at 1%. Zero is silent.
+step of 5, as the keys move it, is the same 2.5 dB change, down to −49.5 dB at 1%.
+Zero is silent.
 [`gainOf`](../user-include/audio/volume.h) makes the mapping, which a player
 setting its own stream's `volume(gain)` on the same scale uses too.
 
@@ -138,7 +139,7 @@ cannot be opened). Changes written through Settings also update the service and
 its waiting clients; there the two settings are independent, so writing the
 volume leaves the mute alone.
 
-`stepMasterVolume(up)` moves the current percentage to the next multiple of 10
+`stepMasterVolume(up)` moves the current percentage to the next multiple of 5
 above or below it, bounded to 0–100. Values within rounding slack of a multiple
 count as on it. The service applies each step and toggle without yielding, in
 request order, so callers need no read before stepping and concurrent controls use

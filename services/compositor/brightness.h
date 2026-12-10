@@ -14,13 +14,13 @@
 namespace desktop::compositor {
 
 // How far one brightness key moves system.display.brightness, in percent.
-inline constexpr double kBrightnessStep = 10;
+inline constexpr double kBrightnessStep = 5;
 
 // The brightness a brightness key moves `percent` to: the next multiple of the step above or below
 // it, within 0 to 100. A brightness between steps, as typed into Settings, lands on a step rather
 // than keeping its remainder. See services/windows.md.
 inline double steppedBrightness(double percent, bool up) {
-  // Within this of a step counts as on it, so a value saved as 29.999999 steps down to 20.
+  // Within this of a step counts as on it, so a value saved as 29.999999 steps down to 25.
   constexpr double kSlack = 1e-6;
   auto steps = percent / kBrightnessStep;
   auto next = up ? std::floor(steps + kSlack) + 1 : std::ceil(steps - kSlack) - 1;

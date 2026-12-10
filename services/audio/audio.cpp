@@ -429,7 +429,7 @@ public:
   }
   base::rpc::Handled stepMasterVolume(StepMasterVolumeContext context) override {
     // Treat a value within rounding slack of a step as on it, as the brightness keys do.
-    constexpr double kStep = 10, kSlack = 1e-6;
+    constexpr double kStep = 5, kSlack = 1e-6;
     auto steps = audio.volume / kStep;
     auto next =
         context.params().getUp() ? std::floor(steps + kSlack) + 1 : std::ceil(steps - kSlack) - 1;

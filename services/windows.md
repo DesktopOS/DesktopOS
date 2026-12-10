@@ -2179,7 +2179,7 @@ the Settings app or `Settings set`, reaches the Compositor through its settings 
 the same way. One such save made in the second before the Compositor writes its own can lose
 whichever of the two the watcher reread last.
 
-The brightness keys move it a step of 10, to the next multiple of 10 above or below
+The brightness keys move it a step of 5, to the next multiple of 5 above or below
 ([brightness.h](compositor/brightness.h), tested on the build machine). They arrive two ways, and
 the Compositor takes both:
 

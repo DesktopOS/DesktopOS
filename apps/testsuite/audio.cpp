@@ -598,9 +598,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
       double to;
     };
     for (auto step :
-         {Step{50, true, 60}, Step{50, false, 40}, Step{35, true, 40}, Step{35, false, 30},
-          Step{100, true, 100}, Step{0, false, 0}, Step{95, true, 100}, Step{5, false, 0},
-          Step{29.9999999, false, 20}, Step{30.0000001, true, 40}}) {
+         {Step{50, true, 55}, Step{50, false, 45}, Step{37, true, 40}, Step{37, false, 35},
+          Step{100, true, 100}, Step{0, false, 0}, Step{98, true, 100}, Step{2, false, 0},
+          Step{29.9999999, false, 25}, Step{30.0000001, true, 35}}) {
       check((co_await setMaster(step.from)).ok(), "master step setup failed");
       auto before = co_await audio.masterVolumeRequest().send();
       check((co_await stepMaster(step.up)).ok(), "master step failed");
@@ -613,7 +613,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
               "master step generation did not follow a value change");
       }
     }
-    check((co_await setMaster(35)).ok(), "rapid master step setup failed");
+    check((co_await setMaster(37)).ok(), "rapid master step setup failed");
     auto beforeSteps = co_await audio.masterVolumeRequest().send();
     auto stepWatchRequest = audio.masterVolumeRequest();
     stepWatchRequest.setSince(beforeSteps.results().getGeneration());
@@ -659,7 +659,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     check(rapid.ok() && rapid.results().getMuted(), "rapid master mute toggles were lost");
     check((co_await stepMaster(true)).ok(), "muted master step failed");
     auto unmuted = co_await read();
-    check(unmuted.ok() && !unmuted.results().getMuted() && unmuted.results().getPercent() == 50,
+    check(unmuted.ok() && !unmuted.results().getMuted() && unmuted.results().getPercent() == 45,
           "a master step did not unmute and step from the kept level");
     check((co_await setMaster(100)).ok() && (co_await setMuted(true)).ok(),
           "master limit mute setup failed");

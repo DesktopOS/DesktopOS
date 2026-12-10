@@ -25,16 +25,16 @@ void check(const char *what, double percent, bool up, double expected) {
 } // namespace
 
 int main() {
-  check("a step moves a whole step", 50, true, 60);
-  check("a step moves a whole step", 50, false, 40);
-  check("between steps lands on the next one up", 35, true, 40);
-  check("between steps lands on the next one down", 35, false, 30);
+  check("a step moves a whole step", 50, true, 55);
+  check("a step moves a whole step", 50, false, 45);
+  check("between steps lands on the next one up", 37, true, 40);
+  check("between steps lands on the next one down", 37, false, 35);
   check("the top stays put", 100, true, 100);
   check("the bottom stays put", 0, false, 0);
-  check("near the top reaches it", 95, true, 100);
-  check("near the bottom reaches it", 5, false, 0);
-  check("a value a hair under a step counts as on it", 29.9999999, false, 20);
-  check("a value a hair over a step counts as on it", 30.0000001, true, 40);
+  check("near the top reaches it", 98, true, 100);
+  check("near the bottom reaches it", 2, false, 0);
+  check("a value a hair under a step counts as on it", 29.9999999, false, 25);
+  check("a value a hair over a step counts as on it", 30.0000001, true, 35);
 
   auto level = [](const char *what, double percent, uint16_t expected) {
     auto got = desktop::compositor::brightnessLevel(percent);
