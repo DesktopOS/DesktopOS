@@ -97,8 +97,9 @@ Changes affect samples mixed after the call, including previously queued input
 and private resampler history, and cannot affect output already submitted to the
 device. Muted streams still consume input. All sources accumulate with wide signed arithmetic before the
 final saturation to S16; clipping therefore does not depend on stream order.
-The master volume is applied to the summed samples before final saturation. There
-is no limiter, channel routing, recording, or output per application.
+The master volume is applied to the summed samples before final saturation, unless
+the output takes it itself ([Master volume](#master-volume)). There is no limiter,
+channel routing, recording, or output per application.
 
 ## Master volume
 
@@ -121,6 +122,14 @@ step of 5, as the keys move it, is the same 2.5 dB change, down to −49.5 dB at
 Zero is silent.
 [`gainOf`](../user-include/audio/volume.h) makes the mapping, which a player
 setting its own stream's `volume(gain)` on the same scale uses too.
+
+Where the output playing takes its volume itself ([Outputs](../drivers/audio.md#outputs)),
+as the XPS 13's speakers do, the service mixes at unity and gives the output the
+percentage's decibels instead (`decibelsOf` in the same file): before the session starts,
+and at each change while it plays, one call at a time. There the volume applies at once,
+to periods the device already has as well. Zero and mute still mix silence, and the output
+keeps the volume it had. An output that refuses the call has the volume applied to the
+samples for the rest of the session.
 
 Mute is separate from the percentage: muted output mixes at zero gain and keeps
 the percentage, so unmuting restores the level that was playing. Muted and

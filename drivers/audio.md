@@ -89,6 +89,14 @@ analog codec's one output or a display's for each monitor that takes audio; Inte
 lists the XPS 13's `Speakers` once its amplifiers are up. The
 [Audio service](../services/audio.md#choosing-the-output) follows every device's list.
 
+An output whose `volume` is true takes its volume itself, after the device's own
+processing, where samples turned down beforehand would change what that processing
+does. `setVolume(decibels)` sets the volume of the output the caller's session plays
+through: 0 is its loudest, above 0 is 0, below its range is its quietest, and NaN
+returns `kInvalid`. Only the session's owner may set it. The output keeps it across
+sessions until it is set again, and plays at 0 dB until it first is. Of the drivers,
+only IntelAudio lists such an output ([its volume](intelaudio/README.md#the-codec)).
+
 ## Errors and device lifetime
 
 Pool exhaustion, an already configured stream, wrong owner, invalid start/stop

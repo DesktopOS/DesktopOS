@@ -29,8 +29,9 @@ interface Audio {
   # returns kNotReady. Disconnection cancels the wait.
   masterVolume @7 (since :UInt32) -> (percent :Float64, muted :Bool, generation :UInt32);
   # Applies before final S16 saturation to samples mixed after this call, and unmutes. Already
-  # submitted output is unchanged. Saves system.audio one second after the last change. Finite
-  # values are clamped to 0..100; NaN and infinity return kInvalid.
+  # submitted output is unchanged, except on an output that takes the volume itself, where it
+  # applies at once (services/audio.md#master-volume). Saves system.audio one second after the
+  # last change. Finite values are clamped to 0..100; NaN and infinity return kInvalid.
   setMasterVolume @8 (percent :Float64) -> ();
   # Moves the current master percentage to the next multiple of 5 above or below it, within
   # 0..100, and unmutes. Applied atomically in service request order, with the same persistence and

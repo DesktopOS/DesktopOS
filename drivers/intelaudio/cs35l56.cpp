@@ -8,6 +8,7 @@
  **********************************************************/
 #include "cs35l56.h"
 
+#include <algorithm>
 #include <array>
 #include <base/log.h>
 #include <utility>
@@ -50,6 +51,11 @@ constexpr uint32_t kReadFlag = 0x80000000;
 constexpr size_t kChunk = 4096;
 // From the wake transactions to the control port taking commands, and from a reset to it.
 constexpr uint64_t kWakeHold = 1000, kPortReady = 2200, kResetToPortReady = 4700;
+
+// The firmware's user volume: quarter decibels, signed in ten bits from bit 6, as Linux's
+// MAIN_RENDER_USER_VOLUME control places them.
+constexpr int kQuietest = -400;
+uint32_t volumeWord(int quarters) { return (static_cast<uint32_t>(quarters) & 0x3ff) << 6; }
 
 void be32(uint8_t *out, uint32_t value) {
   for (int index = 0; index < 4; ++index)
@@ -142,8 +148,7 @@ base::Async<bool> Cs35l56::start() {
 }
 
 // The interrupts that default to unmasked masked, and registers the firmware may have changed set
-// back to their defaults: SoundWire routing nothing here uses, mute off and 0 dB, below the most
-// Linux allows.
+// back to their defaults: SoundWire routing nothing here uses, mute off and the volume set.
 base::Async<bool> Cs35l56::setRegisters() {
   co_await write(kIrqMask20, 0xffffffff);
   co_await write(kIrqMask1, co_await read(kIrqMask1) & ~(1u << 31));
@@ -155,7 +160,7 @@ base::Async<bool> Cs35l56::setRegisters() {
       {kSwireDp3Input + 12, 0x28},
       {kIrqMask18, 0x1f7df0ff},
       {kUserMute, 0},
-      {kUserVolume, 0},
+      {kUserVolume, volumeWord(volume_)},
       {kPosture, 0},
   }};
   for (auto [address, value] : defaults)
@@ -234,6 +239,9 @@ base::Async<bool> Cs35l56::wake() {
   if (reset) {
     co_await setRegisters();
     co_await setPort();
+  } else {
+    // Its registers were kept, and the volume may have changed meanwhile.
+    co_await write(kUserVolume, volumeWord(volume_));
   }
   if (!std::exchange(saidKept_, true))
     base::logInfo("The %s amplifier kept its firmware while it hibernated%s.", name_.c_str(),
@@ -350,5 +358,12 @@ base::Async<bool> Cs35l56::play() {
 base::Async<bool> Cs35l56::pause() {
   co_await mailbox(kPause);
   co_return co_await write(kAspEnables, 0);
+}
+
+base::Async<bool> Cs35l56::setVolume(int quarters) {
+  volume_ = std::clamp(quarters, kQuietest, 0);
+  if (hibernating_)
+    co_return true;
+  co_return co_await write(kUserVolume, volumeWord(volume_));
 }
 } // namespace desktop::intelaudio

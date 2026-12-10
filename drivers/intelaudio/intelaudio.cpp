@@ -26,6 +26,7 @@
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
+#include <cmath>
 #include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -740,6 +741,16 @@ struct BoundDevice {
     executor.spawn(sleepLinkWhenIdle(++linkGeneration));
   }
 
+  // The speakers' volume, which the amplifiers apply after the DSP, so the speakers' compressor
+  // sees what it was tuned for: in quarter decibels, from 0 down to their quietest.
+  base::Async<bool> setVolume(float decibels) {
+    auto quarters = static_cast<int>(std::lround(std::clamp(decibels, -100.0f, 0.0f) * 4));
+    for (auto &each : amplifiers)
+      if (each)
+        co_await each->setVolume(quarters);
+    co_return true;
+  }
+
   // The speaker chain powered for a stream: the SoundWire ports prepared, the codec's clocks and
   // serial port, the amplifiers playing, then the codec's own amplifiers.
   base::Async<bool> powerUp() {
@@ -1304,6 +1315,31 @@ public:
       context.fail(status);
     co_return;
   }
+  base::rpc::Handled setVolume(SetVolumeContext context) override {
+    auto decibels = context.params().getDecibels();
+    if (std::isnan(decibels)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    try {
+      co_await device_.setVolume(decibels);
+      context.reply();
+    } catch (const std::exception &error) {
+      base::logError("%s: the speakers' volume was not set: %s.", device_.name.c_str(),
+                     error.what());
+      context.fail(base::errorOf(error));
+    }
+    co_return;
+  }
   base::rpc::Handled outputs(OutputsContext context) override {
     auto since = context.params().getSince();
     if (since == device_.outputsGeneration) {
@@ -1328,6 +1364,7 @@ public:
       list[index].setName(output.name.c_str());
       list[index].setIdentity(output.identity.c_str());
       list[index].setKind(::AudioOutput::OutputKind::BUILT_IN);
+      list[index].setVolume(true);
     }
     context.results().setGeneration(device_.outputsGeneration);
     context.reply();

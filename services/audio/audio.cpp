@@ -80,7 +80,8 @@ class Stream;
 struct Device {
   struct Output {
     std::string identifier, name, identity;
-    bool display = false;
+    // Whether it is a display's, and whether it takes the master volume itself.
+    bool display = false, volume = false;
   };
   std::string name;
   std::unique_ptr<base::rpc::Client> transport;
@@ -158,6 +159,13 @@ private:
   // Stops the session's device and awaits every period it was given.
   base::Async<bool> endSession();
   base::Async<SystemCallError> enqueue();
+  // The master volume as the mix applies it: unity where the session's output takes the volume
+  // itself, which a period mixed at zero still silences.
+  uint32_t masterGain() const;
+  // Gives the session's output the master volume where it takes it, one call at a time, until it
+  // has the latest. An output that refuses it has the volume applied to the samples instead.
+  base::Async<bool> giveVolume();
+  base::Task followVolume();
   // Holds the machine awake while sound plays, as keeping_ says: takes a hold through `power.hold`,
   // swaps it for another when the reason changes, and closes it when nothing sounds. See
   // services/audio.md#keeping-the-machine-awake.
@@ -192,6 +200,12 @@ private:
   // The session: the device and output it plays through, its pool, and the periods it was given.
   std::shared_ptr<Device> playing_;
   std::string playingOutput_;
+  // Whether the session's output takes the master volume itself, the percentage it was last
+  // given, and whether a call giving it one is under way.
+  bool outputVolume_ = false;
+  double givenVolume_ = NAN;
+  bool givingVolume_ = false;
+  base::Waiters volumeGiven_{executor};
   std::deque<rpc::AudioOutput::SubmitSend> pending_;
   base::Pageset outputPages_;
   base::Vmar outputMapping_;
@@ -609,6 +623,9 @@ void Audio::advance() {
     caller->stream->volumeChanged.notify();
   }
   showVolume();
+  if (playing_ && outputVolume_ && !givingVolume_) {
+    executor.spawn(followVolume());
+  }
 }
 void Audio::showVolume() {
   // Shown once the service runs, whether or not there is an output device. Muting keeps the
@@ -856,9 +873,9 @@ base::Task Audio::followOutputs(std::shared_ptr<Device> device) {
     since = answered.results().getGeneration();
     device->outputs.clear();
     for (auto output : answered.results().getOutputs()) {
-      device->outputs.push_back({output.getIdentifier().cStr(), output.getName().cStr(),
-                                 output.getIdentity().cStr(),
-                                 output.getKind() == ::AudioOutput::OutputKind::DISPLAY});
+      device->outputs.push_back(
+          {output.getIdentifier().cStr(), output.getName().cStr(), output.getIdentity().cStr(),
+           output.getKind() == ::AudioOutput::OutputKind::DISPLAY, output.getVolume()});
     }
     device->listed = true;
     outputsChanged();
@@ -961,8 +978,53 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   playingOutput_ = target.identifier;
   base::logInfo("Playing through %s (%s on %s) at %u Hz.", target.label.c_str(),
                 target.identifier.c_str(), device->name.c_str(), selected);
+  // An output that takes the volume itself has it before it starts, after any call to the last
+  // session's output has returned.
+  auto listed = std::find_if(device->outputs.begin(), device->outputs.end(), [&](const auto &each) {
+    return each.identifier == target.identifier;
+  });
+  outputVolume_ = listed != device->outputs.end() && listed->volume;
+  givenVolume_ = NAN;
+  while (givingVolume_) {
+    co_await volumeGiven_;
+  }
+  co_await giveVolume();
   co_return SystemCallError::kSuccess;
 }
+uint32_t Audio::masterGain() const {
+  if (muted || !(volume > 0)) {
+    return 0;
+  }
+  return outputVolume_ ? 65536 : gainOf(volume);
+}
+base::Async<bool> Audio::giveVolume() {
+  if (givingVolume_) {
+    co_return true;
+  }
+  givingVolume_ = true;
+  // Zero mixes silence, so the output keeps the volume it had.
+  while (playing_ && outputVolume_ && volume > 0 && volume != givenVolume_) {
+    auto device = playing_;
+    auto percent = volume;
+    auto request = device->client->setVolumeRequest();
+    request.setDecibels(static_cast<float>(decibelsOf(percent)));
+    auto given = co_await request.send();
+    if (device != playing_) {
+      continue;
+    }
+    if (!given.ok()) {
+      base::logWarning("%s did not take the volume (%ld); it is applied to the samples instead.",
+                       device->name.c_str(), static_cast<long>(given.status()));
+      outputVolume_ = false;
+      break;
+    }
+    givenVolume_ = percent;
+  }
+  givingVolume_ = false;
+  volumeGiven_.notify();
+  co_return true;
+}
+base::Task Audio::followVolume() { co_await giveVolume(); }
 base::Async<SystemCallError> Audio::enqueue() {
   auto &output = *playing_->client;
   auto acquired = co_await output.acquireRequest().send();
@@ -989,8 +1051,8 @@ base::Async<SystemCallError> Audio::enqueue() {
     }
     sources[count++] = stream.source.get();
   }
-  auto audible = render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
-                        muted ? 0 : gainOf(volume));
+  auto audible =
+      render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, masterGain());
   // Who sounded, for the hold on the machine; a silent period, as a muted one is, names nobody.
   sounding_.clear();
   if (audible) {

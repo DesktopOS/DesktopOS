@@ -38,6 +38,11 @@ public:
   base::Async<bool> play();
   base::Async<bool> pause();
 
+  // Its volume, in quarter decibels from -400 (-100 dB) to 0, which its firmware applies to what
+  // it plays and to what it sends back to the codec's amplifiers. Kept while it hibernates, and set
+  // as it wakes.
+  base::Async<bool> setVolume(int quarters);
+
   // Lets the amplifier hibernate once its firmware has gone idle, as Linux's runtime suspend does.
   // Nothing may reach it after this but wake.
   base::Async<bool> hibernate();
@@ -70,6 +75,7 @@ private:
   std::string name_;
   uint64_t uid_ = 0;
   uint32_t protection_ = 0, version_ = 0;
+  int volume_ = 0;
   bool secured_ = false, hibernating_ = false, saidKept_ = false;
 };
 } // namespace desktop::intelaudio

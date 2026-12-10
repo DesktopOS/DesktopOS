@@ -92,8 +92,8 @@ constexpr SoundWire::Register kRevisionPatch[] = {
 
 // The speaker path, as the XPS 13's firmware and Linux leave it: 48 kHz throughout; the ASP
 // clocked by the codec, 16-bit slots of two channels; the bus's data port 6 channels into
-// the ASP's two outputs and the codec's two amplifiers, whose volume is 0 dB, the limit Linux's
-// sof_sdw keeps them to.
+// the ASP's two outputs, and the codec's two amplifiers playing the ASP's two inputs, which the
+// amplifiers send back, at 0 dB, the limit Linux's sof_sdw keeps them to.
 constexpr SoundWire::Register kSpeakerPath[] = {
     {kSampleRate1, 3},
     {kSampleRate1 + 4, 3},

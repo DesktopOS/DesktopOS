@@ -6,8 +6,8 @@ its audio DSP, a Cirrus Logic CS42L43 codec on SoundWire link 2, and two Cirrus 
 CS35L56 amplifiers on the codec's SPI controller. It publishes `audio-output` and implements
 [AudioOutput](../audio.capnp) under the [PCM playback contract](../audio.md#shared-pcm-buffers):
 stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. Its one
-[output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, and
-has an identity naming the controller.
+[output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, has
+an identity naming the controller, and takes its volume itself ([Volume](#the-codec)).
 
 The laptop has played through all of this on 2026-12-06: the DSP booted from its files, the
 bus and its clock stop, the codec, the amplifiers' download and hibernation, and playing
@@ -215,9 +215,19 @@ the right on the controller's own chip select. Each transfer goes 16 bytes at a 
 through the controller's data registers.
 
 **Volume.** The codec's two amplifiers run at 0 dB (`0x80`), the limit Linux's machine
-driver puts on them ("Setting CS42L43 Speaker volume limit to 128"), and the CS35L56s at
-their 0 dB, below the +12 dB Linux allows. Neither changes: the
-[Audio service](../../services/audio.md) attenuates.
+driver puts on them ("Setting CS42L43 Speaker volume limit to 128"). The CS35L56s take the
+[master volume](../../services/audio.md#master-volume): `speakers` lists that it takes one,
+and `setVolume` sets both amplifiers' user volume, from 0 dB, the top of Linux's control for
+it, down to −100 dB in quarter decibels. An amplifier takes a volume set while it hibernates
+as it wakes. Linux's UCM for this laptop turns the speakers down with the same control and
+leaves the codec's amplifiers at 0 dB, which play what the CS35L56s send back; that the
+volume reaches them too is *inferred* from that, and untried on the laptop.
+
+The volume is applied after the DSP because the speakers' path ends in a dynamic range
+compressor, which the topology sets to start at −30 dB, compress 10:1 above −10 dB, and add
+13.7 dB to everything. Samples turned down before the DSP fall below where it compresses
+and come out 13.7 dB louder, while full-scale samples come out about 4 dB down, so a volume
+applied to them spans about 18 dB less than it says.
 
 ## The amplifiers
 

@@ -27,6 +27,11 @@ interface AudioOutput {
   # 1, move whenever the list changes, and 0 reads now; a matching generation waits for a change.
   # One wait per connection; a second returns kNotReady. Disconnecting cancels the wait.
   outputs @7 (since :UInt32) -> (outputs :List(Output), generation :UInt32);
+  # The volume of the output the caller's session plays through, for an output whose `volume` is
+  # true: decibels below its loudest, which is 0, applied after the device's own processing. Above 0
+  # is 0, and below the output's range its quietest; NaN returns kInvalid. The output keeps it
+  # across sessions until it is set again, and plays at 0 dB until it first is.
+  setVolume @8 (decibels :Float32) -> ();
 
   struct Output {
     # Names the output to configure while the device is bound.
@@ -37,6 +42,9 @@ interface AudioOutput {
     # wherever it is connected, and a device's own output names the device.
     identity @2 :Text;
     kind @3 :OutputKind;
+    # Whether it takes its volume through setVolume, after the device's own processing, which
+    # samples turned down before it would change: a compressor raises quiet input.
+    volume @4 :Bool;
   }
 
   enum OutputKind {
