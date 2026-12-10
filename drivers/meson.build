@@ -48,7 +48,14 @@ program_sources += {
   # A bus for its named ports, each published for the driver of what is on it.
   'VirtioConsole': files('virtioconsole/virtioconsole.cpp'),
   # Class drivers for HID devices any transport publishes; see drivers/i2c.md#hid-devices.
-  'HidTouchpad': files('hidtouchpad/hidtouchpad.cpp', 'hid/report.cpp', 'hid/touchpad.cpp'),
+  # hid/contactdevice.cpp reads a touchpad's or a touchscreen's function for the first two.
+  'HidTouchpad': files('hidtouchpad/hidtouchpad.cpp', 'hid/report.cpp', 'hid/contacts.cpp', 'hid/contactdevice.cpp'),
+  'HidTouchscreen': files(
+    'hidtouchscreen/hidtouchscreen.cpp',
+    'hid/report.cpp',
+    'hid/contacts.cpp',
+    'hid/contactdevice.cpp',
+  ),
   'HidPointer': files('hidpointer/hidpointer.cpp', 'hid/report.cpp', 'hid/pointer.cpp'),
   'HidKeyboard': files('hidkeyboard/hidkeyboard.cpp', 'hid/report.cpp', 'hid/keyboard.cpp'),
 }
@@ -299,6 +306,7 @@ capnp_schemas += {
   'keyboard': 'drivers/keyboard.capnp',
   'pointer': 'drivers/pointer.capnp',
   'touchpad': 'drivers/touchpad.capnp',
+  'touchscreen': 'drivers/touchscreen.capnp',
   'ps2': 'drivers/ps2.capnp',
   'sensors': 'drivers/sensors.capnp',
   'serial': 'drivers/serial.capnp',
@@ -330,6 +338,7 @@ program_schemas += {
   'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
   'VirtioConsole': ['device', 'serial', 'service_registry', 'logger'],
   'HidTouchpad': ['device', 'hid', 'touchpad', 'service_registry', 'logger'],
+  'HidTouchscreen': ['device', 'hid', 'touchpad', 'touchscreen', 'service_registry', 'logger'],
   'HidPointer': ['device', 'hid', 'pointer', 'service_registry', 'logger'],
   'HidKeyboard': ['device', 'hid', 'keyboard', 'service_registry', 'logger'],
 }
@@ -356,6 +365,7 @@ service_programs += [
   'VirtioPointer',
   'VirtioConsole',
   'HidTouchpad',
+  'HidTouchscreen',
   'HidPointer',
   'HidKeyboard',
 ]
@@ -382,18 +392,19 @@ package_manifests += files(
   'virtiopointer/virtiopointer.json',
   'virtioconsole/virtioconsole.json',
   'hidtouchpad/hidtouchpad.json',
+  'hidtouchscreen/hidtouchscreen.json',
   'hidpointer/hidpointer.json',
   'hidkeyboard/hidkeyboard.json',
 )
 
-# Report descriptors and touchpad, pointer and keyboard reports are pure layout, tested on the build
-# machine against what real and emulated devices sent.
+# Report descriptors and touchpad, touchscreen, pointer and keyboard reports are pure layout, tested
+# on the build machine against what real and emulated devices sent.
 hid_test = executable(
   'hid-test',
   files(
     'hid/hid_test.cpp',
     'hid/report.cpp',
-    'hid/touchpad.cpp',
+    'hid/contacts.cpp',
     'hid/pointer.cpp',
     'hid/keyboard.cpp',
   ),

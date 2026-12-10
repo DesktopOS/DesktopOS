@@ -1,0 +1,8 @@
+{
+  "program": "HidTouchscreen",
+  "services": ["driver.hid-touchscreen"],
+  "devices": ["hid-collection:000d:0004"],
+  "class": "touchscreen",
+  "dma": 0,
+  "priority": "high"
+}

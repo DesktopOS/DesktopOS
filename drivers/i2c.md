@@ -9,8 +9,8 @@ ACPI namespace ─i2cDevices─> AmdMp2 or LpssI2c ─I2cDevice─> I2cHid <─G
                                (I2C bus)                  (HID transport)
 PCI 1022:15e6 (MP2 mailbox) ──┘     │                         │ HidDevice
 PCI 8086:4d51 (LPSS I2C) ───────────┘                         v
-                                              HidTouchpad (touch pad collection)
-                                                               │ Touchpad
+                              HidTouchpad (touch pad) or HidTouchscreen (touch screen)
+                                                               │ Touchpad or Touchscreen
                                                                v
                                                           compositor
 ```
@@ -115,8 +115,11 @@ polled every 250 µs instead, and the log says which.
 On the Dell XPS 13 DX13260 the touchpad is on `\_SB_.PC00.I2C5`, PCI 00:19.1 (`8086:4d51`),
 whose INTB the `_PRT` routes to line 21: `\_SB_.PC00.I2C5.TPD0` (`GXTP7863`, compatible
 `PNP0C50`), a Goodix pad at 0x2c, 400 kHz, its interrupt pin 18 of `\_SB.GPI1`,
-level-triggered and active low. The touchscreen is on `\_SB_.PC00.I2C4`, 00:19.0. Linux's
-reads of the pad's descriptor and reports use the repeated start.
+level-triggered and active low. The touchscreen is on `\_SB_.PC00.I2C4`, 00:19.0 (`8086:4d50`):
+`\_SB_.PC00.I2C4.TPL1` (`LXT2021`, compatible `PNP0C50`) at 400 kHz, its interrupt pin 44 of the
+same controller, `GPP_E_18`, configured as the touchpad's is. Firmware picks TPL1's `_HID` from a
+variable (`TLTP`) among `LXT2021`, `LXST2023` and `LXST2024`; I2cHid binds each by `PNP0C50`.
+Linux's reads of the pad's descriptor and reports use the repeated start.
 
 ## HID over I2C
 
@@ -255,6 +258,8 @@ transports:
 
 - [HidTouchpad](hidtouchpad/hidtouchpad.cpp), a Windows Precision Touchpad
   (`hid-collection:000d:0005`); see [Touchpads](#touchpads).
+- [HidTouchscreen](hidtouchscreen/hidtouchscreen.cpp), a touchscreen
+  (`hid-collection:000d:0004`); see [Touchscreens](#touchscreens).
 - [HidPointer](hidpointer/hidpointer.cpp), a mouse or other pointer (`0001:0002` and
   `0001:0001`). It reads the report carrying X and Y in that collection, with its buttons, wheel
   and horizontal wheel (AC Pan), and is absolute when its X field is, answering `Pointer.describe`
@@ -273,9 +278,10 @@ in it, so both pointer drivers of a device with two mouse collections would read
 
 The transports and class drivers share [report.cpp](hid/report.cpp), which parses input, output
 and feature fields, every collection with its parent, and each field's collection, physical extent
-and unit, and the decoders beside it for touchpads, pointers and keyboards. They are tested on
-the build machine (`meson test "HID reports"`) against the EliteBook's and the XPS 13's touchpads'
-descriptors and reports, a Logitech MX Master 3S's, and descriptors written out by hand.
+and unit, and the decoders beside it for touchpads and touchscreens, pointers and keyboards. They
+are tested on the build machine (`meson test "HID reports"`) against the EliteBook's and the XPS
+13's touchpads' descriptors and reports, the XPS 13's touchscreen's descriptor, a Logitech MX
+Master 3S's, and descriptors written out by hand.
 
 A variable item whose report count runs past its usages repeats the last usage, as the
 specification says, and those slots become one field holding that many values rather than a
@@ -323,11 +329,12 @@ sees.
 
 [HidTouchpad](hidtouchpad/hidtouchpad.cpp) claims `hid-collection:000d:0005`, a Windows
 Precision Touchpad, and publishes the class `touchpad` ([touchpad.capnp](touchpad.capnp)).
-[touchpad.cpp](hid/touchpad.cpp) finds the layout: the input report carrying the touch pad
+[contacts.cpp](hid/contacts.cpp) finds the layout: the input report carrying the touch pad
 collection's finger slots, each a logical collection with a tip switch, confidence,
 contact identifier and position, then the contact count, scan time and button. It also finds
 the Input Mode and Selective Reporting features, which may be anywhere in the descriptor, and
-the contact count maximum and pad type.
+the contact count maximum and pad type. [contactdevice.cpp](hid/contactdevice.cpp) reads the
+function into frames, for this driver and for [HidTouchscreen](#touchscreens).
 
 At bind, and again after waking, the driver reads the capabilities feature, then sets Input
 Mode to 3 so the device reports contacts rather than mouse motion, and sets Selective
@@ -351,6 +358,21 @@ five contacts, and a clickpad.
 
 The compositor interprets contacts as pointer input and workspace swipes; see
 [Input devices](../services/windows.md#input-devices) for gesture behavior and settings.
+
+## Touchscreens
+
+[HidTouchscreen](hidtouchscreen/hidtouchscreen.cpp) claims `hid-collection:000d:0004`, a touch
+screen, and publishes the class `touchscreen` ([touchscreen.capnp](touchscreen.capnp)). A touch
+screen's contacts are laid out as a touchpad's are, in finger collections under its application
+collection, without the button, and with confidence optional: a contact without it is a finger. At
+bind, and again after waking, the driver reads the contact count maximum and sets Input Mode to 2,
+"multiple input", where the device has one, as Linux's hid-multitouch does. It reports frames as
+HidTouchpad does, and a touch must not wake the machine.
+
+`describe` gives the surface in device units, which span the display it covers, and micrometers.
+The XPS 13's (`29bd:3102`) is 32768 × 32768 units over 288 × 180 mm, ten contacts, with no Input
+Mode and no confidence. Which display a touchscreen covers, and what its touches do, are the
+compositor's; see [Touchscreens](../services/windows.md#touchscreens).
 
 ## Plan (proposal)
 

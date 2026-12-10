@@ -6,24 +6,17 @@
  *   HID touchpad driver
  *   Desktop Drivers
  **********************************************************/
-#include "../hid/report.h"
-#include "../hid/touchpad.h"
+#include "../hid/contactdevice.h"
 
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
-#include <base/rpc/client.h>
 #include <base/rpc/server.h>
-#include <base/system/time.h>
-#include <base/waiters.h>
 #include <cstdint>
-#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
-#include <hid.capnp.h>
-#include <hid.rpc.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -36,108 +29,21 @@
 // and turns its reports into frames of contacts for the compositor. See drivers/i2c.md.
 namespace desktop::hid_touchpad {
 namespace {
-constexpr size_t kBufferedFrames = 512;
 constexpr uint32_t kReadBatch = 64;
-constexpr uint32_t kReportBatch = 64;
-
-uint64_t now() {
-  uint64_t nanoseconds = 0;
-  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
-  return nanoseconds / 1000;
-}
 } // namespace
 
 struct BoundDevice {
   BoundDevice(base::Executor &executor, std::string name, base::Channel channel)
-      : name(std::move(name)),
-        transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId), hid(this->transport),
-        ready(executor) {
-    this->transport.start();
-  }
+      : contacts(executor, std::move(name), std::move(channel)) {}
 
-  std::string name;
-  base::rpc::Client transport;
-  rpc::HidDevice::Client hid;
-
-  hid::ReportMap reports;
-  hid::TouchpadLayout layout;
-  bool online = false;
-
-  std::deque<hid::TouchpadFrame> frames;
-
-  // When each frame's last report arrived, in the same order.
-  std::deque<uint64_t> arrivals;
-
-  // Reads waiting for a frame, woken when one is queued and when the device goes.
-  base::Waiters ready;
-
+  hid::ContactDevice contacts;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Touchpad::Server>> callers;
-
-  void signal() { ready.notify(); }
 };
-
-namespace {
-// Reads reports from the transport until it goes away, gathering them into frames.
-base::Task pump(BoundDevice &device) {
-  hid::TouchpadFrames assembler(device.layout.scanTimeUnit());
-  auto identified = device.reports.identified();
-
-  while (device.online) {
-    auto request = device.hid.readRequest();
-    request.setCount(kReportBatch);
-    auto received = co_await request.send();
-    if (!received.ok()) {
-      base::logWarning("Reading %s stopped with %ld.", device.name.c_str(),
-                       static_cast<long>(received.status()));
-      break;
-    }
-
-    auto before = device.frames.size();
-    for (auto incoming : received.results().getReports()) {
-      auto bytes = incoming.getData();
-      auto arrived = incoming.getTime() ? incoming.getTime() : now();
-      const auto *body = bytes.begin();
-      auto length = bytes.size();
-      if (identified) {
-        if (!length || (body[0] != device.layout.reportId())) {
-          continue;
-        }
-        ++body;
-        --length;
-      }
-
-      hid::TouchpadReport report;
-      if (!device.layout.decode(body, length, report)) {
-        continue;
-      }
-
-      auto frame = assembler.add(report, arrived);
-      if (!frame) {
-        continue;
-      }
-
-      if (device.frames.size() == kBufferedFrames) {
-        device.frames.pop_front();
-        device.arrivals.pop_front();
-      }
-      device.frames.push_back(std::move(*frame));
-      device.arrivals.push_back(arrived);
-    }
-
-    if (device.frames.size() != before) {
-      device.signal();
-    }
-  }
-
-  device.online = false;
-  device.signal();
-}
-} // namespace
 
 class TouchpadService : public rpc::Touchpad::Service {
 public:
-  explicit TouchpadService(BoundDevice &device) : device_(device) {}
+  explicit TouchpadService(hid::ContactDevice &device) : device_(device) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
     const auto &surface = device_.layout.surface();
@@ -182,8 +88,7 @@ public:
         contacts[j].setTouching(contact.touching);
         contacts[j].setFinger(contact.finger);
       }
-      device_.frames.pop_front();
-      device_.arrivals.pop_front();
+      device_.pop();
     }
 
     context.reply();
@@ -191,44 +96,16 @@ public:
   }
 
 private:
-  BoundDevice &device_;
+  hid::ContactDevice &device_;
 };
-
-base::Async<bool> setFeature(BoundDevice &device, uint8_t report, std::vector<uint8_t> body,
-                             const char *what) {
-  auto request = device.hid.setFeatureRequest();
-  request.setReportId(report);
-  request.setReport(capnp::Data::Reader(body.data(), body.size()));
-  auto answer = co_await request.send();
-  if (!answer.ok()) {
-    base::logError("%s did not accept the touchpad %s.", device.name.c_str(), what);
-  }
-  co_return answer.ok();
-}
-
-// Without Input Mode a Precision Touchpad reports through its mouse collection, as relative motion,
-// and Selective Reporting has it report the surface's contacts and the button, which it may
-// otherwise leave off. It forgets both with its power, so they are set again after waking.
-base::Async<bool> selectModes(BoundDevice &device) {
-  auto sent = true;
-  if (auto mode = device.layout.inputModeReport()) {
-    sent = co_await setFeature(device, *mode, device.layout.inputModeBody(), "input mode");
-  }
-  if (auto selective = device.layout.selectiveReportingReport()) {
-    sent = co_await setFeature(device, *selective, device.layout.selectiveReportingBody(),
-                               "selective reporting") &&
-           sent;
-  }
-  co_return sent;
-}
 
 class TouchpadDeviceServer : public rpc::DeviceProvider::Service {
 public:
   TouchpadDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(device) {}
+      : executor_(executor), device_(device), service_(device.contacts) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    if (!device_.online) {
+    if (!device_.contacts.online) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -242,14 +119,12 @@ public:
   }
 
   base::rpc::Handled detach(DetachContext context) override {
-    device_.online = false;
-    device_.signal();
+    device_.contacts.online = false;
+    device_.contacts.signal();
     context.reply();
     co_return;
   }
 
-  // The device holds nothing this driver needs back but its modes; its HID transport was resumed
-  // first.
   // As a mouse, a touchpad must not wake the machine; see HidPointer.
   base::rpc::Handled suspend(SuspendContext context) override {
     context.results().setWake(::Wake::NEVER);
@@ -257,9 +132,11 @@ public:
     co_return;
   }
 
+  // The device holds nothing this driver needs back but its modes; its HID transport was resumed
+  // first.
   base::rpc::Handled resume(ResumeContext context) override {
-    if (device_.online) {
-      (void)co_await selectModes(device_);
+    if (device_.contacts.online) {
+      (void)co_await hid::selectModes(device_.contacts, hid::kInputModeTouchpad);
     }
     context.reply();
     co_return;
@@ -287,35 +164,17 @@ public:
 
     auto device =
         std::make_unique<BoundDevice>(executor_, name, context.paramHandles.transport.take());
-
-    auto described = co_await device->hid.describeRequest().send();
-    if (!described.ok()) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
-    }
-
-    auto bytes = described.results().getReportDescriptor();
-    if (!device->reports.parse(bytes.begin(), bytes.size()) ||
-        !device->layout.describe(device->reports)) {
+    auto &contacts = device->contacts;
+    if (!(co_await hid::describeContacts(contacts, hid::kUsageTouchPad))) {
       base::logDebug("Declining %s: no Precision Touchpad layout.", name.c_str());
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    if (auto capabilities = device->layout.capabilitiesReport()) {
-      auto request = device->hid.getFeatureRequest();
-      request.setReportId(*capabilities);
-      auto answer = co_await request.send();
-      if (answer.ok()) {
-        auto body = answer.results().getReport();
-        device->layout.readCapabilities(body.begin(), body.size());
-      }
-    }
+    (void)co_await hid::selectModes(contacts, hid::kInputModeTouchpad);
 
-    (void)co_await selectModes(*device);
-
-    device->online = true;
-    executor_.spawn(pump(*device));
+    contacts.online = true;
+    executor_.spawn(hid::pumpContacts(contacts));
 
     auto pair = base::Channel::create();
     servers_.push_back(std::make_unique<TouchpadDeviceServer>(executor_, *device));
@@ -323,7 +182,7 @@ public:
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    const auto &surface = device->layout.surface();
+    const auto &surface = contacts.layout.surface();
     base::logInfo("Took %s: touchpad, %ux%u over %u.%01ux%u.%01u mm, %u contacts%s.", name.c_str(),
                   surface.width, surface.height, surface.widthMicrometers / 1000,
                   (surface.widthMicrometers / 100) % 10, surface.heightMicrometers / 1000,

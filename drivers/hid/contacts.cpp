@@ -3,10 +3,10 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   HID touchpad reports
+ *   HID touchpad and touchscreen reports
  *   Desktop Drivers
  **********************************************************/
-#include "touchpad.h"
+#include "contacts.h"
 
 #include <algorithm>
 #include <cmath>
@@ -75,12 +75,12 @@ void setField(const Field &field, int32_t value, std::vector<uint8_t> &body) {
 }
 } // namespace
 
-bool TouchpadLayout::describe(const ReportMap &reports) {
+bool ContactLayout::describe(const ReportMap &reports, uint16_t usage) {
   const auto &collections = reports.collections();
   auto application = kNoCollection;
   for (uint16_t i = 0; i < collections.size(); ++i) {
     if ((collections[i].parent == kNoCollection) && (collections[i].usagePage == kPageDigitizer) &&
-        (collections[i].usage == kUsageTouchPad)) {
+        (collections[i].usage == usage)) {
       application = i;
       break;
     }
@@ -236,7 +236,7 @@ bool TouchpadLayout::describe(const ReportMap &reports) {
   return true;
 }
 
-std::optional<uint8_t> TouchpadLayout::selectiveReportingReport() const {
+std::optional<uint8_t> ContactLayout::selectiveReportingReport() const {
   if (hasSurfaceSwitch_) {
     return surfaceSwitch_.reportId;
   }
@@ -246,7 +246,7 @@ std::optional<uint8_t> TouchpadLayout::selectiveReportingReport() const {
   return std::nullopt;
 }
 
-std::vector<uint8_t> TouchpadLayout::selectiveReportingBody() const {
+std::vector<uint8_t> ContactLayout::selectiveReportingBody() const {
   std::vector<uint8_t> body(selectiveReportingLength_, 0);
   if (hasSurfaceSwitch_) {
     setField(surfaceSwitch_, 1, body);
@@ -257,20 +257,20 @@ std::vector<uint8_t> TouchpadLayout::selectiveReportingBody() const {
   return body;
 }
 
-std::optional<uint8_t> TouchpadLayout::inputModeReport() const {
+std::optional<uint8_t> ContactLayout::inputModeReport() const {
   if (!hasInputMode_) {
     return std::nullopt;
   }
   return inputMode_.reportId;
 }
 
-std::vector<uint8_t> TouchpadLayout::inputModeBody() const {
+std::vector<uint8_t> ContactLayout::inputModeBody(int32_t mode) const {
   std::vector<uint8_t> body(inputModeLength_, 0);
-  setField(inputMode_, kInputModeTouchpad, body);
+  setField(inputMode_, mode, body);
   return body;
 }
 
-std::optional<uint8_t> TouchpadLayout::capabilitiesReport() const {
+std::optional<uint8_t> ContactLayout::capabilitiesReport() const {
   if (hasCountMaximum_) {
     return countMaximum_.reportId;
   }
@@ -280,7 +280,7 @@ std::optional<uint8_t> TouchpadLayout::capabilitiesReport() const {
   return std::nullopt;
 }
 
-void TouchpadLayout::readCapabilities(const uint8_t *body, size_t length) {
+void ContactLayout::readCapabilities(const uint8_t *body, size_t length) {
   if (hasCountMaximum_ && (countMaximum_.reportId == *capabilitiesReport())) {
     auto most = fieldValue(countMaximum_, body, length);
     if (most > 0) {
@@ -293,7 +293,7 @@ void TouchpadLayout::readCapabilities(const uint8_t *body, size_t length) {
   }
 }
 
-bool TouchpadLayout::decode(const uint8_t *body, size_t length, TouchpadReport &into) const {
+bool ContactLayout::decode(const uint8_t *body, size_t length, ContactReport &into) const {
   if (length < reportLength_) {
     return false;
   }
@@ -302,7 +302,7 @@ bool TouchpadLayout::decode(const uint8_t *body, size_t length, TouchpadReport &
   into.contacts.reserve(slots_.size());
   for (size_t i = 0; i < slots_.size(); ++i) {
     const auto &slot = slots_[i];
-    TouchpadContact contact;
+    Contact contact;
     contact.touching = fieldValue(slot.tip, body, length) != 0;
     contact.finger = !slot.hasConfidence || (fieldValue(slot.confidence, body, length) != 0);
     contact.identifier = slot.hasIdentifier
@@ -325,7 +325,7 @@ bool TouchpadLayout::decode(const uint8_t *body, size_t length, TouchpadReport &
   return true;
 }
 
-std::optional<TouchpadFrame> TouchpadFrames::add(const TouchpadReport &report, uint64_t arrived) {
+std::optional<ContactFrame> ContactFrames::add(const ContactReport &report, uint64_t arrived) {
   // A report with a count starts a frame, and so does any report when none is being gathered. One
   // arriving with a count while another is still being gathered means a report was lost; the
   // partial frame is dropped rather than reported with contacts missing.

@@ -311,7 +311,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
-| HID touchpad | Nothing | Selects the touchpad input mode again |
+| HID touchpad and touchscreen | Nothing | Selects the input mode again |
 | AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
 | IntelGpu | To idle only, refusing a suspend to RAM: darkens the panel as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights the panel again with the whole frame, or the buffer held, unless it was blanked; see [intelgpu/README.md](intelgpu/README.md#suspending) |
 | Firmware framebuffer | Refuse | |
@@ -334,7 +334,7 @@ Wi-Fi back.
 ## Waking the machine
 
 A USB keyboard wakes a suspended machine, and so does plugging something into a USB
-port; a mouse or touchpad does not, whether moved or clicked. The laptop's PS/2
+port; a mouse, touchpad or touchscreen does not, whether moved, clicked or touched. The laptop's PS/2
 keyboard is left able to wake it, if its firmware does that. A USB device signals a remote wakeup for whatever it would report, and
 nothing in USB or HID lets the host choose which reports, so a mouse cannot be woken
 for clicks alone. Each answer to `DeviceProvider.suspend` says whether the device
@@ -342,7 +342,8 @@ should wake the machine, and the Device Manager passes the answers to the device
 which is asked after its children ([device.capnp](../services/devicemanager/device.capnp)):
 
 - HidKeyboard answers `wake`, unless its device's report descriptor has a mouse,
-  pointer or digitizer application as well. HidPointer and HidTouchpad answer `never`.
+  pointer or digitizer application as well. HidPointer, HidTouchpad and HidTouchscreen answer
+  `never`.
   So do Ps2Keyboard and Ps2Mouse.
 - UsbHid passes its one child's answer on.
 - xHCI arms each device with an interface that answered `wake` and none that answered
@@ -768,8 +769,8 @@ select the transport at bind time and otherwise share device logic.
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
 [GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp),
 [Wireless](wireless.capnp), [Bluetooth](bluetooth.capnp), [Audio output](audio.capnp),
-[Keyboard](keyboard.capnp), [Pointer](pointer.capnp), [Touchpad](touchpad.capnp) and
-[GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
+[Keyboard](keyboard.capnp), [Pointer](pointer.capnp), [Touchpad](touchpad.capnp),
+[Touchscreen](touchscreen.capnp) and [GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
 [HID](hid.capnp) and [serial ports](serial.capnp) are transports rather than classes: each is
 what one driver gives the driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
