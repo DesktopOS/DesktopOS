@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 
+#include "intel.h"
 #include "links.h"
 #include "pw_bluetooth/controller.h"
 #include "reassembler.h"
@@ -35,7 +36,7 @@ namespace desktop::bluetooth {
 // ACL data goes both ways on the bulk endpoints. It reads both IN endpoints from open for as long
 // as it lives, and like H4Controller outlives each Sapphire transport lent it.
 //
-// Before Sapphire, the Intel loader (intel.cpp) uses it directly: it sends commands, on the control
+// Before Sapphire, it is the Intel loader's link (intel.h): it sends commands on the control
 // endpoint or, as an Intel bootloader takes Secure Send, on the bulk endpoint, and takes events,
 // which a bootloader also sends on the bulk endpoint. Events arriving while no transport is lent
 // it are kept for the loader; ACL data is dropped. SCO, which needs isochronous transfers, is not
@@ -44,7 +45,7 @@ namespace desktop::bluetooth {
 // It lets Xhci suspend the controller once the bus has been quiet for a while (usb.capnp's
 // allowSuspend), by default only while the controller has no connection, which it counts from the
 // events passing through; the reads stay pending, and the controller's remote wakeup resumes it.
-class UsbController final : public pw::bluetooth::Controller {
+class UsbController final : public pw::bluetooth::Controller, public IntelLink {
 public:
   UsbController(base::Executor &executor, std::string name, base::Channel transport);
   ~UsbController() override;
@@ -56,7 +57,7 @@ public:
 
   uint16_t vendor() const { return vendor_; }
   uint16_t product() const { return product_; }
-  const std::string &name() const { return name_; }
+  const std::string &name() const override { return name_; }
   bool gone() const { return failed_; }
 
   // Sends a command, its opcode, length and parameters, as the control endpoint takes it. False if
@@ -68,11 +69,24 @@ public:
 
   // The next event kept for the loader, from either endpoint, or nothing once `limit` passes or the
   // device is gone.
-  base::Async<std::optional<std::vector<uint8_t>>> event(std::chrono::milliseconds limit);
+  base::Async<std::optional<std::vector<uint8_t>>> event(std::chrono::milliseconds limit) override;
 
   // Whether the bulk IN endpoint carries events rather than ACL data, as an Intel bootloader's
   // does.
   void setBulkEvents(bool events);
+
+  // IntelLink: a secure command goes on the bulk endpoint, the bootloader's events come on it while
+  // downloading, and Intel Reset is sent on the control endpoint, which the controller may reset
+  // before the transfer finishes.
+  base::Async<bool> send(std::vector<uint8_t> packet, bool secure) override {
+    co_return secure ? co_await bulkCommand(std::move(packet))
+                     : co_await command(std::move(packet));
+  }
+  void downloading(bool downloading) override { setBulkEvents(downloading); }
+  base::Async<bool> boot(std::vector<uint8_t> packet) override {
+    co_return co_await command(std::move(packet));
+  }
+  base::Async<bool> booted(bool) override { co_return true; }
 
   // Whether Xhci may suspend the controller while it has a connection, rather than only while it
   // has none (bluetooth.capnp's setSuspend).

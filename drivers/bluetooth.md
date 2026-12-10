@@ -32,24 +32,74 @@ FreeBSD's [iwmbtfw](https://github.com/freebsd/freebsd-src/tree/main/usr.sbin/bl
 | Boot | Starts in a bootloader (build 42 of week 52 2015) with secure boot and its OTP and API locks on. Firmware is loaded through Intel vendor commands, then the controller boots it and reports with a vendor event. Linux's download took 1.43 s and the boot 17 ms. The firmware keeps running across a reload of the driver: loading Linux's btusb again found it running and skipped the download |
 | Coexistence | Shares the antenna with Wi-Fi. iwm already sends the Wi-Fi firmware its Bluetooth coexistence configuration (`iwm_send_bt_init_conf`) |
 
-The Intel sequence, read from iwmbtfw and checked against BTstack's `chipset/intel` and the Linux
-trace:
+The Dell XPS 13 DX13260's, read from its Linux on 2026-11-29 ([Data from Linux](#data-from-linux)):
+
+| | |
+|---|---|
+| Device | PCI `8086:4d76` at `00:14.7`, Intel's BlazarIW: a Bluetooth 6.0 controller integrated in the chipset (CNVi type `0x901` step 1, with radio CNVr `0xa10` step 1), hardware variant `0x22`. A root complex integrated endpoint with a 16 KiB BAR 0, MSI-X with 32 vectors, function level reset, and `NoSoftRst+` |
+| Firmware | `intel/ibt-1190-01a1-iml.sfi`, an intermediate loader, then `intel/ibt-1190-01a1-pci.sfi`, the operational firmware the loader names, and its `.ddc` |
+| Boot | Starts in its ROM's bootloader, with secure boot on (ECDSA, secure boot engine type 1) and the API lock on. Linux sent the intermediate loader in 60 ms and it booted in 2 ms; the operational firmware took 0.56 s and booted in 39 ms. Reloading Linux's driver resets the controller to its ROM |
+| Machine | The firmware's `UefiCnvCommonDSBR` variable sets the drive strength of the controller's link to its radio, which Linux sent as enabled, value `0x0f`. No `BRDS` method, so Linux sent no SAR limits |
+
+## Intel firmware
+
+[intel.cpp](bluetooth/intel.cpp) loads an Intel controller's firmware through its transport
+before Sapphire starts, by one of two sequences, and
+[intel_firmware.h](bluetooth/intel_firmware.h) reads the files and the controller's answers apart
+from any transport, so that the `bluetooth transport` test checks them on the build machine. Each
+`.sfi` file is the signed header the bootloader checks and then the firmware as embedded commands,
+which go to the bootloader in Secure Send (`0xFC09`) fragments of at most 252 bytes, each a type
+and a run of whole commands a multiple of four bytes long, as Linux's btintel and Bumble's Intel
+driver split them. Both sequences end by sending the `.ddc` file's records, each with `0xFC8B`,
+and Intel Set Event Mask (`0xFC52`) with Linux's mask, `0x0c87`, so that the controller reports
+its fatal and system exceptions as vendor events, which the driver logs. When the loader finds
+operational firmware running, as a USB controller's is after a reload of the driver, it sends only
+the event mask, as Linux does. A controller whose firmware will not load is left alone.
+
+The 9260's sequence, read from iwmbtfw and checked against BTstack's `chipset/intel` and the Linux
+trace, for the controllers that answer Read Version in its older form, hardware variants `0x0b`,
+`0x0c` and `0x11` to `0x14`:
 
 1. Read Version (`0xFC05`) without parameters. Firmware variant `0x06` means the bootloader is
    running. `0x23` means operational firmware, and the download is skipped, as Linux skips it. The
-   operational firmware also answers Intel's newer TLV form of the command (parameter `0xff`), but
-   Linux uses the older form for this hardware variant, and so does the loader.
+   operational firmware also answers the TLV form below, but Linux uses the older form for this
+   hardware variant, and so does the loader.
 2. Read Boot Params (`0xFC0D`).
-3. Secure Send (`0xFC09`) the `.sfi` file's RSA header, and then its payload, in fragments of
-   whole embedded commands. While the bootloader runs, these go out on the bulk OUT endpoint and
-   events can come back on bulk IN.
+3. Secure Send the `.sfi` file's RSA header, and then its commands. While the bootloader runs,
+   these go out on the bulk OUT endpoint and events can come back on bulk IN.
 4. Wait for vendor event `0xFF` with sub-code `0x06`, which says the download finished.
-5. Intel Reset (`0xFC01`) with the boot address taken from the payload's Write Boot Params
-   command. It gets no Command Complete. Wait for vendor event `0xFF` with sub-code `0x02`, which
-   says the firmware booted.
-6. Read Version again, then send the `.ddc` records with `0xFC8B`.
-7. Intel Set Event Mask (`0xFC52`) with Linux's mask, `0x0c87`, so that the controller reports its
-   fatal and system exceptions as vendor events. The driver logs them.
+5. Intel Reset (`0xFC01`) with the boot address taken from the file's Write Boot Params command.
+   It gets no Command Complete. Wait for vendor event `0xFF` with sub-code `0x02`, which says the
+   firmware booted.
+6. Read Version again, then the `.ddc` records and the event mask.
+
+The sequence for the controllers integrated in Intel's chipsets from BlazarI on, hardware variants
+`0x1e` to `0x23`, read from Linux's btintel (`btintel_bootloader_setup_tlv`) and checked against
+the XPS 13's trace:
+
+1. Read Version with parameter `0xff`, which answers with type, length and value records: the
+   CNVi's and CNVr's types and steps, the hardware variant, the image running (bootloader,
+   intermediate loader or operational firmware), its secure boot engine and locks, and from the
+   intermediate loader on, a firmware ID.
+2. From the bootloader, Secure Send the intermediate loader, `ibt-<cnvi>-<cnvr>-iml.sfi`, where
+   each of `<cnvi>` and `<cnvr>` is a type and step as four hex digits with their bytes swapped.
+   The file has an RSA header and then an ECDSA one, and the bootloader takes the one its secure
+   boot engine checks, ECDSA for engine type 1 and RSA for 0, followed by the commands after both
+   headers. Wait for vendor event `0x06`, whose first byte is zero when the bootloader accepts the
+   file, then send Intel Reset with the file's boot address and wait for vendor event `0x02`.
+3. Read Version again. From the intermediate loader, set the drive strength of the controller's
+   link to its radio (`0xFC0A`) from the machine's `UefiCnvCommonDSBR` UEFI variable, or turn it
+   off where the machine has none, as Linux does for a BlazarI or BlazarIW of CNVi step 1 and for
+   later variants.
+4. Send and boot the operational firmware the loader's firmware ID names,
+   `ibt-<cnvi>-<cnvr>-<id>.sfi`, as in step 2.
+5. The `ibt-<cnvi>-<cnvr>-<id>.ddc` records, Read Version to check that the operational firmware
+   runs, and the event mask.
+
+Linux also loads Intel's unlocker first where a controller's API lock is on and the file exists,
+but linux-firmware has none, and the loader does not look for one. After the DDC, Linux reads the
+firmware's offload use cases and its sequencer's status, which the loader leaves out, and on a
+machine with a `BRDS` method sends its SAR limits, which this machine lacks.
 
 ## The mouse
 
@@ -255,14 +305,10 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
     ([Device removal and USB](README.md#device-removal-and-usb)).
     [reassembler.h](bluetooth/reassembler.h) joins events and ACL packets across the transfers
     that carry them.
-  - [intel.cpp](bluetooth/intel.cpp) loads Intel's firmware through the USB transport before
-    Sapphire starts, by the [sequence above](#the-hardware), since a bootloader answers Secure
-    Send on the bulk IN endpoint; until the firmware boots, the transport reads that endpoint as
-    events. It is written from FreeBSD's iwmbtfw, with
-    [intel_firmware.h](bluetooth/intel_firmware.h) splitting the `.sfi` file into Secure Send
-    fragments as Linux's btintel and Bumble's Intel driver do. When it finds the firmware already
-    running, as after a reload of the driver, it sends only the event mask, as Linux does. A
-    controller whose firmware will not load is left alone.
+  - [intel.cpp](bluetooth/intel.cpp) loads Intel's firmware through the transport before
+    Sapphire starts ([Intel firmware](#intel-firmware)). Each transport is its link
+    ([intel.h](bluetooth/intel.h)): the USB transport sends Secure Send on the bulk OUT endpoint,
+    and until the firmware boots reads bulk IN as events, as a bootloader answers there.
 - **One thread.** Sapphire is not thread-safe, so [dispatcher.cpp](bluetooth/dispatcher.cpp) runs
   its tasks on the driver's executor, the thread its RPC and transports run on, with one timer
   armed for the earliest. pw_async's task is the driver's own
@@ -729,7 +775,10 @@ transfers, which the transport's ACL reads were the first to use, and the firmwa
 [firmware/intel-bluetooth](../firmware/intel-bluetooth), which matches what Linux loads
 ([firmware/README.md](../firmware/README.md#intel-bluetooth)). The `bluetooth transport` test on
 the build machine checks packet reassembly, the connection counting that decides whether the
-controller may be suspended, and the Secure Send fragments the firmware becomes.
+controller may be suspended, reading Read Version's TLV form and the file names it gives, and the
+Secure Send fragments and DDC records the installed firmware becomes. Its plan of the XPS 13's
+firmware that Linux loaded, an older build than the one installed, matched the 233 and 3,470
+Secure Send commands in Linux's trace in type and length, one for one.
 
 On 2026-11-14 a production netboot with [kept logs](../services/output.md#kept-logs) and
 `bthci=1` showed:
@@ -793,7 +842,8 @@ phases need from a laptop's Linux:
   reconnecting, followed by the paired devices and report descriptors again.
 
 Two captures on 2026-11-13, kept outside the repository, gave [The hardware](#the-hardware) and
-[The mouse](#the-mouse). Two things they lack can be captured when a step needs them:
+[The mouse](#the-mouse), and two from the XPS 13 on 2026-11-29 its controller and a trace of its
+firmware loading from the ROM. Two things the HP's lack can be captured when a step needs them:
 
 - **A download from the bootloader.** Linux loads btusb at boot, before a trace can start, and a
   reload finds the firmware running. Booting Linux once with `modprobe.blacklist=btusb` leaves the

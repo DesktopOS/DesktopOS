@@ -127,6 +127,24 @@ gives the SHA-256 Arch's compressed copy had in the Linux capture
     fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077  ibt-18-16-1.ddc
     a0604a0685a322e0ab2c3bd019bf862498c7b2b440ca6f515e0c8d7f849ac517  ibt-18-16-1.sfi
 
+Firmware for the Bluetooth controller integrated in the Dell XPS 13 DX13260's chipset, Intel's
+BlazarIW (CNVi `0x901` step 1, CNVr `0xa10` step 1, hardware variant `0x22`), which the
+[Bluetooth driver](../drivers/bluetooth.md#intel-firmware) loads over PCIe:
+`ibt-1190-01a1-iml.sfi` is the intermediate loader the bootloader takes first,
+`ibt-1190-01a1-pci.sfi` the operational firmware the loader names, and `ibt-1190-01a1-pci.ddc` its
+device configuration. Both `.sfi` files are of week 44 2026, as their Write Boot Params commands
+say, and signed with both RSA and ECDSA headers.
+
+From the same repository, tag `20261124` (commit `c46910a4cbd8332ac45205424c5383dfbcb99ac5`),
+directory `intel/`, and the newest there on 2026-12-10. Under the same license. Linux on the
+laptop, in the 2026-11-29 capture, loaded older builds of both `.sfi` files, from commit
+`df9a23cc65d4`, and the same `.ddc`; the driver's plan of those older files matched the capture's
+Secure Send commands one for one, in type and length.
+
+    71b9b56bff7f11f10f5a001b7bf0c59348dc24ec4fe3fe4a13b3b34627e946a4  ibt-1190-01a1-iml.sfi
+    e0fb10fe29f60607d6507ced3f697492d9611f62c4765feaee59c4bd4101d3e7  ibt-1190-01a1-pci.ddc
+    a6c21255ae6386c144fee096eb8a61804be754ae93c2973ad52d5621fa638c4b  ibt-1190-01a1-pci.sfi
+
 ## cirrus
 
 Firmware for the two Cirrus Logic CS35L56 speaker amplifiers of the Dell XPS 13 DX13260 (PCI

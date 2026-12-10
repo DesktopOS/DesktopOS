@@ -419,7 +419,7 @@ so its layouts and sequences are taken from them, and none of their code. The ho
 
 | Phase | Work | Size |
 |---|---|---|
-| B1 | The Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC, tested on the build machine against the trace's fragments | S |
+| B1 | Built 2026-12-10, untried on the laptop: the Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC. On the build machine its plan of the firmware Linux loaded matches the trace's Secure Send fragments one for one ([Intel firmware](bluetooth.md#intel-firmware)) | S |
 | B2 | The PCIe transport | M-L |
 | B3 | Power and recovery: D3 instead of USB selective suspend, firmware reload after resume, recovery through ACPI `_RST`, which resets Wi-Fi too | M |
 

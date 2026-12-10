@@ -33,7 +33,8 @@ service_programs += ['Bluetooth']
 package_manifests += files('bluetooth.json')
 
 # What the USB transport and the Intel loader do that the build machine can check: packet
-# reassembly, connection counting, and the Secure Send fragments the installed firmware becomes.
+# reassembly, connection counting, Read Version's TLV form, and the Secure Send fragments and
+# device configuration records the installed firmware becomes.
 bluetooth_transport_test = executable(
   'bluetooth-transport-test',
   files('transport_test.cpp'),
@@ -43,5 +44,11 @@ bluetooth_transport_test = executable(
 test(
   'bluetooth transport',
   bluetooth_transport_test,
-  args: files('../../firmware/intel-bluetooth/ibt-18-16-1.sfi'),
+  args: files(
+    '../../firmware/intel-bluetooth/ibt-18-16-1.sfi',
+    '../../firmware/intel-bluetooth/ibt-18-16-1.ddc',
+    '../../firmware/intel-bluetooth/ibt-1190-01a1-iml.sfi',
+    '../../firmware/intel-bluetooth/ibt-1190-01a1-pci.sfi',
+    '../../firmware/intel-bluetooth/ibt-1190-01a1-pci.ddc',
+  ),
 )

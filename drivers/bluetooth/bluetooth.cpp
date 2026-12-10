@@ -290,10 +290,12 @@ struct Controller {
 
   // The link to the controller, kept for as long as the driver has the controller. Each time it is
   // brought up, Sapphire's transport, GATT and adapter are made afresh over it. A USB link is also
-  // reached as itself, which an Intel controller's loader and resume need.
+  // reached as itself, which resume needs, and an Intel controller's link as the one its firmware
+  // loader (intel.h) takes, with what the loader needs to know of the machine.
   std::unique_ptr<pw::bluetooth::Controller> link;
   UsbController *usb = nullptr;
-  bool intel = false;
+  IntelLink *intel = nullptr;
+  IntelSetup intelSetup;
   std::unique_ptr<bt::hci::Transport> hci;
   std::unique_ptr<bt::gatt::GATT> gatt;
   std::unique_ptr<bt::gap::Adapter> adapter;
@@ -872,7 +874,7 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
 // An Intel controller's firmware is loaded first, unless it already runs.
 base::Async<bool> bringUp(Controller &controller) {
   controller.failed = false;
-  if (controller.intel && !(co_await loadIntelFirmware(*controller.usb))) {
+  if (controller.intel && !(co_await loadIntelFirmware(*controller.intel, controller.intelSetup))) {
     base::logError("%s has no firmware running; it is left alone.", controller.name.c_str());
     controller.failed = true;
     co_return false;
@@ -1552,7 +1554,9 @@ public:
       base::logInfo("%s is USB Bluetooth controller %04x:%04x.", name.c_str(), link->vendor(),
                     link->product());
       controller->usb = link.get();
-      controller->intel = link->vendor() == kIntel;
+      if (link->vendor() == kIntel) {
+        controller->intel = link.get();
+      }
       controller->link = std::move(link);
     } else {
       controller->link = std::make_unique<H4Controller>(executor_, name, std::move(port));

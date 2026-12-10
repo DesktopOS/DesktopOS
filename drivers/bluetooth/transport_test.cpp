@@ -7,10 +7,11 @@
  *   Desktop Drivers
  **********************************************************/
 // What the USB transport and the Intel loader do that the build machine can check, since no
-// emulator offers a USB Bluetooth controller: reassembling packets from the pieces USB carries them
-// in, counting the connections that decide whether the controller may be suspended, and the Secure
-// Send fragments an Intel firmware file becomes. Given the path of an installed
-// .sfi file, also plans that. See drivers/bluetooth.md.
+// emulator offers a USB or PCIe Bluetooth controller: reassembling packets from the pieces USB
+// carries them in, counting the connections that decide whether the controller may be suspended,
+// the Secure Send fragments an Intel firmware file becomes, reading Read Version's TLV form and the
+// file names it gives. Given the paths of installed .sfi and .ddc files, also plans those. See
+// drivers/bluetooth.md.
 #include "intel_firmware.h"
 #include "links.h"
 #include "reassembler.h"
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -138,12 +140,139 @@ void testPlan() {
   check(!intel::plan(unsigned_), "a file without an RSA header is refused");
 }
 
-void testInstalled(const char *path) {
+// A file with both headers: the RSA one as testPlan makes it, then an ECDSA one, then commands.
+std::vector<uint8_t> bothHeaders() {
+  std::vector<uint8_t> file(intel::kRsaHeader + intel::kEcdsaHeader, 0xbb);
+  file[8] = 0x00;
+  file[9] = 0x00;
+  file[10] = 0x01;
+  file[11] = 0x00;
+  file[intel::kRsaHeader] = intel::kEcdsaHeaderType;
+  file[intel::kRsaHeader + 8] = 0x00;
+  file[intel::kRsaHeader + 9] = 0x00;
+  file[intel::kRsaHeader + 10] = 0x02;
+  file[intel::kRsaHeader + 11] = 0x00;
+  command(file, intel::kWriteBootParams, {0x00, 0x10, 0x20, 0x00, 7, 30, 25, 0, 0});
+  return file;
+}
+
+void testPlanBoth() {
+  auto file = bothHeaders();
+  auto ecdsa = intel::plan(file, intel::Signature::kEcdsaOfBoth);
+  check(ecdsa.has_value(), "a file with both headers is planned for ECDSA");
+  if (ecdsa) {
+    std::vector<intel::Fragment> expected{
+        {intel::kFragmentCss, 644, 128},
+        {intel::kFragmentPublicKey, 772, 96},
+        {intel::kFragmentSignature, 868, 96},
+        {intel::kFragmentData, 964, 12},
+    };
+    check(ecdsa->fragments == expected, "the ECDSA header, then the commands after both");
+    check((ecdsa->bootAddress == 0x00201000) && (ecdsa->build == 7) && (ecdsa->week == 30) &&
+              (ecdsa->year == 25),
+          "the boot address comes from the commands after both headers");
+  }
+
+  auto rsa = intel::plan(file, intel::Signature::kRsaOfBoth);
+  check(rsa.has_value(), "a file with both headers is planned for RSA");
+  if (rsa) {
+    std::vector<intel::Fragment> expected{
+        {intel::kFragmentCss, 0, 0x80},        {intel::kFragmentPublicKey, 0x80, 252},
+        {intel::kFragmentPublicKey, 0x17c, 4}, {intel::kFragmentSignature, 0x184, 252},
+        {intel::kFragmentSignature, 0x280, 4}, {intel::kFragmentData, 964, 12},
+    };
+    check(rsa->fragments == expected, "the RSA header, then the commands after both");
+  }
+
+  auto rsaOnly = std::vector<uint8_t>(file.begin(), file.begin() + intel::kRsaHeader);
+  command(rsaOnly, intel::kWriteBootParams, {0x00, 0x10, 0x20, 0x00, 7, 30, 25, 0, 0});
+  check(!intel::plan(rsaOnly, intel::Signature::kEcdsaOfBoth),
+        "a file with an RSA header alone is refused for ECDSA");
+  auto wrongVersion = file;
+  wrongVersion[intel::kRsaHeader + 10] = 0x01;
+  check(!intel::plan(wrongVersion, intel::Signature::kRsaOfBoth),
+        "a file whose second header is not ECDSA is refused");
+}
+
+void tlv(std::vector<uint8_t> &bytes, uint8_t type, std::vector<uint8_t> value) {
+  bytes.push_back(type);
+  bytes.push_back(static_cast<uint8_t>(value.size()));
+  bytes.insert(bytes.end(), value.begin(), value.end());
+}
+
+void testVersion() {
+  // A BlazarIW's bootloader, with a made-up device address and a type this does not read.
+  std::vector<uint8_t> bytes;
+  tlv(bytes, 0x10, {0x01, 0x09, 0x08, 0x01});
+  tlv(bytes, 0x11, {0x10, 0x2a, 0x00, 0x01});
+  tlv(bytes, 0x12, {0x00, 0x37, 0x22, 0x00});
+  tlv(bytes, 0x1c, {0x01});
+  tlv(bytes, 0x1d, {0x2d, 0x19});
+  tlv(bytes, 0x1e, {0x01});
+  tlv(bytes, 0x1f, {0x0a, 0x00, 0x00, 0x00});
+  tlv(bytes, 0x28, {0x01});
+  tlv(bytes, 0x2b, {0x01});
+  tlv(bytes, 0x2d, {0x03, 0x00, 0x00});
+  tlv(bytes, 0x2f, {0x01});
+  tlv(bytes, 0x30, {0x01, 0x02, 0x03, 0x04, 0x05, 0x06});
+  tlv(bytes, 0x99, {0xaa, 0xbb, 0xcc});
+  auto version = intel::parseVersion(bytes.data(), bytes.size());
+  check(version.has_value(), "a bootloader's version is read");
+  if (!version) {
+    return;
+  }
+  check((version->platform() == 0x37) && (version->variant() == 0x22),
+        "the platform and hardware variant come from the CNVi Bluetooth ID");
+  check((version->imageType == intel::kImageBootloader) && (version->sbeType == 1) &&
+            (version->apiLock == 1) && (version->minimumBuild == 3) &&
+            (version->buildNumber == 10) && (version->timestamp == 0x192d),
+        "the image, secure boot engine, locks and builds are read");
+  check(intel::packedTop(version->cnviTop) == 0x1190, "the CNVi type and step as named");
+  check(intel::firmwareName(*version, "sfi") == "ibt-1190-01a1-iml.sfi",
+        "a bootloader loads the intermediate loader");
+
+  // The intermediate loader names the operational firmware.
+  tlv(bytes, 0x50, {'p', 'c', 'i', 0, 0, 0, 0, 0});
+  version = intel::parseVersion(bytes.data(), bytes.size());
+  check(version && (version->firmwareId == "pci"), "the firmware ID ends at its first zero");
+  if (version) {
+    version->imageType = intel::kImageIntermediate;
+    check(intel::firmwareName(*version, "ddc") == "ibt-1190-01a1-pci.ddc",
+          "the intermediate loader names the firmware by its ID");
+    version->firmwareId.clear();
+    check(intel::firmwareName(*version, "sfi") == "ibt-1190-01a1.sfi",
+          "without an ID, the firmware is named by CNVi and CNVr alone");
+  }
+
+  auto truncated = bytes;
+  truncated.pop_back();
+  check(!intel::parseVersion(truncated.data(), truncated.size()),
+        "a value running past the end is refused");
+  std::vector<uint8_t> short_;
+  tlv(short_, 0x12, {0x00, 0x37});
+  check(!intel::parseVersion(short_.data(), short_.size()),
+        "a value shorter than its type needs is refused");
+}
+
+void testRecords() {
+  std::vector<uint8_t> ddc{0x03, 0x28, 0x01, 0x18, 0x04, 0x29, 0x01, 0x03, 0x00};
+  auto found = intel::records(ddc);
+  check(found && (found->size() == 2) && ((*found)[1].offset == 4) && ((*found)[1].length == 5),
+        "a device configuration is split into its records");
+  check(!intel::records({0x03, 0x28, 0x01}), "a record running past the end is refused");
+  check(!intel::records({0x01, 0x28}), "a record without an ID and value is refused");
+}
+
+std::vector<uint8_t> readAll(const char *path) {
   std::ifstream stream(path, std::ios::binary);
-  std::vector<uint8_t> file((std::istreambuf_iterator<char>(stream)),
-                            std::istreambuf_iterator<char>());
-  check(!file.empty(), "the installed firmware is readable");
-  auto made = intel::plan(file);
+  return std::vector<uint8_t>((std::istreambuf_iterator<char>(stream)),
+                              std::istreambuf_iterator<char>());
+}
+
+// Checks a plan of an installed file: that it sends every byte but `unsent` once, in fragments
+// Secure Send takes.
+void checkInstalled(const char *path, const std::vector<uint8_t> &file,
+                    const std::optional<intel::Plan> &made, size_t unsent, const char *which) {
   check(made.has_value(), "the installed firmware is planned");
   if (!made) {
     return;
@@ -156,10 +285,32 @@ void testInstalled(const char *path) {
     small = small && (fragment.length <= intel::kLongestFragment);
     aligned = aligned && ((fragment.type != intel::kFragmentData) || !(fragment.length % 4));
   }
-  check(sent == file.size() - 4, "every byte but the four after the key is sent once");
+  check(sent == file.size() - unsent, "every byte of the header checked and the commands is sent");
   check(small && aligned, "fragments fit Secure Send, and runs of commands are aligned");
-  printf("%s: %zu fragments, boot address %08x, build %u week %u 20%02u.\n", path,
+  printf("%s (%s): %zu fragments, boot address %08x, build %u week %u 20%02u.\n", path, which,
          made->fragments.size(), made->bootAddress, made->build, made->week, made->year);
+}
+
+void testInstalled(const char *path) {
+  auto file = readAll(path);
+  check(!file.empty(), "the installed file is readable");
+  std::string name = path;
+  if (name.ends_with(".ddc")) {
+    auto found = intel::records(file);
+    check(found.has_value(), "the installed device configuration is whole records");
+    printf("%s: %zu record(s).\n", path, found ? found->size() : 0);
+    return;
+  }
+  // A file with an ECDSA header after its RSA one is sent with either; the four bytes after the
+  // RSA key are never sent, nor the header not checked.
+  if ((file.size() > intel::kRsaHeader) && (file[intel::kRsaHeader] == intel::kEcdsaHeaderType)) {
+    checkInstalled(path, file, intel::plan(file, intel::Signature::kEcdsaOfBoth), intel::kRsaHeader,
+                   "ECDSA");
+    checkInstalled(path, file, intel::plan(file, intel::Signature::kRsaOfBoth),
+                   4 + intel::kEcdsaHeader, "RSA");
+  } else {
+    checkInstalled(path, file, intel::plan(file), 4, "RSA");
+  }
 }
 void testLinks() {
   Links links;
@@ -198,8 +349,11 @@ int main(int argc, char *argv[]) {
   testReassembly();
   testLinks();
   testPlan();
-  if (argc > 1) {
-    testInstalled(argv[1]);
+  testPlanBoth();
+  testVersion();
+  testRecords();
+  for (int i = 1; i < argc; ++i) {
+    testInstalled(argv[i]);
   }
   return failures ? 1 : 0;
 }

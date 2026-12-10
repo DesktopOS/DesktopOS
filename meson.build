@@ -2496,9 +2496,16 @@ foreach name : ['iwlwifi-9260-th-b0-jf-b0-46.ucode', 'iwlwifi-bz-b0-wh-b0-c109.u
   desktop_inputs += files('firmware/iwlwifi' / name)
 endforeach
 
-# The firmware drivers/bluetooth loads into the same card's Bluetooth half, with its license beside
-# it. firmware/README.md records its source.
-foreach name : ['ibt-18-16-1.sfi', 'ibt-18-16-1.ddc', 'LICENCE.ibt_firmware']
+# The firmware drivers/bluetooth loads into the same card's Bluetooth half and into the XPS 13's
+# integrated controller, with its license beside it. firmware/README.md records its source.
+foreach name : [
+  'ibt-18-16-1.sfi',
+  'ibt-18-16-1.ddc',
+  'ibt-1190-01a1-iml.sfi',
+  'ibt-1190-01a1-pci.sfi',
+  'ibt-1190-01a1-pci.ddc',
+  'LICENCE.ibt_firmware',
+]
   desktop_command += [
     '--entry',
     '/Firmware/intel-bluetooth/' + name,
