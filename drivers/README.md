@@ -32,7 +32,8 @@ virtio network driver and the laptop's Realtek RTL8168ep driver.
 [Wi-Fi](wireless.md) describes the `wireless` class, the simulated radio and the driver
 for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
 `bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, under
-QEMU and on that card's Bluetooth half, and the bluetooth service that keeps their bonds.
+QEMU and on that card's Bluetooth half, and reaches the XPS 13's controller over PCIe, and the
+bluetooth service that keeps their bonds.
 [The TPM](tpm.md) describes the `tpm` class and the driver for TPMs on the FIFO interface, the
 laptop's and QEMU's. [Sensors](sensors.md) describes the `sensors` class, which devices of other
 classes present as well, for temperatures and fan speeds. [The XPS 13 proposal](xps13-proposal.md) plans bringing up a Dell XPS 13

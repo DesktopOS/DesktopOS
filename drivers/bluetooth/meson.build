@@ -10,7 +10,9 @@ program_sources += {
     'h4.cpp',
     'hogp.cpp',
     'intel.cpp',
+    'pcie.cpp',
     'usb.cpp',
+    '../firmware/firmware.cpp',
     '../hid/report.cpp',
     '../hid/functions.cpp',
   ) + sapphire_patched_headers,
@@ -25,9 +27,9 @@ program_upstream_sources += {
 program_extra_flags += {
   'Bluetooth': ['-I' + meson.current_source_dir() / 'sapphire' / 'system'] + sapphire_common_flags + openssl_include,
 }
-program_libraries += {'Bluetooth': ['libcrypto']}
+program_libraries += {'Bluetooth': ['libcrypto', 'pci']}
 program_schemas += {
-  'Bluetooth': ['device', 'serial', 'usb', 'hid', 'bluetooth', 'service_registry', 'logger'],
+  'Bluetooth': ['device', 'serial', 'usb', 'hid', 'bluetooth', 'acpi', 'service_registry', 'logger'],
 }
 service_programs += ['Bluetooth']
 package_manifests += files('bluetooth.json')

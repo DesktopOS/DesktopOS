@@ -6,12 +6,14 @@
  *   Bluetooth driver
  *   Desktop Drivers
  **********************************************************/
+#include "../firmware/firmware.h"
 #include "../hid/report.h"
 #include "answer.h"
 #include "dispatcher.h"
 #include "h4.h"
 #include "hogp.h"
 #include "intel.h"
+#include "pcie.h"
 #include "pw_assert/check.h"
 #include "pw_bluetooth_sapphire/internal/host/common/random.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/adapter.h"
@@ -56,8 +58,9 @@
 #include <vector>
 
 // The Bluetooth driver: Sapphire, Pigweed's host stack, over each controller it binds. A controller
-// on a serial port speaks H4 (h4.cpp), and one on USB the HCI USB transport (usb.cpp), after the
-// Intel loader (intel.cpp) for Intel's. See drivers/bluetooth.md.
+// on a serial port speaks H4 (h4.cpp), one on USB the HCI USB transport (usb.cpp), and one in an
+// Intel chipset Intel's PCIe transport (pcie.cpp), each after the Intel loader (intel.cpp) for
+// Intel's. See drivers/bluetooth.md.
 namespace desktop::bluetooth {
 namespace {
 // Scans are bounded, so a caller cannot leave the radio scanning.
@@ -75,6 +78,15 @@ constexpr auto kResetWait = std::chrono::seconds(2);
 
 // Intel's USB vendor, whose controllers start in a bootloader (intel.cpp).
 constexpr uint16_t kIntel = 0x8087;
+
+// The UEFI variable that sets an Intel controller's link drive strength, and its vendor (Linux's
+// btintel): a byte, then the value the loader takes.
+constexpr const char *kDsbrVariable = "UefiCnvCommonDSBR";
+constexpr const char *kDsbrVendor = "e65d8884-d4af-4b20-8d03-772ecc3da531";
+
+// A PCIe controller that faults while up is brought up again, unless it faulted this soon after
+// the last time, when it is left off, as Linux allows one recovery in five seconds.
+constexpr auto kRecoveryWindow = std::chrono::seconds(5);
 
 using Leases = pw::bluetooth_sapphire::NullLeaseProvider;
 
@@ -289,13 +301,18 @@ struct Controller {
   std::string name;
 
   // The link to the controller, kept for as long as the driver has the controller. Each time it is
-  // brought up, Sapphire's transport, GATT and adapter are made afresh over it. A USB link is also
-  // reached as itself, which resume needs, and an Intel controller's link as the one its firmware
-  // loader (intel.h) takes, with what the loader needs to know of the machine.
+  // brought up, Sapphire's transport, GATT and adapter are made afresh over it. A USB or PCIe link
+  // is also reached as itself, which suspend, resume and starting it need, and an Intel
+  // controller's link as the one its firmware loader (intel.h) takes, with what the loader needs to
+  // know of the machine.
   std::unique_ptr<pw::bluetooth::Controller> link;
   UsbController *usb = nullptr;
+  PcieController *pcie = nullptr;
   IntelLink *intel = nullptr;
   IntelSetup intelSetup;
+
+  // When a PCIe controller that faulted was last brought up again.
+  std::optional<std::chrono::steady_clock::time_point> recovered;
   std::unique_ptr<bt::hci::Transport> hci;
   std::unique_ptr<bt::gatt::GATT> gatt;
   std::unique_ptr<bt::gap::Adapter> adapter;
@@ -869,12 +886,29 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
   return restored;
 }
 
+// Loads an Intel controller's firmware, unless it already runs. A PCIe controller is started
+// first, unless its firmware runs healthy, and started and loaded once more if that fails, as
+// Linux does.
+base::Async<bool> loadFirmware(Controller &controller) {
+  if (!controller.pcie) {
+    co_return co_await loadIntelFirmware(*controller.intel, controller.intelSetup);
+  }
+  for (int tries = 0; tries < 2; ++tries) {
+    if (((tries == 0) && controller.pcie->running()) || (co_await controller.pcie->start())) {
+      if (co_await loadIntelFirmware(*controller.intel, controller.intelSetup)) {
+        co_return true;
+      }
+    }
+  }
+  co_return false;
+}
+
 // Makes Sapphire's transport, GATT and adapter over the controller's link, and has Sapphire reset
 // the controller, read what it supports and bring up L2CAP, GATT and the LE and BR/EDR managers.
 // An Intel controller's firmware is loaded first, unless it already runs.
 base::Async<bool> bringUp(Controller &controller) {
   controller.failed = false;
-  if (controller.intel && !(co_await loadIntelFirmware(*controller.intel, controller.intelSetup))) {
+  if (controller.intel && !(co_await loadFirmware(controller))) {
     base::logError("%s has no firmware running; it is left alone.", controller.name.c_str());
     controller.failed = true;
     co_return false;
@@ -982,11 +1016,12 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
   co_return true;
 }
 
-// A controller something else reset, as waking resets a USB controller, back to its bootloader if
-// it has one: Sapphire is made afresh over it, an Intel controller's firmware loaded again, and the
-// bonds Sapphire held handed back, so its peers reconnect as they would have, under devices
-// published anew. Nothing is brought up for one that was off.
-base::Task bringUpAgain(Controller &controller) {
+// A controller something else reset, as waking resets a USB controller, or that lost its firmware:
+// Sapphire is made afresh over it, an Intel controller's firmware loaded again, and the bonds
+// Sapphire held handed back, so its peers reconnect as they would have, under devices published
+// anew. `why` says what happened, after the controller's name. Nothing is brought up for one that
+// was off.
+base::Task bringUpAgain(Controller &controller, const char *why) {
   while (controller.changing) {
     co_await controller.ready;
   }
@@ -1008,8 +1043,8 @@ base::Task bringUpAgain(Controller &controller) {
       }
     });
   }
-  base::logInfo("%s was reset by the resume; bringing it up again with %zu bond(s).",
-                controller.name.c_str(), bonds.size());
+  base::logInfo("%s %s; bringing it up again with %zu bond(s).", controller.name.c_str(), why,
+                bonds.size());
 
   controller.changing = true;
   (void)co_await bringDown(controller, /*reset=*/false);
@@ -1018,6 +1053,63 @@ base::Task bringUpAgain(Controller &controller) {
   }
   controller.changing = false;
   controller.ready.notify();
+}
+
+// A PCIe controller's fault while it was up. One in a bring-up fails that bring-up instead.
+void faulted(Controller &controller) {
+  if (!controller.initialized || controller.changing) {
+    return;
+  }
+  auto now = std::chrono::steady_clock::now();
+  if (controller.recovered && (now - *controller.recovered < kRecoveryWindow)) {
+    base::logError("%s faulted again; it is left off.", controller.name.c_str());
+    controller.executor.spawn([](Controller &controller) -> base::Task {
+      while (controller.changing) {
+        co_await controller.ready;
+      }
+      controller.changing = true;
+      (void)co_await bringDown(controller, /*reset=*/false);
+      controller.changing = false;
+      controller.ready.notify();
+    }(controller));
+    return;
+  }
+  controller.recovered = now;
+  controller.executor.spawn(bringUpAgain(controller, "faulted"));
+}
+
+// Answers whether a PCIe controller came back from a suspend, or else brings it up again.
+base::Task wakePcie(Controller &controller) {
+  if (!(co_await controller.pcie->wake())) {
+    controller.executor.spawn(bringUpAgain(controller, "did not come back from the suspend"));
+  }
+}
+
+// The link drive strength the machine's firmware sets for an Intel controller in its chipset, or
+// zero, which leaves the controller's own, where it sets none.
+base::Async<uint32_t> readDsbr(base::Executor &executor) {
+  auto channel = co_await drivers::openFirmware(executor);
+  if (!channel.valid()) {
+    co_return 0;
+  }
+  base::rpc::Client transport(executor, std::move(channel), rpc::Acpi::kInterfaceId);
+  rpc::Acpi::Client firmware(transport);
+  transport.start();
+  auto request = firmware.variableRequest();
+  request.setName(kDsbrVariable);
+  request.setVendor(kDsbrVendor);
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok()) {
+    co_return 0;
+  }
+  auto value = answer.results().getValue();
+  if (value.size() != 5) {
+    base::logWarning("Not using %s: it is %zu bytes.", kDsbrVariable, value.size());
+    co_return 0;
+  }
+  co_return static_cast<uint32_t>(value[1] | (value[2] << 8) | (value[3] << 16) |
+                                  (static_cast<uint32_t>(value[4]) << 24));
 }
 } // namespace
 
@@ -1501,9 +1593,17 @@ public:
   }
 
   // Sapphire's work waits on its transport, which holds across a suspend: a serial port's bus
-  // keeps its bytes, and the USB controller keeps the transport's reads pending. Waking resets a
-  // USB controller, though, so resume brings it up again.
+  // keeps its bytes, the USB controller keeps the transport's reads pending, and the PCIe transport
+  // holds its packets. Waking resets a USB controller, though, so resume brings it up again. A PCIe
+  // controller is asked into D3 and back, and brought up again if it does not come back, as after
+  // a suspend to RAM, which takes its power.
   base::rpc::Handled suspend(SuspendContext context) override {
+    if (controller_.pcie) {
+      while (controller_.changing) {
+        co_await controller_.ready;
+      }
+      (void)co_await controller_.pcie->sleep(context.params().getIdle());
+    }
     context.reply();
     co_return;
   }
@@ -1511,7 +1611,9 @@ public:
   base::rpc::Handled resume(ResumeContext context) override {
     context.reply();
     if (controller_.usb) {
-      controller_.executor.spawn(bringUpAgain(controller_));
+      controller_.executor.spawn(bringUpAgain(controller_, "was reset by the resume"));
+    } else if (controller_.pcie) {
+      controller_.executor.spawn(wakePcie(controller_));
     }
     co_return;
   }
@@ -1528,23 +1630,48 @@ public:
   }
 
   base::rpc::Handled bind(BindContext context) override {
-    std::string name = context.params().getDevice().getName().cStr();
+    auto description = context.params().getDevice();
+    std::string name = description.getName().cStr();
     auto port = context.paramHandles.transport.take();
     auto told = context.paramHandles.manager.take();
-    if (!port.valid()) {
+
+    // A PCI function, a USB interface, or else a serial port.
+    bool pci = false;
+    bool usb = false;
+    for (auto identifier : description.getIdentifiers()) {
+      pci = pci || std::string_view(identifier.cStr()).starts_with("pci:");
+      usb = usb || std::string_view(identifier.cStr()).starts_with("usb-class:");
+    }
+    if (!pci && !port.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    // A USB interface, or else a serial port.
-    bool usb = false;
-    for (auto identifier : context.params().getDevice().getIdentifiers()) {
-      usb = usb || std::string_view(identifier.cStr()).starts_with("usb-class:");
-    }
-
     auto controller = std::make_unique<Controller>(executor_, dispatcher_, leases_);
     controller->name = name;
-    if (usb) {
+    controller->managerTransport = std::make_unique<base::rpc::Client>(
+        executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
+    controller->manager =
+        std::make_unique<rpc::DeviceManager::Client>(*controller->managerTransport);
+    controller->managerTransport->start();
+    if (pci) {
+      auto link = std::make_unique<PcieController>(executor_, name);
+      if (!(co_await link->open(base::Pageset(context.paramHandles.registers.release()),
+                                static_cast<size_t>(description.getRegisterOffset()),
+                                static_cast<size_t>(description.getRegisterSize()),
+                                context.paramHandles.access.take(), *controller->manager))) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      auto *bound = controller.get();
+      link->setFaulted([bound](const char *) { faulted(*bound); });
+      controller->pcie = link.get();
+      controller->intel = link.get();
+      controller->intelSetup.tlv = true;
+      controller->intelSetup.dsbr = co_await readDsbr(executor_);
+      controller->link = std::move(link);
+      context.results().setReset(true);
+    } else if (usb) {
       auto link = std::make_unique<UsbController>(executor_, name, std::move(port));
       if (!(co_await link->open())) {
         // A Bluetooth controller's other interfaces share its class, such as the one for SCO.
@@ -1572,12 +1699,8 @@ public:
 
     // A bus owes `enumerated`, and has nothing to publish until a peer is paired.
     auto &bound = *controller;
-    bound.node = context.params().getDevice().getNode();
+    bound.node = description.getNode();
     controllers_.push_back(std::move(controller));
-    bound.managerTransport = std::make_unique<base::rpc::Client>(executor_, std::move(told),
-                                                                 rpc::DeviceManager::kInterfaceId);
-    bound.manager = std::make_unique<rpc::DeviceManager::Client>(*bound.managerTransport);
-    bound.managerTransport->start();
     co_await bound.manager->enumeratedRequest().send();
 
     bound.changing = true;

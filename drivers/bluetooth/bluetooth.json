@@ -1,7 +1,8 @@
 {
   "program": "Bluetooth",
   "services": ["driver.bluetooth"],
-  "devices": ["virtio-console:bluetooth-h4", "usb-class:e0:01:01"],
+  "uses": ["devices:firmware"],
+  "devices": ["virtio-console:bluetooth-h4", "usb-class:e0:01:01", "pci:8086:4d76"],
   "class": "bluetooth",
   "presents": ["hid"],
   "bus": true,

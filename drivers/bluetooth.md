@@ -15,9 +15,10 @@ the bar, publishes its HID device and connects to it again when it wakes, and th
 the bond and hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
 ([Pairing](#pairing)); and a simulated phone's broadcasts reach programs as
 [passkeys from a phone](#passkeys-from-a-phone) do. On the laptop, the driver loads the Intel controller's firmware and the
-MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). What is
-still to try there is in the [phases](#phases), and the rest is under [Later](#later) or marked
-proposed.
+MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). The XPS
+13's controller, integrated in its chipset, has a [PCIe transport](#the-pcie-transport), untried
+there. What is still to try is in the [phases](#phases), and the rest is under [Later](#later) or
+marked proposed.
 
 ## The hardware
 
@@ -100,6 +101,66 @@ Linux also loads Intel's unlocker first where a controller's API lock is on and 
 but linux-firmware has none, and the loader does not look for one. After the DDC, Linux reads the
 firmware's offload use cases and its sequencer's status, which the loader leaves out, and on a
 machine with a `BRDS` method sends its SAR limits, which this machine lacks.
+
+## The PCIe transport
+
+[pcie.cpp](bluetooth/pcie.cpp) reaches a controller integrated in an Intel chipset, such as the
+XPS 13's BlazarIW, over PCIe. Its layouts and sequences are Linux's btintel_pcie's, and none of its
+code ([XPS 13 decisions](xps13-proposal.md#decisions)). It has not run on the laptop yet.
+
+- **Memory.** One allocation the controller reaches: a page holding the transmit and receive
+  descriptors, the four index arrays and the context information, at btintel_pcie's offsets, then
+  a 4 KiB buffer for each of the 32 transmit and 64 receive descriptors. The context names the
+  rings and the index arrays, and the host writes its address to the controller before starting
+  it.
+- **Packets** carry a four-byte type before them: command 1, ACL data 2, SCO 3, event 4, ISO 5.
+  One goes out in the next transmit descriptor's buffer, and the host rings the transmit doorbell
+  with the new head. They go one at a time, each once the controller completed the one before,
+  within 500 ms, as Linux sends them. The host keeps all but three receive buffers with the
+  controller, Linux's margin against a race in its firmware, and gives one back for each it takes.
+  A received buffer starts with an 8-byte header whose first field is the packet's length.
+  Vendor event `0x97`, the firmware's diagnostics, is dropped.
+- **Interrupts.** One MSI-X vector carries the causes Linux unmasks: a transmit completion, a
+  receive, the alive interrupt, a hardware exception and a firmware debug trigger. The handler
+  reads and clears the causes, acknowledges the interrupt, handles them in Linux's order, and
+  clears the vector's automask.
+- **The alive interrupt** says the controller reached a boot stage or power state, which its boot
+  stage register then says. Starting the controller waits for it, as do Intel Reset and HCI Reset
+  once the controller has taken them, and each move to or from D3. After either reset, and on the
+  way back from D3, the controller starts its rings afresh, so the handler zeroes the index arrays
+  and gives the receive buffers again before anything waiting on it runs, as Linux's does.
+- **Starting** is the shared hardware reset of the Bluetooth function (the function and its MAC
+  stopped, its bus master disconnected, a software reset, and the boot stage reading zero), the
+  causes routed to the vector and unmasked, the context's address written, 50 ms for a BlazarIW's
+  reset to finish, and then the function and its MAC enabled, which starts the ROM's bootloader.
+  Binding resets the controller, and each bring-up starts it unless its operational firmware runs
+  healthy. A bring-up that fails starts the controller and loads its firmware once more, as Linux
+  retries its setup.
+- **The loader** ([Intel firmware](#intel-firmware)) sends through the same rings, its DSBR value
+  read from the machine's `UefiCnvCommonDSBR` variable through the Acpi service when the driver
+  binds. Intel Reset returns once the alive interrupt says the controller started the image. Once
+  the operational firmware says it booted, the host moves it to D0 through the sleep control
+  register and waits for the alive interrupt; the intermediate loader has no such step.
+- **Suspend to idle** asks the controller into D3hot through the sleep control register, waits up
+  to 200 ms for the alive interrupt, and reads the boot stage's D3 bit, three times at most, as
+  Linux does. Resume programs the MSI-X vector again, since its table is in the controller's
+  registers, asks for D0 the same way, and gives the receive buffers again. Packets Sapphire sends
+  meanwhile wait, and go out after.
+- **Suspend to RAM** asks for D3cold, which loses the controller's state, so resume starts the
+  controller, loads its firmware again and hands Sapphire the bonds it held, as after a USB
+  resume. A resume after a suspend to idle does the same if the controller did not enter D3hot or
+  does not come back.
+- **Faults.** A hardware exception, an abort or lockdown in the boot stage, an HCI Hardware Error
+  event, or a packet the controller does not take while Sapphire runs ends Sapphire's transport.
+  The driver then starts the controller, loads its firmware again and hands back the bonds, unless
+  it did so less than 5 s before, when the controller is left off, as Linux allows one recovery in
+  that window. A fault during a bring-up fails that bring-up.
+
+Not built: Linux's product reset, which it uses for Hardware Error code `0x13`, through the ACPI
+`_DSM` and `_PRR` methods, and which resets the Wi-Fi half too, so the Acpi service should own it
+([XPS 13 proposal](xps13-proposal.md#bluetooth)); its function level reset, where the driver uses
+the function's own reset instead; waking the machine from a peer; and the firmware's debug buffers
+and mailbox data, which the driver only logs at `debug`.
 
 ## The mouse
 
@@ -281,8 +342,9 @@ controller it binds.
 
 ```text
 Xhci ── usb-class:e0:01:01 ───────────────┐
+PciBus ── pci:8086:4d76 ──────────────────┤
                                           v
-VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or H4), Intel loader,
+VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB, PCIe or H4), Intel loader,
                                           │  Sapphire, HID host profiles
                     hid:… hid-collection:… │                    │ bluetooth/0
                                           v                    v
@@ -305,6 +367,9 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
     ([Device removal and USB](README.md#device-removal-and-usb)).
     [reassembler.h](bluetooth/reassembler.h) joins events and ACL packets across the transfers
     that carry them.
+  - [pcie.cpp](bluetooth/pcie.cpp) is Intel's PCIe transport, for the controllers integrated in
+    its chipsets: rings in host memory, doorbells and one MSI-X vector
+    ([The PCIe transport](#the-pcie-transport)).
   - [intel.cpp](bluetooth/intel.cpp) loads Intel's firmware through the transport before
     Sapphire starts ([Intel firmware](#intel-firmware)). Each transport is its link
     ([intel.h](bluetooth/intel.h)): the USB transport sends Secure Send on the bulk OUT endpoint,
@@ -326,7 +391,9 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
   USB controller, an Intel one back to its bootloader, so on resume the driver brings it up again
   as it would turn it off and on, without the reset, loading the firmware again, and hands
   Sapphire the bonds it held, so its peers reconnect under devices published anew. That path runs
-  only on the laptop ([On the laptop](#on-the-laptop)).
+  only on the laptop ([On the laptop](#on-the-laptop)). A PCIe controller sleeps in D3hot through
+  a suspend to idle and is brought up the same way after a suspend to RAM
+  ([The PCIe transport](#the-pcie-transport)).
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a
@@ -778,7 +845,8 @@ the build machine checks packet reassembly, the connection counting that decides
 controller may be suspended, reading Read Version's TLV form and the file names it gives, and the
 Secure Send fragments and DDC records the installed firmware becomes. Its plan of the XPS 13's
 firmware that Linux loaded, an older build than the one installed, matched the 233 and 3,470
-Secure Send commands in Linux's trace in type and length, one for one.
+Secure Send commands in Linux's trace in type and length, one for one. The
+[PCIe transport](#the-pcie-transport) the XPS 13 needs has not run on it yet.
 
 On 2026-11-14 a production netboot with [kept logs](../services/output.md#kept-logs) and
 `bthci=1` showed:
@@ -824,6 +892,14 @@ Still to try, each compared against the Linux trace of the same step:
    ([Reconnection](#reconnection)).
 7. A real LE keyboard paired from the bar: the passkey sheet, typing it, and the keyboard typing
    once paired and after it reconnects ([Pairing](#pairing)).
+
+On the XPS 13, with `log=info,Bluetooth=debug` and `bthci=1`, against its Linux trace:
+
+1. The [PCIe transport](#the-pcie-transport) starting the ROM's bootloader, and the loader's two
+   images, the DSBR value read from the machine, the DDC and the event mask.
+2. The mouse pairing, moving the pointer and reconnecting, as on the HP.
+3. A suspend to idle and back: D3hot entered and left, and the mouse reconnecting. Then turning
+   Bluetooth off and on, and a reload after a fault, if one comes.
 
 ## Data from Linux
 

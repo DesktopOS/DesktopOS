@@ -420,8 +420,8 @@ so its layouts and sequences are taken from them, and none of their code. The ho
 | Phase | Work | Size |
 |---|---|---|
 | B1 | Built 2026-12-10, untried on the laptop: the Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC. On the build machine its plan of the firmware Linux loaded matches the trace's Secure Send fragments one for one ([Intel firmware](bluetooth.md#intel-firmware)) | S |
-| B2 | The PCIe transport | M-L |
-| B3 | Power and recovery: D3 instead of USB selective suspend, firmware reload after resume, recovery through ACPI `_RST`, which resets Wi-Fi too | M |
+| B2 | Built 2026-12-10, untried on the laptop: the PCIe transport ([The PCIe transport](bluetooth.md#the-pcie-transport)) | M-L |
+| B3 | Built 2026-12-10, untried on the laptop: D3hot through a suspend to idle, the firmware loaded again after a suspend to RAM and after a fault, one recovery in 5 s. Not built: the product reset through ACPI (`_DSM`, `_PRR` and `_RST`), which resets Wi-Fi too | M |
 
 Wi-Fi and Bluetooth probe independently, but either one's product reset kills the
 other's firmware, so the Acpi service should own `_RST`.
