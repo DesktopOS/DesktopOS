@@ -10489,7 +10489,8 @@ desktop::base::Task Screen::sendBrightness() {
         backlight_ = Backlight::kPresent;
         // Without a saved brightness, the one firmware left.
         if (!brightnessPercent_) {
-          brightnessPercent_ = answered.results().getLevel() * 100.0 / 0xffff;
+          brightnessPercent_ =
+              desktop::compositor::brightnessPercent(answered.results().getLevel());
         }
       } else {
         backlight_ = Backlight::kAbsent;

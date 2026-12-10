@@ -45,8 +45,25 @@ int main() {
   };
   level("the brightest is the top level", 100, 0xffff);
   level("the dimmest is level 0", 0, 0);
+  level("half is a quarter of the levels", 50, 16384);
+  level("a step from the floor is a fine one", 5, 164);
   level("above the range is the brightest", 150, 0xffff);
   level("below the range is the dimmest", -5, 0);
   level("not a number is the brightest", NAN, 0xffff);
+
+  // Firmware's level, without a saved brightness, as the percentage that maps back to it.
+  for (uint16_t at : {uint16_t{0}, uint16_t{7}, uint16_t{164}, uint16_t{16384}, uint16_t{40000},
+                      uint16_t{0xffff}}) {
+    auto percent = desktop::compositor::brightnessPercent(at);
+    auto back = desktop::compositor::brightnessLevel(percent);
+    if (back != at) {
+      printf("level %u is %g%%, which maps back to %u\n", at, percent, back);
+      ++failures;
+    }
+  }
+  if (desktop::compositor::brightnessPercent(0xffff) != 100) {
+    printf("the top level is not 100%%\n");
+    ++failures;
+  }
   return failures ? 1 : 0;
 }

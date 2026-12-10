@@ -27,13 +27,19 @@ inline double steppedBrightness(double percent, bool up) {
   return std::clamp(next * kBrightnessStep, 0.0, 100.0);
 }
 
-// A brightness percentage as Output.setBrightness's level: a share of 65535, bounded. A value that
-// is not a number is the brightest.
+// A brightness percentage as Output.setBrightness's level, which the drivers make a duty cycle in
+// proportion: the square of the percentage's share of 65535, bounded. The eye sees light as
+// nearer the square root of its intensity, so squaring spaces the percentages about evenly to it,
+// with fine steps near the floor, as ChromeOS's power manager maps them. A value that is not a
+// number is the brightest.
 inline uint16_t brightnessLevel(double percent) {
   if (!std::isfinite(percent)) {
     percent = 100;
   }
   auto share = std::clamp(percent, 0.0, 100.0) / 100.0;
-  return static_cast<uint16_t>(std::lround(share * 0xffff));
+  return static_cast<uint16_t>(std::lround(share * share * 0xffff));
 }
+
+// The percentage a level is, as brightnessLevel maps percentages to levels.
+inline double brightnessPercent(uint16_t level) { return std::sqrt(level / 65535.0) * 100; }
 } // namespace desktop::compositor

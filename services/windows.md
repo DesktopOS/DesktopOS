@@ -2165,10 +2165,17 @@ at, to 100. It is the only program that sets the backlight, through `Output.setB
 `system.display.brightness`, 100 by default. Other programs read, follow and set it through
 `Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp).
 
+The level it sends is the square of the percentage's share of the levels, and the drivers make a
+level a duty cycle in proportion. The eye sees light as nearer the square root of its intensity, so
+equal steps of the percentage look about equal, with the finest near the floor, as ChromeOS's power
+manager maps them: 50% is a quarter of the way from the floor to the brightest, and 5% is a
+quarter of a percent ([brightness.h](compositor/brightness.h)).
+
 At startup the Compositor applies the saved brightness and asks the first output's display for its
 own, which says whether it has a backlight. A display without one answers `kNoCall`, as does
-`Compositor.brightness` from then on; only the AMD driver has one. If the settings cannot be read,
-the brightness is the level firmware left. `Compositor.brightness` waits for that first answer. It
+`Compositor.brightness` from then on; only the AMD and Intel GPU drivers' built-in panels have
+one. If the settings cannot be read, the brightness is the level firmware left, as the percentage
+that maps to it. `Compositor.brightness` waits for that first answer. It
 asks again, and sends the brightness again, whenever the first output shows another display, as the
 AMD driver's does when it lights the panel after starting with the lid closed.
 
