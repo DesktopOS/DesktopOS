@@ -16,6 +16,7 @@
 #include <base/process.h>
 #include <base/rpc/server.h>
 #include <base/system/device.h>
+#include <base/system/guest.h>
 #include <base/system/system.h>
 #include <base/system/time.h>
 #include <base/thread.h>
@@ -87,7 +88,8 @@ public:
     constexpr auto kGranted =
         desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
         desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
-        desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice;
+        desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice |
+        desktop::SystemRights::kMachines;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -234,6 +236,20 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled guest(GuestContext context) override {
+    desktop::GuestHandle guest;
+    desktop::VmarHandle memory;
+    auto status =
+        desktop::base::guestCreate(system_, context.paramHandles.payer.handle(), &guest, &memory);
+    if (status == desktop::SystemCallError::kSuccess) {
+      context.handles.guest = desktop::base::OwnedHandle(guest);
+      context.handles.memory = desktop::base::Vmar(memory);
+    }
+    context.results().setStatus(static_cast<int64_t>(status));
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled fail(FailContext context) override {
     desktop::base::logInfo("Ending with code %lld, as asked.",
                            static_cast<long long>(context.params().getCode()));
@@ -322,7 +338,8 @@ int main(int, char *argv[], char *[]) {
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
       desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
-      desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice;
+      desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice |
+      desktop::SystemRights::kMachines;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

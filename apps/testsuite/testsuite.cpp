@@ -195,6 +195,8 @@ int testRuntimeObjects();
 int testEvents();
 int testChannelCall();
 int testUserMemory();
+int testGuests();
+int fuzzGuests(const std::string &seed, const std::string &guests);
 int testHandleInfo();
 int testMemoryFunctions();
 int testSignals();
@@ -14246,7 +14248,8 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
       desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
-      desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice;
+      desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice |
+      desktop::SystemRights::kMachines;
   auto expect = [&](const char *check, int64_t actual, int64_t expected) {
     if (actual != expected) {
       desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,
@@ -35673,6 +35676,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("guests", desktop::testGuests)) {
+    return result;
+  }
+
   if (auto result = runTest("handle info", desktop::testHandleInfo)) {
     return result;
   }
@@ -36675,6 +36682,12 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("fuzzSystemCalls", [] {
         return fuzzSystemCalls(bootOption("fuzz.seed", "1"), bootOption("fuzz.children", "4"),
                                bootOption("fuzz.syscalls", "1000"));
+      })) {
+    return result;
+  }
+
+  if (auto result = runTest("fuzzGuests", [] {
+        return desktop::fuzzGuests(bootOption("fuzz.seed", "1"), bootOption("fuzz.guests", "20"));
       })) {
     return result;
   }

@@ -15,6 +15,7 @@ answering. None is guided by coverage; the kernel has no coverage counters.
 | [desktopfs crash points](#desktopfs-crash-points) | the build machine | Built |
 | [Service interfaces](#service-interfaces) | the system, as a bundle | Built |
 | [System calls](#system-calls) | the system, as an expendable process | Built |
+| [Guests](#guests) | the system, as a monitor | Built |
 
 ## desktopfs crash points
 
@@ -283,6 +284,49 @@ A child's seed is in the log; `Fuzz calls --seed N --verbose` logs each call it 
   `ChannelCallArguments`, points at bytes that are mostly zero, so the calls behind them mostly
   refuse it early.
 - **Privileged calls.** Nothing reaches what a SystemHandle, Device or Interrupt handle allows.
+- **Guests.** The pool has no guest or processor of one. The calls on those are made by
+  [random guests](#guests), with pointers that are good.
 - **Privileged Access Never** is present under the Hypervisor framework but not under TCG's
   `cortex-a72`, so on aarch64 a run under TCG misses the kernel reading user memory directly
   ([hardening.md](hardening.md#the-kernel-and-user-memory)).
+
+## Guests
+
+`GuestTest random` ([random.cpp](apps/guesttest/random.cpp)) runs [guests](kernel/guests.md) of random
+code. What it tests is the boundary a guest would have to cross to reach the kernel: the handling of
+each exit, the interrupt controller, and the calls a monitor makes.
+
+Each guest has two processors, 256 KiB of memory, and 16 KiB of code drawn mostly from instructions
+that leave the guest or change what it is: model-specific registers, ports, control and debug
+registers, descriptor tables, the flags, halts, and SVM's own. A processor starts in 64-bit,
+protected or real mode, one time in four with a few registers changed at random. Every interrupt gate
+points somewhere in the code.
+
+The monitor answers each exit at random: a value in rax, the next instruction or any other, an
+exception that may not exist, new system registers made by changing the old, or a fresh start. Another
+thread meanwhile interrupts and kicks both processors, reads their registers, and unmaps and remaps
+pages of their memory.
+
+A run fails if a call returns an error its contract does not allow for what was asked, if an exit
+makes no sense, if the guests do not end, or if the kernel panics. The two processors and the other
+thread race, so a seed repeats what was asked for and not the order it happened in.
+
+The suite's `fuzzGuests` runs `fuzz.guests` of them (20) from `fuzz.seed` on, where the machine can run
+guests:
+
+```bash
+tools/run.py test x86_64 --headless --tests fuzzGuests --command-line "smp=1 fuzz.seed=100 fuzz.guests=200"
+```
+
+Under QEMU it needs `smp=1`, for the reason `guests` does ([guests.md](kernel/guests.md#testing)), and
+is skipped without.
+
+QEMU's emulation of SVM has bugs a guest can set off, which end QEMU, hang it, or damage the host it
+emulates. Under QEMU the random guests are therefore kept from breakpoints, from running their page
+tables, from turning PAE off, from a task segment that cannot be used, and from the upper half of rcx.
+`kEmulated` in `random.cpp` says what each does. Bytes drawn at random can still come to one, so a
+failure under QEMU may be QEMU's. `-d int` shows an interrupt the kernel did not ask for, and QEMU's
+own end leaves a crash report on the build machine. A real processor runs everything.
+
+QEMU also checks less of a guest's state than a processor does on entry, and has none of a
+processor's own faults.

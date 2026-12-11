@@ -1,0 +1,1008 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Guest test
+ *   Desktop Test Suite
+ **********************************************************/
+#include "guesttest.h"
+#include <algorithm>
+#include <base/handle.h>
+#include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/system/guest.h>
+#include <base/system/pageset.h>
+#include <base/system/vmar.h>
+#include <stdlib.h>
+#include <string.h>
+#include <testservice.rpc.h>
+
+// Runs small guests, as a monitor would: one that computes, takes its timer's interrupts, touches a
+// device and halts, then others for each thing a monitor counts on. A program of its own because it
+// ends with a guest running. Its exit code is how many checks failed. See kernel/guests.md.
+//
+// With `random` first, it runs guests of random code instead (fuzzing.md#guests):
+//
+//   GuestTest random [--seed N] [--guests N] [--steps N]
+namespace desktop::guest_test {
+
+SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory) {
+  ProcessHandle payer;
+  auto error = base::handleDuplicate(kCurrentProcess,
+                                     ProcessRights::kCharge | ProcessRights::kTransfer, &payer);
+  if (error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  auto opened = base::openService("testservice");
+  if (!opened.ok()) {
+    (void)base::handleClose(payer);
+    return opened.status();
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client service(transport);
+  auto request = service.guestRequest();
+  request.handles.payer = base::Process(payer);
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return answer.status();
+  }
+
+  error = static_cast<SystemCallError>(answer.results().getStatus());
+  if (error == SystemCallError::kSuccess) {
+    guest = GuestHandle(static_cast<uint64_t>(answer.handles.guest.release()));
+    memory = answer.handles.memory.release();
+  }
+  return error;
+}
+} // namespace desktop::guest_test
+
+#if defined(__x86_64__)
+#include <atomic>
+#include <chrono>
+#include <cpuid.h>
+#include <functional>
+#include <stdint.h>
+#include <thread>
+#include <unistd.h>
+
+// The guests' code, which runs where kCode says. It names its data by absolute address, the same in
+// every guest: what each counts and finds is in Results.
+asm(R"(
+.pushsection .rodata
+.intel_syntax noprefix
+.code64
+.global guestCode, guestCodeEnd
+guestCode:
+
+.global guestMain
+guestMain:
+    # 1 + 2 + ... + 1000.
+    xor eax, eax
+    mov ecx, 1000
+.Lsum:
+    add rax, rcx
+    dec rcx
+    jnz .Lsum
+    mov qword ptr [0xa000], rax
+
+    # A page at address zero, and a vector register to find unchanged at the end.
+    mov rax, qword ptr [0]
+    mov qword ptr [0xa008], rax
+    mov rax, 0x1122334455667788
+    vmovq xmm7, rax
+    vinserti128 ymm7, ymm7, xmm7, 1
+
+    # The local APIC on, its timer at a divisor of one and one shot of 2 ms, waited for running.
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    mov ecx, 0x83e
+    mov eax, 0xb
+    wrmsr
+    mov ecx, 0x832
+    mov eax, 0x40
+    wrmsr
+    mov ecx, 0x838
+    mov eax, 2000000
+    wrmsr
+    sti
+.Lspin:
+    pause
+    cmp dword ptr [0xa010], 1
+    jb .Lspin
+
+    # And one of 5 ms, waited for halted.
+    mov eax, 5000000
+    wrmsr
+.Lhalt:
+    cli
+    cmp dword ptr [0xa010], 2
+    jae .Lwoken
+    sti
+    hlt
+    jmp .Lhalt
+.Lwoken:
+    sti
+
+    # A device's registers, then ports.
+.global guestDeviceRead
+guestDeviceRead:
+    mov eax, dword ptr [0x10000000]
+    inc eax
+.global guestDeviceWrite
+guestDeviceWrite:
+    mov dword ptr [0x10000004], eax
+    mov dx, 0x3f8
+    mov al, 0x68
+    out dx, al
+    xor eax, eax
+    in al, 0x60
+    mov dword ptr [0xa018], eax
+
+    mov eax, 0x40000000
+    xor ecx, ecx
+    cpuid
+    mov dword ptr [0xa01c], ebx
+
+    # A model-specific register the monitor has, and one it has not.
+    mov ecx, 0x1234
+    rdmsr
+    mov dword ptr [0xa020], eax
+    mov ecx, 0x1235
+    wrmsr
+
+    # An instruction no guest has.
+    vmmcall
+
+    vextracti128 xmm6, ymm7, 1
+    vmovq rax, xmm6
+    mov qword ptr [0xa028], rax
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    mov qword ptr [0xa030], rax
+    cli
+    hlt
+
+# Counts interrupts by vector 0x40.
+.global guestTimer
+guestTimer:
+    push rax
+    push rcx
+    push rdx
+    inc dword ptr [0xa010]
+    mov ecx, 0x80b
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
+# Counts a general protection exception and passes over the two bytes of wrmsr.
+.global guestProtection
+guestProtection:
+    inc dword ptr [0xa014]
+    add rsp, 8
+    add qword ptr [rsp], 2
+    iretq
+
+# Counts an invalid opcode and passes over the three bytes of vmmcall.
+.global guestOpcode
+guestOpcode:
+    inc dword ptr [0xa038]
+    add qword ptr [rsp], 3
+    iretq
+
+# Counts for as long as it runs, taking interrupts.
+.global guestSpin
+guestSpin:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    sti
+.Lcount:
+    inc qword ptr [0xa040]
+    jmp .Lcount
+
+# Waits for interrupts, then sends one to processor 0, for as many as it gets.
+.global guestAnswer
+guestAnswer:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    sti
+.Lwait:
+    hlt
+    jmp .Lwait
+
+.global guestReply
+guestReply:
+    push rax
+    push rcx
+    push rdx
+    inc dword ptr [0xa048]
+    mov ecx, 0x830
+    mov eax, 0x40
+    xor edx, edx
+    wrmsr
+    mov ecx, 0x80b
+    xor eax, eax
+    wrmsr
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
+# Processor 0's half: a hundred round trips to processor 1, then an interrupt that would start it.
+.global guestAsk
+guestAsk:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    xor ebx, ebx
+.Lask:
+    inc ebx
+    mov ecx, 0x830
+    mov eax, 0x41
+    mov edx, 1
+    wrmsr
+.Lanswer:
+    cli
+    cmp dword ptr [0xa010], ebx
+    jae .Lanswered
+    sti
+    hlt
+    jmp .Lanswer
+.Lanswered:
+    sti
+    cmp ebx, 100
+    jb .Lask
+    mov eax, 0x608
+    mov edx, 1
+    wrmsr
+    cli
+    hlt
+
+# Reads, then writes, the page at 2 MiB until either leaves the guest.
+.global guestRead
+guestRead:
+    mov rax, qword ptr [0x200000]
+    inc qword ptr [0xa040]
+    jmp guestRead
+.global guestWrite
+guestWrite:
+    mov qword ptr [0x200000], rax
+    inc qword ptr [0xa040]
+    jmp guestWrite
+
+.global guestIdentity
+guestIdentity:
+    cpuid
+    jmp guestIdentity
+
+.global guestFault
+guestFault:
+    ud2
+
+.code16
+.global guestReal
+guestReal:
+    mov ax, 0x1234
+    mov word ptr [0xa04c], ax
+    cli
+    hlt
+.code64
+
+guestCodeEnd:
+.att_syntax prefix
+.popsection
+)");
+
+extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRead[],
+    guestDeviceWrite[], guestTimer[], guestProtection[], guestOpcode[], guestSpin[], guestAnswer[],
+    guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[];
+
+namespace {
+using namespace desktop;
+using namespace desktop::guest_test;
+using namespace std::chrono_literals;
+
+std::atomic<int> failures = 0;
+
+bool check(const char *what, bool passed) {
+  if (!passed) {
+    base::logError("Guests: %s.", what);
+    ++failures;
+  }
+  return passed;
+}
+
+// Waits for a guest or another thread, for no longer than any of them should take: one that failed
+// never gets there.
+template <typename Condition> bool waitFor(const char *what, Condition reached) {
+  auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (!reached()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return check(what, false);
+    }
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+bool expect(const char *what, SystemCallError error,
+            SystemCallError wanted = SystemCallError::kSuccess) {
+  if (error != wanted) {
+    base::logError("Guests: %s returned %d, not %d.", what, static_cast<int>(error),
+                   static_cast<int>(wanted));
+    ++failures;
+  }
+  return error == wanted;
+}
+
+// Where things are in every guest's memory. The first gigabyte is mapped as it is, in 2 MiB pages,
+// though only the first 2 MiB are memory.
+constexpr size_t kMemory = 2 << 20;
+constexpr uint64_t kTables = 0x1000;
+constexpr uint64_t kSegments = 0x4000;
+constexpr uint64_t kInterrupts = 0x5000;
+constexpr uint64_t kStack = 0x9000;
+constexpr uint64_t kResults = 0xa000;
+constexpr uint64_t kCode = 0x10000;
+constexpr uint64_t kDevice = 0x10000000;
+constexpr uint64_t kExtra = 0x200000;
+
+constexpr uint16_t kCodeSelector = 8;
+constexpr uint16_t kDataSelector = 16;
+
+constexpr uint64_t kZeroPage = 0x5a5a1234;
+
+// At kResults, as the code above writes it.
+struct Results {
+  uint64_t sum;
+  uint64_t zeroPage;
+  volatile uint32_t timers;
+  uint32_t protections;
+  uint32_t port;
+  uint32_t identity;
+  uint32_t modelRegister;
+  uint32_t unused;
+  uint64_t vector;
+  uint64_t time;
+  uint32_t opcodes;
+  uint32_t unused1;
+  volatile uint64_t count;
+  uint32_t replies;
+  uint16_t real;
+};
+static_assert(offsetof(Results, vector) == 0x28);
+static_assert(offsetof(Results, count) == 0x40);
+static_assert(offsetof(Results, real) == 0x4c);
+
+uint64_t at(const uint8_t *code) { return kCode + static_cast<uint64_t>(code - guestCode); }
+
+// A guest, its memory as this program sees it, and the memory's handle.
+struct Machine {
+  GuestHandle guest;
+  VmarHandle memory;
+  PagesetHandle pages;
+  uint8_t *bytes = nullptr;
+  uintptr_t mapped = 0;
+  VmarHandle window;
+
+  Machine() {
+    if (!expect("guestCreate", createGuest(guest, memory)) ||
+        !expect("pagesetCreate", base::pagesetCreate(kMemory, 0, &pages)) ||
+        !expect("pagesetAlloc", base::pagesetAlloc(pages, 0, kMemory)) ||
+        !expect("mapping a guest's memory",
+                map(0, kMemory, MemoryPermissions::kReadWriteExecute))) {
+      return;
+    }
+
+    expect("vmarReserve", base::vmarReserve(kCurrentAddressSpace, kMemory, 0, &mapped, &window));
+    VmarMapRequest request = {};
+    request.vmar = window;
+    request.requestedStart = mapped;
+    request.size = kMemory;
+    request.protection = request.maximumProtection = MemoryPermissions::kReadWrite;
+    request.cache = MemoryCache::kWriteBack;
+    request.pageset = pages;
+    if (!expect("mapping it here", base::vmarMap(&request, &mapped))) {
+      return;
+    }
+    bytes = reinterpret_cast<uint8_t *>(mapped);
+    build();
+  }
+
+  ~Machine() {
+    (void)base::handleClose(window);
+    (void)base::handleClose(pages);
+    (void)base::handleClose(memory);
+    (void)base::handleClose(guest);
+  }
+
+  SystemCallError map(uint64_t address, size_t size, MemoryPermissions protection) {
+    VmarMapRequest request = {};
+    request.vmar = memory;
+    request.requestedStart = address;
+    request.size = size;
+    request.protection = request.maximumProtection = protection;
+    request.cache = MemoryCache::kWriteBack;
+    request.pageset = pages;
+    uintptr_t start = ~uintptr_t{0};
+    auto error = base::vmarMap(&request, &start);
+    if ((error == SystemCallError::kSuccess) && (start != address)) {
+      return SystemCallError::kUnexpected;
+    }
+    return error;
+  }
+
+  template <typename T> T &in(uint64_t address) { return *reinterpret_cast<T *>(bytes + address); }
+  Results &results() { return in<Results>(kResults); }
+
+  // Page tables, segments, and gates for the handlers.
+  void build() {
+    constexpr uint64_t kTable = 3;
+    constexpr uint64_t kLarge = 0x83;
+    in<uint64_t>(0) = kZeroPage;
+    in<uint64_t>(kTables) = (kTables + 0x1000) | kTable;
+    in<uint64_t>(kTables + 0x1000) = (kTables + 0x2000) | kTable;
+    for (uint64_t i = 0; i < 512; ++i) {
+      in<uint64_t>(kTables + 0x2000 + i * 8) = (i << 21) | kLarge;
+    }
+    in<uint64_t>(kSegments + kCodeSelector) = 0x00af9b000000ffff;
+    in<uint64_t>(kSegments + kDataSelector) = 0x00cf93000000ffff;
+    gate(6, guestOpcode);
+    gate(13, guestProtection);
+    gate(0x40, guestTimer);
+    gate(0x41, guestReply);
+    memcpy(bytes + kCode, guestCode, static_cast<size_t>(guestCodeEnd - guestCode));
+  }
+
+  void gate(unsigned vector, const uint8_t *handler) {
+    auto address = at(handler);
+    auto *entry = &in<uint64_t>(kInterrupts + vector * 16);
+    entry[0] = (address & 0xffff) | (uint64_t{kCodeSelector} << 16) | (uint64_t{0x8e00} << 32) |
+               ((address >> 16) << 48);
+    entry[1] = address >> 32;
+  }
+};
+
+// A processor, in 64-bit mode at `code`.
+struct Processor {
+  VcpuHandle vcpu;
+  VcpuExit exit = {};
+
+  Processor(Machine &machine, uint32_t number, const uint8_t *code) {
+    if (!expect("vcpuCreate", base::vcpuCreate(machine.guest, number, &vcpu))) {
+      return;
+    }
+
+    VcpuSystemState system = {};
+    expect("reading the system state", read(VcpuStateKind::kSystem, system));
+    system.cs = {kCodeSelector, 0xa9b, 0xffffffff, 0};
+    system.ds = system.es = system.ss = {kDataSelector, 0xc93, 0xffffffff, 0};
+    system.gdtr = {0, 0, 23, kSegments};
+    system.idtr = {0, 0, 0xfff, kInterrupts};
+    system.cr0 = 0x80010033;
+    system.cr3 = kTables;
+    system.cr4 = 0x40620;
+    system.efer = 0xd00;
+    system.xcr0 = 7;
+    expect("writing the system state", write(VcpuStateKind::kSystem, system));
+
+    VcpuGeneralState general = {};
+    general.rip = at(code);
+    general.rsp = kStack - number * 0x800;
+    general.rflags = 2;
+    expect("writing the general state", write(VcpuStateKind::kGeneral, general));
+  }
+
+  ~Processor() { (void)base::handleClose(vcpu); }
+
+  template <typename T> SystemCallError read(VcpuStateKind kind, T &state) {
+    return base::vcpuReadState(vcpu, kind, &state, sizeof(state));
+  }
+  template <typename T> SystemCallError write(VcpuStateKind kind, const T &state) {
+    return base::vcpuWriteState(vcpu, kind, &state, sizeof(state));
+  }
+
+  // Runs until something other than a kick nobody here asked for.
+  bool run() {
+    if (!expect("vcpuRun", base::vcpuRun(vcpu, &exit))) {
+      return false;
+    }
+    return check("vcpuRun left changes for the next", !exit.changes);
+  }
+
+  // Runs, and checks why it stopped.
+  bool runTo(const char *what, VcpuExitReason reason) {
+    if (!run()) {
+      return false;
+    }
+    if (exit.reason != reason) {
+      base::logError("Guests: %s: stopped for %u, not %u, at %#llx, address %#llx.", what,
+                     static_cast<unsigned>(exit.reason), static_cast<unsigned>(reason),
+                     static_cast<unsigned long long>(exit.registers.rip),
+                     static_cast<unsigned long long>(exit.address));
+      ++failures;
+      return false;
+    }
+    return true;
+  }
+
+  void finish(uint64_t next) {
+    exit.registers.rip = next;
+    exit.changes = kVcpuRegisters;
+  }
+  void finish() { finish(exit.nextInstruction); }
+};
+
+// The instructions that touch the device: an opcode, a byte each of ModRM and SIB, and an address.
+constexpr uint64_t kDeviceInstruction = 7;
+
+// Computes, takes a timer interrupt running and another halted, touches a device address and halts,
+// with the monitor's part of ports, processor identity and model-specific registers between.
+void testGuest() {
+  Machine machine;
+  Processor processor(machine, 0, guestMain);
+  if (failures) {
+    return;
+  }
+  auto &exit = processor.exit;
+
+  // Where the processor supplies an instruction's bytes, they are the guest's.
+  auto supplied = [&](const uint8_t *code) {
+    return !exit.instructionLength ||
+           !memcmp(exit.instruction, code,
+                   std::min<size_t>(exit.instructionLength, kDeviceInstruction));
+  };
+
+  if (!processor.runTo("the device's read", VcpuExitReason::kMemoryAccess)) {
+    return;
+  }
+  auto &results = machine.results();
+  check("the guest did not add up", results.sum == 500500);
+  check("the guest did not find its page at address zero", results.zeroPage == kZeroPage);
+  check("the guest did not take two timer interrupts", results.timers == 2);
+  check("the read is not of the device",
+        (exit.address == kDevice) && !exit.access && (exit.error == SystemCallError::kFault));
+  check("the read is not where it should be", exit.registers.rip == at(guestDeviceRead));
+  check("the read's bytes are wrong", supplied(guestDeviceRead));
+  base::logInfo("Guests: the processor supplied %u bytes of the instruction.",
+                exit.instructionLength);
+  exit.registers.rax = 0x1000;
+  processor.finish(exit.registers.rip + kDeviceInstruction);
+
+  if (!processor.runTo("the device's write", VcpuExitReason::kMemoryAccess)) {
+    return;
+  }
+  check("the write is not of the device",
+        (exit.address == kDevice + 4) && (exit.access == kVcpuAccessWrite));
+  check("the write is not of what was read, plus one", exit.registers.rax == 0x1001);
+  check("the write's bytes are wrong", supplied(guestDeviceWrite));
+  processor.finish(exit.registers.rip + kDeviceInstruction);
+
+  if (!processor.runTo("a port's output", VcpuExitReason::kPortAccess)) {
+    return;
+  }
+  check("the output is wrong", (exit.port == 0x3f8) && (exit.size == 1) &&
+                                   (exit.access == kVcpuAccessWrite) &&
+                                   (static_cast<uint8_t>(exit.registers.rax) == 'h'));
+  processor.finish();
+  if (!processor.runTo("a port's input", VcpuExitReason::kPortAccess)) {
+    return;
+  }
+  check("the input is wrong", (exit.port == 0x60) && (exit.size == 1) && !exit.access);
+  exit.registers.rax = 0x77;
+  processor.finish();
+
+  if (!processor.runTo("cpuid", VcpuExitReason::kProcessorIdentity)) {
+    return;
+  }
+  check("the leaf is wrong", exit.registers.rax == 0x40000000);
+  exit.registers.rbx = 0x6b736544;
+  processor.finish();
+
+  if (!processor.runTo("rdmsr", VcpuExitReason::kReadRegister)) {
+    return;
+  }
+  check("the register read is wrong", exit.registers.rcx == 0x1234);
+  // Again with the upper half of rcx set, which a processor ignores. QEMU does not when it looks up
+  // whether the register is the guest's (cpu_svm_check_intercept_param), and reads the host's.
+  if (!isEmulated()) {
+    constexpr uint64_t kUpper = uint64_t{1} << 32;
+    exit.changes = kVcpuRegisters;
+    exit.registers.rcx |= kUpper;
+    if (!processor.runTo("rdmsr with the upper half of rcx set", VcpuExitReason::kReadRegister)) {
+      return;
+    }
+    check("the register read is wrong", exit.registers.rcx == (kUpper | 0x1234));
+  }
+  exit.registers.rax = 0x99;
+  processor.finish();
+  if (!processor.runTo("wrmsr", VcpuExitReason::kWriteRegister)) {
+    return;
+  }
+  check("the register written is wrong", exit.registers.rcx == 0x1235);
+  exit.changes = kVcpuException | kVcpuExceptionCode;
+  exit.exception = 13;
+  exit.exceptionCode = 0;
+
+  if (!processor.runTo("the last halt", VcpuExitReason::kHalted)) {
+    return;
+  }
+  check("the guest did not get the port's input", results.port == 0x77);
+  check("the guest did not get the processor's identity", results.identity == 0x6b736544);
+  check("the guest did not get the register", results.modelRegister == 0x99);
+  check("the guest did not take the monitor's exception once", results.protections == 1);
+  check("the guest did not take one for vmmcall", results.opcodes == 1);
+  check("the guest lost a vector register", results.vector == 0x1122334455667788);
+
+  // Time starts with the guest, and both timers ran in it.
+  VcpuSystemState system = {};
+  expect("reading the system state", processor.read(VcpuStateKind::kSystem, system));
+  check("the guest's time did not go on", system.timeStampCounter > results.time);
+  check("the guest's time did not start with it", results.time < uint64_t{1} << 40);
+}
+
+// Leaves a guest from another thread: by kicks, while it runs, before it runs and while it is
+// halted; and by interrupts, which it takes without its monitor hearing of them.
+void testOtherThreads() {
+  Machine machine;
+  Processor processor(machine, 0, guestSpin);
+  if (failures) {
+    return;
+  }
+  auto &results = machine.results();
+
+  expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  if (processor.runTo("a kick before running", VcpuExitReason::kKicked)) {
+    check("a kicked guest ran", !results.count);
+  }
+
+  std::thread other([&] {
+    waitFor("the guest did not start", [&] { return results.count != 0; });
+    VcpuExit exit = {};
+    expect("running another thread's processor", base::vcpuRun(processor.vcpu, &exit),
+           SystemCallError::kInvalid);
+    VcpuGeneralState general = {};
+    expect("reading a running processor", processor.read(VcpuStateKind::kGeneral, general),
+           SystemCallError::kBusy);
+    for (uint32_t sent = 1; sent <= 100; ++sent) {
+      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40));
+      if (!waitFor("an interrupt was not taken", [&] { return results.timers >= sent; })) {
+        break;
+      }
+    }
+    expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  });
+  processor.runTo("a kick while running", VcpuExitReason::kKicked);
+  other.join();
+  check("the guest took another number of interrupts", results.timers == 100);
+
+  expect("an exception's vector", base::vcpuInterrupt(processor.vcpu, 15),
+         SystemCallError::kInvalid);
+  expect("a vector past the last", base::vcpuInterrupt(processor.vcpu, 256),
+         SystemCallError::kInvalid);
+
+  processor.finish(at(guestAnswer));
+  other = std::thread([&] {
+    for (uint32_t sent = 101; sent <= 200; ++sent) {
+      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40));
+      if (!waitFor("an interrupt was not taken", [&] { return results.timers >= sent; })) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(10ms);
+    expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  });
+  processor.runTo("a kick while halted", VcpuExitReason::kKicked);
+  other.join();
+  check("the halted guest took another number of interrupts", results.timers == 200);
+
+  // Still halted after the kick.
+  auto halted = processor.exit.registers.rip;
+  expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  if (processor.runTo("running a halted guest", VcpuExitReason::kKicked)) {
+    check("a halted guest went on", processor.exit.registers.rip == halted);
+  }
+}
+
+// Two processors interrupt each other, and the first asks for the second to be started.
+void testTwoProcessors() {
+  Machine machine;
+  Processor first(machine, 0, guestAsk);
+  if (failures) {
+    return;
+  }
+
+  VcpuHandle again;
+  expect("a second processor 0", base::vcpuCreate(machine.guest, 0, &again),
+         SystemCallError::kExists);
+  expect("a processor past the last", base::vcpuCreate(machine.guest, kGuestMostVcpus, &again),
+         SystemCallError::kInvalid);
+
+  std::atomic<bool> ready = false;
+  std::atomic<uint64_t> handle = 0;
+  std::thread other([&] {
+    Processor second(machine, 1, guestAnswer);
+    handle = static_cast<uint64_t>(second.vcpu);
+    ready = true;
+    second.runTo("the second processor", VcpuExitReason::kKicked);
+  });
+  waitFor("the second processor was not created", [&] { return ready.load(); });
+
+  // An interrupt to a processor whose controller is off is dropped, so the second goes first.
+  std::this_thread::sleep_for(20ms);
+  if (first.runTo("starting a processor", VcpuExitReason::kInterruptCommand)) {
+    check("the command is wrong", first.exit.interruptCommand == ((uint64_t{1} << 32) | 0x608));
+    check("the processors did not answer each other",
+          (machine.results().replies == 100) && (machine.results().timers == 100));
+    first.runTo("going on after it", VcpuExitReason::kHalted);
+  }
+  expect("vcpuKick", base::vcpuKick(VcpuHandle(handle)));
+  other.join();
+}
+
+// Memory taken away, and made read-only, while the guest uses it: it is stopped at its next access,
+// and goes on once the memory is back.
+void testMemory() {
+  Machine machine;
+  Processor processor(machine, 0, guestRead);
+  if (failures) {
+    return;
+  }
+  auto &results = machine.results();
+
+  VmarAllocRequest allocation = {};
+  allocation.vmar = machine.memory;
+  allocation.size = 0x1000;
+  allocation.protection = allocation.maximumProtection = MemoryPermissions::kReadWrite;
+  uintptr_t start;
+  expect("memory of a guest's own", base::vmarAlloc(&allocation, &start),
+         SystemCallError::kInvalid);
+
+  if (processor.runTo("a read of nothing", VcpuExitReason::kMemoryAccess)) {
+    check("the read is wrong",
+          (processor.exit.address == kExtra) && (processor.exit.error == SystemCallError::kFault));
+  }
+
+  // Does `change` once the guest has used the page again.
+  auto during = [&](std::function<void()> change) {
+    return std::thread([&results, change] {
+      auto before = results.count;
+      waitFor("the guest did not use the page", [&] { return results.count >= before + 100; });
+      change();
+    });
+  };
+  for (int round = 0; round < 20; ++round) {
+    expect("mapping a page", machine.map(kExtra, 0x1000, MemoryPermissions::kReadWrite));
+    auto other =
+        during([&] { expect("vmarFree", base::vmarFree(machine.memory, kExtra, 0x1000)); });
+    auto stopped = processor.runTo("a read of a page taken away", VcpuExitReason::kMemoryAccess);
+    other.join();
+    if (!stopped) {
+      return;
+    }
+  }
+
+  expect("mapping a page", machine.map(kExtra, 0x1000, MemoryPermissions::kReadWrite));
+  processor.finish(at(guestWrite));
+  auto other = during([&] {
+    expect("vmarProtect",
+           base::vmarProtect(machine.memory, kExtra, 0x1000, MemoryPermissions::kRead));
+  });
+  if (processor.runTo("a write to a read-only page", VcpuExitReason::kMemoryAccess)) {
+    check("the write is wrong", (processor.exit.access == kVcpuAccessWrite) &&
+                                    (processor.exit.error == SystemCallError::kAccessDenied));
+  }
+  other.join();
+
+  // Nothing is left once the memory is closed.
+  expect("closing the memory", base::handleClose(machine.memory));
+  processor.runTo("running with no memory", VcpuExitReason::kMemoryAccess);
+}
+
+// What the state calls take, and what they refuse.
+void testState() {
+  Machine machine;
+  VcpuHandle reset;
+  if (failures || !expect("vcpuCreate", base::vcpuCreate(machine.guest, 1, &reset))) {
+    return;
+  }
+
+  // As it comes: in real mode, at the top of the first 4 GiB.
+  VcpuExit exit = {};
+  expect("vcpuRun", base::vcpuRun(reset, &exit));
+  check("a reset processor does not start where one does",
+        (exit.reason == VcpuExitReason::kMemoryAccess) && (exit.address == 0xfffffff0) &&
+            (exit.access & kVcpuAccessFetch));
+  (void)base::handleClose(reset);
+
+  Processor processor(machine, 0, guestReal);
+  VcpuSystemState system = {};
+  expect("reading the system state", processor.read(VcpuStateKind::kSystem, system));
+  auto changed = system;
+  changed.fs.base = uint64_t{1} << 63;
+  expect("an address that is not one", processor.write(VcpuStateKind::kSystem, changed),
+         SystemCallError::kInvalid);
+  changed = system;
+  changed.xcr0 = 5;
+  expect("AVX without SSE", processor.write(VcpuStateKind::kSystem, changed),
+         SystemCallError::kInvalid);
+  expect("a state of the wrong size",
+         base::vcpuReadState(processor.vcpu, VcpuStateKind::kGeneral, &system, sizeof(system)),
+         SystemCallError::kInvalid);
+
+  VcpuVectorState vector = {};
+  expect("reading the vector state", processor.read(VcpuStateKind::kVector, vector));
+  for (auto &byte : vector.xmm) {
+    memset(&byte, 0x3c, sizeof(byte));
+  }
+  for (auto &byte : vector.ymmHigh) {
+    memset(&byte, 0xc3, sizeof(byte));
+  }
+  expect("writing the vector state", processor.write(VcpuStateKind::kVector, vector));
+  VcpuVectorState read = {};
+  expect("reading the vector state", processor.read(VcpuStateKind::kVector, read));
+  check("the vector state did not read back",
+        !memcmp(&read.xmm, &vector.xmm, sizeof(read.xmm)) &&
+            !memcmp(&read.ymmHigh, &vector.ymmHigh, sizeof(read.ymmHigh)));
+
+  // Long mode without the paging it needs.
+  changed = system;
+  changed.cr4 = 0;
+  expect("writing the system state", processor.write(VcpuStateKind::kSystem, changed));
+  if (processor.runTo("registers that do not fit together", VcpuExitReason::kInvalidState)) {
+    check("the refused processor is not as after a reset", processor.exit.registers.rip == 0xfff0);
+  }
+
+  changed = system;
+  changed.cs = {kCode >> 4, 0x9b, 0xffff, kCode};
+  changed.ds = changed.es = changed.ss = {0, 0x93, 0xffff, 0};
+  changed.cr0 = 0x10;
+  changed.cr4 = 0;
+  changed.efer = 0;
+  expect("writing the system state", processor.write(VcpuStateKind::kSystem, changed));
+  processor.finish(at(guestReal) - kCode);
+  if (processor.runTo("real mode", VcpuExitReason::kHalted)) {
+    check("the guest did not run in real mode", machine.results().real == 0x1234);
+  }
+
+  // No gate for the exception, nor for the one that follows.
+  changed = system;
+  changed.idtr.limit = 0;
+  expect("writing the system state", processor.write(VcpuStateKind::kSystem, changed));
+  processor.finish(at(guestFault));
+  if (processor.runTo("an error it cannot handle", VcpuExitReason::kShutdown)) {
+    check("the processor is not as after a reset", processor.exit.registers.rip == 0xfff0);
+  }
+}
+
+// How long a return to the monitor and back takes, which the console is told.
+void measure() {
+  Machine machine;
+  Processor processor(machine, 0, guestIdentity);
+  if (failures) {
+    return;
+  }
+
+  constexpr int kExits = 20000;
+  auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < kExits; ++i) {
+    if (!processor.runTo("cpuid", VcpuExitReason::kProcessorIdentity)) {
+      return;
+    }
+    processor.finish();
+  }
+  auto took = std::chrono::steady_clock::now() - start;
+  base::logInfo("Guests: an exit to the monitor and back takes %lld ns.",
+                static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(took).count() / kExits));
+}
+
+// Whether the processor could run guests, whatever the firmware and kernel make of it.
+bool capable() {
+  unsigned a, b, c, d;
+  return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & (1u << 2)) &&
+         __get_cpuid(0x8000000a, &a, &b, &c, &d) && (d & 1);
+}
+} // namespace
+
+bool desktop::guest_test::isEmulated() {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  __cpuid(1, a, b, c, d);
+  if (!(c & (1u << 31))) {
+    return false;
+  }
+  __cpuid(0x40000000, a, b, c, d);
+  unsigned vendor[] = {b, c, d};
+  return !memcmp(vendor, "TCGTCGTCGTCG", sizeof(vendor));
+}
+
+int main(int argc, char **argv) {
+  GuestHandle guest;
+  VmarHandle memory;
+  expect("guestCreate with no right",
+         base::guestCreate(SystemHandle(), kCurrentProcess, &guest, &memory),
+         SystemCallError::kBadFile);
+  auto error = createGuest(guest, memory);
+  if ((error == SystemCallError::kNoCall) && !capable()) {
+    base::logInfo("Guests: this processor runs none.");
+    return failures;
+  }
+  if (!expect("guestCreate", error)) {
+    return failures;
+  }
+  (void)base::handleClose(guest);
+  (void)base::handleClose(memory);
+
+  // Any of QEMU's processors that loads x87 state rewrites the flags that say whether processor 0
+  // runs a guest, and not atomically (cpu_clear_ignne). Now and then processor 0 then enters or
+  // leaves a guest in part. One processor has no other to do it.
+  if (isEmulated() && (std::thread::hardware_concurrency() > 1)) {
+    base::logInfo("Guests: skipped. QEMU runs them reliably only with smp=1 on the command line.");
+    return failures;
+  }
+
+  if ((argc > 1) && !strcmp(argv[1], "random")) {
+    uint64_t seed = 1, guests = 20, steps = 200;
+    for (int at = 2; at + 1 < argc; at += 2) {
+      auto *into = !strcmp(argv[at], "--seed")     ? &seed
+                   : !strcmp(argv[at], "--guests") ? &guests
+                   : !strcmp(argv[at], "--steps")  ? &steps
+                                                   : nullptr;
+      if (into) {
+        *into = strtoull(argv[at + 1], nullptr, 0);
+      }
+    }
+    return std::min(runRandomGuests(seed, guests, steps), 255);
+  }
+
+  testGuest();
+  testOtherThreads();
+  testTwoProcessors();
+  testMemory();
+  testState();
+  measure();
+
+  // A process ends with a guest running, which nothing but its thread's end would stop.
+  std::atomic<uint64_t> *count = nullptr;
+  std::thread([&count] {
+    static Machine machine;
+    static Processor processor(machine, 0, guestSpin);
+    __atomic_store_n(&count,
+                     reinterpret_cast<std::atomic<uint64_t> *>(machine.bytes + kResults +
+                                                               offsetof(Results, count)),
+                     __ATOMIC_RELEASE);
+    processor.run();
+  }).detach();
+  waitFor("the last guest did not start",
+          [&] { return __atomic_load_n(&count, __ATOMIC_ACQUIRE) && count->load(); });
+  _exit(failures);
+}
+
+#else
+int main() {
+  using namespace desktop;
+  GuestHandle guest;
+  VmarHandle memory;
+  auto error = guest_test::createGuest(guest, memory);
+  if (error != SystemCallError::kNoCall) {
+    base::logError("Guests: guestCreate returned %d, and this machine runs none.",
+                   static_cast<int>(error));
+    return 1;
+  }
+  return 0;
+}
+#endif

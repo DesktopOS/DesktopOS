@@ -313,6 +313,7 @@ program_sources += {
     'testsuite/localsockets.cpp',
     'testsuite/calls.cpp',
     'testsuite/usermemory.cpp',
+    'testsuite/guests.cpp',
     'testsuite/handles.cpp',
     'testsuite/reservations.cpp',
     'testsuite/imageprotection.cpp',
@@ -349,6 +350,7 @@ program_sources += {
   'Hello': files('hello/hello.cpp'),
   'AccessProbe': files('accessprobe/accessprobe.cpp'),
   'Fuzz': files('fuzz/fuzz.cpp', 'fuzz/calls.cpp'),
+  'GuestTest': files('guesttest/guesttest.cpp', 'guesttest/random.cpp'),
   'zsh': zsh_sources,
 }
 
@@ -404,6 +406,7 @@ program_schemas += {
     'window',
     'network',
   ],
+  'GuestTest': ['testservice', 'service_registry', 'logger'],
   'TestSuite': [
     'testservice',
     'playback',
@@ -510,10 +513,16 @@ program_schemas += {
 }
 
 # The suite, the program it launches to check loading from the volume, the one it launches to check
-# what a manifest allows, and the fuzzer are installed only in the test media.
-test_app_programs += ['TestSuite', 'AccessProbe', 'Fuzz']
+# what a manifest allows, the fuzzer, and the one that runs guests are installed only in the test
+# media.
+test_app_programs += ['TestSuite', 'AccessProbe', 'Fuzz', 'GuestTest']
 test_tool_programs += ['Hello']
-test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json', 'fuzz/fuzz.json')
+test_package_manifests += files(
+  'testsuite/testsuite.json',
+  'accessprobe/accessprobe.json',
+  'fuzz/fuzz.json',
+  'guesttest/guesttest.json',
+)
 
 #############################################################
 #   The statistics utilities
