@@ -14,6 +14,7 @@ kernel_cpp_sources += files(
   'descriptor.cpp',
   'energy.cpp',
   'exception.cpp',
+  'guest.cpp',
   'idle.cpp',
   'init.cpp',
   'interrupt.cpp',
@@ -24,12 +25,13 @@ kernel_cpp_sources += files(
   'processor.cpp',
   'pte.cpp',
   'sleep.cpp',
+  'svm.cpp',
   'syscall.cpp',
   'time.cpp',
 )
 
 # boot.S is where the EFI loader enters, already in long mode; see kernel/boot.md.
-# kernel.S and startup.S are not here: they read the generated offsets and are
+# kernel.S, startup.S and svm.S are not here: they read the generated offsets and are
 # assembled from the copies produced below.
 kernel_asm_sources += files(
   'boot.S',
@@ -89,7 +91,7 @@ foreach mode : build_modes
     ],
   )
 
-  foreach name : ['kernel', 'startup']
+  foreach name : ['kernel', 'startup', 'svm']
     generated += custom_target(
       mode + '-' + name + '.gen.S',
       output: mode + '-' + name + '.gen.S',

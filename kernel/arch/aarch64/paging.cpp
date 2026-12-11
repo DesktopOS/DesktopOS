@@ -433,6 +433,9 @@ void unmapPage(void *address, bool shouldFreePage) {
 // shared and the self map repointed.)
 physaddr_t createUserAddressSpace() { return allocatePage(true); }
 
+// Never reached: guestsSupported is false here.
+physaddr_t createGuestTables() { throw InvalidOperationException(); }
+
 // Walks `root` to the leaf covering `address` through the direct map, or returns null if an
 // intermediate table is missing.
 Pte *findUserPte(physaddr_t root, const void *address) {

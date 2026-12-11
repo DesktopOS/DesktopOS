@@ -132,8 +132,15 @@ bool writeGeneralState(TrapFrame &frame, const ThreadGeneralState &state) {
 uintptr_t threadPointerOf(const ThreadGeneralState &state) { return state.threadPointer; }
 
 void readVectorState(const TrapFrame &frame, ThreadVectorState &state) {
+  readVectorState(frame.fpu, state);
+}
+
+bool writeVectorState(TrapFrame &frame, const ThreadVectorState &state) {
+  return writeVectorState(frame.fpu, state);
+}
+
+void readVectorState(const FpuState &fpu, ThreadVectorState &state) {
   state = {};
-  const auto &fpu = frame.fpu;
   state.controlWord = fpu.controlWord;
   state.statusWord = fpu.statusWord;
   state.tagWord = fpu.tagWord;
@@ -154,9 +161,7 @@ void readVectorState(const TrapFrame &frame, ThreadVectorState &state) {
   }
 }
 
-bool writeVectorState(TrapFrame &frame, const ThreadVectorState &state) {
-  auto &fpu = frame.fpu;
-
+bool writeVectorState(FpuState &fpu, const ThreadVectorState &state) {
   // A reserved MXCSR bit makes XRSTOR fault, and it runs in ring zero on the way out.
   auto mask = fpu.mxcsrMask ? fpu.mxcsrMask : kDefaultMxcsrMask;
   if (state.mxcsr & ~mask) {

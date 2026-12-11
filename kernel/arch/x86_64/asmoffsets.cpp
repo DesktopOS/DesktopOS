@@ -10,6 +10,7 @@
 #include <arch/boot.h>
 #include <arch/context.h>
 #include <arch/descriptor.h>
+#include <arch/svm.h>
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 
@@ -88,6 +89,29 @@ void desktop::kernel::asmoffsets() {
   ENTRY(Rsp, rsp);
   ENTRY(Ss, ss);
 #undef ENTRY
+
+  // SvmSwitch
+#define ENTRY(sym, mem) OFFSET(Sw##sym, desktop::kernel::SvmSwitch, mem)
+  ENTRY(Guest, guest);
+  ENTRY(Host, host);
+  ENTRY(Vectors, vectors);
+  ENTRY(Xcr0, xcr0);
+  ENTRY(Rbx, registers.rbx);
+  ENTRY(Rcx, registers.rcx);
+  ENTRY(Rdx, registers.rdx);
+  ENTRY(Rsi, registers.rsi);
+  ENTRY(Rdi, registers.rdi);
+  ENTRY(Rbp, registers.rbp);
+  ENTRY(R8, registers.r8);
+  ENTRY(R9, registers.r9);
+  ENTRY(R10, registers.r10);
+  ENTRY(R11, registers.r11);
+  ENTRY(R12, registers.r12);
+  ENTRY(R13, registers.r13);
+  ENTRY(R14, registers.r14);
+  ENTRY(R15, registers.r15);
+#undef ENTRY
+  DEFINE(InitialMxcsr, desktop::kernel::kInitialMxcsr);
 
   // Selectors the system call entry stub writes into its frame, which sysretq restores. Taken from
   // arch/descriptor.h rather than spelled again in assembly.

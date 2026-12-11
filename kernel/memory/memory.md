@@ -240,12 +240,15 @@ whatever it pays for and released with it:
 | A reservation | The address space reserved in | The `Vmar`, and a node for each span of its table and its entry in the address space's |
 | A channel, event pair, timer or port | The creator | The objects, and a port's packet ring |
 | An empty process (`processCreate`) | The creator | The process, its address space and top-level table |
+| A [guest](../guests.md) | The payer its creator names | The objects, and its page tables as they grow |
+| A guest's processor | The creator | The object and its pages |
 | A handle table's growth | The process holding the handles | Each chunk of entries; the table never shrinks |
 
 The sizes are estimates: the object and what it allocates up front, not a count of
-heap bytes. Page tables are counted as table pages, not here. A pageset's slot table
-is charged without checking the limit as it grows, since a page fault cannot be
-refused for it. What a process created stays charged to it while
+heap bytes. A process's page tables are counted as table pages, not here. A pageset's
+slot table is charged without checking the limit as it grows, since a page fault cannot
+be refused for it. A guest's tables are too, but a guest's access can be refused, and is
+once its payer is over the limit. What a process created stays charged to it while
 others hold it; after it exits the account is closed and the charge counts against
 nothing.
 

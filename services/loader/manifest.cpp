@@ -182,6 +182,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "machines") {
+    right = desktop::SystemRights::kMachines;
+    return true;
+  }
+
   return false;
 }
 } // namespace

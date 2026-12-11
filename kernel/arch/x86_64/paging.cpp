@@ -224,11 +224,15 @@ void invalidateTlb(void *address) {
 // caller has counted the invalidation, and a processor loading the address space names it here
 // before it reads that count (switchAddressSpace), each with a full barrier between its two
 // accesses: so either this sees the processor on `root`, or the processor sees the new count.
+//
+// So does a processor about to run a guest whose memory `root` is (Svm::run). Interrupting it is
+// enough: it leaves the guest to take the interrupt, and reads the count before it goes back.
 static uint64_t processorsUsing(physaddr_t root) {
   uint64_t targets = 0;
   for (unsigned i = 0; (i < processorCount()) && (i < 64); ++i) {
     auto *block = pcb(static_cast<int>(i));
-    if (block && (__atomic_load_n(&block->pageDirectory, __ATOMIC_SEQ_CST) == root)) {
+    if (block && ((__atomic_load_n(&block->pageDirectory, __ATOMIC_SEQ_CST) == root) ||
+                  (block->guestTables.load() == root))) {
       targets |= uint64_t{1} << i;
     }
   }
@@ -319,6 +323,10 @@ physaddr_t createUserAddressSpace() {
       Pte(Pte::Type::kPhysical, root, MemoryPermissions::kReadWriteExecute);
   return root;
 }
+
+// Nothing but what the guest is given: the processor walks these for the guest's accesses alone, as
+// user accesses, which mapUserPage's entries allow at every level.
+physaddr_t createGuestTables() { return allocatePage(true); }
 
 Pte *findUserPte(physaddr_t root, const void *address) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);

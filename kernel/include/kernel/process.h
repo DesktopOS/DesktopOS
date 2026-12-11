@@ -551,6 +551,13 @@ public:
   // Recomputes whether the thread should stop, after its own or its process's suspensions changed.
   void updateStop();
 
+  // Whether the thread is to end or stop at its next return to ring three. For the calling thread
+  // when it runs something other than kernel code, which is the one thing in a call that can go on
+  // for as long as it likes: a guest. Whatever sets either flag on a running thread interrupts its
+  // processor afterwards, so a thread that reads this with interrupts off and then runs the guest
+  // is brought back out.
+  bool wantedAtReturn() const { return terminate_.load() || stop_.load(); }
+
   // The thread state calls (see common-include/base/system/thread.h). A thread's state is read
   // while it is stopped: suspended, held in an exception, or not yet started, and also while it is
   // suspended and blocked in a call, when its frame holds the call's arguments until it returns.

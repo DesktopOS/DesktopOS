@@ -202,7 +202,9 @@ enum class ObjectType : uint32_t {
   kException,
   kSuspend,
   kDevice,
-  kAttention
+  kAttention,
+  kGuest,
+  kVcpu
 };
 
 // The object type for a handle kind, so a receiver can check what it was told against what it
@@ -454,9 +456,12 @@ enum class SystemRights : uint64_t {
   // Reading and changing what the machine's firmware starts. See bootVariableRead.
   kBootVariables = 1ull << 14,
 
+  // Creating virtual machines. See guestCreate.
+  kMachines = 1ull << 15,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateInterrupt |
       kCreateDevice | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog | kProcessorPower |
-      kSetClock | kRaisePriority | kMarkEssential | kBootVariables
+      kSetClock | kRaisePriority | kMarkEssential | kBootVariables | kMachines
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;
@@ -793,6 +798,59 @@ template <> struct ObjectTypeOf<VmarTag> {
 // agree on each: read, write and execute limit memory access either way, and alloc is the same
 // permission one level down.
 template <> inline constexpr bool kSharesRights<AddressSpaceRights, VmarRights> = true;
+
+struct GuestTag;
+using GuestHandle = TypedHandle<GuestTag>;
+
+// A virtual machine; see guest.h. Its memory is reached through the VMAR created with it, whose
+// handle carries rights of its own.
+enum class GuestRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  // Adding virtual processors to it.
+  kCreateVcpu = 1ull << 3,
+
+  kAll = kDuplicate | kTransfer | kObserve | kCreateVcpu
+};
+
+template <> inline constexpr bool kIsRights<GuestRights> = true;
+template <> struct RightsOf<GuestTag> {
+  using Type = GuestRights;
+};
+template <> struct ObjectTypeOf<GuestTag> {
+  static constexpr ObjectType kValue = ObjectType::kGuest;
+};
+
+struct VcpuTag;
+using VcpuHandle = TypedHandle<VcpuTag>;
+
+// A virtual processor of a guest; see guest.h. A handle with only kInterrupt suits a device, which
+// raises interrupts and has no business with registers.
+enum class VcpuRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  // Running it, and making it return to whoever runs it.
+  kRun = 1ull << 3,
+  kInterrupt = 1ull << 4,
+  kReadState = 1ull << 5,
+  kWriteState = 1ull << 6,
+
+  kAll = kDuplicate | kTransfer | kObserve | kRun | kInterrupt | kReadState | kWriteState
+};
+
+template <> inline constexpr bool kIsRights<VcpuRights> = true;
+template <> struct RightsOf<VcpuTag> {
+  using Type = VcpuRights;
+};
+template <> struct ObjectTypeOf<VcpuTag> {
+  static constexpr ObjectType kValue = ObjectType::kVcpu;
+};
 } // namespace desktop
 
 namespace desktop::base {

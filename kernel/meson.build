@@ -52,6 +52,7 @@ kernel_local_include = [
 # under arch/, and anything specific to the board or its firmware belongs under
 # machine/; both are appended by the subdir() calls below.
 kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + files(
+  'guest/guest.cpp',
   'iommu/translation.cpp',
   'kernel/commandline.cpp',
   'kernel/console.cpp',
@@ -136,6 +137,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'syscall/device.cpp',
   'syscall/error.cpp',
   'syscall/futex.cpp',
+  'syscall/guest.cpp',
   'syscall/handle.cpp',
   'syscall/interrupt.cpp',
   'syscall/ioport.cpp',

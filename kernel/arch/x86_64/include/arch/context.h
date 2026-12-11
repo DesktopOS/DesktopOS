@@ -11,6 +11,10 @@
 #include <cstdint>
 #include <desktop/types.h>
 
+namespace desktop {
+struct ThreadVectorState;
+}
+
 namespace desktop::kernel {
 // Standard XSAVE layout for XCR0 = 7: x87, SSE, and the upper halves of YMM0-15.
 struct FpuState {
@@ -79,4 +83,9 @@ struct TrapFrame {
 
 static_assert(offsetof(TrapFrame, fpu) % 64 == 0);
 static_assert(sizeof(TrapFrame) % 16 == 0);
+
+// Converts between an XSAVE image and what the state calls transfer, for a thread's frame and for a
+// guest processor. Writing returns false, changing nothing, for a state XRSTOR would fault on.
+void readVectorState(const FpuState &fpu, ThreadVectorState &state);
+bool writeVectorState(FpuState &fpu, const ThreadVectorState &state);
 } // namespace desktop::kernel

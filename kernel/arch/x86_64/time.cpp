@@ -63,6 +63,8 @@ void resumeMonotonicClock(uint64_t microseconds) {
   clockPageChanged();
 }
 
+uint64_t monotonicCycleOffset() { return MonotonicOffset * TscCyclesInOneMicrosecond; }
+
 void rearmLocalTimer() {
   InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
   armLocalTimerAtTimerLevel();

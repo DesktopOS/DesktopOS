@@ -94,6 +94,7 @@ What power removal takes, and what puts it back:
 | The PIT's periodic interrupt, which firmware starts again | `boot::stopLegacyTimer`, as at boot |
 | P-states | `resumePerformanceState`, the governor's choice |
 | What the machine check banks report | `initializeMachineChecks`, as at boot ([watchdog.md](watchdog.md#machine-checks)) |
+| SVM's registers, and translations cached for [guests](guests.md) | `Svm::resumeProcessor` |
 | Energy counter values, which may restart | `resumeEnergyCounters`, which counts on from the next reading ([energy.md](energy.md)) |
 | The timestamp counter, which restarts | `resumeMonotonicClock` |
 

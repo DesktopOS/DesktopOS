@@ -14,6 +14,7 @@
 #include <arch/exception.h>
 #include <arch/machine_check.h>
 #include <arch/msr.h>
+#include <arch/svm.h>
 #include <arch/time.h>
 #include <atomic>
 #include <base/system/system.h>
@@ -364,6 +365,7 @@ void resumeProcessor() {
   boot::initializeSystemCallRegisters();
   boot::initializeLocalApic();
   resumePerformanceState();
+  Svm::resumeProcessor();
   swapIrql(saved.irql);
   initializeMachineChecks();
 

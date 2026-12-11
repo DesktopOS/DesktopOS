@@ -24,6 +24,12 @@ extern uint64_t TscCyclesInOneMicrosecond;
 // other processor is stopped.
 void resumeMonotonicClock(uint64_t microseconds);
 
+// What to add to this processor's timestamp counter for a count that carries on across a suspend,
+// as the monotonic clock does: getMonotonicTicks() is that count divided by
+// TscCyclesInOneMicrosecond. Changes only in resumeMonotonicClock. What a guest's counter is kept
+// by; see kernel/guests.md#time.
+uint64_t monotonicCycleOffset();
+
 // Finds whether this processor counts its cycles and, on the boot processor, whether the processors
 // choose their own frequency (Intel's HWP), which it then turns on for each. Called once per
 // processor as it starts. See arch/x86_64/performance.cpp.

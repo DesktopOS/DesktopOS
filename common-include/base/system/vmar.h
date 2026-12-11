@@ -168,7 +168,8 @@ SystemCall SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t
 SystemCall SystemCallError vmarLazyFree(VmarHandle vmar, uintptr_t start, size_t size);
 
 // Maps a pageset into a VMAR. Start and pagesetOffset must be page-aligned; size may be
-// rounded up and the range must fit. A zero start lets the kernel select an address.
+// rounded up and the range must fit. A zero start lets the kernel select an address, except in a
+// guest's memory, where it is address zero; see guestCreate in guest.h.
 // Unallocated pageset offsets fault on access. Mappings retain the pageset and releasing
 // a mapping does not release its backing pages while other references remain.
 //

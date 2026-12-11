@@ -66,6 +66,16 @@ public:
   // owns nothing (those tables outlive every object) and only the first call may create it.
   static AddressSpaceRef createSystem();
 
+  // A guest's physical memory: tables the processor translates through a second time while it runs
+  // the guest, with nothing of the kernel's in them. `whole` receives its one reservation, which
+  // covers every address from zero. What its mappings hold, and its tables, are charged to
+  // `account`, the process that runs the guest. See kernel/guests.md#memory.
+  static AddressSpaceRef createGuest(MemoryAccountRef account, VmarRef &whole);
+
+  // Whether this is a guest's memory. No processor loads it as its own address space, so the
+  // addresses in it are never ones a pointer could hold.
+  bool isGuest() const { return guest_; }
+
   // Physical address of the top-level table.
   physaddr_t root() const;
 
@@ -125,10 +135,10 @@ public:
   // Counted as ownedPages(), so compression cannot be used to get under the limit, and neither can
   // keeping memory in a pageset.
   //
-  // Enforced at fault time, and only for threads running in this address space: faults are where
-  // owned memory comes from, so a process over its limit is ended at its next fault. Nothing
-  // reclaims to bring a process under its limit, and lowering the limit below current usage frees
-  // nothing; the process is ended at its next fault.
+  // Enforced at fault time, and only for threads running in this address space or a guest it pays
+  // for: faults are where owned memory comes from, so a process over its limit is ended at its next
+  // fault. Nothing reclaims to bring a process under its limit, and lowering the limit below
+  // current usage frees nothing; the process is ended at its next fault.
   void setPageLimit(uint64_t pages);
   uint64_t pageLimit() const;
 
@@ -416,6 +426,11 @@ private:
 
   // Whether the destructor frees the tables. The system address space only wraps boot's tables.
   bool owned_;
+
+  // See isGuest. Set by createGuest, with the charge for the guest's tables, which no process's
+  // table pages include. The charge changes with regionLock_ held.
+  bool guest_ = false;
+  KernelCharge tableCharge_;
 
   // Set once by create() and never changed, so readers need no lock.
   MemoryAccountRef account_;

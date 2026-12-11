@@ -40,7 +40,7 @@ zero (AMD-SB-7055).
 
 What each target has at boot:
 
-- **QEMU PC** (`Haswell-v2`): RDRAND.
+- **QEMU PC** (`EPYC-v1`): RDSEED and RDRAND.
 - **QEMU virt** (`cortex-a72`): no RNDR. QEMU writes `/chosen/rng-seed`.
 - **Physical PCs**: processor instructions detected with CPUID, plus optional UEFI RNG support.
 

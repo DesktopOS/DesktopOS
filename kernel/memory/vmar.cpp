@@ -749,7 +749,8 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
     throw OutOfBoundsException();
   }
 
-  if (!requestedStart) {
+  // In a guest's memory every address is named, zero too.
+  if (!requestedStart && !space_->isGuest()) {
     // Choose the address first: the record stores the pageset offset relative to address zero,
     // which depends on the address.
     auto address = mappings_.findFree(rounded, kPageSize, kPageSize);

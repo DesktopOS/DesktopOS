@@ -217,6 +217,11 @@ struct PageRelease {
 struct UserTables;
 
 physaddr_t createUserAddressSpace();
+
+// The empty top-level table of a guest's physical memory, which the calls below then take as they
+// do a process's. On x86_64 the processor reads it as AMD's nested tables, which have the format of
+// its own. aarch64 runs no guests, and has none.
+physaddr_t createGuestTables();
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);
 

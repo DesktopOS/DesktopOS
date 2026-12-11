@@ -21,8 +21,9 @@ what remains of that work is a
 The x86_64 target requires x86-64-v3. Shared target compiler flags enable its
 instructions at `-O3` with ThinLTO for both test and production builds. The EFI
 loader also targets v3 but uses only general registers while firmware owns the
-extended processor state. QEMU uses `Haswell-v2` with optional features unsupported
-by TCG disabled and CPU feature enforcement enabled; see [meson.build](../meson.build).
+extended processor state. QEMU uses `EPYC-v1`, which has the virtualization
+extensions [guests](guests.md) need, with optional features unsupported by TCG
+disabled and CPU feature enforcement enabled; see [meson.build](../meson.build).
 
 Before compiled kernel code runs, each processor checks the v3 features and the
 standard XSAVE layout, sets `CR4.OSXSAVE`, and enables x87, SSE, and AVX with

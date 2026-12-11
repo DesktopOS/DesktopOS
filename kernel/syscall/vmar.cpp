@@ -172,6 +172,12 @@ SystemCallError vmarAlloc(const VmarAllocRequest *request, uintptr_t *start) {
     return SystemCallError::kAccessDenied;
   }
 
+  // A guest's memory is pagesets only: the sweeps that compress anonymous memory, and the choice of
+  // a process to end, look at processes' address spaces.
+  if (reservation->space().isGuest()) {
+    return SystemCallError::kInvalid;
+  }
+
   // A range outside the reservation, an unaligned start, a bad alignment, a ceiling below the
   // protection, an overlap the options do not allow, and a writable pageset mapping in the way all
   // throw, and reach user mode as an errno through the dispatcher.
@@ -229,9 +235,20 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   //
   // An image mapping keeps the pageset from being written, so it needs the right to place code: a
   // process that may only read a file cannot stop others writing it.
+  //
+  // In a guest's memory, execute is the guest's own: no program of this system can run the page, so
+  // the pageset need not allow it.
   auto ceiling = local.maximumProtection;
+  auto guest = reservation->space().isGuest();
+  auto pagesetNeeds = rightsFor<PagesetRights>(ceiling);
+  if (guest) {
+    pagesetNeeds = pagesetNeeds & ~PagesetRights::kExecute;
+  }
+  if (guest && image) {
+    return SystemCallError::kInvalid;
+  }
   if (!hasRights(vmarRights, rightsFor<VmarRights>(ceiling) | VmarRights::kAlloc) ||
-      !hasRights(pagesetRights, rightsFor<PagesetRights>(ceiling)) ||
+      !hasRights(pagesetRights, pagesetNeeds) ||
       (image && !hasRights(vmarRights, VmarRights::kExecute))) {
     return SystemCallError::kAccessDenied;
   }
@@ -261,7 +278,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
       reservation->space().mapIn(*reservation, local.requestedStart, local.size, local.protection,
                                  ceiling, cache, pageset, local.pagesetOffset, image);
 
-  if (!address) {
+  if (!address && !guest) {
     return SystemCallError::kNoMemory;
   }
 

@@ -101,6 +101,10 @@ struct ProcessorControlBlock {
   // space.
   physaddr_t pageDirectory;
 
+  // The root of the tables of the guest this processor is running, or is about to, and zero while
+  // it is running none. Read by other processors as pageDirectory is. Always zero on aarch64.
+  std::atomic<physaddr_t> guestTables{0};
+
   // The tags this processor's cached translations are under. See
   // kernel/memory/memory.md#address-space-tags.
   ProcessorTags tags;

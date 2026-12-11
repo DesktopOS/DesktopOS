@@ -68,6 +68,9 @@ AddressSpace::~AddressSpace() {
 void AddressSpace::addPages(const PageTableChange &change, bool owned) {
   resident_.fetch_add(change.pages, std::memory_order_relaxed);
   tables_.fetch_add(change.tables, std::memory_order_relaxed);
+  if (guest_ && change.tables) {
+    tableCharge_.grow(change.tables * kPageSize);
+  }
   if (owned) {
     private_.fetch_add(change.pages, std::memory_order_relaxed);
   }
@@ -79,6 +82,9 @@ void AddressSpace::removePages(const PageRelease &release) {
   compressed_.fetch_sub(release.compressed, std::memory_order_relaxed);
   compressedBytes_.fetch_sub(release.compressedBytes, std::memory_order_relaxed);
   tables_.fetch_sub(release.tables, std::memory_order_relaxed);
+  if (guest_ && release.tables) {
+    tableCharge_.shrink(release.tables * kPageSize);
+  }
   if (release.lazy) {
     lazy_.fetch_sub(release.lazy, std::memory_order_relaxed);
     LazyPages.fetch_sub(release.lazy, std::memory_order_relaxed);
@@ -456,6 +462,27 @@ AddressSpaceRef AddressSpace::create(uint64_t processId) {
   return space;
 }
 
+AddressSpaceRef AddressSpace::createGuest(MemoryAccountRef account, VmarRef &whole) {
+  auto space = (new AddressSpace(createGuestTables(), true))->makeShared<AddressSpace>();
+  space->guest_ = true;
+  space->account_ = std::move(account);
+  space->regions_.charge().account = space->account_.get();
+
+  // The top-level table, for grow to add the rest to.
+  if (!space->tableCharge_.take(space->account_.get(), kPageSize)) {
+    throw OutOfMemoryException();
+  }
+
+  auto vmar = Vmar::create(space);
+  Spinlock::Region lock(space->regionLock_);
+  space->regions_.reset(0, kUserAddressLimit);
+  [[maybe_unused]] auto placed = space->regions_.allocateAt(0, kUserAddressLimit, vmar.get());
+  assert(placed);
+  vmar->attach(0, kUserAddressLimit);
+  whole = std::move(vmar);
+  return space;
+}
+
 AddressSpaceRef AddressSpace::createSystem() {
   if (SystemAddressSpace) {
     throw InvalidOperationException();
@@ -489,13 +516,22 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   // handled by whatever the program does on allocation failure, and the programs this is meant to
   // bound are ones that do not check.
   //
-  // Only for threads of the process itself. A loader building another process's memory faults pages
-  // in through a handle, and should not be ended for that process's limit.
+  // Only for threads of the process itself, or of the one that pays for a guest. A loader building
+  // another process's memory faults pages in through a handle, and should not be ended for that
+  // process's limit.
   //
   // The fault is refused only if this call ended the process. A process already exiting is over its
   // limit at every fault on the way to its trap return, and refusing those would fail an unwind
   // that has the memory it needs.
-  if (overPageLimit() && (&currentProcess()->addressSpace() == this) && endOverLimitProcess()) {
+  auto &own = currentProcess()->addressSpace();
+  if (own.overPageLimit() && ((&own == this) || (guest_ && (own.account() == account()))) &&
+      endOverLimitProcess()) {
+    return {false, SystemCallError::kNoMemory};
+  }
+
+  // A guest's tables are kernel memory, counted as they are made and refused here: pages placed far
+  // apart cost three tables each.
+  if (guest_ && account_->kernelLimit() && (account_->kernelBytes() >= account_->kernelLimit())) {
     return {false, SystemCallError::kNoMemory};
   }
 

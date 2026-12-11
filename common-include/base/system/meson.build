@@ -15,6 +15,7 @@ system_call_names = [
   'event',
   'exception',
   'futex',
+  'guest',
   'handle',
   'interrupt',
   'ioport',

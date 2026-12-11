@@ -631,6 +631,21 @@ foreach tagged_arch, tags : {'x86_64': 'PCID', 'aarch64': 'ASID'}
   )
 endforeach
 
+# The local interrupt controller the kernel gives a guest's processors, whose registers are the
+# guest's to write as it likes. Built for either architecture, since the header touches no hardware.
+test(
+  'guest interrupt controller',
+  executable(
+    'guest-apic-test',
+    files('kernel/arch/x86_64/guest_apic_test.cpp'),
+    native: true,
+    cpp_args: [
+      '-std=gnu++23',
+      '-I' + meson.project_source_root() / 'kernel/arch/x86_64/include',
+    ] + first_party_warning_flags,
+  ),
+)
+
 test(
   'toybox port generator',
   libc_python,
@@ -3174,9 +3189,10 @@ if machine == 'pc'
     ],
   )
 
-  # Haswell-v2 supplies x86-64-v3. Disable optional features unavailable under TCG; enforce prevents
-  # silently running without requested instructions. SMAP, which Haswell lacks, is added so that the
-  # kernel runs with it as on the PCs it targets (kernel/memory/memory.md#user-memory).
+  # EPYC supplies x86-64-v3 and SVM with nested paging, so that the suite can run a guest
+  # (kernel/guests.md). It has SMEP and SMAP, as the PCs the kernel targets do
+  # (kernel/memory/memory.md#user-memory). Disable what TCG lacks; enforce prevents silently running
+  # without requested instructions.
   #
   # The two device sets differ in the local APIC's mode, so both of the kernel's paths are run: the
   # virtio set offers x2APIC, which the kernel then uses, as on the Intel laptop, whose firmware
@@ -3191,7 +3207,7 @@ if machine == 'pc'
   # way to keep PS/2 devices out of the virtio set is to build the machine without the controller.
   # The entropy device goes with it; a PC has none, and the hardware set omitting it checks that
   # getentropy does not need one (see kernel/random.md).
-  qemu_cpu = 'Haswell-v2,pcid=off,tsc-deadline=off,invpcid=off,smap=on'
+  qemu_cpu = 'EPYC-v1,fxsr-opt=off,misalignsse=off,osvw=off,topoext=off,nrip-save=off,xsavec=off'
   qemu_virtio_machine_args = [
     '-M',
     'q35,i8042=off',

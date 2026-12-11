@@ -37,8 +37,8 @@ Each is enabled per processor when the processor reports it, so a machine withou
 without it: SMEP and SMAP from CPUID leaf 7 in
 [arch/x86_64/init.cpp](kernel/arch/x86_64/init.cpp), PAN from `ID_AA64MMFR1_EL1` in
 [arch/aarch64/init.cpp](kernel/arch/aarch64/init.cpp). The boot log says which are on. x86-64-v3
-includes Haswell, which has SMEP but not SMAP; QEMU's PC adds SMAP to its Haswell model. The
-aarch64 board has PAN with HVF and not under TCG, whose `cortex-a72` predates it.
+includes Haswell, which has SMEP but not SMAP; QEMU's PC, an EPYC model, has both. The aarch64
+board has PAN with HVF and not under TCG, whose `cortex-a72` predates it.
 
 Two places keep the protection from being lifted behind the kernel's back:
 
