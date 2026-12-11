@@ -2571,7 +2571,6 @@ public:
 
       options.opened = true;
       options.ownView = true;
-      options.background = context.params().getBackground();
       options.ceiling.reset();
       environment = initialEnvironment_;
 
@@ -2586,8 +2585,7 @@ public:
         options.approval = std::move(approved);
       }
     } else if (!options.grants.empty() || context.params().getApproval().getGiven() ||
-               context.params().hasKept() || context.params().hasRelated() ||
-               context.params().getBackground()) {
+               context.params().hasKept() || context.params().hasRelated()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     } else if (auto granting = context.params().getGrantor()) {
@@ -2623,6 +2621,7 @@ public:
       co_return;
     }
 
+    options.background = context.params().getBackground();
     if (options.background && options.terminal) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;

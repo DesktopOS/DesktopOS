@@ -43,7 +43,7 @@ given to a running instance: then `delivered` is set and there is no process.
 
 `Open.tunnel` starts an installed [tunnel provider](network.md#providers), as the network service asks for
 each one a person has turned on: as the application it is, after the same review, with the arguments its
-manifest's `tunnel` section gives, and in the [background](../library/loader.md#opened-programs). It fails
+manifest's `tunnel` section gives, and in the [background](../library/loader.md#background-programs). It fails
 with `kAccessDenied` when the person did not approve `network:tunnel`. Only a caller given `open:tunnel`
 may ask, which only the network service declares and no bundle may, and it is answered with a process it
 can also ask to stop and end. The service keeps each provider's process, and ends one still running

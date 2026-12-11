@@ -88,10 +88,10 @@ interface Loader {
   # left out otherwise, rather than refusing the launch. kInvalid without `open` or for a malformed
   # grant. See services/open.md#related-files.
   #
-  # `background`, with `open`, is for a program the system runs with no window and no Terminal,
-  # which nothing else would ask to end: endPrograms asks it to terminate (kSignalTerminate) before
-  # it waits. kNotReady once the machine has begun to stop, so that whatever keeps such a program
-  # running does not start it again then. kInvalid without `open`, or with `terminal`.
+  # `background` is for a program the system runs with no window and no Terminal, which nothing
+  # else would ask to end: endPrograms asks it to terminate (kSignalTerminate) before it waits.
+  # kNotReady once the machine has begun to stop, so that whatever keeps such a program running
+  # does not start it again then. kInvalid with `terminal`. See library/loader.md#background-programs.
   #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to

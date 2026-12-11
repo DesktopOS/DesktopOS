@@ -316,10 +316,8 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   file dialog just now, may be written even where they are the home directory's dot entries
   ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
   names the files it sees has none of them chosen.
-- **Background.** The launch's `background` is for a program the system runs with no window and no
-  Terminal, such as a [tunnel provider](../services/network.md#providers). Nothing closes a window of
-  its as the machine stops, so `Loader.endPrograms` asks it to terminate itself, and once that has been
-  called a background launch fails with `kNotReady`, so nothing starts such a program again then.
+- **Background.** An opened program can be a [background program](#background-programs), such as a
+  [tunnel provider](../services/network.md#providers).
 - **Seeing.** `Loader.sees` answers whether a running program sees the whole of each of some files,
   and may change those it marks to write (`view::within`), as the Open service asks for the
   compositor before a window offers files cut, copied or dragged
@@ -398,6 +396,14 @@ implement these rules, and the host test
 `useRestrictedLaunch` in [launch.cpp](../apps/testsuite/launch.cpp) checks them from
 AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 ([spawn.h](../user-include/base/spawn.h)); `posix_spawn` has no way to ask for one.
+
+### Background programs
+
+A launch's `background` is for a program the system runs with no window and no Terminal, such as
+a [tunnel provider](../services/network.md#providers) the Open service starts.
+Nothing closes a window of its as the machine stops, and a service that launched it is still
+running then, so `Loader.endPrograms` asks it to terminate itself. Once that has been called, a
+background launch fails with `kNotReady`, so nothing starts such a program again then.
 
 ### Limitations
 
