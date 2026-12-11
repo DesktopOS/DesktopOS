@@ -232,7 +232,7 @@ What the open-source landscape offered on 2026-11-13:
 | FreeBSD netgraph, NetBSD netbt, Haiku | BSD, MIT | yes | scanning only | Classic (bthidd, bthidev) | In-kernel, Classic only, with no SMP or GATT |
 | BlueZ | GPL-2.0 | yes | yes | both | A reference for reading only: btmon's decoding, and btusb's and btintel's handling of the hardware |
 
-The proposal is Sapphire, from a shallow submodule of Pigweed at a pinned commit, built by Meson.
+The choice is Sapphire, from a shallow submodule of Pigweed at a pinned commit, built by Meson.
 It covers every layer the mouse needs, and every layer later work needs:
 
 - HCI.
@@ -831,8 +831,8 @@ because the compositor reads pointers in test runs too. Turning Bluetooth off an
 a restart: the service hands the bonds back from the key agent by the path it takes at boot. A
 guest restart itself is not tested.
 
-What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
-the real mouse and keyboards, coexistence with Wi-Fi, and power.
+What QEMU can't check, the laptops do: the USB and PCIe transports, the Intel firmware, a real radio
+and the real mouse and keyboards, coexistence with Wi-Fi, and power.
 
 ## On the laptop
 
@@ -958,5 +958,6 @@ long-term key to the controller. Keep the trace within this work.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
 - **Power:** sniff mode and subrating for Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
   suspend on a Bluetooth keyboard or mouse.
-- **Other controllers:** Intel's AX200 and later, which use a newer firmware format. Realtek
-  dongles. UART-attached controllers, over a serial driver and H4.
+- **Other controllers:** Intel's from the AX200 up to BlazarI, and the later ones over USB, none
+  of which the [loader](#intel-firmware) takes. Realtek dongles. UART-attached controllers, over a
+  serial driver and H4.

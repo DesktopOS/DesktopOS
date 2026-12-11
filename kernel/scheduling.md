@@ -64,8 +64,10 @@ priority plus its own offset, clamped to 0-8
 
 The kernel's own threads belong to the system process, at level 4. The reaper runs at
 7, so the memory a dead process held is returned before whatever ended it runs again;
-the reclaim sweep runs at 1, below the faults it is trying to help. The idle threads
-are at 0 but are never queued.
+the reclaim sweep runs at 1, below the faults it is trying to help; and the
+[watchdog](watchdog.md#processors-that-stop-scheduling) thread runs at 8, so only a
+processor that cannot schedule keeps it from running. The idle threads are at 0 but
+are never queued.
 
 ## Changing a priority
 
@@ -183,8 +185,8 @@ declare it. Everything without the key runs at normal.
 
 | Level | Programs | Why |
 |---|---|---|
-| `high` (6) | Audio, and the audio and input drivers: HDA, VirtioSound, i8042, the PS/2 keyboard and mouse, xHCI, the USB keyboard and pointer, I2C HID, the AMD MP2 and GPIO, the HID touchpad, the virtio keyboard and pointer | A missed audio period is audible and a late key or pointer event is felt, and both are short bursts of work |
-| `above-normal` (5) | The Compositor and the display drivers: AmdGpu, VirtioGpu, FirmwareFb | A frame should not wait behind a compile, but input that drives it should not wait behind a frame |
+| `high` (6) | Audio, and the audio and input drivers: HDA, IntelAudio, VirtioSound, i8042, the PS/2 keyboard and mouse, xHCI, USB HID, I2C HID, LPSS I2C, the AMD MP2, the AMD and Intel GPIO, the HID keyboard, pointer, touchpad and touchscreen, the virtio keyboard and pointer | A missed audio period is audible and a late key or pointer event is felt, and both are short bursts of work |
+| `above-normal` (5) | The Compositor and the display drivers: AmdGpu, IntelGpu, VirtioGpu, FirmwareFb | A frame should not wait behind a compile, but input that drives it should not wait behind a frame |
 | `normal` (4) | Everything else, storage and network included | Throughput work that is fair-shared with programs |
 
 The manifests are the authority; this table only says why. xHCI moves USB storage's
@@ -502,7 +504,9 @@ going idle can sleep past it.
 
 Work that must look in on a busy processor shares its scheduler deadline: the x86-64
 frequency governor ([performance.md](performance.md)), the energy counters
-([energy.md](energy.md)) and the [sampling profiler](../library/trace.md#sampling). Each
+([energy.md](energy.md)), the lockup watchdog's checks
+([watchdog.md](watchdog.md#processors-that-stop-scheduling)) and the
+[sampling profiler](../library/trace.md#sampling). Each
 requests a deadline when the processor leaves its idle thread, withdraws it when the
 processor returns there, and from the timer interrupt says when it next wants one.
 
@@ -559,6 +563,6 @@ same probe, a temporary loop in `useTimers` run with `--tests useTimers`, gave t
 same spread whichever processors served the timer queue, so it is the host's: QEMU
 sleeps a vCPU waiting in `WFI` until its timer is due, and the sleep evidently runs
 long. That is mostly QEMU's own wake path and does not predict real hardware,
-where a C-state exit is tens to hundreds of microseconds, but it is why
+where a C-state exit is tens to hundreds of microseconds, but it is why the proposed
 [placement](scheduling-design.md#placement-and-power) weighs waking a sleeping
 processor.

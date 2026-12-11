@@ -362,13 +362,14 @@ already queued for the control thread. A scan the control thread is in when the 
 arrives is cut short by the leave, which runs on its own thread; a second leave on the
 control thread then stops a radio that a scan or join brought up after the first.
 
-On resume iwm's driver clears the retry timeout at configuration offset `0x41` and
-programs its MSI-X table again, as `iwm_resume` does (waking resets both, and PciBus
-restores only the header), and the radio wakes idle: the held calls run, and the
-wireless service joins a known network again, as after losing one, and that join brings
-the hardware up from reset, firmware and all, as any interface coming up does. iwm's own
-`iwm_activate` is not called. Under QEMU the simulator suspends and resumes this way in
-every test run, and iwm on the laptop rejoins its network after a suspend to RAM.
+On resume iwm's and iwlmld's drivers clear the retry timeout at configuration offset
+`0x41` and program their MSI-X tables again, as `iwm_resume` and `iwx_resume` do (waking
+resets both, and PciBus restores only the header), and the radio wakes idle: the held
+calls run, and the wireless service joins a known network again, as after losing one,
+and that join brings the hardware up from reset, firmware and all, as any interface
+coming up does. Neither `iwm_activate` nor `iwx_activate` is called. Under QEMU the
+simulator suspends and resumes this way in every test run, and iwm on the laptop rejoins
+its network after a suspend to RAM.
 
 ### The wireless service
 
@@ -926,7 +927,6 @@ Proposed, not implemented:
 - WPA3 (SAE) and 802.1X through wpa_supplicant in the wireless service, with EAPOL and
   SAE authentication frames over the `wireless` class; OpenSSL is already ported for
   its cryptography.
-- A secret store for network keys.
 - Power saving beyond Linux's defaults: low-power receive and U-APSD.
 - Other cards: iwm covers Intel's 7000, 8000 and 9000 series; OpenBSD's `iwx` covers
   the AX200 and later over the same layer.

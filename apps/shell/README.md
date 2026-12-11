@@ -36,7 +36,7 @@ while its tooltip is targeted, and is an element of the bar. Closing application
 available for another launch.
 
 What the shell opens starts with the initial environment, the one the shell itself starts with, not
-the shell's own. Production sets PATH, HOME, TMPDIR, TERM, COLORTERM, LC_CTYPE and PWD, and leaves
+the shell's own. Production sets PATH, HOME, TMPDIR, TERM, COLORTERM, LC_CTYPE, SSH_AUTH_SOCK and PWD, and leaves
 LANG unset so programs follow the [region settings](../../library/locale.md#the-c-library). Shell does not
 run zsh startup scripts; `.zshrc` customization applies when zsh starts.
 
@@ -52,8 +52,7 @@ only the right one. Letting go of Super, or pressing another key with it, hides 
 shown while the launcher is open.
 
 The window's commands are read each time it is shown, and the compositor's keys the first time, since
-they do not change. Two columns of 296 units fit a screen 640 units wide, as
-[tools/drive.py](../../tools/drive.py)'s 1280 by 800 pixels at a scale of 2 is. Each row is a line
+they do not change. Two columns of 296 units fit a screen 640 units wide. Each row is a line
 of text, so a window with more commands with keys, or a larger font, makes the guide taller, and
 the compositor holds it inside the screen.
 
@@ -180,7 +179,7 @@ off the bar and kept in the setting.
 
 ## Current window
 
-After the launcher's icon, the bar shows the
+After Quick Launch, the bar shows the
 [current window](../../services/windows.md#the-current-window) once the compositor reports one:
 its program's own icon, or the generic one, and its title, as wide as they are, up to 320 units or
 a quarter of the bar, which a longer title is cut short to. The shell follows `Compositor.current`,
@@ -264,7 +263,7 @@ picture decodes to the one taken.
 paints it, and exits. The test suite runs it: the bar's layout, the workspace and current window
 buttons, the workspaces' drop targets, dragging a workspace's button onto another output's bar,
 the items' views and the icon's hit testing are checked on the build machine, the
-launcher's model by `shell launcher`, and the HUD surface protocol by the suite's `useHud`, and this
+launcher's model by `launcher model`, and the HUD surface protocol by the suite's `useHud`, and this
 covers them together.
 
 `Shell --smoke-item <service> [entry]` opens the item's popup once it is on the bar and stops once

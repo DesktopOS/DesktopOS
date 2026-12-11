@@ -287,7 +287,8 @@ crashes keeps them all; the report leaves those flushes out of its round trips.
   generated code mark its calls and replies `MessageFlags::kSecret`, and a reply takes the flag
   from its call. A message so marked is recorded with its header, length and handles, but no
   payload, by whichever end records it, and shows as `<secret>`. `Keys`, `WirelessNetworks.join`,
-  `Wireless.join`, `WirelessSim.addAccessPoint` and `BarItem.submit` are marked. A hand-written
+  `Wireless.join`, `WirelessSim.addAccessPoint`, `Bluetooth.bonds`, `Bluetooth.restore`,
+  `Bluetooth.prompts`, `Policy.pairDevice` and `BarItem.submit` are marked. A hand-written
   caller that leaves the flag off sends its own secret unmarked.
 - **The boot grants following.** Without `messages` in the boot's categories no service records
   anything, whatever a program marks, so a program cannot make services write out what they do

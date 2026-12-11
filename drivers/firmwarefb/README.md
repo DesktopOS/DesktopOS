@@ -6,7 +6,7 @@ native display driver. It requires firmware to expose a working, directly addres
 GOP framebuffer. On the Ryzen 5 PRO 3500U laptop the [AMD GPU driver](../amdgpu/README.md)
 binds before this fallback would, keeps firmware's mode and scanout, and adds what this
 driver cannot: flips at vertical sync, GPU acceleration, turning the pipe off when
-blanked, the panel's backlight, and suspend and resume. FirmwareFb shows the laptop's
+blanked, the panel's backlight, and suspending to RAM. FirmwareFb shows the laptop's
 screen only when that driver declines the device.
 
 The driver programs no display hardware and runs no GPU command streams. Firmware
@@ -63,7 +63,13 @@ fixed; `watch` answers an old generation immediately and otherwise remains pendi
 and later flushes copy nothing until `blank(false)` copies the whole frame back.
 Firmware keeps the display engine scanning out and the panel's backlight on, so
 blanking saves the copies but not the panel's power. The handoff describes no
-backlight, so `brightness` and `setBrightness` answer `kNoCall`.
+backlight, so `brightness` and `setBrightness` answer `kNoCall`, as do `setCursor`,
+`moveCursor` and `setColor`, which leaves the cursor and any color conversion to the
+compositor.
+
+The driver refuses a suspend to RAM, since waking leaves the display engine unprogrammed
+(see [Suspend and resume](../README.md#suspend-and-resume)). A suspend to idle keeps the
+display engine powered, so the driver has nothing to do for one.
 
 The firmware aperture is never exposed to clients, so scene drawing does not depend
 on CPU access to scanout memory.

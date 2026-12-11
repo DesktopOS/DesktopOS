@@ -29,8 +29,9 @@ The properties the design below either keeps or replaces:
 | Scheduling groups | None; processes are a flat set |
 
 Two of these are advantages. User space sets priority only through two calls built
-for this tree, with no Unix `nice` semantics to preserve. And the scheduler is already
-tickless, which is usually the hard part to retrofit.
+for this tree; Unix niceness is the C library's mapping onto their levels
+([scheduling.md](scheduling.md#niceness)), not a weight the kernel has to preserve.
+And the scheduler is already tickless, which is usually the hard part to retrofit.
 
 ## Separate concepts
 
@@ -140,7 +141,8 @@ apply here yet:
   themselves with pools. In a single-threaded executor the whole ready queue belongs
   to one thread, whose context is whatever packet it last received.
 
-Explicit adoption calls should wait until `Executor::post` and a worker pool exist.
+Explicit adoption calls should wait until a worker pool exists. `Executor::post` only
+hands work from another thread to the executor's own.
 Until then a context installed by `portWait` covers the dispatch that follows it.
 
 One smaller gap: separating service classes onto different queues is the usual
@@ -314,5 +316,5 @@ identity and parentage.
 
 Context identity is worth more than scheduler debugging: it makes one request
 traceable from input through the window service, the application, the compositor and
-the GPU driver, which is a distributed trace across services that nothing provides
-today.
+the GPU driver, a distributed trace across services that tracing's
+[flows](../library/trace.md#flows) provide only for work RPC messages carry.

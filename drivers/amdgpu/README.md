@@ -316,8 +316,8 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     ([display.cpp](display.cpp)), with that pipe's instance of every register: the panel's
     starts on firmware's surface at bind, when the driver logs the pipe's registers as firmware
     left them, and pipe 1's starts once the pipe is lit and stops, back on its CPU surface,
-    before it is put out. It answers once the flip is written; its completion is on timeline 3
-    and is reached when the pipe's flip interrupt (`HUBP<n>_FLIP`, source `0x4f` plus the
+    before it is put out. It answers once the flip is written; its completion is on timeline 6,
+    the one after the video engine's, and is reached when the pipe's flip interrupt (`HUBP<n>_FLIP`, source `0x4f` plus the
     pipe) says the blob is on the screen. One flip is in flight on each pipe at a time, so a
     present made while another is waiting waits for it. `Output.flush` copies its rectangles
     from the framebuffer callers draw into to the surface the pipe scans out, and unblanking
@@ -652,8 +652,8 @@ stalled at the first command of its flush, a `VCN_DEC_CMD_WRITE_REG` of the MMHU
 Submitted alone in VMID 0, as amdgpu words it, a `WRITE_REG` of `UVD_SCRATCH9` stalled the same
 way, while an empty submission completed: the VCPU never finished the command,
 `UVD_GPCOM_VCPU_CMD` reading `80000009` and `UVD_STATUS` `00010027`. Why is not known; amdgpu
-issues the same words with the firmware these runs used, version `0310f000`. The driver flushes the video rings' VMIDs itself
-since, and with `ee297a8bd` every check passed there: in VMID 1 the decoder created and
+issues the same words with the firmware these runs used, version `0310f000`. The driver flushes the video rings' VMIDs itself,
+and with `ee297a8bd` every check passed there: in VMID 1 the decoder created and
 destroyed a session in about 3.6 ms each, and the first encoder initialized one in 4.8 ms and
 closed it in 0.9 ms, each ring's first submission after the driver's flush.
 
@@ -662,7 +662,7 @@ decode submission, minutes later, powered it up again with the stack and context
 every start then had them. The VCPU never reported idle, through ten resets: `UVD_STATUS` read
 `00000004` where the first start had read `00000002`, with the tiles powered as then
 (`UVD_POWER_STATUS` `00000902`, `UVD_PGFSM_STATUS` `002aaaa0`), so the submission was refused.
-amdgpu clears them only at init, and the Linux trace started the engine once. The driver now
+amdgpu clears them only at init, and the Linux trace started the engine once. The driver
 keeps them after the first start, and checks a second start at bring-up (step 5). With
 `e9bc47e0d` the check's second start powered the engine up in 11 ms, and FFmpeg decoded
 through it (see [drivers/video.md](../video.md#phases)).
@@ -1250,7 +1250,7 @@ A suspend while the panel is off records what it records and leaves the panel of
 or a reset lights it as always; a switch waits for either to finish, and neither happens
 while the first pipe shows a monitor in place of a dark panel. `Switched the panel off` and
 `Lit the panel again in N ms` are logged. `paneloff=0` on the boot line leaves the panel
-powered behind the black, as before. Untried on the laptop.
+powered behind the black. Untried on the laptop.
 
 ### Checking without sleeping
 
@@ -1397,11 +1397,11 @@ The registers are the reason for each step. On the laptop on 2026-11-10 (product
   first submissions never ran, and a write to `SQ_CMD` to kill their waves hung the machine.
 - With power gating turned off before the RLC stopped, as amdgpu's suspend does, the RLC started
   with it off, and the same happened once clock gating, power gating and GFXOFF were on again.
-  They now stay off after a reset (step 4), nor does a reset touch an engine that answers no
+  They stay off after a reset (step 4), nor does a reset touch an engine that answers no
   register: the driver stops serving instead.
 - The compositor, whose device the driver lost with every context, then crashed in RADV
   closing its swapchain: Graphite submitted again to the lost device. The drawing library
-  no longer submits to a lost device.
+  does not submit to a lost device.
 - With power saving off after the reset, the driver served clients 1.2 s after the fault, the
   compositor composed on the GPU and the desktop came up (production build, kept log). Before
   the reset, the register comparison showed the clients' compute queue still holding the

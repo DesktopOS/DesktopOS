@@ -46,9 +46,9 @@ The Logger reads the `system.log` settings; the fallback does not. Both apply
 warning.
 `system.log` is [read only](../library/settings.md#read-only-domains): the Logger
 reads it from the boot archive, so no settings file changes it. See
-[commandline.md](../library/commandline.md) for boot-time configuration. `debugf`
-is subject to filtering and normally does not reach the captured console; tests
-must use `logError` for failures.
+[commandline.md](../library/commandline.md) for boot-time configuration. The test
+suite's `debugf` logs at the debug level, so it is subject to filtering and normally
+does not reach the captured console; tests must use `logError` for failures.
 
 The C library's own diagnostics use the same fallback, tagged with the program
 name: mlibc panics, unhandled C++ exceptions, and the message printed when a
@@ -200,8 +200,8 @@ suspend before it and resume after it, so their syncs are safe, and the Acpi
 service's `suspend`, which runs once every device is suspended, logs without one.
 Its lines, and any others written while the disk sleeps, are stored after waking.
 
-`tools/deploy.py log --log-path /log.txt` prints the loader's log and a kept log
-at that path within the stick's data volume;
+`tools/deploy.py log test --disk /dev/disk4 --log-path /log.txt` prints the loader's
+log and a kept log at that path within the stick's data volume;
 `tools/mkdesktopfs.py --read` extracts the file from any desktopfs image, such as
 QEMU's `Data.img`.
 
@@ -285,10 +285,10 @@ while that executor is blocked on the request.
 
 The Terminal renders text into a window. The Compositor owns the display framebuffer
 and combines window buffers, decorations and the cursor into it. Display drivers
-(VirtioGpu, FirmwareFb and the AMD driver) expose [Display](../drivers/display.capnp):
-mode information, a shared framebuffer pageset, damage flushes and a mode-generation
-watch. Pixel data stays in shared memory; `flush` sends the changed rectangles and is
-required to update scanout.
+(VirtioGpu, FirmwareFb and the AMD and Intel drivers) expose
+[Display](../drivers/display.capnp): for each output, mode information, a shared
+framebuffer pageset, damage flushes and a mode-generation watch. Pixel data stays in
+shared memory; `flush` sends the changed rectangles and is required to update scanout.
 
 See [terminal.md](terminal.md) for input and escape sequences,
 [windows.md](windows.md) for buffer ownership and presentation, and

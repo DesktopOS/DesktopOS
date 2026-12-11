@@ -99,7 +99,7 @@ with exact schema bounds at the endpoints. Defaults, domain switching and change
 made elsewhere follow the same rules as the other controls. See the toolkit's
 [slider interaction](../../library/ui/README.md#sliders).
 
-The window shows every installed domain, such as `system.display`, `system.power`,
+The window shows every installed domain a page does not stand in for, such as `system.power`,
 `system.files` and the `system.appearance` color schemes, fonts and wallpaper, whose image Browse chooses
 from PNG, JPEG, GIF, WebP, AVIF and BMP files, and can change them; the
 `system.boot` and `system.log` domains are read-only and shown as labels. Settings draws itself in the saved appearance and redraws when it changes,
@@ -158,16 +158,16 @@ A save writes only the controls that were edited in the window, every domain's, 
 one's, reading each domain's files again first. Each domain's edits are validated against its JSON
 Schema together and its user file replaced atomically; where the schema refuses them together they
 are set one at a time, so one it refuses does not keep the rest from being saved. An array is
-written whole when any element was edited. An edit that is refused, such as text that is not a
-number, stays in its control to be corrected, and the status bar names it, as in `Could not save
-system.display.scale: ...`.
+written whole when any element was edited. An edit that is refused, such as a host name with a
+space in it, stays in its control to be corrected, and the status bar names it, as in `Could not
+save system.network.hostname: ...`.
 
 An edit finished empty is not saved unless the field is a plain string the schema lets be empty (no
 `format`, and no `minLength` above zero), such as a path left unset, or its key is optional, with
 no `default`: emptying that resets it, so it is unset again, as a scheme's color made from its
 accent is, or takes the value the layers below the user's give it; Restore defaults empties one.
 While a field waits for a value, the status bar names it, by domain, then any map entry, then
-setting, as in `System / Install / Source needs a value.`, so one on a page not shown can be found.
+setting, as in `System / Network / Host name needs a value.`, so one on a page not shown can be found.
 A map entry of a single value, such as an application chosen for a type, waits for that value
 before it is written. Closing while a save waits cancels the wait, writes what it would have, and
 drains outstanding window work.
@@ -396,7 +396,7 @@ change is noticed.
 - A control that has not been edited shows the new value, and the status bar
   says the window was updated.
 - A control being edited, such as a field being typed in, keeps the edit. Its caption names the new
-  stored value (`Display scaling [changed elsewhere to 1.25]`) until the edit is changed to match it
+  stored value (`Host name [changed elsewhere to studio]`) until the edit is changed to match it
   or saved, and the status bar says finishing the edit saves it over that, as it does.
 - A read-only key always shows the new value.
 - A file that will not parse or does not match its schema leaves the window as

@@ -37,14 +37,15 @@ machine.
 | Meter | Graph | Tooltip | Menu |
 |---|---|---|---|
 | Processors | Every processor's busy time over the interval, as a share of all of their time | The share in use | The share, how many processors, and the package's draw where the processor counts its energy |
-| Memory | What is in use, which is neither free nor cache | What is in use of the total | In use, cache and free, what is held compressed if anything is, and the pressure unless it is normal |
+| Memory | What is in use, which is neither free, cache nor lazily freed | What is in use of the total | In use, cache, lazily freed and free, what is held compressed if anything is, and the pressure unless it is normal |
 | GPU | The first GPU whose driver reports its use: busy by its firmware's count, or by the work its graphics ring retired | The share in use | The share, the graphics clock, and each ring's share of the interval |
 
 Every menu ends with **Open Activity**, which opens Activity on the meter's page through the Open
 service, as the URL `activity:processor`, `activity:memory` or `activity:gpu`, and **Hide from the
 Bar**, which turns the meter's setting off. The GPU's meter is absent while no GPU's driver reports
-its use, whatever its setting says, as on QEMU, whose display has no GPU serving programs; only the
-[AMD driver](../drivers/amdgpu/README.md) reports.
+its use, whatever its setting says, as on QEMU, whose display has no GPU serving programs; the
+[AMD](../drivers/amdgpu/README.md#watching-the-gpu) and
+[Intel](../drivers/intelgpu/README.md#watching-the-gpu) drivers report.
 
 Meters calls out to nothing until its first connection has been answered, as Power's battery
 waits for its own: it opens its settings and starts reading only then.

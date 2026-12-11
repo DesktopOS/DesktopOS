@@ -44,7 +44,7 @@ also closes this one.
 
 Choosing an action or clicking elsewhere closes the launcher. Focus then goes back to the window
 that had it when the launcher opened; a program the launcher starts takes focus when its window
-opens. Launch and power failures appear on the bar after the launcher's icon, since they can arrive
+opens. Launch and power failures appear on the bar at the start of its spacer, since they can arrive
 after the launcher has closed.
 
 History is kept in `/User/State/Shell/Launcher.json`, and counts commands run with **Run** too.
@@ -174,7 +174,7 @@ each web application installed in it ([kept entries](../../services/open.md#kept
 launcher lists them with the rest, and each opens only the application that kept it, with the
 arguments it gave. A program that does not use `windows`, such as `top`, opens in a Terminal through the
 Loader's `terminal` launch, so it needs nothing more than an entry. Settings, Terminal and
-`top` have entries. Programs without a manifest, such as zsh, Python and the toybox commands, have none;
+Files have entries. Programs without a manifest, such as zsh, Python and the toybox commands, have none;
 giving one an entry means giving it a manifest. Entries a person defines, such as a command with
 fixed arguments, cannot go in a package's manifest, which the sealed system volume holds for system
 programs; they would need a file of their own on the user volume, which nothing reads yet.
@@ -214,7 +214,7 @@ The build checks both parts of every manifest it installs; see
 ## Application catalog
 
 `libapplications.so` ([catalog.h](../../user-include/applications/catalog.h)), used by the Shell,
-the compositor and the Open service, reads `/Desktop/Manifests` once (the system volume is sealed) and each
+the compositor, the Open service and the other programs that name applications, reads `/Desktop/Manifests` once (the system volume is sealed) and each
 `/User/Apps/<name>/Manifest.json`. Its `Watcher` follows the names in `/User/Apps` and, in each
 directory there, the manifest and the program, whether or not the directory was a bundle when last
 read, so a bundle replaced in steps, as rsync replaces each file, is listed again after the last.

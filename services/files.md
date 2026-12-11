@@ -370,7 +370,7 @@ namespace, the whole of it included, as the Policy service's answers are without
   partition: GPT type `c12a7328-f81f-11d2-ba4b-00a0c93ec93b`, or MBR type `0xEF`, as on
   `Boot.disk`, `Desktop.usb`, a [network boot's](../kernel/boot.md#network-boot) boot partition and
   a disk `sysinstall` installed to. The namespace asks the partition layer as it mounts a volume
-  (`isBootPartition` in [vfs.cpp](vfs/vfs.cpp)), and `Vfs.mounts` lists it with `boot`. Every one
+  (`describe` in [vfs.cpp](vfs/vfs.cpp)), and `Vfs.mounts` lists it with `boot`. Every one
   is guarded, a removable disk's included, since firmware starts whichever its boot order reaches.
 - **How.** The volume is mounted writable, since the holders of the scope write through the same
   mount, and the namespace applies the rule to everyone else's view: a grant at or below a boot
@@ -383,10 +383,10 @@ namespace, the whole of it included, as the Policy service's answers are without
   to such a caller.
 - **Who holds the scope.** [`sysinstall`](../kernel/boot.md#installing-to-a-disk), which writes a
   build, its boot counter and its command line, [`partition`](storage.md#changing-a-label), which
-  changes its label, and the test suite. A bundle cannot declare it and full access does
-  not cover it, so no command line starts `sysinstall` with it: it is run from the launcher's Run
-  row, or by the Shell, either of which opens it as itself
-  ([bounded launches](../library/loader.md#bounded-launches)).
+  changes its label, [Setup](../apps/setup/README.md), which does both, and the test suite. A
+  bundle cannot declare it and full access does not cover it, so no command line starts
+  `sysinstall` with it: it is run from the launcher's Run row, or by the Shell, either of which
+  opens it as itself ([bounded launches](../library/loader.md#bounded-launches)).
 - **A file a person allows.** A grant at or below a boot partition's mount point that is
   *chosen* keeps its write, so a confined application can change the one file a person chose for
   it to save there in a file dialog and then allowed on the trusted path, until it ends. Only the
@@ -1270,9 +1270,11 @@ library makes that descriptor 0, 1 or 2 on the pipe. A
 ring, so bytes pass from a program to its child, or from one pipeline stage to the
 next, with one copy on each side and no message. `spawn`, `posix_spawn` and the
 [zsh port](../ports/zsh/README.md#pipelines)'s pipelines give pipe ends this way, and
-nothing relays them. A [local socket](local-sockets.md#what-can-be-passed) given as a
-standard stream reaches the child as the socket itself; other descriptors are still
-served to children as Streams.
+nothing relays them. A descriptor that
+[passes over a local socket](local-sockets.md#what-can-be-passed), such as a file, a device
+or the socket itself, given as a standard stream reaches the child as itself; any other, such
+as a network socket, is served to the child as a Stream
+([the C library](../library/README.md#the-c-library)).
 
 - Writers take a futex lock in the header to add bytes, and readers another to take
   them, so a reader and a writer never wait for each other's copy. Only the copy is
@@ -1328,7 +1330,7 @@ Limitations:
   `poll()` on a write end likewise keeps it open, and so its reader from seeing end
   of file, until the `poll()` returns.
 - A pipe end cannot be passed over a local socket (see
-  [local sockets](local-sockets.md#what-can-be-passed)), which carries one handle per descriptor.
+  [local sockets](local-sockets.md#what-can-be-passed)).
 - Each pipe is 68 KiB of pages, made as they are first touched and charged to the
   process that created it, which goes on paying after it exits while others hold the
   pipe (see [memory.md](../kernel/memory/memory.md)).
@@ -1350,8 +1352,8 @@ grep "Pipe benchmark" out/aarch64/test/run.log
 
 Measured 2026-10-15 on aarch64 test builds under QEMU TCG with 4 processors on an
 Apple M1 Pro, one run per row, in KiB/s. The first row is a build that served a
-child's pipe to it as a Stream, as other descriptors still are, 32 KiB per round
-trip, with a pipeline's bytes going through the shell:
+child's pipe to it as a Stream, as a descriptor that cannot be given to a child is,
+32 KiB per round trip, with a pipeline's bytes going through the shell:
 
 | Build | Within a process | Through a child | Through a two-stage pipeline |
 |---|---|---|---|

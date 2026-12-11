@@ -174,7 +174,7 @@ have not been repeated with it.
    (`EGL_EXT_image_dma_buf_import`), which RADV samples as one NV12 or P010 image through a YCbCr
    conversion, with the frame's own matrix. The decoder waits for each frame on the processor
    (`vaSyncSurface`) before it goes out (see the gaps below). Chromium's patches and their
-   limitations are in its `chrome/README.md` there.
+   limitations are in its `chromium/README.md` there.
 
 ## Intel GPUs
 

@@ -334,7 +334,7 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 |---|---|
 | `ESC [ n A`, `B`, `C`, `D` | Move up, down, right or left |
 | `ESC [ n G` | Move to column n |
-| `ESC [ n ; m H` | Move to row n, column m |
+| `ESC [ n ; m H` or `f` | Move to row n, column m |
 | `ESC [ K` | Erase line, with the requested mode |
 | `ESC [ J` | Erase display, with the requested mode |
 | `ESC [ m` | Set graphic attributes |

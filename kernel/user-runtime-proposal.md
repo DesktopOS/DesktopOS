@@ -1,6 +1,9 @@
 # Proposal: kernel data mapped into user processes
 
-Status: proposed; no shared runtime mapping or user counter reader is implemented.
+Status: proposed, except for the clocks. Programs read both clocks without a system
+call from the [clock page](time.md#the-clock-page), which each maps the first time it
+reads one. Nothing is mapped into a process before it starts, and no process or thread
+identity is published.
 
 Provide a small kernel-owned data area in every user process, read-only and
 non-executable in user mode. Put the reader functions in libbase. This supplies
@@ -16,19 +19,20 @@ nanoseconds with microsecond granularity. Both ports compute
 monotonic time by dividing a hardware counter by an integer number of ticks per
 microsecond, and realtime by adding an offset, set at boot from the battery-backed
 clock and replaced by clockSet: [x86_64](arch/x86_64/time.cpp),
-[aarch64](arch/aarch64/time.cpp). Shared conversion data would have to carry that
-offset and follow its changes.
+[aarch64](arch/aarch64/time.cpp). The [clock page](time.md#the-clock-page) carries
+the divisor and the offsets and follows their changes, and the base library answers
+clockGet from it ([clock.cpp](../library/base/clock.cpp)), trapping only where the
+page names no counter the program can read.
 
 The [mlibc sysdeps](../library/base/mlibc/sysdeps.cpp) call clockGet. This also
 serves libc's clock_gettime, gettimeofday and time through mlibc's clock
 implementation. Native users include tracing, mimalloc, the compositor, ACPI
-and applications. Changing the base entry point reaches these callers too.
+and applications. All of them go through the base entry point, so all read the page.
 getpid and getppid currently call objectInfo on every invocation. Creator
 identity is stored in Process and is not updated when the creator exits.
 
 | Interface | Proposed treatment | Can the kernel entry be deleted? |
 |---|---|---|
-| clockGet for supported clocks | Hardware counter plus shared conversion data | Keep a slow syscall for unavailable or disabled direct reads |
 | objectInfo(kCurrentProcess), getpid, getppid | Immutable process data | No: objectInfo describes every other handle |
 | objectInfo(kCurrentThread), gettid | Thread-local identity supplied at startup | No: objectInfo describes every other handle |
 | systemCommandLine | Optional immutable boot-data extent and library copy helper | Yes, after migrating callers; lower priority |
@@ -95,6 +99,15 @@ This is a build contract, not a commitment to support old binaries.
 
 ## Clock contract
 
+The [clock page](time.md#the-clock-page) does the first part of this. It publishes the
+counter the clocks are made of (`ClockSource`, the mode below), the divisor and the
+monotonic and realtime offsets under a sequence number, and the generator's
+`LibrarySystemCall` marker separates the library's clockGet from the trap,
+`__desktop_trap_clockGet`, which is the clockGetSlow below. What it does not do is
+still proposed: the x86_64 eligibility checks (the page names the time stamp counter
+on every PC), an ordered read there, bounded retries, a version and extent for the
+record, and conversion without truncation.
+
 Initially preserve existing arithmetic and epochs: publish the nonzero counter
 divisor and realtime offset and use the same conversion helper in kernel and
 libbase. Do not introduce a second monotonic epoch: absolute timers and timeout
@@ -129,8 +142,8 @@ broader hardware guarantees. Do not advertise safety across suspend, CPU hotplug
 or VM migration until those transitions are supported and tested.
 
 Reserve a sequence number and support coherent snapshots from the outset.
-Today divisor and realtime offset are set during boot; no per-timer-interrupt
-page update is needed. Future adjustments, mode changes and rebasing must publish
+The divisor is set during boot, and the offsets change only when the time is set
+and when the machine wakes from sleep; no per-timer-interrupt page update is needed. Future adjustments, mode changes and rebasing must publish
 a complete record: serialize writers, make the sequence odd, publish fields,
 then make it even. Readers copy the record, read the counter and accept only if
 the sequence stayed equal and even across the operation. Bound retries and fall
@@ -210,9 +223,11 @@ Each stage should be separately tested and committed.
    permissions, explicit-address collisions, partial failure, never-started
    processes and teardown under memory pressure. Check shared global backing
    and distinct process data.
-2. **Fast clocks.** Add eligibility/access setup, ordered reads, common conversion,
-   public/slow API split and libc routing. Check fast monotonic readings bracketed
-   by slow reads, realtime offset agreement, second rollover, unsupported clocks,
+2. **Fast clocks.** The clock page, the public/slow API split and libc routing
+   exist, and `useClockPage` in the suite checks that the monotonic clock never goes
+   back, a sleep's length on it and that the realtime clock stays the same distance
+   ahead. Add eligibility/access setup and ordered reads on x86_64. Check fast
+   monotonic readings bracketed by slow reads, second rollover, unsupported clocks,
    early startup and forced fallback. Exercise readers across CPUs and synthetic
    sequence changes. Use arithmetic tests for conversion boundaries. Permission
    fault tests belong in children so they cannot end the suite.

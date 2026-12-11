@@ -586,7 +586,8 @@ hand.
 - **Plumbing says little.** Text that opens nothing is noted in the log, and Files' status line says
   so for its own fields; a Terminal shows nothing.
 - **Plumbing takes a selection.** Nothing finds the word under the pointer or the caret, as Plan 9's
-  plumber does, so the Terminal needs text selected first.
+  plumber does, so the Terminal needs text selected first, unless the pointer is over a
+  [link](terminal.md#links) a program marked.
 - **Identity is a path.** An installed bundle is identified by where it is, so moving or
   reinstalling it elsewhere leaves its grants behind. A chosen folder is kept by its path too, so a
   folder on a removable volume is seen on whatever volume is later mounted under that name. A program that is not opened, such as a

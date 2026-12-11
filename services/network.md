@@ -625,7 +625,7 @@ its manifest declares ([declared use](../library/loader.md#declared-use)):
 `network` with no scope reaches only this machine, and reads the configuration, counters and time,
 which is all PosixFs and Stats need. Two more scopes are not about destinations: `network:tunnel` lets a
 program [provide a tunnel](#tunnels), and `network:providers` see how the [providers](#providers) are
-doing. Full access carries both scopes
+doing. Full access carries `network:local` and `network:internet`
 ([bounded launches](../library/loader.md#bounded-launches)), so a program without a manifest
 started from a terminal with full access reaches everything, as it would on another system.
 

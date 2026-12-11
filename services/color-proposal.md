@@ -156,7 +156,7 @@ README](../drivers/amdgpu/README.md#color)):
 - **Regamma** encodes for the display's response, with its calibration curves applied after. For a
   display taken to respond as sRGB does, which is every display characterized from its EDID, that
   is the regamma's ROM sRGB curve (mode 1). A profile's response and curves take its table: a
-  piecewise linear one of 256 points in two RAMs, so a new table is written into the one not in use
+  piecewise linear one of 194 points in two RAMs, so a new table is written into the one not in use
   and switched to at the next update.
 - **The output pipe** already dithers to 8 bits a component (spatial dithering, as Linux sets it),
   so the extra precision these stages carry reaches the screen as dither rather than banding.
@@ -247,8 +247,8 @@ the screen at each step.
 
 The compositor owns each output's color, as it owns the output's mode, scale and brightness. From
 the characterization it chooses the composition space and works out the engine's transform, and
-reports both, with the characterization's source and the display's gamut coverage, through
-`Compositor.outputs` for Settings and the `displays` command.
+reports the characterization, with its source and the display's gamut coverage, through
+`Compositor.outputs` for Settings.
 
 An output whose engine converts composes in sRGB, the standard space,
 or, for a wide display, in the display's own primaries with sRGB's curve, its swapchain in ten bits
@@ -477,8 +477,8 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 - Settings' Display page has a color choice for each display, Automatic, the standard spaces and
   the profiles in `/User/Color` and `/Desktop/Color`, with what the compositor took it to show, and
   the night light's schedule and warmth.
-- The `displays` command prints each display's characterization and where it came from, its
-  primaries, white and coverage, the composition space and the engine's transform.
+- The `displays` command prints what each display's EDID says of color, and what the display is
+  taken to show with no color chosen for it, where that came from and its coverage.
 
 ## Testing
 
@@ -501,7 +501,9 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 
 - **Half-float window buffers,** for linear spaces and wide translucent windows, should a program
   need them ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
-- **Links in 10 bits** and the explicit full range of [The display engine](#the-display-engine).
+- **Links in 10 bits** from the AMD display engine, and the explicit full range of
+  [The display engine](#the-display-engine).
+- **DisplayID's color data** ([Characterizing a display](#characterizing-a-display)).
 
 Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their
 matrix, range and chroma siting into the window protocol; HDR; tagging copied pictures.

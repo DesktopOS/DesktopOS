@@ -484,7 +484,7 @@ Several grants are involved, and none can be claimed by the caller.
   outside `/Desktop/Services` does not have Power's declaration, so it has the
   scopes only if its launcher does, and full access gives none.
 - Opening `power` at all needs `power` in the opener's `uses`: the Shell,
-  `shutdown` and `sysinstall` declare it. Any of them can stop or suspend the
+  LockScreen, Setup, `shutdown` and `sysinstall` declare it. Any of them can stop or suspend the
   machine; the service does not distinguish between its callers. Opening
   `power.status` needs `power.status`, and stops nothing: it reads the batteries,
   the AC adapter, the stage and the holds, and watches for their changes.

@@ -181,8 +181,8 @@ GPU.
 A fallback within a minute of returning goes on from the delay after the one that brought it
 back rather than starting over: the compositor is not told whose work hung the GPU, and its own
 drawing may be what fails, so a GPU that keeps failing is tried a few times, further apart, and
-the driver stops serving one it resets four times in a minute. After the last attempt fails, the
-compositor stays on the CPU.
+the driver stops serving a program it blames for four resets in a minute. After the last attempt
+fails, the compositor stays on the CPU.
 
 Each buffer keeps the `GpuDevice`, Vulkan context and GPU connection it was made with, since its
 client goes on drawing into it after a new device replaces the one that made it; the old context
@@ -2184,7 +2184,9 @@ second of slack.
 What blanking does to the hardware depends on the driver. virtio-gpu points the scanout at no
 resource, which the host shows as inactive output. The firmware framebuffer can only write black,
 so the backlight stays on. The AMD driver blanks the pipe and switches the panel's backlight off;
-see [the backlight](../drivers/amdgpu/README.md#the-backlight).
+see [the backlight](../drivers/amdgpu/README.md#the-backlight). The Intel driver switches off
+the backlight, the pipe and the panel's link and power; see
+[Blanking](../drivers/intelgpu/README.md#blanking).
 
 A display that refuses `blank` turns blanking off for the rest of the Compositor's run, and a
 warning says so.
@@ -2699,7 +2701,7 @@ refusals.
 ## Limits
 
 Displays are arranged with the pointer on Settings' Display page only; the keyboard
-does not move them. It has no subsurfaces. On the GPU path there are no overlay
+does not move them. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 

@@ -106,9 +106,9 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
 
 So a bundle has `devices:gpu` as it declares it, with no review sheet
 ([what a bundle may use](../library/loader.md#what-a-bundle-may-use)): a hostile one can cost
-other programs their work in flight a few times before it loses the GPU. Still to do are charging
-memory to its client, including what it attached and its page tables, and zeroing the other
-VMIDs' GDS, GWS and OA ranges.
+other programs their work in flight a few times before it loses the GPU. Still to do are counting
+what a context attached and its page tables against its client, and zeroing the other VMIDs' GDS,
+GWS and OA ranges.
 
 ## The AMD native context
 
@@ -294,7 +294,7 @@ must offer.
 
 The compositor runs an allocation, mapping and revocation probe when this service is present,
 then composes on the CPU: VirtioGpu does not attach resources to other contexts, so the
-compositor's [GPU backend](../services/windows.md#backends) runs only on the AMD driver. The optional
+compositor's [GPU backend](../services/windows.md#backends) runs only on the AMD and Intel drivers. The optional
 [Mesa Venus ICD](../ports/mesa/README.md#venus) uses this service, and Skia Graphite draws
 offscreen through it; [RADV](../ports/mesa/README.md#radv) uses the AMD driver's in the same
 way. See the [drawing library](../library/drawing/README.md#vulkan).

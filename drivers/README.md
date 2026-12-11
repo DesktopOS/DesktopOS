@@ -295,6 +295,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 |---|---|---|
 | Virtio block, entropy, GPU, sound, network | Holds new requests, waits for the device's, resets it | Runs bind's setup again over the same memory. The GPU creates its scanout resource and sends the whole frame; sound sets the stream's parameters and starts it again if it was playing |
 | Virtio keyboard and pointer | Resets the device | Runs bind's setup again with every event buffer offered |
+| Virtio console | Resets the device | Lays its queues out again; the device adds its ports afresh, and the reads and writes that were waiting carry on |
 | NVMe | Holds new commands, sends the shutdown notification | Enables the controller and creates its queues, as after any shutdown, then autonomous power states |
 | AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
 | ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
@@ -311,7 +312,11 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | IntelAudio | As HDA, taking the DSP's path down, then hibernates the amplifiers, powers the DSP down with its context saved and powers the SoundWire link down, unless its clock stopped and it is down already | Replies at once; in its own task, resets the controller, brings the link and bus up again, checks the codec, booting it only if it reset, boots the DSP, and wakes the amplifiers, booting any that lost their firmware, then configures the stream and the DSP's path and starts it if it was playing; see [intelaudio/README.md](intelaudio/README.md#suspending) |
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
+| Intel GPIO | Nothing | Sets up again each claimed pin firmware did not lock, clears every group's status and writes its interrupt enables back |
+| LPSS I2C | Takes the transfer lock and disables the controller | Brings the function to D0, resets it and programs the master again |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
+| TPM | Sends TPM2_Shutdown(STATE) and holds commands | Lets them through and sends TPM2_Startup(CLEAR); see [tpm.md](tpm.md#what-the-driver-does-itself) |
+| Bluetooth | Asks a PCIe controller into D3; a serial or USB controller is left as it is | Brings a USB controller up again, and a PCIe controller that did not come back; see [bluetooth.md](bluetooth.md#one-driver-every-controller) |
 | HID touchpad and touchscreen | Nothing | Selects the input mode again |
 | AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
 | IntelGpu | To idle only, refusing a suspend to RAM: darkens the panel as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights the panel again with the whole frame, or the buffer held, unless it was blanked; see [intelgpu/README.md](intelgpu/README.md#suspending) |
@@ -345,7 +350,7 @@ which is asked after its children ([device.capnp](../services/devicemanager/devi
 - HidKeyboard answers `wake`, unless its device's report descriptor has a mouse,
   pointer or digitizer application as well. HidPointer, HidTouchpad and HidTouchscreen answer
   `never`.
-  So do Ps2Keyboard and Ps2Mouse.
+  Ps2Keyboard answers `wake` and Ps2Mouse `never`.
 - UsbHid passes its one child's answer on.
 - xHCI arms each device with an interface that answered `wake` and none that answered
   `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
@@ -437,10 +442,14 @@ other holes in the memory map, such as device registers and memory firmware keep
 for itself, and RAM disks, the one part of RAM the kernel publishes as a device.
 
 A driver normally needs no System right: the handles bind brings, its device handle
-among them, cover what it does. Two declare one. amdgpu holds `physical-memory` for
+among them, cover what it does. A few declare one. amdgpu holds `physical-memory` for
 the frame buffer carve-out, whose address it reads from the GPU's own registers, so
-the Device Manager cannot describe it; the ACPI service holds `physical-memory` and
-`io-ports` for the reasons [below](#io-ports).
+the Device Manager cannot describe it, and IntelGpu holds it for the firmware's
+OpRegion and its surfaces in stolen memory, found the same way. Tpm and VirtioEntropy
+hold `seed-random`, to add what their devices give to the kernel's generator
+([kernel/random.md](../kernel/random.md)). The ACPI service holds `physical-memory` and
+`io-ports` for the reasons [below](#io-ports), and
+[two more](../services/acpi/acpi.md#how-the-service-is-reached).
 The manifest records startup grants; subsequent handle transfer can delegate them.
 See [manifest.h](../services/loader/manifest.h) for accepted keys and validation.
 Input, audio and display drivers also declare a `priority`, which the Loader applies
@@ -771,8 +780,8 @@ Class schemas live beside this document: [Block](block.capnp), [Display](display
 [GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp),
 [Wireless](wireless.capnp), [Bluetooth](bluetooth.capnp), [Audio output](audio.capnp),
 [Keyboard](keyboard.capnp), [Pointer](pointer.capnp), [Touchpad](touchpad.capnp),
-[Touchscreen](touchscreen.capnp) and [GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
-[HID](hid.capnp) and [serial ports](serial.capnp) are transports rather than classes: each is
+[Touchscreen](touchscreen.capnp), [GPIO](gpio.capnp), [TPM](tpm.capnp) and [Sensors](sensors.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
+[HID](hid.capnp), [serial ports](serial.capnp) and [PCI functions](pci.capnp) are transports rather than classes: each is
 what one driver gives the driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
@@ -1212,7 +1221,7 @@ on the machine's own 8042; the virtio set builds the machine with `i8042=off`, s
 controller is built into a PC and disabling it is the only way to exclude it. This
 set also covers a relative pointer: the PS/2 mouse reports movement, while the
 tablets in the other sets report position. The virt board has no 8042 and uses a USB
-keyboard and USB tablet on xHCI instead, exercising `drivers/usbhid`. q35 includes an
+keyboard, tablet and mouse on xHCI instead, exercising `drivers/usbhid`. q35 includes an
 AHCI controller, so on the PC the drives attach to it and the firmware boots the
 first through its own AHCI driver; the virt board has no storage controller, so one
 is added. On x86, hardware mode also replaces virtio-gpu with an OVMF-initialized

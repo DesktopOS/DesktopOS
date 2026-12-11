@@ -8,8 +8,9 @@ laptop, and so do the touchpad (T0-T3), G1's brightness and blanking, the displa
 driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, HWP and
 hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
 running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
-the GPU (G7), video decoding through Intel's media driver (G8), and the speakers through the
-audio DSP (A1-A5). S1's suspend to idle is built; the rest is a plan.
+the GPU (G7), video decoding through Intel's media driver (G8), the speakers through the
+audio DSP (A1-A5), and suspend to idle (S1, S2a). P1, most of P5, Bluetooth (B1-B3) and the
+touchscreen are built and untried there; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -91,10 +92,10 @@ What the captures show:
 
 - **Idle.** `_CST` offers MWAIT 0x00 (C1), 0x21 (C6, 127 µs) and 0x60 (C10, 1048 µs), the
   last as ACPI type 3. Its MWAIT hints are filled in only after the OS has evaluated the
-  processor `_OSC` (`PF00 & 0x200` in SSDT6); otherwise every entry asks for hint 0. The
-  Acpi service evaluates no `_OSC` and drops type 3 entries
-  ([processor.cpp](../services/acpi/processor.cpp)), so it would hand the kernel C1
-  twice, and with no core below C1 the package stays out of its deep states. Intel's MWAIT C3-type states
+  processor `_OSC` (`PF00 & 0x200` in SSDT6); otherwise every entry asks for hint 0, and
+  with no core below C1 the package stays out of its deep states. The Acpi service
+  evaluates each processor's `_OSC` and keeps the type 3 entry
+  ([processor.cpp](../services/acpi/processor.cpp)), which is P1. Intel's MWAIT C3-type states
   need no bus-master arbitration. Linux spent 76% of idle in the 0x60 state and reached
   package C10.
 - **Performance.** Firmware leaves HWP off; Linux enables it and runs it autonomously
@@ -280,10 +281,11 @@ standing in for the LPS0 device; only the laptop shows residency.
   ([acpi.md](../services/acpi/acpi.md#the-intel-hid-event-device)), which a press on the
   laptop showed on 2026-11-30. A suspend there is refused (S0), as it should be.
 - **Special keys.** Brightness comes as EC queries `_Q0E`/`_Q0F` notifying `GFX0.DD1F`
-  with 0x86 and 0x87, as on the HP; the Acpi service reports them, and acting on them needs
-  the display driver's backlight (G1). Volume, mute and Print Screen are PS/2 codes the
+  with 0x86 and 0x87; the Acpi service reports them
+  ([acpi.md](../services/acpi/acpi.md#brightness-keys)), and the compositor acts on them
+  through the display driver's backlight (G1). Volume, mute and Print Screen are PS/2 codes the
   keyboard driver maps already. Microphone mute is a Dell WMI event: `_Q84` notifies
-  `AMW0` with 0xD0, whose `_WED` gives code 0x150. Nothing reads WMI yet; a handler for that
+  `AMW0` with 0xD0, whose `_WED` gives code 0x150. Nothing reads WMI events yet; a handler for that
   event is size S, and a capture mute for it to act on belongs with recording, which the
   HP does not have either.
 - **Keyboard.** PS2M's `_STA` is 0 and Linux never probed the AUX port. The 8042 driver

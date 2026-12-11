@@ -124,6 +124,8 @@ workspace's button from one bar to the other moved the workspace.
   ([Limitations](../drivers/amdgpu/README.md#limitations)).
 - **The panel has one mode,** firmware's, or its EDID's preferred one after starting with the lid
   closed.
+- **No monitor on the XPS 13.** The Intel driver serves the panel alone
+  ([Limitations](../drivers/intelgpu/README.md#limitations)).
 - **An absolute pointing device reaches only the first output.**
 
 Not built: mirroring for a projector, which needs either composing twice or scaling one
