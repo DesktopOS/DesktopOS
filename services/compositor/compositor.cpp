@@ -1571,10 +1571,12 @@ public:
   // device said, and the compositor computes where that puts the pointer.
   //
   // A touchpad's scrolling is in a phase of its gesture (seat.h's Seat::pointer); a wheel's is not.
+  // A touchscreen's reports move the pointer and leave the cursor where it is.
   void
   pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
           int32_t scrollVertical, int32_t scrollHorizontal,
-          desktop::compositor::ScrollPhase scrollPhase = desktop::compositor::ScrollPhase::kWheel);
+          desktop::compositor::ScrollPhase scrollPhase = desktop::compositor::ScrollPhase::kWheel,
+          desktop::compositor::PointerSource source = desktop::compositor::PointerSource::kMouse);
   void key(uint16_t code, uint8_t action);
 
   // When the device input being handled reached the machine, or zero between reports: what the
@@ -1761,7 +1763,7 @@ private:
   // primary output after kDarkHold. False when it is lit at a mode it cannot be composed at.
   bool modeChanged(Output &output, uint32_t width, uint32_t height, uint32_t stride);
 
-  // Shows the cursor on the output it is over, where the seat put it, and nowhere else; and gives
+  // Shows the cursor on the output it is over, where a mouse put it, and nowhere else; and gives
   // an output's Scene the cursor's picture.
   void placeCursor();
   void showCursorPicture(Output &output);
@@ -1912,9 +1914,10 @@ private:
   desktop::base::Task hideCursorPlane(Output &output);
 
   // Chooses the cursor the pointer shows and updates the scene when it changes. Frames choose their
-  // own chrome cursor and the client under the pointer chooses its content cursor. Called after
-  // anything that can change either: a pointer report, a layout, or a window choosing a cursor or
-  // going away.
+  // own chrome cursor and the client under the pointer chooses its content cursor. While a finger
+  // has the pointer, the cursor shows what is under it rather than what the finger is on. Called
+  // after anything that can change either: a pointer report, a layout, or a window choosing a
+  // cursor or going away.
   void recursor();
 
   struct Entry {
@@ -2342,6 +2345,16 @@ private:
   std::string shown_;
   // The client picture shown instead of the named cursor, when engaged.
   std::optional<std::shared_ptr<const Scene::Picture>> shownPicture_;
+
+  // The content cursor a mouse last showed, and the window it was over. While a finger has the
+  // pointer in that window, what the client chooses is for the finger, so the cursor keeps this
+  // unless the client hides it.
+  struct ContentCursor {
+    uint32_t window = 0;
+    std::string name;
+    std::optional<std::shared_ptr<const Scene::Picture>> picture;
+  };
+  ContentCursor mouseContent_;
 
   // One overlay and its client-chosen position in logical units. A vector rather than a map, since
   // there are only a few and the order is draw order.
@@ -4640,22 +4653,34 @@ void Screen::recursor() {
     drawn_ = seat_.pointing();
     redecorate();
   }
-  auto part = seat_.part();
+  auto touched = seat_.source() == desktop::compositor::PointerSource::kTouch;
+  auto part = seat_.partUnderCursor();
+  auto window = seat_.underCursor();
 
   std::string_view name = desktop::icons::cursors::kArrow;
   std::optional<std::shared_ptr<const Scene::Picture>> picture;
   if (part == Part::kContent) {
-    if (const auto *entry = entryFor(seat_.under()); entry && entry->picture) {
+    const auto *entry = entryFor(window);
+    auto hidden = entry && entry->picture && !*entry->picture;
+    if (!touched && entry) {
+      mouseContent_ = {window, entry->cursor, entry->picture};
+    }
+    if (touched && entry && !hidden && mouseContent_.window == window) {
+      picture = mouseContent_.picture;
+      if (!mouseContent_.name.empty()) {
+        name = mouseContent_.name;
+      }
+    } else if (entry && entry->picture) {
       picture = entry->picture;
     } else if (entry && !entry->cursor.empty()) {
       name = entry->cursor;
     }
   } else if (desktop::compositor::resizes(part)) {
     // Every edge of a floating window moves; a tiled window's only where it is a divider.
-    const auto *under = workspaces_.holding(seat_.under());
+    const auto *under = workspaces_.holding(window);
     const auto &layout = under ? under->layout : this->layout();
     name = desktop::compositor::cursorFor(
-        under && under->floating.holds(seat_.under()) ? part : layout.reach(seat_.under(), part));
+        under && under->floating.holds(window) ? part : layout.reach(window, part));
   } else {
     name = desktop::compositor::cursorFor(part);
   }
@@ -4669,8 +4694,8 @@ void Screen::recursor() {
     picture.reset();
   }
 
-  // A drag shows what dropping it where it is would do.
-  if (seat_.dragSource()) {
+  // A drag a mouse holds shows what dropping it where it is would do.
+  if (seat_.dragSource() && !touched) {
     picture.reset();
     switch (seat_.dragAction()) {
     case desktop::window::kDragMove:
@@ -4897,7 +4922,8 @@ bool Screen::passTrusted(uint32_t window, const desktop::compositor::Event &even
 
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                      int32_t scrollVertical, int32_t scrollHorizontal,
-                     desktop::compositor::ScrollPhase scrollPhase) {
+                     desktop::compositor::ScrollPhase scrollPhase,
+                     desktop::compositor::PointerSource source) {
   // Pointer interaction uses the destination's granted geometry, so make it stationary first.
   if (button || scrollVertical || scrollHorizontal) {
     for (auto &output : outputs_) {
@@ -4917,7 +4943,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   auto before = seat_.focus();
   std::vector<Delivery> deliveries;
   auto gesture = seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal,
-                               deliveries, scrollPhase);
+                               deliveries, scrollPhase, source);
 
   // While a selection is drawn, the pointer is its alone.
   if (selecting_) {
@@ -6600,7 +6626,7 @@ void Screen::followSelecting(uint16_t button, uint8_t action) {
     return;
   }
 
-  // The cursor's place in an output's own pixels, as placeCursor() draws it.
+  // The pointer's place in an output's own pixels.
   auto &selection = selecting_->selection;
   auto at = [this](const Output &output) {
     return std::pair(toOwn(output, seat_.x() - static_cast<int32_t>(output.x)),
@@ -8243,8 +8269,8 @@ void Screen::arrangeOutputs() {
 }
 
 void Screen::placeCursor() {
-  auto x = static_cast<uint32_t>(std::max(seat_.x(), 0));
-  auto y = static_cast<uint32_t>(std::max(seat_.y(), 0));
+  auto x = static_cast<uint32_t>(std::max(seat_.cursorX(), 0));
+  auto y = static_cast<uint32_t>(std::max(seat_.cursorY(), 0));
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
     auto *output = outputs_[key].get();
     if (!inUse(key)) {
@@ -11397,6 +11423,32 @@ desktop::base::Task probeGpu(desktop::base::Executor &executor) {
   co_return;
 }
 
+// The buttons a device holds, let go if it goes while holding them, so that a grab does not outlast
+// it and the other kind of device is not left waiting (Seat::pointer).
+class HeldButtons {
+public:
+  void note(uint16_t button, uint8_t action) {
+    if (!button || button >= 32) {
+      return;
+    }
+    auto bit = uint32_t{1} << button;
+    held_ = action == static_cast<uint8_t>(::ButtonAction::RELEASE) ? held_ & ~bit : held_ | bit;
+  }
+
+  void release(Screen &screen) {
+    for (uint16_t button = 1; held_ && button < 32; ++button) {
+      if (held_ & (uint32_t{1} << button)) {
+        screen.pointer(static_cast<uint8_t>(::Motion::NONE), 0, 0, button,
+                       static_cast<uint8_t>(::ButtonAction::RELEASE), 0, 0);
+      }
+    }
+    held_ = 0;
+  }
+
+private:
+  uint32_t held_ = 0;
+};
+
 // Follows one pointer and moves the cursor. Its axes are given to the Seat before each batch, since
 // the Seat scales absolute positions by the axes of whichever device reported them. It is listed
 // for Compositor.pointers while it is read.
@@ -11431,6 +11483,7 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
           ? desktop::compositor::stickProfile()
           : desktop::compositor::mouseProfile(results.getCountsPerInch()));
   desktop::compositor::WheelMotion wheel;
+  HeldButtons held;
 
   for (;;) {
     auto request = pointer.readRequest();
@@ -11440,6 +11493,7 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
     if (!received.ok()) {
       desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
                                 static_cast<long>(received.status()));
+      held.release(screen);
       screen.removePointer(listed);
       co_return;
     }
@@ -11474,6 +11528,7 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
       }
 
       screen.arrived(event.getTime());
+      held.note(static_cast<uint16_t>(event.getButton()), static_cast<uint8_t>(event.getAction()));
       screen.pointer(
           static_cast<uint8_t>(event.getMotion()), x, y, static_cast<uint16_t>(event.getButton()),
           static_cast<uint8_t>(event.getAction()), direction * vertical, direction * horizontal);
@@ -11556,6 +11611,7 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
   };
   auto gestures = std::make_shared<desktop::compositor::Gestures>(surface, current());
   auto coasting = std::make_shared<bool>(false);
+  HeldButtons held;
 
   for (;;) {
     auto request = touchpad.readRequest();
@@ -11565,6 +11621,7 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
     if (!received.ok()) {
       desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
                                 static_cast<long>(received.status()));
+      held.release(screen);
       co_return;
     }
 
@@ -11585,6 +11642,9 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
       auto output = gestures->frame(touch);
       if (!output.empty()) {
         screen.arrived(frame.getArrived());
+        for (const auto &[button, action] : output.buttons) {
+          held.note(button, action);
+        }
         applyGesture(output, screen);
       }
     }
@@ -11611,7 +11671,8 @@ void applyTouch(const std::vector<desktop::compositor::TouchPointer> &output,
       }
     }
     screen.pointer(static_cast<uint8_t>(motion), report.x, report.y, report.button, report.action,
-                   report.scrollVertical, report.scrollHorizontal, report.scrollPhase);
+                   report.scrollVertical, report.scrollHorizontal, report.scrollPhase,
+                   desktop::compositor::PointerSource::kTouch);
   }
 }
 
@@ -11677,6 +11738,8 @@ desktop::base::Task readTouchscreen(std::string name,
     if (!received.ok()) {
       desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
                                 static_cast<long>(received.status()));
+      // What it held, it lets go, so the mouse is not kept waiting for it.
+      applyTouch(gestures->cancel(), surface, screen);
       co_return;
     }
 

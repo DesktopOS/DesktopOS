@@ -52,15 +52,17 @@ void Seat::attach(uint32_t width, uint32_t height, uint32_t scale) {
   height_ = height;
   chrome_ = Frame(scale);
   threshold_ = pixelsFor(kDragThreshold, scale ? scale : kUnitScale);
-  confine(x_, y_);
+  confine(x_, y_, x_, y_);
+  confine(cursorX_, cursorY_, cursorX_, cursorY_);
 }
 
 void Seat::extend(std::vector<Rectangle> areas) {
   areas_ = std::move(areas);
-  confine(x_, y_);
+  confine(x_, y_, x_, y_);
+  confine(cursorX_, cursorY_, cursorX_, cursorY_);
 }
 
-void Seat::confine(int64_t x, int64_t y) {
+void Seat::confine(int64_t x, int64_t y, int32_t &intoX, int32_t &intoY) const {
   auto areas = areas_;
   if (areas.empty()) {
     areas.push_back({0, 0, width_, height_});
@@ -77,14 +79,41 @@ void Seat::confine(int64_t x, int64_t y) {
     if (!found || (distance < best)) {
       found = true;
       best = distance;
-      x_ = static_cast<int32_t>(nearX);
-      y_ = static_cast<int32_t>(nearY);
+      intoX = static_cast<int32_t>(nearX);
+      intoY = static_cast<int32_t>(nearY);
     }
   }
   // Before any screen, the cursor is wherever it was put.
   if (!found) {
-    x_ = static_cast<int32_t>(std::clamp<int64_t>(x, INT32_MIN, INT32_MAX));
-    y_ = static_cast<int32_t>(std::clamp<int64_t>(y, INT32_MIN, INT32_MAX));
+    intoX = static_cast<int32_t>(std::clamp<int64_t>(x, INT32_MIN, INT32_MAX));
+    intoY = static_cast<int32_t>(std::clamp<int64_t>(y, INT32_MIN, INT32_MAX));
+  }
+}
+
+bool Seat::move(uint8_t motion, int32_t x, int32_t y, int32_t &atX, int32_t &atY) const {
+  if (motion == kMotionAbsolute && axisWidth_ && axisHeight_) {
+    auto onto = onto_.empty() ? Rectangle{0, 0, width_, height_} : onto_;
+    atX = onto.x + clamp(static_cast<int32_t>((static_cast<int64_t>(x) * onto.width) / axisWidth_),
+                         static_cast<int32_t>(onto.width));
+    atY =
+        onto.y + clamp(static_cast<int32_t>((static_cast<int64_t>(y) * onto.height) / axisHeight_),
+                       static_cast<int32_t>(onto.height));
+    return true;
+  }
+  if (motion == kMotionRelative) {
+    confine(int64_t{atX} + x, int64_t{atY} + y, atX, atY);
+    return true;
+  }
+  return false;
+}
+
+bool Seat::holding() const {
+  return std::ranges::any_of(buttons_, [](const Buttons &buttons) { return buttons.held != 0; });
+}
+
+void Seat::suppressHeld() {
+  for (auto &buttons : buttons_) {
+    buttons.suppressed |= buttons.held;
   }
 }
 
@@ -193,6 +222,14 @@ std::string_view cursorFor(Part part) {
 }
 
 Part Seat::part() const { return grabbed_ ? grab_ : partAt(pointing_.window, x_, y_); }
+
+uint32_t Seat::underCursor() const {
+  return source_ == PointerSource::kMouse ? under() : windowAt(cursorX_, cursorY_);
+}
+
+Part Seat::partUnderCursor() const {
+  return source_ == PointerSource::kMouse ? part() : partAt(underCursor(), cursorX_, cursorY_);
+}
 
 void Seat::repoint() {
   pointing_.window = windowAt(x_, y_);
@@ -348,7 +385,7 @@ bool Seat::setRelativePointer(uint32_t window, bool enabled, std::vector<Deliver
       return true;
     }
     relativeOwner_ = 0;
-    suppressedButtons_ |= buttons_;
+    suppressHeld();
     Event event;
     event.kind = Input::kCaptureChanged;
     into.push_back({window, event});
@@ -366,7 +403,7 @@ bool Seat::setRelativePointer(uint32_t window, bool enabled, std::vector<Deliver
   if (relativeOwner_ == window) {
     return true;
   }
-  suppressedButtons_ |= buttons_;
+  suppressHeld();
   grabbed_ = 0;
   grab_ = Part::kNone;
   dragging_ = false;
@@ -388,7 +425,7 @@ void Seat::releasePointer(std::vector<Delivery> &into) {
 }
 
 bool Seat::withholdPointer(std::vector<Delivery> &into) {
-  if (buttons_ || grabbed_ || drag_.source || relativeOwner_) {
+  if (holding() || grabbed_ || drag_.source || relativeOwner_) {
     return false;
   }
   withheld_ = true;
@@ -402,7 +439,7 @@ void Seat::returnPointer(std::vector<Delivery> &into) {
     return;
   }
   withheld_ = false;
-  suppressedButtons_ |= buttons_;
+  suppressHeld();
   if (placed_ && !relativeOwner_) {
     repoint();
     enter(insideOf(x_, y_), into);
@@ -444,25 +481,47 @@ void Seat::releaseKeyboard(std::vector<Delivery> &into) {
 
 Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                       int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into,
-                      ScrollPhase scrollPhase) {
+                      ScrollPhase scrollPhase, PointerSource source) {
   Gesture gesture;
   bool dismissedPopup = false;
   // A phase that ends a scroll is news without any distance.
   bool scrolls = scrollVertical || scrollHorizontal || scrollPhase == ScrollPhase::kEnded ||
                  scrollPhase == ScrollPhase::kMomentumEnded;
+  // The rest of a scroll that has begun, which goes where it began, wherever the pointer is.
+  auto latched =
+      scrolls && scrollPhase != ScrollPhase::kWheel && scrollPhase != ScrollPhase::kBegan;
+
+  // While the device that has the pointer holds a button, the other kind's presses reach no one,
+  // and a captured pointer hears both.
+  auto waits = source != source_ && buttonsOf(source_).held && !relativeOwner_;
+  auto &own = buttonsOf(source);
   if (button && button < 32) {
     auto bit = uint32_t{1} << button;
     if (action == kPress) {
-      buttons_ |= bit;
+      own.held |= bit;
+      if (waits) {
+        own.suppressed |= bit;
+      }
     } else {
-      buttons_ &= ~bit;
+      own.held &= ~bit;
     }
-    if (suppressedButtons_ & bit) {
+    if (own.suppressed & bit) {
       if (action == kRelease) {
-        suppressedButtons_ &= ~bit;
+        own.suppressed &= ~bit;
       }
       button = 0;
     }
+  }
+  if (waits) {
+    // A mouse still moves the cursor, and a scroll goes on where it began.
+    if (source == PointerSource::kMouse && move(motion, x, y, cursorX_, cursorY_)) {
+      cursorPlaced_ = true;
+    }
+    if (!latched || !scrolling_) {
+      return gesture;
+    }
+    motion = kMotionNone;
+    button = 0;
   }
   if (relativeOwner_) {
     Event event;
@@ -492,18 +551,26 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   auto was = x_;
   auto wasY = y_;
 
-  if (motion == kMotionAbsolute && axisWidth_ && axisHeight_) {
-    auto onto = onto_.empty() ? Rectangle{0, 0, width_, height_} : onto_;
-    x_ = onto.x + clamp(static_cast<int32_t>((static_cast<int64_t>(x) * onto.width) / axisWidth_),
-                        static_cast<int32_t>(onto.width));
-    y_ = onto.y + clamp(static_cast<int32_t>((static_cast<int64_t>(y) * onto.height) / axisHeight_),
-                        static_cast<int32_t>(onto.height));
+  // A mouse takes the pointer back from a finger, at the cursor, as it moves, presses or starts a
+  // scroll. A finger takes it only by moving it, to where it touched.
+  if (source == PointerSource::kMouse && source_ != source && !waits &&
+      (motion != kMotionNone || button || (scrolls && !latched))) {
+    x_ = cursorX_;
+    y_ = cursorY_;
+    placed_ = cursorPlaced_;
+    source_ = source;
+  }
+  if (motion != kMotionNone) {
+    if (!move(motion, x, y, x_, y_)) {
+      return gesture;
+    }
     placed_ = true;
-  } else if (motion == kMotionRelative) {
-    confine(int64_t{x_} + x, int64_t{y_} + y);
-    placed_ = true;
-  } else if (motion != kMotionNone) {
-    return gesture;
+    source_ = source;
+  }
+  if (source_ == PointerSource::kMouse) {
+    cursorX_ = x_;
+    cursorY_ = y_;
+    cursorPlaced_ = placed_;
   }
 
   if (!placed_) {
@@ -756,7 +823,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   localTo(*placement, localX, localY);
 
   // Motion first, so a button event reaches a window that already knows where the pointer is.
-  if (motion != kMotionNone && (x_ != was || y_ != wasY)) {
+  if (x_ != was || y_ != wasY) {
     Event event;
     event.kind = Input::kMotion;
     event.x = localX;
@@ -916,7 +983,7 @@ void Seat::endDrag(uint8_t action, std::vector<Delivery> &into) {
   drag_ = {};
 
   // A drag canceled while the button is down still owns its release, which reaches no one.
-  suppressedButtons_ |= buttons_;
+  suppressHeld();
 
   // The pointer is simply over whatever is under it again.
   if (placed_ && !relativeOwner_) {

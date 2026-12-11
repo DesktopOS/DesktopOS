@@ -285,6 +285,12 @@ void testScroll() {
   run.lift();
   assert(std::abs(run.scrolledVertically() - 600) <= 3);
   assert(run.scrolledHorizontally() == 0);
+  // It begins where the first finger landed, in case a mouse has taken the pointer since.
+  for (const auto &report : run.reports) {
+    if (report.scrollPhase == ScrollPhase::kBegan) {
+      assert(report.moves && report.x == unitsX(100) && report.y == unitsY(50));
+    }
+  }
   assert(run.buttons().empty());
   assert(!run.gestures.coasting());
   assert(

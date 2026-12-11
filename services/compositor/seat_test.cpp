@@ -12,6 +12,7 @@
 #include <icons/cursors.h>
 #include <window/drag.h>
 
+#include <algorithm>
 #include <stdio.h>
 #include <vector>
 
@@ -1446,6 +1447,113 @@ int main() {
     check("which does not see the held button come up", out.empty());
     seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
     checkValue("the next press is its own", seat.focus(), 2);
+  }
+
+  // A finger moves the pointer and leaves the cursor where a mouse put it, until the mouse moves,
+  // presses or scrolls. Whichever kind of device holds a button keeps the pointer until it lets go.
+  {
+    using desktop::compositor::PointerSource;
+    using desktop::compositor::ScrollPhase;
+    constexpr auto kTouch = PointerSource::kTouch;
+    auto heard = [](const std::vector<Delivery> &got, uint32_t window, Input kind) {
+      for (const auto &delivery : got) {
+        if (delivery.window == window && delivery.event.kind == kind) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    Seat seat;
+    seat.attach(200, 100, 120);
+    std::vector<Delivery> out;
+    Rectangle left{0, 0, 100, 100};
+    Rectangle right{100, 0, 100, 100};
+    seat.place({Placement{1, left, left, 120}, Placement{2, right, right, 120}}, out);
+    seat.axes(false, 0, 0);
+    seat.pointer(kRelative, 150, 50, 0, 0, 0, 0, out);
+    out.clear();
+
+    seat.axes(true, 200, 100);
+    seat.pointer(kAbsolute, 20, 20, kLeft, kPress, 0, 0, out, ScrollPhase::kWheel, kTouch);
+    checkValue("a finger moves the pointer", seat.x(), 20);
+    checkValue("and not the cursor", seat.cursorX(), 150);
+    check("which stays placed", seat.placed());
+    check("the window under the cursor hears the pointer leave", heard(out, 2, Input::kLeave));
+    check("the window touched hears it come", heard(out, 1, Input::kEnter));
+    checkDelivery("and the press", out, out.size() - 1, 1, Input::kButton);
+    checkValue("the window touched is under the pointer", seat.under(), 1);
+    checkValue("and the other under the cursor", seat.underCursor(), 2);
+
+    out.clear();
+    seat.axes(false, 0, 0);
+    seat.pointer(kRelative, 10, 0, 0, 0, 0, 0, out);
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    checkValue("while a finger holds a button, a mouse moves the cursor", seat.cursorX(), 160);
+    checkValue("and not the pointer", seat.x(), 20);
+    check("and its press reaches no one", out.empty());
+
+    seat.axes(true, 200, 100);
+    seat.pointer(kAbsolute, 30, 20, 0, 0, 0, 0, out, ScrollPhase::kWheel, kTouch);
+    checkDelivery("the finger drags", out, 0, 1, Input::kMotion);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out, ScrollPhase::kWheel, kTouch);
+    checkDelivery("and lets go", out, 1, 1, Input::kButton);
+    out.clear();
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("the mouse's press that reached no one is released to no one", out.empty());
+    checkValue("leaving the pointer where the finger lifted", seat.x(), 30);
+
+    seat.pointer(kNone, 0, 0, 0, 0, 120, 0, out);
+    checkValue("a wheel takes the pointer back to the cursor", seat.x(), 160);
+    check("which the window touched hears leave", heard(out, 1, Input::kLeave));
+    check("and the one under the cursor come", heard(out, 2, Input::kEnter));
+    checkDelivery("and the scroll goes there", out, out.size() - 1, 2, Input::kScroll);
+
+    out.clear();
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    out.clear();
+    seat.axes(true, 200, 100);
+    seat.pointer(kAbsolute, 20, 20, kLeft, kPress, 0, 0, out, ScrollPhase::kWheel, kTouch);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out, ScrollPhase::kWheel, kTouch);
+    check("while a mouse holds a button, a finger reaches no one", out.empty());
+    checkValue("and moves nothing", seat.x(), 160);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    checkDelivery("the mouse's release is its own", out, 0, 2, Input::kButton);
+
+    out.clear();
+    seat.pointer(kAbsolute, 20, 20, 0, 0, 120, 0, out, ScrollPhase::kBegan, kTouch);
+    checkDelivery("two fingers scroll where they are", out, out.size() - 1, 1, Input::kScroll);
+    seat.axes(false, 0, 0);
+    seat.pointer(kRelative, 5, 0, 0, 0, 0, 0, out);
+    checkValue("a mouse moving takes the pointer from where the cursor is", seat.x(), 165);
+    out.clear();
+    seat.pointer(kNone, 0, 0, 0, 0, 120, 0, out, ScrollPhase::kChanged, kTouch);
+    checkDelivery("and the fingers' scroll goes on where it began", out, 0, 1, Input::kScroll);
+    checkValue("leaving the pointer with the mouse", seat.x(), 165);
+  }
+
+  // A finger before any mouse moves no cursor, and a mouse with no position yet takes the pointer
+  // only by moving.
+  {
+    using desktop::compositor::PointerSource;
+    using desktop::compositor::ScrollPhase;
+    Seat seat;
+    seat.attach(100, 100, 120);
+    std::vector<Delivery> out;
+    seat.place({Placement{1, {0, 0, 100, 100}, {0, 0, 100, 100}, 120}}, out);
+    out.clear();
+    seat.axes(true, 100, 100);
+    seat.pointer(kAbsolute, 40, 40, 0, 0, 0, 0, out, ScrollPhase::kWheel, PointerSource::kTouch);
+    check("a finger places no cursor", !seat.placed());
+    checkValue("but the pointer goes where it touched", seat.under(), 1);
+    out.clear();
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    checkValue("a mouse that has not moved clicks nowhere",
+               static_cast<long>(std::count_if(
+                   out.begin(), out.end(),
+                   [](const Delivery &delivery) { return delivery.event.kind == Input::kButton; })),
+               0);
   }
 
   // What Shift and Control leave of a drag's actions.

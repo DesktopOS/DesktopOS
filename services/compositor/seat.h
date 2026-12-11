@@ -9,6 +9,7 @@
 #pragma once
 #include "gestures.h"
 #include "scene.h"
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -147,6 +148,13 @@ struct Delivery {
   Event event;
 };
 
+// What a pointer report came from: a mouse, which is every pointing device that moves the cursor,
+// touchpads, pointing sticks and tablets included, or a finger on a touchscreen.
+enum class PointerSource : uint8_t {
+  kMouse,
+  kTouch,
+};
+
 // What one pointer report did to a window's frame.
 //
 // Frames belong to the compositor, so clients never hear about presses on them. The result comes
@@ -276,8 +284,14 @@ struct Placement {
 // One pointer, one keyboard, one focus.
 //
 // One per program, since there is one of each device and one screen, like the terminal's Input. It
-// owns the cursor position: drivers report raw device data, and converting motion into a position
-// needs the screen size, which only this class knows.
+// owns the pointer and cursor positions: drivers report raw device data, and converting motion into
+// a position needs the screen size, which only this class knows.
+//
+// The pointer is where input acts, and the cursor where a mouse put it. They are the same point
+// until a finger moves the pointer, leaving the cursor where it was. The next report from a mouse
+// that moves, presses or starts a scroll takes the pointer back to the cursor. While one kind of
+// device holds a button, the pointer stays its own: the other's motion moves only the cursor, and
+// its presses reach no one until they are released.
 //
 // There are two focuses. Keyboard focus follows clicks: pressing anywhere on a window focuses it
 // until another window is pressed or it goes away. Pointer focus follows the pointer. A pointer
@@ -322,10 +336,12 @@ public:
   //
   // Scrolling is in a phase of a touchpad's gesture, or a wheel's, which has none. A phase that
   // ends a scroll carries no distance and is delivered all the same. A gesture's scrolling goes to
-  // the window it began over until its momentum ends, wherever the pointer goes meanwhile.
+  // the window it began over until its momentum ends, wherever the pointer goes meanwhile, and
+  // whichever kind of device has it.
   Gesture pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                   int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into,
-                  ScrollPhase scrollPhase = ScrollPhase::kWheel);
+                  ScrollPhase scrollPhase = ScrollPhase::kWheel,
+                  PointerSource source = PointerSource::kMouse);
 
   // One key and the text it types, delivered to the focused window, or dropped if none is focused.
   void key(uint16_t code, uint8_t action, std::string_view text, std::vector<Delivery> &into);
@@ -355,13 +371,18 @@ public:
   bool withholdPointer(std::vector<Delivery> &into);
   void returnPointer(std::vector<Delivery> &into);
 
-  // The cursor position in output pixels.
+  // The pointer position in output pixels, and the kind of device that put it there.
   int32_t x() const { return x_; }
   int32_t y() const { return y_; }
+  PointerSource source() const { return source_; }
 
-  // Whether the pointer has reported a position yet. No cursor is drawn before then, since the
-  // position would be a guess.
-  bool placed() const { return placed_; }
+  // The cursor position in output pixels: the pointer's while a mouse has it.
+  int32_t cursorX() const { return cursorX_; }
+  int32_t cursorY() const { return cursorY_; }
+
+  // Whether a mouse has reported a position yet. No cursor is drawn before then, since the position
+  // would be a guess.
+  bool placed() const { return cursorPlaced_; }
 
   // The focused window, and the window whose content is under the pointer. Zero means none.
   uint32_t focus() const { return focus_; }
@@ -384,6 +405,11 @@ public:
   // held it is the part the press grabbed, wherever the pointer has moved: a dragged edge keeps its
   // resize arrow, and a drag starting in content keeps the client's cursor.
   Part part() const;
+
+  // The window whose frame is under the cursor, and the part of it there: under() and part() while
+  // a mouse has the pointer.
+  uint32_t underCursor() const;
+  Part partUnderCursor() const;
 
   // The window whose caption or tab is being dragged, once it has moved far enough to be a drag
   // and until it is dropped or leaves the screen, or zero.
@@ -472,10 +498,20 @@ private:
   int32_t x_ = 0;
   int32_t y_ = 0;
   std::vector<Rectangle> areas_;
-
-  // Moves the cursor to the point of the outputs nearest `x`, `y`.
-  void confine(int64_t x, int64_t y);
   bool placed_ = false;
+  PointerSource source_ = PointerSource::kMouse;
+
+  // Where a mouse last put the pointer.
+  int32_t cursorX_ = 0;
+  int32_t cursorY_ = 0;
+  bool cursorPlaced_ = false;
+
+  // The point of the outputs nearest `x`, `y`, into `intoX` and `intoY`.
+  void confine(int64_t x, int64_t y, int32_t &intoX, int32_t &intoY) const;
+
+  // Moves a position, `atX` and `atY`, as a report's motion says. False for motion that cannot be
+  // placed, such as an absolute report with no axes.
+  bool move(uint8_t motion, int32_t x, int32_t y, int32_t &atX, int32_t &atY) const;
 
   std::vector<Placement> windows_;
   uint32_t focus_ = 0;
@@ -483,8 +519,19 @@ private:
   uint32_t blockedCapture_ = 0;
   uint32_t keyboardOwner_ = 0;
   uint32_t blockedKeyboard_ = 0;
-  uint32_t buttons_ = 0;
-  uint32_t suppressedButtons_ = 0;
+
+  // The buttons each kind of device holds, by PointerSource, and those of them whose release
+  // reaches no one.
+  struct Buttons {
+    uint32_t held = 0;
+    uint32_t suppressed = 0;
+  };
+  std::array<Buttons, 2> buttons_;
+  Buttons &buttonsOf(PointerSource source) { return buttons_[static_cast<size_t>(source)]; }
+  // Whether any device holds a button.
+  bool holding() const;
+  // Every held button's release reaches no one.
+  void suppressHeld();
   bool withheld_ = false;
   uint32_t over_ = 0;
   Pointing pointing_;

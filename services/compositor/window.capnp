@@ -1544,7 +1544,8 @@ interface Window {
   # With an icon size, `icon` is a window of that many logical units the compositor shows under the
   # pointer, its point (`hotspotX`, `hotspotY`) on the pointer's tip, above every other window
   # and taking no input, until the drag ends; the client draws it as any window, translucent if it
-  # likes. Without one, `icon` is no channel and the cursor alone shows the drag.
+  # likes. Without one, `icon` is no channel and the cursor alone shows the drag, or nothing does
+  # while a finger on a touchscreen holds it.
   #
   # `files` are files and folders this window's program sees that the drop hands to the program
   # whose window it lands on, which sees them from then on as this one does, read only where this

@@ -1835,7 +1835,8 @@ the point on it that rides on the pointer's tip, `Window.drag` returns a window 
 shows there, above every other window and taking no input, until the drag ends, when it is taken
 off the screen and asked to close. Its client draws it as any window, translucent if it likes
 ([translucent windows](#translucent-windows)). It is held on the screen as an overlay is, so near
-an edge it slides along it rather than leaving. Without one the cursor alone shows the drag.
+an edge it slides along it rather than leaving. Without one the cursor alone shows the drag, and
+nothing does while a finger holds it ([touchscreens](#touchscreens)).
 
 The input queue's events carry the formats on `dragEnter`, so an answer to `Window.input` stops
 short of 64 events once their text and formats reach 32 KiB, and the rest follow on the next read.
@@ -1939,8 +1940,8 @@ a focused dialog may capture and an unfocused window may not.
 
 The Compositor reads every device of the classes `pointer`, `touchpad`, `touchscreen` and
 `keyboard`, following each with `DeviceRegistry.watch`, so a device bound after it starts is read
-once it appears: a USB mouse plugged in, or a touchpad whose drivers are on the system volume. All
-of them move the one cursor and type into the focused window. A pointer says first what it is (`Pointer.describe`): a
+once it appears: a USB mouse plugged in, or a touchpad whose drivers are on the system volume.
+Pointing devices share one pointer, and keyboards type into the focused window. A pointer says first what it is (`Pointer.describe`): a
 mouse, a pointing stick or a tablet, which decides its [acceleration](#pointer-acceleration), and
 the identity its [settings](#mouse-and-touchpad-settings) are kept by. A tablet's axes are handed to
 the Seat before each batch it reports, since the Seat scales a position by the range of the device
@@ -1985,8 +1986,9 @@ machine. What it does:
 A touchscreen reports contacts as a touchpad does ([touchscreen.capnp](../drivers/touchscreen.capnp)),
 and [touchscreen.h](compositor/touchscreen.h) turns them into the input a mouse would have made,
 tested on the build machine. Touch is an addition to the mouse rather than a mode: nothing is drawn
-larger, the cursor stays, and windows receive a touch as pointer input, telling it from a mouse's
-only by the phases of two-finger [scrolling](#scrolling). There are no settings.
+larger, the cursor stays where the mouse left it, and windows receive a touch as pointer input,
+telling it from a mouse's only by the phases of two-finger [scrolling](#scrolling). There are no
+settings.
 
 Touches land on the built-in display, the panel a laptop's touchscreen covers, the surface's range
 scaled to that display's area wherever it sits among the others; on a machine without one, on the
@@ -2007,6 +2009,16 @@ not light the screen. What they do:
   landing together do nothing. A finger landing while a flick coasts stops it and does nothing else.
 - A contact the device marks as not a finger is ignored until it lifts, and a finger marked so
   during a touch ends the touch without a click.
+
+A touch moves the pointer and leaves the cursor where it is ([seat.h](compositor/seat.h)'s `Seat`,
+tested on the build machine). The window under the cursor hears the pointer leave and the one
+touched hears it come. The pointer stays where the finger lifted, and what it is over stays hovered,
+until a mouse, touchpad or pointing stick moves, presses a button or starts a scroll, which takes
+the pointer back to the cursor. A scroll under way goes on where it began. While a finger holds a
+button, a mouse moves only the cursor and its presses reach no one until released; while a mouse
+holds one, a finger does nothing. The cursor shows what is under it. Over the content of the window
+touched, it keeps the cursor that window's client chose before the touch, unless the client hides
+it. A drag a finger holds shows no drag cursor, only its icon.
 
 Chromium moves a page a pixel for each 120th of a detent, three times as far as the native toolkit,
 so there two-finger scrolling outpaces the fingers.
@@ -2278,12 +2290,13 @@ away ([keyboard hints](../apps/shell/README.md#keyboard-hints)). Super+Alt+1, 2 
 
 Cursors are named: the names are the icons in the Cursors set,
 [icons/cursors.json](../icons/cursors.json), and the generated `<icons/cursors.h>` declares them.
-Which one is shown depends on the part of the window under the pointer:
+Which one is shown depends on the part of the window under the cursor, which is under the pointer
+except while a finger has the pointer ([touchscreens](#touchscreens)):
 
-| Under the pointer | Cursor |
+| Under the cursor | Cursor |
 |---|---|
 | A window's content | The one its client chose with `Window.setCursor`, or its picture from `Window.setCursorImage`; the arrow until it chooses |
-| Anything, while a window's data is dragged | What dropping it there would do: `drag-move`, `drag-copy`, `drag-link` or `not-allowed` ([Drag and drop](#drag-and-drop)) |
+| Anything, while a mouse drags a window's data | What dropping it there would do: `drag-move`, `drag-copy`, `drag-link` or `not-allowed` ([Drag and drop](#drag-and-drop)) |
 | A frame edge or corner that moves a divider | The resize arrow for the edges it moves (`resize-ew`, `resize-ns`, `resize-nwse`, `resize-nesw`) |
 | An edge of the screen, the caption, its buttons, or nothing | `arrow` |
 

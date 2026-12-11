@@ -320,8 +320,12 @@ bool TouchscreenGestures::scroll(double dx, double dy, ScrollPhase phase,
   if (!vertical && !horizontal) {
     return false;
   }
-  output.push_back(
-      {.scrollVertical = vertical, .scrollHorizontal = horizontal, .scrollPhase = phase});
+  // A scroll begins where the first finger landed, wherever a mouse has taken the pointer since.
+  auto report = phase == ScrollPhase::kBegan ? at(landX_, landY_) : TouchPointer{};
+  report.scrollVertical = vertical;
+  report.scrollHorizontal = horizontal;
+  report.scrollPhase = phase;
+  output.push_back(report);
   return true;
 }
 
