@@ -88,7 +88,18 @@ void prioritySelfTest() {
   auto previous = self->getPriority();
   self->setPriority(Thread::Priority::kCritical);
 
-  auto bottom = Thread::competitorsAt(0);
+  // An ending thread wakes those waiting for it before it stops competing, so with one processor
+  // the last of a test's may still be due to run.
+  auto expectLevelZeroEmpty = [](const char *what) {
+    for (int tries = 0; Thread::competitorsAt(0) && (tries < 100); ++tries) {
+      sleep(1000);
+    }
+    if (auto competitors = Thread::competitorsAt(0)) {
+      fail(what, static_cast<long long>(competitors));
+    }
+  };
+
+  expectLevelZeroEmpty("Threads compete at level 0 before the test");
   std::vector<ThreadRef> spinners;
   std::atomic_uint_fast64_t turns{0};
 
@@ -167,10 +178,8 @@ void prioritySelfTest() {
 
   self->setPriority(previous);
 
-  // Every thread here has ended, so whatever moved through level 0 has left it.
-  if (Thread::competitorsAt(0) != bottom) {
-    fail("Level 0's competitor count changed across the test", Thread::competitorsAt(0));
-  }
+  // Every thread here has ended, so whatever moved through level 0 leaves it.
+  expectLevelZeroEmpty("Threads compete at level 0 after the test");
 
   DbgPrintf("Priority changes moved queued, running and process threads between levels");
 }
