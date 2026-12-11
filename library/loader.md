@@ -400,7 +400,8 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 ### Background programs
 
 A launch's `background` is for a program the system runs with no window and no Terminal, such as
-a [tunnel provider](../services/network.md#providers) the Open service starts.
+a [tunnel provider](../services/network.md#providers) the Open service starts or the
+[monitor](../services/machines.md#the-monitor) the Machines service starts for a virtual machine.
 Nothing closes a window of its as the machine stops, and a service that launched it is still
 running then, so `Loader.endPrograms` asks it to terminate itself. Once that has been called, a
 background launch fails with `kNotReady`, so nothing starts such a program again then.

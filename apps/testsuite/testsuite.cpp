@@ -196,6 +196,7 @@ int testEvents();
 int testChannelCall();
 int testUserMemory();
 int testGuests();
+int testLinux();
 int fuzzGuests(const std::string &seed, const std::string &guests);
 int testHandleInfo();
 int testMemoryFunctions();
@@ -35677,6 +35678,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("guests", desktop::testGuests)) {
+    return result;
+  }
+
+  if (auto result = runTest("linux", desktop::testLinux)) {
     return result;
   }
 

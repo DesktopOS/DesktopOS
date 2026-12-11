@@ -13,6 +13,7 @@
     "windows:screenshots",
     "windows:bar",
     "audio",
+    "machines",
     "media",
     "power",
     "power.status",

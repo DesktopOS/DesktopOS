@@ -507,6 +507,35 @@ program_libraries += {'Media': ['applications', 'settings']}
 service_programs += ['Media']
 package_manifests += files('media/media.json')
 
+# Linux in a virtual machine: the Machines service, the monitor it starts for the guest, and the
+# `linux` command; see machines.md. The monitor runs x86-64 guests only, and has no manifest: the
+# service names exactly what it may do at each start.
+capnp_schemas += {'machines': 'services/machines/machines.capnp'}
+program_sources += {'Machines': files('machines/machines.cpp')}
+program_schemas += {'Machines': ['machines', 'loader', 'service_registry', 'logger']}
+service_programs += ['Machines']
+package_manifests += files('machines/machines.json')
+program_sources += {'linux': files('machines/linux.cpp')}
+program_schemas += {'linux': ['machines', 'service_registry', 'logger']}
+tool_programs += ['linux']
+package_manifests += files('machines/linux.json')
+if host_machine.cpu_family() == 'x86_64'
+  program_sources += {
+    'Monitor': files(
+      'machines/monitor/decode.cpp',
+      'machines/monitor/devices.cpp',
+      'machines/monitor/ioapic.cpp',
+      'machines/monitor/machine.cpp',
+      'machines/monitor/main.cpp',
+      'machines/monitor/memory.cpp',
+      'machines/monitor/sockets.cpp',
+      'machines/monitor/virtio.cpp',
+    ),
+  }
+  program_schemas += {'Monitor': ['machines', 'logger']}
+  tool_programs += ['Monitor']
+endif
+
 meters_item_test = executable(
   'meters-item-test',
   files('meters/item_test.cpp', 'meters/item.cpp') + meters_shared_sources + system_call_generated_headers,

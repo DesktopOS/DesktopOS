@@ -1,0 +1,52 @@
+# The agent's protocol
+
+The agent is the first process of the [Linux guest](../machines.md#the-guest). It and the host speak
+this protocol over vsock stream connections. [agent.h](agent.h) is the host's side, used by the
+monitor and `linux`; the agent, in Go, is in DesktopOS-Ports (`linux/agent`).
+
+## Connections
+
+The guest's address is 3 and the host's 2.
+
+- **Control.** Once Linux has started, the agent connects to the host's port 1024 and sends Hello.
+  The monitor answers with Time, and from then on connects sessions. The connection stays open
+  while the agent runs.
+- **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
+  moves bytes between the session's channel and the connection unchanged, so a caller of
+  `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
+  with Output and, once the command has ended, Exit, and closes the connection. If the connection
+  ends first, the agent sends the command's process group `SIGHUP`.
+
+## Messages
+
+Each message is an 8-byte header, its type and the length of its payload as two 32-bit numbers,
+then the payload. A payload is at most 65528 bytes, so that a whole message fits in one channel
+message (64 KiB). Numbers are little-endian. A text is a 32-bit length and that many bytes of UTF-8;
+a list of texts is a 32-bit count and the texts.
+
+| Type | Name | From | Payload |
+|---|---|---|---|
+| 1 | Hello | agent | `u32` version, 1 |
+| 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
+| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory |
+| 4 | Input | caller | the bytes |
+| 5 | InputEnd | caller | none |
+| 6 | Resize | caller | `u16` rows, `u16` columns |
+| 7 | Output | agent | `u32` stream (1 output, 2 errors), the bytes |
+| 8 | Exit | agent | `u32` kind (0 an exit code, 1 a signal), `u32` the code or signal |
+
+- **Start.** Flag 1 asks for a terminal of `rows` by `columns`: the command's input, output and
+  errors are its, and its output is stream 1. Otherwise they are pipes, and rows and columns are
+  ignored. No arguments starts a login shell, `SHELL` named with a leading `-`; otherwise the first
+  is a path, or a name looked up in `PATH`. The environment is added to the agent's base
+  environment. A directory that is not one is root's home.
+- **A command that cannot start** gets a line on stream 2 saying why and Exit 127, as a shell's
+  does.
+- **InputEnd** closes the command's input, when it is a pipe, and does nothing on a terminal, where
+  the end of input is the terminal's end-of-file character, sent as Input.
+- **Output** after the command's process ends is read for up to 200 ms more, for what processes it
+  left behind write, and Exit follows.
+
+The agent closes a command connection whose first message is not a well-formed Start, and the
+monitor closes the control connection when the agent sends what it cannot read; each logs it. A
+version the monitor does not speak is logged as an error.

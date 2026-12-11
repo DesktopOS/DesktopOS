@@ -4,8 +4,9 @@ The kernel can run a virtual machine: a *guest*, whose processors a program runs
 That program is its *monitor*. The kernel runs the guest's instructions on the processor, fills in
 its memory, and keeps each of its processors' local interrupt controller and timer. Everything else
 a guest does returns to the monitor, which is where devices are: the kernel emulates none and
-decodes no instruction. No program in the product is a monitor yet; `GuestTest`
-([apps/guesttest](../apps/guesttest/guesttest.cpp)), in the test media, is the one caller.
+decodes no instruction. The [Machines service](../services/machines.md)'s monitor runs Linux this
+way, and `GuestTest` ([apps/guesttest](../apps/guesttest/guesttest.cpp)), in the test media, tests
+the calls.
 
 The calls are in [guest.h](../common-include/base/system/guest.h), which says what each takes and
 refuses. `guestCreate` needs `SystemRights::kMachines`, which a system manifest grants with

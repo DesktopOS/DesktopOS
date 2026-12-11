@@ -1,0 +1,170 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   The protocol of the Linux guest's agent
+ *   Desktop Machines Service
+ **********************************************************/
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// What the monitor and `linux` say to the agent, the first process of the Linux guest, over vsock
+// streams. See services/machines/agent.md, which is the protocol's description; the agent is in
+// DesktopOS-Ports (linux/agent).
+namespace desktop::machines::agent {
+
+inline constexpr uint32_t kVersion = 1;
+
+// The guest's and the host's vsock addresses.
+inline constexpr uint64_t kGuestCid = 3;
+inline constexpr uint64_t kHostCid = 2;
+
+// The host port the agent connects to when it is ready, and the guest port it takes commands on.
+inline constexpr uint32_t kControlPort = 1024;
+inline constexpr uint32_t kCommandPort = 1024;
+
+// The most bytes a message carries after its header, so that a whole message fits in one channel
+// message.
+inline constexpr size_t kMostPayload = 65536 - 8;
+
+enum class Type : uint32_t {
+  kHello = 1,
+  kTime = 2,
+  kStart = 3,
+  kInput = 4,
+  kInputEnd = 5,
+  kResize = 6,
+  kOutput = 7,
+  kExit = 8,
+};
+
+// Start's flags.
+inline constexpr uint32_t kStartTerminal = 1u << 0;
+
+// Exit's kinds.
+inline constexpr uint32_t kExitCode = 0;
+inline constexpr uint32_t kExitSignal = 1;
+
+// Output's streams.
+inline constexpr uint32_t kStandardOut = 1;
+inline constexpr uint32_t kStandardError = 2;
+
+// A message's fields, written in order after its header.
+class Writer {
+public:
+  explicit Writer(Type type) : type_(static_cast<uint32_t>(type)), bytes_(8, 0) {}
+
+  Writer &u16(uint16_t value) { return add(&value, sizeof(value)); }
+  Writer &u32(uint32_t value) { return add(&value, sizeof(value)); }
+  Writer &i64(int64_t value) { return add(&value, sizeof(value)); }
+  Writer &bytes(const void *data, size_t size) { return add(data, size); }
+  Writer &text(std::string_view value) {
+    u32(static_cast<uint32_t>(value.size()));
+    return add(value.data(), value.size());
+  }
+  Writer &texts(const std::vector<std::string> &values) {
+    u32(static_cast<uint32_t>(values.size()));
+    for (auto &value : values) {
+      text(value);
+    }
+    return *this;
+  }
+
+  // The whole message, its header's length filled in; empty if it is too long.
+  std::string finish() {
+    if (bytes_.size() - 8 > kMostPayload) {
+      return {};
+    }
+    uint32_t header[2] = {type_, static_cast<uint32_t>(bytes_.size() - 8)};
+    memcpy(bytes_.data(), header, sizeof(header));
+    return std::move(bytes_);
+  }
+
+private:
+  Writer &add(const void *data, size_t size) {
+    bytes_.append(static_cast<const char *>(data), size);
+    return *this;
+  }
+  uint32_t type_;
+  std::string bytes_;
+};
+
+// A message's fields, read in order. The first that is not there makes it fail, and every later
+// read returns zero.
+class Reader {
+public:
+  Reader(const uint8_t *data, size_t size) : data_(data), size_(size) {}
+
+  uint16_t u16() { return take<uint16_t>(); }
+  uint32_t u32() { return take<uint32_t>(); }
+  int64_t i64() { return take<int64_t>(); }
+
+  // What is left.
+  std::string_view rest() {
+    auto all = std::string_view(reinterpret_cast<const char *>(data_), size_);
+    size_ = 0;
+    return all;
+  }
+
+  bool failed() const { return failed_; }
+
+private:
+  template <typename T> T take() {
+    T value = 0;
+    if (failed_ || size_ < sizeof(T)) {
+      failed_ = true;
+      return value;
+    }
+    memcpy(&value, data_, sizeof(T));
+    data_ += sizeof(T);
+    size_ -= sizeof(T);
+    return value;
+  }
+
+  const uint8_t *data_;
+  size_t size_;
+  bool failed_ = false;
+};
+
+// Takes whole messages from the front of a stream of bytes.
+class Framer {
+public:
+  void add(const void *data, size_t size) { buffer_.append(static_cast<const char *>(data), size); }
+
+  // The next whole message's type and payload, if one has arrived. False with `malformed` set for
+  // one longer than kMostPayload, after which the stream is useless.
+  bool next(Type &type, std::string &payload, bool &malformed) {
+    malformed = false;
+    if (buffer_.size() - start_ < 8) {
+      return false;
+    }
+    uint32_t header[2];
+    memcpy(header, buffer_.data() + start_, sizeof(header));
+    if (header[1] > kMostPayload) {
+      malformed = true;
+      return false;
+    }
+    if (buffer_.size() - start_ - 8 < header[1]) {
+      return false;
+    }
+    type = static_cast<Type>(header[0]);
+    payload.assign(buffer_.data() + start_ + 8, header[1]);
+    start_ += 8 + header[1];
+    if (start_ == buffer_.size() || start_ > (64u << 10)) {
+      buffer_.erase(0, start_);
+      start_ = 0;
+    }
+    return true;
+  }
+
+private:
+  std::string buffer_;
+  size_t start_ = 0;
+};
+} // namespace desktop::machines::agent
