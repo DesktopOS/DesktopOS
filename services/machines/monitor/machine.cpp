@@ -7,10 +7,11 @@
  *   Desktop Machines Service
  **********************************************************/
 #include "machine.h"
-#include "balloon.h"
+#include "../agent.h"
 #include "devices.h"
 #include <algorithm>
 #include <base/log.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace desktop::machines::monitor {
@@ -45,6 +46,15 @@ bool Machine::start() {
   auto balloon = std::make_unique<virtio::Balloon>(memory_, line(4));
   balloon_ = balloon.get();
   devices_.push_back(std::move(balloon));
+  sockets_->listener = [this](agent::Type type, std::string_view payload) {
+    if ((type == agent::Type::kReclaimed) && reclaimed) {
+      agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+      auto freed = reader.u64();
+      if (!reader.failed()) {
+        reclaimed(freed);
+      }
+    }
+  };
   if ((error = sockets_->start()) != SystemCallError::kSuccess) {
     base::logError("Could not start Linux's sockets (%d).", static_cast<int>(error));
     return false;
@@ -88,5 +98,77 @@ void Machine::stopped() {
     base::logInfo("Linux stopped.");
     stop(0);
   }
+  std::lock_guard guard(pauseLock_);
+  pauseChanged_.notify_all();
+}
+
+void Machine::pause() {
+  std::unique_lock guard(pauseLock_);
+  if (pausing_.load()) {
+    return;
+  }
+  // A processor that has not yet seen pausing_ is kicked out of the guest, or out of its next
+  // entry if it is not in it.
+  pausing_.store(true);
+  for (auto &processor : processors_) {
+    if (auto vcpu = processor.load()) {
+      (void)base::vcpuKick(static_cast<VcpuHandle>(vcpu));
+    }
+  }
+  pauseChanged_.wait(guard, [&] { return parked_ >= running_.load(); });
+  pausedAt_ = hostCount();
+}
+
+void Machine::resume() {
+  {
+    std::lock_guard guard(pauseLock_);
+    if (!pausing_.load()) {
+      return;
+    }
+    zero_ += hostCount() - pausedAt_;
+    pausing_.store(false);
+    pauseChanged_.notify_all();
+  }
+  timespec time = {};
+  clock_gettime(CLOCK_REALTIME, &time);
+  auto nanoseconds = static_cast<int64_t>(time.tv_sec) * 1000000000 + time.tv_nsec;
+  std::lock_guard guard(lock_);
+  sockets_->tell(agent::Writer(agent::Type::kTime).i64(nanoseconds).finish());
+}
+
+void Machine::park(Processor &processor) {
+  {
+    std::unique_lock guard(pauseLock_);
+    parked_ += 1;
+    pauseChanged_.notify_all();
+    pauseChanged_.wait(guard, [&] { return !pausing_.load(); });
+    parked_ -= 1;
+  }
+  setCount(processor);
+}
+
+bool Machine::reclaim(uint64_t most) {
+  std::lock_guard guard(lock_);
+  return sockets_->tell(agent::Writer(agent::Type::kReclaim).u64(most).finish());
+}
+
+virtio::Balloon::Statistics Machine::statistics() {
+  std::lock_guard guard(lock_);
+  return balloon_->statistics();
+}
+
+void Machine::refresh() {
+  std::lock_guard guard(lock_);
+  balloon_->refresh();
+}
+
+void Machine::balloon(uint32_t pages) {
+  std::lock_guard guard(lock_);
+  balloon_->target(pages);
+}
+
+uint32_t Machine::ballooned() {
+  std::lock_guard guard(lock_);
+  return balloon_->held();
 }
 } // namespace desktop::machines::monitor

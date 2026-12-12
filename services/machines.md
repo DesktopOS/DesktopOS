@@ -49,15 +49,20 @@ Callers that arrive while the guest starts wait for it. Each gets a session: one
 whose other end the monitor takes with `MachineHost.next` and connects to Linux, and on which the
 caller speaks the [agent's protocol](machines/agent.md).
 
-The guest stops after five minutes with no session. The monitor asks first (`MachineHost.stop`),
-naming how many sessions it has taken, and the service agrees only if it has given no more, so a
-session given as the monitor asks is not lost: the monitor goes on, and asks again later. Once the
-service has agreed, a new caller starts a new monitor. When a monitor ends, its sessions close.
+An idle guest is [paused, and later stopped](#idle-guests). Before it stops, the monitor asks
+(`MachineHost.stop`), naming how many sessions it has taken, and the service agrees only if it has
+given no more, so a session given as the monitor asks is not lost: the monitor goes on, and asks
+again later. Once the service has agreed, a new caller starts a new monitor. When a monitor ends,
+its sessions close.
+
+`Machines.guests` lists each guest: its monitor's process, whether it is paused, its size, and what
+Linux last said of its memory. The service asks each monitor, which serves `MachineGuest` on a
+second channel it is started with.
 
 ## The monitor
 
 `Monitor` ([monitor/main.cpp](machines/monitor/main.cpp)) is a tool the service launches for each
-guest, restricted to the log and the channel it is started with, as a
+guest, restricted to the log and the channels it is started with, as a
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
 machine stops. One thread runs each of the guest's processors; another
 ([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest.
@@ -78,6 +83,24 @@ architecture's part):
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the monitor
 ends, and logs a restart as an error.
+
+### Idle guests
+
+Every 10 s, the monitor looks at how much processor time it has used, which includes the guest's.
+A guest that has run no command for 30 s, and has used less than 2% of a processor since the last
+look, is paused ([main.cpp](machines/monitor/main.cpp)):
+
+1. The agent reclaims what Linux can free, and the monitor waits up to 10 s for its answer.
+2. It waits 3 s more, for Linux to report the free blocks that left ([below](#memory)).
+3. If no command has come meanwhile, it stops each processor's thread from entering the guest.
+
+The next command resumes it. A paused guest's time stands still: each processor's count goes on from
+where it stopped, so Linux's timers and monotonic clock leave the pause out, and the monitor sends
+the agent the time of day, which sets Linux's clock. A command that starts at once may see the old
+time for a moment.
+
+After five minutes with no command, under the same 2% rule, the guest stops: a guest that is still
+working, such as one running a program a command left behind, is neither paused nor stopped.
 
 ### x86_64
 
@@ -160,6 +183,15 @@ touches it, and Linux gives memory back through its balloon driver:
 - **The balloon** gives up as many pages as the monitor asks for, which it discards the same way.
   Linux takes them back as it runs out of memory.
 - **Statistics:** Linux says how much of its memory is free, available, and holding its caches.
+- **Reclaim.** The agent has Linux drop the caches and other memory it can do without, stopping when
+  that makes anything wait for memory, and gather free memory into blocks for Linux to report
+  ([agent.md](machines/agent.md)).
+
+The monitor asks for reclaim as it pauses the guest, and when the host's
+[memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) rises to warning. At
+critical, it also asks the balloon for all Linux has available beyond 128 MiB, and gives it back
+when pressure returns to normal. A paused guest is asked nothing: it gave back what it could as it
+paused.
 
 On an M4 Mac mini under HVF (aarch64, a 1 GiB guest, 2026-12-12), 256 MiB a command filled came
 back 1.2 s after the command ended. The suite's `linux` prints it.
@@ -167,17 +199,19 @@ back 1.2 s after the command ended. The suite's `linux` prints it.
 ## Testing
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
-missing command and the terminal's size, and that memory a command filled comes back once it ends. It skips itself when the Linux component is not installed,
+missing command and the terminal's size, and that memory a command filled comes back once it ends.
+Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a command resumes
+it with the time of day. Both skip themselves when the Linux component is not installed,
 when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
 `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test
 media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
-tools/run.py test aarch64 --headless --tests linux
+tools/run.py test aarch64 --headless --tests linux,linuxPauses
 
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch x86_64)
-tools/run.py test x86_64 --headless --tests linux --command-line smp=1
+tools/run.py test x86_64 --headless --tests linux,linuxPauses --command-line smp=1
 ```
 
 A rebuilt data volume, as after a change to the test media, does not have it, so install it again

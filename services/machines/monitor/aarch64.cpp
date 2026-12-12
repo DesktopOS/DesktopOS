@@ -297,12 +297,28 @@ bool Machine::build() {
   return true;
 }
 
+uint64_t Machine::hostCount() { return count(); }
+
+void Machine::setCount(Processor &processor) {
+  VcpuSystemState system = {};
+  auto error = base::vcpuReadState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+  if (error == SystemCallError::kSuccess) {
+    system.counter = count() - zero_.load();
+    error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+  }
+  if (error != SystemCallError::kSuccess) {
+    base::logError("Could not set the count of Linux's processor %u (%d).", processor.number,
+                   static_cast<int>(error));
+    stop(1);
+  }
+}
+
 void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
   Processor processor;
   processor.number = number;
   // A processor's count starts at zero when it is made: the others are set to the first's.
   if (number == 0) {
-    zeroCount_ = count();
+    zero_ = count();
   }
   auto error = base::vcpuCreate(configuration_.guest, number, &processor.vcpu);
   if (error != SystemCallError::kSuccess) {
@@ -320,7 +336,7 @@ void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
                                     sizeof(general))) == SystemCallError::kSuccess)) {
     system.redistributors = kRedistributorsStart;
     if (number != 0) {
-      system.counter = count() - zeroCount_;
+      system.counter = count() - zero_.load();
     }
     general.x[0] = argument;
     general.pc = entry;
@@ -339,6 +355,9 @@ void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
 
   auto &exit = processor.exit;
   for (;;) {
+    if (pausing_.load()) {
+      park(processor);
+    }
     error = base::vcpuRun(processor.vcpu, &exit);
     if (error != SystemCallError::kSuccess) {
       base::logError("Linux's processor %u stopped (%d).", number, static_cast<int>(error));

@@ -14,8 +14,10 @@ namespace desktop::machines {
 // The monitor, which the service starts for each guest, restricted to the channel it is given.
 inline constexpr char kMonitorProgram[] = "/Desktop/Tools/Monitor";
 
-// The startup handle ID of that channel, on which the monitor calls MachineHost.
+// The startup handle IDs of the channels it is given: it calls MachineHost on the first, and
+// serves MachineGuest on the second.
 inline constexpr uint32_t kHostStartupHandle = 1;
+inline constexpr uint32_t kGuestStartupHandle = 2;
 
 // Where the Linux component is installed, and its files.
 inline constexpr char kLinuxKernel[] = "/User/Apps/Linux/Kernel";

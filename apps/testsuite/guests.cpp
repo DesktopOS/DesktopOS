@@ -6,10 +6,16 @@
  *   Guests
  *   Desktop Test Suite
  **********************************************************/
+#include <base/executor.h>
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/system/process.h>
+#include <base/timer.h>
 #include <chrono>
 #include <fcntl.h>
+#include <machines.rpc.h>
+#include <optional>
 #include <pty.h>
 #include <signal.h>
 #include <spawn.h>
@@ -30,6 +36,7 @@
 namespace desktop {
 int testGuests();
 int testLinux();
+int testLinuxPauses();
 int fuzzGuests(const std::string &seed, const std::string &guests);
 
 namespace {
@@ -245,6 +252,39 @@ int testLinuxMemory() {
   }
 }
 
+// Whether the guest Machines.guests lists first is paused, or nothing if it lists none or does not
+// answer within ten seconds.
+std::optional<bool> guestPaused() {
+  base::Executor executor;
+  std::optional<bool> paused;
+  auto ask = [&]() -> base::Task {
+    auto opened = co_await base::openService(executor, "machines");
+    if (opened.ok()) {
+      base::rpc::Client transport(executor, opened.handles.service.take(),
+                                  rpc::Machines::kInterfaceId);
+      rpc::Machines::Client machines(transport);
+      transport.start();
+      auto answer = co_await machines.guestsRequest().send();
+      if (answer.ok() && (answer.results().getGuests().size() > 0)) {
+        paused = answer.results().getGuests()[0].getPaused();
+      }
+      transport.stop();
+    }
+    executor.stop();
+  };
+  auto watchdog = [&]() -> base::Task {
+    auto timer = base::Timer::create();
+    timer.setAfter(std::chrono::seconds(10));
+    (void)co_await base::Awaitable(executor, timer.handle());
+    executor.stop();
+  };
+  executor.spawn(watchdog());
+  executor.spawn(ask());
+  executor.run();
+  executor.drain();
+  return paused;
+}
+
 int expectLinux(std::vector<std::string> arguments, int expected, const char *printed,
                 int seconds) {
   std::string output;
@@ -298,6 +338,47 @@ int testLinux() {
   }
   failures += testLinuxMemory();
   return failures;
+}
+
+// The guest pauses once it has run no command for a while, and the next command resumes it with the
+// time of day. Late in the run, after `linux`, so that most of that while has passed.
+int testLinuxPauses() {
+  if (guestPages() < 0) {
+    base::logInfo("Linux pausing: skipped. No guest runs.");
+    return 0;
+  }
+  auto started = std::chrono::steady_clock::now();
+  for (;;) {
+    auto paused = guestPaused();
+    if (!paused) {
+      base::logError("Linux: Machines.guests did not list the guest.");
+      return 1;
+    }
+    if (*paused) {
+      break;
+    }
+    if (std::chrono::steady_clock::now() - started > std::chrono::minutes(2)) {
+      base::logError("Linux: the guest did not pause.");
+      return 1;
+    }
+    sleep(1);
+  }
+  base::logInfo("Linux: paused, holding %lld MiB.",
+                static_cast<long long>(guestPages() * 4096 >> 20));
+
+  std::string output;
+  auto status = runLinux({"date", "+%s"}, output, 30);
+  auto now = static_cast<long long>(time(nullptr));
+  auto paused = guestPaused();
+  auto told = strtoll(output.c_str(), nullptr, 10);
+  if ((status != 0) || !paused || *paused || (told < now - 2) || (told > now + 2)) {
+    base::logError("Linux: linux date +%%s on a paused guest exited with %d and printed \"%s\" at "
+                   "%lld, and the guest is %s.",
+                   status, output.c_str(), now,
+                   !paused ? "not listed" : (*paused ? "still paused" : "running"));
+    return 1;
+  }
+  return 0;
 }
 
 // Guests of random code (fuzzing.md#guests).

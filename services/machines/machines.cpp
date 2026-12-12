@@ -21,6 +21,7 @@
 #include <base/system/guest.h>
 #include <base/system/handle.h>
 #include <base/vmar.h>
+#include <capnp/message.h>
 #include <deque>
 #include <fcntl.h>
 #include <loader.rpc.h>
@@ -60,6 +61,8 @@ public:
 
   std::unique_ptr<rpc::MachineHost::Server> server;
   base::Process process;
+  // The monitor's own server, which says what the guest is doing.
+  std::shared_ptr<base::rpc::Client> guest;
 
   // The guest has been made; until then callers wait.
   bool started = false;
@@ -80,6 +83,7 @@ public:
   explicit Machines(base::Executor &executor) : executor_(executor) {}
 
   base::rpc::Handled run(RunContext context) override;
+  base::rpc::Handled guests(GuestsContext context) override;
 
   // Serves a caller.
   void connect(base::Channel channel) {
@@ -275,6 +279,35 @@ base::rpc::Handled Machines::run(RunContext context) {
   co_return;
 }
 
+base::rpc::Handled Machines::guests(GuestsContext context) {
+  // Asked one at a time: there is seldom more than one. Each client is held while it is asked, as
+  // its monitor may end and be forgotten meanwhile.
+  std::vector<std::pair<uint64_t, std::shared_ptr<base::rpc::Client>>> asked;
+  for (auto &monitor : monitors_) {
+    if (monitor->started && !monitor->ending && monitor->guest && !monitor->guest->finished()) {
+      asked.emplace_back(monitor->process.id(), monitor->guest);
+    }
+  }
+  std::vector<std::pair<uint64_t, std::unique_ptr<capnp::MallocMessageBuilder>>> answers;
+  for (auto &[identity, client] : asked) {
+    rpc::MachineGuest::Client guest(*client);
+    auto answer = co_await guest.statusRequest().send();
+    if (!answer.ok()) {
+      continue;
+    }
+    auto kept = std::make_unique<capnp::MallocMessageBuilder>();
+    kept->setRoot(answer.results().getGuest());
+    answers.emplace_back(identity, std::move(kept));
+  }
+  auto list = context.results().initGuests(static_cast<unsigned>(answers.size()));
+  for (unsigned i = 0; i < answers.size(); i++) {
+    list.setWithCaveats(i, answers[i].second->getRoot<::GuestInfo>().asReader());
+    list[i].setProcess(answers[i].first);
+  }
+  context.reply();
+  co_return;
+}
+
 base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   if (!loader_ || loader_->finished()) {
     auto opened = co_await base::openService(executor_, "loader");
@@ -285,9 +318,10 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
                                                   rpc::Loader::kInterfaceId);
     loader_->start();
   }
-  base::ChannelPair pair;
+  base::ChannelPair pair, status;
   try {
     pair = base::Channel::create();
+    status = base::Channel::create();
   } catch (const std::exception &) {
     co_return SystemCallError::kNoMemory;
   }
@@ -302,9 +336,13 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   restriction.initUses(1).set(0, "logger");
   restriction.setView(true);
   restriction.initFiles(0);
-  launch.initHandleIds(1).set(0, kHostStartupHandle);
+  auto ids = launch.initHandleIds(2);
+  ids.set(0, kHostStartupHandle);
+  ids.set(1, kGuestStartupHandle);
   launch.handles.handles.emplace_back(
       base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
+  launch.handles.handles.emplace_back(
+      base::OwnedHandle(Handle(static_cast<uint64_t>(status.second.release()))));
   auto launched = co_await launch.send();
   if (!launched.ok()) {
     co_return launched.status();
@@ -313,6 +351,9 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   monitor.server =
       std::make_unique<rpc::MachineHost::Server>(executor_, std::move(pair.first), monitor);
   monitor.server->start();
+  monitor.guest = std::make_shared<base::rpc::Client>(executor_, std::move(status.first),
+                                                      rpc::MachineGuest::kInterfaceId);
+  monitor.guest->start();
   co_return SystemCallError::kSuccess;
 }
 

@@ -7,10 +7,12 @@
  *   Desktop Machines Service
  **********************************************************/
 #pragma once
+#include "balloon.h"
 #include "memory.h"
 #include "sockets.h"
 #include <atomic>
 #include <base/system/guest.h>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
@@ -25,9 +27,6 @@
 #endif
 
 namespace desktop::machines::monitor {
-namespace virtio {
-class Balloon;
-}
 
 // What the Machines service gives a monitor to start: see MachineHost.start.
 struct Configuration {
@@ -55,6 +54,26 @@ public:
   bool start();
 
   virtio::Sockets &sockets() { return *sockets_; }
+
+  // Stops every processor's thread from running the guest, and returns once none does. The guest's
+  // time stands still until resume goes on from where it stopped, and sends Linux the time of day.
+  // From the monitor's main thread.
+  void pause();
+  void resume();
+  bool paused() const { return pausing_.load(); }
+
+  // Asks the agent to reclaim up to `most` bytes, or as many as it can with zero, and says whether
+  // it could ask: not before the agent is ready. `reclaimed` is called on a processor's thread with
+  // what the agent answers, the bytes its free memory grew by.
+  bool reclaim(uint64_t most);
+  std::function<void(uint64_t freed)> reclaimed;
+
+  // The balloon (balloon.h): what Linux last said of its memory, asking it to say again, and the
+  // pages it is to give up.
+  virtio::Balloon::Statistics statistics();
+  void refresh();
+  void balloon(uint32_t pages);
+  uint32_t ballooned();
 
   // Ends the monitor, and with it the guest.
   [[noreturn]] static void stop(int status);
@@ -84,6 +103,12 @@ private:
   void writeOther(uint64_t address, unsigned size, uint64_t value);
   // A processor stopped for good; the guest stops with the last.
   void stopped();
+  // Waits while the guest is paused, and then sets the processor's time going again.
+  void park(Processor &processor);
+  // The host's count the guest's time is kept against: the time stamp counter on x86_64 and the
+  // virtual count on aarch64. Each processor's reads this less zero_.
+  static uint64_t hostCount();
+  void setCount(Processor &processor);
   // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
   void serial(uint8_t byte);
 
@@ -127,22 +152,26 @@ private:
   std::atomic<bool> started_[kGuestMostVcpus] = {};
   std::atomic<uint32_t> running_ = 0;
 
+  // The host's count when the first processor's was zero, which the others' are set from, moved
+  // on by each pause.
+  std::atomic<uint64_t> zero_ = 0;
+
+  // Pausing: whether the processors are to stop, how many have, and when they all had.
+  std::mutex pauseLock_;
+  std::condition_variable pauseChanged_;
+  std::atomic<bool> pausing_ = false;
+  uint32_t parked_ = 0;
+  uint64_t pausedAt_ = 0;
+
 #if defined(__x86_64__)
   std::unique_ptr<IoApic> ioApic_;
   std::map<uint32_t, uint64_t> registers_;
-
-  // The host's time stamp counter when the first processor's counter was zero, which the others'
-  // are set from.
-  uint64_t zeroTime_ = 0;
 #elif defined(__aarch64__)
   std::unique_ptr<Distributor> distributor_;
 
   // The end of the kernel's image in memory, and where the devicetree is after it.
   uint64_t end_ = 0;
   uint64_t deviceTree_ = 0;
-
-  // The host's virtual count when the first processor's was zero, which the others' are set from.
-  uint64_t zeroCount_ = 0;
 #endif
 };
 } // namespace desktop::machines::monitor

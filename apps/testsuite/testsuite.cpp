@@ -197,6 +197,7 @@ int testChannelCall();
 int testUserMemory();
 int testGuests();
 int testLinux();
+int testLinuxPauses();
 int fuzzGuests(const std::string &seed, const std::string &guests);
 int testHandleInfo();
 int testMemoryFunctions();
@@ -36635,6 +36636,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("chargesPagesetsToAnotherProcess", chargesPagesetsToAnotherProcess)) {
+    return result;
+  }
+
+  if (auto result = runTest("linuxPauses", desktop::testLinuxPauses)) {
     return result;
   }
 

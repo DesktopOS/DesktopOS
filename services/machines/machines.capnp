@@ -10,6 +10,30 @@ interface Machines {
   # kNoCall when this computer cannot run virtual machines, and otherwise why the guest could not
   # start; `session` is there only on success.
   run @0 () -> (status :Int64, session :UInt32 $Rpc.handle(channel));
+
+  # Each guest running, and what it holds.
+  guests @1 () -> (guests :List(GuestInfo));
+}
+
+# A guest, and its memory: see services/machines.md#memory.
+struct GuestInfo {
+  # Its monitor's process identity, as the process list names it.
+  process @0 :UInt64;
+
+  # Whether its processors are stopped, as they are once it has run no command for a while.
+  paused @1 :Bool;
+
+  processors @2 :UInt32;
+
+  # The memory it was given, and how much of it the balloon has taken back, in bytes.
+  bytes @3 :UInt64;
+  ballooned @4 :UInt64;
+
+  # What Linux last said of its memory, in bytes: zero until it has.
+  total @5 :UInt64;
+  free @6 :UInt64;
+  available @7 :UInt64;
+  caches @8 :UInt64;
 }
 
 # What a monitor asks the Machines service, on the channel it was started with.
@@ -36,4 +60,10 @@ interface MachineHost {
   # Asks to end the guest, which has had no session for a while, having taken `received` sessions
   # from `next`. `granted` is false when more were given; once it is true, no more are.
   stop @2 (received :UInt64) -> (granted :Bool);
+}
+
+# What the Machines service asks a monitor, on the second channel it was started with.
+interface MachineGuest {
+  # What the guest is doing and holds, but for `process`, which the service fills in.
+  status @0 () -> (guest :GuestInfo);
 }

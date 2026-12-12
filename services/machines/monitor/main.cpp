@@ -8,37 +8,58 @@
  **********************************************************/
 #include "../machines.h"
 #include "machine.h"
+#include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/rpc/server.h>
 #include <base/system/handle.h>
+#include <base/system/system.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <chrono>
 #include <machines.rpc.h>
 #include <memory>
 #include <time.h>
 
 // Runs one guest for the Machines service, which starts it with a channel to ask on: the guest and
-// what to start in it, then each session to pass to the guest's agent, and whether to end. See
-// services/machines.md.
+// what to start in it, then each session to pass to the guest's agent, and whether to end. On a
+// second channel it answers what the guest is doing. See services/machines.md.
 namespace desktop::machines::monitor {
 namespace {
 
-// How long the guest runs with no session before it ends, and how often that is looked at.
-constexpr auto kIdle = std::chrono::minutes(5);
-constexpr auto kIdleCheck = std::chrono::seconds(30);
+// With no session, the guest is paused after kPause and ended after kStop, as long as it has used
+// less than kBusy of a processor over each kCheck, the interval this is looked at. See
+// services/machines.md#idle-guests.
+constexpr auto kPause = std::chrono::seconds(30);
+constexpr auto kStop = std::chrono::minutes(5);
+constexpr auto kCheck = std::chrono::seconds(10);
+constexpr auto kBusy = std::chrono::milliseconds(200);
 
-uint64_t monotonic() {
+// How long pausing waits for the agent to reclaim, and then for Linux to report what that freed.
+constexpr auto kReclaimWait = std::chrono::seconds(10);
+constexpr auto kReportWait = std::chrono::seconds(3);
+
+// When the host's memory is critically short, Linux is asked to give up what it has available
+// beyond this, and how long it is given to say what that is.
+constexpr uint64_t kReserve = uint64_t{128} << 20;
+constexpr auto kStatisticsWait = std::chrono::seconds(1);
+
+uint64_t nanoseconds(clockid_t clock) {
   timespec time = {};
-  clock_gettime(CLOCK_MONOTONIC, &time);
+  clock_gettime(clock, &time);
   return static_cast<uint64_t>(time.tv_sec) * 1000000000 + static_cast<uint64_t>(time.tv_nsec);
 }
 
-class Monitor {
+template <typename Duration> uint64_t inNanoseconds(Duration duration) {
+  return static_cast<uint64_t>(std::chrono::nanoseconds(duration).count());
+}
+
+class Monitor final : public rpc::MachineGuest::Service {
 public:
   Monitor(base::Executor &executor, base::rpc::Client &transport)
-      : executor_(executor), host_(transport) {}
+      : executor_(executor), host_(transport), changed_(executor) {}
 
   base::Task run() {
     ProcessHandle payer;
@@ -65,12 +86,22 @@ public:
     configuration.imageSize = results.getImageSize();
     configuration.processors = results.getProcessors();
     configuration.bytes = results.getBytes();
+    processors_ = configuration.processors;
+    bytes_ = configuration.bytes;
     machine_ = std::make_unique<Machine>(configuration);
+    machine_->reclaimed = [this](uint64_t freed) {
+      executor_.post([this, freed] {
+        ++reclaims_;
+        freed_ = freed;
+        changed_.notify();
+      });
+    };
     if (!machine_->start()) {
       Machine::stop(1);
     }
 
     executor_.spawn(idle());
+    executor_.spawn(pressure());
     for (;;) {
       auto next = host_.nextRequest();
       auto given = co_await next.send();
@@ -79,36 +110,156 @@ public:
         Machine::stop(0);
       }
       ++received_;
+      if (machine_->paused()) {
+        machine_->resume();
+        base::logDebug("Linux resumed for a command.");
+      }
       machine_->sockets().add(given.handles.session.release());
     }
+  }
+
+  base::rpc::Handled status(StatusContext context) override {
+    auto guest = context.results().initGuest();
+    guest.setProcessors(processors_);
+    guest.setBytes(bytes_);
+    if (machine_) {
+      guest.setPaused(machine_->paused());
+      guest.setBallooned(uint64_t{machine_->ballooned()} * 4096);
+      auto statistics = machine_->statistics();
+      guest.setTotal(statistics.total);
+      guest.setFree(statistics.free);
+      guest.setAvailable(statistics.available);
+      guest.setCaches(statistics.caches);
+      // For the next caller: Linux says a moment later.
+      if (!machine_->paused()) {
+        machine_->refresh();
+      }
+    }
+    context.reply();
+    co_return;
   }
 
 private:
   base::Task idle() {
     auto timer = base::Timer::create();
+    auto used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
     for (;;) {
-      timer.setAfter(kIdleCheck);
+      timer.setAfter(kCheck);
       co_await base::Awaitable(executor_, timer.handle());
+      auto now = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
+      auto busy = now - used >= inNanoseconds(kBusy);
+      used = now;
       auto &sockets = machine_->sockets();
-      if (sockets.sessions() ||
-          (monotonic() - sockets.idleSince() < std::chrono::nanoseconds(kIdle).count())) {
+      if (sockets.sessions() || busy) {
         continue;
       }
-      auto request = host_.stopRequest();
-      request.setReceived(received_);
-      auto answer = co_await request.send();
-      if (answer.ok() && answer.results().getGranted()) {
-        base::logInfo("Linux stopped, having run no command for %lld minutes.",
-                      static_cast<long long>(kIdle.count()));
-        Machine::stop(0);
+      auto quiet = nanoseconds(CLOCK_MONOTONIC) - sockets.idleSince();
+      if (quiet >= inNanoseconds(kStop)) {
+        auto request = host_.stopRequest();
+        request.setReceived(received_);
+        auto answer = co_await request.send();
+        if (answer.ok() && answer.results().getGranted()) {
+          base::logInfo("Linux stopped, having run no command for %lld minutes.",
+                        static_cast<long long>(kStop.count()));
+          Machine::stop(0);
+        }
+        continue;
       }
+      if (machine_->paused() || (quiet < inNanoseconds(kPause))) {
+        continue;
+      }
+
+      // Smallest first: what Linux can free goes back to the host before its processors stop.
+      auto received = received_;
+      auto reclaims = reclaims_;
+      uint64_t freed = 0;
+      if (machine_->reclaim(0)) {
+        auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kReclaimWait);
+        executor_.spawn(wake(kReclaimWait));
+        while ((reclaims_ == reclaims) && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
+          co_await changed_;
+        }
+        freed = (reclaims_ != reclaims) ? freed_ : 0;
+      }
+      timer.setAfter(kReportWait);
+      co_await base::Awaitable(executor_, timer.handle());
+      used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
+      if ((received_ != received) || sockets.sessions()) {
+        continue;
+      }
+      machine_->pause();
+      base::logInfo("Linux paused, having run no command for %lld seconds; it freed %llu MiB.",
+                    static_cast<long long>(quiet / 1000000000),
+                    static_cast<unsigned long long>(freed >> 20));
     }
+  }
+
+  // Asks Linux for memory as the host runs short of it: what it can reclaim without stalling, and
+  // when memory is critically short, all it has available but kReserve too. Nothing is asked of a
+  // paused guest, which gave back what it could as it paused.
+  base::Task pressure() {
+    PressureHandle pressure;
+    if (base::systemPressureObject(&pressure) != SystemCallError::kSuccess) {
+      base::logWarning("The memory pressure object could not be had, so Linux is not asked for "
+                       "memory when it is short.");
+      co_return;
+    }
+    base::OwnedHandle held(pressure);
+    auto wanted = kSignalPressureWarning | kSignalPressureCritical;
+    for (;;) {
+      base::Awaitable change(executor_, pressure, wanted);
+      if (co_await change != SystemCallError::kSuccess) {
+        co_return;
+      }
+      auto level = change.observed();
+      if (level & kSignalPressureNormal) {
+        wanted = kSignalPressureWarning | kSignalPressureCritical;
+        machine_->balloon(0);
+        continue;
+      }
+      auto critical = (level & kSignalPressureCritical) != 0;
+      wanted = kSignalPressureNormal | (critical ? 0 : kSignalPressureCritical);
+      if (machine_->paused()) {
+        continue;
+      }
+      machine_->reclaim(0);
+      if (!critical) {
+        continue;
+      }
+      machine_->refresh();
+      auto timer = base::Timer::create();
+      timer.setAfter(kStatisticsWait);
+      co_await base::Awaitable(executor_, timer.handle());
+      auto statistics = machine_->statistics();
+      if (!statistics.known || (statistics.available <= kReserve)) {
+        continue;
+      }
+      auto pages = machine_->ballooned() + (statistics.available - kReserve) / 4096;
+      machine_->balloon(static_cast<uint32_t>(std::min<uint64_t>(pages, bytes_ / 4096)));
+      base::logInfo("Memory is critically short: Linux is asked for %llu MiB.",
+                    static_cast<unsigned long long>((statistics.available - kReserve) >> 20));
+    }
+  }
+
+  // Wakes whatever waits on changed_ after `after`, which then looks at the time.
+  base::Task wake(std::chrono::nanoseconds after) {
+    auto timer = base::Timer::create();
+    timer.setAfter(after);
+    co_await base::Awaitable(executor_, timer.handle());
+    changed_.notify();
   }
 
   base::Executor &executor_;
   rpc::MachineHost::Client host_;
   std::unique_ptr<Machine> machine_;
+  uint32_t processors_ = 0;
+  uint64_t bytes_ = 0;
   uint64_t received_ = 0;
+
+  // The agent's answers to Reclaim, counted, and the last one.
+  base::Waiters changed_;
+  uint64_t reclaims_ = 0;
+  uint64_t freed_ = 0;
 };
 } // namespace
 } // namespace desktop::machines::monitor
@@ -116,7 +267,8 @@ private:
 int main(int, char *[]) {
   using namespace desktop;
   auto channel = base::takeStartupHandle(machines::kHostStartupHandle);
-  if (!channel.isValid()) {
+  auto status = base::takeStartupHandle(machines::kGuestStartupHandle);
+  if (!channel.isValid() || !status.isValid()) {
     base::logError("The monitor is started by the Machines service.");
     return 1;
   }
@@ -131,6 +283,9 @@ int main(int, char *[]) {
                                 rpc::MachineHost::kInterfaceId);
     transport.start();
     machines::monitor::Monitor monitor(executor, transport);
+    rpc::MachineGuest::Server server(
+        executor, base::Channel(ChannelHandle(static_cast<uint64_t>(status))), monitor);
+    server.start();
     executor.spawn(monitor.run());
     executor.run();
   } catch (const std::exception &thrown) {

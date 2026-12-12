@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -45,6 +46,14 @@ public:
   // nanoseconds.
   uint32_t sessions() const { return sessions_.load(); }
   uint64_t idleSince() const { return idleSince_.load(); }
+
+  // Sends the agent a message on its control connection, and says whether it could: not before the
+  // agent is ready. Under the machine's lock.
+  bool tell(const std::string &message);
+
+  // Called under the machine's lock with each message the agent sends on its control connection
+  // but Hello.
+  std::function<void(agent::Type type, std::string_view payload)> listener;
 
 protected:
   void notified(unsigned queue) override;

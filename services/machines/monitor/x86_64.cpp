@@ -385,6 +385,22 @@ bool Machine::build() {
   return true;
 }
 
+uint64_t Machine::hostCount() { return __rdtsc(); }
+
+void Machine::setCount(Processor &processor) {
+  VcpuSystemState system = {};
+  auto error = base::vcpuReadState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+  if (error == SystemCallError::kSuccess) {
+    system.timeStampCounter = __rdtsc() - zero_.load();
+    error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+  }
+  if (error != SystemCallError::kSuccess) {
+    base::logError("Could not set the time stamp counter of Linux's processor %u (%d).",
+                   processor.number, static_cast<int>(error));
+    stop(1);
+  }
+}
+
 void Machine::run(uint32_t number, uint8_t vector) {
   Processor processor;
   processor.number = number;
@@ -399,7 +415,7 @@ void Machine::run(uint32_t number, uint8_t vector) {
   VcpuGeneralState general = {};
   general.rflags = 2;
   if (number == 0) {
-    zeroTime_ = __rdtsc();
+    zero_ = __rdtsc();
     system.cs = {kCodeSelector, 0xa9b, 0xffffffff, 0};
     system.ds = system.es = system.fs = system.gs =
         system.ss = {kDataSelector, 0xc93, 0xffffffff, 0};
@@ -416,7 +432,7 @@ void Machine::run(uint32_t number, uint8_t vector) {
     // In real mode at the start-up page, with the first processor's time.
     system.cs.selector = static_cast<uint16_t>(vector) << 8;
     system.cs.base = uint64_t{vector} << 12;
-    system.timeStampCounter = __rdtsc() - zeroTime_;
+    system.timeStampCounter = __rdtsc() - zero_.load();
   }
   if ((error != SystemCallError::kSuccess) ||
       ((error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system,
@@ -431,6 +447,9 @@ void Machine::run(uint32_t number, uint8_t vector) {
 
   auto &exit = processor.exit;
   for (;;) {
+    if (pausing_.load()) {
+      park(processor);
+    }
     error = base::vcpuRun(processor.vcpu, &exit);
     if (error != SystemCallError::kSuccess) {
       base::logError("Linux's processor %u stopped (%d).", number, static_cast<int>(error));

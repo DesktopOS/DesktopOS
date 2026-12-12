@@ -287,6 +287,9 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
   bool malformed = false;
   while (connection.framer.next(type, message, malformed)) {
     if (type != agent::Type::kHello) {
+      if (listener) {
+        listener(type, message);
+      }
       continue;
     }
     agent::Reader reader(reinterpret_cast<const uint8_t *>(message.data()), message.size());
@@ -309,6 +312,20 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
     replies_.push_back(headerFor(connection, kReset));
     remove(connection);
   }
+}
+
+bool Sockets::tell(const std::string &message) {
+  if (!ready_) {
+    return false;
+  }
+  for (auto &[key, connection] : connections_) {
+    if (connection->control && connection->open) {
+      connection->toGuest += message;
+      deliver();
+      return true;
+    }
+  }
+  return false;
 }
 
 void Sockets::deliver() {

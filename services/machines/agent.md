@@ -9,8 +9,9 @@ monitor and `linux`; the agent, in Go, is in DesktopOS-Ports (`linux/agent`).
 The guest's address is 3 and the host's 2.
 
 - **Control.** Once Linux has started, the agent connects to the host's port 1024 and sends Hello.
-  The monitor answers with Time, and from then on connects sessions. The connection stays open
-  while the agent runs.
+  The monitor answers with Time, and from then on connects sessions. It sends Time again when the
+  guest resumes from a pause, and Reclaim when it wants memory back, which the agent answers with
+  Reclaimed. The connection stays open while the agent runs.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
@@ -26,7 +27,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 1 |
+| 1 | Hello | agent | `u32` version, 2 |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory |
 | 4 | Input | caller | the bytes |
@@ -34,6 +35,8 @@ a list of texts is a 32-bit count and the texts.
 | 6 | Resize | caller | `u16` rows, `u16` columns |
 | 7 | Output | agent | `u32` stream (1 output, 2 errors), the bytes |
 | 8 | Exit | agent | `u32` kind (0 an exit code, 1 a signal), `u32` the code or signal |
+| 9 | Reclaim | monitor | `u64` the most bytes to reclaim, 0 for as many as can be |
+| 10 | Reclaimed | agent | `u64` the bytes free memory grew by |
 
 - **Start.** Flag 1 asks for a terminal of `rows` by `columns`: the command's input, output and
   errors are its, and its output is stream 1. Otherwise they are pipes, and rows and columns are
@@ -46,6 +49,12 @@ a list of texts is a 32-bit count and the texts.
   the end of input is the terminal's end-of-file character, sent as Input.
 - **Output** after the command's process ends is read for up to 200 ms more, for what processes it
   left behind write, and Exit follows.
+- **Reclaim** asks Linux, through the root control group's `memory.reclaim`, for 32 MiB at a time
+  of the memory it can drop, such as its caches, until a step cannot be had in full, the bytes
+  asked for are reached, or the step made other processes wait more than 10 ms for memory. It then
+  compacts free memory into the blocks the [balloon](../machines.md#memory) reports, and answers
+  with how much free memory grew. Reclaims are answered in the order asked, while Time is still
+  taken.
 
 The agent closes a command connection whose first message is not a well-formed Start, and the
 monitor closes the control connection when the agent sends what it cannot read; each logs it. A
