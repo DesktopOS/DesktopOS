@@ -351,6 +351,13 @@ private:
     // changed until it finishes: if it fails, they are changed again.
     uint64_t lent = 0;
 
+    // How many times an index was marked in `changed`, `placed` or `reserved` under another lowest
+    // node than the index marked before it, since nothing was marked and nothing lent (marking()).
+    // Every lowest node those indices are under was entered at least once, so this bounds how many
+    // there are: a run of indices is one for each 128.
+    uint64_t lowestNodes = 0;
+    uint64_t lastLowest = UINT64_MAX;
+
     // While a commit that took its tree is under way, that tree (Publication::tree), from which
     // ensure() reads the runs of `blocks` not held.
     const Tree *lentTree = nullptr;
@@ -678,10 +685,14 @@ private:
   uint64_t commitNeeds(const Object *changing, bool freeing) const;
 
   // The nodes a commit may write for one object, `changing` if it is to have one more block: a
-  // path for each index changed, placed or set aside, and for its end moving and its tree getting
-  // deeper, but no more than its whole tree. A sparse file costs what changed in it rather than
-  // what its length would.
+  // path for each lowest node an index changed, placed or set aside is under, and for its end
+  // moving and its tree getting deeper, but no more than its whole tree. A sparse file costs what
+  // changed in it rather than what its length would.
   static uint64_t treeNeeds(const Object &object, bool changing);
+
+  // Counts the lowest node above `index` in the object's lowestNodes, as it is about to be marked
+  // in `changed`, `placed` or `reserved`; with nothing marked or lent, the count starts again.
+  static void marking(Object &object, uint64_t index);
 
   // Changes to objects' block lists that treeNeeds counts, an index each: no fewer than what all of
   // them hold between them, and what an object a commit is publishing held as it started. Counted

@@ -1134,6 +1134,7 @@ void DesktopFormat::markChanged(Object &object, uint64_t index) {
                             static_cast<unsigned long long>(index),
                             static_cast<unsigned long long>(object.number));
   }
+  marking(object, index);
   object.changed.insert(index);
   ++marks_;
   crowd(object);
@@ -1450,14 +1451,28 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
 
 uint64_t DesktopFormat::treeNeeds(const Object &object, bool changing) {
   // A planned edit rewrites the node above each index changed and every node above that, so a path
-  // each, one more where the end moved, and where the tree got deeper the new nodes over the old
-  // root, no more than another path.
+  // for each lowest node the indices are under, which share the nodes above as well; one more
+  // where the end moved, and where the tree got deeper the new nodes over the old root, no more
+  // than another path.
   uint32_t levels = 0;
   auto span = std::max<uint64_t>(object.blocks.size(), object.header.blocks()) + changing;
   auto whole = nodesFor(span, levels);
-  auto paths = object.changed.size() + object.lent + object.placed.size() + object.reserved.size() +
-               changing + 2;
+  auto indices =
+      object.changed.size() + object.lent + object.placed.size() + object.reserved.size();
+  auto paths = std::min(indices, object.lowestNodes) + changing + 2;
   return std::min<uint64_t>(whole, paths * levels);
+}
+
+void DesktopFormat::marking(Object &object, uint64_t index) {
+  if (object.changed.empty() && object.placed.empty() && object.reserved.empty() && !object.lent) {
+    object.lowestNodes = 0;
+    object.lastLowest = UINT64_MAX;
+  }
+  auto lowest = index >> desktopfs::kFanoutShift;
+  if (lowest != object.lastLowest) {
+    ++object.lowestNodes;
+    object.lastLowest = lowest;
+  }
 }
 
 uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const {
@@ -2435,6 +2450,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     if (!co_await setAside(reader, object)) {
       co_return false;
     }
+    marking(*object, index);
     object->reserved.insert(index);
     ++marks_;
   }
@@ -2503,12 +2519,14 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
         if (block) {
           untake(block);
         } else if (object && reservation) {
+          marking(*object, at);
           object->reserved.insert(at);
           ++reserved_;
           ++marks_;
         }
         break;
       }
+      marking(*object, at);
       object->placed[at] = {block, {}, 0, 0, key};
       ++marks_;
       activate(*object);
@@ -3046,6 +3064,10 @@ void DesktopFormat::swapContents(Object &one, Object &other) {
   std::swap(one.tree, other.tree);
   std::swap(one.trimmed, other.trimmed);
   std::swap(one.changed, other.changed);
+  for (auto *each : {&one, &other}) {
+    each->lowestNodes = each->changed.size() + each->lent;
+    each->lastLowest = UINT64_MAX;
+  }
   std::swap(one.header.size, other.header.size);
   std::swap(one.header.levels, other.header.levels);
   std::swap(one.header.root, other.header.root);

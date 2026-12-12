@@ -298,7 +298,7 @@ until commit completes.
 
 A commit therefore needs free blocks of its own. It writes only what changed and the
 nodes above it, and what it may need is bounded by that: a path of nodes above each
-block changed in each changed object, but no more than its whole tree
+lowest node over a block changed in each changed object, but no more than its whole tree
 ([Block lists in memory](#block-lists-in-memory)), plus the whole object table and
 free map. Allocation for data and directories leaves that many free, so a commit
 cannot fail for want of space. A commit that
@@ -493,11 +493,15 @@ image a terabyte long that holds a few gigabytes costs what those gigabytes do.
 Shortening, punching, cloning and removing go over the pointers held, not the length.
 
 What a commit keeps back for an object (`DesktopFormat::treeNeeds`) is a path from the
-root for each index changed, placed for writeback or set aside since the last commit,
-and two paths more for its end moving and its tree getting deeper, but no more than
-its whole tree. Allocation adds these up only once the volume is nearly full. Until
-then it uses a bound that counts such changes across the volume as they are made
-(`marks_`), which a commit counts afresh.
+root for each lowest node above an index changed, placed for writeback or set aside since
+the last commit, and two paths more for its end moving and its tree getting deeper, but
+no more than its whole tree. The lowest nodes are counted as indices are marked: one each
+time an index falls under another lowest node than the index marked before it, from when
+the object last had nothing marked (`DesktopFormat::marking`). A run of indices costs a
+path for every 128 of them, and indices strewn across a sparse file one path each.
+Allocation adds these up only once the volume is nearly full. Until then it uses a bound
+that counts such changes across the volume as they are made (`marks_`), which a commit
+counts afresh.
 
 Loading a file reads its tree, and its pointers too unless they fill more than 16 runs
 (`kHeldRuns`) and the file is not compressed. A run not held is read back before
