@@ -9,6 +9,7 @@
 #include "agent.h"
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/signal.h>
 #include <base/system/channel.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
@@ -210,6 +211,11 @@ int main(int argc, char *argv[]) {
   action.sa_handler = resized;
   action.sa_flags = SA_RESTART;
   sigaction(SIGWINCH, &action, nullptr);
+  // The handlers run on a thread of their own: this one waits on the session, not in the C
+  // library, and the input thread is done once input ends.
+  if (!base::startAttentionThread()) {
+    fail("Could not start.");
+  }
   std::thread(carryInput).detach();
 
   // The command's output, until it exits.

@@ -351,6 +351,64 @@ int expectLinux(std::vector<std::string> arguments, int expected, const char *pr
   }
   return 0;
 }
+
+// Whether Linux lists a process of this name.
+bool linuxRuns(const char *name) {
+  auto seen = guestSeen(true);
+  return seen &&
+         (std::find(seen->processes.begin(), seen->processes.end(), name) != seen->processes.end());
+}
+
+// `linux` with nothing to read ends when it is told to, as one in a pipeline does with no terminal,
+// and Linux hangs up on its command.
+int testLinuxTerminated() {
+  int input[2];
+  if (pipe(input)) {
+    return 1;
+  }
+  close(input[1]);
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
+  char program[] = "linux", command[] = "sleep", seconds[] = "100";
+  char *arguments[] = {program, command, seconds, nullptr};
+  char *environment[] = {nullptr};
+  pid_t pid = 0;
+  auto error = posix_spawn(&pid, "/Desktop/Tools/linux", &actions, nullptr, arguments, environment);
+  posix_spawn_file_actions_destroy(&actions);
+  close(input[0]);
+  if (error) {
+    base::logError("Linux: linux could not be started.");
+    return 1;
+  }
+  for (int tries = 0; (tries < 20) && !linuxRuns("sleep"); ++tries) {
+    usleep(100'000);
+  }
+
+  (void)kill(pid, SIGTERM);
+  int status = 0;
+  bool ended = false;
+  for (int waited = 0; !ended && (waited < 500); ++waited) {
+    ended = waitpid(pid, &status, WNOHANG) == pid;
+    if (!ended) {
+      usleep(10'000);
+    }
+  }
+  if (!ended) {
+    base::logError("Linux: linux sleep 100 did not end within 5 s of SIGTERM.");
+    (void)kill(pid, SIGKILL);
+    (void)waitpid(pid, &status, 0);
+    return 1;
+  }
+  for (int tries = 0; (tries < 50) && linuxRuns("sleep"); ++tries) {
+    usleep(100'000);
+  }
+  if (linuxRuns("sleep")) {
+    base::logError("Linux: sleep still ran in Linux 5 s after linux ended.");
+    return 1;
+  }
+  return 0;
+}
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -393,6 +451,7 @@ int testLinux() {
   }
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
+  failures += testLinuxTerminated();
 
   // The agent is among Linux's processes, and Linux's kernel threads are not.
   auto seen = guestSeen(true);

@@ -214,7 +214,9 @@ back 1.2 s after the command ended. The suite's `linux` prints it.
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
 missing command and the terminal's size, that memory a command filled comes back once it ends,
-and that a busy command on a busy host has stolen time.
+that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
+Linux hangs up on its command, and that `Machines.guests` lists the agent but not Linux's kernel
+threads.
 Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a command resumes
 it with the time of day. Both skip themselves when the Linux component is not installed,
 when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
