@@ -133,6 +133,8 @@ public:
     // A paused guest keeps the list it had.
     auto listing = context.params().getProcesses();
     if (listing && machine_ && !machine_->paused()) {
+      // Linux's statistics come back while the list is awaited.
+      machine_->refresh();
       auto lists = lists_;
       if (machine_->listProcesses()) {
         auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kListWait);
@@ -164,7 +166,7 @@ public:
         processes[i].setResident(process.resident);
       }
       // For the next caller: Linux says a moment later.
-      if (!machine_->paused()) {
+      if (!listing && !machine_->paused()) {
         machine_->refresh();
       }
     }
